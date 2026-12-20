@@ -2052,10 +2052,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `CapabilityMatrixPanel`/`MatrixLane`/`MatrixCell`/`MatrixAvailability`/
   `MatrixReplaySummary` (rows = learned lanes `provider_entry#upstream` with
   their mapped nicknames and provider kind; cells = verdict + source + layer +
-  routing action + age + the resident learned entry's epoch-ms first-seen /
-  last-seen / expiry and encoded `value`, plus `overrode_layer`, resolved
+  learned `evidence` grade + routing action + age + the resident learned
+  entry's epoch-ms first-seen / last-seen / expiry and encoded `value`, its
+  output `ceiling` with `ceiling_usable`, plus `overrode_layer`, resolved
   through the precedence seam's display mode, with
-  `MatrixNicknameAction` (nickname, verdict, layer, action) listed whenever the
+  `MatrixNicknameAction` (nickname, verdict, layer, evidence, action) listed whenever the
   lane's nicknames disagree on the verdict or the action; availability
   tri-state available/empty/unavailable so a read failure can never render as
   an empty registry; the replay tally of rows read / replayed / skipped by
@@ -3097,7 +3098,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `presence_penalty` and `frequency_penalty` Drops over
   `FieldSurface::SamplingParam` (one canonical request field each); and the
   `max_tokens` Ceiling over `FieldSurface::MaxTokens` (never written below
-  `MIN_LEARNED_OUTPUT_CEILING`; `ceiling_fit` -> `CeilingFit::{Invalid,
+  `MIN_LEARNED_OUTPUT_CEILING`; `learned_ceiling_is_usable(ceiling)` is the
+  one floor predicate, re-exported for the read-only surfaces;
+  `ceiling_fit` -> `CeilingFit::{Invalid,
   Within, Above}` is the one limit-vs-ceiling rule the clamp and the chain
   filter share, `max_tokens_path` the row's path), present when the client
   sent a limit or the egress fills one (`routectl_internal.fills_max_tokens`,
@@ -5729,8 +5732,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/capability_display.rs` -- the panel-only display tokens a read-only
   surface renders for a capability cell: `FORCED_SUPPORTED` /
   `FORCED_UNSUPPORTED` / `VERDICT_MIXED` / `VERDICT_UNREPRESENTABLE` and the
-  source tags `SOURCE_{PIN, REPRESENTABILITY, OVERRIDE, LIVE, PROBE, SEED}`, which `capability_precedence::resolve_display` picks among. A
-  sibling table test pins each tier's display projection
+  source tags `SOURCE_{PIN, REPRESENTABILITY, OVERRIDE, LIVE, PROBE, SEED}`, which `capability_precedence::resolve_display` picks among,
+  plus the learned evidence grades `EVIDENCE_{PENDING, ADVISORY,
+  AUTHORITATIVE, VERIFIED}`. `capability_label(key)` is the one
+  plain-language name a surface shows for a capability key (an approved
+  sentence-case label for each well-known key, closed-table field path and
+  effort level; any other key, every beta flag included, reads as itself with
+  its underscores spaced). A sibling table test pins each tier's display
+  projection
 - `src/capability_precedence.rs` -- the one pure precedence resolution for a
   `(target, capability)` cell. The tier order `pin > representability >
   override > learned > seed` lives once, in the private `PRECEDENCE`
@@ -5757,7 +5766,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`Resolution::display_{layer, verdict, supported, source}`: the strongest
   tier HOLDING a signal, so an advisory or uncorroborated learned negative,
   or any learned signal with the kill switch off, still shows while
-  the action comes from the deciding tier). Pure: no probe admission, no
+  the action comes from the deciding tier); `display_evidence` grades a shown
+  learned signal with the `capability_display::EVIDENCE_*` tokens (`None`
+  when another tier's signal is shown). Pure: no probe admission, no
   `in_flight`, no metric
 - `src/capability_vocab.rs` -- map-on-read for the persisted capability-event
   vocabulary: stored rows are never rewritten; replay maps each row's tokens
@@ -7793,9 +7804,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   to, with nicknames, account, live state (`ModelState::of` over the gate
   reading; `BreakerRetrying` for a lapsed window or a probe in flight),
   the attention item key that names its problem, learned refusals and
-  capability cells resolved through `lane_cell`, and changed-in-transit
-  counts. Memory reads off one pinned router snapshot; no ledger, no doctor
-  gather.
+  capability cells resolved through `lane_cell` (each cell adds its
+  `capability_label` `label`, learned `evidence` grade and `ceiling` /
+  `ceiling_usable` via `LearnedCeiling`), and changed-in-transit
+  counts, plus the panel-level `learning_enabled` (the served
+  `[capability] enabled`). Memory reads off one pinned router snapshot; no
+  ledger, no doctor gather.
 - `src/handlers/status/models/fixture.rs` -- `cfg(test)` `populated_models()`:
   the shared fixture targets as lanes, cells resolved over the shared config
   and a transit tally past its path cap
@@ -7885,7 +7899,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   through `lane_cell::resolve_entries` -> `ResolvedEntry`),
   `routed_lanes(now)` (each learned lane the router dispatches to with its
   capability cells, through `lane_cell::resolve_lanes` -> `ResolvedLane`, for
-  the models panel), `wire_transit_snapshot()` (the per-lane changed-in-transit
+  the models panel), `learning_enabled()` (the served config's
+  `[capability] enabled`), `wire_transit_snapshot()` (the per-lane changed-in-transit
   tally), `account_identities()` / `account_readings(now)` (the configured accounts
   and their account-meter readings), `account_pools()` (each account's sorted
   pool keys), `account_credentials(now)` -> `AccountCredential` (each built
@@ -7994,8 +8009,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `usage_poll_driver` rows from the daemon's two `SeatDriverHealth`s;
   per-target `login_label`;
   + learned rows keyed by lane, joined to targets on `learned_lane`
-  `state_key`/`capability_key`/`verdict`/`signal_tier`/`observations`/`phase`/`source`/`last_seen_ms`/`action`/`layer`/`overrode_layer`/`age_ms`/`expires_at_ms`/`value`,
-  each resolved through `lane_cell::{ResolvedEntry, lapse_deadline_ms}`
+  `state_key`/`capability_key`/`verdict`/`signal_tier`/`observations`/`phase`/`source`/`last_seen_ms`/`action`/`layer`/`overrode_layer`/`age_ms`/`expires_at_ms`/`value`/`ceiling`/`ceiling_usable`,
+  each resolved through `lane_cell::{ResolvedEntry, LearnedCeiling, lapse_deadline_ms}`
   (epoch-ms of the last observation from the single pinned snapshot clock,
   future-dated clamps to a zero age), where the `verdict` token -- `verified`
   vs `broken` from the core `Verdict` -- distinguishes a VerifiedWorking
@@ -8363,7 +8378,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   apart; the page writes no locale clock time), `windowLabel` /
   `windowLengthText` (a usage window named by its reported length, then its
   vendor scope, as Now and Accounts both name it), `seatName` (a seat as
-  "provider_entry (login_label)"),
+  "provider_entry (login_label)"), `groupedDigits` (a token count with
+  comma digit groups, as the CLI capability grid writes it),
   `WINDOW_SPAN`, `WINDOW_COVERS` (what each range
   covers, each range button's title) and the `LABELS` token vocabulary with
   `labelFor`/`labelCell`, so a wire token renders as plain-language text in
@@ -8627,9 +8643,18 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   changed in transit and its paths, each capability with a result, one row
   each via `modelsRow` / `modelsGroupHead`, then the capabilities with none
   yet as one "N not yet seen" line, `modelsUnseenRow`). Capability and
-  verdict read in plain words (`modelsCapabilityRow`, `modelsCapRow`; a
-  learned refusal's value rides its capability row's tooltip), the raw
-  tokens leading the tooltip; an empty list and an unmeasured transit draw
+  verdict read in plain words (`modelsCapabilityRow`, `modelsCapRow`; the
+  name is the served `label`, `modelsCapName`; a learned cell reads its
+  evidence grade, `MODELS_EVIDENCE_WORDS`, and an authoritative learned
+  output ceiling the limit it names, `modelsLimitOf`; a shipped-seed withhold
+  under a learned cell with no routing force reads "Withheld by default",
+  `modelsIsDefaultWithhold`; a learned refusal's value rides its capability
+  row's tooltip), each row followed by at most one note row
+  (`modelsCapNote` / `modelsNoteRow`: a suspicion's "does not affect
+  routing", a limit's `route_away` fallback note, or, while the panel's
+  `learning_enabled` is false, a learned cell's "Stored, not in use"; a
+  default-withhold row's note names its learned fact instead), the
+  raw tokens leading the tooltip; an empty list and an unmeasured transit draw
   `modelsAbsent`, a faint dash with its word kept for a screen reader.
   Upstream ids and field paths break only at `modelsBreakPieces` points
   (`modelsBreakable`).
@@ -9410,7 +9435,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `CellContext::for_lane`) and runs the router's
   `resolve_display` once per nickname. `LaneCell::{shown, layer, action,
   overrode_layer, nicknames_agree}` give the lane-wide view, each `None` when
-  the nicknames disagree. `resolve_entries(&CellSources) -> Vec<ResolvedEntry>`
+  the nicknames disagree (`Shown` carries the learned `evidence` grade).
+  `LearnedCeiling::of(entry)` decodes a learned output ceiling with its
+  `usable` flag from the router's `learned_ceiling_is_usable`, independent of
+  the cell's action. `resolve_entries(&CellSources) -> Vec<ResolvedEntry>`
   resolves every resident entry on its own lane row (entry plus lane-wide
   action, layer, overrode_layer, and `value` from `encoded_value`, the
   verdict's `shape:<v>` / `ceiling:<n>` token). `resolve_lanes(metas,
@@ -9892,10 +9920,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   dispatch); when the nicknames disagree on the shown verdict the
   cell's verdict is `mixed` with no lane-wide source, layer or age, when they
   disagree on the action it is `mixed`, and either way the cell lists each
-  nickname's verdict, layer, `overrode_layer` and action. A cell carries its
-  shown layer (`pin` / `representability` / `override` / `learned` / `seed`)
-  and `overrode_layer` (`Resolution::overridden`, the tier the
-  winner beat). It then layers on
+  nickname's verdict, layer, `overrode_layer`, evidence and action. A cell carries its
+  shown layer (`pin` / `representability` / `override` / `learned` / `seed`),
+  the shown learned signal's `evidence` grade
+  (`Resolution::display_evidence`), the resident entry's output `ceiling` /
+  `ceiling_usable` (`lane_cell::LearnedCeiling`), and `overrode_layer`
+  (`Resolution::overridden`, the tier the winner beat). It then layers on
   the display-only age and stale flag (only a verified learned cell past the
   fixed `STALENESS_HINT_DAYS` = 14 hint is stale), and the
   learned entry's epoch-ms timestamps mapped through the reader's pinned
@@ -9910,8 +9940,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `recheck_backstop_matrix_tests.rs`, and the seam tiers dispatch applies
   ahead of the learned layer (a pinned beta flag, a Converse lane that cannot
   carry a client flag, the tier each winner beat) in
-  `precedence_matrix_tests.rs`, and the cell value (JSON, grid, and the key
-  copied into a `force_supported` override) in `value_matrix_tests.rs`
+  `precedence_matrix_tests.rs`, the cell value (JSON, grid, and the key
+  copied into a `force_supported` override) in `value_matrix_tests.rs`, and
+  the learned evidence grade (JSON token and grid word, mixed and stale
+  cells) in `evidence_matrix_tests.rs`
 - `src/commands/doctor/fixture.rs` -- `cfg(test)` `offline_report`: the
   no-network sections over a context built from given state, no gather
 - `src/commands/doctor/served.rs` -- the served gather's inputs.
@@ -10044,9 +10076,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (orphan managed file -> WARN, never auto-deleted), probe via the shared
   `probe_finding` seam, and `capability` -- the config-unavailable
   degradation line, or for a config that loads one Warn `learning` finding when
-  `[capability] enabled = false` (the override / seed / learned cells are on
-  the capability matrix panel); it NEVER emits a `Fail`, so it never flips the
-  exit code.
+  `[capability] enabled = false`, saying stored entries are neither used nor
+  updated while post-rejection repair stays active (`reports_learning_off`
+  is the one test for it, which the grid renderer reads; the override / seed
+  / learned cells are on the capability matrix panel); it NEVER emits a
+  `Fail`, so it never flips the exit code.
   `section_pricing` leads with one `price tables` Pass naming the table dates
   (`price_tables_finding`), then `pricing_finding` maps each `PricingRow` to
   one informational `Pass` named by the model: a subscription row its API
@@ -10095,7 +10129,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `[Needs attention]` block (or its one reason line) above the checks, then
   walks `SECTIONS` in render order (per-section
   battery via `render_section`/`section_title`/`status_label`, then the
-  capability matrix panel block and the would-trim panel block, then a
+  capability matrix panel block (rendered learning-off aware via
+  `sections::reports_learning_off`) and the would-trim panel block, then a
   `summary: PASS n WARN n FAIL n` line via `render_summary`)
 - `src/commands/text_table.rs` -- `render_table`, the shared plain-text
   aligner (column 0 left, the rest right, two-space gutter, trailing spaces
@@ -10117,16 +10152,23 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   inspect hint). A test pins that `docs/CONFIGURATION.md` keeps the
   `--steady-state` flag and every `would_trim_*`/verdict field documented
   (`include_str!` also makes a moved docs file a compile error). Also
-  `render_capability_matrix_panel` renders the `CapabilityMatrixPanel` as a
-  lane-by-capability grid: a distinct honest state line for the learned
+  `render_capability_matrix_panel_for(panel, is_learning_off)` renders the
+  `CapabilityMatrixPanel` as a lane-by-capability grid: a distinct honest state line for the learned
   availability tri-state (Available / Empty / Unavailable(code)) worded for
   the source (`resident` vs `replayed`; a resident unavailable is marked
   `(boot warm)`), a source line, a "warm at boot" line when the panel carries
   a warm (with an `unreadable` warm's class), the replay
-  tally line, `render_table` alignment, lane / kind / nicknames leading
+  tally line, `render_table` alignment, two header rows (each column's
+  `capability_label`, then its technical key as `[capability.overrides]`
+  takes it), lane / kind / nicknames leading
   columns (the lane printed exactly as `capability purge` accepts it),
-  compact `verdict[source]->action` cells with a `(stale)` marker
-  and an `(unrouted)` lane tag
+  compact `word[source]->action` cells via `cell_token_for` (the word is a
+  learned cell's evidence grade, `withheld by default` for the seed's
+  withhold, else the verdict; a learned suspicion says `routing unaffected`
+  and names a deciding seed after `; `; an authoritative learned output
+  ceiling reads `limit <n> tokens` or `unusable limit` with a fallback note
+  under `route_away`; with learning off a learned withhold reads `not in use`
+  over the seed's) with a `(stale)` marker and an `(unrouted)` lane tag
 - `src/commands/daemon_client.rs` -- the CLI's client for the local daemon
   (crate-private module). `control_url(bind, port, path)` derives the URL from
   `[server] host`: a loopback literal verbatim, a wildcard bind translated to
