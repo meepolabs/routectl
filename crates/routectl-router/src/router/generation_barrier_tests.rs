@@ -329,10 +329,10 @@ fn committing_promotes_the_pending_generation() {
 
 /// The spellings that must not appear in a routing path. Each has an
 /// `_in_generation` counterpart; the ungated forms stay public because the warm
-/// rebuild and the doctor's offline read legitimately use them.
+/// rebuild and the doctor's offline read legitimately use them. The fully
+/// ungated teaching doors are checked over every production file instead; see
+/// [`UNGATED_TEACHING_CALLS`].
 const UNGATED_REGISTRY_CALLS: &[&str] = &[
-    ".observe(",
-    ".observe_positive(",
     ".acting_negative_for(",
     ".is_verified_working(",
     ".remove_keyed(",
@@ -530,6 +530,85 @@ const UNSTAMPED_TEACHING_CALLS: &[&str] = &[
     ".remove_keyed_in_generation(",
     ".record_probe_outcome_in_generation(",
     ".refresh_field_verdict_at_incarnation(",
+    ".expire_keyed_in_generation(",
+    ".remove_recorded_in_generation(",
+    ".remove_field_verdict_at_incarnation(",
+];
+
+/// Production call sites of [`UNSTAMPED_TEACHING_CALLS`] that are not
+/// learning, as (file, call, sites). The count is exact: a further call in one
+/// of these files fails the census like a call anywhere else.
+const UNSTAMPED_TEACHING_EXEMPT: &[(&str, &str, usize)] = &[
+    // An operator override change expires what it now masks: configuration
+    // ownership, which a disabled learning lifetime does not govern.
+    (
+        "routectl-router/src/router/capability_learn.rs",
+        ".expire_keyed_in_generation(",
+        1,
+    ),
+    // The owner sweep removes entries no configured provider owns any more.
+    (
+        "routectl-router/src/router/capability_owner_sweep.rs",
+        ".remove_recorded_in_generation(",
+        1,
+    ),
+    // The probe drain completes a clear the registry already admitted under the
+    // probe's learning admission, once the ledger acknowledged it durable.
+    (
+        "routectl-router/src/router/probe_lifecycle.rs",
+        ".remove_field_verdict_at_incarnation(",
+        1,
+    ),
+];
+
+/// The registry's teaching doors that check neither a generation nor a
+/// learning lifetime. Short method names, so unrelated types match too; each
+/// such production site is listed in [`UNGATED_TEACHING_EXEMPT`].
+const UNGATED_TEACHING_CALLS: &[&str] =
+    &[".observe(", ".observe_positive(", ".remove_field_verdict("];
+
+/// Production call sites of [`UNGATED_TEACHING_CALLS`], as (file, call, sites),
+/// counted with inline test modules cut away.
+const UNGATED_TEACHING_EXEMPT: &[(&str, &str, usize)] = &[
+    // The ledger replay rebuilds a scratch registry from persisted rows; it
+    // restates what was already learned and teaches nothing new.
+    ("routectl-router/src/capability_rebuild.rs", ".observe(", 1),
+    (
+        "routectl-router/src/capability_rebuild.rs",
+        ".observe_positive(",
+        1,
+    ),
+    (
+        "routectl-router/src/capability_rebuild.rs",
+        ".remove_field_verdict(",
+        1,
+    ),
+    // The quota store's own `observe`, not the learned registry.
+    ("routectl-router/src/quota/feed.rs", ".observe(", 1),
+    // The prefix epoch store's own `observe`, not the learned registry.
+    (
+        "routectl-router/src/router/prefix_rewrite.rs",
+        ".observe(",
+        1,
+    ),
+    // The cache-ignore driver's state machine, not the learned registry.
+    (
+        "routectl-cli/src/server/cache_ignore_driver.rs",
+        ".observe(",
+        2,
+    ),
+    // The client-visible stream check, not the learned registry.
+    (
+        "routectl-cli/src/handlers/ingress_handle.rs",
+        ".observe(",
+        3,
+    ),
+    // The status page's record-loss tracker, not the learned registry.
+    (
+        "routectl-cli/src/handlers/status/attention_memory.rs",
+        ".observe(",
+        1,
+    ),
 ];
 
 /// The only production files that mint a learning admission. Each mints where
@@ -555,9 +634,70 @@ const ADMISSION_MINT_CALLS: &[&str] = &[
     ".probe_admission_at(",
 ];
 
+/// Spellings that build a stamp from parts or read the live learning lifetime.
+/// A settlement that re-derived its stamp this way would read the lifetime at
+/// completion rather than carry the one its work was admitted under.
+const STAMP_DERIVATION_CALLS: &[&str] = &[
+    "LearningAdmission::new(",
+    "LearningAdmission::at_origin(",
+    ".learning_lifetime()",
+];
+
+/// Production sites of [`STAMP_DERIVATION_CALLS`], as (file, call, sites).
+const STAMP_DERIVATION_EXEMPT: &[(&str, &str, usize)] = &[
+    // The Router seeds, adopts and closes the lifetime it is published with,
+    // and mints its admissions from that published value.
+    (
+        "routectl-router/src/router/mod.rs",
+        "LearningAdmission::at_origin(",
+        2,
+    ),
+    (
+        "routectl-router/src/router/mod.rs",
+        ".learning_lifetime()",
+        3,
+    ),
+    // `current_admission_for_tests`, a cfg(test) shim.
+    (
+        "routectl-router/src/learned_capability_admission.rs",
+        "LearningAdmission::at_origin(",
+        1,
+    ),
+    (
+        "routectl-router/src/learned_capability_admission.rs",
+        ".learning_lifetime()",
+        1,
+    ),
+    // The cfg(test) `admit_provisional` shim mints at the live lifetime (one
+    // `new`, one lifetime read). `admit_provisional_as` narrows the presented
+    // admission to the generation its read was validated at, keeping that
+    // admission's own lifetime (the second `new`).
+    (
+        "routectl-router/src/field_verdict.rs",
+        "LearningAdmission::new(",
+        2,
+    ),
+    (
+        "routectl-router/src/field_verdict.rs",
+        ".learning_lifetime()",
+        1,
+    ),
+    (
+        "routectl-router/src/learned_replay.rs",
+        "LearningAdmission::new(",
+        2,
+    ),
+    (
+        "routectl-router/src/learned_replay.rs",
+        ".learning_lifetime()",
+        1,
+    ),
+];
+
 /// Every production Rust source under the router and CLI crates, as
-/// (path relative to `crates/`, contents). Test sidecars and test-support
-/// files are left out; inline test modules are scanned with their file.
+/// (path relative to `crates/`, contents). Test sidecars (`*_tests.rs` and
+/// the `#[cfg(test)]` `tests.rs` modules) and test-support files are left out;
+/// inline test modules are scanned with their file.
 fn production_sources() -> Vec<(String, String)> {
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -578,6 +718,7 @@ fn production_sources() -> Vec<(String, String)> {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if path.extension().and_then(|e| e.to_str()) != Some("rs")
                 || name.ends_with("_tests.rs")
+                || name == "tests.rs"
                 || name.contains("test_support")
             {
                 continue;
@@ -594,6 +735,65 @@ fn production_sources() -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// `src` with every inline `#[cfg(test)] mod name { .. }` block removed, the
+/// block ending at the first following line that is a lone `}` at column 0.
+///
+/// An early cut only leaves test text in scope, which fails the census
+/// loudly; it can never hide production code.
+fn without_inline_test_modules(src: &str) -> String {
+    let mut kept = Vec::new();
+    let mut lines = src.lines().peekable();
+    while let Some(line) = lines.next() {
+        let opens_test_module = line == "#[cfg(test)]"
+            && lines.peek().is_some_and(|next| {
+                next.strip_prefix("mod ")
+                    .and_then(|rest| rest.strip_suffix(" {"))
+                    .is_some_and(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+            });
+        if opens_test_module {
+            lines
+                .by_ref()
+                .take_while(|body| *body != "}")
+                .for_each(drop);
+            continue;
+        }
+        kept.push(line);
+    }
+    kept.join("\n")
+}
+
+/// Every (file, call) whose number of sites in `sources` differs from the
+/// count `exempt` allows (zero when unlisted), including an exemption whose
+/// sites are gone.
+fn census_mismatches(
+    sources: &[(String, String)],
+    needles: &[&str],
+    exempt: &[(&str, &str, usize)],
+) -> Vec<String> {
+    let mut found = std::collections::BTreeMap::new();
+    for (path, src) in sources {
+        for needle in needles {
+            let sites = src.matches(needle).count();
+            if sites > 0 {
+                found.insert((path.clone(), (*needle).to_string()), sites);
+            }
+        }
+    }
+    let mut allowed = std::collections::BTreeMap::new();
+    for (file, needle, sites) in exempt {
+        allowed.insert(((*file).to_string(), (*needle).to_string()), *sites);
+    }
+    let keys: std::collections::BTreeSet<_> = found.keys().chain(allowed.keys()).collect();
+    keys.into_iter()
+        .filter_map(|key| {
+            let sites = found.get(key).copied().unwrap_or(0);
+            let allows = allowed.get(key).copied().unwrap_or(0);
+            (sites != allows)
+                .then(|| format!("{}: {} x{sites}, allowlisted x{allows}", key.0, key.1))
+        })
+        .collect()
 }
 
 /// Findings for `needles` in `src`, one per hit.
@@ -618,16 +818,77 @@ fn no_production_code_teaches_through_an_unstamped_door() {
         "premise: both crates were walked",
     );
 
-    let findings: Vec<String> = sources
-        .iter()
-        .flat_map(|(path, src)| scan_for(path, src, UNSTAMPED_TEACHING_CALLS))
-        .collect();
+    let findings = census_mismatches(
+        &sources,
+        UNSTAMPED_TEACHING_CALLS,
+        UNSTAMPED_TEACHING_EXEMPT,
+    );
 
     assert!(
         findings.is_empty(),
         "production code must teach through a door that takes a LearningAdmission; \
          found: {findings:?}",
     );
+}
+
+#[test]
+fn no_production_code_teaches_through_a_fully_ungated_door() {
+    let sources: Vec<(String, String)> = production_sources()
+        .into_iter()
+        .map(|(path, src)| (path, without_inline_test_modules(&src)))
+        .collect();
+
+    let findings = census_mismatches(&sources, UNGATED_TEACHING_CALLS, UNGATED_TEACHING_EXEMPT);
+
+    assert!(
+        findings.is_empty(),
+        "production code must teach through a door that takes a LearningAdmission; \
+         found: {findings:?}",
+    );
+}
+
+#[test]
+fn learning_stamps_are_derived_only_at_their_allowlisted_sites() {
+    let sources = production_sources();
+
+    let findings = census_mismatches(&sources, STAMP_DERIVATION_CALLS, STAMP_DERIVATION_EXEMPT);
+
+    assert!(
+        findings.is_empty(),
+        "a learning admission is minted where work is admitted and carried to \
+         settlement, never rebuilt from the live lifetime; found: {findings:?}",
+    );
+}
+
+/// The test-module cut removes a module's calls and keeps production code
+/// that follows the module.
+#[test]
+fn the_test_module_cut_keeps_production_code_after_an_inline_test_module() {
+    let fixture = "fn early() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() { r.observe(a); }\n}\n\n\
+                   fn late() { r.observe_positive(a); }\n";
+
+    let cut = without_inline_test_modules(fixture);
+
+    assert!(!cut.contains(".observe("), "the module body is cut");
+    assert!(cut.contains("fn late() { r.observe_positive(a); }"));
+}
+
+/// The census counts sites: one more call in an exempt file, or an exemption
+/// whose site is gone, is a mismatch, and the exact count is accepted.
+#[test]
+fn the_census_compares_exact_site_counts() {
+    let exempt = [("f.rs", ".observe(", 1)];
+    let one = vec![("f.rs".to_string(), "a.observe(x);".to_string())];
+    let two = vec![(
+        "f.rs".to_string(),
+        "a.observe(x); b.observe(y);".to_string(),
+    )];
+    let none = vec![("f.rs".to_string(), String::new())];
+
+    assert!(census_mismatches(&one, &[".observe("], &exempt).is_empty());
+    assert_eq!(census_mismatches(&two, &[".observe("], &exempt).len(), 1);
+    assert_eq!(census_mismatches(&none, &[".observe("], &exempt).len(), 1);
+    assert_eq!(census_mismatches(&one, &[".observe("], &[]).len(), 1);
 }
 
 #[test]
@@ -652,13 +913,20 @@ fn learning_admissions_are_minted_only_at_admission_sites() {
 /// the stamped spelling of a door is not mistaken for the unstamped one.
 #[test]
 fn the_admission_scans_match_the_spellings_they_ban() {
-    for needle in UNSTAMPED_TEACHING_CALLS.iter().chain(ADMISSION_MINT_CALLS) {
+    for needle in UNSTAMPED_TEACHING_CALLS
+        .iter()
+        .chain(ADMISSION_MINT_CALLS)
+        .chain(UNGATED_TEACHING_CALLS)
+        .chain(STAMP_DERIVATION_CALLS)
+    {
         let sample = format!("x{needle}a)");
         assert_eq!(scan_for("f.rs", &sample, &[needle]).len(), 1, "{needle}");
     }
-    let stamped = "reg.observe_admitted(a, k, e, n); reg.remove_keyed_admitted(a, s, f, p);";
+    let stamped = "reg.observe_admitted(a, k, e, n); reg.remove_keyed_admitted(a, s, f, p); \
+                   reg.remove_field_verdict_admitted(a, k); reg.observe_positive_admitted(a, k);";
     assert!(
-        scan_for("f.rs", stamped, UNSTAMPED_TEACHING_CALLS).is_empty(),
+        scan_for("f.rs", stamped, UNSTAMPED_TEACHING_CALLS).is_empty()
+            && scan_for("f.rs", stamped, UNGATED_TEACHING_CALLS).is_empty(),
         "a stamped door is not flagged",
     );
 }

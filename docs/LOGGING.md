@@ -559,7 +559,7 @@ value:
 | `refused_level` | Effort rewrites only: the refused effort level, a member of the effort rank (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`) |
 | `chosen_level` | Effort rewrites only: the level written in its place, a member of the same rank |
 | `direction` | Effort rewrites only: `lower` or `higher`, where the chosen level sits relative to the refused one |
-| `member_path` | Member repairs only: the path of the member the client carried and the repair removed, with array indexes left out, sanitized because its segments are names the client chose. On such a line `field_path` is the fixed token `carried_member` and `action` is `field_drop_repair` |
+| `member_path` | Member repairs only: the path of the member the client carried and the repair removed, with array indexes left out, sanitized because its segments are names the client chose. It is a key name, never a value. On such a line `field_path` is the fixed token `carried_member` and `action` is `field_drop_repair`. The member repair runs with `[capability] enabled = false` too, so the field can appear on that line with learning off (`learned=false`) |
 
 The three effort fields are rank tokens, never text read out of the
 rejection. A repair that is neither an effort rewrite nor a member repair

@@ -266,8 +266,7 @@ async fn dispatch_reading_evidence(
                 .await;
             assert!(
                 dispatched.result.is_ok(),
-                "{surface:?}: {:?}",
-                dispatched.result.err()
+                "{surface:?}: the dispatch returned an error"
             );
             let events = dispatched.meta.capability_observations.clone();
             (dispatched.meta, events)
@@ -276,9 +275,9 @@ async fn dispatch_reading_evidence(
             let dispatched = router.stream_with_options(req, RouterOptions::new()).await;
             let mut stream = dispatched
                 .result
-                .unwrap_or_else(|err| panic!("{surface:?}: the stream dispatches: {err:?}"));
+                .unwrap_or_else(|_| panic!("{surface:?}: the stream dispatches"));
             while let Some(item) = stream.next().await {
-                assert!(item.is_ok(), "{surface:?}: {:?}", item.err());
+                assert!(item.is_ok(), "{surface:?}: a stream item is an error");
             }
             let evidence =
                 dispatched.meta.stream_evidence.clone().unwrap_or_else(|| {
@@ -428,7 +427,8 @@ async fn an_unrepaired_disabled_request_with_the_same_reply_verifies_nothing() {
         );
         assert!(
             thinking_observations(&events).is_empty(),
-            "{surface:?}: {events:?}"
+            "{surface:?}: observed capability keys {:?}",
+            observed_keys(&events)
         );
         assert!(resident_thinking(&router).is_empty(), "{surface:?}");
     }
@@ -468,7 +468,8 @@ async fn an_already_adaptive_request_verifies_thinking_only_when_the_reply_shows
             assert_eq!(
                 thinking_observations(&events).len(),
                 usize::from(verifies),
-                "{surface:?} {reply:?}: {events:?}",
+                "{surface:?} {reply:?}: observed capability keys {:?}",
+                observed_keys(&events),
             );
         }
     }
@@ -508,8 +509,7 @@ async fn thinking_the_egress_withheld_earns_no_evidence_from_the_reply() {
         );
         assert!(
             bodies[0].get("thinking").is_none(),
-            "{surface:?}: premise: the egress withheld thinking: {}",
-            bodies[0]["thinking"],
+            "{surface:?}: premise: /thinking is absent from the sent body",
         );
         assert!(
             meta.field_repairs.is_empty(),
@@ -630,7 +630,8 @@ async fn a_failed_repaired_target_lends_its_request_to_no_later_evidence() {
         );
         assert!(
             thinking_observations(&events).is_empty(),
-            "{surface:?}: {events:?}"
+            "{surface:?}: observed capability keys {:?}",
+            observed_keys(&events)
         );
         assert!(resident_thinking(&router).is_empty(), "{surface:?}");
     }
@@ -704,7 +705,8 @@ async fn a_repaired_reply_that_did_not_stop_cleanly_verifies_nothing() {
             );
             assert!(
                 thinking_observations(&events).is_empty(),
-                "{stop_reason} {surface:?}: {events:?}"
+                "{stop_reason} {surface:?}: observed capability keys {:?}",
+                observed_keys(&events)
             );
             assert!(
                 resident_thinking(&router).is_empty(),
@@ -722,9 +724,11 @@ async fn stream_events_ignoring_the_read(
     let dispatched = router
         .stream_with_options(disabled_req(None), RouterOptions::new())
         .await;
-    let mut stream = dispatched.result.expect("the stream dispatches");
+    let mut stream = dispatched
+        .result
+        .unwrap_or_else(|_| panic!("the stream dispatches"));
     while let Some(item) = stream.next().await {
-        assert!(item.is_ok(), "{:?}", item.err());
+        assert!(item.is_ok(), "a stream item is an error");
     }
     let evidence = dispatched
         .meta
@@ -790,7 +794,7 @@ async fn a_structured_output_request_the_egress_dropped_earns_no_suspect() {
             assert_eq!(
                 body.pointer("/output_config/format").is_some(),
                 sent,
-                "{name}: premise: {body}"
+                "{name}: premise: /output_config/format present"
             );
         }
         let structured: Vec<_> = events
@@ -798,7 +802,11 @@ async fn a_structured_output_request_the_egress_dropped_earns_no_suspect() {
             .filter(|event| event.capability_key == routectl_core::capability::STRUCTURED_OUTPUT)
             .collect();
         // The pending first reply and the corroborating second both ride out.
-        assert_eq!(structured.len(), 2 * suspects, "{name}: {structured:?}");
+        assert_eq!(
+            structured.len(),
+            2 * suspects,
+            "{name}: structured-output events"
+        );
         let resident = router
             .learned_capability_snapshot()
             .into_iter()

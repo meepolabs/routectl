@@ -247,7 +247,10 @@ fn the_non_claude_converse_projection_reports_both_controls_withheld() {
 
     assert!(
         bag(&body).get("thinking").is_none() && bag(&body).get("output_config").is_none(),
-        "premise: the projection withheld both: {body}"
+        "bedrock-converse: premise: the projection withheld both; thinking present={}, \
+         output_config present={}",
+        bag(&body).get("thinking").is_some(),
+        bag(&body).get("output_config").is_some(),
     );
     assert_eq!(withheld, [THINKING, STRUCTURED]);
 }
@@ -284,7 +287,10 @@ fn responses_and_gemini_ship_requested_reasoning_and_report_nothing() {
     for (lane, body_of, pointer) in lanes {
         let (body, withheld) = assembled(&thinking(base_req("gemini-2.5-pro")), body_of);
 
-        assert!(body.pointer(pointer).is_some(), "{lane}: premise: {body}");
+        assert!(
+            body.pointer(pointer).is_some(),
+            "{lane}: premise: {pointer} is present"
+        );
         assert!(withheld.is_empty(), "{lane}: {withheld:?}");
     }
 }
@@ -304,7 +310,7 @@ fn a_zero_gemini_thinking_budget_reports_thinking_withheld() {
 
     assert_eq!(
         body["generationConfig"]["thinkingConfig"]["thinkingBudget"], 0,
-        "premise: {body}"
+        "gemini: premise: /generationConfig/thinkingConfig/thinkingBudget is 0"
     );
     assert_eq!(withheld, [THINKING]);
 }
@@ -330,12 +336,12 @@ fn a_dropped_response_format_reports_structured_output_withheld_on_each_anthropi
 
         assert!(
             fields(&dropped).pointer("/output_config/format").is_none(),
-            "{lane}: premise: {dropped}"
+            "{lane}: premise: /output_config/format is absent"
         );
         assert_eq!(withheld, [STRUCTURED], "{lane}");
         assert!(
             fields(&sent).pointer("/output_config/format").is_some(),
-            "{lane}: premise: {sent}"
+            "{lane}: premise: /output_config/format is present"
         );
         assert!(control.is_empty(), "{lane}: {control:?}");
     }
@@ -390,7 +396,7 @@ fn a_gemini_body_without_the_requested_format_reports_structured_output_withheld
         dropped
             .pointer("/generationConfig/responseMimeType")
             .is_none(),
-        "premise: {dropped}"
+        "gemini: premise: /generationConfig/responseMimeType is absent"
     );
     assert_eq!(withheld, [STRUCTURED]);
     assert_eq!(

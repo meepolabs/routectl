@@ -501,8 +501,7 @@ fn a_disabled_repair_warns_the_repair_and_outcome_without_claiming_learning() {
                     .fields
                     .iter()
                     .all(|(_, value)| !value.contains(refusal_text) && !value.contains("hello")),
-            "no event carries request or refusal content: {}",
-            event.message,
+            "an event carries prohibited request or refusal content",
         );
     }
 }

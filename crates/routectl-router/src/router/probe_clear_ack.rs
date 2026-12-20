@@ -62,11 +62,15 @@ pub trait ProbeClearAcknowledgement: Send + Sync {
     /// returned future must do its work only when polled; the caller polls it
     /// after releasing the guard.
     ///
-    /// The default admits by deferring to [`Self::acknowledge_clear`], whose
-    /// future does nothing until polled, so the decision point is the guard
-    /// and the write is submitted only afterwards. An implementation whose
-    /// writer admits synchronously should override this so that the writer
-    /// takes the row at the decision point itself.
+    /// The default exists for compatibility only. It defers to
+    /// [`Self::acknowledge_clear`] and does not make the writer's admission
+    /// atomic with the decision: the row is submitted only when the returned
+    /// future is first polled, after the guard is released. It is correct only
+    /// while `acknowledge_clear` does no work before returning its future,
+    /// which this trait cannot enforce. An implementation whose
+    /// `acknowledge_clear` can do any work before returning its future must
+    /// override this method with a synchronous admission that neither blocks
+    /// nor re-enters the router or its registry.
     fn admit_clear(
         &self,
         cleared: CapabilityClearedEvent,

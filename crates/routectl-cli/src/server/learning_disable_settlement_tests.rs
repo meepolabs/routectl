@@ -604,8 +604,13 @@ async fn stream_run(mid: MidStream) -> (usize, Vec<(String, String, String)>) {
         carrier.is_some(),
         "premise: the enabled router hands out a carrier"
     );
-    let mut body = dispatched.result.expect("the stream opens");
-    body.next().await.expect("first chunk").expect("ok chunk");
+    let mut body = dispatched
+        .result
+        .unwrap_or_else(|_| panic!("the stream opens"));
+    assert!(
+        body.next().await.expect("first chunk").is_ok(),
+        "the first chunk is an error"
+    );
     match mid {
         MidStream::EnabledReload => publish(true, &mut current).await,
         MidStream::DisableThenEnable => {
@@ -619,7 +624,7 @@ async fn stream_run(mid: MidStream) -> (usize, Vec<(String, String, String)>) {
     );
     gate_tx.send(()).expect("the stream is still gated");
     while let Some(item) = body.next().await {
-        item.expect("ok chunk");
+        assert!(item.is_ok(), "a stream item is an error");
     }
     drop(admitting);
     let mut slot = crate::handlers::stream_evidence_settle::StreamEvidenceSlot::new(
