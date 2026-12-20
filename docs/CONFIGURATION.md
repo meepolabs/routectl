@@ -4398,9 +4398,15 @@ inferred_window_hours = 1
 essential = []
 ```
 
-- **`enabled`** (bool, default true) -- the master switch. When off, any
-  learned entries stay resident but inert: both the learn path and the
-  act path are skipped.
+- **`enabled`** (bool, default true) -- the master switch. When off,
+  learned entries stay resident but inert: nothing is learned, refreshed or
+  cleared, and no learned verdict or limit is applied before sending. A
+  request the upstream rejects for a field it can attribute is still repaired
+  once on the same target, within the usual per-request repair limit; the
+  repair shows in the request log and usage row and is not remembered, so the
+  next such request is repaired again. Turning learning off also stops work
+  admitted earlier from teaching when it finishes, even if learning is turned
+  back on before then; writes already accepted by the usage writer still land.
 - **`decay_hours`** (u64, default 48) -- how long a learned negative acts
   before it lapses into a single re-probe. A field negative a free token
   count re-checks (on a lane that has such a count) does not lapse at that
@@ -5747,7 +5753,9 @@ Two structured panels render after the sections:
   and evidence source, `overrode_layer` (the next layer below the deciding
   one that had an opinion, or null), the routing action dispatch takes
   (`drop` / `route_away` / `strip` / `withhold` / `reprobe` / `allow` /
-  `none`), the learned entry's first-seen / last-seen / expiry times, its
+  `none`; for a learned output ceiling, `route_away` describes the stored
+  fact: a request whose explicit limit is at or below that ceiling keeps the
+  target in its place), the learned entry's first-seen / last-seen / expiry times, its
   age, a staleness flag, and `value`: the value the learned verdict applies
   (`shape:<v>` / `ceiling:<n>`), null when no learned entry backs the cell or
   its verdict writes none (a drop, a catalog key). The text grid ends each

@@ -2485,6 +2485,9 @@ de-prioritizes a target. The LEVEL distinguishes the two outcomes:
   learned negative -- possibly a mislearn -- actually changes which target
   serves traffic.
 
+A learned `max_tokens` output ceiling emits no `route_away` for a request
+whose explicit limit is at or below that ceiling: the target keeps its place.
+
 | Field | Type | Meaning |
 |---|---|---|
 | `event` | string | Always `route_away`. |
