@@ -581,9 +581,9 @@ struct RouterMetrics {
     /// Bumped when a probe outcome is settled as a same-capability
     /// rejection (later act / learn wiring).
     probe_failures_total: AtomicU64,
-    /// Reloads that crossed a capability revision boundary. Stays 0 while
-    /// the ledger revision stamps are frozen; bumped by
-    /// `carry_over_learned_from`.
+    /// Reloads that crossed a capability revision boundary. The ledger
+    /// revision stamps are frozen, so no reload crosses one: nothing bumps
+    /// this, and the snapshot reports it as 0.
     invalidations_total: AtomicU64,
     /// Requests whose chain survived only via the de-prioritized learned
     /// tail (soft-drop). Bumped by the dispatch path when the tail is
@@ -823,10 +823,6 @@ impl RouterMetrics {
 
     fn incr_probe_failures(&self) {
         self.probe_failures_total.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn incr_invalidations(&self) {
-        self.invalidations_total.fetch_add(1, Ordering::Relaxed);
     }
 
     fn incr_d17_tail(&self) {
@@ -2605,9 +2601,8 @@ impl Router {
     ///
     /// Call this BEFORE `carry_over_learned_from` at every reload site: any
     /// counter that call bumps must land on the shared storage, not a value
-    /// this Router is about to discard. (`invalidations_total` stays 0 while
-    /// the ledger revision stamps are frozen; the learned registry is attached
-    /// across every reload.)
+    /// this Router is about to discard. (Nothing bumps `invalidations_total`;
+    /// the learned registry is attached across every reload.)
     ///
     /// The wire-check params ride along by value: the sampler they drive is
     /// shared here, and they were resolved once at boot, so a rebuild keeps
@@ -2799,10 +2794,9 @@ impl Router {
     /// Carry the previous Router's learned-capability registry into this
     /// freshly-built Router during a hot-reload.
     ///
-    /// The catalog version and overlay revision are frozen constants, so both
-    /// are always unchanged across a reload and the revision-changed arm below
-    /// is unreachable while they stay frozen. No key is catalog-scoped either,
-    /// so even that arm's boundary prune would remove nothing.
+    /// The catalog version and overlay revision are frozen constants, so a
+    /// reload never crosses a revision boundary: retuning, the owner sweep and
+    /// override expiry always run here.
     ///
     /// Every entry rides across at full fidelity (decay windows, backoff
     /// counters intact) so a config-only reload does not un-learn a valid
@@ -2826,20 +2820,14 @@ impl Router {
     /// reads. Named here rather than split into a second public call, which
     /// would widen the surface for a sequence no caller may vary.
     pub fn carry_over_learned_from(&mut self, previous: &Self) {
-        let catalog_changed = self.catalog_version() != previous.catalog_version();
-        let overlay_changed = self.overlay_revision() != previous.overlay_revision();
-
         // ATTACH to the outgoing registry rather than importing into this
         // Router's own. One store spans generations, so a request still in
         // flight on the pre-swap Router writes where the published Router
         // reads. An import into a fresh registry would satisfy every
         // value-equality check and silently drop those writes.
         //
-        // Nothing is copied here, and the only removal is the owner sweep,
-        // which runs here only on a config-only reload. On a revision change
-        // the boundary transition (`advance_generation` + the no-op
-        // `prune_catalog_scoped`) runs only after the boundary batch is
-        // durable.
+        // Nothing is copied here, and the only removal is the owner sweep
+        // below.
         self.learned_capabilities = Arc::clone(&previous.learned_capabilities);
         // The facade holds its own Arc; rebuilt on the shared registry, with
         // the in-flight single-flight admissions carried across so an
@@ -2874,34 +2862,9 @@ impl Router {
             std::sync::atomic::AtomicU64::new(self.learned_capabilities.generation());
         self.learning_lifetime =
             std::sync::atomic::AtomicU64::new(self.learned_capabilities.learning_lifetime());
-        if catalog_changed || overlay_changed {
-            // Unreachable while the revision stamps are frozen.
-            //
-            // Retuning AND the owner sweep are DEFERRED to the boundary commit.
-            // A revision-changing reload may still fail or be abandoned, and the
-            // previous router stays live in that case -- applying the new tempo
-            // now would leave it running under settings from a reload that never
-            // took effect, and sweeping now would remove entries it still owns.
-            // The boundary's commit arm calls `apply_capability_tuning` and
-            // `sweep_unowned_learned_entries`; the cut leaves unowned entries out
-            // of the restatement.
-            self.metrics.incr_invalidations();
-            tracing::warn!(
-                event = "invalidation",
-                catalog_changed,
-                overlay_changed,
-                previous_catalog_version = previous.catalog_version(),
-                catalog_version = self.catalog_version(),
-                previous_overlay_revision = previous.overlay_revision(),
-                overlay_revision = self.overlay_revision(),
-                "catalog/overlay changed across reload; catalog-scoped learned capabilities \
-                 are evicted at the replay boundary",
-            );
-            return;
-        }
-        // No boundary is involved on a config-only reload (the revision did not
-        // move), so the reload IS the publication: the tuning applies and the
-        // owner sweep runs now.
+        // The revision stamps are frozen, so no boundary is involved and the
+        // reload IS the publication: the tuning applies and the owner sweep
+        // runs now.
         self.apply_capability_tuning();
         self.sweep_unowned_learned_entries();
         self.expire_learned_on_override_change(previous);
