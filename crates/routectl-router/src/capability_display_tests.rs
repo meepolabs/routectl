@@ -522,3 +522,80 @@ mod registry_sequence {
         );
     }
 }
+
+mod labels {
+    use routectl_core::capability::WELL_KNOWN_CAPABILITY_KEYS;
+
+    use super::capability_label;
+    use crate::beta_capability::beta_capability_key;
+    use crate::field_capability::field_capability_key;
+
+    fn is_ascii_sentence_case(label: &str) -> bool {
+        let mut chars = label.chars();
+        label.is_ascii()
+            && chars.next().is_some_and(|c| c.is_ascii_uppercase())
+            && chars.all(|c| !c.is_ascii_uppercase())
+    }
+
+    /// The key with its underscores spaced and the namespace prefix kept:
+    /// the form a surface showed before any label existed.
+    fn spaced(key: &str) -> String {
+        key.replace('_', " ")
+    }
+
+    #[test]
+    fn the_max_tokens_field_key_reads_output_limit() {
+        // Arrange
+        let key = field_capability_key("max_tokens").expect("a qualified path");
+
+        // Act
+        let label = capability_label(&key);
+
+        // Assert
+        assert_eq!(label, "Output limit");
+    }
+
+    #[test]
+    fn every_well_known_key_has_an_approved_sentence_case_label() {
+        for key in WELL_KNOWN_CAPABILITY_KEYS {
+            let label = capability_label(key);
+            assert_ne!(label, spaced(key), "{key} has no approved label");
+            assert!(is_ascii_sentence_case(&label), "{key} -> {label:?}");
+        }
+    }
+
+    #[test]
+    fn approved_labels_are_distinct_across_well_known_keys() {
+        let mut labels: Vec<String> = WELL_KNOWN_CAPABILITY_KEYS
+            .iter()
+            .map(|key| capability_label(key))
+            .collect();
+        labels.sort();
+        labels.dedup();
+        assert_eq!(labels.len(), WELL_KNOWN_CAPABILITY_KEYS.len());
+    }
+
+    #[test]
+    fn a_key_without_an_approved_label_keeps_the_spaced_fallback() {
+        let unmapped_field = field_capability_key("response_format").expect("a qualified path");
+        let unmapped_effort =
+            field_capability_key("output_config.effort.ultra_high").expect("a qualified path");
+        let beta = beta_capability_key("token_efficient-tools-2025-02-19").expect("a flag");
+        let cases = [
+            ("unknown bare key", "next_gen_tool".to_string()),
+            ("unmapped field key", unmapped_field),
+            ("unmapped effort level", unmapped_effort),
+            ("beta flag key", beta),
+        ];
+        for (name, key) in cases {
+            assert_eq!(capability_label(&key), spaced(&key), "{name}");
+        }
+        assert_eq!(capability_label("next_gen_tool"), "next gen tool");
+    }
+
+    #[test]
+    fn a_closed_table_path_outside_the_field_namespace_is_not_labelled() {
+        // A bare path is not a field key; only the minted key earns the label.
+        assert_eq!(capability_label("max_tokens"), "max tokens");
+    }
+}

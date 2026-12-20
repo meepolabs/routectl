@@ -2416,3 +2416,41 @@ async fn a_responses_summary_display_the_upstream_refuses_is_dropped_and_the_ret
         Some(json!({"reasoning": {"summary": "auto"}}))
     );
 }
+
+/// Every closed-table path, and the effort path its ranked rows fold into,
+/// names its capability in plain words rather than echoing the key back. A
+/// row added without a label falls through to the spaced key, which still
+/// carries the path's dots and fails here.
+#[test]
+fn every_closed_table_path_has_a_plain_capability_label() {
+    // Arrange
+    let effort_path = super::FIELD_REPAIRS
+        .iter()
+        .find_map(|row| match row.surface {
+            super::FieldSurface::Effort(level) => row.path.strip_suffix(level),
+            _ => None,
+        })
+        .and_then(|prefix| prefix.strip_suffix('.'))
+        .expect("the table has a ranked effort row");
+    let paths: Vec<&str> = super::FIELD_REPAIRS
+        .iter()
+        .map(|row| row.path)
+        .chain([effort_path])
+        .collect();
+
+    for path in paths {
+        let key = crate::field_capability::field_capability_key(path).expect("a qualified path");
+
+        // Act
+        let label = crate::capability_label(&key);
+
+        // Assert
+        assert!(!label.is_empty(), "{path}");
+        assert_ne!(label, key, "{path}");
+        assert!(
+            !label.contains(['_', ':', '.']),
+            "{path} -> {label:?} reads as a key"
+        );
+        assert!(label.is_ascii(), "{path} -> {label:?}");
+    }
+}

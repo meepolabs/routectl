@@ -93,7 +93,7 @@ pub use capability_detect::{CapabilityObservation, DetectorContext, ObservationD
 pub use capability_display::{
     EVIDENCE_ADVISORY, EVIDENCE_AUTHORITATIVE, EVIDENCE_PENDING, EVIDENCE_VERIFIED,
     FORCED_SUPPORTED, FORCED_UNSUPPORTED, SOURCE_LIVE, SOURCE_OVERRIDE, SOURCE_PIN, SOURCE_PROBE,
-    SOURCE_REPRESENTABILITY, SOURCE_SEED, VERDICT_MIXED, VERDICT_UNREPRESENTABLE,
+    SOURCE_REPRESENTABILITY, SOURCE_SEED, VERDICT_MIXED, VERDICT_UNREPRESENTABLE, capability_label,
 };
 pub use capability_matcher::resolve_requested_capability;
 pub use capability_precedence::{
