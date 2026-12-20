@@ -4402,7 +4402,7 @@ essential = []
   learned entries stay resident but inert: nothing is learned, refreshed or
   cleared, and no learned verdict or limit is applied before sending. A
   request the upstream rejects for a field it can attribute is still repaired
-  once on the same target, within the usual per-request repair limit; the
+  on the same target, within the usual per-request repair limit; the
   repair shows in the request log and usage row and is not remembered, so the
   next such request is repaired again. Turning learning off also stops work
   admitted earlier from teaching when it finishes, even if learning is turned

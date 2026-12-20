@@ -25,9 +25,9 @@ use super::{Dispatched, Router, RouterOptions};
 use crate::config::Config;
 use crate::field_canary::CanaryStateSnapshot;
 use crate::field_verdict::{FieldAdmission, FieldVerdictKey};
-use crate::learned_capability::{
-    EntryVerdict, ExportedEntry, LearnedRegistryEntry, RoutingDecision,
-};
+#[cfg(feature = "bedrock")]
+use crate::learned_capability::RoutingDecision;
+use crate::learned_capability::{EntryVerdict, ExportedEntry, LearnedRegistryEntry};
 
 const ANTHROPIC_KIND: &str = "anthropic-api";
 const ANTHROPIC_BASE: &str = "https://seat0.example.test";
@@ -70,6 +70,7 @@ auth = "aws-sigv4"
 const MODEL: &str = "m0";
 const LANE: &str = "p0#wire-0";
 const BEDROCK_WIRE: &str = "anthropic.wire-model";
+#[cfg(feature = "bedrock")]
 const BEDROCK_LANE: &str = "p0#anthropic.wire-model";
 
 /// A grounded Drop row on the anthropic lane, refused as a field.
@@ -77,6 +78,7 @@ const DROP_PATH: &str = "temperature";
 const EFFORT_PATH: &str = "output_config.effort.high";
 const THINKING_TYPE_PATH: &str = "thinking.type.adaptive";
 const CEILING_PATH: &str = "max_tokens";
+#[cfg(feature = "bedrock")]
 const FLAG: &str = "zz-flag-a";
 
 const FIELD_REJECT_BODY: &str = r#"{"error":{"type":"invalid_request_error","message":"temperature: Input should be less than or equal to 1"}}"#;
@@ -169,6 +171,7 @@ fn plant_field(router: &Router, path: &str, expires_at: Instant) {
     )]);
 }
 
+#[cfg(feature = "bedrock")]
 fn plant_lapsed_beta(router: &Router) {
     let past = Instant::now()
         .checked_sub(Duration::from_secs(1))
@@ -181,6 +184,7 @@ fn plant_lapsed_beta(router: &Router) {
     )]);
 }
 
+#[cfg(feature = "bedrock")]
 fn flag_key() -> String {
     crate::beta_capability::beta_capability_key(FLAG).expect("the fixture flag is well formed")
 }

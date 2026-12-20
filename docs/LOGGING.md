@@ -513,6 +513,16 @@ sanitized `state_key` and `capability_key` fields as the settling lines
 -- no additional detail, since a refusal is definitionally a no-op on
 the registry.
 
+Two more DEBUG lines from the same target
+(`routectl_router::learned_replay`), with the same two fields, report a
+settlement refused because learning is CLOSED for it:
+`"replay_learn_closed"` (a commit) and `"replay_clear_closed"` (a clear).
+Closed means `[capability] enabled = false` was published after this
+carry was admitted. The refusal stands even if learning is turned back
+on before the carry settles: only work admitted after the re-enable may
+teach. Nothing is learned or cleared, no verdict event is produced, and
+the carry's in-flight slot is released.
+
 ### Envelope-field repair WARN
 
 When an upstream rejects a request by naming a WIRE FIELD PATH the router
@@ -588,6 +598,31 @@ lease), and `"field_verdict_commit_exhausted"` /
 exhausted). All six carry only the same sanitized `state_key` and
 `capability_key` fields as the settling lines -- no additional detail,
 since a refusal is definitionally a no-op on the registry.
+
+Two more DEBUG lines from the same target
+(`routectl_router::field_verdict`), with the same two fields, report a
+commit or clear refused because learning is CLOSED for it:
+`"field_verdict_commit_closed"` and `"field_verdict_clear_closed"`.
+Closed means `[capability] enabled = false` was published after the
+request that would settle the verdict was admitted. The refusal stands
+even if learning is turned back on before the request settles: only
+work admitted after the re-enable may teach. Nothing is learned or
+cleared and no verdict event is produced. The request itself is still
+served, and a repair's single-flight slot, when it holds one, is
+released.
+
+A re-verification canary settles through the same registry and logs its
+own refusals at DEBUG from `routectl_router::field_verdict`, with the same
+sanitized `state_key` and `capability_key` fields:
+`"field_canary_confirmation_closed"` (the canary's repaired retry would
+have re-confirmed the verdict) and `"field_canary_disproof_closed"` (its
+unrepaired request was accepted and would have cleared the verdict).
+Closed has the same meaning as above, counted from when the canary was
+admitted, and likewise survives a re-enable. Neither settles anything:
+the verdict is not refreshed or cleared, pre-flight is not suspended,
+nothing is charged to the disproved-request count, and the canary's
+cadence and last outcome stay as they were. The claim is released, so a
+later canary may claim the identity.
 
 Four counters ride the router metrics snapshot (DEBUG, target
 `routectl_router::router::metrics`) so the arm is answerable without a
@@ -2183,9 +2218,13 @@ signal its condition produces:
 
 A re-check that clears a negative logs `"probe_clear"` at INFO from
 `routectl_router::router::probe_lifecycle` (sanitized `state_key`,
-`capability_key`). Two DEBUG lines explain a re-check that did not clear:
-`"probe_clear_stale"` (the negative moved while the probe was in flight) and
-`"probe_clear_not_durable"` (the clear was not acknowledged durable). The
+`capability_key`). Three DEBUG lines from the same target, each carrying only
+`capability_key`, explain a re-check that did not clear: `"probe_clear_stale"`
+(the negative moved while the probe was in flight), `"probe_clear_not_durable"`
+(the clear was not acknowledged durable), and `"probe_clear_learning_closed"`
+(the re-check was accepted, but `[capability] enabled = false` was published
+after the probe was dispatched, so nothing was cleared and no clear was queued;
+this holds even if learning was turned back on meanwhile). The
 daemon's acknowledgement (`routectl_cli::server::probe_clear_ack`) says why at
 DEBUG with a closed `outcome` token (`write_failed`, `superseded_by_boundary`,
 `superseded_by_purge`) for a clear it refused at admission or whose write did not
@@ -2434,6 +2473,24 @@ INFO routectl_router::learned_capability event=expire_probe
   state_key=anthropic#claude-sonnet-4-5 capability_key=web_search signal_tier=self-identifying
   "lapsed learned negative admitted for its single re-probe"
 ```
+
+#### Refused re-probe settlements (DEBUG)
+
+The request carrying an admitted re-probe settles it when the target
+answers: a success clears the negative, the same capability rejection
+extends it, and anything else only frees the re-probe slot. Two DEBUG
+lines report a settlement that was refused instead:
+
+| `event` | Module target | Meaning |
+|---|---|---|
+| `probe_settlement_stale` | `routectl_router::router::runtime_gate` / `routectl_router::router::count_tokens` / `routectl_router::router::beta_report_learn` | The settlement was refused because its admission predates the live capability generation (a reload landed while the request was out). Nothing was recorded. From `beta_report_learn` (an accepted beta re-probe, `attempted_outcome=beta_accepted`) it also covers every other refusal of that write, the learning-closed one included |
+| `probe_settlement_closed` | `routectl_router::router::runtime_gate` | The settlement was refused because learning is CLOSED for it: `[capability] enabled = false` was published after the re-probe was admitted. The refusal stands even if learning was turned back on before the request settled; only work admitted after the re-enable may teach. Nothing was cleared or extended, and the re-probe slot is released so a later request can re-probe. Only a success or a same-capability settlement can be refused this way, since freeing the slot teaches nothing |
+
+Both carry the sanitized `state_key` of the dispatch target, the
+normalized `capability_key`, and `attempted_outcome`, the settlement that
+was refused (`success`, `same_capability`, `other_error`, or
+`beta_accepted`). The lines from `runtime_gate` and `count_tokens` also
+carry `surface` (`complete`, `stream`, or `count_tokens`).
 
 ### `evict` (WARN)
 
