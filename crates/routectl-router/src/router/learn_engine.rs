@@ -444,6 +444,10 @@ pub(super) struct AttemptLearning<'a> {
     /// Whether the last rejection was laid to the request's defective
     /// transcript, which no learner may read.
     transcript_rejection: bool,
+    /// The learning permission taken when this target's work began, or `None`
+    /// with learning disabled. Its origin orders the attempt's response
+    /// evidence against whatever the registry learned while it was in flight.
+    admission: Option<crate::learned_capability::LearningAdmission>,
 }
 
 impl<'a> AttemptLearning<'a> {
@@ -475,6 +479,7 @@ impl<'a> AttemptLearning<'a> {
             pending_capability: None,
             revert: TargetRevert::default(),
             transcript_rejection: false,
+            admission: router.learning_admission(),
         }
     }
 
@@ -794,7 +799,8 @@ impl<'a> AttemptLearning<'a> {
         if self.count_surface {
             return None;
         }
-        self.router.evidence_scope(req, sent, target, untranslated)
+        self.router
+            .evidence_scope_under(self.admission?, req, sent, target, untranslated)
     }
 }
 

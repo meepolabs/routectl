@@ -13,12 +13,14 @@
 //! sweeps, override expiry, boundary restatement and rebuild are not learning
 //! and keep their ungated or generation-only doors.
 
+use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use super::{
-    AcceptedBetaEvidence, ClaimRelease, GenerationOutcome, Intent, LearnGate, LearnKey,
-    LearnTarget, LearnedCapabilityRegistry, NegativeEvidence, ObserveOutcome, PositiveEvidence,
-    PositiveOutcome, ProbeClaimId, ProbeOutcome,
+    AcceptedBetaEvidence, ClaimRelease, EntryVerdict, GenerationOutcome, Intent, LearnEvidence,
+    LearnGate, LearnKey, LearnTarget, LearnedCapabilityRegistry, LearnedEntry, NegativeEvidence,
+    ObserveOutcome, PositiveEvidence, PositiveOrder, PositiveOutcome, ProbeClaimId, ProbeOutcome,
+    RegistryKey,
 };
 use crate::field_verdict::FieldVerdictKey;
 use routectl_core::capability::EvidenceSource;
@@ -39,24 +41,33 @@ pub struct LearningAdmission {
     generation: u64,
     /// The learning lifetime the admitting router was published at.
     lifetime: u64,
+    /// The highest incarnation allocated when the stamp was minted. A resident
+    /// entry stamped at or below it was already there when the work started;
+    /// one stamped above it changed while the work was in flight.
+    origin: u64,
 }
 
 impl LearningAdmission {
-    /// A stamp at `generation` and `lifetime`.
+    /// A stamp at `generation` and `lifetime` with origin zero: it orders
+    /// itself before every stamped mutation, so it never supersedes one.
     pub(crate) const fn new(generation: u64, lifetime: u64) -> Self {
+        Self::at_origin(generation, lifetime, 0)
+    }
+
+    /// A stamp at `generation` and `lifetime`, taken when the incarnation
+    /// high-water mark was `origin`.
+    pub(crate) const fn at_origin(generation: u64, lifetime: u64, origin: u64) -> Self {
         Self {
             generation,
             lifetime,
+            origin,
         }
     }
 
     /// A stamp whose lifetime is never current: every teaching operation it
     /// presents is refused, and a probe settlement under it only releases.
     pub(crate) const fn closed(generation: u64) -> Self {
-        Self {
-            generation,
-            lifetime: CLOSED_LIFETIME,
-        }
+        Self::new(generation, CLOSED_LIFETIME)
     }
 
     /// The generation the stamp presents to the generation barrier.
@@ -67,6 +78,35 @@ impl LearningAdmission {
     /// The learning lifetime the stamp was taken in.
     pub(crate) const fn lifetime(self) -> u64 {
         self.lifetime
+    }
+
+    /// The incarnation high-water mark the stamp was taken at.
+    pub(crate) const fn origin(self) -> u64 {
+        self.origin
+    }
+}
+
+/// A negative observation whose outcome also says whether the key holds a
+/// learned negative afterwards.
+#[derive(Debug, Clone, Copy)]
+struct ReportingNegative<'a>(NegativeEvidence<'a>);
+
+impl LearnEvidence for ReportingNegative<'_> {
+    type Outcome = (ObserveOutcome, bool);
+
+    fn apply(
+        self,
+        registry: &LearnedCapabilityRegistry,
+        entries: &mut BTreeMap<RegistryKey, LearnedEntry>,
+        leased: &HashSet<RegistryKey>,
+        key: &RegistryKey,
+        now: Instant,
+    ) -> (ObserveOutcome, bool) {
+        let outcome = self.0.apply(registry, entries, leased, key, now);
+        let negative = entries
+            .get(key)
+            .is_some_and(|entry| entry.verdict == EntryVerdict::Negative);
+        (outcome, negative)
     }
 }
 
@@ -84,11 +124,23 @@ impl LearnedCapabilityRegistry {
         *self.learning_lifetime.read()
     }
 
-    /// A stamp at the current generation and learning lifetime, for tests that
-    /// drive a facade directly without a Router to mint one.
+    /// The highest incarnation allocated so far. Read where work is admitted,
+    /// it orders that work after every mutation already stamped and before
+    /// every one stamped later, without reference to wall time.
+    pub(crate) fn incarnation_high_water(&self) -> u64 {
+        *self.next_incarnation.read()
+    }
+
+    /// A stamp at the current generation, learning lifetime and incarnation
+    /// high-water mark, for tests that drive a facade directly without a
+    /// Router to mint one.
     #[cfg(test)]
     pub(crate) fn current_admission_for_tests(&self) -> LearningAdmission {
-        LearningAdmission::new(self.generation(), self.learning_lifetime())
+        LearningAdmission::at_origin(
+            self.generation(),
+            self.learning_lifetime(),
+            self.incarnation_high_water(),
+        )
     }
 
     /// Close the current learning lifetime and return the new one.
@@ -118,6 +170,24 @@ impl LearnedCapabilityRegistry {
         now: Instant,
     ) -> Result<GenerationOutcome<ObserveOutcome>, LearningClosed> {
         let gate = LearnGate::Admitted(admission);
+        Ok(self
+            .learn_checked(gate, LearnTarget::Screened(key), evidence, now)?
+            .map_value(|(outcome, _)| outcome))
+    }
+
+    /// [`Self::observe_admitted`] that also reports whether the key holds a
+    /// learned negative once the observation is applied, read under the same
+    /// guard. A pending outcome with no resident negative stored nothing: an
+    /// inferred absence on a verified entry is dropped, not recorded.
+    pub(crate) fn observe_reporting_admitted(
+        &self,
+        admission: LearningAdmission,
+        key: LearnKey<'_>,
+        evidence: NegativeEvidence<'_>,
+        now: Instant,
+    ) -> Result<GenerationOutcome<(ObserveOutcome, bool)>, LearningClosed> {
+        let gate = LearnGate::Admitted(admission);
+        let evidence = ReportingNegative(evidence);
         Ok(self
             .learn_checked(gate, LearnTarget::Screened(key), evidence, now)?
             .map_value(|(outcome, _)| outcome))
@@ -165,6 +235,7 @@ impl LearnedCapabilityRegistry {
         let evidence = PositiveEvidence {
             source,
             evidence_class,
+            order: PositiveOrder::After(admission.origin()),
         };
         let gate = LearnGate::Admitted(admission);
         Ok(self

@@ -297,10 +297,12 @@ fn scenario_b_forced_search_absent_acts_f3_yet_routing_stays_allow() {
         &mut meta1,
         now,
     );
-    assert!(
-        meta1.capability_observations.is_empty(),
-        "a first inferred observation must not act",
+    assert_eq!(
+        meta1.capability_observations.len(),
+        1,
+        "a first inferred observation rides out once for persistence",
     );
+    assert_eq!(router.metrics.f3_suspect_total(), 0, "and does not act");
     let mut meta2 = DispatchMeta::for_alias("m1");
     router.observe_capabilities(
         &req,

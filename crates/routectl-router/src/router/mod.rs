@@ -2940,10 +2940,11 @@ impl Router {
         &self,
     ) -> Option<crate::learned_capability::LearningAdmission> {
         self.config.capability.enabled.then(|| {
-            crate::learned_capability::LearningAdmission::new(
+            crate::learned_capability::LearningAdmission::at_origin(
                 self.registry_generation(),
                 self.learning_lifetime
                     .load(std::sync::atomic::Ordering::Acquire),
+                self.learned_capabilities.incarnation_high_water(),
             )
         })
     }
@@ -2955,7 +2956,11 @@ impl Router {
         generation: u64,
     ) -> Option<crate::learned_capability::LearningAdmission> {
         self.learning_admission().map(|admission| {
-            crate::learned_capability::LearningAdmission::new(generation, admission.lifetime())
+            crate::learned_capability::LearningAdmission::at_origin(
+                generation,
+                admission.lifetime(),
+                admission.origin(),
+            )
         })
     }
 

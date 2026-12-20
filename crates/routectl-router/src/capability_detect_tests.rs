@@ -189,18 +189,41 @@ fn structured_output_verified_when_required_keys_present() {
     );
 }
 
+/// A schema with no declared required keys gives a parseable body nothing to
+/// check: parsing alone does not show the upstream enforced the schema, so it
+/// is neither a verification nor a suspicion.
 #[test]
-fn structured_output_verified_with_no_declared_required_keys() {
+fn structured_output_parseable_body_with_no_declared_required_keys_is_no_evidence() {
+    for (row, body) in [
+        ("object", "{\"anything\": 1}"),
+        ("array", "[1, 2]"),
+        ("scalar", "42"),
+    ] {
+        let resp = chat_response(json!({
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": body},
+                "finish_reason": "stop"
+            }]
+        }));
+        assert!(detect(&strict_ctx(&[]), &resp).is_empty(), "{row}");
+    }
+}
+
+/// Prose under a schema with no declared required keys is still a suspected
+/// absence: the no-key rule withholds only the parse-alone verification.
+#[test]
+fn structured_output_prose_with_no_declared_required_keys_is_still_suspect() {
     let resp = chat_response(json!({
         "choices": [{
             "index": 0,
-            "message": {"role": "assistant", "content": "{\"anything\": 1}"},
+            "message": {"role": "assistant", "content": "The answer is x."},
             "finish_reason": "stop"
         }]
     }));
     assert_eq!(
         detect(&strict_ctx(&[]), &resp),
-        vec![verified_obs(STRUCTURED_OUTPUT, SCHEMA_PARSE)]
+        vec![suspect_obs(STRUCTURED_OUTPUT, SCHEMA_MISMATCH)]
     );
 }
 

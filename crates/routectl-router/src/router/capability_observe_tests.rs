@@ -578,21 +578,47 @@ fn forced_search_absent_is_f3_and_needs_corroboration() {
     let resp = clean_response(assistant_text("no search happened"), None);
     let now = Instant::now();
 
-    // Act 1 -- a single inferred observation is pending, not acting.
+    // Act 1 -- a single inferred observation is pending, not acting: it rides
+    // out once for persistence, with no WARN and no metric.
     let mut meta1 = DispatchMeta::for_alias("m1");
-    router.observe_capabilities(
-        &req,
-        &resp,
-        &target,
-        &UntranslatedCapabilities::default(),
-        &mut meta1,
-        now,
+    let first_events = capture_events(|| {
+        router.observe_capabilities(
+            &req,
+            &resp,
+            &target,
+            &UntranslatedCapabilities::default(),
+            &mut meta1,
+            now,
+        )
+    });
+    assert_eq!(
+        meta1
+            .capability_observations
+            .iter()
+            .map(|ev| (ev.direction, ev.signal_tier, ev.incarnation > 0))
+            .collect::<Vec<_>>(),
+        vec![(
+            ObservationDirection::SuspectAbsence,
+            SignalTier::Inferred,
+            true
+        )],
+        "a first inferred observation persists once"
     );
     assert!(
-        meta1.capability_observations.is_empty(),
-        "a first inferred observation must not act"
+        observe_warns(&first_events).is_empty(),
+        "a pending observation does not warn"
     );
     assert_eq!(router.metrics.f3_suspect_total(), 0);
+    assert_eq!(
+        router.learned_capabilities.acting_negative_for(
+            &meta1.capability_observations[0].state_key,
+            WEB_SEARCH,
+            &meta1.capability_observations[0].provider_kind,
+            now,
+        ),
+        crate::learned_capability::RoutingDecision::Allow,
+        "a pending observation routes nothing",
+    );
 
     // Act 2 -- a second (corroborating) observation within the window acts.
     let mut meta2 = DispatchMeta::for_alias("m1");
@@ -710,8 +736,10 @@ fn schema_mismatch_body_is_f3_suspect() {
         now,
     );
 
-    // Assert: a single acting F3 suspect on the second observation.
-    assert_eq!(meta.capability_observations.len(), 1);
+    // Assert: the pending first observation and the acting second each ride
+    // out once; only the second counts.
+    assert_eq!(meta.capability_observations.len(), 2);
+    assert_eq!(router.metrics.f3_suspect_total(), 1);
     assert_eq!(
         meta.capability_observations[0].evidence_class,
         SCHEMA_MISMATCH
@@ -785,28 +813,95 @@ fn detector_context_derives_schema_keys_from_strict_tool() {
     assert_eq!(ctx.requested_schema_required_keys, vec!["q".to_string()]);
 }
 
+fn web_search_tool() -> ToolDef {
+    ToolDef::Other(json!({"type": "web_search_20250305", "name": "web_search"}))
+}
+
+fn function_tool(name: &str) -> ToolDef {
+    serde_json::from_value(json!({
+        "type": "function",
+        "function": {"name": name, "parameters": {"type": "object"}}
+    }))
+    .expect("a Chat function tool")
+}
+
 #[test]
 fn forces_web_search_covers_directive_shapes() {
-    // General forces.
-    assert!(forces_web_search(Some(&json!("required"))));
-    assert!(forces_web_search(Some(&json!("any"))));
-    assert!(forces_web_search(Some(&json!({"type": "any"}))));
-    assert!(forces_web_search(Some(&json!({"type": "required"}))));
-    // Specific-tool force naming web search (dated id tolerated).
-    assert!(forces_web_search(Some(
-        &json!({"type": "tool", "name": "web_search_20250305"})
-    )));
-    assert!(forces_web_search(Some(
-        &json!({"type": "function", "function": {"name": "web_search"}})
-    )));
-    // A specific-tool force naming a DIFFERENT tool does not force search.
-    assert!(!forces_web_search(Some(
-        &json!({"type": "tool", "name": "calculator"})
-    )));
-    // Auto / none / absent never force.
-    assert!(!forces_web_search(Some(&json!("auto"))));
-    assert!(!forces_web_search(Some(&json!("none"))));
-    assert!(!forces_web_search(None));
+    let search_only = [web_search_tool()];
+    let search_and_function = [web_search_tool(), function_tool("lookup")];
+    for (row, tool_choice, tools, want) in [
+        // General forces over web search alone.
+        (
+            "bare required",
+            Some(json!("required")),
+            &search_only[..],
+            true,
+        ),
+        ("bare any", Some(json!("any")), &search_only[..], true),
+        (
+            "typed any",
+            Some(json!({"type": "any"})),
+            &search_only[..],
+            true,
+        ),
+        (
+            "typed required",
+            Some(json!({"type": "required"})),
+            &search_only[..],
+            true,
+        ),
+        // A general force with another tool on offer: calling that tool
+        // satisfies it.
+        (
+            "any with a function tool",
+            Some(json!({"type": "any"})),
+            &search_and_function[..],
+            false,
+        ),
+        (
+            "required with a function tool",
+            Some(json!("required")),
+            &search_and_function[..],
+            false,
+        ),
+        (
+            "any with no tools",
+            Some(json!({"type": "any"})),
+            &[][..],
+            false,
+        ),
+        // A specific-tool force naming web search (dated id tolerated) holds
+        // whatever else is offered.
+        (
+            "named dated web search",
+            Some(json!({"type": "tool", "name": "web_search_20250305"})),
+            &search_and_function[..],
+            true,
+        ),
+        (
+            "named function web search",
+            Some(json!({"type": "function", "function": {"name": "web_search"}})),
+            &search_and_function[..],
+            true,
+        ),
+        // A specific-tool force naming a DIFFERENT tool does not force search.
+        (
+            "named other tool",
+            Some(json!({"type": "tool", "name": "calculator"})),
+            &search_only[..],
+            false,
+        ),
+        // Auto / none / absent never force.
+        ("auto", Some(json!("auto")), &search_only[..], false),
+        ("none", Some(json!("none")), &search_only[..], false),
+        ("absent", None, &search_only[..], false),
+    ] {
+        assert_eq!(
+            forces_web_search(tool_choice.as_ref(), tools),
+            want,
+            "{row}"
+        );
+    }
 }
 
 #[test]
@@ -996,7 +1091,12 @@ fn a_policy_without_suspects_admits_verified_evidence_only() {
             .iter()
             .filter(|e| e.direction == ObservationDirection::SuspectAbsence)
             .count();
-        assert_eq!(suspects, want_suspects, "{name}: suspects on the ride-out");
+        // The pending first read and the corroborating second both ride out.
+        assert_eq!(
+            suspects,
+            2 * want_suspects,
+            "{name}: suspects on the ride-out"
+        );
         assert_eq!(
             router.metrics.f3_suspect_total(),
             want_suspects as u64,
@@ -1203,7 +1303,8 @@ fn a_field_namespace_suspect_absence_is_refused_and_a_catalog_one_is_admitted() 
     let field_key: &'static str = String::leak(
         crate::field_capability::field_capability_key("thinking").expect("a qualified path"),
     );
-    // (name, capability key, acting events, resident keys)
+    // (name, capability key, acting events, resident keys); each admitted
+    // read rides out, the pending first one included.
     let rows: [(&str, &'static str, usize, &[&str]); 2] = [
         ("field-namespace key", field_key, 0, &[]),
         ("catalog key (control)", WEB_SEARCH, 1, &[WEB_SEARCH]),
@@ -1239,7 +1340,7 @@ fn a_field_namespace_suspect_absence_is_refused_and_a_catalog_one_is_admitted() 
         router.admit_observation(&obs, &lane, &scope, &mut events, now);
 
         // Assert
-        assert_eq!(events.len(), want_events, "{name}: events");
+        assert_eq!(events.len(), 2 * want_events, "{name}: events");
         assert_eq!(
             router.metrics.f3_suspect_total(),
             want_events as u64,

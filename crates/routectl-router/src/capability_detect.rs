@@ -90,8 +90,9 @@ pub struct DetectorContext {
     /// A structured-output format (or strict tool) was requested.
     pub strict_output_requested: bool,
     /// Top-level required property names of the requested output schema.
-    /// Empty when no schema keys were declared (the shape check then
-    /// passes on any parseable body).
+    /// Empty when no schema keys were declared: a parseable body then
+    /// yields no observation, since parsing alone does not show the
+    /// upstream enforced the schema.
     pub requested_schema_required_keys: Vec<String>,
     /// A web-search tool was forced via `tool_choice` (not merely offered
     /// as `auto`). Only a forced request produces a suspected-absence
@@ -186,6 +187,7 @@ fn detect_structured_output(
     }
 
     match message_text(&choice.message).and_then(|text| parse_json(&text)) {
+        Some(_) if ctx.requested_schema_required_keys.is_empty() => None,
         Some(value) => {
             if required_keys_present(&value, &ctx.requested_schema_required_keys) {
                 return Some(verified(STRUCTURED_OUTPUT, SCHEMA_PARSE));

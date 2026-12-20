@@ -1243,6 +1243,34 @@ enum LearnGate {
 struct PositiveEvidence<'a> {
     source: EvidenceSource,
     evidence_class: Option<&'a str>,
+    order: PositiveOrder,
+}
+
+/// Where a positive sits relative to the resident entry it lands on, which
+/// decides whether it may supersede a live advisory suspicion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PositiveOrder {
+    /// Replayed in ledger append order: every resident entry was written by
+    /// an earlier row, so the positive is later than all of them.
+    Appended,
+    /// Admitted when the incarnation high-water mark was this value: later
+    /// than a resident entry stamped at or below it, older than one stamped
+    /// after the work began.
+    After(u64),
+    /// Carries no ordering, so it is never shown to be later than anything.
+    Unordered,
+}
+
+impl PositiveOrder {
+    /// Whether a positive in this order is later than an entry stamped with
+    /// `incarnation`.
+    const fn is_later_than(self, incarnation: u64) -> bool {
+        match self {
+            Self::Appended => true,
+            Self::After(origin) => incarnation <= origin,
+            Self::Unordered => false,
+        }
+    }
 }
 
 /// An admitted beta re-probe the upstream accepted: replaces a resident
@@ -1626,7 +1654,20 @@ impl LearnedCapabilityRegistry {
         } = evidence;
         if let Some(existing) = entries.get_mut(key) {
             return match existing.verdict {
-                // A resident negative runs the normal observe path.
+                // A negative with routing authority takes the whole entry from
+                // a live advisory suspicion: phase, source, class, tier, timing
+                // and counters move together, so nothing advisory is inherited.
+                EntryVerdict::Negative
+                    if negative_is_advisory(existing.phase, existing.source)
+                        && !negative_is_advisory(phase, source) =>
+                {
+                    let (entry, outcome) =
+                        self.fresh_entry(tier, phase, source, evidence_class, now);
+                    *existing = entry;
+                    outcome
+                }
+                // Otherwise a resident negative runs the normal observe path:
+                // corroboration, or a refresh that never weakens it.
                 EntryVerdict::Negative => self.observe_existing(existing, tier, now),
                 // Recency (settled rule): only a SELF-IDENTIFYING negative
                 // supersedes a resident VerifiedWorking positive -- a directly
@@ -1662,10 +1703,11 @@ impl LearnedCapabilityRegistry {
     /// observation (self-identifying proof), never decays within a
     /// revision, never claims a re-probe slot, and never backs off.
     ///
-    /// A no-op when any learned negative resides for the key: a passive
-    /// positive never clears a negative -- the negative's decay / re-probe
-    /// lifecycle owns clearing. A VerifiedWorking entry therefore lands only
-    /// on keys with no resident negative.
+    /// A no-op when a learned negative with routing authority resides for the
+    /// key: a passive positive never clears an explicit or probe-confirmed
+    /// negative -- the negative's decay / re-probe lifecycle owns clearing. A
+    /// live advisory suspicion is replaced, because a replayed row is later
+    /// than every row before it.
     ///
     /// Stage-two admission: pure over its arguments plus `now`, consulting
     /// only the resident registry state -- no internal clock.
@@ -1689,6 +1731,7 @@ impl LearnedCapabilityRegistry {
         let evidence = PositiveEvidence {
             source,
             evidence_class,
+            order: PositiveOrder::Appended,
         };
         screened_positive(self.learn(LearnGate::Ungated, target, evidence, now))
     }
@@ -1705,6 +1748,16 @@ impl LearnedCapabilityRegistry {
     ) -> PositiveOutcome {
         if let Some(existing) = entries.get_mut(key) {
             return match existing.verdict {
+                // Direct evidence of the capability supersedes a live advisory
+                // suspicion, but only when it is genuinely later: a completion
+                // admitted before the suspicion landed does not clear it.
+                EntryVerdict::Negative
+                    if negative_is_advisory(existing.phase, existing.source)
+                        && evidence.order.is_later_than(existing.incarnation) =>
+                {
+                    *existing = Self::fresh_positive(evidence.source, evidence.evidence_class, now);
+                    PositiveOutcome::Recorded
+                }
                 EntryVerdict::Negative => PositiveOutcome::SuppressedByNegative,
                 EntryVerdict::Verified => {
                     existing.observations = existing.observations.saturating_add(1);
@@ -2949,6 +3002,7 @@ impl LearnedCapabilityRegistry {
         let evidence = PositiveEvidence {
             source,
             evidence_class,
+            order: PositiveOrder::Unordered,
         };
         self.learn(LearnGate::InGeneration(generation), target, evidence, now)
             .map_value(|(outcome, _)| outcome)
@@ -3034,6 +3088,7 @@ impl LearnedCapabilityRegistry {
         let evidence = PositiveEvidence {
             source,
             evidence_class: Some(routectl_core::capability::BETA_ACCEPTED),
+            order: PositiveOrder::Appended,
         };
         self.observe_positive_in(entries, leased, key, evidence, now)
     }

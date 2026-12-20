@@ -542,6 +542,7 @@ const ADMISSION_MINT_FILES: &[&str] = &[
     "routectl-router/src/router/field_preflight.rs",
     "routectl-router/src/router/field_repair.rs",
     "routectl-router/src/router/field_repair_effort.rs",
+    "routectl-router/src/router/learn_engine.rs",
     "routectl-router/src/router/mod.rs",
     "routectl-router/src/router/replay_repair.rs",
 ];

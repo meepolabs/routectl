@@ -425,6 +425,10 @@ impl AdmittedBoundary {
 #[path = "capability_boundary_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "capability_mixed_evidence_restart_tests.rs"]
+mod mixed_evidence_restart_tests;
+
 /// The SPANNING canary proof: real Router dispatch at full cadence, the canary's
 /// own settlement, the production drain to a real writer, and the restart that
 /// proves the clear was durable.

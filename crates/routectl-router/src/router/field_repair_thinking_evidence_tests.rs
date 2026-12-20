@@ -797,7 +797,8 @@ async fn a_structured_output_request_the_egress_dropped_earns_no_suspect() {
             .iter()
             .filter(|event| event.capability_key == routectl_core::capability::STRUCTURED_OUTPUT)
             .collect();
-        assert_eq!(structured.len(), suspects, "{name}: {structured:?}");
+        // The pending first reply and the corroborating second both ride out.
+        assert_eq!(structured.len(), 2 * suspects, "{name}: {structured:?}");
         let resident = router
             .learned_capability_snapshot()
             .into_iter()

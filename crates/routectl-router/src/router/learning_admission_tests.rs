@@ -6,7 +6,7 @@ use super::runtime_gate::{LearnedProbeGuard, ProbeAdmission};
 use super::*;
 use crate::config::Config;
 use crate::learned_capability::{
-    BetaLaneReading, GenerationOutcome, LearnKey, NegativeEvidence, ProbeClaim,
+    BetaLaneReading, GenerationOutcome, LearnKey, LearningAdmission, NegativeEvidence, ProbeClaim,
 };
 use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier};
 use std::sync::Arc;
@@ -137,9 +137,10 @@ fn a_stamp_from_before_a_disable_stays_refused_after_re_enable() {
         observe_with(&reenabled, fresh),
         "a stamp minted after re-enable teaches"
     );
+    let generation_and_lifetime = |a: LearningAdmission| (a.generation(), a.lifetime());
     assert_eq!(
-        admitting.learning_admission(),
-        Some(held),
+        admitting.learning_admission().map(generation_and_lifetime),
+        Some(generation_and_lifetime(held)),
         "the admitting router keeps minting its own, now closed, lifetime",
     );
 }

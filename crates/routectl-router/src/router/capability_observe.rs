@@ -209,8 +209,23 @@ impl Router {
     /// not describe what served; the learn path gates its negatives the same
     /// way), or the target carries no provider kind (a legacy or
     /// direct-construction target, fail closed as the learn path does).
+    #[cfg(test)]
     pub(super) fn evidence_scope(
         &self,
+        req: &ChatRequest,
+        sent: &ChatRequest,
+        target: &DispatchTarget,
+        untranslated: &UntranslatedCapabilities,
+    ) -> Option<EvidenceScope> {
+        self.evidence_scope_under(self.learning_admission()?, req, sent, target, untranslated)
+    }
+
+    /// [`Self::evidence_scope`] under the `admission` the attempt took when it
+    /// began, so its response evidence is ordered from the attempt's start
+    /// rather than from its completion.
+    pub(super) fn evidence_scope_under(
+        &self,
+        admission: crate::learned_capability::LearningAdmission,
         req: &ChatRequest,
         sent: &ChatRequest,
         target: &DispatchTarget,
@@ -219,7 +234,6 @@ impl Router {
         if target.use_forwarded_credential {
             return None;
         }
-        let admission = self.learning_admission()?;
         let provider_kind = target.provider_kind?;
         let table = self.field_repair_table();
         let request_features = super::field_repair::request_feature_keys(table, req);
@@ -345,9 +359,11 @@ impl Router {
     /// observation out on `events`. A VerifiedWorking positive acts on its first
     /// observation; a suspected-absence F3 negative acts only once corroborated
     /// within the inferred window (a passive positive suppressed by a resident
-    /// negative, or a still-pending single inferred observation, does neither).
-    /// A same-verdict refresh of a resident positive bumps the counter only:
-    /// no WARN and no ride-along, so it never reaches the ledger.
+    /// negative does neither). A still-pending inferred observation emits no
+    /// WARN and bumps no counter, but rides out so the ledger can restate it
+    /// as the first half of a corroboration. A same-verdict refresh of a
+    /// resident positive bumps the counter only: no WARN and no ride-along,
+    /// so it never reaches the ledger.
     fn admit_observation(
         &self,
         obs: &CapabilityObservation,
@@ -403,7 +419,7 @@ impl Router {
                 }
             }
             ObservationDirection::SuspectAbsence => {
-                let outcome = self.observe_learned_capability_in(
+                let outcome = self.learned_capabilities.observe_reporting_admitted(
                     scope.admission,
                     LearnKey {
                         state_key: learned_key,
@@ -422,12 +438,30 @@ impl Router {
                 );
                 match outcome {
                     Ok(GenerationOutcome::Applied {
-                        value: ObserveOutcome::Acting,
+                        value: (ObserveOutcome::Acting, _),
                         generation,
                         incarnation,
                     }) => {
                         self.metrics.incr_f3_suspect();
                         Some((generation, incarnation))
+                    }
+                    // A stored first suspicion acts on nothing, but its row is
+                    // what lets a direct restart count it toward
+                    // corroboration, so it is persisted without the WARN or
+                    // the metric. One a verified entry dropped is not.
+                    Ok(GenerationOutcome::Applied {
+                        value: (ObserveOutcome::Pending, true),
+                        generation,
+                        incarnation,
+                    }) => {
+                        events.push(observe_event(
+                            obs,
+                            learned_key,
+                            scope,
+                            generation,
+                            incarnation,
+                        ));
+                        None
                     }
                     _ => None,
                 }
@@ -450,18 +484,36 @@ impl Router {
             source = EvidenceSource::Live.as_str(),
             "response-evidence capability observation acted",
         );
-        events.push(CapabilityObserveEvent {
+        events.push(observe_event(
+            obs,
+            learned_key,
+            scope,
             persistence_generation,
             incarnation,
-            state_key: learned_key.to_string(),
-            capability_key: obs.capability_key.to_string(),
-            provider_kind: provider_kind.to_string(),
-            evidence_class: obs.evidence_class.to_string(),
-            direction: obs.direction,
-            signal_tier: obs.tier,
-            source: EvidenceSource::Live,
-            request_features: scope.request_features.clone(),
-        });
+        ));
+    }
+}
+
+/// The ledger ride-along for one admitted observation, stamped with the
+/// generation and incarnation its own registry mutation ran under.
+fn observe_event(
+    obs: &CapabilityObservation,
+    learned_key: &str,
+    scope: &EvidenceScope,
+    persistence_generation: u64,
+    incarnation: u64,
+) -> CapabilityObserveEvent {
+    CapabilityObserveEvent {
+        persistence_generation,
+        incarnation,
+        state_key: learned_key.to_string(),
+        capability_key: obs.capability_key.to_string(),
+        provider_kind: scope.provider_kind.to_string(),
+        evidence_class: obs.evidence_class.to_string(),
+        direction: obs.direction,
+        signal_tier: obs.tier,
+        source: EvidenceSource::Live,
+        request_features: scope.request_features.clone(),
     }
 }
 
@@ -501,7 +553,11 @@ fn detector_context(req: &ChatRequest, request_features: &[String]) -> DetectorC
     DetectorContext {
         strict_output_requested: request_features.iter().any(|k| k == STRUCTURED_OUTPUT),
         requested_schema_required_keys: schema_required_keys(req),
-        forced_web_search: has_web_search && forces_web_search(req.tool_choice.as_ref()),
+        forced_web_search: has_web_search
+            && forces_web_search(
+                req.tool_choice.as_ref(),
+                req.tools.as_deref().unwrap_or(&[]),
+            ),
         reasoning_requested: reasoning_requested(req.reasoning.as_ref()),
         cache_requested: cache_requested(req),
     }
@@ -511,8 +567,8 @@ fn detector_context(req: &ChatRequest, request_features: &[String]) -> DetectorC
 /// source is the Anthropic structured-outputs schema at
 /// `provider_extras.output_config.format.schema` (the shape the detector
 /// verifies against message-text JSON); the fallback is the first strict
-/// tool's `input_schema`. Empty when no `required` array is declared -- the
-/// detector's shape check then passes on any parseable body.
+/// tool's `input_schema`. Empty when no `required` array is declared -- a
+/// parseable body is then no evidence either way.
 fn schema_required_keys(req: &ChatRequest) -> Vec<String> {
     if let Some(keys) = req
         .provider_extras
@@ -551,20 +607,30 @@ fn top_level_required(schema: &Value) -> Option<Vec<String>> {
     )
 }
 
-/// Whether `tool_choice` forces a web-search call. A general force
-/// (Anthropic `any`, OpenAI `required`) counts because web search is among the
-/// offered tools; a specific-tool force counts only when it names web search.
-/// `auto`, `none`, and unknown directives never force. The caller has already
-/// confirmed web search is a requested feature.
-fn forces_web_search(tool_choice: Option<&Value>) -> bool {
+/// Whether `tool_choice` forces a web-search call over `tools`. A general
+/// force (Anthropic `any`, OpenAI `required`) counts only when every offered
+/// tool is web search: with any other tool on offer, calling that tool
+/// satisfies the force, so a reply without search is not evidence against
+/// it. A specific-tool force counts only when it names web search. `auto`,
+/// `none`, and unknown directives never force.
+fn forces_web_search(tool_choice: Option<&Value>, tools: &[ToolDef]) -> bool {
     match crate::feature_keys::tool_choice_force(tool_choice) {
-        Some(ToolChoiceForce::AnyTool) => true,
+        Some(ToolChoiceForce::AnyTool) => !tools.is_empty() && tools.iter().all(is_web_search_tool),
         // A dated builtin id (`web_search_20250305`) names web search too.
         Some(ToolChoiceForce::Named(name)) => {
             crate::feature_keys::strip_date_suffix(name) == WEB_SEARCH
         }
         None => false,
     }
+}
+
+/// Whether `tool` is a web-search builtin, keyed the way the feature-key
+/// derivation keys it (`web_search_20250305` included).
+fn is_web_search_tool(tool: &ToolDef) -> bool {
+    matches!(tool, ToolDef::Other(v)
+        if v.get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| crate::feature_keys::canonical_tool_key(t) == WEB_SEARCH))
 }
 
 /// Whether extended thinking / reasoning was requested. An explicit
