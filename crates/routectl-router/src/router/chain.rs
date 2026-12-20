@@ -177,8 +177,9 @@ impl Router {
     /// Shadowing rule: when the same string is both an `[aliases]` key
     /// AND a `[models.X]` nickname, the alias wins. This is intentional
     /// so an operator can shadow a model nickname with a multi-target
-    /// fallback chain (e.g. `[aliases] foo = ["foo", "backup"]` to add
-    /// a backup behind an existing direct nickname). Glob keys also win
+    /// fallback chain (e.g. `[aliases] foo = ["foo-primary", "foo-backup"]`
+    /// to route the wire name `foo` through a chain even when a model
+    /// nickname `foo` exists). Glob keys also win
     /// over direct nicknames -- e.g. `"claude-*" = "fallback"` shadows
     /// any nickname starting with `claude-`.
     pub(super) fn dispatch_chain(

@@ -2032,6 +2032,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   crate-public `oauth_id_from_api_key_ref` (named for the `api_key_ref()`
   reader it parses), shared with
   `router/chain.rs`'s discovery-time `context_window_for`
+- `src/alias_walk.rs` -- the bounded walk over `[aliases]` chains, pure and
+  crate-private (imports only `config::AliasValue`; no `router`/`factory`
+  dep). `walk_value`/`walk_entry` visit entries in written order, a literal
+  alias key first (descending one level), else a caller-supplied leaf
+  callback (`WalkedEntry::{Alias, Leaf, Unknown}`); one bound,
+  `ALIAS_DEPTH_BOUND` (8, the value of the public
+  `ALIAS_MAX_RECURSION_DEPTH`). The caller's `on_overflow` sets the policy:
+  `router/alias_match.rs` fails the whole chain with `Error::Config`; an
+  `Ok` skips only the overflowing branch
 - `src/alloc_probe.rs` -- TEST-ONLY (`#[cfg(test)]`) `#[global_allocator]`
   installed by `lib.rs`: `ProbeAllocator` forwards to `System` and tallies
   allocations in THREAD-LOCAL cells, so `count_allocs(f) -> (T, u64)` can

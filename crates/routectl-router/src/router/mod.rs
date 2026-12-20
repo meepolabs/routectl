@@ -162,13 +162,14 @@ const MANAGED_HEADERS: &[&str] = &["host", "content-type", "content-length"];
 /// last-writer-wins on collision. Currently just `anthropic-beta`.
 const LIST_VALUED_HEADERS: &[&str] = &["anthropic-beta"];
 
-/// Maximum recursion depth for nested alias resolution. Belt-and-
-/// suspenders for the dispatch path: cycles are caught at startup by
-/// `factory::validate_alias_chain_targets`, but a glob-shadow edge
-/// case the static walk missed could still introduce one at runtime.
-/// Depth > 8 hops fails the request with a clear `Error::Config`
-/// rather than recurse indefinitely.
-pub const ALIAS_MAX_RECURSION_DEPTH: usize = 8;
+/// Maximum nesting depth for alias expansion: a chain may cross at most
+/// 8 alias edges. Startup validation (`factory::validate_alias_chain_targets`)
+/// refuses cycles but not depth, so an accepted acyclic chain of more than
+/// 8 edges reaches this bound at runtime, as does a cycle in a config that
+/// skipped validation. Dispatch and `alias_steps` fail the whole chain
+/// with `Error::Config`; the activation inventory skips only the branch
+/// past the bound and keeps walking its siblings.
+pub const ALIAS_MAX_RECURSION_DEPTH: usize = crate::alias_walk::ALIAS_DEPTH_BOUND;
 
 /// The routing engine: resolves aliases, holds provider implementations
 /// and their per-model runtime gates, and drives dispatch over fallback

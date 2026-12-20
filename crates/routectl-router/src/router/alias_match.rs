@@ -1,5 +1,7 @@
 //! Alias precedence and chain expansion over the `[aliases]` table: the
-//! one owner of both. Pure over the table; the caller says what a model
+//! one owner of both for dispatch and reporting. Expansion adapts the
+//! shared bounded walk (`alias_walk`) with a fail-the-chain overflow
+//! policy. Pure over the table; the caller says what a model
 //! nickname resolves to (an installed model at dispatch, a `[models]` key
 //! in a config-only report), so dispatch and every reader of the routing
 //! config walk the same rules.
@@ -8,6 +10,7 @@ use std::collections::BTreeMap;
 
 use routectl_core::{Error, Result};
 
+use crate::alias_walk::{WalkedEntry, walk_entry, walk_value};
 use crate::config::AliasValue;
 use crate::glob::{AliasPattern, PrefixIndex};
 
@@ -113,8 +116,8 @@ where
 /// nesting `depth` (0 for a top-level chain).
 ///
 /// # Errors
-/// `Error::Config` once `depth` exceeds `ALIAS_MAX_RECURSION_DEPTH`, which
-/// is how a cycle startup validation missed surfaces.
+/// `Error::Config` once `depth` exceeds `ALIAS_MAX_RECURSION_DEPTH`: the
+/// whole expansion fails, not only the overflowing branch.
 pub(super) fn expand_value<T, L>(
     aliases: &BTreeMap<String, AliasValue>,
     value: &AliasValue,
@@ -125,17 +128,13 @@ pub(super) fn expand_value<T, L>(
 where
     L: Fn(&str) -> Option<T>,
 {
-    if depth > ALIAS_MAX_RECURSION_DEPTH {
-        return Err(Error::Config(format!(
-            "alias chain recursion exceeded depth {ALIAS_MAX_RECURSION_DEPTH}; \
-             possible cycle that startup validation missed -- \
-             run `routectl config check` to surface the offending alias"
-        )));
-    }
-    for entry in value.nicknames() {
-        expand_entry(aliases, entry, depth, lookup, out)?;
-    }
-    Ok(())
+    walk_value(
+        aliases,
+        value,
+        depth,
+        &mut depth_exceeded,
+        &mut push_leaf(lookup, out),
+    )
 }
 
 /// Expands one chain entry at nesting `depth` into `out`, in dispatch
@@ -160,12 +159,40 @@ pub(super) fn expand_entry<T, L>(
 where
     L: Fn(&str) -> Option<T>,
 {
-    if let Some(nested) = aliases.get(entry) {
-        expand_value(aliases, nested, depth + 1, lookup, out)?;
-        return Ok(Some(AliasStepKind::Alias));
+    let walked = walk_entry(
+        aliases,
+        entry,
+        depth,
+        &mut depth_exceeded,
+        &mut push_leaf(lookup, out),
+    )?;
+    Ok(match walked {
+        WalkedEntry::Alias => Some(AliasStepKind::Alias),
+        WalkedEntry::Leaf => Some(AliasStepKind::Model),
+        WalkedEntry::Unknown => None,
+    })
+}
+
+/// The leaf step of an expansion: a nickname `lookup` resolves is pushed
+/// onto `out`.
+fn push_leaf<'a, T, L>(lookup: &'a L, out: &'a mut Vec<T>) -> impl FnMut(&str) -> bool + 'a
+where
+    L: Fn(&str) -> Option<T>,
+{
+    move |entry| match lookup(entry) {
+        Some(model) => {
+            out.push(model);
+            true
+        }
+        None => false,
     }
-    Ok(lookup(entry).map(|model| {
-        out.push(model);
-        AliasStepKind::Model
-    }))
+}
+
+/// The overflow policy of an expansion: the whole chain fails.
+fn depth_exceeded() -> Result<()> {
+    Err(Error::Config(format!(
+        "alias chain recursion exceeded depth {ALIAS_MAX_RECURSION_DEPTH}; \
+         possible cycle that startup validation missed -- \
+         run `routectl config check` to surface the offending alias"
+    )))
 }

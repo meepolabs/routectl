@@ -267,6 +267,26 @@ fn alias_steps_errors_for_a_chain_deeper_than_the_recursion_cap() {
 }
 
 #[test]
+fn alias_steps_past_the_depth_bound_reports_the_documented_config_error() {
+    // Arrange: ten alias keys, so nine alias edges from `a0` to `a9`.
+    let config = linear_chain_config(10);
+
+    // Act
+    let result = alias_steps(&config, &config.aliases["a0"]);
+
+    // Assert
+    match result {
+        Err(Error::Config(message)) => assert_eq!(
+            message,
+            "alias chain recursion exceeded depth 8; possible cycle that startup \
+             validation missed -- run `routectl config check` to surface the \
+             offending alias"
+        ),
+        other => panic!("expected the depth-bound config error, got {other:?}"),
+    }
+}
+
+#[test]
 fn alias_steps_depth_bound_matches_the_router_at_every_length() {
     for hops in 1..=ALIAS_MAX_RECURSION_DEPTH + 3 {
         // Arrange
@@ -283,6 +303,16 @@ fn alias_steps_depth_bound_matches_the_router_at_every_length() {
             assert_eq!(steps[0].models, ["model"], "hops = {hops}");
         }
     }
+}
+
+/// Strips `//` comments, keeping every line, `use` lines included, so an
+/// import scan sees what the module depends on.
+fn without_comments(source: &str) -> String {
+    source
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Strips `//` comments and `use` lines so a weld reads code that runs,
@@ -310,7 +340,10 @@ fn code_only(source: &str) -> String {
 
 #[test]
 fn alias_precedence_and_expansion_live_only_in_the_shared_matcher() {
-    // Arrange: the shared matcher, the runtime chain, and this reporting API.
+    // Arrange: the shared walk, the matcher that adapts it, the runtime
+    // chain, and this reporting API.
+    let walk = code_only(include_str!("../alias_walk.rs"));
+    let walk_imports = without_comments(include_str!("../alias_walk.rs"));
     let matcher = code_only(include_str!("alias_match.rs"));
     let callers = [
         ("chain.rs", code_only(include_str!("chain.rs"))),
@@ -319,6 +352,7 @@ fn alias_precedence_and_expansion_live_only_in_the_shared_matcher() {
             code_only(include_str!("alias_resolve.rs")),
         ),
     ];
+    let walked = ["aliases.get(", "ALIAS_DEPTH_BOUND"];
     let restated = [
         "aliases.get(",
         "longest_match(",
@@ -328,9 +362,30 @@ fn alias_precedence_and_expansion_live_only_in_the_shared_matcher() {
     ];
     let shared = ["ROUTE_PRECEDENCE", "route_match("];
 
-    // Assert: positive control, the matcher holds every restated rule.
-    for needle in restated {
+    // Assert: positive control, the walk holds the traversal and its bound
+    // and depends on nothing of the dispatch path.
+    for needle in walked {
+        assert!(walk.contains(needle), "alias_walk.rs lacks `{needle}`");
+    }
+    for needle in ["crate::router", "crate::factory", "Router", "alias_match"] {
+        assert!(
+            !walk_imports.contains(needle),
+            "alias_walk.rs names `{needle}`"
+        );
+    }
+    // The matcher holds precedence and adapts the walk, never re-walking.
+    for needle in restated.iter().filter(|needle| **needle != "aliases.get(") {
         assert!(matcher.contains(needle), "alias_match.rs lacks `{needle}`");
+    }
+    assert!(
+        matcher.contains("walk_value(") || matcher.contains("walk_entry("),
+        "alias_match.rs bypasses the shared walk"
+    );
+    for needle in ["aliases.get(", "depth >"] {
+        assert!(
+            !matcher.contains(needle),
+            "alias_match.rs restates `{needle}`"
+        );
     }
     for (file, source) in &callers {
         for needle in restated {
