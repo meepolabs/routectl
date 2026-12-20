@@ -17,16 +17,22 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `Possibly ignored` (each with a visible note that routing is unaffected), `Refused` and `Verified`; a beta
   flag the shipped Bedrock seed withholds reads `Withheld by default`. A learned output limit reads in grouped
   digits (`8,192 tokens`), or `Unusable limit` for a stored value below the floor, never as a refusal, with a
-  fallback note only when the cell reports `route_away`. In `routectl doctor`, a suspicion over the seed's
-  withhold names that default separately, and a cell whose nicknames disagree words each nickname the same
-  way; Models shows such a cell as `Differs by nickname`. Capability names are plain labels (`Output limit`,
-  `Web search`); the grid keeps the technical key in a second header row and Models keeps it in the tooltip.
-  With learning off, learned rows in Models read `Stored, not in use`, and Doctor's `learning` warning now
-  says stored entries are neither used nor updated while eligible requests can still be repaired after a
-  rejection. Machine-readable output only gains fields: `evidence`, `ceiling` and `ceiling_usable` on doctor
-  matrix cells (and `evidence` on each `nickname_actions` entry), the same on Models capability cells with
-  `label`, `ceiling` and `ceiling_usable` on `/status/health` learned rows, and `learning_enabled` on
-  `/status/models`. Existing tokens and the doctor, models and health schema versions are unchanged.
+  fallback note only when the cell reports `route_away`. When the seed still withholds a flag under a learned
+  suspicion, or under any learned row while learning is off, both surfaces name the default apart: Models
+  reads `Withheld by default` with a note naming the learned fact (`Learned suspicion does not affect
+  routing`, or `Learned suspicion not in use` / `Learned refusal not in use` with learning off), and
+  `routectl doctor` reads
+  `suspected (1 observation)[live] routing unaffected; withheld by default[seed]->withhold` (or
+  `refused[live] not in use; ...` with learning off). In `routectl doctor`, a cell whose nicknames disagree
+  words each nickname the same way; Models shows such a cell as `Differs by nickname`. Capability names are
+  plain labels (`Output limit`, `Web search`); the grid keeps the technical key in a second header row and
+  Models keeps it in the tooltip. With learning off, other learned rows in Models read `Stored, not in use`,
+  and Doctor's `learning` warning now says stored entries are neither used nor updated while eligible requests
+  can still be repaired after a rejection. Machine-readable output only gains fields: `evidence`, `ceiling`
+  and `ceiling_usable` on doctor matrix cells (and `evidence` on each `nickname_actions` entry), the same on
+  Models capability cells with `label`, `ceiling` and `ceiling_usable` on `/status/health` learned rows, and
+  `learning_enabled` on `/status/models`. Existing tokens and the doctor, models and health schema versions
+  are unchanged.
 - **Concurrent status reads no longer reverse the needs-attention list.** When two `/status` or
   `/status/attention` reads observe the daemon in one order and finish in the other, the older observation no
   longer rewrites the remembered history: an item is not marked recovered before it was first seen, and its

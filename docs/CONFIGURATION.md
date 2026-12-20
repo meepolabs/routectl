@@ -4418,7 +4418,10 @@ essential = []
   withholds reads the seed's "Withheld by default" instead, with the note
   "Learned refusal not in use" or "Learned suspicion not in use", and
   `routectl doctor` names both facts in that cell
-  (`refused[live] not in use; withheld by default[seed]->withhold`).
+  (`refused[live] not in use; withheld by default[seed]->withhold`). With
+  learning on, the same Models row reads "Withheld by default" for a learned
+  suspicion (pending or advisory) with the note "Learned suspicion does not
+  affect routing"; a learned refusal with learning on reads "Refused".
 - **`decay_hours`** (u64, default 48) -- how long a learned negative acts
   before it lapses into a single re-probe. A field negative a free token
   count re-checks (on a lane that has such a count) does not lapse at that

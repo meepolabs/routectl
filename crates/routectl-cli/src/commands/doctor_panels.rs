@@ -306,11 +306,11 @@ pub(crate) fn cell_token(cell: &MatrixCell) -> String {
 /// limit, never `refused`). A cell a resident learned entry backs then
 /// ends in ` value=<token>` (`value=-` when the verdict writes none), the
 /// value being lane-wide. The precise age and timestamps live on the
-/// serialized DTO, not the compact human grid. /// With learning switched off (`is_learning_off`), a
-/// learned cell then holds no routing opinion, so a `withhold` on it is the
-/// seed's: the learned word says ` not in use` and the seed's withhold is
-/// named after `; ` (`refused[live] not in use; withheld by
-/// default[seed]->withhold`).
+/// serialized DTO, not the compact human grid. With learning switched off
+/// (`is_learning_off`), a learned cell holds no routing opinion, so a
+/// `withhold` on it is the seed's: the learned word says ` not in use` and
+/// the seed's withhold is named after `; ` (`refused[live] not in use;
+/// withheld by default[seed]->withhold`).
 pub(crate) fn cell_token_for(cell: &MatrixCell, is_learning_off: bool) -> String {
     let token = if is_learning_off && is_unused_learned_withhold(cell) {
         unused_learned_token(cell)
