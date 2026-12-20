@@ -208,7 +208,7 @@
 
   var MODELS_FIELDS = [
     'schema_version', 'unavailable', 'as_of', 'data',
-    'started_ms', 'rows',
+    'started_ms', 'learning_enabled', 'rows',
     'lane', 'provider', 'upstream', 'nicknames', 'account', 'login_label',
     'state', 'since_ms', 'cause_key', 'refusals', 'capabilities', 'transit',
     'capability', 'verdict', 'action', 'value', 'supported', 'source', 'layer', 'evidence',

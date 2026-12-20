@@ -19,6 +19,9 @@
 //   builtRounds       `[[row, ...], ...]`: serve the models panel's rows as
 //                     a test built them, the first entry until a scenario
 //                     moves `builtRound` on
+//   learningRounds    `[flag, ...]`: with `builtRounds`, serve the models
+//                     panel's `learning_enabled` as that round's entry, or
+//                     leave the field out where it is null
 //   evidenceModel     the upstream the evidence scenarios pick
 //   fleet             replace the lanes with FLEET (below), each built from
 //                     a served row, and answer the seven-day per-model read
@@ -237,6 +240,10 @@
     return JSON.stringify(body);
   }
 
+  function serveLearning(data, flag) {
+    if (flag === null) { delete data.learning_enabled; } else { data.learning_enabled = flag; }
+  }
+
   // The upstreams a scenario has taken out of every later answer.
   var dropped = [];
 
@@ -253,6 +260,7 @@
     var agg = JSON.parse(text);
     if (opts.builtRounds) {
       agg.panels.models.data.rows = JSON.parse(JSON.stringify(opts.builtRounds[builtRound]));
+      if (opts.learningRounds) { serveLearning(agg.panels.models.data, opts.learningRounds[builtRound]); }
     }
     if (opts.fleet) { useFleet(agg.panels.models); }
     if (opts.spanLanes) { addSpanLanes(agg.panels.models); }
@@ -1407,16 +1415,20 @@
     return !!node.closest && !!node.closest('.sr-only');
   }
 
+  // The one note whose fixed wording carries a comma inside a single value.
+  var STORED_NOTE = 'Stored, not in use';
+
   // What breaks "one thing per row" under `root`: a text node joining two
-  // values with a comma, a chip, an entry of a lane that is not a row, and
-  // a row with other than one name and one value cell, or whose value
-  // cell holds more than one element.
+  // values with a comma (other than a text node that is exactly the stored
+  // note), a chip, an entry of a lane that is not a row, and a row with
+  // other than one name and one value cell, or whose value cell holds more
+  // than one element.
   function rowFaults(root) {
     var faults = [];
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     var node;
     while ((node = walker.nextNode())) {
-      if (/\S, \S/.test(node.data)) { faults.push('comma: ' + node.data); }
+      if (node.data !== STORED_NOTE && /\S, \S/.test(node.data)) { faults.push('comma: ' + node.data); }
     }
     if (root.querySelector('.hchip, .hchips, .chip')) { faults.push('chip'); }
     Array.prototype.forEach.call(root.querySelectorAll('.models-lane-rows > *'), function (row) {
@@ -1435,8 +1447,10 @@
     return faults;
   }
 
-  // A lane block planted with a row of two comma-joined values and a row
-  // of two value elements, as a control the check must report.
+  // A lane block planted with a row of two comma-joined values, a row
+  // that extends the stored note into a comma list, and a row of two value
+  // elements, as controls the check must report; and a row that is exactly
+  // the stored note, which it must not.
   function plantedLane() {
     var lane = document.createElement('div');
     lane.className = 'models-lane';
@@ -1447,11 +1461,17 @@
     comma.appendChild(document.createElement('span')).className = 'models-row-name';
     comma.appendChild(document.createElement('span')).className = 'models-row-value';
     comma.lastChild.textContent = 'web search, thinking';
+    var extended = comma.cloneNode(true);
+    extended.lastChild.textContent = STORED_NOTE + ', thinking';
+    var stored = comma.cloneNode(true);
+    stored.lastChild.textContent = STORED_NOTE;
     var two = comma.cloneNode(true);
     two.lastChild.textContent = '';
     two.lastChild.appendChild(document.createElement('span')).textContent = 'works';
     two.lastChild.appendChild(document.createElement('span')).textContent = 'refused';
     rowsEl.appendChild(comma);
+    rowsEl.appendChild(extended);
+    rowsEl.appendChild(stored);
     rowsEl.appendChild(two);
     lane.appendChild(rowsEl);
     return lane;

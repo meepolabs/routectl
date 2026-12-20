@@ -4400,13 +4400,21 @@ essential = []
 
 - **`enabled`** (bool, default true) -- the master switch. When off,
   learned entries stay resident but inert: nothing is learned, refreshed or
-  cleared, and no learned verdict or limit is applied before sending. A
+  cleared, and no stored verdict or limit is used before sending. A
   request the upstream rejects for a field it can attribute is still repaired
   on the same target, within the usual per-request repair limit; the
   repair shows in the request log and usage row and is not remembered, so the
   next such request is repaired again. Turning learning off also stops work
   admitted earlier from teaching when it finishes, even if learning is turned
   back on before then; writes already accepted by the usage writer still land.
+  While it is off, `routectl doctor` and the dashboard's Doctor tab warn
+  "Learning is off. Stored entries are not used or updated. Eligible requests
+  can still be repaired after rejection, within the per-request limit.", and
+  on the dashboard's Models tab every capability row the learned tier decides
+  keeps its stored value with one note under it, "Stored, not in use", in
+  place of any routing or fallback note. Rows an override, a pin, the lane's
+  representability or the shipped seed decides, and cells whose nicknames
+  disagree, are not marked.
 - **`decay_hours`** (u64, default 48) -- how long a learned negative acts
   before it lapses into a single re-probe. A field negative a free token
   count re-checks (on a lane that has such a count) does not lapse at that

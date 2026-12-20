@@ -37,6 +37,7 @@
     var ctx = {
       nowMs: panelNowMs(rec),
       startText: startText,
+      isLearningOff: rec.data.learning_enabled === false,
       items: modelsAttentionItems(SOURCES.attention),
       used: modelsUsedNicknames(SOURCES[QUERY_MODELS_SOURCE])
     };
@@ -610,7 +611,7 @@
     row.capabilities.forEach(function (cell) {
       if (modelsIsUnseen(cell)) { return; }
       out.push(modelsCapabilityRow(cell, modelsRefusalOf(row, cell)));
-      var note = modelsCapNote(cell);
+      var note = modelsCapNote(cell, ctx.isLearningOff);
       if (note) { out.push(modelsNoteRow(note)); }
     });
     if (unseen.length) { out.push(modelsUnseenRow(unseen)); }
@@ -849,9 +850,16 @@
     return typeof action === 'string' && action !== MODELS_NO_ACTION ? MODELS_UNUSABLE_NOTE : null;
   }
 
+  // While learning is off, a cell the learned tier decides keeps showing
+  // what is stored, and this note in place of any other says routing does
+  // not use it. A cell another tier decides, or whose nicknames disagree
+  // (no layer), is not the learned tier's and is never marked.
+  var MODELS_STORED_NOTE = 'Stored, not in use';
+
   // The one note row a capability row carries, or null. A limit holds
   // routing authority and a suspicion holds none, so a cell is never both.
-  function modelsCapNote(cell) {
+  function modelsCapNote(cell, isLearningOff) {
+    if (isLearningOff && cell.layer === MODELS_LEARNED_LAYER) { return MODELS_STORED_NOTE; }
     if (modelsIsSuspicion(cell)) { return MODELS_ROUTING_NOTE; }
     var limit = modelsLimitOf(cell);
     return limit ? modelsLimitNote(limit, cell.action) : null;

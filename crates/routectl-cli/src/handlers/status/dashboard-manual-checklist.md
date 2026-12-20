@@ -51,7 +51,9 @@ has not verified the failure that matters most.
   line or under its count, each lane's capabilities one aligned row each,
   named by their plain label, a learned output limit as its grouped token
   count or `Unusable limit` with its one fallback note only while an action
-  is taken, badge and Doctor counting raw lanes, one cause line per attention item,
+  is taken, every learned row's one `Stored, not in use` note in place of
+  any other while learning is off and none on a row another tier decides,
+  badge and Doctor counting raw lanes, one cause line per attention item,
   the muted section of models with no request in seven days and its
   survival of a failed refresh, the first item picked on load, arrow keys
   moving focus only, Enter and Space picking, one tab stop, one
@@ -433,14 +435,29 @@ banner, no retry signal -- silently mislabeled data.
   Seed `ceiling:4096` on another: it reads `4,096 tokens` with its note.
   Seed `ceiling:4095` on a third: it reads `Unusable limit`, with the note
   `May use fallback when a request sets a limit`, and no figure of it shows
-  anywhere on the pane. Turn learning off (`[capability] enabled = false`)
-  and reload: both limit rows keep their value and neither shows a fallback
-  note. A ceiling seen once on an inferred signal reads `Suspected (1
+  anywhere on the pane. A ceiling seen once on an inferred signal reads `Suspected (1
   observation)` with `Does not affect routing`, never a limit. A learned
   temperature drop reads `Temperature` beside `Refused`, with no note. A
   limit row never carries two notes. Check at 720 and 1440 px, light and
   dark, and at 1440 px with 200% text: each fact on its own row and nothing
   scrolls sideways.
+- Learning off. Keep the learned rows above (a suspicion seen once, an
+  advisory one, a refusal, a verified row, a usable and an unusable output
+  limit) and an override on one of their capabilities, then set
+  `[capability] enabled = false` and reload the config. Doctor warns
+  `Learning is off. Stored entries are not used or updated. Eligible
+  requests can still be repaired after rejection, within the per-request
+  limit.` On Models each learned row keeps its value (`Suspected (1
+  observation)`, `Possibly ignored`, `Refused`, `Verified`, `8,192 tokens`,
+  `Unusable limit`) and has exactly one note row under it, `Stored, not in
+  use`; no `Does not affect routing` and no `May use fallback` text shows
+  anywhere on the pane. The overridden row, a Bedrock lane's
+  `Withheld by default` rows and a capability whose nicknames disagree get
+  no note. With the model picked and its list item focused, turn learning
+  back on and reload: the stored notes go, the routing and fallback notes
+  return, and the same item stays picked and focused. With learning off and
+  an empty learned store, nothing is marked and the `<n> not yet seen`
+  count is the same as with learning on. Check at 720 and 1440 px.
 - On a Bedrock entry, a beta flag the shipped seed withholds reads
   `Withheld by default`, never `Refused`; once that lane has learned an
   actual refusal of the same flag it reads `Refused`.
