@@ -3562,6 +3562,10 @@ mod learning_admission_tests;
 mod probe_claim_lifetime_tests;
 
 #[cfg(test)]
+#[path = "learning_disable_producer_tests.rs"]
+mod learning_disable_producer_tests;
+
+#[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
 

@@ -695,6 +695,13 @@ pub struct LearnedCapabilityRegistry {
     /// which holds `generation` for WRITING first. That write excludes every
     /// guarded operation, so a teaching operation is either finished before a
     /// disable lands or refused after it, never half of each.
+    ///
+    /// [`Self::with_open_admission`] holds `generation` for reading across its
+    /// lifetime check and its callback, so a lock its callback takes nests
+    /// directly under `generation`. Its one caller takes the field canary
+    /// states mutex there. That mutex is never held while any registry lock is
+    /// taken, and the callback takes no registry lock and never blocks or
+    /// awaits.
     generation: RwLock<u64>,
     /// The current learning admission lifetime: what a [`LearningAdmission`]
     /// stamped on a router must still equal for its teaching to land.

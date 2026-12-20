@@ -301,19 +301,23 @@ pub struct FieldVerdictRegistry {
     /// applied and before its value is recorded. See
     /// [`Self::set_value_record_pause_hook`].
     #[cfg(test)]
-    value_record_pause: ValueRecordPause,
+    value_record_pause: PauseHook,
+    /// Test-only hook fired inside a canary disproof, immediately before its
+    /// claim settles. See [`Self::set_canary_settle_pause_hook`].
+    #[cfg(test)]
+    canary_settle_pause: PauseHook,
 }
 
-/// The one-shot hook a test parks between a commit's learned mutation and its
-/// value record. A newtype only so the registry can keep deriving `Debug`.
+/// A one-shot hook a test parks at a fixed point of a settlement. A newtype
+/// only so the registry can keep deriving `Debug`.
 #[cfg(test)]
 #[derive(Default)]
-struct ValueRecordPause(Mutex<Option<Box<dyn Fn() + Send + Sync>>>);
+struct PauseHook(Mutex<Option<Box<dyn Fn() + Send + Sync>>>);
 
 #[cfg(test)]
-impl std::fmt::Debug for ValueRecordPause {
+impl std::fmt::Debug for PauseHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ValueRecordPause")
+        f.write_str("PauseHook")
     }
 }
 
@@ -327,7 +331,9 @@ impl FieldVerdictRegistry {
             canaries: Arc::new(FieldCanaryRegistry::new()),
             values: Arc::new(FieldValueStore::default()),
             #[cfg(test)]
-            value_record_pause: ValueRecordPause::default(),
+            value_record_pause: PauseHook::default(),
+            #[cfg(test)]
+            canary_settle_pause: PauseHook::default(),
         }
     }
 
@@ -345,7 +351,9 @@ impl FieldVerdictRegistry {
             canaries: Arc::clone(&self.canaries),
             values: Arc::clone(&self.values),
             #[cfg(test)]
-            value_record_pause: ValueRecordPause::default(),
+            value_record_pause: PauseHook::default(),
+            #[cfg(test)]
+            canary_settle_pause: PauseHook::default(),
         }
     }
 
@@ -586,6 +594,11 @@ impl FieldVerdictRegistry {
     /// vouches for nothing, so the identity's `modified_since_confirmation`
     /// tally must survive for a later disproof to charge to the alarm.
     ///
+    /// `None` too when learning was disabled after the canary was admitted,
+    /// but that claim settles nothing, not even INCONCLUSIVE: it is released
+    /// as an unsettled claim, so its cadence, tally and last outcome stay as
+    /// they were and a later canary may claim the identity.
+    ///
     /// `None` also for a claim whose incarnation has been SUPERSEDED, and that
     /// check runs BEFORE the observation: observing refreshes the learned row's
     /// decay and increments its `observations`, so a straggler reaching it would
@@ -630,11 +643,22 @@ impl FieldVerdictRegistry {
             },
             now,
         );
-        let Ok(crate::learned_capability::GenerationOutcome::Applied {
+        let Ok(observed) = observed else {
+            tracing::debug!(
+                event = "field_canary_confirmation_closed",
+                state_key = %routectl_core::sanitize_for_log(key.registry_key()),
+                capability_key = %key.capability_key,
+                "canary confirmation refused: learning was disabled after this \
+                 canary was admitted; its claim is released and nothing settles"
+            );
+            drop(claim);
+            return None;
+        };
+        let crate::learned_capability::GenerationOutcome::Applied {
             value: (outcome, observations),
             incarnation,
             generation: persistence_generation,
-        }) = observed
+        } = observed
         else {
             tracing::debug!(
                 event = "field_canary_confirmation_refused",
@@ -700,7 +724,11 @@ impl FieldVerdictRegistry {
     /// suspends pre-flight and transfers the affected-request tally into the
     /// alarm, and both must be true before the durable clear is attempted -- the
     /// clear can be refused, and a verdict known to be wrong must stop moving
-    /// traffic regardless.
+    /// traffic regardless. The one exception is a canary admitted before a
+    /// publication that disabled learning: its evidence may no longer teach,
+    /// so it settles nothing, suspends nothing, charges nothing, and only
+    /// releases its claim. The check and the settlement are one step against
+    /// that publication.
     ///
     /// The removal itself is the same one [`FieldRepairGuard::clear`] performs,
     /// for the same reason and through the same guarded call, so a disproof and an
@@ -742,8 +770,25 @@ impl FieldVerdictRegistry {
     ) -> Option<CapabilityClearedEvent> {
         // Ownership and the effects it authorizes, in one critical section:
         // nothing durable may happen on behalf of a claim whose lifecycle was
-        // already carried forward.
-        if !claim.settle_disproved_if_current() {
+        // already carried forward. The settlement suspends pre-flight and
+        // charges the alarm, so it runs only while the admission may still
+        // teach, checked under the guard a disable publication must wait for.
+        // A refused settlement drops the claim unsettled, which releases it.
+        let settled = self.learned.with_open_admission(admission, || {
+            self.pause_before_canary_settle();
+            claim.settle_disproved_if_current()
+        });
+        let Ok(owned) = settled else {
+            tracing::debug!(
+                event = "field_canary_disproof_closed",
+                state_key = %routectl_core::sanitize_for_log(key.registry_key()),
+                capability_key = %key.capability_key,
+                "canary disproof refused: learning was disabled after this canary \
+                 was admitted; its claim is released and nothing settles"
+            );
+            return None;
+        };
+        if !owned {
             tracing::debug!(
                 event = "field_canary_disproof_stale",
                 state_key = %routectl_core::sanitize_for_log(key.registry_key()),
@@ -1090,6 +1135,26 @@ impl FieldVerdictRegistry {
     #[cfg(not(test))]
     #[inline]
     const fn pause_before_value_record(&self) {}
+
+    /// Install a one-shot hook the next canary disproof fires immediately
+    /// before its claim settles, so a test can try to close the learning
+    /// lifetime at that point.
+    #[cfg(test)]
+    pub(crate) fn set_canary_settle_pause_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        *self.canary_settle_pause.0.lock() = Some(hook);
+    }
+
+    #[cfg(test)]
+    fn pause_before_canary_settle(&self) {
+        let hook = self.canary_settle_pause.0.lock().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline]
+    const fn pause_before_canary_settle(&self) {}
 
     /// The field `key` names was proven ACCEPTED by a request whose own guard
     /// on it, if any, settles elsewhere: drop any resident verdict, read as
@@ -1471,17 +1536,23 @@ impl FieldRepairGuard<'_> {
     /// Retire `key`'s resident entry when the value it was recorded for is not
     /// `value`. Runs under the single-flight slot this guard holds, so no
     /// sibling repair can commit in between. A refused removal leaves the
-    /// entry; the observation that follows is refused by the same barrier.
+    /// entry and its canary and value state as they were; the observation
+    /// that follows is refused by the same barrier.
     fn retire_on_value_change(&self, key: &FieldVerdictKey, value: Option<VerdictValue>) {
         if self.registry.values.latest(key) == value {
             return;
         }
-        let _ = self
+        let removed = self
             .registry
             .learned
             .remove_field_verdict_admitted(self.admission, key);
-        self.registry.canaries.reset(key);
-        self.registry.values.forget(key);
+        if matches!(
+            removed,
+            Ok(crate::learned_capability::GenerationOutcome::Applied { .. })
+        ) {
+            self.registry.canaries.reset(key);
+            self.registry.values.forget(key);
+        }
     }
 
     /// The field was ACCEPTED: drop any resident verdict so the request shape

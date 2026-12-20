@@ -349,4 +349,38 @@ impl LearnedCapabilityRegistry {
         }
         settled
     }
+
+    /// Run `f` only while `admission`'s learning lifetime is current, with the
+    /// check and `f` under one hold of the `generation` read lock: a close
+    /// that starts meanwhile waits for `f`, and a close that landed first
+    /// means `f` never runs and is dropped.
+    ///
+    /// For state kept beside the registry that a teaching settlement changes
+    /// (a canary's suspension and its charge to the wrong-repair alarm), so it
+    /// moves only under the same permission the registry write it precedes
+    /// needs. `f` takes no registry lock and does not block.
+    pub(crate) fn with_open_admission<T>(
+        &self,
+        admission: LearningAdmission,
+        f: impl FnOnce() -> T,
+    ) -> Result<T, LearningClosed> {
+        let _generation = self.generation.read();
+        self.note_acquired("generation");
+        let current = *self.learning_lifetime.read();
+        self.note_acquired("learning_lifetime");
+        if admission.lifetime != current {
+            return Err(LearningClosed);
+        }
+        Ok(f())
+    }
+
+    /// [`Self::close_learning_lifetime`], or `None` without waiting when any
+    /// guarded operation holds `generation`.
+    #[cfg(test)]
+    pub(crate) fn try_close_learning_lifetime(&self) -> Option<u64> {
+        let _generation = self.generation.try_write()?;
+        let mut lifetime = self.learning_lifetime.write();
+        *lifetime = lifetime.saturating_add(1);
+        Some(*lifetime)
+    }
 }
