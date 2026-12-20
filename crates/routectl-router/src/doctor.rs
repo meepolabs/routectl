@@ -139,6 +139,10 @@ pub enum MatrixAvailability {
 /// `None` for `unknown` or `mixed`. The shown layer is the strongest one holding a signal, so a
 /// learned signal that does not act (an advisory or uncorroborated negative,
 /// or any learned signal with the kill switch off) still shows `learned`.
+/// `evidence` grades a shown learned signal (`pending` / `advisory` /
+/// `authoritative` / `verified`) and is `None` for every other layer and for
+/// `mixed`; it describes the evidence, never the routing, which `action`
+/// carries.
 /// `overrode_layer` is the next tier below the deciding one that had an
 /// opinion, `None` when no lower tier had one or the nicknames disagree.
 /// A `seed` cell is the shipped beta seed: `broken` while it withholds the
@@ -167,6 +171,9 @@ pub struct MatrixCell {
     pub source: Option<&'static str>,
     /// The shown layer; `None` only for an `unknown` cell.
     pub layer: Option<&'static str>,
+    /// The shown learned signal's evidence strength; `None` unless the shown
+    /// layer is `learned` and every nickname agrees.
+    pub evidence: Option<&'static str>,
     /// The next tier below the deciding one that had an opinion.
     pub overrode_layer: Option<&'static str>,
     /// The routing action the dispatch filter takes for this cell.

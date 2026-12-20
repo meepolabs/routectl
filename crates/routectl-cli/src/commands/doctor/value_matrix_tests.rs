@@ -124,11 +124,11 @@ fn a_matrix_cell_carries_the_learned_value_in_json_and_in_the_grid() {
     assert_eq!(cells[column(&ceiling)]["value"], "ceiling:32000");
     assert!(cells[column(&dropped)]["value"].is_null());
     assert!(
-        row.contains("broken[live]->route_away value=ceiling:32000"),
+        row.contains("refused[live]->route_away value=ceiling:32000"),
         "the ceiling cell shows its value: {row}"
     );
     assert!(
-        row.contains("broken[live]->route_away value=-"),
+        row.contains("refused[live]->route_away value=-"),
         "the drop cell shows `-`: {row}"
     );
     assert_eq!(

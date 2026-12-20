@@ -3926,9 +3926,9 @@ mod seeded_matrix_surfaces {
             "human render must carry the replayed matrix state line: {human}"
         );
         for token in [
-            "verified[live]",
-            "broken[probe]",
-            "forced_supported[override]",
+            "verified[live]->allow",
+            "refused[probe]->route_away",
+            "forced_supported[override]->allow",
         ] {
             assert!(
                 human.contains(token),
@@ -3957,12 +3957,15 @@ mod seeded_matrix_surfaces {
         assert_eq!(broken["verdict"], Value::from("broken"));
         assert_eq!(broken["source"], Value::from("probe"));
         assert_eq!(broken["supported"], Value::from(false));
+        assert_eq!(broken["evidence"], Value::from("authoritative"));
+        assert_eq!(verified["evidence"], Value::from("verified"));
 
         // Override-won: the operator override overrules the seeded live
         // negative for the same cell.
         let overridden = json_cell(panel, LANE_A, "prompt_caching");
         assert_eq!(overridden["verdict"], Value::from("forced_supported"));
         assert_eq!(overridden["source"], Value::from("override"));
+        assert!(overridden["evidence"].is_null(), "{overridden}");
         assert!(
             overridden["age_ms"].is_null(),
             "an override cell carries no learned age: {overridden}"

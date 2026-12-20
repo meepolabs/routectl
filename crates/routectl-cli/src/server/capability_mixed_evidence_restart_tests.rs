@@ -463,8 +463,13 @@ async fn drive(live: &Router, usage: &UsageHandle, steps: &[Step], gap: Duration
 }
 
 /// The lane's structured-output cell through the shared display resolver:
-/// (shown verdict, shown source, action token).
-type Shown = (&'static str, Option<&'static str>, &'static str);
+/// (shown verdict, shown source, action token, evidence strength).
+type Shown = (
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+    Option<&'static str>,
+);
 
 fn display(router: &Router, config: &Config) -> Shown {
     let learned = router
@@ -488,10 +493,70 @@ fn display(router: &Router, config: &Config) -> Shown {
         resolution.display_verdict(),
         resolution.display_source(),
         resolution.as_str(),
+        resolution.display_evidence(),
     )
 }
 
 const RESTARTS: [Restart; 2] = [Restart::Direct, Restart::ReloadThenRestart];
+
+const PENDING: &str = routectl_router::EVIDENCE_PENDING;
+const ADVISORY: &str = routectl_router::EVIDENCE_ADVISORY;
+const AUTHORITATIVE: &str = routectl_router::EVIDENCE_AUTHORITATIVE;
+const VERIFIED: &str = routectl_router::EVIDENCE_VERIFIED;
+
+// --- evidence strength across restart ----------------------------------------
+
+/// Each evidence strength the display grades reads the same live, after a
+/// direct restart and after a reload then restart, with the verdict, source
+/// and action unchanged: one prose reply is pending, two are advisory, a
+/// conforming reply after them verifies, and an explicit rejection after them
+/// is authoritative. Read through the shared display resolver on the live
+/// and the replayed registry.
+#[tokio::test]
+async fn each_evidence_strength_reads_the_same_live_and_after_either_restart() {
+    // (name, live steps, expected display)
+    let rows: [(&str, &[Step], Shown); 4] = [
+        (
+            "one prose reply",
+            &[Step::Prose],
+            ("broken", Some("live"), "none", Some(PENDING)),
+        ),
+        (
+            "two prose replies",
+            &[Step::Prose, Step::Prose],
+            ("broken", Some("live"), "none", Some(ADVISORY)),
+        ),
+        (
+            "two prose replies then a conforming one",
+            &[Step::Prose, Step::Prose, Step::Conforming],
+            ("verified", Some("live"), "allow", Some(VERIFIED)),
+        ),
+        (
+            "two prose replies then a rejection",
+            &[Step::Prose, Step::Prose, Step::RejectResponseFormat],
+            ("broken", Some("live"), "route_away", Some(AUTHORITATIVE)),
+        ),
+    ];
+
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    for (name, steps, shown) in rows {
+        for restart in RESTARTS {
+            // Act
+            let session = run_session(steps, restart).await;
+
+            // Assert (collected)
+            got.push((
+                name,
+                format!("{restart:?}"),
+                session.live_display,
+                session.restarted_display,
+            ));
+            want.push((name, format!("{restart:?}"), shown, shown));
+        }
+    }
+    assert_eq!(got, want);
+}
 
 // --- corroborated suspicion alone ----------------------------------------
 
@@ -627,9 +692,9 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
         SignalTier::SelfIdentifying,
         EvidenceSource::Live,
     ));
-    let shown_suspect: Shown = ("broken", Some("live"), "none");
-    let shown_verified: Shown = ("verified", Some("live"), "allow");
-    let shown_f1: Shown = ("broken", Some("live"), "route_away");
+    let shown_suspect: Shown = ("broken", Some("live"), "none", Some(ADVISORY));
+    let shown_verified: Shown = ("verified", Some("live"), "allow", Some(VERIFIED));
+    let shown_f1: Shown = ("broken", Some("live"), "route_away", Some(AUTHORITATIVE));
     let preferred_first: Route = (vec![PREFERRED], Some(PREFERRED.to_string()));
     let demoted: Route = (vec![FALLBACK], Some(FALLBACK.to_string()));
     let held = || Step::HeldConforming(Arc::new(Hold::default()));
@@ -796,7 +861,7 @@ async fn a_pending_suspicion_replays_pending_after_either_restart() {
                 pending,
                 Some(suspect_row.clone()),
                 pending,
-                ("broken", Some("live"), "none"),
+                ("broken", Some("live"), "none", Some(PENDING)),
             )
         })
         .collect();
@@ -894,7 +959,7 @@ async fn three_suspicions_replay_acting_with_decay_from_the_last() {
                 SignalTier::Inferred,
                 true,
                 true,
-                ("broken", Some("live"), "none"),
+                ("broken", Some("live"), "none", Some(ADVISORY)),
             )
         })
         .collect();

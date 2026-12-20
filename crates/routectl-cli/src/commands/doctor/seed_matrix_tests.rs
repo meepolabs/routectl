@@ -16,6 +16,7 @@ use super::gather::gather_capability_matrix;
 use super::lane_matrix_tests::{available, cell, context, negative, now_ms, seeded_ledger};
 use super::matrix::build_capability_matrix_panel;
 use super::*;
+use crate::commands::doctor_panels::cell_token;
 
 const SEED_KIND: &str = "bedrock";
 const SEEDED: &str = "fx-seeded";
@@ -94,6 +95,48 @@ fn a_seeded_flag_is_a_seed_cell_on_a_bedrock_lane_with_no_ledger_row() {
     assert_eq!(other.verdict, "unknown");
     assert_eq!(other.source, None, "the seed applies to bedrock lanes only");
     assert_eq!(other.action, "none");
+}
+
+/// The shipped seed's withhold is a default, not a provider's refusal, so
+/// its grid cell says so; an actual learned refusal of the same flag on the
+/// same lane still reads `refused`. Neither changes a wire token: the seed
+/// cell keeps verdict `broken` and carries no evidence.
+///
+/// Mutation check: drop the seed arm from `cell_word` -> red at the seed row.
+#[test]
+fn a_seed_withhold_reads_withheld_by_default_and_a_learned_refusal_reads_refused() {
+    // Arrange
+    let now = Instant::now();
+    let refusal = negative(
+        BEDROCK_LANE,
+        &beta(SEEDED),
+        FailurePhase::F1,
+        now,
+        now + Duration::from_mins(1),
+    );
+
+    // Act
+    let seeded = panel_with(seed_config(), empty_source(), seed_scope(SEED));
+    let learned = panel_with(
+        seed_config(),
+        available(vec![refusal], now, 0),
+        seed_scope(SEED),
+    );
+
+    // Assert
+    let seed_cell = cell(&seeded, BEDROCK_LANE, &beta(SEEDED));
+    let learned_cell = cell(&learned, BEDROCK_LANE, &beta(SEEDED));
+    assert_eq!(
+        (seed_cell.verdict, seed_cell.layer, seed_cell.evidence),
+        ("broken", Some("seed"), None)
+    );
+    assert_eq!(
+        [cell_token(seed_cell), cell_token(learned_cell)],
+        [
+            "withheld by default[seed]->withhold",
+            "refused[live]->withhold value=-",
+        ]
+    );
 }
 
 #[test]
@@ -204,6 +247,8 @@ fn a_replayed_seed_clear_renders_a_cleared_seed_cell() {
     assert_eq!(cleared.source, Some("seed"));
     assert_eq!(cleared.layer, Some("seed"));
     assert_eq!(cleared.action, "allow");
+    assert_eq!(cleared.evidence, None);
+    assert_eq!(cell_token(cleared), "cleared[seed]->allow");
 }
 
 #[test]

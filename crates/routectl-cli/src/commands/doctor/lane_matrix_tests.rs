@@ -390,6 +390,7 @@ fn a_partial_override_with_an_agreeing_action_still_reports_a_mixed_verdict() {
     assert_eq!(partial.verdict, "mixed");
     assert_eq!(partial.layer, None);
     assert_eq!(partial.source, None);
+    assert_eq!(partial.evidence, None, "a mixed cell grades no evidence");
     assert_eq!(partial.age_ms, None, "no lane-wide learned layer to age");
     assert!(
         partial.first_seen_ms.is_some(),
@@ -624,7 +625,7 @@ fn the_human_lane_label_is_the_exact_purge_argument() {
     );
     assert!(row.contains(OPENAI_COMPAT), "the row names its kind: {row}");
     assert!(
-        row.contains("broken[live]->route_away"),
+        row.contains("refused[live]->route_away"),
         "the cell names its action: {row}"
     );
 }

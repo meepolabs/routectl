@@ -5758,10 +5758,26 @@ Two structured panels render after the sections:
   target in its place), the learned entry's first-seen / last-seen / expiry times, its
   age, a staleness flag, and `value`: the value the learned verdict applies
   (`shape:<v>` / `ceiling:<n>`), null when no learned entry backs the cell or
-  its verdict writes none (a drop, a catalog key). The text grid ends each
+  its verdict writes none (a drop, a catalog key). A cell whose shown layer
+  is `learned` also carries `evidence`, how strong the learned evidence is:
+  `pending` (one unconfirmed suspicion), `advisory` (a corroborated live
+  suspicion, which routing ignores until a probe settles it),
+  `authoritative` (an explicit rejection, a probe-confirmed negative, or one
+  lapsed into a re-probe) or `verified` (a confirmed positive); it is null
+  for every other layer and for a mixed cell. `evidence` grades the fact;
+  `action` still says what routing does with it. The text grid leads a
+  learned cell with the word for its evidence instead of the verdict token:
+  `suspected (1 observation)` and `possibly ignored`, each followed by
+  ` routing unaffected` while the action is `none`, `refused` and
+  `verified`, each followed by `->action` (for example
+  `possibly ignored[live] routing unaffected`, `refused[live]->route_away`,
+  `verified[live]->allow`). The shipped seed's withhold reads
+  `withheld by default[seed]->withhold`, since no provider refused the
+  flag; its JSON verdict stays `broken`. Override, pin, representability,
+  cleared-seed and mixed cells keep their verdict tokens. The grid ends each
   cell a learned entry backs in ` value=<token>` (`value=-` when there is
-  none); its age and times are in the JSON (`--json`) and the dashboard
-  only. A pinned beta flag reads `forced_supported`
+  none) and a stale verified cell in `(stale)`; its age and times are in the
+  JSON (`--json`) and the dashboard only. A pinned beta flag reads `forced_supported`
   from layer `pin` with action `allow` whatever the learned layer holds; a
   client beta flag on a Converse lane whose model refuses the beta field
   reads `unrepresentable` from layer `representability` with action
@@ -6642,13 +6658,17 @@ database read and no doctor gather.
     lane's problem, so rows with one cause (for example every route of one
     failing `provider_failing` entry) share one key; null when no item names
     it.
-  - `refusals`: the capabilities the lane has learned to refuse, each with
+  - `refusals`: every learned negative the lane shows, each with
     `capability`, `verdict`, `action` and `value` (null when the verdict
-    writes none). `capabilities`: every capability cell `routectl doctor`'s
-    matrix shows for the lane, with `verdict`, `supported`, `source`,
-    `layer` and `action`. Both are resolved the way dispatch resolves them,
-    so an override that outranks a learned negative removes it from
-    `refusals`.
+    writes none). It includes unconfirmed suspicions that route nothing
+    (action `none`); the matching `capabilities` cell's `evidence` tells
+    them apart from refusals with routing authority. `capabilities`: every
+    capability cell `routectl doctor`'s matrix shows for the lane, with
+    `verdict`, `supported`, `source`, `layer`, `action` and `evidence` (the
+    matrix's own token: `pending`, `advisory`, `authoritative` or
+    `verified` for a learned cell, otherwise null). Both are resolved the
+    way dispatch resolves them, so an override that outranks a learned
+    negative removes it from `refusals`.
   - `transit`: `checked` (responses the wire check compared), `changed`
     (those with at least one changed field) and `top_paths` (`path` and
     `count`: the 16 most changed paths, most first, then one `other` entry

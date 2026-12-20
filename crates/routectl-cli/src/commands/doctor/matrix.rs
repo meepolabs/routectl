@@ -228,6 +228,7 @@ fn build_cell(meta: &LaneMeta, capability: &str, sources: &CellSources) -> Matri
         supported: shown.and_then(|s| s.supported),
         source: shown.and_then(|s| s.source),
         layer,
+        evidence: shown.and_then(|s| s.evidence),
         overrode_layer: cell.overrode_layer(),
         action: action.unwrap_or(ACTION_MIXED),
         age_ms,

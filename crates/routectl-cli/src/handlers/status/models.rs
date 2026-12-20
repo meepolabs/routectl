@@ -91,8 +91,10 @@ struct ModelRow {
     /// problem, so rows sharing one cause join one item; `None` when the
     /// list names none of the lane's targets.
     cause_key: Option<String>,
-    /// The capabilities the lane has learned to refuse: every resolved cell
-    /// whose shown signal comes from the learned tier and says unsupported.
+    /// The learned negatives the lane shows: every resolved cell whose shown
+    /// signal comes from the learned tier and says unsupported, including
+    /// suspicions that are not confirmed and route nothing (their
+    /// `capabilities` cell grades them in `evidence`).
     refusals: Vec<Refusal>,
     /// Every capability cell the doctor matrix shows for the lane, resolved
     /// the same way.
@@ -104,7 +106,7 @@ struct ModelRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Refusal {
     capability: String,
-    /// The display verdict token (`broken`, `suspect`, ... or `mixed`).
+    /// The display verdict token (`broken` for a learned negative).
     verdict: &'static str,
     /// The routing action dispatch takes on the cell, or `mixed`.
     action: &'static str,
@@ -126,6 +128,10 @@ struct CapabilityCell {
     /// The tier that decides the shown signal; `None` with no signal or when
     /// mixed.
     layer: Option<&'static str>,
+    /// The shown learned signal's evidence strength (`pending`, `advisory`,
+    /// `authoritative` or `verified`); `None` unless the learned tier is
+    /// shown and the nicknames agree.
+    evidence: Option<&'static str>,
     /// The routing action dispatch takes on the cell, or `mixed`.
     action: &'static str,
 }
@@ -390,6 +396,7 @@ fn capability_cell(cell: &ResolvedCell) -> CapabilityCell {
         supported: cell.shown.and_then(|s| s.supported),
         source: cell.shown.and_then(|s| s.source),
         layer: cell.layer,
+        evidence: cell.shown.and_then(|s| s.evidence),
         action: cell.action,
     }
 }

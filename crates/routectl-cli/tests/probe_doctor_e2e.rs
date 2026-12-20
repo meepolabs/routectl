@@ -262,10 +262,10 @@ fn seed_usage_db(xdg: &Path) -> PathBuf {
     path
 }
 
-/// Seed the usage ledger with a matched boot tombstone plus three
-/// post-boundary capability events across two lanes: a verified live
-/// positive, a probe negative, and a live negative the config override
-/// overrules. Stamped at the current instant and the frozen catalog version /
+/// Seed the usage ledger with a matched boot tombstone plus post-boundary
+/// capability events across two lanes: a verified live positive, a probe
+/// negative, and a live negative the config override overrules on one; a
+/// single live suspicion and a corroborated pair of them on the other. Stamped at the current instant and the frozen catalog version /
 /// overlay revision 0, so the doctor's read-only replay resolves the boundary
 /// and admits every row. Mirrors the persistence lifecycle suite's seeding.
 fn seed_capability_ledger(xdg: &Path) -> PathBuf {
@@ -283,6 +283,11 @@ fn seed_capability_ledger(xdg: &Path) -> PathBuf {
     .expect("epoch ms fits i64");
 
     let event = |lane: &str, cap: &str, verdict: &str, phase: &str, source: &str, evidence| {
+        let tier = if verdict == "suspect" {
+            "inferred"
+        } else {
+            "self-identifying"
+        };
         routectl_usage::CapabilityEvent {
             ts,
             lane_key: lane.to_string(),
@@ -290,7 +295,7 @@ fn seed_capability_ledger(xdg: &Path) -> PathBuf {
             verdict: verdict.to_string(),
             phase: phase.to_string(),
             source: source.to_string(),
-            tier: "self-identifying".to_string(),
+            tier: tier.to_string(),
             evidence_class: evidence,
             upstream_token: None,
             catalog_version: cat,
@@ -328,6 +333,19 @@ fn seed_capability_ledger(xdg: &Path) -> PathBuf {
         "live",
         None,
     ));
+    let suspect = |cap: &str, evidence: &str| {
+        event(
+            "local#m-b",
+            cap,
+            "suspect",
+            "f3",
+            "live",
+            Some(evidence.to_string()),
+        )
+    };
+    insert(&suspect("structured_output", "schema_mismatch"));
+    insert(&suspect("web_search", "search_absent_forced"));
+    insert(&suspect("web_search", "search_absent_forced"));
     drop(db);
     path
 }
@@ -653,9 +671,11 @@ fn doctor_binary_renders_seeded_capability_matrix_and_leftover_files() {
         human.context()
     );
     for token in [
-        "verified[live]",
-        "broken[probe]",
-        "forced_supported[override]",
+        "verified[live]->allow",
+        "refused[probe]->route_away",
+        "forced_supported[override]->allow",
+        "suspected (1 observation)[live] routing unaffected",
+        "possibly ignored[live] routing unaffected",
     ] {
         assert!(
             human.stdout.contains(token),
@@ -704,6 +724,44 @@ fn doctor_binary_renders_seeded_capability_matrix_and_leftover_files() {
     let verified = cell("local#m-a", "web_search");
     assert_eq!(verified["verdict"], serde_json::json!("verified"));
     assert_eq!(verified["source"], serde_json::json!("live"));
+    let tokens = |c: &serde_json::Value| {
+        serde_json::json!([c["verdict"], c["action"], c["layer"], c["evidence"]])
+    };
+    let states = [
+        ("verified", "local#m-a", "web_search"),
+        ("probe refusal", "local#m-a", "computer_use"),
+        ("override", "local#m-a", "prompt_caching"),
+        ("pending", "local#m-b", "structured_output"),
+        ("advisory", "local#m-b", "web_search"),
+    ]
+    .map(|(name, lane, cap)| (name, tokens(&cell(lane, cap))));
+    assert_eq!(
+        states,
+        [
+            (
+                "verified",
+                serde_json::json!(["verified", "allow", "learned", "verified"])
+            ),
+            (
+                "probe refusal",
+                serde_json::json!(["broken", "route_away", "learned", "authoritative"]),
+            ),
+            (
+                "override",
+                serde_json::json!(["forced_supported", "allow", "override", null]),
+            ),
+            (
+                "pending",
+                serde_json::json!(["broken", "none", "learned", "pending"])
+            ),
+            (
+                "advisory",
+                serde_json::json!(["broken", "none", "learned", "advisory"])
+            ),
+        ],
+        "{}",
+        json.context()
+    );
     let overridden = cell("local#m-a", "prompt_caching");
     assert_eq!(
         overridden["verdict"],

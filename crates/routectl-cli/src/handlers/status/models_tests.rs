@@ -12,7 +12,7 @@ use arc_swap::ArcSwap;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use futures::stream::BoxStream;
-use routectl_core::capability::{FailurePhase, Verdict};
+use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier, Verdict};
 use routectl_core::wire_check::WirePath;
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Choice, EligibilityReason, Error, ForwardedBearer,
@@ -23,8 +23,8 @@ use routectl_router::wire_check_state::{
     CheckOutcome, TRANSIT_LANE_CAP, TRANSIT_PATH_CAP, WireCheckState,
 };
 use routectl_router::{
-    BetaSeedScope, CURRENT_CONFIG_VERSION, Config, OverrideRegistry, ProviderEntry, ResolvedModel,
-    Router, StateKey,
+    BetaSeedScope, CURRENT_CONFIG_VERSION, Config, LearnedRegistryEntry, OverrideRegistry,
+    ProviderEntry, ResolvedModel, Router, StateKey,
 };
 use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageWriter};
 use serde_json::Value;
@@ -479,6 +479,174 @@ fn refusals_are_the_cells_the_shared_resolver_shows_as_learned_unsupported() {
             }
         }
     }
+}
+
+/// Each learned state's capability cell carries its evidence token beside
+/// the unchanged verdict, polarity, source, layer and action, and `refusals`
+/// still lists every learned negative shown, unconfirmed suspicions
+/// included. A cell the override decides grades no evidence.
+///
+/// Mutation check: set `evidence: None` in `capability_cell` -> red.
+#[test]
+fn capability_cells_grade_learned_evidence_and_refusals_keep_suspicions() {
+    // Arrange
+    let now = Instant::now();
+    let config = fixture_config();
+    let glm = "compat#glm-5";
+    let negative = |cap: &str, tier, observations, source| LearnedRegistryEntry {
+        signal_tier: tier,
+        observations,
+        source,
+        phase: FailurePhase::F3,
+        ..learned_entry(
+            glm,
+            cap.to_string(),
+            Verdict::LearnedBroken(FailurePhase::F3),
+            now,
+        )
+    };
+    let entries = vec![
+        negative("web_search", SignalTier::Inferred, 1, EvidenceSource::Live),
+        negative(
+            "computer_use",
+            SignalTier::Inferred,
+            2,
+            EvidenceSource::Live,
+        ),
+        negative(
+            "prompt_caching",
+            SignalTier::Inferred,
+            2,
+            EvidenceSource::Probe,
+        ),
+        learned_entry(
+            glm,
+            "thinking".to_string(),
+            Verdict::LearnedBroken(FailurePhase::F1),
+            now,
+        ),
+        learned_entry(
+            glm,
+            "forced_tool_choice".to_string(),
+            Verdict::VerifiedWorking,
+            now,
+        ),
+        learned_entry(
+            "anthropic#claude-sonnet-4-5",
+            "structured_output".to_string(),
+            Verdict::LearnedBroken(FailurePhase::F1),
+            now,
+        ),
+    ];
+
+    // Act
+    let panel = models_panel(ModelInputs {
+        now_ms: FIXTURE_NOW_MS,
+        targets: fixture_targets(),
+        credentials: BTreeMap::new(),
+        lanes: resolved_lanes(&config, &entries, now),
+        transit: WireCheckState::default().transit_snapshot(),
+    });
+    let json = serde_json::to_value(&panel).expect("panel serializes");
+
+    // Assert
+    let capability = |lane: &str, cap: &str| -> Value {
+        let row = json["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["lane"] == lane)
+            .expect("lane row");
+        let cell = row["capabilities"]
+            .as_array()
+            .expect("capabilities")
+            .iter()
+            .find(|c| c["capability"] == cap)
+            .expect("capability cell");
+        serde_json::json!([
+            cell["verdict"],
+            cell["supported"],
+            cell["source"],
+            cell["layer"],
+            cell["action"],
+            cell["evidence"],
+        ])
+    };
+    let got = [
+        ("pending", capability(glm, "web_search")),
+        ("advisory", capability(glm, "computer_use")),
+        ("probe-confirmed", capability(glm, "prompt_caching")),
+        ("explicit", capability(glm, "thinking")),
+        ("verified", capability(glm, "forced_tool_choice")),
+        (
+            "override over learned",
+            capability("anthropic#claude-sonnet-4-5", "structured_output"),
+        ),
+    ];
+    let want = [
+        (
+            "pending",
+            serde_json::json!(["broken", false, "live", "learned", "none", "pending"]),
+        ),
+        (
+            "advisory",
+            serde_json::json!(["broken", false, "live", "learned", "none", "advisory"]),
+        ),
+        (
+            "probe-confirmed",
+            serde_json::json!([
+                "broken",
+                false,
+                "probe",
+                "learned",
+                "route_away",
+                "authoritative"
+            ]),
+        ),
+        (
+            "explicit",
+            serde_json::json!([
+                "broken",
+                false,
+                "live",
+                "learned",
+                "route_away",
+                "authoritative"
+            ]),
+        ),
+        (
+            "verified",
+            serde_json::json!(["verified", true, "live", "learned", "allow", "verified"]),
+        ),
+        (
+            "override over learned",
+            serde_json::json!([
+                "forced_supported",
+                true,
+                "override",
+                "override",
+                "allow",
+                null
+            ]),
+        ),
+    ];
+    assert_eq!(got, want);
+    let mut refused: Vec<&str> = json["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["lane"] == glm)
+        .expect("glm row")["refusals"]
+        .as_array()
+        .expect("refusals")
+        .iter()
+        .map(|r| r["capability"].as_str().expect("capability"))
+        .collect();
+    refused.sort_unstable();
+    assert_eq!(
+        refused,
+        ["computer_use", "prompt_caching", "thinking", "web_search"]
+    );
 }
 
 // ------------------------------------------------------------------- transit

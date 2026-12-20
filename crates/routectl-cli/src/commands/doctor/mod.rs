@@ -56,6 +56,10 @@ mod legacy_folder_tests;
 mod value_matrix_tests;
 
 #[cfg(test)]
+#[path = "evidence_matrix_tests.rs"]
+mod evidence_matrix_tests;
+
+#[cfg(test)]
 #[path = "tuning_section_tests.rs"]
 mod tuning_section_tests;
 

@@ -152,6 +152,9 @@ pub struct Shown {
     pub verdict: &'static str,
     pub supported: Option<bool>,
     pub source: Option<&'static str>,
+    /// The learned signal's evidence strength; `None` unless the learned
+    /// layer is shown.
+    pub evidence: Option<&'static str>,
 }
 
 impl Shown {
@@ -160,6 +163,7 @@ impl Shown {
             verdict: resolution.display_verdict(),
             supported: resolution.display_supported(),
             source: resolution.display_source(),
+            evidence: resolution.display_evidence(),
         }
     }
 }

@@ -14,7 +14,8 @@ use time::OffsetDateTime;
 use crate::local_time::LocalZone;
 
 use routectl_router::{
-    ACTION_MIXED, ACTION_NONE, CapabilityMatrixPanel, Config, MatrixAvailability, MatrixCell,
+    ACTION_MIXED, ACTION_NONE, CapabilityMatrixPanel, Config, EVIDENCE_ADVISORY,
+    EVIDENCE_AUTHORITATIVE, EVIDENCE_PENDING, EVIDENCE_VERIFIED, MatrixAvailability, MatrixCell,
     MatrixReplaySummary, MatrixSource, MatrixWarm, VERDICT_MIXED, WouldTrimPanel,
 };
 use routectl_usage::{
@@ -252,16 +253,20 @@ fn matrix_state_line(availability: &MatrixAvailability, source: MatrixSource) ->
     }
 }
 
-/// One cell as a compact token: `verdict[source]`, then `->action` when the
-/// cell acts on routing, then a trailing `(stale)` marker when stale, or `-`
-/// for an unknown (no-signal) cell. A cell whose nicknames disagree on the
+/// One cell as a compact token: `word[source]`, then `->action` when the
+/// cell acts on routing (a learned suspicion that leaves routing alone says
+/// ` routing unaffected` instead), then a trailing `(stale)` marker when
+/// stale, or `-` for an unknown (no-signal) cell. The word is the learned
+/// evidence strength for a learned cell (`suspected (1 observation)`,
+/// `possibly ignored`, `refused`, `verified`), `withheld by default` for the
+/// shipped seed's withhold, and the verdict token otherwise. A cell whose nicknames disagree on the
 /// verdict or the action renders `mixed(nickname=action,...)` instead,
 /// because no single verdict describes it; each entry adds `[verdict]` when
 /// the verdicts differ. A cell a resident learned entry backs then ends in
 /// ` value=<token>` (`value=-` when the verdict writes none), the value being
 /// lane-wide. The precise age and timestamps live on the serialized DTO, not
 /// the compact human grid.
-fn cell_token(cell: &MatrixCell) -> String {
+pub(crate) fn cell_token(cell: &MatrixCell) -> String {
     let token = signal_token(cell);
     if cell.first_seen_ms.is_none() {
         return token;
@@ -298,10 +303,13 @@ fn signal_token(cell: &MatrixCell) -> String {
     match cell.source {
         None => "-".to_string(),
         Some(source) => {
-            let mut token = format!("{}[{source}]", cell.verdict);
+            let (word, suspicion) = cell_word(cell);
+            let mut token = format!("{word}[{source}]");
             if cell.action != ACTION_NONE {
                 token.push_str("->");
                 token.push_str(cell.action);
+            } else if suspicion {
+                token.push_str(" routing unaffected");
             }
             if cell.stale {
                 token.push_str(" (stale)");
@@ -310,6 +318,24 @@ fn signal_token(cell: &MatrixCell) -> String {
         }
     }
 }
+
+/// The word a single-signal cell leads with, and whether it is an
+/// unconfirmed learned suspicion. A learned cell reads its evidence strength; the
+/// shipped seed's withhold reads as a default, since no provider refused the
+/// flag; every other cell keeps its verdict token.
+fn cell_word(cell: &MatrixCell) -> (&'static str, bool) {
+    match (cell.evidence, cell.layer) {
+        (Some(EVIDENCE_PENDING), _) => ("suspected (1 observation)", true),
+        (Some(EVIDENCE_ADVISORY), _) => ("possibly ignored", true),
+        (Some(EVIDENCE_AUTHORITATIVE), _) => ("refused", false),
+        (Some(EVIDENCE_VERIFIED), _) => ("verified", false),
+        (None, Some(LAYER_SEED)) if cell.supported == Some(false) => ("withheld by default", false),
+        _ => (cell.verdict, false),
+    }
+}
+
+/// The display layer token of the shipped beta seed.
+const LAYER_SEED: &str = routectl_router::Layer::Seed.as_str();
 
 #[cfg(test)]
 mod tests {
