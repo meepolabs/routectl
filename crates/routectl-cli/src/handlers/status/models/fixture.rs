@@ -52,6 +52,7 @@ pub fn populated_models_panel() -> Panel<ModelsPanel> {
         credentials: credentials(&config),
         lanes: resolved_lanes(&config, &learned_entries(now), now),
         transit: transit(),
+        learning_enabled: config.capability.enabled,
     });
     Panel::available(SCHEMA_VERSION, fixture_as_of(), dto)
 }
@@ -103,6 +104,7 @@ pub fn models_panel_over(
         credentials: state.credentials,
         lanes: resolved_lanes(config, state.learned, now),
         transit: state.transit,
+        learning_enabled: config.capability.enabled,
     });
     Panel::available(SCHEMA_VERSION, utc_rfc3339(now_ms), dto)
 }

@@ -417,6 +417,7 @@ fn refusals_are_the_cells_the_shared_resolver_shows_as_learned_unsupported() {
         credentials: BTreeMap::new(),
         lanes: resolved_lanes(&config, &entries, now),
         transit: WireCheckState::default().transit_snapshot(),
+        learning_enabled: true,
     });
     let json = serde_json::to_value(&panel).expect("panel serializes");
 
@@ -546,6 +547,7 @@ fn capability_cells_grade_learned_evidence_and_refusals_keep_suspicions() {
         credentials: BTreeMap::new(),
         lanes: resolved_lanes(&config, &entries, now),
         transit: WireCheckState::default().transit_snapshot(),
+        learning_enabled: true,
     });
     let json = serde_json::to_value(&panel).expect("panel serializes");
 
@@ -760,6 +762,7 @@ fn capability_cells_carry_the_ceiling_and_whether_routing_acts_on_it() {
         credentials: BTreeMap::new(),
         lanes: resolved_lanes(&config, &entries, now),
         transit: WireCheckState::default().transit_snapshot(),
+        learning_enabled: true,
     });
     let json = serde_json::to_value(&panel).expect("panel serializes");
 
@@ -854,6 +857,7 @@ fn transit_reads_unmeasured_for_an_unsampled_lane_and_bounds_its_paths() {
         credentials: BTreeMap::new(),
         lanes: Vec::new(),
         transit,
+        learning_enabled: true,
     });
     let json = serde_json::to_value(&panel).expect("panel serializes");
     let find = |lane: &str| {
@@ -1129,6 +1133,7 @@ fn the_populated_fixture_carries_every_row_field_and_the_start_stamp() {
         json["data"]["started_ms"],
         super::fixture::FIXTURE_STARTED_MS
     );
+    assert_eq!(json["data"]["learning_enabled"], true);
     let mut want = [
         "lane",
         "provider",
@@ -1227,6 +1232,106 @@ async fn the_aggregate_member_serializes_the_standalone_payload() {
     );
 }
 
+// ------------------------------------------------------- the learning switch
+
+/// A one-lane config, with `[capability] enabled = {enabled}` appended when
+/// `enabled` is given and the block left out (the default) otherwise.
+fn learning_config(enabled: Option<bool>) -> Config {
+    let block = enabled.map_or_else(String::new, |on| format!("[capability]\nenabled = {on}\n"));
+    toml::from_str(&format!(
+        "version = {CURRENT_CONFIG_VERSION}\n\
+         [providers.api]\nformat = \"openai-chat\"\nbase_url = \"https://api.example.invalid/v1\"\n\
+         credential = \"env://MODELS_LEARNING_TEST_KEY\"\nauth = \"bearer\"\n\
+         [models.alpha]\nprovider = \"api\"\nupstream = \"shared\"\n{block}"
+    ))
+    .expect("fixture config parses")
+}
+
+/// `learning_enabled` on the standalone payload and on the `/status`
+/// aggregate member, which must agree.
+async fn served_learning_flags(state: &Arc<StatusState>) -> (Value, Value) {
+    let standalone = get(state, "/status/models").await;
+    let aggregate = get(state, "/status").await;
+    (
+        standalone["data"]["learning_enabled"].clone(),
+        aggregate["panels"]["models"]["data"]["learning_enabled"].clone(),
+    )
+}
+
+/// The served panel reports the served config's learning switch: on by
+/// default, off for `[capability] enabled = false`, on when set on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_panel_reports_the_served_learning_switch() {
+    let cases: [(&str, Option<bool>, bool); 3] = [
+        ("default", None, true),
+        ("disabled", Some(false), false),
+        ("enabled", Some(true), true),
+    ];
+    for (name, enabled, want) in cases {
+        // Arrange
+        let state = status_state(Router::new(Arc::new(learning_config(enabled))));
+
+        // Act
+        let (standalone, member) = served_learning_flags(&state).await;
+
+        // Assert
+        assert_eq!(standalone, Value::Bool(want), "{name}");
+        assert_eq!(member, standalone, "{name}: aggregate member");
+    }
+}
+
+/// The flag follows the router the daemon serves: each swap to a router
+/// over a config with the switch flipped reads the new value on the next
+/// read, off then on then off again, on both the standalone payload and
+/// the aggregate member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_learning_flag_follows_a_router_swap_on_the_next_read() {
+    // Arrange
+    let served = Arc::new(ArcSwap::from_pointee(Router::new(Arc::new(
+        learning_config(Some(false)),
+    ))));
+    let app = AppState::for_test(Arc::clone(&served));
+    let state = Arc::new(StatusState::from_app(&app, None, DaemonMeta::for_test()));
+    assert_eq!(
+        served_learning_flags(&state).await,
+        (Value::Bool(false), Value::Bool(false)),
+        "premise: off"
+    );
+
+    for want in [true, false] {
+        // Act
+        served.store(Arc::new(Router::new(Arc::new(learning_config(Some(want))))));
+        let read = served_learning_flags(&state).await;
+
+        // Assert
+        assert_eq!(
+            read,
+            (Value::Bool(want), Value::Bool(want)),
+            "after swap to {want}"
+        );
+    }
+}
+
+/// The test fixture reads the flag from the config it is given, so callers
+/// that build a learning-off config get a learning-off panel.
+#[test]
+fn the_fixture_reads_the_learning_switch_from_its_config() {
+    for (name, enabled) in [("enabled", true), ("disabled", false)] {
+        let mut config = fixture_config();
+        config.capability.enabled = enabled;
+
+        let panel = super::fixture::models_panel_of(
+            &config,
+            fixture_targets(),
+            BTreeMap::new(),
+            FIXTURE_NOW_MS,
+        );
+
+        let json = serde_json::to_value(&panel).expect("panel serializes");
+        assert_eq!(json["data"]["learning_enabled"], enabled, "{name}");
+    }
+}
+
 // ------------------------------------------------- a lapsed breaker cooldown
 
 /// Far longer than the gap between the failure and the first endpoint read,
@@ -1317,6 +1422,7 @@ fn a_breaker_row_is_dated_from_the_first_opening() {
         credentials: BTreeMap::new(),
         lanes: Vec::new(),
         transit: WireCheckState::default().transit_snapshot(),
+        learning_enabled: true,
     });
 
     // Assert

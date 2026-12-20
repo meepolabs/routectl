@@ -47,6 +47,10 @@ pub const OTHER_PATHS: &str = "other";
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct ModelsPanel {
     started_ms: u64,
+    /// Whether the served config has capability learning on. While it is
+    /// off, the learned cells still show what is stored, but routing does
+    /// not use it and nothing updates it.
+    learning_enabled: bool,
     rows: Vec<ModelRow>,
 }
 
@@ -253,6 +257,8 @@ pub(super) struct ModelInputs {
     pub(super) credentials: BTreeMap<String, AccountCredential>,
     pub(super) lanes: Vec<ResolvedLane>,
     pub(super) transit: WireTransitSnapshot,
+    /// The served config's `[capability] enabled`.
+    pub(super) learning_enabled: bool,
 }
 
 /// Build the panel from ONE router snapshot at the pinned `now` (a
@@ -265,6 +271,7 @@ pub(super) fn build_from_view(view: &StatusRouterView, now: (Instant, i64)) -> M
         credentials: view.account_credentials(now),
         lanes: view.routed_lanes(now),
         transit: view.wire_transit_snapshot(),
+        learning_enabled: view.learning_enabled(),
     })
 }
 
@@ -305,6 +312,7 @@ pub(super) fn models_panel(inputs: ModelInputs) -> ModelsPanel {
     });
     ModelsPanel {
         started_ms: inputs.transit.started_ms,
+        learning_enabled: inputs.learning_enabled,
         rows,
     }
 }

@@ -353,6 +353,11 @@ impl StatusRouterView {
         resolve_lanes(&metas, &columns, &sources)
     }
 
+    /// Whether the served config has capability learning on.
+    pub fn learning_enabled(&self) -> bool {
+        self.router.config.capability.enabled
+    }
+
     /// The per learned-lane response transit counts and the daemon start
     /// stamp. A pure read: no counter moves and the sampler does not advance.
     pub fn wire_transit_snapshot(&self) -> WireTransitSnapshot {

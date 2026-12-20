@@ -6645,6 +6645,11 @@ database read and no doctor gather.
 
 - `started_ms`: when the daemon started; every `transit` count is since then
   and resets on restart.
+- `learning_enabled`: the served config's `[capability] enabled`. It
+  follows the config the daemon serves, so a reload that flips the switch
+  shows on the next read. While it is false the learned cells below still
+  report what is stored, but routing does not use those entries and nothing
+  updates them.
 - `rows`: rows with a problem (a `state` other than `ok`, or a
   `cause_key`) first, then by `lane`. Each row carries:
   - `lane` (`provider#upstream`), `provider` and `upstream`. For an entry
