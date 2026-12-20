@@ -6,24 +6,32 @@
 //! suspicion, and a 400 naming `response_format` reaches the real rejection
 //! matcher. Every dispatch drains through the production capture drain into a
 //! real `UsageWriter` over a scratch SQLite ledger. Then, from the same live
-//! history, two restarts are compared against the live registry:
+//! history, three restarts are compared against the live registry:
 //!
 //! - a direct restart: a fresh router warmed from the ledger the live session
 //!   left behind;
-//! - a reload then restart: the live registry carried to a replacement
-//!   router, the real boundary batch committed, then a fresh router warmed.
+//! - a reload then restart: the live router published behind a swap, the
+//!   production config reload run over a file written for the same lane, then
+//!   a fresh router warmed;
+//! - an upgrade booted twice: the ledger restamped as a previous build wrote
+//!   it, then a first boot that restates the survivors past a fresh tombstone
+//!   and a second boot that replays them.
 //!
-//! Each arm runs its own live session on its own ledger, so neither restart
-//! reads rows the other wrote. Assertions are on persisted rows and restarted
-//! routers, after every handle is dropped and the writer drained.
+//! Each arm runs its own live session on its own ledger, so no restart reads
+//! rows another arm wrote. Assertions are on persisted rows and restarted
+//! routers, after every handle is dropped and the writer drained. The reload
+//! arm reads its credential from the environment, so every test that runs it
+//! is serial.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use futures::stream::BoxStream;
 use parking_lot::Mutex;
+use routectl_auth::{MemoryStore, SecretStore};
 use routectl_core::capability::{
     EvidenceSource, FailurePhase, STRUCTURED_OUTPUT, SignalTier, Verdict,
 };
@@ -32,16 +40,19 @@ use routectl_core::{
     RequestObservation, Result, Role,
 };
 use routectl_router::{
-    AliasValue, CellContext, Config, DisplayInputs, LearnedInput, LearnedRegistryEntry,
-    ResolvedModel, Router, RouterOptions, resolve_display,
+    AliasValue, CURRENT_CONFIG_VERSION, CellContext, Config, DisplayInputs, LearnedInput,
+    LearnedRegistryEntry, ResolvedModel, Router, RouterOptions, resolve_display,
 };
+use routectl_testkit::ScopedEnv;
 use routectl_usage::{CHANNEL_CAPACITY, UsageHandle, UsageWriter};
 use serde_json::{Value, json};
 
-use super::{BoundaryOutcomeReport, admit_capability_boundary};
 use crate::handlers::usage_capture::{UsageCapture, build_usage_draft};
-use crate::server::capability_rebuild::warm_capability_registry_from_ledger;
-use crate::server::test_support::drain_usage_writer_strict;
+use crate::server::capability_rebuild::{
+    WarmOutcome, WarmReport, warm_capability_registry_from_ledger,
+};
+use crate::server::reload::handle_config_reload;
+use crate::server::test_support::{drain_usage_writer_strict, never_shutdown};
 
 const LANE: &str = "p1#wire-1";
 
@@ -256,13 +267,13 @@ async fn next_route(seated: &Seated) -> Route {
     (seated.dials.lock().clone(), done.meta.served_model)
 }
 
-fn warm_off_runtime(db_path: &Path, router: &Router, usage: &UsageHandle) {
+fn warm_off_runtime(db_path: &Path, router: &Router, usage: &UsageHandle) -> WarmReport {
     std::thread::scope(|scope| {
         scope
             .spawn(|| warm_capability_registry_from_ledger(db_path, router, usage))
             .join()
-            .expect("warm thread");
-    });
+            .expect("warm thread")
+    })
 }
 
 /// The lane's structured-output entry: (verdict, phase, tier, source,
@@ -300,9 +311,10 @@ fn ledger_rows(path: &Path) -> Vec<(String, String, String, Option<String>)> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Restart {
+enum RestartArm {
     Direct,
     ReloadThenRestart,
+    UpgradeBootTwice,
 }
 
 /// What one arm observed: the live registry before shutdown, the persisted
@@ -323,7 +335,7 @@ struct Session {
 
 /// Run `steps` as live traffic on a fresh ledger, drain each dispatch through
 /// the production drain, then restart per `restart` and read everything back.
-async fn run_session(steps: &[Step], restart: Restart) -> Session {
+async fn run_session(steps: &[Step], restart: RestartArm) -> Session {
     run_session_with("", Duration::ZERO, steps, restart).await
 }
 
@@ -333,7 +345,7 @@ async fn run_session_with(
     capability_extra: &str,
     gap: Duration,
     steps: &[Step],
-    restart: Restart,
+    restart: RestartArm,
 ) -> Session {
     let dir = tempfile::tempdir().expect("scratch ledger dir");
     let db_path = dir.path().join("usage.db");
@@ -349,7 +361,7 @@ async fn run_session_with(
     let live_display = display(live, &config);
     let live_entry = entry(live);
     // A truncated reply teaches nothing, so routing here leaves the registry
-    // both restarts start from as the live traffic left it.
+    // every restart starts from as the live traffic left it.
     let live_route = next_route(&live_seated).await;
     assert_eq!(
         resident(live),
@@ -357,30 +369,44 @@ async fn run_session_with(
         "premise: routing left the live entry as it was",
     );
 
-    if matches!(restart, Restart::ReloadThenRestart) {
-        let mut reloaded = router_with(&config, &[]).router;
-        reloaded.carry_over_learned_from(live);
-        let reloaded = Arc::new(reloaded);
-        let (_tx, mut never) = tokio::sync::watch::channel(());
-        let outcome = match admit_capability_boundary(&usage, &reloaded) {
-            Ok(admitted) => admitted.settle(&mut never).await,
-            Err(failure) => BoundaryOutcomeReport::Failed(failure),
-        };
-        assert!(
-            matches!(outcome, BoundaryOutcomeReport::Committed { .. }),
-            "premise: the boundary committed, got {outcome:?}",
-        );
+    if matches!(restart, RestartArm::ReloadThenRestart) {
+        reload_through_production(dir.path(), capability_extra, &config, live_seated, &usage).await;
+    } else {
+        drop(live_seated);
     }
-    drop(live_seated);
     drop(usage);
     drain_usage_writer_strict(writer).await;
+    if matches!(restart, RestartArm::UpgradeBootTwice) {
+        restamp_as_previous_build(&db_path);
+        boot_restating_past_the_previous_build(&db_path, &config, live_state).await;
+    }
     let rows = ledger_rows(&db_path);
+    let expected_tombstones: &[i64] = match restart {
+        RestartArm::Direct | RestartArm::ReloadThenRestart => &[0],
+        RestartArm::UpgradeBootTwice => &[PREVIOUS_BUILD_OVERLAY, 0],
+    };
+    assert_eq!(
+        tombstone_overlays(&db_path),
+        expected_tombstones,
+        "premise: {restart:?} wrote only the boundaries its boots own",
+    );
 
     let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
     let restarted_seated = router_with(&config, &[]);
     let restarted = &restarted_seated.router;
-    warm_off_runtime(&db_path, restarted, &usage);
+    let report = warm_off_runtime(&db_path, restarted, &usage);
+    assert_eq!(
+        report.outcome,
+        WarmOutcome::Replayed,
+        "premise: the restart replays past a boundary stamped its own revision",
+    );
     let restarted_state = resident(restarted);
+    if matches!(restart, RestartArm::UpgradeBootTwice) {
+        assert_eq!(
+            restarted_state, live_state,
+            "premise: the second upgrade boot holds the live entry",
+        );
+    }
     let restarted_display = display(restarted, &config);
     let restarted_entry = entry(restarted);
     let restarted_route = next_route(&restarted_seated).await;
@@ -404,6 +430,168 @@ async fn run_session_with(
         live_route,
         restarted_route,
     }
+}
+
+// --- the reload arm ------------------------------------------------------
+
+/// The credential variable the reload config file names.
+const RELOAD_KEY_ENV: &str = "ROUTECTL_MIXED_EVIDENCE_RELOAD_KEY";
+
+/// The config file the reload reads: the live config's `[capability]` table,
+/// provider and alias, with the two models written out on the lanes the live
+/// router installs.
+fn reload_config_text(db_path: &Path, capability_extra: &str) -> String {
+    format!(
+        "version = {CURRENT_CONFIG_VERSION}\n\
+         [server]\nhost = \"127.0.0.1\"\nport = 0\n\n\
+         [usage]\ndb_path = \"{}\"\n\n\
+         [capability]\nenabled = true\n{capability_extra}\n\
+         [providers.p1]\nformat = \"openai-chat\"\n\
+         base_url = \"https://example.test/v1\"\ncredential = \"env://{RELOAD_KEY_ENV}\"\n\
+         auth = \"bearer\"\n\n\
+         [models.{PREFERRED}]\nprovider = \"p1\"\nupstream = \"wire-1\"\n\n\
+         [models.{FALLBACK}]\nprovider = \"p1\"\nupstream = \"wire-2\"\n\n\
+         [aliases]\n{PAIR} = [\"{PREFERRED}\", \"{FALLBACK}\"]\n",
+        db_path.display()
+    )
+}
+
+/// Publish the live router behind a swap and run the production config
+/// reload over a file written for the same lane, then check that the reload
+/// carried the live registry across and wrote nothing.
+async fn reload_through_production(
+    dir: &Path,
+    capability_extra: &str,
+    config: &Arc<Config>,
+    live_seated: Seated,
+    usage: &UsageHandle,
+) {
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir);
+    let _key = ScopedEnv::set(RELOAD_KEY_ENV, "test-key");
+    let cfg_path = dir.join("config.toml");
+    std::fs::write(
+        &cfg_path,
+        reload_config_text(&config.usage.db_path, capability_extra),
+    )
+    .expect("write the reload config");
+    let live_entry = entry(&live_seated.router);
+    let swap = Arc::new(ArcSwap::from_pointee(live_seated.router));
+    let before = swap.load_full();
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+
+    let reloaded_config = Box::pin(handle_config_reload(
+        Some(&cfg_path),
+        config,
+        secrets,
+        &swap,
+        usage,
+        &mut never_shutdown(),
+    ))
+    .await
+    .expect("the reload applies")
+    .expect("a successful reload returns its config");
+
+    assert_reload_file_matches_live(&reloaded_config, config);
+    let after = swap.load_full();
+    assert!(!Arc::ptr_eq(&before, &after), "premise: a new router");
+    assert!(
+        Arc::ptr_eq(before.learned_registry(), after.learned_registry()),
+        "premise: the reloaded router shares the live registry",
+    );
+    assert_eq!(
+        entry(&after),
+        live_entry,
+        "premise: the reloaded router holds the live entry",
+    );
+}
+
+/// The reload file describes the lane the live session learned on: the same
+/// `[capability]` table, provider format and kind, models and alias.
+fn assert_reload_file_matches_live(reloaded: &Config, live: &Config) {
+    assert_eq!(reloaded.capability, live.capability, "weld: [capability]");
+    let (file_p1, live_p1) = (&reloaded.providers["p1"], &live.providers["p1"]);
+    assert_eq!(file_p1.format, live_p1.format, "weld: provider format");
+    assert_eq!(
+        file_p1.kind_str(),
+        live_p1.kind_str(),
+        "weld: provider kind"
+    );
+    assert_eq!(
+        reloaded.providers.keys().collect::<Vec<_>>(),
+        live.providers.keys().collect::<Vec<_>>(),
+        "weld: provider entries",
+    );
+    let lanes: Vec<String> = [PREFERRED, FALLBACK]
+        .iter()
+        .map(|nick| {
+            let model = &reloaded.models[*nick];
+            format!("{}#{}", model.provider, model.upstream)
+        })
+        .collect();
+    assert_eq!(lanes, [LANE, "p1#wire-2"], "weld: model lanes");
+    assert_eq!(
+        format!("{:?}", reloaded.aliases),
+        format!("{:?}", live.aliases),
+        "weld: aliases",
+    );
+}
+
+// --- the upgrade arm -----------------------------------------------------
+
+/// The overlay revision a ledger written by the previous build carries.
+const PREVIOUS_BUILD_OVERLAY: i64 = 7;
+
+/// Restamp every capability row, the live boot's tombstone included, as the
+/// previous build wrote it.
+fn restamp_as_previous_build(path: &Path) {
+    let conn = rusqlite::Connection::open(path).expect("restamp open");
+    let total: usize = conn
+        .query_row("SELECT COUNT(*) FROM capability_events", [], |r| r.get(0))
+        .expect("count rows");
+    let restamped = conn
+        .execute(
+            "UPDATE capability_events SET overlay_revision = ?1",
+            [PREVIOUS_BUILD_OVERLAY],
+        )
+        .expect("restamp");
+    assert!(restamped > 0, "premise: there are rows to restamp");
+    assert_eq!(restamped, total, "premise: every row was restamped");
+}
+
+/// The first boot after the upgrade: it restates the survivors past a fresh
+/// tombstone and installs the live entry.
+async fn boot_restating_past_the_previous_build(path: &Path, config: &Arc<Config>, live: Resident) {
+    let (usage, writer) = UsageWriter::start(path.to_path_buf(), CHANNEL_CAPACITY, 0);
+    let seated = router_with(config, &[]);
+    let report = warm_off_runtime(path, &seated.router, &usage);
+    assert_eq!(
+        report.outcome,
+        WarmOutcome::Restated,
+        "premise: the first boot restates the previous build's ledger",
+    );
+    assert_eq!(
+        resident(&seated.router),
+        live,
+        "premise: the first boot holds the live entry",
+    );
+    drop(seated);
+    drop(usage);
+    drain_usage_writer_strict(writer).await;
+}
+
+/// The overlay revision of every tombstone, in append order.
+fn tombstone_overlays(path: &Path) -> Vec<i64> {
+    let conn = rusqlite::Connection::open(path).expect("read open");
+    let mut stmt = conn
+        .prepare(
+            "SELECT overlay_revision FROM capability_events \
+             WHERE verdict = 'tombstone' ORDER BY id",
+        )
+        .expect("prepare");
+    stmt.query_map([], |r| r.get(0))
+        .expect("query")
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .expect("rows")
 }
 
 /// The lane's structured-output entry in full.
@@ -497,7 +685,11 @@ fn display(router: &Router, config: &Config) -> Shown {
     )
 }
 
-const RESTARTS: [Restart; 2] = [Restart::Direct, Restart::ReloadThenRestart];
+const RESTARTS: [RestartArm; 3] = [
+    RestartArm::Direct,
+    RestartArm::ReloadThenRestart,
+    RestartArm::UpgradeBootTwice,
+];
 
 const PENDING: &str = routectl_router::EVIDENCE_PENDING;
 const ADVISORY: &str = routectl_router::EVIDENCE_ADVISORY;
@@ -507,12 +699,13 @@ const VERIFIED: &str = routectl_router::EVIDENCE_VERIFIED;
 // --- evidence strength across restart ----------------------------------------
 
 /// Each evidence strength the display grades reads the same live, after a
-/// direct restart and after a reload then restart, with the verdict, source
-/// and action unchanged: one prose reply is pending, two are advisory, a
-/// conforming reply after them verifies, and an explicit rejection after them
-/// is authoritative. Read through the shared display resolver on the live
+/// direct restart, after a reload then restart and after an upgrade booted
+/// twice, with the verdict, source and action unchanged: one prose reply is
+/// pending, two are advisory, a conforming reply after them verifies, and an
+/// explicit rejection after them is authoritative. Read through the shared display resolver on the live
 /// and the replayed registry.
 #[tokio::test]
+#[serial_test::serial]
 async fn each_evidence_strength_reads_the_same_live_and_after_either_restart() {
     // (name, live steps, expected display)
     let rows: [(&str, &[Step], Shown); 4] = [
@@ -561,9 +754,10 @@ async fn each_evidence_strength_reads_the_same_live_and_after_either_restart() {
 // --- corroborated suspicion alone ----------------------------------------
 
 /// Two prose replies corroborate a live structured-output suspicion. Both
-/// restarts must reproduce the live corroboration; the reload arm is the
+/// restarts must reproduce the live corroboration; the upgrade arm is the
 /// positive control that the restated count replays as two.
 #[tokio::test]
+#[serial_test::serial]
 async fn a_corroborated_suspicion_replays_corroborated_after_either_restart() {
     // Arrange
     let steps = [Step::Prose, Step::Prose];
@@ -599,9 +793,10 @@ async fn a_corroborated_suspicion_replays_corroborated_after_either_restart() {
 
 /// A pending, then corroborated, suspicion followed by an explicit
 /// `response_format` rejection. The rejection carries routing authority: the
-/// live entry, the persisted rows, and both restarts must all hold an F1
+/// live entry, the persisted rows, and every restart must all hold an F1
 /// self-identifying negative. The empty-lane control runs the rejection alone.
 #[tokio::test]
+#[serial_test::serial]
 async fn an_explicit_rejection_after_a_suspicion_holds_f1_live_and_after_restart() {
     // (name, live steps)
     let rows: [(&str, &[Step]); 3] = [
@@ -667,12 +862,13 @@ type AgreementRow = (
     Vec<&'static str>,
 );
 
-/// Live, direct restart and reload then restart agree on which evidence holds
+/// Live and every restart agree on which evidence holds
 /// the lane, read through the resident entry and the shared display resolver,
 /// and on the next request's route: advisory and verified states keep the
 /// learned seat first, and only an explicit rejection moves it behind the
 /// second seat. The ledger holds exactly the rows that make it so.
 #[tokio::test]
+#[serial_test::serial]
 async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
     let suspect = Some((
         Verdict::LearnedBroken(FailurePhase::F3),
@@ -776,9 +972,17 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
             // Assert (collected): live, ledger, restarted.
             let verdicts: Vec<String> = session.rows.iter().map(|r| r.0.clone()).collect();
             let live_rows: Vec<String> = match restart {
-                Restart::Direct => verdicts,
-                // The boundary restates the resident entry after the live rows.
-                Restart::ReloadThenRestart => verdicts[..persisted.len()].to_vec(),
+                // A reload over unchanged revision stamps writes no row.
+                RestartArm::Direct | RestartArm::ReloadThenRestart => verdicts,
+                // The first upgrade boot restates the resident entry after the
+                // live rows.
+                RestartArm::UpgradeBootTwice => {
+                    assert!(
+                        verdicts.len() > persisted.len(),
+                        "{name}: premise: the upgrade boot restated after the live rows",
+                    );
+                    verdicts[..persisted.len()].to_vec()
+                }
             };
             got.push((
                 *name,
@@ -821,9 +1025,10 @@ const NO_WINDOW: &str = "inferred_window_hours = 0\n";
 const DISTINCT_MS: Duration = Duration::from_millis(5);
 
 /// A single pending suspicion replays as pending after either restart: one
-/// observation, routing allowed. Live, the persisted row and both restarts
+/// observation, routing allowed. Live, the persisted row and every restart
 /// agree; the ledger holds exactly the one pending row before any restatement.
 #[tokio::test]
+#[serial_test::serial]
 async fn a_pending_suspicion_replays_pending_after_either_restart() {
     let pending = Some((
         Verdict::LearnedBroken(FailurePhase::F3),
@@ -869,10 +1074,11 @@ async fn a_pending_suspicion_replays_pending_after_either_restart() {
 }
 
 /// A second suspicion outside the inferred window resets the entry to a fresh
-/// pending observation live, and both restarts replay that reset rather than
+/// pending observation live, and every restart replays that reset rather than
 /// a corroboration. The in-window twin of the same two replies corroborates,
 /// so the window is what decides the row.
 #[tokio::test]
+#[serial_test::serial]
 async fn a_second_suspicion_outside_the_window_replays_as_a_reset_pending_entry() {
     let at = |n| {
         Some((
@@ -914,9 +1120,10 @@ async fn a_second_suspicion_outside_the_window_replays_as_a_reset_pending_entry(
 
 /// Three suspicions inside the window replay as an acting, corroborated
 /// entry with three observations after either restart, and the decay the
-/// restarted entry carries runs from the last observation, as the boundary
-/// restatement stamps it.
+/// restarted entry carries runs from the last observation, as the upgrade
+/// boot's restatement stamps it.
 #[tokio::test]
+#[serial_test::serial]
 async fn three_suspicions_replay_acting_with_decay_from_the_last() {
     let mut got = Vec::new();
     for restart in RESTARTS {
@@ -971,11 +1178,12 @@ async fn three_suspicions_replay_acting_with_decay_from_the_last() {
 /// suspicion is the pending row then the corroborating row, with no
 /// restatement and nothing else on the direct path.
 #[tokio::test]
+#[serial_test::serial]
 async fn persisting_a_pending_suspicion_adds_only_its_own_row() {
     // Act
-    let one = run_session(&[Step::Prose], Restart::Direct).await;
-    let two = run_session(&[Step::Prose, Step::Prose], Restart::Direct).await;
-    let rejected = run_session(&[Step::RejectResponseFormat], Restart::Direct).await;
+    let one = run_session(&[Step::Prose], RestartArm::Direct).await;
+    let two = run_session(&[Step::Prose, Step::Prose], RestartArm::Direct).await;
+    let rejected = run_session(&[Step::RejectResponseFormat], RestartArm::Direct).await;
 
     // Assert
     let suspect = (
