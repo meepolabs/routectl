@@ -740,9 +740,22 @@
     });
   }
 
+  // Digits grouped in threes (`4,096`, `1,234,567`): one figure, so its
+  // commas join nothing.
+  var GROUPED_FIGURE = /(?<!\d)\d{1,3}(?:,\d{3})+(?!\d)/g;
+
+  // How many commas in `text` join two values: every comma outside a
+  // grouped figure, with or without a space after it.
+  function joiningCommas(text) {
+    return (text.replace(GROUPED_FIGURE, '').match(/,/g) || []).length;
+  }
+
+  // Strings whose joining commas the counter must count, and grouped
+  // figures it must not, read by the same counter as the lanes.
+  var COMMA_CONTROLS = ['search,thinking', 'web search, thinking', '4,096 tokens', '1,234,567'];
+
   // A lane's capability rows and changed paths, and what a chip or a comma
-  // joining two values would leave in its capability rows (a grouped figure
-  // such as `4,096` joins nothing).
+  // joining two values would leave in its capability rows.
   function laneLists(block) {
     var caps = block.querySelectorAll(':scope > .models-lane-rows > .models-cap');
     var capText = Array.prototype.map.call(caps, function (n) { return n.textContent; }).join('|');
@@ -758,7 +771,7 @@
       caps: listRows(block, ':scope > .models-lane-rows > .models-cap', '.models-cap-name', '.models-cap-verdict'),
       paths: listRows(block, ':scope > .models-lane-rows > .models-path', '.models-path-name', '.models-path-count'),
       chips: block.querySelectorAll('.hchip, .hchips').length,
-      commas: (capText.match(/, /g) || []).length
+      commas: joiningCommas(capText)
     };
   }
 
@@ -775,7 +788,11 @@
         });
       });
       return step;
-    }).then(function () { return { lanes: lanes }; });
+    }).then(function () {
+      var controls = {};
+      COMMA_CONTROLS.forEach(function (text) { controls[text] = joiningCommas(text); });
+      return { lanes: lanes, comma_controls: controls };
+    });
   });
 
   // ---- every lane of a pane shares one layout --------------------------------
@@ -1419,8 +1436,8 @@
   var STORED_NOTE = 'Stored, not in use';
 
   // What breaks "one thing per row" under `root`: a text node joining two
-  // values with a comma (other than a text node that is exactly the stored
-  // note), a chip, an entry of a lane that is not a row, and a row with
+  // values with a comma outside a grouped figure (other than a text node
+  // that is exactly the stored note), a chip, an entry of a lane that is not a row, and a row with
   // other than one name and one value cell, or whose value cell holds more
   // than one element.
   function rowFaults(root) {
@@ -1428,7 +1445,7 @@
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     var node;
     while ((node = walker.nextNode())) {
-      if (node.data !== STORED_NOTE && /\S, \S/.test(node.data)) { faults.push('comma: ' + node.data); }
+      if (node.data !== STORED_NOTE && joiningCommas(node.data) > 0) { faults.push('comma: ' + node.data); }
     }
     if (root.querySelector('.hchip, .hchips, .chip')) { faults.push('chip'); }
     Array.prototype.forEach.call(root.querySelectorAll('.models-lane-rows > *'), function (row) {
@@ -1447,10 +1464,11 @@
     return faults;
   }
 
-  // A lane block planted with a row of two comma-joined values, a row
-  // that extends the stored note into a comma list, and a row of two value
-  // elements, as controls the check must report; and a row that is exactly
-  // the stored note, which it must not.
+  // A lane block planted with a row of two comma-joined values, one joined
+  // with no space, a row that extends the stored note into a comma list,
+  // and a row of two value elements, as controls the check must report;
+  // and a row that is exactly the stored note and one of a grouped figure,
+  // which it must not.
   function plantedLane() {
     var lane = document.createElement('div');
     lane.className = 'models-lane';
@@ -1461,6 +1479,10 @@
     comma.appendChild(document.createElement('span')).className = 'models-row-name';
     comma.appendChild(document.createElement('span')).className = 'models-row-value';
     comma.lastChild.textContent = 'web search, thinking';
+    var tight = comma.cloneNode(true);
+    tight.lastChild.textContent = 'search,thinking';
+    var figure = comma.cloneNode(true);
+    figure.lastChild.textContent = '1,234,567 tokens';
     var extended = comma.cloneNode(true);
     extended.lastChild.textContent = STORED_NOTE + ', thinking';
     var stored = comma.cloneNode(true);
@@ -1470,6 +1492,8 @@
     two.lastChild.appendChild(document.createElement('span')).textContent = 'works';
     two.lastChild.appendChild(document.createElement('span')).textContent = 'refused';
     rowsEl.appendChild(comma);
+    rowsEl.appendChild(tight);
+    rowsEl.appendChild(figure);
     rowsEl.appendChild(extended);
     rowsEl.appendChild(stored);
     rowsEl.appendChild(two);

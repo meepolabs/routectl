@@ -1383,15 +1383,30 @@ fn unseen_keys(lane: &Value) -> Vec<String> {
 /// capability name is words, so it is in the UI sans; a field path is
 /// copied, so it is in monospace. No chip draws and no comma joins
 /// capabilities. Positive control: the names differ in length (the
-/// longest is three times the shortest), and a lane lists changed fields.
+/// longest is three times the shortest), a lane lists changed fields, and
+/// the comma counter counts a comma-joined value with or without a space
+/// and not a grouped figure.
 ///
 /// Mutation checks: drop the `modelsIsUnseen` skip in modelsLaneRows -> red
 /// (a capability counted twice); drop the modelsUnseenRow line and draw
-/// every cell as a row (the old form) -> red (a `not yet seen` row).
+/// every cell as a row (the old form) -> red (a `not yet seen` row); count
+/// only commas followed by a space in joiningCommas -> red (the no-space
+/// control).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
     let result = populated("models-caps", &[CAPS_EXTRA, MODELS_DRIVER]);
+
+    assert_eq!(
+        result["comma_controls"],
+        json!({
+            "search,thinking": 1,
+            "web search, thinking": 1,
+            "4,096 tokens": 0,
+            "1,234,567": 0,
+        }),
+        "positive control: the comma counter"
+    );
 
     let lanes = result["lanes"].as_array().expect("lane blocks");
     assert!(lanes.len() >= 3, "several lanes: {result:#}");
@@ -2664,13 +2679,15 @@ fn page_browser_models_list_and_pane_sit_side_by_side_or_stack() {
 /// note row, and its probe-confirmed refusal reads `Refused`; the second
 /// seat's suspicion under the operator's override reads the override's
 /// words with no note. Those two notes are the only ones. Positive control:
-/// a planted lane with a comma-joined row, a row extending `Stored, not in
-/// use` into a comma list and a row of two value elements is reported three
-/// times, and its row that is exactly `Stored, not in use` is not.
+/// a planted lane with a comma-joined row, one joined with no space, a row
+/// extending `Stored, not in use` into a comma list and a row of two value
+/// elements is reported four times, and its rows that are exactly `Stored,
+/// not in use` or the grouped figure `1,234,567 tokens` are not.
 ///
 /// Mutation checks: draw a lane's refusals as one row of comma-joined
 /// capability names in modelsLaneRows -> red (a comma); drop the note row
-/// push in modelsLaneRows -> red (no note).
+/// push in modelsLaneRows -> red (no note); count only commas followed by a
+/// space in joiningCommas -> red (the no-space row goes unreported).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_pane_has_no_comma_list_or_chip_row() {
@@ -2681,6 +2698,7 @@ fn page_browser_models_pane_has_no_comma_list_or_chip_row() {
         control,
         [
             "comma: web search, thinking",
+            "comma: search,thinking",
             "comma: Stored, not in use, thinking",
             "values: worksrefused",
         ],
@@ -3656,13 +3674,104 @@ fn page_browser_models_output_limits_read_their_tokens_and_fallback_notes() {
     }
 }
 
+/// A learned limit whose entry has lapsed is served `reprobe`: the next
+/// request still goes to the lane, so neither a usable nor an unusable limit
+/// draws a fallback note, on rows the real builders made, at 720 and 1440 px.
+/// The usable one reads `8,192 tokens` and the unusable one `Unusable limit`,
+/// and each tooltip still names `reprobe`. Positive control: in the same
+/// panel a usable and an unusable limit served `route_away` each draw their
+/// fallback note.
+///
+/// Mutation check: let any action other than `none` draw the unusable note in
+/// modelsLimitNote -> red (the lapsed unusable row gains a note).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_lapsed_limit_draws_no_fallback_note() {
+    let now = std::time::Instant::now();
+    let lapsed = |lane: &str, tokens: u32| routectl_router::LearnedRegistryEntry {
+        expires_at: now
+            .checked_sub(std::time::Duration::from_secs(1))
+            .expect("a lapsed expiry"),
+        ..learned_ceiling(lane, tokens, Grade::Explicit, now)
+    };
+    let entries = [
+        learned_ceiling(SONNET_LANE, 8_192, Grade::Explicit, now),
+        learned_ceiling(SEAT_LANE, 4_095, Grade::Explicit, now),
+        lapsed(GLM_LANE, 8_192),
+        lapsed(&bed_lane(), 4_095),
+    ];
+    let rows = built_rows(&entries, now);
+    assert_eq!(
+        [
+            served_limit(&rows, SONNET_LANE),
+            served_limit(&rows, SEAT_LANE),
+            served_limit(&rows, GLM_LANE),
+            served_limit(&rows, &bed_lane()),
+        ],
+        [
+            json!([8_192, true, "route_away"]),
+            json!([4_095, false, "route_away"]),
+            json!([8_192, true, "reprobe"]),
+            json!([4_095, false, "reprobe"]),
+        ],
+        "premise: the served limits"
+    );
+    let input = built_input(&[rows], GLM_MODEL);
+
+    for (at, window) in EVIDENCE_SETUPS {
+        let out = evidence_run("models-evidence", input, window);
+
+        let sonnet = pane_view(&out, SONNET_MODEL);
+        let glm = pane_view(&out, GLM_MODEL);
+        let bed = pane_view(&out, BED_MODEL);
+        for (lane, view, words, note) in [
+            (
+                "anthropic",
+                sonnet,
+                "8,192 tokens",
+                Some("May use fallback above 8,192"),
+            ),
+            (
+                "claude-seat",
+                sonnet,
+                "Unusable limit",
+                Some("May use fallback when a request sets a limit"),
+            ),
+            ("compat", glm, "8,192 tokens", None),
+            ("bed", bed, "Unusable limit", None),
+        ] {
+            let at = format!("{at} {lane}");
+            let (cap, notes) = limit_and_notes(lane_rows(view, lane), &at);
+            assert_eq!(cap["value"], words, "{at}: {cap:#}");
+            let title = cap["title"].as_str().expect("a tooltip");
+            let action = if note.is_some() {
+                "route_away"
+            } else {
+                "reprobe"
+            };
+            assert!(
+                title.contains(&format!(", {action}")),
+                "{at}: the action stays in the tooltip: {title}"
+            );
+            let drawn: Vec<Value> = notes.iter().map(|n| n["value"].clone()).collect();
+            let want: Vec<Value> = note.map(Value::from).into_iter().collect();
+            assert_eq!(drawn, want, "{at}: {notes:#?}");
+        }
+        for view in [glm, bed] {
+            let text = view["text"].as_str().expect("the pane text");
+            assert!(!text.contains("fallback"), "{at}: {text}");
+            assert_rows_fit(view, at);
+            assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+        }
+    }
+}
+
 /// With learning off, the served action on a learned limit is `none`: a
 /// usable limit still reads `8,192 tokens` and an unusable one `Unusable
 /// limit`, and neither draws a fallback note.
 ///
-/// Mutation checks: drop the `route_away` test in modelsLimitNote -> red (the
-/// usable row gains a note); drop the `none` test for an unusable limit ->
-/// red (the unusable row gains a note).
+/// Mutation check: drop the `route_away` test in modelsLimitNote -> red (both
+/// rows gain a note).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_a_limit_with_no_action_draws_no_fallback_note() {

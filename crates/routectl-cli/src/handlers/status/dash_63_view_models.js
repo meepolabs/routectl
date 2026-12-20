@@ -841,13 +841,11 @@
     return limit.isUsable ? groupedDigits(limit.tokens) + ' tokens' : MODELS_UNUSABLE_LIMIT;
   }
 
-  // A usable limit may send a larger request to a fallback only while the
-  // lane routes away; an unusable one, only while any action is taken.
+  // Only `route_away` moves a request off the lane: a lapsed limit's
+  // `reprobe` still sends to the target, so it gets no fallback note.
   function modelsLimitNote(limit, action) {
-    if (limit.isUsable) {
-      return action === MODELS_ROUTE_AWAY ? 'May use fallback above ' + groupedDigits(limit.tokens) : null;
-    }
-    return typeof action === 'string' && action !== MODELS_NO_ACTION ? MODELS_UNUSABLE_NOTE : null;
+    if (action !== MODELS_ROUTE_AWAY) { return null; }
+    return limit.isUsable ? 'May use fallback above ' + groupedDigits(limit.tokens) : MODELS_UNUSABLE_NOTE;
   }
 
   // While learning is off, a cell the learned tier decides keeps showing

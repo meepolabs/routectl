@@ -408,10 +408,14 @@ banner, no retry signal -- silently mislabeled data.
   capability whose verdict writes no value ends in `value -`. The row reads
   the capability by its plain name and the verdict in plain words
   (`Web search` beside `Refused`, `Extended thinking` beside `Verified`);
-  no visible text on the pane shows a technical key such as one with a
-  `field` prefix. Its tooltip starts with the bare capability key, the one
-  to copy into `force_supported`, then the verdict token, and for a learned
-  row ends its tokens with `evidence <grade>`. The pane gives each lane its own
+  a field key with a plain name (`Output limit`, `Temperature`) shows no
+  visible `field` prefix. A field key without one (an override on
+  `field:response_format`, say) is named by the key itself, its underscores
+  spaced and its `field:` prefix kept (`field:response format`), so it
+  still matches the key. Its tooltip starts with the bare capability key, the one
+  to copy into `force_supported`, then the verdict token; for a learned
+  row `evidence <grade>` follows the tokens, and a learned refusal's
+  `value ...` comes after the grade. The pane gives each lane its own
   `Capabilities` rows: one capability per row, the name in one column and
   its words (`Verified`, `Refused`, `Supported by config`, ...) in a second column
   that starts at one left edge. Capabilities with no result yet are not
@@ -434,8 +438,12 @@ banner, no retry signal -- silently mislabeled data.
   is not marked; under it one note row reads `May use fallback above 8,192`.
   Seed `ceiling:4096` on another: it reads `4,096 tokens` with its note.
   Seed `ceiling:4095` on a third: it reads `Unusable limit`, with the note
-  `May use fallback when a request sets a limit`, and no figure of it shows
-  anywhere on the pane. A ceiling seen once on an inferred signal reads `Suspected (1
+  `May use fallback when a request sets a limit`, and 4095 is not shown as
+  the visible limit anywhere on the pane; hovering the row, the tooltip
+  still carries the raw stored `value ceiling:4095`. Let the usable and the
+  unusable entries lapse (a re-probe is due): each keeps `8,192 tokens` or
+  `Unusable limit` with no fallback note under it, since the next request
+  still goes to the lane, and the tooltip names `reprobe`. A ceiling seen once on an inferred signal reads `Suspected (1
   observation)` with `Does not affect routing`, never a limit. A learned
   temperature drop reads `Temperature` beside `Refused`, with no note. A
   limit row never carries two notes. Check at 720 and 1440 px, light and
