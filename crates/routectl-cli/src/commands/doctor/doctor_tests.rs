@@ -3965,7 +3965,12 @@ mod seeded_matrix_surfaces {
         let overridden = json_cell(panel, LANE_A, "prompt_caching");
         assert_eq!(overridden["verdict"], Value::from("forced_supported"));
         assert_eq!(overridden["source"], Value::from("override"));
-        assert!(overridden["evidence"].is_null(), "{overridden}");
+        for key in ["evidence", "ceiling", "ceiling_usable"] {
+            let field = overridden
+                .get(key)
+                .unwrap_or_else(|| panic!("`{key}` is missing from {overridden}"));
+            assert!(field.is_null(), "{key}: {overridden}");
+        }
         assert!(
             overridden["age_ms"].is_null(),
             "an override cell carries no learned age: {overridden}"

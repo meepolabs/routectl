@@ -12,6 +12,20 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **Capability displays say how strong each learned fact is and what it does.** The Models pane and the
+  `routectl doctor` grid read a learned capability by its evidence: `Suspected (1 observation)` and
+  `Possibly ignored` (each with a visible note that routing is unaffected), `Refused` and `Verified`; a beta
+  flag the shipped Bedrock seed withholds reads `Withheld by default`, and a suspicion over it names that
+  default separately. A cell whose nicknames disagree words each nickname the same way. A learned output limit
+  reads in grouped digits (`8,192 tokens`), or `Unusable limit` for a stored value below the floor, with a
+  fallback note only while the target is routed away. Capability names are plain labels (`Output limit`,
+  `Web search`); the grid keeps the technical key in a second header row and Models keeps it in the tooltip.
+  With learning off, learned rows in Models read `Stored, not in use`, and Doctor's `learning` warning now
+  says stored entries are neither used nor updated while eligible requests can still be repaired after a
+  rejection. Machine-readable output only gains fields: `evidence`, `ceiling` and `ceiling_usable` on doctor
+  matrix cells (and `evidence` on each `nickname_actions` entry), the same on Models capability cells with
+  `label`, `ceiling` and `ceiling_usable` on `/status/health` learned rows, and `learning_enabled` on
+  `/status/models`. Existing tokens and the doctor, models and health schema versions are unchanged.
 - **Concurrent status reads no longer reverse the needs-attention list.** When two `/status` or
   `/status/attention` reads observe the daemon in one order and finish in the other, the older observation no
   longer rewrites the remembered history: an item is not marked recovered before it was first seen, and its

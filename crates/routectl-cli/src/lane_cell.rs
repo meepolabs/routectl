@@ -342,9 +342,9 @@ pub fn encoded_value(entry: &LearnedRegistryEntry) -> Option<String> {
     entry.value.as_ref().map(VerdictValue::encode)
 }
 
-/// A learned output ceiling, decoded from the entry's value, with whether
-/// routing acts on it: the router's own validity rule decides, so a value
-/// routing ignores never reads as a working limit.
+/// A learned output ceiling, decoded from the entry's value, with whether it
+/// passes the router's own usable floor, independent of the cell's action: a
+/// value below the floor never reads as a working limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LearnedCeiling {
     pub tokens: u32,

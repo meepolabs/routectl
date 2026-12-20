@@ -140,9 +140,10 @@ pub enum MatrixAvailability {
 /// learned signal that does not act (an advisory or uncorroborated negative,
 /// or any learned signal with the kill switch off) still shows `learned`.
 /// `evidence` grades a shown learned signal (`pending` / `advisory` /
-/// `authoritative` / `verified`) and is `None` for every other layer and for
-/// `mixed`; it describes the evidence, never the routing, which `action`
-/// carries.
+/// `authoritative` / `verified`) and is `None` when the shown signal is not
+/// learned or the nicknames show different signals (`verdict` `mixed`); a
+/// disagreement on `action` alone keeps the evidence they agree on. It
+/// describes the evidence, never the routing, which `action` carries.
 /// `overrode_layer` is the next tier below the deciding one that had an
 /// opinion, `None` when no lower tier had one or the nicknames disagree.
 /// A `seed` cell is the shipped beta seed: `broken` while it withholds the
@@ -150,8 +151,9 @@ pub enum MatrixAvailability {
 /// `action` is what dispatch does with the cell (`drop` / `route_away` /
 /// `strip` / `withhold` / `reprobe` / `allow` / `none`), or `mixed` when the
 /// nicknames on the lane resolve it to different actions.
-/// `nickname_actions` carries each nickname's own verdict, layer and action
-/// whenever the verdict or the action is `mixed`, and is empty otherwise.
+/// `nickname_actions` carries each nickname's own verdict, layer, evidence
+/// and action whenever the verdict or the action is `mixed`, and is empty
+/// otherwise.
 ///
 /// The timestamps are epoch milliseconds and describe the resident learned
 /// entry, so they are present only when one exists -- including when an
@@ -172,7 +174,7 @@ pub struct MatrixCell {
     /// The shown layer; `None` only for an `unknown` cell.
     pub layer: Option<&'static str>,
     /// The shown learned signal's evidence strength; `None` unless the shown
-    /// layer is `learned` and every nickname agrees.
+    /// layer is `learned` and every nickname shows the same signal.
     pub evidence: Option<&'static str>,
     /// The next tier below the deciding one that had an opinion.
     pub overrode_layer: Option<&'static str>,
@@ -195,9 +197,10 @@ pub struct MatrixCell {
     /// The output ceiling `value` names, in tokens; `None` when `value` is
     /// not a ceiling.
     pub ceiling: Option<u32>,
-    /// Whether routing acts on `ceiling`: false for a stored value below the
-    /// floor every learned ceiling must reach. `None` exactly when `ceiling`
-    /// is.
+    /// Whether `ceiling` passes the floor every learned ceiling must reach,
+    /// independent of `action`. A value below it cannot exempt a request
+    /// from a learned demotion that otherwise applies. `None` exactly when
+    /// `ceiling` is.
     pub ceiling_usable: Option<bool>,
     /// Each nickname's own resolution, sorted by nickname, when `verdict` or
     /// `action` is `mixed`; empty when every nickname on the lane agrees.
@@ -213,6 +216,10 @@ pub struct MatrixNicknameAction {
     pub verdict: &'static str,
     /// The layer this nickname's verdict shows; `None` for `unknown`.
     pub layer: Option<&'static str>,
+    /// This nickname's shown learned signal's evidence strength, in
+    /// [`MatrixCell::evidence`]'s vocabulary; `None` unless `layer` is
+    /// `learned`.
+    pub evidence: Option<&'static str>,
     /// The next tier below this nickname's deciding one that had an opinion.
     pub overrode_layer: Option<&'static str>,
     /// The action the dispatch filter takes for this nickname's target.

@@ -253,6 +253,7 @@ fn nickname_action(resolved: &NicknameCell) -> Option<MatrixNicknameAction> {
             nickname: nickname.clone(),
             verdict: resolution.display_verdict(),
             layer: resolution.display_layer().map(Layer::as_str),
+            evidence: resolution.display_evidence(),
             overrode_layer: resolution.overridden().map(Layer::as_str),
             action: resolution.as_str(),
         })

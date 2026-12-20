@@ -467,6 +467,7 @@ fn nicknames_on_one_lane_with_different_overrides_render_a_mixed_cell() {
             "nickname": "beta",
             "verdict": "forced_unsupported",
             "layer": "override",
+            "evidence": null,
             "overrode_layer": null,
             "action": "drop",
         })

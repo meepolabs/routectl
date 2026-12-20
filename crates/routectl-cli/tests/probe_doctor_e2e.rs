@@ -358,6 +358,63 @@ fn seed_capability_ledger(xdg: &Path) -> PathBuf {
     path
 }
 
+/// Seed the usage ledger with a matched boot tombstone and one inferred live
+/// F3 suspicion of `capability` on `lane` (a provider entry of
+/// `provider_kind`), stamped like [`seed_capability_ledger`]'s rows.
+fn seed_suspicion_ledger(xdg: &Path, lane: &str, capability: &str, provider_kind: &str) {
+    let dir = routectl_dir(xdg);
+    std::fs::create_dir_all(&dir).expect("create routectl config dir");
+    let db = routectl_usage::open(dir.join("usage.db")).expect("create + migrate usage db");
+    let cat = i64::from(routectl_router::FROZEN_CATALOG_VERSION);
+    let ts = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .expect("epoch ms fits i64");
+    let suspicion = routectl_usage::CapabilityEvent {
+        ts,
+        lane_key: lane.to_string(),
+        capability: capability.to_string(),
+        verdict: "suspect".to_string(),
+        phase: "f3".to_string(),
+        source: "live".to_string(),
+        tier: "inferred".to_string(),
+        evidence_class: Some("search_absent_forced".to_string()),
+        upstream_token: None,
+        catalog_version: cat,
+        overlay_revision: 0,
+        provider_kind: Some(provider_kind.to_string()),
+        vocab_version: Some(routectl_router::CURRENT_VOCAB_VERSION),
+    };
+    for event in [
+        routectl_usage::CapabilityEvent::tombstone(ts, cat, 0),
+        suspicion,
+    ] {
+        routectl_usage::insert_capability_event(db.conn(), &event)
+            .expect("insert capability event");
+    }
+}
+
+/// The `doctor --json` matrix cell for `(lane, capability)`.
+fn matrix_cell(report: &serde_json::Value, lane: &str, capability: &str) -> serde_json::Value {
+    let panel = &report["panels"]["capability_matrix"];
+    let column = panel["columns"]
+        .as_array()
+        .expect("columns array")
+        .iter()
+        .position(|c| c == capability)
+        .unwrap_or_else(|| panic!("column {capability} missing: {panel}"));
+    panel["lanes"]
+        .as_array()
+        .expect("lanes array")
+        .iter()
+        .find(|l| l["lane"] == lane)
+        .unwrap_or_else(|| panic!("lane {lane} missing: {panel}"))["cells"][column]
+        .clone()
+}
+
 /// The grounded `max_tokens` capability key, spelled in pieces so the field
 /// prefix literal keeps its single owner.
 fn ceiling_key() -> String {
@@ -815,6 +872,156 @@ fn doctor_binary_renders_seeded_capability_matrix_and_leftover_files() {
             .iter()
             .all(|f| f["section"] != serde_json::json!("freshness")),
         "doctor --json findings must carry no freshness section:\n{}",
+        json.context()
+    );
+}
+
+// ---------------------------------------------------------------------
+// A learned suspicion never reads as a refusal or as the cause of an action
+// in the real binary's grid: inside a cell whose nicknames disagree, and on a
+// beta flag the shipped seed withholds. The JSON tokens stay as they were.
+// ---------------------------------------------------------------------
+
+/// Two nicknames share one lane; only `second` force-supports `web_search`,
+/// over one live suspicion of it on the lane.
+const SHARED_LANE_CONFIG_BODY: &str = "\
+[providers.local]
+format = \"openai-chat\"
+base_url = \"http://127.0.0.1:1\"
+credential = \"__API_KEY_REF__\"
+auth = \"bearer\"
+
+[models.first]
+provider = \"local\"
+upstream = \"m-a\"
+
+[models.second]
+provider = \"local\"
+upstream = \"m-a\"
+
+[capability.overrides.\"local:second\"]
+force_supported = [\"web_search\"]
+";
+
+#[test]
+fn doctor_binary_words_a_suspicion_inside_a_mixed_nickname_cell() {
+    // Arrange
+    let xdg = tempfile::tempdir().unwrap();
+    seed_suspicion_ledger(xdg.path(), "local#m-a", "web_search", "openai-compat");
+    let config = write_config(
+        xdg.path(),
+        &format!("version = {CURRENT}\n{SHARED_LANE_CONFIG_BODY}"),
+    );
+
+    // Act
+    let human = run_bounded(xdg.path(), &config, &["doctor"]);
+    let json = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
+
+    // Assert
+    assert!(
+        human.stdout.contains(
+            "mixed(first=none[suspected (1 observation) routing unaffected],\
+             second=allow[forced_supported])"
+        ) && !human.stdout.contains("[broken]"),
+        "the mixed cell words first's suspicion, never `broken`:\n{}",
+        human.context()
+    );
+    let cell = matrix_cell(&parse_json(&json), "local#m-a", "web_search");
+    assert_eq!(
+        serde_json::json!([
+            cell["verdict"],
+            cell["action"],
+            cell["evidence"],
+            cell["nickname_actions"],
+        ]),
+        serde_json::json!([
+            "mixed",
+            "mixed",
+            null,
+            [
+                {
+                    "nickname": "first", "verdict": "broken", "layer": "learned",
+                    "evidence": "pending", "overrode_layer": null, "action": "none",
+                },
+                {
+                    "nickname": "second", "verdict": "forced_supported", "layer": "override",
+                    "evidence": null, "overrode_layer": null, "action": "allow",
+                },
+            ],
+        ]),
+        "{}",
+        json.context()
+    );
+}
+
+/// One Bedrock Messages lane behind a Bedrock API key, so the probe resolves
+/// without any network.
+const BEDROCK_CONFIG_BODY: &str = "\
+[providers.bed]
+format = \"bedrock-invoke\"
+cloud = { name = \"aws\", region = \"us-east-1\" }
+credential = \"__API_KEY_REF__\"
+auth = \"bearer\"
+
+[models.claude]
+provider = \"bed\"
+upstream = \"anthropic.claude-test-v1:0\"
+";
+
+#[test]
+fn doctor_binary_names_the_seed_withhold_apart_from_a_suspicion() {
+    // Arrange
+    let seeded = routectl_router::shipped_beta_seed_scope()
+        .seeded_keys()
+        .into_iter()
+        .next()
+        .expect("the shipped seed withholds at least one flag");
+    let lane = "bed#anthropic.claude-test-v1:0";
+    let config_body = format!("version = {CURRENT}\n{BEDROCK_CONFIG_BODY}");
+    let suspected = tempfile::tempdir().unwrap();
+    seed_suspicion_ledger(suspected.path(), lane, &seeded, "bedrock");
+    let seed_only = tempfile::tempdir().unwrap();
+    seed_usage_db(seed_only.path());
+    let suspected_config = write_config(suspected.path(), &config_body);
+    let seed_only_config = write_config(seed_only.path(), &config_body);
+
+    // Act
+    let human = run_bounded(suspected.path(), &suspected_config, &["doctor"]);
+    let json = run_bounded(suspected.path(), &suspected_config, &["doctor", "--json"]);
+    let control = run_bounded(seed_only.path(), &seed_only_config, &["doctor"]);
+
+    // Assert
+    assert!(
+        human.stdout.contains(
+            "suspected (1 observation)[live] routing unaffected; \
+             withheld by default[seed]->withhold value=-"
+        ),
+        "the suspicion leaves routing alone and the seed's withhold is named apart:\n{}",
+        human.context()
+    );
+    assert!(
+        !human.stdout.contains("suspected (1 observation)[live]->"),
+        "the suspicion never carries the seed's action:\n{}",
+        human.context()
+    );
+    assert!(
+        control
+            .stdout
+            .contains("withheld by default[seed]->withhold")
+            && !control.stdout.contains("routing unaffected"),
+        "positive control: the seed alone reads as the default it is:\n{}",
+        control.context()
+    );
+    let cell = matrix_cell(&parse_json(&json), lane, &seeded);
+    assert_eq!(
+        serde_json::json!([
+            cell["verdict"],
+            cell["layer"],
+            cell["evidence"],
+            cell["action"]
+        ]),
+        serde_json::json!(["broken", "learned", "pending", "withhold"]),
+        "{}",
         json.context()
     );
 }

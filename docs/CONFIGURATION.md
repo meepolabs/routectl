@@ -5762,42 +5762,58 @@ Two structured panels render after the sections:
   one that had an opinion, or null), the routing action dispatch takes
   (`drop` / `route_away` / `strip` / `withhold` / `reprobe` / `allow` /
   `none`; for a learned output ceiling, `route_away` describes the stored
-  fact: when the ceiling is usable, a request whose explicit limit is at or
-  below it keeps the target in its place; an unusable ceiling exempts no
-  request, so every request that sets a limit is routed away), the learned
+  fact, not a route: a usable ceiling exempts a request whose explicit limit
+  is at or below it from the demotion, while an unusable one exempts no
+  request, so any request that sets a limit may be demoted; a demoted target
+  stays in the chain behind the others), the learned
   entry's first-seen / last-seen / expiry times, its
   age, a staleness flag, and `value`: the value the learned verdict applies
   (`shape:<v>` / `ceiling:<n>`), null when no learned entry backs the cell or
   its verdict writes none (a drop, a catalog key). When `value` is a ceiling,
-  `ceiling` carries its token count and `ceiling_usable` whether routing acts
-  on it: `false` for a stored value below the 4096-token floor every learned
-  ceiling must reach, which the clamp and the within-ceiling exemption both
-  ignore; both are null for any other cell. A cell whose shown layer
+  `ceiling` carries its token count and `ceiling_usable` whether that count
+  passes the 4096-token floor every learned ceiling must reach, independent
+  of `action` (a usable ceiling with learning off still reads `true`, with
+  action `none`). A value below the floor is ignored by the clamp and cannot
+  exempt a request from a learned demotion that otherwise applies; both
+  fields are null for any other cell. A cell whose shown layer
   is `learned` also carries `evidence`, how strong the learned evidence is:
   `pending` (one unconfirmed suspicion), `advisory` (a corroborated live
   suspicion, which routing ignores until a probe settles it),
   `authoritative` (an explicit rejection, a probe-confirmed negative, or one
   lapsed into a re-probe) or `verified` (a confirmed positive); it is null
-  for every other layer and for a mixed cell. `evidence` grades the fact;
+  when the shown signal is not learned or the nicknames show different
+  signals (verdict `mixed`). Nicknames that show the same signal but take
+  different actions keep the evidence they agree on. Each `nickname_actions`
+  entry carries its own `evidence` the same way. `evidence` grades the fact;
   `action` still says what routing does with it. The text grid leads a
   learned cell with the word for its evidence instead of the verdict token:
-  `suspected (1 observation)` and `possibly ignored`, each followed by
-  ` routing unaffected` while the action is `none`, `refused` and
-  `verified`, each followed by `->action` (for example
-  `possibly ignored[live] routing unaffected`, `refused[live]->route_away`,
-  `verified[live]->allow`). The shipped seed's withhold reads
+  `suspected (1 observation)` and `possibly ignored`, each always followed
+  by ` routing unaffected`, and `refused` and `verified`, each followed by
+  `->action` (for example `possibly ignored[live] routing unaffected`,
+  `refused[live]->route_away`, `verified[live]->allow`). A suspicion never
+  takes an action: when the shipped seed below it still decides a beta
+  flag, the seed is named after it as a separate fact
+  (`suspected (1 observation)[live] routing unaffected; withheld by default[seed]->withhold`).
+  The shipped seed's withhold reads
   `withheld by default[seed]->withhold`, since no provider refused the
   flag; its JSON verdict stays `broken`. A learned output ceiling with
   routing authority reads as the limit it names, in grouped digits:
-  `limit 8,192 tokens[live]`, followed by ` may use fallback above 8,192`
-  while the action is `route_away`, or, for an unusable ceiling,
-  `unusable limit[live]`, followed by ` may use fallback when a limit is
-  sent` while any action is taken (with learning off neither note shows).
-  A pending or advisory ceiling keeps its suspicion words, with no limit.
+  `limit 8,192 tokens[live]`, or `unusable limit[live]` for a value below
+  the floor. Only while the action is `route_away` does a note follow:
+  ` may use fallback above 8,192` for a usable ceiling,
+  ` may use fallback when a limit is sent` for an unusable one. A lapsed
+  ceiling keeps the target and re-probes, so it reads
+  `limit 8,192 tokens[live]->reprobe` with no note, and with learning off
+  neither note shows. A pending or advisory ceiling keeps its suspicion
+  words, with no limit.
   The grid has two header rows: each column's plain-language name (for
   example `Output limit`, `Web search`), then its technical key, the form
-  `[capability.overrides]` takes. Override, pin, representability,
-  cleared-seed and mixed cells keep their verdict tokens. The grid ends each
+  `[capability.overrides]` takes. Override, pin, representability and
+  cleared-seed cells keep their verdict tokens. A mixed cell reads
+  `mixed(<nickname>=<action>,...)`, each entry adding `[<word>]` when the
+  verdicts differ, the word chosen as for a single cell without its source
+  tag (`mixed(first=none[suspected (1 observation) routing unaffected],second=allow[forced_supported])`).
+  The grid ends each
   cell a learned entry backs in ` value=<token>` (`value=-` when there is
   none) and a stale verified cell in `(stale)`; its age and times are in the
   JSON (`--json`) and the dashboard only. A pinned beta flag reads `forced_supported`

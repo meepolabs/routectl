@@ -14,9 +14,10 @@ use time::OffsetDateTime;
 use crate::local_time::LocalZone;
 
 use routectl_router::{
-    ACTION_MIXED, ACTION_NONE, ACTION_ROUTE_AWAY, CapabilityMatrixPanel, Config, EVIDENCE_ADVISORY,
-    EVIDENCE_AUTHORITATIVE, EVIDENCE_PENDING, EVIDENCE_VERIFIED, MatrixAvailability, MatrixCell,
-    MatrixReplaySummary, MatrixSource, MatrixWarm, VERDICT_MIXED, WouldTrimPanel,
+    ACTION_MIXED, ACTION_NONE, ACTION_ROUTE_AWAY, ACTION_WITHHOLD, CapabilityMatrixPanel, Config,
+    EVIDENCE_ADVISORY, EVIDENCE_AUTHORITATIVE, EVIDENCE_PENDING, EVIDENCE_VERIFIED,
+    MatrixAvailability, MatrixCell, MatrixNicknameAction, MatrixReplaySummary, MatrixSource,
+    MatrixWarm, SOURCE_SEED, VERDICT_MIXED, WouldTrimPanel,
 };
 use routectl_usage::{
     DeadlineGuard, OpenError, WouldTrimSummary, open_readonly_fastfail, would_trim_summary,
@@ -267,21 +268,24 @@ fn matrix_state_line(availability: &MatrixAvailability, source: MatrixSource) ->
 }
 
 /// One cell as a compact token: `word[source]`, then `->action` when the
-/// cell acts on routing (a learned suspicion that leaves routing alone says
-/// ` routing unaffected` instead), then a trailing `(stale)` marker when
-/// stale, or `-` for an unknown (no-signal) cell. The word is the learned
-/// evidence strength for a learned cell (`suspected (1 observation)`,
+/// cell acts on routing, then a trailing `(stale)` marker when stale, or `-`
+/// for an unknown (no-signal) cell. The word is the learned evidence
+/// strength for a learned cell (`suspected (1 observation)`,
 /// `possibly ignored`, `refused`, `verified`), `withheld by default` for the
 /// shipped seed's withhold, and the verdict token otherwise. A learned
-/// output ceiling with routing authority reads as the limit it names
-/// instead (`limit 8,192 tokens[live]`, or `unusable limit[live]` for a
-/// value routing ignores). A cell whose nicknames disagree on the
-/// verdict or the action renders `mixed(nickname=action,...)` instead,
-/// because no single verdict describes it; each entry adds `[verdict]` when
-/// the verdicts differ. A cell a resident learned entry backs then ends in
-/// ` value=<token>` (`value=-` when the verdict writes none), the value being
-/// lane-wide. The precise age and timestamps live on the serialized DTO, not
-/// the compact human grid.
+/// suspicion never takes the action: it says ` routing unaffected`, and when
+/// the seed below it still decides the cell, names the seed's own token
+/// after `; ` (`suspected (1 observation)[live] routing unaffected;
+/// withheld by default[seed]->withhold`). A learned output ceiling with
+/// routing authority reads as the limit it names instead
+/// (`limit 8,192 tokens[live]`, or `unusable limit[live]` for a value below
+/// the floor). A cell whose nicknames disagree on the verdict or the action
+/// renders `mixed(nickname=action,...)` instead, because no single verdict
+/// describes it; each entry adds `[word]` when the verdicts differ, the word
+/// chosen and noted the same way. A cell a resident learned entry backs then
+/// ends in ` value=<token>` (`value=-` when the verdict writes none), the
+/// value being lane-wide. The precise age and timestamps live on the
+/// serialized DTO, not the compact human grid.
 pub(crate) fn cell_token(cell: &MatrixCell) -> String {
     let token = signal_token(cell);
     if cell.first_seen_ms.is_none() {
@@ -303,7 +307,7 @@ fn signal_token(cell: &MatrixCell) -> String {
             .iter()
             .map(|n| {
                 let verdict = if verdict_mixed {
-                    format!("[{}]", n.verdict)
+                    format!("[{}]", nickname_word(n))
                 } else {
                     String::new()
                 };
@@ -328,27 +332,47 @@ fn signal_token(cell: &MatrixCell) -> String {
     }
 }
 
-/// A learned output ceiling that holds routing authority, as the limit it
-/// names: `limit <n> tokens[source]`, with the fallback note while the
-/// action demotes the target, or `unusable limit[source]` for a value
-/// routing ignores, with its note while any action is taken. A request
-/// within a usable limit keeps the target in place, so the note says the
-/// fallback applies above it.
-fn limit_token(tokens: u32, usable: bool, source: &str, action: &str) -> String {
-    if usable {
-        let limit = grouped(tokens);
-        let mut token = format!("limit {limit} tokens[{source}]");
-        if action == ACTION_ROUTE_AWAY {
-            token.push_str(&format!(" may use fallback above {limit}"));
-        }
-        token
-    } else {
-        let mut token = format!("unusable limit[{source}]");
-        if action != ACTION_NONE {
-            token.push_str(" may use fallback when a limit is sent");
-        }
-        token
+/// One nickname's entry in a mixed cell: its word, and for a learned
+/// suspicion the same routing note a single-signal cell carries, without the
+/// source tags.
+fn nickname_word(n: &MatrixNicknameAction) -> String {
+    let (word, suspicion) = signal_word(n.evidence, n.layer, n.verdict);
+    if !suspicion {
+        return word.to_string();
     }
+    match seed_word(n.action) {
+        Some(seed) => format!("{word} routing unaffected; {seed}"),
+        None => format!("{word} routing unaffected"),
+    }
+}
+
+/// A learned output ceiling that holds routing authority, as the limit it
+/// names: `limit <n> tokens[source]`, or `unusable limit[source]` for a
+/// value below the floor. While the action demotes the target, a fallback
+/// note follows: above the limit for a usable value, since a request within
+/// it keeps the target in place, or whenever a limit is sent for an
+/// unusable one. Any other action that is taken (a lapsed entry's
+/// `reprobe`) shows as `->action`, with no fallback note.
+fn limit_token(tokens: u32, usable: bool, source: &str, action: &str) -> String {
+    let limit = grouped(tokens);
+    let (mut token, fallback) = if usable {
+        (
+            format!("limit {limit} tokens[{source}]"),
+            format!(" may use fallback above {limit}"),
+        )
+    } else {
+        (
+            format!("unusable limit[{source}]"),
+            " may use fallback when a limit is sent".to_string(),
+        )
+    };
+    if action == ACTION_ROUTE_AWAY {
+        token.push_str(&fallback);
+    } else if action != ACTION_NONE {
+        token.push_str("->");
+        token.push_str(action);
+    }
+    token
 }
 
 /// `n` in decimal with a comma between each group of three digits.
@@ -367,13 +391,16 @@ fn grouped(n: u32) -> String {
 /// A single-signal cell as `word[source]`, its action or suspicion note,
 /// and its stale marker.
 fn word_token(cell: &MatrixCell, source: &str) -> String {
-    let (word, suspicion) = cell_word(cell);
+    let (word, suspicion) = signal_word(cell.evidence, cell.layer, cell.verdict);
     let mut token = format!("{word}[{source}]");
-    if cell.action != ACTION_NONE {
+    if suspicion {
+        token.push_str(" routing unaffected");
+        if let Some(seed) = seed_word(cell.action) {
+            token.push_str(&format!("; {seed}[{SOURCE_SEED}]->{}", cell.action));
+        }
+    } else if cell.action != ACTION_NONE {
         token.push_str("->");
         token.push_str(cell.action);
-    } else if suspicion {
-        token.push_str(" routing unaffected");
     }
     if cell.stale {
         token.push_str(" (stale)");
@@ -381,20 +408,42 @@ fn word_token(cell: &MatrixCell, source: &str) -> String {
     token
 }
 
-/// The word a single-signal cell leads with, and whether it is an
-/// unconfirmed learned suspicion. A learned cell reads its evidence strength; the
-/// shipped seed's withhold reads as a default, since no provider refused the
-/// flag; every other cell keeps its verdict token.
-fn cell_word(cell: &MatrixCell) -> (&'static str, bool) {
-    match (cell.evidence, cell.layer) {
+/// The seed's word for the action it takes under a learned suspicion, or
+/// `None` when no action is taken. A suspicion holds no routing opinion and
+/// the seed is the only tier below the learned one, so any action on such a
+/// cell is the seed's: a withhold, or the allow of a cleared seed.
+fn seed_word(action: &str) -> Option<&'static str> {
+    match action {
+        ACTION_NONE => None,
+        ACTION_WITHHOLD => Some(WITHHELD_BY_DEFAULT),
+        _ => Some(VERDICT_CLEARED),
+    }
+}
+
+/// The word a signal leads with, and whether it is an unconfirmed learned
+/// suspicion. A learned signal reads its evidence strength; the shipped
+/// seed's withhold reads as a default, since no provider refused the flag;
+/// every other signal keeps its verdict token.
+fn signal_word(
+    evidence: Option<&'static str>,
+    layer: Option<&'static str>,
+    verdict: &'static str,
+) -> (&'static str, bool) {
+    match (evidence, layer) {
         (Some(EVIDENCE_PENDING), _) => ("suspected (1 observation)", true),
         (Some(EVIDENCE_ADVISORY), _) => ("possibly ignored", true),
         (Some(EVIDENCE_AUTHORITATIVE), _) => ("refused", false),
         (Some(EVIDENCE_VERIFIED), _) => ("verified", false),
-        (None, Some(LAYER_SEED)) if cell.supported == Some(false) => ("withheld by default", false),
-        _ => (cell.verdict, false),
+        (None, Some(LAYER_SEED)) if verdict != VERDICT_CLEARED => (WITHHELD_BY_DEFAULT, false),
+        _ => (verdict, false),
     }
 }
+
+/// The grid word for the shipped seed's withhold.
+const WITHHELD_BY_DEFAULT: &str = "withheld by default";
+
+/// The verdict token of a seed a seed-clear marker lifted.
+const VERDICT_CLEARED: &str = routectl_core::capability::Verdict::Cleared.as_str();
 
 /// The display layer token of the shipped beta seed.
 const LAYER_SEED: &str = routectl_router::Layer::Seed.as_str();

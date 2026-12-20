@@ -1,7 +1,8 @@
 //! The learned verdict's value on the capability matrix: on each cell's JSON,
-//! in the CLI grid, the output ceiling it names and whether routing acts on
-//! it, the grid's label and key header rows, and the shown capability key
-//! copied into a `force_supported` override on the lane's provider entry.
+//! in the CLI grid, the output ceiling it names and whether it passes the
+//! usable floor, the grid's label and key header rows, and the shown
+//! capability key copied into a `force_supported` override on the lane's
+//! provider entry.
 
 use std::time::{Duration, Instant};
 
@@ -197,21 +198,31 @@ fn ceiling_wire(panel: &CapabilityMatrixPanel, key: &str) -> serde_json::Value {
         .expect("column present");
     let cell = &json["lanes"][0]["cells"][column];
     serde_json::json!([
-        cell["ceiling"],
-        cell["ceiling_usable"],
-        cell["value"],
+        present(cell, "ceiling"),
+        present(cell, "ceiling_usable"),
+        present(cell, "value"),
         cell["verdict"],
         cell["action"],
     ])
 }
 
-/// A ceiling cell carries the tokens its value names and whether routing
-/// acts on them, read from the router's own validity rule at both sides of
-/// its floor; a drop and a shape carry neither. The value, verdict and
-/// action tokens are unchanged.
+/// `object[key]`, failing when the key is absent: a nullable field is
+/// serialized as an explicit `null`, never omitted.
+pub(super) fn present<'a>(object: &'a serde_json::Value, key: &str) -> &'a serde_json::Value {
+    object
+        .get(key)
+        .unwrap_or_else(|| panic!("`{key}` is missing from {object}"))
+}
+
+/// A ceiling cell carries the tokens its value names and whether they pass
+/// the router's own validity floor, at both sides of it; a drop and a shape
+/// carry both keys as explicit nulls. The value, verdict and action tokens
+/// are unchanged.
 ///
-/// Mutation check: replace the `learned_ceiling_is_usable` call in
-/// `LearnedCeiling::of` with `true` -> red on the 1000 and 4095 rows.
+/// Mutation checks: replace the `learned_ceiling_is_usable` call in
+/// `LearnedCeiling::of` with `true` -> red on the 1000 and 4095 rows; add
+/// `skip_serializing_if = "Option::is_none"` to `MatrixCell::ceiling` -> red
+/// on the drop row.
 #[test]
 fn a_ceiling_cell_carries_its_tokens_and_whether_routing_acts_on_them() {
     // Arrange
@@ -259,15 +270,18 @@ fn a_ceiling_cell_carries_its_tokens_and_whether_routing_acts_on_them() {
 }
 
 /// The CLI grid shows a learned output ceiling with routing authority as
-/// the limit it names, in grouped digits: the fallback note only while the
-/// action demotes the target (a usable limit) or acts at all (an unusable
-/// one). A suspicion keeps its evidence words, and a drop or an override on
-/// the same key shows no limit. The ` value=` suffix stays on every cell.
+/// the limit it names, in grouped digits. The fallback note, above the
+/// limit for a usable value and whenever a limit is sent for an unusable
+/// one, shows only while the action is `route_away`; a lapsed entry keeps
+/// the target and re-probes, so it shows `->reprobe` and no note, and with
+/// learning off (action `none`) neither shows. A suspicion keeps its
+/// evidence words, and a drop or an override on the same key shows no
+/// limit. The ` value=` suffix stays on every cell.
 ///
-/// Mutation checks: drop the `route_away` condition on the fallback-above
-/// note -> red on the learning-off row; replace the
-/// `learned_ceiling_is_usable` call with `true` -> red on the 1000 and 4095
-/// rows.
+/// Mutation checks: fire the fallback note on any action other than `none`
+/// -> red on both lapsed rows; drop the `->action` suffix -> red on both
+/// lapsed rows; replace the `learned_ceiling_is_usable` call with `true` ->
+/// red on the 1000 and 4095 rows.
 #[test]
 fn the_grid_shows_a_ceiling_as_a_limit_with_its_conditional_fallback() {
     // Arrange
@@ -281,6 +295,10 @@ fn the_grid_shows_a_ceiling_as_a_limit_with_its_conditional_fallback() {
         crate::commands::doctor_panels::cell_token(cell(&panel, LANE, &key))
     };
     let limit = |tokens: u32| learned(&ceiling, Some(VerdictValue::Ceiling(tokens)), now);
+    let lapsed = |tokens: u32| LearnedRegistryEntry {
+        expires_at: super::lane_matrix_tests::ago(now, Duration::from_secs(1)),
+        ..limit(tokens)
+    };
     let pending = LearnedRegistryEntry {
         signal_tier: routectl_core::capability::SignalTier::Inferred,
         phase: FailurePhase::F3,
@@ -294,12 +312,14 @@ fn the_grid_shows_a_ceiling_as_a_limit_with_its_conditional_fallback() {
         ("exact floor", token_of("", limit(4_096))),
         ("large", token_of("", limit(1_234_567))),
         ("learning off", token_of(learning_off, limit(8_192))),
+        ("usable, lapsed", token_of("", lapsed(8_192))),
         ("unusable 1000", token_of("", limit(1_000))),
         ("unusable 4095", token_of("", limit(4_095))),
         (
             "unusable, learning off",
             token_of(learning_off, limit(1_000)),
         ),
+        ("unusable, lapsed", token_of("", lapsed(1_000))),
         ("pending", token_of("", pending)),
         (
             "temperature drop",
@@ -328,6 +348,10 @@ fn the_grid_shows_a_ceiling_as_a_limit_with_its_conditional_fallback() {
             "limit 8,192 tokens[live] value=ceiling:8192",
         ),
         (
+            "usable, lapsed",
+            "limit 8,192 tokens[live]->reprobe value=ceiling:8192",
+        ),
+        (
             "unusable 1000",
             "unusable limit[live] may use fallback when a limit is sent value=ceiling:1000",
         ),
@@ -338,6 +362,10 @@ fn the_grid_shows_a_ceiling_as_a_limit_with_its_conditional_fallback() {
         (
             "unusable, learning off",
             "unusable limit[live] value=ceiling:1000",
+        ),
+        (
+            "unusable, lapsed",
+            "unusable limit[live]->reprobe value=ceiling:1000",
         ),
         (
             "pending",

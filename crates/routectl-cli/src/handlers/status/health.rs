@@ -213,7 +213,10 @@ struct LearnedNegative {
     /// The output ceiling `value` names, in tokens; `None` when `value` is
     /// not a ceiling.
     ceiling: Option<u32>,
-    /// Whether routing acts on `ceiling`; `None` exactly when `ceiling` is.
+    /// Whether `ceiling` passes the floor every learned ceiling must reach,
+    /// independent of `action`. A value below it cannot exempt a request
+    /// from a learned demotion that otherwise applies. `None` exactly when
+    /// `ceiling` is.
     ceiling_usable: Option<bool>,
 }
 

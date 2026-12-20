@@ -2542,8 +2542,10 @@ de-prioritizes a target. The LEVEL distinguishes the two outcomes:
   learned negative -- possibly a mislearn -- actually changes which target
   serves traffic.
 
-A learned `max_tokens` output ceiling emits no `route_away` for a request
+A usable learned `max_tokens` output ceiling (at or above the 4096-token
+floor every learned ceiling must reach) emits no `route_away` for a request
 whose explicit limit is at or below that ceiling: the target keeps its place.
+A stored ceiling below the floor exempts no request.
 
 | Field | Type | Meaning |
 |---|---|---|

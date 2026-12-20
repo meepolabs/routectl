@@ -361,6 +361,14 @@ pub fn missing_null_states(value: &Value, both_states: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// `object[key]`, failing when the key is absent: a nullable field is
+/// serialized as an explicit `null`, never omitted.
+pub fn present<'a>(object: &'a Value, key: &str) -> &'a Value {
+    object
+        .get(key)
+        .unwrap_or_else(|| panic!("`{key}` is missing from {object}"))
+}
+
 #[cfg(test)]
 #[path = "panel_fixtures_tests.rs"]
 mod tests;

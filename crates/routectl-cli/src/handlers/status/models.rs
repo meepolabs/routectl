@@ -137,14 +137,18 @@ struct CapabilityCell {
     layer: Option<&'static str>,
     /// The shown learned signal's evidence strength (`pending`, `advisory`,
     /// `authoritative` or `verified`); `None` unless the learned tier is
-    /// shown and the nicknames agree.
+    /// shown and every nickname shows the same signal. A disagreement on
+    /// `action` alone keeps the evidence they agree on.
     evidence: Option<&'static str>,
     /// The routing action dispatch takes on the cell, or `mixed`.
     action: &'static str,
     /// The output ceiling the resident learned entry names, in tokens;
     /// `None` when its verdict writes no ceiling or no entry backs the cell.
     ceiling: Option<u32>,
-    /// Whether routing acts on `ceiling`; `None` exactly when `ceiling` is.
+    /// Whether `ceiling` passes the floor every learned ceiling must reach,
+    /// independent of `action`. A value below it cannot exempt a request
+    /// from a learned demotion that otherwise applies. `None` exactly when
+    /// `ceiling` is.
     ceiling_usable: Option<bool>,
 }
 

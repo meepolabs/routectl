@@ -34,7 +34,9 @@ use routectl_router::runtime_state::{CircuitPhase, ProviderGateStatus};
 
 use super::fixture::{learned_entry, populated_models, resolved_lanes};
 use super::*;
-use crate::handlers::status::panel_fixtures::{FIXTURE_NOW_MS, fixture_config, fixture_targets};
+use crate::handlers::status::panel_fixtures::{
+    FIXTURE_NOW_MS, fixture_config, fixture_targets, present,
+};
 use crate::handlers::status::production_source::production_source;
 use crate::handlers::status::{DaemonMeta, status_router};
 use crate::handlers::usage_capture::{UsageCapture, build_usage_draft};
@@ -571,7 +573,7 @@ fn capability_cells_grade_learned_evidence_and_refusals_keep_suspicions() {
             cell["source"],
             cell["layer"],
             cell["action"],
-            cell["evidence"],
+            present(cell, "evidence"),
         ])
     };
     let got = [
@@ -781,8 +783,8 @@ fn capability_cells_carry_the_ceiling_and_whether_routing_acts_on_it() {
             .unwrap_or_else(|| panic!("{lane} {key} cell"))
             .clone();
         serde_json::json!([
-            cell["ceiling"],
-            cell["ceiling_usable"],
+            present(&cell, "ceiling"),
+            present(&cell, "ceiling_usable"),
             cell["verdict"],
             cell["action"]
         ])

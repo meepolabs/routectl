@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::lane_matrix_tests::{available, cell, context, negative};
 use super::matrix::build_capability_matrix_panel;
+use super::value_matrix_tests::present;
 use super::*;
 use crate::commands::doctor_panels::cell_token;
 
@@ -92,7 +93,8 @@ fn panel(config: Config, entries: Vec<LearnedRegistryEntry>) -> CapabilityMatrix
 }
 
 /// The serialized cell's wire fields, as `--json` and `/status/doctor` carry
-/// them.
+/// them; each nullable one must be present, as an explicit `null` when
+/// unset.
 fn wire(cell: &MatrixCell) -> Value {
     let v = serde_json::to_value(cell).expect("cell serializes");
     json!({
@@ -101,8 +103,10 @@ fn wire(cell: &MatrixCell) -> Value {
         "source": v["source"],
         "layer": v["layer"],
         "action": v["action"],
-        "value": v["value"],
-        "evidence": v["evidence"],
+        "value": present(&v, "value"),
+        "evidence": present(&v, "evidence"),
+        "ceiling": present(&v, "ceiling"),
+        "ceiling_usable": present(&v, "ceiling_usable"),
     })
 }
 
@@ -132,6 +136,7 @@ fn each_learned_state_carries_its_evidence_token_and_grid_word() {
         json!({
             "verdict": "broken", "supported": false, "source": source, "layer": "learned",
             "action": action, "value": null, "evidence": evidence,
+            "ceiling": null, "ceiling_usable": null,
         })
     };
     let rows = [
@@ -165,6 +170,7 @@ fn each_learned_state_carries_its_evidence_token_and_grid_word() {
             json!({
                 "verdict": "verified", "supported": true, "source": "live", "layer": "learned",
                 "action": "allow", "value": null, "evidence": "verified",
+                "ceiling": null, "ceiling_usable": null,
             }),
             "verified[live]->allow value=-",
         ),
@@ -206,6 +212,97 @@ fn an_override_over_an_advisory_cell_carries_no_evidence() {
         cell_token(shown),
         "forced_unsupported[override]->drop value=-"
     );
+    let v = serde_json::to_value(shown).expect("cell serializes");
+    assert_eq!(
+        [
+            present(&v, "evidence"),
+            present(&v, "ceiling"),
+            present(&v, "ceiling_usable")
+        ],
+        [&Value::Null, &Value::Null, &Value::Null]
+    );
+}
+
+/// [`config`] plus nickname `beta` on the same lane, which alone
+/// force-supports `cap`.
+fn shared_lane_forcing(cap: &str) -> Config {
+    config(&format!(
+        "[models.beta]\n\
+         provider = \"p\"\n\
+         upstream = \"up\"\n\
+         [capability.overrides.\"p:beta\"]\n\
+         force_supported = [\"{cap}\"]\n"
+    ))
+}
+
+/// A cell whose nicknames disagree lists each one with the same word a
+/// single-signal cell would lead with: a learned suspicion reads its
+/// evidence words and says routing is unaffected, a refusal reads
+/// `refused`, a positive `verified`. Each nickname entry carries its own
+/// evidence on the wire; the cell's verdict, action and evidence stay
+/// `mixed`, `mixed` and null.
+///
+/// Mutation check: render `n.verdict` instead of `nickname_word(n)` in the
+/// mixed branch of `signal_token` -> red at every row.
+#[test]
+fn a_mixed_cell_names_each_nicknames_evidence_words() {
+    // Arrange
+    let now = Instant::now();
+    let rows = [
+        ("pending", pending(WEB_SEARCH, now)),
+        ("advisory", advisory(WEB_SEARCH, now)),
+        ("explicit rejection", explicit(WEB_SEARCH, now)),
+        ("verified", verified(WEB_SEARCH, now)),
+    ];
+
+    // Act
+    let got: Vec<_> = rows
+        .into_iter()
+        .map(|(name, entry)| {
+            let panel = panel(shared_lane_forcing(WEB_SEARCH), vec![entry]);
+            let shown = cell(&panel, LANE, WEB_SEARCH);
+            let v = serde_json::to_value(shown).expect("cell serializes");
+            let wire = json!([
+                v["verdict"],
+                v["action"],
+                v["evidence"],
+                v["nickname_actions"][0]["evidence"],
+                v["nickname_actions"][1]["evidence"],
+            ]);
+            (name, wire, cell_token(shown))
+        })
+        .collect();
+
+    // Assert
+    let want = [
+        (
+            "pending",
+            json!(["mixed", "mixed", null, "pending", null]),
+            "mixed(alpha=none[suspected (1 observation) routing unaffected],\
+             beta=allow[forced_supported]) value=-",
+        ),
+        (
+            "advisory",
+            json!(["mixed", "mixed", null, "advisory", null]),
+            "mixed(alpha=none[possibly ignored routing unaffected],\
+             beta=allow[forced_supported]) value=-",
+        ),
+        (
+            "explicit rejection",
+            json!(["mixed", "mixed", null, "authoritative", null]),
+            "mixed(alpha=route_away[refused],beta=allow[forced_supported]) value=-",
+        ),
+        (
+            "verified",
+            json!(["mixed", "allow", null, "verified", null]),
+            "mixed(alpha=allow[verified],beta=allow[forced_supported]) value=-",
+        ),
+    ];
+    let want: Vec<_> = want
+        .iter()
+        .map(|(name, wire, token)| (*name, wire.clone(), (*token).to_string()))
+        .collect();
+    assert_eq!(got, want);
 }
 
 /// A stale verified cell keeps its `(stale)` marker after the new word.

@@ -6,9 +6,10 @@
 
 use std::time::{Duration, Instant};
 
-use routectl_core::capability::FailurePhase;
+use routectl_core::capability::{FailurePhase, SignalTier};
 use routectl_router::{
-    BetaSeedScope, CapabilityMatrixPanel, FROZEN_CATALOG_VERSION, beta_capability_key,
+    BetaSeedScope, CapabilityMatrixPanel, FROZEN_CATALOG_VERSION, LearnedRegistryEntry,
+    beta_capability_key,
 };
 use routectl_usage::CapabilityEvent;
 
@@ -137,6 +138,138 @@ fn a_seed_withhold_reads_withheld_by_default_and_a_learned_refusal_reads_refused
             "refused[live]->withhold value=-",
         ]
     );
+}
+
+/// A learned F3 suspicion of `flag` on the Bedrock lane, from
+/// `observations` inferred live sightings: one is pending, two advisory.
+fn suspicion(flag: &str, observations: u32, now: Instant) -> LearnedRegistryEntry {
+    LearnedRegistryEntry {
+        signal_tier: SignalTier::Inferred,
+        observations,
+        ..negative(
+            BEDROCK_LANE,
+            &beta(flag),
+            FailurePhase::F3,
+            now,
+            now + Duration::from_hours(1),
+        )
+    }
+}
+
+/// A learned suspicion holds no routing opinion, so on a flag the shipped
+/// seed covers the seed still decides the cell. The grid says the suspicion
+/// leaves routing unaffected and names the seed's withhold (or its clear) as
+/// a separate fact; the wire tokens keep the learned layer, its evidence and
+/// the seed's action. Controls: the seed alone and the suspicion alone.
+///
+/// Mutation check: drop the `seed_word` branch from `word_token` -> red at
+/// both suspicion-plus-seed rows and the cleared row.
+#[test]
+fn a_suspicion_over_the_seed_leaves_routing_to_the_seed_and_says_so() {
+    // Arrange
+    let now = Instant::now();
+    let with_seed = |entry: LearnedRegistryEntry| {
+        panel_with(
+            seed_config(),
+            available(vec![entry], now, 0),
+            seed_scope(SEED),
+        )
+    };
+    let cleared_marker = SeedClearMarker {
+        state_key: BEDROCK_LANE.to_string(),
+        provider_kind: SEED_KIND.to_string(),
+        feature_key: beta(SEEDED),
+    };
+    let cleared = CapabilityMatrixSource::Available {
+        entries: vec![suspicion(SEEDED, 1, now)],
+        now,
+        now_ms: 0,
+        replay: Some(MatrixReplaySummary::default()),
+        seed_clears: vec![cleared_marker],
+    };
+
+    // Act
+    let panels = [
+        ("pending + seed", with_seed(suspicion(SEEDED, 1, now))),
+        ("advisory + seed", with_seed(suspicion(SEEDED, 2, now))),
+        (
+            "pending + cleared seed",
+            panel_with(seed_config(), cleared, seed_scope(SEED)),
+        ),
+        (
+            "seed alone",
+            panel_with(seed_config(), empty_source(), seed_scope(SEED)),
+        ),
+        (
+            "pending alone",
+            panel_with(
+                seed_config(),
+                available(vec![suspicion(SEEDED, 1, now)], now, 0),
+                BetaSeedScope::EMPTY,
+            ),
+        ),
+        (
+            "advisory alone",
+            panel_with(
+                seed_config(),
+                available(vec![suspicion(SEEDED, 2, now)], now, 0),
+                BetaSeedScope::EMPTY,
+            ),
+        ),
+    ];
+
+    // Assert
+    let got: Vec<_> = panels
+        .iter()
+        .map(|(name, panel)| {
+            let c = cell(panel, BEDROCK_LANE, &beta(SEEDED));
+            (
+                *name,
+                (c.verdict, c.layer, c.evidence, c.action),
+                cell_token(c),
+            )
+        })
+        .collect();
+    let learned = |evidence, action| ("broken", Some("learned"), Some(evidence), action);
+    let want = [
+        (
+            "pending + seed",
+            learned("pending", "withhold"),
+            "suspected (1 observation)[live] routing unaffected; \
+             withheld by default[seed]->withhold value=-",
+        ),
+        (
+            "advisory + seed",
+            learned("advisory", "withhold"),
+            "possibly ignored[live] routing unaffected; \
+             withheld by default[seed]->withhold value=-",
+        ),
+        (
+            "pending + cleared seed",
+            learned("pending", "allow"),
+            "suspected (1 observation)[live] routing unaffected; cleared[seed]->allow value=-",
+        ),
+        (
+            "seed alone",
+            ("broken", Some("seed"), None, "withhold"),
+            "withheld by default[seed]->withhold",
+        ),
+        (
+            "pending alone",
+            learned("pending", "none"),
+            "suspected (1 observation)[live] routing unaffected value=-",
+        ),
+        (
+            "advisory alone",
+            learned("advisory", "none"),
+            "possibly ignored[live] routing unaffected value=-",
+        ),
+    ];
+    let want: Vec<_> = want
+        .iter()
+        .map(|(name, wire, token)| (*name, *wire, (*token).to_string()))
+        .collect();
+    assert_eq!(got, want);
 }
 
 #[test]

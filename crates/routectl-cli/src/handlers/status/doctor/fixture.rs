@@ -150,8 +150,8 @@ fn finding(section: &'static str, name: &str, status: Status, fix: Option<&str>)
 }
 
 /// A resident matrix over two lanes: a learned negative with its value and
-/// timestamps, an unknown cell, and a mixed cell carrying each nickname's
-/// own resolution.
+/// timestamps, an unknown cell, and two mixed cells carrying each nickname's
+/// own resolution, one of them a learned suspicion.
 fn matrix() -> CapabilityMatrixPanel {
     let learned = MatrixCell {
         verdict: "broken",
@@ -198,6 +198,7 @@ fn matrix() -> CapabilityMatrixPanel {
                 nickname: "seat-sonnet".to_string(),
                 verdict: "forced_supported",
                 layer: Some("override"),
+                evidence: None,
                 overrode_layer: Some("learned"),
                 action: "allow",
             },
@@ -205,11 +206,21 @@ fn matrix() -> CapabilityMatrixPanel {
                 nickname: "sonnet".to_string(),
                 verdict: "unknown",
                 layer: None,
+                evidence: None,
                 overrode_layer: None,
                 action: "none",
             },
         ],
         ..unknown.clone()
+    };
+    let mut suspected = mixed.clone();
+    suspected.nickname_actions[1] = MatrixNicknameAction {
+        nickname: "sonnet".to_string(),
+        verdict: "broken",
+        layer: Some("learned"),
+        evidence: Some("pending"),
+        overrode_layer: None,
+        action: "none",
     };
     CapabilityMatrixPanel {
         availability: MatrixAvailability::Available,
@@ -228,7 +239,7 @@ fn matrix() -> CapabilityMatrixPanel {
                 nicknames: vec!["seat-sonnet".to_string(), "sonnet".to_string()],
                 provider_kind: "",
                 routed: false,
-                cells: vec![mixed.clone(), mixed],
+                cells: vec![mixed, suspected],
             },
         ],
         replay: Some(replay_summary()),

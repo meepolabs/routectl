@@ -4,6 +4,7 @@ use super::super::vocabulary;
 use super::*;
 use crate::handlers::status::DaemonMeta;
 use crate::handlers::status::learned_seed;
+use crate::handlers::status::panel_fixtures::present;
 use crate::server::AppState;
 use arc_swap::ArcSwap;
 use axum::body::{Body, to_bytes};
@@ -943,8 +944,8 @@ fn a_learned_row_serializes_its_value_and_a_drop_row_null() {
     assert_eq!(value_of(&dropped), Value::Null);
 }
 
-/// A learned ceiling row carries its tokens and whether routing acts on
-/// them, on both sides of the routing floor; a drop row and a shape row
+/// A learned ceiling row carries its tokens and whether they pass the
+/// usable floor, on both sides of it; a drop row and a shape row
 /// carry neither. `value` keeps its persisted token.
 ///
 /// Mutation check: replace the `learned_ceiling_is_usable` call in
@@ -984,9 +985,9 @@ fn a_learned_ceiling_row_carries_its_tokens_and_usability() {
         .map(|r| {
             serde_json::json!([
                 r["state_key"],
-                r["ceiling"],
-                r["ceiling_usable"],
-                r["value"]
+                present(r, "ceiling"),
+                present(r, "ceiling_usable"),
+                present(r, "value")
             ])
         })
         .collect();

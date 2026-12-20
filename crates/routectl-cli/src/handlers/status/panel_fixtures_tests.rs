@@ -331,6 +331,7 @@ fn each_fixture_shows_its_conditional_fields_in_both_states() {
                 "data.report.panels.capability_matrix.lanes[].cells[].ceiling",
                 "data.report.panels.capability_matrix.lanes[].cells[].ceiling_usable",
                 "data.report.panels.capability_matrix.lanes[].cells[].nickname_actions[].layer",
+                "data.report.panels.capability_matrix.lanes[].cells[].nickname_actions[].evidence",
             ],
         ),
         (
