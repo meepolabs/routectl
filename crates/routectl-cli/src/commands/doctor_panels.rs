@@ -116,6 +116,12 @@ pub(crate) fn render_would_trim_panel(panel: &WouldTrimPanel) -> String {
     )
 }
 
+/// [`render_capability_matrix_panel_for`] with learning on.
+#[cfg(test)]
+pub(crate) fn render_capability_matrix_panel(panel: &CapabilityMatrixPanel) -> String {
+    render_capability_matrix_panel_for(panel, false)
+}
+
 /// Render the capability matrix panel as a human block: a state line for
 /// the learned source, a source line naming its origin, the boot warm line
 /// for a resident panel, the replay tally when the replay ran, then an aligned lane-by-capability grid. Each lane renders as its
@@ -124,13 +130,7 @@ pub(crate) fn render_would_trim_panel(panel: &WouldTrimPanel) -> String {
 /// it. Empty and Unavailable render a distinct honest state line and still
 /// show any config-derived (seed / override) cells. A lane the loaded config
 /// no longer maps is marked `(unrouted)`.
-#[cfg(test)]
-pub(crate) fn render_capability_matrix_panel(panel: &CapabilityMatrixPanel) -> String {
-    render_capability_matrix_panel_for(panel, false)
-}
-
-/// [`render_capability_matrix_panel`] with learning switched off when
-/// `is_learning_off`, so a learned cell's withhold reads as the seed's.
+/// With `is_learning_off`, a learned cell's withhold reads as the seed's.
 pub(crate) fn render_capability_matrix_panel_for(
     panel: &CapabilityMatrixPanel,
     is_learning_off: bool,
@@ -281,6 +281,12 @@ fn matrix_state_line(availability: &MatrixAvailability, source: MatrixSource) ->
     }
 }
 
+/// [`cell_token_for`] with learning on.
+#[cfg(test)]
+pub(crate) fn cell_token(cell: &MatrixCell) -> String {
+    cell_token_for(cell, false)
+}
+
 /// One cell as a compact token: `word[source]`, then `->action` when the
 /// cell acts on routing, then a trailing `(stale)` marker when stale, or `-`
 /// for an unknown (no-signal) cell. The word is the learned evidence
@@ -300,14 +306,7 @@ fn matrix_state_line(availability: &MatrixAvailability, source: MatrixSource) ->
 /// limit, never `refused`). A cell a resident learned entry backs then
 /// ends in ` value=<token>` (`value=-` when the verdict writes none), the
 /// value being lane-wide. The precise age and timestamps live on the
-/// serialized DTO, not the compact human grid. This is the grid with
-/// learning on; [`cell_token_for`] takes the switch.
-#[cfg(test)]
-pub(crate) fn cell_token(cell: &MatrixCell) -> String {
-    cell_token_for(cell, false)
-}
-
-/// [`cell_token`] with learning switched off when `is_learning_off`. A
+/// serialized DTO, not the compact human grid. /// With learning switched off (`is_learning_off`), a
 /// learned cell then holds no routing opinion, so a `withhold` on it is the
 /// seed's: the learned word says ` not in use` and the seed's withhold is
 /// named after `; ` (`refused[live] not in use; withheld by
@@ -328,7 +327,7 @@ pub(crate) fn cell_token_for(cell: &MatrixCell, is_learning_off: bool) -> String
     format!("{token} value={value}")
 }
 
-/// [`cell_token`] without the learned value.
+/// [`cell_token_for`] without the learned value.
 fn signal_token(cell: &MatrixCell) -> String {
     let verdict_mixed = cell.verdict == VERDICT_MIXED;
     if verdict_mixed || cell.action == ACTION_MIXED {

@@ -5791,8 +5791,9 @@ Two structured panels render after the sections:
   entry carries its own `evidence` the same way. `evidence` grades the fact;
   `action` still says what routing does with it. The text grid leads a
   learned cell with the word for its evidence instead of the verdict token:
-  `suspected (1 observation)` and `possibly ignored`, each always followed
-  by ` routing unaffected`, and `refused` and `verified`, each followed by
+  `suspected (1 observation)` and `possibly ignored`, each followed by
+  ` routing unaffected` (with learning off and a seed withhold below, by
+  ` not in use` instead, as described below), and `refused` and `verified`, each followed by
   `->action` (for example `possibly ignored[live] routing unaffected`,
   `refused[live]->route_away`, `verified[live]->allow`). A suspicion never
   takes an action: when the shipped seed below it still decides a beta
