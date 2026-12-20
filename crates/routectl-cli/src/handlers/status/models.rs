@@ -27,7 +27,7 @@ use super::health::{eligibility_reading, epoch_ms_of};
 use super::router_view::{AccountCredential, StatusRouterView};
 use super::vocabulary::codes;
 use super::{Panel, StatusState, guard_panel, utc_rfc3339};
-use crate::lane_cell::{ResolvedCell, ResolvedLane, encoded_value};
+use crate::lane_cell::{LearnedCeiling, ResolvedCell, ResolvedLane, encoded_value};
 
 /// Wire-shape version of the models panel payload. A removed or renamed
 /// field, or a field or token whose meaning changes, bumps it; an added field
@@ -119,6 +119,9 @@ struct Refusal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct CapabilityCell {
     capability: String,
+    /// The capability's plain-language name for display; `capability` stays
+    /// the technical key.
+    label: String,
     /// The display verdict token, or `mixed` when the nicknames differ.
     verdict: &'static str,
     /// The shown signal's polarity; `None` with no signal or when mixed.
@@ -134,6 +137,11 @@ struct CapabilityCell {
     evidence: Option<&'static str>,
     /// The routing action dispatch takes on the cell, or `mixed`.
     action: &'static str,
+    /// The output ceiling the resident learned entry names, in tokens;
+    /// `None` when its verdict writes no ceiling or no entry backs the cell.
+    ceiling: Option<u32>,
+    /// Whether routing acts on `ceiling`; `None` exactly when `ceiling` is.
+    ceiling_usable: Option<bool>,
 }
 
 /// The lane's response-leg changed-in-transit counts since `started_ms`.
@@ -388,8 +396,10 @@ fn refusal(cell: &ResolvedCell) -> Option<Refusal> {
 const LEARNED_LAYER: &str = routectl_router::Layer::Learned.as_str();
 
 fn capability_cell(cell: &ResolvedCell) -> CapabilityCell {
+    let ceiling = LearnedCeiling::of(cell.entry.as_ref());
     CapabilityCell {
         capability: cell.capability.clone(),
+        label: routectl_router::capability_label(&cell.capability),
         verdict: cell
             .shown
             .map_or(routectl_router::VERDICT_MIXED, |s| s.verdict),
@@ -398,6 +408,8 @@ fn capability_cell(cell: &ResolvedCell) -> CapabilityCell {
         layer: cell.layer,
         evidence: cell.shown.and_then(|s| s.evidence),
         action: cell.action,
+        ceiling: ceiling.map(|c| c.tokens),
+        ceiling_usable: ceiling.map(|c| c.usable),
     }
 }
 

@@ -5754,11 +5754,17 @@ Two structured panels render after the sections:
   one that had an opinion, or null), the routing action dispatch takes
   (`drop` / `route_away` / `strip` / `withhold` / `reprobe` / `allow` /
   `none`; for a learned output ceiling, `route_away` describes the stored
-  fact: a request whose explicit limit is at or below that ceiling keeps the
-  target in its place), the learned entry's first-seen / last-seen / expiry times, its
+  fact: when the ceiling is usable, a request whose explicit limit is at or
+  below it keeps the target in its place; an unusable ceiling exempts no
+  request, so every request that sets a limit is routed away), the learned
+  entry's first-seen / last-seen / expiry times, its
   age, a staleness flag, and `value`: the value the learned verdict applies
   (`shape:<v>` / `ceiling:<n>`), null when no learned entry backs the cell or
-  its verdict writes none (a drop, a catalog key). A cell whose shown layer
+  its verdict writes none (a drop, a catalog key). When `value` is a ceiling,
+  `ceiling` carries its token count and `ceiling_usable` whether routing acts
+  on it: `false` for a stored value below the 4096-token floor every learned
+  ceiling must reach, which the clamp and the within-ceiling exemption both
+  ignore; both are null for any other cell. A cell whose shown layer
   is `learned` also carries `evidence`, how strong the learned evidence is:
   `pending` (one unconfirmed suspicion), `advisory` (a corroborated live
   suspicion, which routing ignores until a probe settles it),
@@ -5773,7 +5779,16 @@ Two structured panels render after the sections:
   `possibly ignored[live] routing unaffected`, `refused[live]->route_away`,
   `verified[live]->allow`). The shipped seed's withhold reads
   `withheld by default[seed]->withhold`, since no provider refused the
-  flag; its JSON verdict stays `broken`. Override, pin, representability,
+  flag; its JSON verdict stays `broken`. A learned output ceiling with
+  routing authority reads as the limit it names, in grouped digits:
+  `limit 8,192 tokens[live]`, followed by ` may use fallback above 8,192`
+  while the action is `route_away`, or, for an unusable ceiling,
+  `unusable limit[live]`, followed by ` may use fallback when a limit is
+  sent` while any action is taken (with learning off neither note shows).
+  A pending or advisory ceiling keeps its suspicion words, with no limit.
+  The grid has two header rows: each column's plain-language name (for
+  example `Output limit`, `Web search`), then its technical key, the form
+  `[capability.overrides]` takes. Override, pin, representability,
   cleared-seed and mixed cells keep their verdict tokens. The grid ends each
   cell a learned entry backs in ` value=<token>` (`value=-` when there is
   none) and a stale verified cell in `(stale)`; its age and times are in the
@@ -5811,7 +5826,8 @@ Two structured panels render after the sections:
   negative lapses into a re-verification under the runtime rule, its decay
   deadline or, for a negative only the free token-count re-check can
   clear, that deadline plus a 48-hour backstop; null for a `verified`
-  positive; and `value`, the same token the matrix cell carries. The matrix's `expires_at_ms` stays the raw decay deadline.
+  positive; `value`, the same token the matrix cell carries; and
+  `ceiling` / `ceiling_usable`, as on the matrix cell. The matrix's `expires_at_ms` stays the raw decay deadline.
   Each `/status/health` target row also carries `account`, the credential
   account its park and unusable mark cover (`<provider>[#<label>]` for an
   `oauth://` seat, `#<entry>` for any other own credential, null for a
@@ -6666,7 +6682,10 @@ database read and no doctor gather.
     capability cell `routectl doctor`'s matrix shows for the lane, with
     `verdict`, `supported`, `source`, `layer`, `action` and `evidence` (the
     matrix's own token: `pending`, `advisory`, `authoritative` or
-    `verified` for a learned cell, otherwise null). Both are resolved the
+    `verified` for a learned cell, otherwise null), `label` (the
+    capability's plain-language name, for example `Output limit`;
+    `capability` stays the technical key), and `ceiling` / `ceiling_usable`
+    as on the matrix cell. Both are resolved the
     way dispatch resolves them, so an override that outranks a learned
     negative removes it from `refusals`.
   - `transit`: `checked` (responses the wire check compared), `changed`

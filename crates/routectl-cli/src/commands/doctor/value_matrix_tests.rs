@@ -1,6 +1,7 @@
 //! The learned verdict's value on the capability matrix: on each cell's JSON,
-//! in the CLI grid, and the shown capability key copied into a
-//! `force_supported` override on the lane's provider entry.
+//! in the CLI grid, the output ceiling it names and whether routing acts on
+//! it, the grid's label and key header rows, and the shown capability key
+//! copied into a `force_supported` override on the lane's provider entry.
 
 use std::time::{Duration, Instant};
 
@@ -124,7 +125,7 @@ fn a_matrix_cell_carries_the_learned_value_in_json_and_in_the_grid() {
     assert_eq!(cells[column(&ceiling)]["value"], "ceiling:32000");
     assert!(cells[column(&dropped)]["value"].is_null());
     assert!(
-        row.contains("refused[live]->route_away value=ceiling:32000"),
+        row.contains("limit 32,000 tokens[live] may use fallback above 32,000 value=ceiling:32000"),
         "the ceiling cell shows its value: {row}"
     );
     assert!(
@@ -183,4 +184,224 @@ fn the_shown_key_copied_into_force_supported_masks_that_lane() {
     assert_eq!(masked.overrode_layer, Some("learned"));
     assert_eq!(masked.action, "allow");
     assert_eq!(masked.value.as_deref(), Some("shape:high"));
+}
+
+/// The `(ceiling, ceiling_usable, value, verdict, action)` the JSON carries
+/// for the cell under `key` on [`LANE`].
+fn ceiling_wire(panel: &CapabilityMatrixPanel, key: &str) -> serde_json::Value {
+    let json = serde_json::to_value(panel).expect("panel serializes");
+    let column = panel
+        .columns
+        .iter()
+        .position(|c| c == key)
+        .expect("column present");
+    let cell = &json["lanes"][0]["cells"][column];
+    serde_json::json!([
+        cell["ceiling"],
+        cell["ceiling_usable"],
+        cell["value"],
+        cell["verdict"],
+        cell["action"],
+    ])
+}
+
+/// A ceiling cell carries the tokens its value names and whether routing
+/// acts on them, read from the router's own validity rule at both sides of
+/// its floor; a drop and a shape carry neither. The value, verdict and
+/// action tokens are unchanged.
+///
+/// Mutation check: replace the `learned_ceiling_is_usable` call in
+/// `LearnedCeiling::of` with `true` -> red on the 1000 and 4095 rows.
+#[test]
+fn a_ceiling_cell_carries_its_tokens_and_whether_routing_acts_on_them() {
+    // Arrange
+    let now = Instant::now();
+    let ceiling = field_key("max_tokens");
+    let wire_of = |key: &str, value: VerdictValue| {
+        let panel = panel(
+            load(&config_toml("")),
+            vec![learned(key, Some(value), now)],
+            now,
+        );
+        ceiling_wire(&panel, key)
+    };
+    let row = |tokens: Option<u32>, usable: Option<bool>, value: Option<&str>| {
+        serde_json::json!([tokens, usable, value, "broken", "route_away"])
+    };
+    let dropped = field_key("temperature");
+    let drop_panel = panel(
+        load(&config_toml("")),
+        vec![learned(&dropped, None, now)],
+        now,
+    );
+    let effort = field_key("output_config.effort.xhigh");
+
+    // Act
+    let got = [
+        ("1000", wire_of(&ceiling, VerdictValue::Ceiling(1_000))),
+        ("4095", wire_of(&ceiling, VerdictValue::Ceiling(4_095))),
+        ("4096", wire_of(&ceiling, VerdictValue::Ceiling(4_096))),
+        ("8192", wire_of(&ceiling, VerdictValue::Ceiling(8_192))),
+        ("drop", ceiling_wire(&drop_panel, &dropped)),
+        ("shape", wire_of(&effort, VerdictValue::Shape("high"))),
+    ];
+
+    // Assert
+    let want = [
+        ("1000", row(Some(1_000), Some(false), Some("ceiling:1000"))),
+        ("4095", row(Some(4_095), Some(false), Some("ceiling:4095"))),
+        ("4096", row(Some(4_096), Some(true), Some("ceiling:4096"))),
+        ("8192", row(Some(8_192), Some(true), Some("ceiling:8192"))),
+        ("drop", row(None, None, None)),
+        ("shape", row(None, None, Some("shape:high"))),
+    ];
+    assert_eq!(got, want);
+}
+
+/// The CLI grid shows a learned output ceiling with routing authority as
+/// the limit it names, in grouped digits: the fallback note only while the
+/// action demotes the target (a usable limit) or acts at all (an unusable
+/// one). A suspicion keeps its evidence words, and a drop or an override on
+/// the same key shows no limit. The ` value=` suffix stays on every cell.
+///
+/// Mutation checks: drop the `route_away` condition on the fallback-above
+/// note -> red on the learning-off row; replace the
+/// `learned_ceiling_is_usable` call with `true` -> red on the 1000 and 4095
+/// rows.
+#[test]
+fn the_grid_shows_a_ceiling_as_a_limit_with_its_conditional_fallback() {
+    // Arrange
+    let now = Instant::now();
+    let ceiling = field_key("max_tokens");
+    let learning_off = "[capability]\nenabled = false\n";
+    let forced = format!("[capability.overrides.p]\nforce_supported = [\"{ceiling}\"]\n");
+    let token_of = |overrides: &str, entry: LearnedRegistryEntry| {
+        let key = entry.feature_key.clone();
+        let panel = panel(load(&config_toml(overrides)), vec![entry], now);
+        crate::commands::doctor_panels::cell_token(cell(&panel, LANE, &key))
+    };
+    let limit = |tokens: u32| learned(&ceiling, Some(VerdictValue::Ceiling(tokens)), now);
+    let pending = LearnedRegistryEntry {
+        signal_tier: routectl_core::capability::SignalTier::Inferred,
+        phase: FailurePhase::F3,
+        verdict: routectl_core::capability::Verdict::LearnedBroken(FailurePhase::F3),
+        ..limit(8_192)
+    };
+
+    // Act
+    let got = [
+        ("usable, route_away", token_of("", limit(8_192))),
+        ("exact floor", token_of("", limit(4_096))),
+        ("large", token_of("", limit(1_234_567))),
+        ("learning off", token_of(learning_off, limit(8_192))),
+        ("unusable 1000", token_of("", limit(1_000))),
+        ("unusable 4095", token_of("", limit(4_095))),
+        (
+            "unusable, learning off",
+            token_of(learning_off, limit(1_000)),
+        ),
+        ("pending", token_of("", pending)),
+        (
+            "temperature drop",
+            token_of("", learned(&field_key("temperature"), None, now)),
+        ),
+        ("force_supported", token_of(&forced, limit(8_192))),
+    ];
+
+    // Assert
+    let want = [
+        (
+            "usable, route_away",
+            "limit 8,192 tokens[live] may use fallback above 8,192 value=ceiling:8192",
+        ),
+        (
+            "exact floor",
+            "limit 4,096 tokens[live] may use fallback above 4,096 value=ceiling:4096",
+        ),
+        (
+            "large",
+            "limit 1,234,567 tokens[live] may use fallback above 1,234,567 \
+             value=ceiling:1234567",
+        ),
+        (
+            "learning off",
+            "limit 8,192 tokens[live] value=ceiling:8192",
+        ),
+        (
+            "unusable 1000",
+            "unusable limit[live] may use fallback when a limit is sent value=ceiling:1000",
+        ),
+        (
+            "unusable 4095",
+            "unusable limit[live] may use fallback when a limit is sent value=ceiling:4095",
+        ),
+        (
+            "unusable, learning off",
+            "unusable limit[live] value=ceiling:1000",
+        ),
+        (
+            "pending",
+            "suspected (1 observation)[live] routing unaffected value=ceiling:8192",
+        ),
+        ("temperature drop", "refused[live]->route_away value=-"),
+        (
+            "force_supported",
+            "forced_supported[override]->allow value=ceiling:8192",
+        ),
+    ];
+    let got: Vec<(&str, &str)> = got.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    assert_eq!(got, want);
+}
+
+/// The grid heads its columns twice: each capability's plain-language name,
+/// then its technical key, which `[capability.overrides]` takes. Lane rows
+/// still lead with the lane key.
+///
+/// Mutation check: drop the key row from `header_rows` -> red.
+#[test]
+fn the_grid_heads_each_column_with_its_label_then_its_key() {
+    // Arrange
+    let now = Instant::now();
+    let ceiling = field_key("max_tokens");
+    let entries = vec![learned(&ceiling, Some(VerdictValue::Ceiling(8_192)), now)];
+
+    // Act
+    let panel = panel(load(&config_toml("")), entries, now);
+    let human = render_capability_matrix_panel(&panel);
+
+    // Assert
+    let lines: Vec<&str> = human.lines().collect();
+    let labels = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("lane "))
+        .unwrap_or_else(|| panic!("no label header: {human}"));
+    let words = |line: &str, names: &[&str]| names.iter().all(|n| line.contains(n));
+    assert!(
+        words(
+            lines[labels],
+            &["kind", "nicknames", "Output limit", "Web search"]
+        ),
+        "the first header row names each column plainly: {human}"
+    );
+    assert!(
+        !lines[labels].contains(&ceiling) && !lines[labels].contains("web_search"),
+        "the label row carries no technical key: {human}"
+    );
+    assert!(
+        words(lines[labels + 1], &[&ceiling, "web_search", "computer_use"]),
+        "the second header row carries each technical key: {human}"
+    );
+    assert!(
+        lines[labels + 2].trim_start().starts_with("p#up "),
+        "the lane row follows and leads with the lane key: {human}"
+    );
+    assert_eq!(
+        lines[labels + 1]
+            .find(&ceiling)
+            .map(|at| at + ceiling.len()),
+        lines[labels + 2]
+            .find("value=ceiling:8192")
+            .map(|at| at + "value=ceiling:8192".len()),
+        "the key sits in its column, right-aligned with the cell: {human}"
+    );
 }

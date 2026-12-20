@@ -192,6 +192,13 @@ pub struct MatrixCell {
     /// form (`shape:<v>` / `ceiling:<n>`); `None` when no learned entry backs
     /// the cell or its verdict writes none (a drop, a catalog key).
     pub value: Option<String>,
+    /// The output ceiling `value` names, in tokens; `None` when `value` is
+    /// not a ceiling.
+    pub ceiling: Option<u32>,
+    /// Whether routing acts on `ceiling`: false for a stored value below the
+    /// floor every learned ceiling must reach. `None` exactly when `ceiling`
+    /// is.
+    pub ceiling_usable: Option<bool>,
     /// Each nickname's own resolution, sorted by nickname, when `verdict` or
     /// `action` is `mixed`; empty when every nickname on the lane agrees.
     pub nickname_actions: Vec<MatrixNicknameAction>,

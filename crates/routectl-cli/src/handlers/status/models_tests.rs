@@ -649,6 +649,173 @@ fn capability_cells_grade_learned_evidence_and_refusals_keep_suspicions() {
     );
 }
 
+/// The `max_tokens` cell's `(ceiling, ceiling_usable, verdict, action)` on
+/// each fixture lane, plus every cell's label against the router's label
+/// map, with `capability` still the technical key.
+///
+/// Mutation checks: replace the `learned_ceiling_is_usable` call in
+/// `LearnedCeiling::of` with `true` -> red on the 4095 row; fill `label`
+/// with the raw key -> red on the label sweep.
+#[test]
+fn the_populated_ceilings_read_usable_at_and_above_the_floor_and_cells_carry_labels() {
+    // Arrange
+    let json = populated_models();
+    let ceiling = super::super::health::fixture::field_key("max_tokens");
+
+    // Act
+    let mut cells = 0;
+    let mut got = Vec::new();
+    for row in rows(&json) {
+        for cell in row["capabilities"].as_array().expect("capabilities") {
+            let key = cell["capability"].as_str().expect("capability");
+            assert_eq!(
+                cell["label"],
+                routectl_router::capability_label(key),
+                "{key}"
+            );
+            cells += 1;
+            if key == ceiling {
+                got.push(serde_json::json!([
+                    row["lane"],
+                    cell["ceiling"],
+                    cell["ceiling_usable"],
+                    cell["verdict"],
+                    cell["action"],
+                ]));
+            }
+        }
+    }
+
+    // Assert
+    assert!(cells > 3, "positive control: the sweep read the cells");
+    assert_eq!(
+        got,
+        [
+            serde_json::json!([
+                "claude-seat#claude-sonnet-4-5",
+                4_095,
+                false,
+                "broken",
+                "route_away"
+            ]),
+            serde_json::json!(["compat#glm-5", 4_096, true, "broken", "route_away"]),
+            serde_json::json!([
+                "anthropic#claude-sonnet-4-5",
+                32_000,
+                true,
+                "broken",
+                "route_away"
+            ]),
+        ]
+    );
+    let output_limit = rows(&json)
+        .iter()
+        .flat_map(|row| row["capabilities"].as_array().expect("capabilities"))
+        .find(|cell| cell["capability"] == ceiling.as_str())
+        .expect("a ceiling cell");
+    assert_eq!(output_limit["label"], "Output limit");
+}
+
+/// A ceiling below the routing floor reads unusable and a larger one
+/// usable; a drop and a shape cell carry neither field, and a cell no
+/// learned entry backs carries neither either.
+///
+/// Mutation check: replace the `learned_ceiling_is_usable` call in
+/// `LearnedCeiling::of` with `true` -> red on the 1000 row.
+#[test]
+fn capability_cells_carry_the_ceiling_and_whether_routing_acts_on_it() {
+    // Arrange
+    let now = Instant::now();
+    let config = fixture_config();
+    let field = super::super::health::fixture::field_key;
+    let entry = |lane: &str, key: String, value| LearnedRegistryEntry {
+        value,
+        ..learned_entry(lane, key, Verdict::LearnedBroken(FailurePhase::F1), now)
+    };
+    let glm = "compat#glm-5";
+    let sonnet = "anthropic#claude-sonnet-4-5";
+    let entries = vec![
+        entry(
+            sonnet,
+            field("max_tokens"),
+            Some(routectl_router::VerdictValue::Ceiling(8_192)),
+        ),
+        entry(
+            glm,
+            field("max_tokens"),
+            Some(routectl_router::VerdictValue::Ceiling(1_000)),
+        ),
+        entry(glm, field("temperature"), None),
+        entry(
+            glm,
+            field("output_config.effort.xhigh"),
+            Some(routectl_router::VerdictValue::Shape("high")),
+        ),
+    ];
+
+    // Act
+    let panel = models_panel(ModelInputs {
+        now_ms: FIXTURE_NOW_MS,
+        targets: fixture_targets(),
+        credentials: BTreeMap::new(),
+        lanes: resolved_lanes(&config, &entries, now),
+        transit: WireCheckState::default().transit_snapshot(),
+    });
+    let json = serde_json::to_value(&panel).expect("panel serializes");
+
+    // Assert
+    let wire = |lane: &str, key: &str| -> Value {
+        let cell = json["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|r| r["lane"] == lane)
+            .unwrap_or_else(|| panic!("no row {lane}"))["capabilities"]
+            .as_array()
+            .expect("capabilities")
+            .iter()
+            .find(|c| c["capability"] == key)
+            .unwrap_or_else(|| panic!("{lane} {key} cell"))
+            .clone();
+        serde_json::json!([
+            cell["ceiling"],
+            cell["ceiling_usable"],
+            cell["verdict"],
+            cell["action"]
+        ])
+    };
+    let got = [
+        ("8192", wire(sonnet, &field("max_tokens"))),
+        ("1000", wire(glm, &field("max_tokens"))),
+        ("drop", wire(glm, &field("temperature"))),
+        ("shape", wire(glm, &field("output_config.effort.xhigh"))),
+        ("no entry", wire(glm, "web_search")),
+    ];
+    let want = [
+        (
+            "8192",
+            serde_json::json!([8_192, true, "broken", "route_away"]),
+        ),
+        (
+            "1000",
+            serde_json::json!([1_000, false, "broken", "route_away"]),
+        ),
+        (
+            "drop",
+            serde_json::json!([null, null, "broken", "route_away"]),
+        ),
+        (
+            "shape",
+            serde_json::json!([null, null, "broken", "route_away"]),
+        ),
+        (
+            "no entry",
+            serde_json::json!([null, null, "unknown", "none"]),
+        ),
+    ];
+    assert_eq!(got, want);
+}
+
 // ------------------------------------------------------------------- transit
 
 /// A lane the wire check never sampled, and one first seen after the tally

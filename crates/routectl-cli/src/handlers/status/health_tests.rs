@@ -597,6 +597,8 @@ fn learned_negative_field_names_match_logging_contract() {
         age_ms: 0,
         expires_at_ms: Some(2_000),
         value: None,
+        ceiling: None,
+        ceiling_usable: None,
     })
     .unwrap();
     let obj = value.as_object().unwrap();
@@ -623,6 +625,8 @@ fn learned_negative_field_names_match_logging_contract() {
         "age_ms",
         "expires_at_ms",
         "value",
+        "ceiling",
+        "ceiling_usable",
     ] {
         assert!(obj.contains_key(key), "missing `{key}`");
     }
@@ -689,6 +693,8 @@ fn dto_vocabulary_matches_logging_contract_section() {
         age_ms: 0,
         expires_at_ms: Some(2_000),
         value: None,
+        ceiling: None,
+        ceiling_usable: None,
     })
     .unwrap();
     let obj = wire.as_object().unwrap();
@@ -935,4 +941,62 @@ fn a_learned_row_serializes_its_value_and_a_drop_row_null() {
     };
     assert_eq!(value_of(&ceiling), Value::from("ceiling:32000"));
     assert_eq!(value_of(&dropped), Value::Null);
+}
+
+/// A learned ceiling row carries its tokens and whether routing acts on
+/// them, on both sides of the routing floor; a drop row and a shape row
+/// carry neither. `value` keeps its persisted token.
+///
+/// Mutation check: replace the `learned_ceiling_is_usable` call in
+/// `LearnedCeiling::of` with `true` -> red on the 1000 and 4095 rows.
+#[test]
+fn a_learned_ceiling_row_carries_its_tokens_and_usability() {
+    // Arrange
+    let ceiling = field_key("max_tokens");
+    let row = |lane: &str, key: &str, value: Option<routectl_router::VerdictValue>| {
+        LearnedRegistryEntry {
+            state_key: lane.into(),
+            feature_key: key.to_string(),
+            value,
+            ..learned_entry(Instant::now())
+        }
+    };
+    let at = |tokens| Some(routectl_router::VerdictValue::Ceiling(tokens));
+    let entries = [
+        row("p#c1000", &ceiling, at(1_000)),
+        row("p#c4095", &ceiling, at(4_095)),
+        row("p#c4096", &ceiling, at(4_096)),
+        row("p#c8192", &ceiling, at(8_192)),
+        row("p#drop", &field_key("temperature"), None),
+        row(
+            "p#shape",
+            &field_key("output_config.effort.xhigh"),
+            Some(routectl_router::VerdictValue::Shape("high")),
+        ),
+    ];
+
+    // Act
+    let rows = status_rows(&entries);
+
+    // Assert
+    let got: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!([
+                r["state_key"],
+                r["ceiling"],
+                r["ceiling_usable"],
+                r["value"]
+            ])
+        })
+        .collect();
+    let want = [
+        serde_json::json!(["p#c1000", 1_000, false, "ceiling:1000"]),
+        serde_json::json!(["p#c4095", 4_095, false, "ceiling:4095"]),
+        serde_json::json!(["p#c4096", 4_096, true, "ceiling:4096"]),
+        serde_json::json!(["p#c8192", 8_192, true, "ceiling:8192"]),
+        serde_json::json!(["p#drop", null, null, null]),
+        serde_json::json!(["p#shape", null, null, "shape:high"]),
+    ];
+    assert_eq!(got, want);
 }

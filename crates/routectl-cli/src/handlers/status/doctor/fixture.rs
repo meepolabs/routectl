@@ -167,6 +167,8 @@ fn matrix() -> CapabilityMatrixPanel {
         last_seen_ms: Some(FIXTURE_NOW_MS - 5_000),
         expires_at_ms: Some(FIXTURE_NOW_MS + 3_600_000),
         value: Some("ceiling:32000".to_string()),
+        ceiling: Some(32_000),
+        ceiling_usable: Some(true),
         nickname_actions: Vec::new(),
     };
     let unknown = MatrixCell {
@@ -183,6 +185,8 @@ fn matrix() -> CapabilityMatrixPanel {
         last_seen_ms: None,
         expires_at_ms: None,
         value: None,
+        ceiling: None,
+        ceiling_usable: None,
         nickname_actions: Vec::new(),
     };
     let mixed = MatrixCell {

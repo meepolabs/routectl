@@ -30,7 +30,7 @@ use super::vocabulary::codes;
 use super::wire_check_rows::{WireCheckRows, project as project_wire_check};
 use super::{Panel, StatusState, guard_panel, now_utc_rfc3339};
 use crate::commands::doctor::SeatFix;
-use crate::lane_cell::{ResolvedEntry, lapse_deadline_ms};
+use crate::lane_cell::{LearnedCeiling, ResolvedEntry, lapse_deadline_ms};
 use crate::server::seat_driver::SeatDriverHealthSnapshot;
 
 /// Wire-shape version of the health panel payload. A removed or renamed field,
@@ -210,6 +210,11 @@ struct LearnedNegative {
     /// The value the verdict applies (`shape:<v>` / `ceiling:<n>`); `None`
     /// for a verdict that writes none (a drop, a catalog key).
     value: Option<String>,
+    /// The output ceiling `value` names, in tokens; `None` when `value` is
+    /// not a ceiling.
+    ceiling: Option<u32>,
+    /// Whether routing acts on `ceiling`; `None` exactly when `ceiling` is.
+    ceiling_usable: Option<bool>,
 }
 
 /// Map the internal `CircuitPhase` to its snake_case wire token. Owned by
@@ -384,6 +389,7 @@ fn map_learned(resolved: ResolvedEntry, now: Instant, now_ms: i64) -> LearnedNeg
         value,
     } = resolved;
     let expires_at_ms = lapse_deadline_ms(&entry, (now, now_ms));
+    let ceiling = LearnedCeiling::of(Some(&entry));
     let age = now.saturating_duration_since(entry.first_seen);
     LearnedNegative {
         state_key: entry.state_key,
@@ -403,6 +409,8 @@ fn map_learned(resolved: ResolvedEntry, now: Instant, now_ms: i64) -> LearnedNeg
         age_ms: i64::try_from(age.as_millis()).unwrap_or(i64::MAX),
         expires_at_ms,
         value,
+        ceiling: ceiling.map(|c| c.tokens),
+        ceiling_usable: ceiling.map(|c| c.usable),
     }
 }
 

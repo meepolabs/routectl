@@ -41,7 +41,8 @@ pub fn populated_models() -> Value {
 /// carrying a value and a transit tally past its path cap, `seat-sonnet` an
 /// OAuth seat whose login is unusable, `glm` open after a transport error
 /// with a learned negative an override does not reach, and `bedclaude`
-/// with no learned lane, so no row.
+/// with no learned lane, so no row. Each lane holds a learned output
+/// ceiling (see [`learned_entries`]).
 pub fn populated_models_panel() -> Panel<ModelsPanel> {
     let now = Instant::now();
     let config = fixture_config();
@@ -154,17 +155,23 @@ pub fn learned_entry(
     }
 }
 
+/// A learned output ceiling of `tokens` on each lane: usable on `sonnet`'s
+/// lane and, at exactly the routing floor, on `glm`'s; one below that floor,
+/// which routing ignores, on the seat's.
 fn learned_entries(now: Instant) -> Vec<LearnedRegistryEntry> {
+    let ceiling = |lane: &str, tokens: u32| LearnedRegistryEntry {
+        value: Some(VerdictValue::Ceiling(tokens)),
+        ..learned_entry(
+            lane,
+            field_key("max_tokens"),
+            Verdict::LearnedBroken(FailurePhase::F1),
+            now,
+        )
+    };
     vec![
-        LearnedRegistryEntry {
-            value: Some(VerdictValue::Ceiling(32_000)),
-            ..learned_entry(
-                "anthropic#claude-sonnet-4-5",
-                field_key("max_tokens"),
-                Verdict::LearnedBroken(FailurePhase::F1),
-                now,
-            )
-        },
+        ceiling("anthropic#claude-sonnet-4-5", 32_000),
+        ceiling("claude-seat#claude-sonnet-4-5", 4_095),
+        ceiling("compat#glm-5", 4_096),
         learned_entry(
             "compat#glm-5",
             "web_search".to_string(),

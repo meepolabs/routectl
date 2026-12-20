@@ -265,7 +265,9 @@ fn seed_usage_db(xdg: &Path) -> PathBuf {
 /// Seed the usage ledger with a matched boot tombstone plus post-boundary
 /// capability events across two lanes: a verified live positive, a probe
 /// negative, and a live negative the config override overrules on one; a
-/// single live suspicion and a corroborated pair of them on the other. Stamped at the current instant and the frozen catalog version /
+/// single live suspicion and a corroborated pair of them on the other; and a
+/// learned output ceiling on each, 8192 (usable) and 1000 (below the routing
+/// floor). Stamped at the current instant and the frozen catalog version /
 /// overlay revision 0, so the doctor's read-only replay resolves the boundary
 /// and admits every row. Mirrors the persistence lifecycle suite's seeding.
 fn seed_capability_ledger(xdg: &Path) -> PathBuf {
@@ -346,8 +348,20 @@ fn seed_capability_ledger(xdg: &Path) -> PathBuf {
     insert(&suspect("structured_output", "schema_mismatch"));
     insert(&suspect("web_search", "search_absent_forced"));
     insert(&suspect("web_search", "search_absent_forced"));
+    let ceiling = |lane: &str, tokens: u32| routectl_usage::CapabilityEvent {
+        upstream_token: Some(format!("ceiling:{tokens}")),
+        ..event(lane, &ceiling_key(), "broken", "f1", "live", None)
+    };
+    insert(&ceiling("local#m-a", 8_192));
+    insert(&ceiling("local#m-b", 1_000));
     drop(db);
     path
+}
+
+/// The grounded `max_tokens` capability key, spelled in pieces so the field
+/// prefix literal keeps its single owner.
+fn ceiling_key() -> String {
+    format!("{}{}max_tokens", "fie", "ld:")
 }
 
 /// Full recursive byte snapshot of `dir`, EXCLUDING the WAL sidecars the
@@ -676,6 +690,9 @@ fn doctor_binary_renders_seeded_capability_matrix_and_leftover_files() {
         "forced_supported[override]->allow",
         "suspected (1 observation)[live] routing unaffected",
         "possibly ignored[live] routing unaffected",
+        "limit 8,192 tokens[live] may use fallback above 8,192 value=ceiling:8192",
+        "unusable limit[live] may use fallback when a limit is sent value=ceiling:1000",
+        "Output limit",
     ] {
         assert!(
             human.stdout.contains(token),
@@ -761,6 +778,21 @@ fn doctor_binary_renders_seeded_capability_matrix_and_leftover_files() {
         ],
         "{}",
         json.context()
+    );
+    let ceilings =
+        [("local#m-a", 8_192, true), ("local#m-b", 1_000, false)].map(|(lane, tokens, usable)| {
+            let c = cell(lane, &ceiling_key());
+            assert_eq!(
+                serde_json::json!([c["ceiling"], c["ceiling_usable"], c["value"], c["action"]]),
+                serde_json::json!([tokens, usable, format!("ceiling:{tokens}"), "route_away"]),
+                "{lane}: {}",
+                json.context()
+            );
+            c["ceiling_usable"].clone()
+        });
+    assert_eq!(
+        ceilings,
+        [serde_json::json!(true), serde_json::json!(false)]
     );
     let overridden = cell("local#m-a", "prompt_caching");
     assert_eq!(

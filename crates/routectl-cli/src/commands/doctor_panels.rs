@@ -14,7 +14,7 @@ use time::OffsetDateTime;
 use crate::local_time::LocalZone;
 
 use routectl_router::{
-    ACTION_MIXED, ACTION_NONE, CapabilityMatrixPanel, Config, EVIDENCE_ADVISORY,
+    ACTION_MIXED, ACTION_NONE, ACTION_ROUTE_AWAY, CapabilityMatrixPanel, Config, EVIDENCE_ADVISORY,
     EVIDENCE_AUTHORITATIVE, EVIDENCE_PENDING, EVIDENCE_VERIFIED, MatrixAvailability, MatrixCell,
     MatrixReplaySummary, MatrixSource, MatrixWarm, VERDICT_MIXED, WouldTrimPanel,
 };
@@ -144,14 +144,8 @@ pub(crate) fn render_capability_matrix_panel(panel: &CapabilityMatrixPanel) -> S
         return out;
     }
 
-    let mut header: Vec<String> = Vec::with_capacity(panel.columns.len() + 3);
-    header.push("lane".to_string());
-    header.push("kind".to_string());
-    header.push("nicknames".to_string());
-    header.extend(panel.columns.iter().cloned());
-
-    let mut rows: Vec<Vec<String>> = Vec::with_capacity(panel.lanes.len() + 1);
-    rows.push(header);
+    let mut rows: Vec<Vec<String>> = Vec::with_capacity(panel.lanes.len() + 2);
+    rows.extend(header_rows(&panel.columns));
     for lane in &panel.lanes {
         let mut row: Vec<String> = Vec::with_capacity(panel.columns.len() + 3);
         let label = routectl_core::sanitize_for_log(&lane.lane);
@@ -180,6 +174,25 @@ pub(crate) fn render_capability_matrix_panel(panel: &CapabilityMatrixPanel) -> S
         out.push('\n');
     }
     out
+}
+
+/// The grid's two header rows: each column's plain-language name, then its
+/// technical key, which is what `[capability.overrides]` takes.
+fn header_rows(columns: &[String]) -> [Vec<String>; 2] {
+    let lead = |names: [&str; 3]| names.map(str::to_string).to_vec();
+    let mut labels = lead(["lane", "kind", "nicknames"]);
+    labels.extend(
+        columns
+            .iter()
+            .map(|key| routectl_core::sanitize_for_log(&routectl_router::capability_label(key))),
+    );
+    let mut keys = lead(["", "", ""]);
+    keys.extend(
+        columns
+            .iter()
+            .map(|key| routectl_core::sanitize_for_log(key)),
+    );
+    [labels, keys]
 }
 
 /// The learned layer's origin: the daemon's resident registry, or a ledger
@@ -259,7 +272,10 @@ fn matrix_state_line(availability: &MatrixAvailability, source: MatrixSource) ->
 /// stale, or `-` for an unknown (no-signal) cell. The word is the learned
 /// evidence strength for a learned cell (`suspected (1 observation)`,
 /// `possibly ignored`, `refused`, `verified`), `withheld by default` for the
-/// shipped seed's withhold, and the verdict token otherwise. A cell whose nicknames disagree on the
+/// shipped seed's withhold, and the verdict token otherwise. A learned
+/// output ceiling with routing authority reads as the limit it names
+/// instead (`limit 8,192 tokens[live]`, or `unusable limit[live]` for a
+/// value routing ignores). A cell whose nicknames disagree on the
 /// verdict or the action renders `mixed(nickname=action,...)` instead,
 /// because no single verdict describes it; each entry adds `[verdict]` when
 /// the verdicts differ. A cell a resident learned entry backs then ends in
@@ -302,21 +318,67 @@ fn signal_token(cell: &MatrixCell) -> String {
     }
     match cell.source {
         None => "-".to_string(),
-        Some(source) => {
-            let (word, suspicion) = cell_word(cell);
-            let mut token = format!("{word}[{source}]");
-            if cell.action != ACTION_NONE {
-                token.push_str("->");
-                token.push_str(cell.action);
-            } else if suspicion {
-                token.push_str(" routing unaffected");
+        Some(source) if cell.evidence == Some(EVIDENCE_AUTHORITATIVE) => {
+            match (cell.ceiling, cell.ceiling_usable) {
+                (Some(tokens), Some(usable)) => limit_token(tokens, usable, source, cell.action),
+                _ => word_token(cell, source),
             }
-            if cell.stale {
-                token.push_str(" (stale)");
-            }
-            token
         }
+        Some(source) => word_token(cell, source),
     }
+}
+
+/// A learned output ceiling that holds routing authority, as the limit it
+/// names: `limit <n> tokens[source]`, with the fallback note while the
+/// action demotes the target, or `unusable limit[source]` for a value
+/// routing ignores, with its note while any action is taken. A request
+/// within a usable limit keeps the target in place, so the note says the
+/// fallback applies above it.
+fn limit_token(tokens: u32, usable: bool, source: &str, action: &str) -> String {
+    if usable {
+        let limit = grouped(tokens);
+        let mut token = format!("limit {limit} tokens[{source}]");
+        if action == ACTION_ROUTE_AWAY {
+            token.push_str(&format!(" may use fallback above {limit}"));
+        }
+        token
+    } else {
+        let mut token = format!("unusable limit[{source}]");
+        if action != ACTION_NONE {
+            token.push_str(" may use fallback when a limit is sent");
+        }
+        token
+    }
+}
+
+/// `n` in decimal with a comma between each group of three digits.
+fn grouped(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A single-signal cell as `word[source]`, its action or suspicion note,
+/// and its stale marker.
+fn word_token(cell: &MatrixCell, source: &str) -> String {
+    let (word, suspicion) = cell_word(cell);
+    let mut token = format!("{word}[{source}]");
+    if cell.action != ACTION_NONE {
+        token.push_str("->");
+        token.push_str(cell.action);
+    } else if suspicion {
+        token.push_str(" routing unaffected");
+    }
+    if cell.stale {
+        token.push_str(" (stale)");
+    }
+    token
 }
 
 /// The word a single-signal cell leads with, and whether it is an

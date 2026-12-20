@@ -21,7 +21,7 @@ use routectl_router::{
     ACTION_MIXED, BetaSeedScope, CellContext, Config, DisplayInputs, Layer, LearnedInput,
     LearnedLaneProjection, LearnedRegistryEntry, ModelEntry, OverrideRegistry, ProviderEntry,
     RECHECK_BACKSTOP, Resolution, SeedCell, SeedClearMarker, StateKey, VerdictValue,
-    beta_seed_state_for_key, operator_pins_capability, resolve_display,
+    beta_seed_state_for_key, learned_ceiling_is_usable, operator_pins_capability, resolve_display,
 };
 
 /// One configured model that dispatches to a lane.
@@ -340,6 +340,29 @@ pub fn resolve_entries(sources: &CellSources) -> Vec<ResolvedEntry> {
 /// (`shape:<v>` / `ceiling:<n>`); `None` when the verdict writes none.
 pub fn encoded_value(entry: &LearnedRegistryEntry) -> Option<String> {
     entry.value.as_ref().map(VerdictValue::encode)
+}
+
+/// A learned output ceiling, decoded from the entry's value, with whether
+/// routing acts on it: the router's own validity rule decides, so a value
+/// routing ignores never reads as a working limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LearnedCeiling {
+    pub tokens: u32,
+    pub usable: bool,
+}
+
+impl LearnedCeiling {
+    /// The ceiling `entry`'s verdict applies; `None` with no entry or for a
+    /// verdict that writes no ceiling (a drop, a shape, a catalog key).
+    pub fn of(entry: Option<&LearnedRegistryEntry>) -> Option<Self> {
+        match entry?.value {
+            Some(VerdictValue::Ceiling(tokens)) => Some(Self {
+                tokens,
+                usable: learned_ceiling_is_usable(tokens),
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// The lane-wide tier inputs every nickname on the lane shares.

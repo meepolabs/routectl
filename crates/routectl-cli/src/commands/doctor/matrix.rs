@@ -39,8 +39,8 @@ use routectl_router::{
 
 use super::{CapabilityMatrixSource, DoctorContext, MatrixOrigin};
 use crate::lane_cell::{
-    CellSources, LaneCell, LaneMeta, LearnedSnapshot, NicknameCell, encoded_value, entry_stamps,
-    lane_metas, resolve_cell,
+    CellSources, LaneCell, LaneMeta, LearnedCeiling, LearnedSnapshot, NicknameCell, encoded_value,
+    entry_stamps, lane_metas, resolve_cell,
 };
 
 /// Milliseconds per day, for converting a cell's last-seen age to whole days
@@ -222,6 +222,7 @@ fn build_cell(meta: &LaneMeta, capability: &str, sources: &CellSources) -> Matri
         .entry
         .zip(sources.learned.now)
         .map(|(entry, anchor)| entry_stamps(entry, anchor));
+    let ceiling = LearnedCeiling::of(cell.entry);
 
     MatrixCell {
         verdict: shown.map_or(VERDICT_MIXED, |s| s.verdict),
@@ -237,6 +238,8 @@ fn build_cell(meta: &LaneMeta, capability: &str, sources: &CellSources) -> Matri
         last_seen_ms: stamps.map(|s| s.last_seen),
         expires_at_ms: stamps.and_then(|s| s.expires_at),
         value: cell.entry.and_then(encoded_value),
+        ceiling: ceiling.map(|c| c.tokens),
+        ceiling_usable: ceiling.map(|c| c.usable),
         nickname_actions,
     }
 }
