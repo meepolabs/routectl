@@ -1994,9 +1994,8 @@ fn wire_shape_key() -> String {
 #[tokio::test]
 async fn a_busy_first_attempt_retries_against_the_settled_boundary_and_succeeds() {
     let fixture = Fixture::new();
-    // A CATALOG-INDEPENDENT key: settling the boundary below evicts every
-    // catalog-scoped entry, so a `web_search` fixture would vanish for a reason
-    // unrelated to the retry and the test would pass on the wrong evidence.
+    // Settling the boundary below evicts no entry, so the planted key is still
+    // resident when the retry runs and the purge it answers is a real removal.
     let key = wire_shape_key();
     fixture.plant_negative(LANE, &key);
     // A pending boundary makes the FIRST reservation refuse (a purge yields to an
@@ -2067,13 +2066,12 @@ async fn repeated_busy_refusals_exhaust_the_bound_and_report_it_distinguishably(
         StatusCode::CONFLICT,
         "exhausted retries must report a conflict, never a success",
     );
-    assert!(
-        matches!(
-            body["error"]["code"].as_str(),
-            Some(PURGE_STALE | PURGE_BUSY)
-        ),
-        "and must name the refusal distinguishably from an absent key -- telling an operator \\
-         the entry is gone is the answer a refusal must never give; body {body}",
+    assert_eq!(
+        body["error"]["code"].as_str(),
+        Some(PURGE_BUSY),
+        "and must name the busy refusal, distinct from both an absent key and a stale \
+         registry -- telling an operator the entry is gone is the answer a refusal must never \
+         give; body {body}",
     );
     assert_eq!(
         body["purged"].as_bool(),
