@@ -607,7 +607,9 @@
     out.push(modelsGroupHead('Capabilities',
       row.capabilities.length ? null : modelsAbsent('none')));
     row.capabilities.forEach(function (cell) {
-      if (!modelsIsUnseen(cell)) { out.push(modelsCapabilityRow(cell, modelsRefusalOf(row, cell))); }
+      if (modelsIsUnseen(cell)) { return; }
+      out.push(modelsCapabilityRow(cell, modelsRefusalOf(row, cell)));
+      if (modelsIsSuspicion(cell)) { out.push(modelsNoteRow(MODELS_ROUTING_NOTE)); }
     });
     if (unseen.length) { out.push(modelsUnseenRow(unseen)); }
     return out;
@@ -632,7 +634,7 @@
     row.className = 'models-row models-unseen';
     row.title = cells.map(function (cell) { return String(cell.capability); }).join('\n');
     row.appendChild(attentionText('span', 'models-row-name models-unseen-text',
-      cells.length + ' ' + MODELS_VERDICT_WORDS[MODELS_UNSEEN_VERDICT]));
+      cells.length + ' ' + MODELS_VERDICT_WORDS[MODELS_UNSEEN_VERDICT].toLowerCase()));
     row.appendChild(modelsRowValue('models-row-value', null));
     return row;
   }
@@ -643,6 +645,15 @@
     line.className = 'models-row';
     line.appendChild(attentionText('span', 'models-row-name', name));
     line.appendChild(modelsRowValue('models-row-value', value));
+    return line;
+  }
+
+  // A qualifier of the row above it: an empty name cell and one value.
+  function modelsNoteRow(text) {
+    var line = document.createElement('div');
+    line.className = 'models-row models-note';
+    line.appendChild(attentionText('span', 'models-row-name', ''));
+    line.appendChild(attentionText('span', 'models-row-value models-note-text', text));
     return line;
   }
 
@@ -741,41 +752,89 @@
 
   // Plain words for the verdict tokens the models panel sends whose words
   // differ from the token (routectl-core's verdicts plus the router's
-  // panel-only display verdicts). Any other token, and every capability
-  // key, reads as itself with its underscores spaced; the raw tokens stay
-  // first in the row's tooltip.
+  // panel-only display verdicts). Any other verdict token reads as itself
+  // with its underscores spaced and its first letter capitalized, and every
+  // capability key reads as itself with its underscores spaced; the raw
+  // tokens stay first in the row's tooltip.
   var MODELS_VERDICT_WORDS = {
-    unknown: 'not yet seen',
-    verified: 'works',
-    broken: 'refused',
-    suspect: 'maybe ignored',
-    forced_supported: 'supported by config',
-    forced_unsupported: 'unsupported by config',
-    unrepresentable: 'cannot be sent',
-    mixed: 'differs by nickname'
+    unknown: 'Not yet seen',
+    verified: 'Works',
+    broken: 'Refused',
+    suspect: 'Maybe ignored',
+    forced_supported: 'Supported by config',
+    forced_unsupported: 'Unsupported by config',
+    unrepresentable: 'Cannot be sent',
+    mixed: 'Differs by nickname'
   };
+
+  // A learned cell reads how strong its evidence is in place of its verdict
+  // words. An evidence token not listed here, or one on a cell another tier
+  // decides, reads the verdict words.
+  var MODELS_LEARNED_LAYER = 'learned';
+  var MODELS_EVIDENCE_WORDS = {
+    pending: 'Suspected (1 observation)',
+    advisory: 'Possibly ignored',
+    authoritative: 'Refused',
+    verified: 'Verified'
+  };
+
+  // The grades that route nothing: their row is followed by a note saying so,
+  // and is not marked as a capability the lane cannot use.
+  var MODELS_SUSPICIONS = ['pending', 'advisory'];
+  var MODELS_ROUTING_NOTE = 'Does not affect routing';
+
+  // The shipped seed's withhold is a default, not a provider's refusal, so it
+  // never reads as one.
+  var MODELS_SEED_LAYER = 'seed';
+  var MODELS_SEED_WITHHOLD_VERDICT = 'broken';
+  var MODELS_SEED_WITHHOLD_WORDS = 'Withheld by default';
 
   function modelsSpacedToken(token) {
     return String(token).replace(/_/g, ' ');
   }
 
+  function modelsSentence(text) {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
   function modelsVerdictWords(verdict) {
     var raw = String(verdict);
     return Object.prototype.hasOwnProperty.call(MODELS_VERDICT_WORDS, raw) ?
-      MODELS_VERDICT_WORDS[raw] : modelsSpacedToken(raw);
+      MODELS_VERDICT_WORDS[raw] : modelsSentence(modelsSpacedToken(raw));
+  }
+
+  // The cell's evidence token when it is a learned cell's and has words here,
+  // else null.
+  function modelsEvidence(cell) {
+    var token = cell.evidence;
+    return cell.layer === MODELS_LEARNED_LAYER && typeof token === 'string' &&
+      Object.prototype.hasOwnProperty.call(MODELS_EVIDENCE_WORDS, token) ? token : null;
+  }
+
+  function modelsIsSuspicion(cell) {
+    return MODELS_SUSPICIONS.indexOf(modelsEvidence(cell)) >= 0;
+  }
+
+  function modelsCellWords(cell) {
+    var evidence = modelsEvidence(cell);
+    if (evidence) { return MODELS_EVIDENCE_WORDS[evidence]; }
+    if (cell.layer === MODELS_SEED_LAYER && cell.verdict === MODELS_SEED_WITHHOLD_VERDICT) {
+      return MODELS_SEED_WITHHOLD_WORDS;
+    }
+    return modelsVerdictWords(cell.verdict);
   }
 
   // One capability row in plain words, `title` its tooltip. A capability
-  // the lane cannot use is marked, its verdict words saying why. The space
-  // between the cells draws nothing in the grid; it keeps the two words
-  // apart for a screen reader and a copy.
-  function modelsCapRow(capability, verdict, title, isUnsupported) {
+  // the lane cannot use is marked, its words saying why. The space between
+  // the cells draws nothing in the grid; it keeps the two words apart for a
+  // screen reader and a copy.
+  function modelsCapRow(capability, words, title, isUnsupported) {
     var row = document.createElement('div');
     row.className = 'models-row models-cap' + (isUnsupported ? ' models-cap--unsupported' : '');
     row.title = title;
     row.appendChild(attentionText('code', 'models-row-name models-cap-name', modelsSpacedToken(capability)));
     row.appendChild(document.createTextNode(' '));
-    row.appendChild(attentionText('span', 'models-row-value models-cap-verdict', modelsVerdictWords(verdict)));
+    row.appendChild(attentionText('span', 'models-row-value models-cap-verdict', words));
     return row;
   }
 
@@ -803,21 +862,23 @@
     return line;
   }
 
-  // One capability cell: its capability and display verdict in plain
-  // words, the raw tokens, tier and routing action (left out when it is
-  // none) in its tooltip, and for a learned refusal the value it applies.
-  // The bare key, the one to copy into `force_supported`, leads the tooltip.
-  // A cell resolved as unsupported is marked.
+  // One capability cell: its capability and display words, the raw
+  // tokens, routing action (left out when it is none), deciding tier,
+  // evidence source and strength in its tooltip, and for a learned refusal
+  // the value it applies. The bare key, the one to copy into
+  // `force_supported`, leads the tooltip. A cell resolved as unsupported is
+  // marked unless it is a suspicion, which routes nothing.
   var MODELS_NO_ACTION = 'none';
 
   function modelsCapabilityRow(cell, refusal) {
-    return modelsCapRow(cell.capability, cell.verdict,
+    return modelsCapRow(cell.capability, modelsCellWords(cell),
       cell.capability + ' - ' + cell.verdict +
       (cell.action && cell.action !== MODELS_NO_ACTION ? ', ' + cell.action : '') +
       (cell.layer ? ', decided by ' + cell.layer : '') +
       (cell.source ? ', ' + cell.source + ' evidence' : '') +
+      (typeof cell.evidence === 'string' ? ', evidence ' + cell.evidence : '') +
       (refusal ? ', value ' + (refusal.value || '-') : ''),
-      cell.supported === false);
+      cell.supported === false && !modelsIsSuspicion(cell));
   }
 
   // ---- end view:models -------------------------------------------------

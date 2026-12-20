@@ -13,8 +13,13 @@
 //   spanLanes         `[ms, ...]`: add one problem lane per entry, named
 //                     `span-<i>`, whose problem began that long before as_of
 //                     and which no cause line covers
-//   extraCapabilities `[{capability, verdict}, ...]`: add those resolved
-//                     capability cells to every lane
+//   extraCapabilities `[{capability, verdict, ...}, ...]`: add those
+//                     resolved capability cells to every lane; `supported`,
+//                     `layer`, `evidence` and `action` are copied when given
+//   builtRounds       `[[row, ...], ...]`: serve the models panel's rows as
+//                     a test built them, the first entry until a scenario
+//                     moves `builtRound` on
+//   evidenceModel     the upstream the evidence scenarios pick
 //   fleet             replace the lanes with FLEET (below), each built from
 //                     a served row, and answer the seven-day per-model read
 //                     with a request for each FLEET_USED nickname
@@ -68,14 +73,18 @@
   function addCapabilities(models) {
     models.data.rows.forEach(function (row) {
       opts.extraCapabilities.forEach(function (extra) {
-        row.capabilities.push({
+        var cell = {
           capability: extra.capability,
           verdict: extra.verdict,
           supported: null,
           source: null,
           layer: null,
           action: 'none'
+        };
+        ['supported', 'layer', 'evidence', 'action'].forEach(function (k) {
+          if (k in extra) { cell[k] = extra[k]; }
         });
+        row.capabilities.push(cell);
       });
     });
   }
@@ -231,14 +240,20 @@
   // The upstreams a scenario has taken out of every later answer.
   var dropped = [];
 
+  // Which of `builtRounds` the answers serve.
+  var builtRound = 0;
+
   d.rewrite(function (url, text) {
     if (opts.fleet && url.pathname === '/status/query') { return fleetQuery(text); }
     if (url.pathname !== '/status' ||
         !(opts.attentionDown || opts.recoveredLane || opts.spanLanes || opts.extraCapabilities ||
-          opts.fleet || opts.noCapabilities || dropped.length)) {
+          opts.fleet || opts.noCapabilities || opts.builtRounds || dropped.length)) {
       return text;
     }
     var agg = JSON.parse(text);
+    if (opts.builtRounds) {
+      agg.panels.models.data.rows = JSON.parse(JSON.stringify(opts.builtRounds[builtRound]));
+    }
     if (opts.fleet) { useFleet(agg.panels.models); }
     if (opts.spanLanes) { addSpanLanes(agg.panels.models); }
     if (opts.extraCapabilities) { addCapabilities(agg.panels.models); }
@@ -1455,6 +1470,7 @@
             upstream: upstream,
             faults: rowFaults(pane),
             rows: pane.querySelectorAll('.models-row').length,
+            notes: Array.prototype.map.call(pane.querySelectorAll('.models-note'), d.shownText),
             lanes: Array.prototype.map.call(pane.querySelectorAll('.models-lane'), laneOf)
           });
         });
@@ -1467,6 +1483,78 @@
       planted.remove();
       return { panes: panes, control: control };
     });
+  });
+
+  // ---- evidence words ----------------------------------------------------
+
+  // One row of a lane as drawn: a capability row, a note row or another,
+  // its two cells' shown text and boxes, its tooltip and its mark.
+  function evidenceRow(row) {
+    var name = row.querySelector(':scope > .models-row-name');
+    var value = row.querySelector(':scope > .models-row-value');
+    var kind = 'other';
+    if (row.classList.contains('models-cap')) { kind = 'cap'; }
+    if (row.classList.contains('models-note')) { kind = 'note'; }
+    return {
+      kind: kind,
+      name: d.shownText(name),
+      value: d.shownText(value),
+      title: row.title,
+      unsupported: row.classList.contains('models-cap--unsupported'),
+      name_box: box(name),
+      value_box: box(value),
+      row_box: box(row)
+    };
+  }
+
+  // The picked pane's lanes row by row, where focus is, and whether
+  // anything scrolls sideways.
+  function evidenceView() {
+    var pane = document.getElementById(PANE);
+    return {
+      pane_upstream: paneUpstream(),
+      focused: activeItem(),
+      inner_width: window.innerWidth,
+      page_scrolls_sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      pane_scrolls_sideways: pane.scrollWidth > pane.clientWidth + 1,
+      lanes: Array.prototype.map.call(pane.querySelectorAll('.models-lane'), function (block) {
+        var head = block.querySelector(':scope > .models-lane-head');
+        return { label: head.textContent, rows: laneRows(block).map(evidenceRow) };
+      })
+    };
+  }
+
+  // Each model picked in turn, its pane read.
+  d.scenario('models-evidence', function () {
+    var panes = [];
+    return settled().then(function () {
+      var step = Promise.resolve();
+      itemButtons().forEach(function (b) {
+        var upstream = textIn(b, '.models-upstream');
+        step = step.then(function () { return pick(upstream); }).then(function () {
+          panes.push(evidenceView());
+        });
+      });
+      return step;
+    }).then(function () { return { panes: panes }; });
+  });
+
+  // The evidence model picked and its item focused, read; then each later
+  // built round served in turn and read once the page has drawn it.
+  d.scenario('models-evidence-swap', function () {
+    var views = [];
+    return settled().then(function () { return pick(opts.evidenceModel); }).then(function () {
+      itemOf(opts.evidenceModel).focus();
+      views.push(evidenceView());
+      var step = Promise.resolve();
+      opts.builtRounds.slice(1).forEach(function () {
+        step = step.then(function () {
+          builtRound += 1;
+          return d.waitFor('/status', 2);
+        }).then(function () { views.push(evidenceView()); });
+      });
+      return step;
+    }).then(function () { return { views: views }; });
   });
 
   // ---- focus through a refresh that drops an item --------------------------

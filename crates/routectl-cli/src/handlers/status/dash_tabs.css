@@ -282,6 +282,9 @@
 .models-cap-verdict { color: var(--muted); }
 .models-unseen-text { color: var(--faint); }
 .models-cap--unsupported .models-cap-verdict { color: var(--fg); }
+/* A qualifier under the row it qualifies: one step smaller and muted, so it
+   reads as part of that fact and not as a fact of its own. */
+.models-note-text { font-size: var(--fs-small); color: var(--muted); }
 .models-unused-label {
   font-size: var(--fs-small);
   font-weight: 400;

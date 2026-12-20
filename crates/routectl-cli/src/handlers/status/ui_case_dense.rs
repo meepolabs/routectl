@@ -1,14 +1,14 @@
 //! The dense review case: the five-seat pool beside a passthrough-style
 //! twin of its upstream, the models of nine more entries priced from
 //! the shipped table, a lane whose responses changed in transit on a dozen
-//! paths, learned capabilities in every verdict, a whole offline doctor
+//! paths, learned capabilities in every verdict and evidence grade, a whole offline doctor
 //! report and a day of mixed traffic. Everything the shared case code does
 //! not already build is built here, through the same panel builders.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use routectl_core::capability::{FailurePhase, Verdict};
+use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier, Verdict};
 use routectl_core::failure_class::LastOutcome;
 use routectl_core::wire_check::WirePath;
 use routectl_router::router::RouteTargetStatus;
@@ -221,12 +221,16 @@ fn retrying(minutes: u64) -> ProviderGateStatus {
     }
 }
 
-/// Learned capabilities on three seats in every verdict: works and refused
-/// on each, a different mix per seat, the rest never seen.
+/// Learned capabilities on three seats in every verdict and every grade of
+/// evidence, each on a well-known key: works and an explicit refusal on each
+/// seat, a different mix per seat; on the third seat also an unconfirmed
+/// suspicion, a corroborated advisory one and a probe-confirmed refusal; and
+/// on the second a suspicion under the operator's own override. The rest are
+/// never seen.
 pub(super) fn learned(now: Instant) -> Vec<LearnedRegistryEntry> {
     let works = Verdict::VerifiedWorking;
     let refused = Verdict::LearnedBroken(FailurePhase::F1);
-    [
+    let mut entries: Vec<LearnedRegistryEntry> = [
         ("seat-1", "web_search", works),
         ("seat-1", "thinking", works),
         ("seat-1", "prompt_caching", works),
@@ -238,15 +242,45 @@ pub(super) fn learned(now: Instant) -> Vec<LearnedRegistryEntry> {
         ("seat-3", "reasoning_replay", refused),
     ]
     .into_iter()
-    .map(|(entry, key, verdict)| {
-        learned_entry(
-            &format!("{entry}#{UPSTREAM}"),
-            key.to_string(),
-            verdict,
-            now,
-        )
-    })
-    .collect()
+    .map(|(entry, key, verdict)| seat_entry(entry, key, verdict, now))
+    .collect();
+    entries.extend([
+        suspicion("seat-3", "web_search", now),
+        LearnedRegistryEntry {
+            phase: FailurePhase::F3,
+            ..seat_entry(
+                "seat-3",
+                "thinking",
+                Verdict::LearnedBroken(FailurePhase::F3),
+                now,
+            )
+        },
+        LearnedRegistryEntry {
+            source: EvidenceSource::Probe,
+            ..seat_entry("seat-3", "structured_output", refused, now)
+        },
+        suspicion("seat-2", "computer_use", now),
+    ]);
+    entries
+}
+
+fn seat_entry(entry: &str, key: &str, verdict: Verdict, now: Instant) -> LearnedRegistryEntry {
+    learned_entry(
+        &format!("{entry}#{UPSTREAM}"),
+        key.to_string(),
+        verdict,
+        now,
+    )
+}
+
+/// A negative seen once on an inferred signal: shown, waiting to be
+/// corroborated.
+fn suspicion(entry: &str, key: &str, now: Instant) -> LearnedRegistryEntry {
+    LearnedRegistryEntry {
+        signal_tier: SignalTier::Inferred,
+        observations: 1,
+        ..seat_entry(entry, key, Verdict::LearnedBroken(FailurePhase::F1), now)
+    }
 }
 
 /// The response paths that changed on the transit lane, each with how many

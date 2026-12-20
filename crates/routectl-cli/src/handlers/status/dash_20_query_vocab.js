@@ -211,7 +211,7 @@
     'started_ms', 'rows',
     'lane', 'provider', 'upstream', 'nicknames', 'account', 'login_label',
     'state', 'since_ms', 'cause_key', 'refusals', 'capabilities', 'transit',
-    'capability', 'verdict', 'action', 'value', 'supported', 'source', 'layer',
+    'capability', 'verdict', 'action', 'value', 'supported', 'source', 'layer', 'evidence',
     'checked', 'changed', 'top_paths', 'path', 'count'
   ];
 

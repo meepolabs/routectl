@@ -370,7 +370,7 @@ banner, no retry signal -- silently mislabeled data.
   per row with its count right-aligned, then `Capabilities` with one row per
   capability seen so far and one faint `<n> not yet seen` line for the rest
   (its tooltip lists them). No `Refuses` rows: a refusal is its capability's
-  row reading `refused`. The single-entry model's block has all of these too and leaves out
+  row reading `Refused`. The single-entry model's block has all of these too and leaves out
   only the state its item shows. No row holds two values, a chip or a
   comma list.
 - Log one seat out and open another lane's breaker on that model: its item
@@ -395,21 +395,36 @@ banner, no retry signal -- silently mislabeled data.
   a third nickname on a different upstream, against a learned store holding a
   `broken` row for the shared `<provider>#<upstream>` lane and nothing for the
   other. The shared model's lane names each nickname on its own row and its
-  `Capabilities` rows show the capability as `web search` beside `refused`;
-  the other lane has no `refused` row and no `Refuses` heading on either. A lane with no
+  `Capabilities` rows show the capability as `web search` beside `Refused`;
+  the other lane has no `Refused` row and no `Refuses` heading on either. A lane with no
   capability cell shows a faint `-` beside `Capabilities`, which a screen
   reader reads as `none`.
 - Seed a learned output ceiling (`ceiling:<n>`) on a lane. Hover that
   capability's row: the tooltip ends in `value ceiling:<n>`; a row for a
   capability whose verdict writes no value ends in `value -`. The row reads
   the capability and verdict in plain words (`web search` beside
-  `refused`); its tooltip starts with the bare capability key, the one to
-  copy into `force_supported`. The pane gives each lane its own
+  `Refused`); its tooltip starts with the bare capability key, the one to
+  copy into `force_supported`, then the verdict token, and for a learned
+  row ends its tokens with `evidence <grade>`. The pane gives each lane its own
   `Capabilities` rows: one capability per row, the name in one column and
-  its verdict (`works`, `not yet seen`, `refused`, ...) in a second column
+  its words (`Verified`, `Refused`, `Supported by config`, ...) in a second column
   that starts at one left edge. Capabilities with no result yet are not
   rows: one faint `<n> not yet seen` line per lane counts them, its tooltip
   naming them; no comma list, no chip; the refused ones are marked. No row shows an underscore.
+- A learned row reads how strong its evidence is, in sentence case. Seed
+  one negative seen once on an inferred signal: it reads `Suspected (1
+  observation)`. Seed a live F3 negative seen twice: it reads `Possibly
+  ignored`. Each is followed by its own row with an empty name cell and
+  `Does not affect routing` in the value column (visible text, not only a
+  tooltip), and neither is marked as a capability the lane cannot use. An
+  explicit or probe-confirmed refusal reads `Refused`, marked, with no note
+  row; a confirmed positive reads `Verified`. An override on a capability
+  that also has a learned suspicion reads `Supported by config` or
+  `Unsupported by config` with no note row. Check at 720 and 1440 px that
+  each word and note sits on its own row and nothing scrolls sideways.
+- On a Bedrock entry, a beta flag the shipped seed withholds reads
+  `Withheld by default`, never `Refused`; once that lane has learned an
+  actual refusal of the same flag it reads `Refused`.
 - A `verified` row on the same lane must not render as a refused row. Seed
   it with a recognized `evidence_class` (for example `schema_parse`): replay
   skips a `verified` row whose class is missing or unrecognized, so a row
