@@ -747,8 +747,8 @@ fn capability_learning_off() -> Finding {
         section: "capability",
         name: "learning".to_string(),
         status: Status::Warn,
-        detail: "capability learning is off ([capability] enabled = false): nothing is learned, \
-                 and no learned verdict or limit is applied"
+        detail: "Learning is off. Stored entries are not used or updated. Eligible requests can \
+                 still be repaired after rejection, within the per-request limit."
             .to_string(),
         remediation: Some(
             "set `[capability] enabled = true` to learn and apply capability verdicts again"

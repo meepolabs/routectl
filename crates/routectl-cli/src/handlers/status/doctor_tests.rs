@@ -899,48 +899,83 @@ fn capability_learning_findings(findings: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-/// The served `/status/doctor` panel, which the dashboard doctor tab renders,
-/// carries the capability-off Warn when the daemon's accepted config switches
-/// learning off, and none when it leaves the default on.
-///
-/// Mutation check: drop the disabled arm of `section_capability` -> red here.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
-async fn served_doctor_panel_carries_the_capability_disabled_warn() {
+const LEARNING_OFF_DETAIL: &str = "Learning is off. Stored entries are not used or updated. \
+     Eligible requests can still be repaired after rejection, within the per-request limit.";
+
+/// The served `/status/doctor` learning findings for a daemon whose accepted
+/// config sets `[capability] enabled = {enabled}`, with one learned ceiling
+/// resident (warmed from the ledger as serve bootstrap warms it) when
+/// `seeded`, and an empty registry otherwise.
+async fn served_learning_findings(enabled: bool, seeded: bool) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
     let _xdg = routectl_testkit::ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
     let config_path = dir.path().join("config.toml");
+    let db_path = dir.path().join("usage.db");
     std::fs::write(
         &config_path,
-        format!("version = {}\n", routectl_router::CURRENT_CONFIG_VERSION),
+        format!(
+            "{}[capability]\nenabled = {enabled}\n",
+            served_fixture_config(&db_path)
+        ),
     )
     .unwrap();
-    let rows: [(&str, bool, usize); 2] = [("disabled", false, 1), ("default", true, 0)];
-    for (name, enabled, expected) in rows {
-        let mut config = Config::default();
-        config.capability.enabled = enabled;
-        let router = Router::new(Arc::new(config));
-        let app_state = AppState::for_test(Arc::new(ArcSwap::from_pointee(router)));
-        let state = Arc::new(StatusState::from_app(
-            &app_state,
-            Some(config_path.clone()),
-            DaemonMeta::for_test(),
-        ));
+    let (router, warm) = if seeded {
+        learned_seed::seed_learned_ceiling(&db_path);
+        let (router, warm) = learned_seed::warmed_router(&config_path, &db_path);
+        (router, Some(warm))
+    } else {
+        let config = crate::server::parse_config_only(&config_path).expect("fixture parses");
+        (Router::new(Arc::new(config)), None)
+    };
+    assert_eq!(router.config.capability.enabled, enabled, "premise: switch");
+    assert_eq!(
+        !router.learned_capability_snapshot().is_empty(),
+        seeded,
+        "premise: resident learned entries iff seeded"
+    );
+    let app = AppState::for_test(Arc::new(ArcSwap::from_pointee(router)));
+    let mut state = StatusState::from_app(&app, Some(config_path), DaemonMeta::for_test());
+    if let Some(warm) = warm {
+        state = state.with_warm_report(warm);
+    }
 
-        let json = doctor_json(&state).await;
+    let json = doctor_json(&Arc::new(state)).await;
 
-        let findings = json["data"]["report"]["findings"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{name}: findings array: {json}"));
-        let learning = capability_learning_findings(findings);
-        assert_eq!(learning.len(), expected, "{name}: {findings:?}");
-        for finding in learning {
+    let findings = json["data"]["report"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("findings array: {json}"));
+    capability_learning_findings(findings)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// The served `/status/doctor` panel, which the dashboard doctor tab renders,
+/// carries the exact learning-off Warn when the daemon's accepted config
+/// switches learning off, whether or not learned entries are resident, and
+/// none when learning is on.
+///
+/// Mutation checks: drop the disabled arm of `section_capability` -> red
+/// here; restore any other detail text in `capability_learning_off` -> red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn served_doctor_panel_carries_the_capability_disabled_warn() {
+    let rows: [(&str, bool, bool, usize); 4] = [
+        ("disabled, no entries", false, false, 1),
+        ("disabled, resident entries", false, true, 1),
+        ("enabled, no entries", true, false, 0),
+        ("enabled, resident entries", true, true, 0),
+    ];
+    for (name, enabled, seeded, expected) in rows {
+        let learning = served_learning_findings(enabled, seeded).await;
+
+        assert_eq!(learning.len(), expected, "{name}: {learning:?}");
+        for finding in &learning {
             assert_eq!(finding["status"], "Warn", "{name}");
-            assert!(
-                finding["detail"]
-                    .as_str()
-                    .is_some_and(|d| d.contains("nothing is learned")),
-                "{name}: {finding}"
+            assert_eq!(
+                finding["detail"],
+                Value::from(LEARNING_OFF_DETAIL),
+                "{name}"
             );
         }
     }

@@ -708,14 +708,22 @@ fn capability_section_emits_no_finding_for_a_loaded_config() {
     assert!(findings.is_empty(), "{findings:?}");
 }
 
+const LEARNING_OFF_DETAIL: &str = "Learning is off. Stored entries are not used or updated. \
+     Eligible requests can still be repaired after rejection, within the per-request limit.";
+
+const LEARNING_OFF_REMEDIATION: &str =
+    "set `[capability] enabled = true` to learn and apply capability verdicts again";
+
 /// A loaded config with capability learning switched off yields exactly one
-/// Warn saying nothing is learned or applied; the default (enabled) config
-/// yields none. Neither moves the exit code.
+/// Warn with the exact learning-off sentence and remediation; an enabled
+/// config yields none. Neither moves the exit code. The sentence promises no
+/// repair and no single retry.
 ///
-/// Mutation check: drop the disabled arm of `section_capability` -> the
-/// `disabled` row goes red.
+/// Mutation checks: drop the disabled arm of `section_capability` -> the
+/// `disabled` row goes red; restore any other detail text in
+/// `capability_learning_off` -> red.
 #[test]
-fn capability_disabled_yields_one_warn_saying_nothing_is_learned_or_applied() {
+fn capability_disabled_yields_one_warn_with_the_learning_off_sentence() {
     let rows: [(&str, Option<bool>, usize); 3] = [
         ("disabled", Some(false), 1),
         ("explicitly enabled", Some(true), 0),
@@ -743,15 +751,15 @@ fn capability_disabled_yields_one_warn_saying_nothing_is_learned_or_applied() {
             assert_eq!(finding.section, "capability", "{name}");
             assert_eq!(finding.name, "learning", "{name}");
             assert_eq!(finding.status, Status::Warn, "{name}");
-            assert!(
-                finding.detail.contains("nothing is learned")
-                    && finding
-                        .detail
-                        .contains("no learned verdict or limit is applied"),
-                "{name}: {}",
-                finding.detail
+            assert_eq!(finding.detail, LEARNING_OFF_DETAIL, "{name}");
+            for promise in ["once", "will be repaired"] {
+                assert!(!finding.detail.contains(promise), "{name}: {promise}");
+            }
+            assert_eq!(
+                finding.remediation.as_deref(),
+                Some(LEARNING_OFF_REMEDIATION),
+                "{name}"
             );
-            assert!(finding.remediation.is_some(), "{name}");
         }
         assert_eq!(overall_exit(&findings), 0, "{name}");
     }
@@ -771,14 +779,14 @@ fn a_report_with_capability_learning_off_exits_zero() {
 
     let report = build_report(&context);
 
-    assert!(
-        report
-            .findings
-            .iter()
-            .any(|f| f.section == "capability" && f.name == "learning" && f.status == Status::Warn),
-        "{:?}",
-        report.findings
-    );
+    let learning: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.section == "capability" && f.name == "learning")
+        .collect();
+    assert_eq!(learning.len(), 1, "{:?}", report.findings);
+    assert_eq!(learning[0].status, Status::Warn);
+    assert_eq!(learning[0].detail, LEARNING_OFF_DETAIL);
     assert_eq!(overall_exit(&report.findings), 0);
 }
 
