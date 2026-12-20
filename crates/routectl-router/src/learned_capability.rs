@@ -666,11 +666,10 @@ pub struct LearnedCapabilityRegistry {
     /// The ACTIVE router generation.
     ///
     /// One registry is shared across Router generations, so an operation can
-    /// arrive from a Router that has already been replaced. Catalog-scoped
-    /// truth belongs to the generation that learned it and must not survive a
-    /// revision change; a wire-shape fact is catalog-independent and stays
-    /// true regardless. The generation is what tells the two cases apart at
-    /// the moment of the call -- see [`LearnedCapabilityRegistry::generation`].
+    /// arrive from a Router that has already been replaced. No learned fact is
+    /// catalog-scoped, so the generation refuses nothing by age: it is the
+    /// persistence boundary an operation's events are stamped with -- see
+    /// [`LearnedCapabilityRegistry::generation`].
     ///
     /// # Lock order (the ONE order every path uses)
     ///
@@ -750,9 +749,8 @@ pub struct LearnedCapabilityRegistry {
     /// A marker is the in-memory image of a `cleared` ledger row for a `beta:`
     /// key: recorded wherever such a row is written or replayed, dropped when an
     /// acting learned negative for the same key lands (in memory and on replay
-    /// alike, so the two agree), and pruned with the catalog-scoped entries
-    /// at a revision boundary, because the next boot's replay drops the row
-    /// there too.
+    /// alike, so the two agree). A revision boundary keeps every marker, as it
+    /// keeps every entry.
     ///
     /// Kept apart from `entries` so a marker neither counts toward nor can be
     /// evicted by either capacity bound: evicting one would silently re-seed a
@@ -978,12 +976,12 @@ impl BoundaryReceipt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "a StaleReceipt must not be silently ignored"]
 pub enum BoundarySettlement {
-    /// The receipt matched: the generation was promoted and the catalog-scoped
-    /// prune ran (a no-op: no key is catalog-scoped).
+    /// The receipt matched: the generation was promoted. No entry is removed:
+    /// no key is catalog-scoped.
     Applied {
         /// The generation now active.
         generation: u64,
-        /// Entries the catalog-scoped prune removed; always 0.
+        /// Entries the boundary removed; always 0.
         pruned: usize,
     },
     /// The receipt did not match the pending slot. Nothing changed.
@@ -1095,9 +1093,9 @@ pub enum PurgePreparation {
     SeedLift(PurgeLease),
     /// Another purge holds the lease for this key.
     Busy,
-    /// The submitting generation is stale for a catalog-scoped key: this purge
-    /// arrived through a superseded Router, whose registry the published Router
-    /// no longer reads.
+    /// The purge was refused for the generation it arrived through. Never
+    /// produced: no learned key is catalog-scoped, so a purge through a
+    /// superseded Router is reserved like any other.
     Stale,
 }
 
@@ -1110,11 +1108,11 @@ struct RegistryTuning {
 }
 
 /// Whether an operation submitted against a router generation was applied to
-/// the shared registry, or refused because that generation is stale.
+/// the shared registry, or refused.
 ///
-/// `Stale` is not an error: it is the barrier working. The caller must then
-/// emit no ledger event and bump no metric, because the operation describes
-/// truth from a catalog revision the daemon has already left behind.
+/// `Stale` is not an error: it is the learning barrier working. The caller
+/// must then emit no ledger event and bump no metric, because the operation
+/// comes from a Router whose learning has been closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerationOutcome<T> {
     /// Applied, carrying the inner outcome plus the EFFECTIVE persistence
@@ -1137,8 +1135,9 @@ pub enum GenerationOutcome<T> {
         /// its own value rather than one request-wide figure.
         generation: u64,
     },
-    /// Refused: the submitting generation is stale and the key is
-    /// catalog-scoped.
+    /// Refused: the submitting Router may no longer teach (its learning
+    /// admission is absent or belongs to a closed learning lifetime). A
+    /// generation mismatch alone never refuses: no key is catalog-scoped.
     Stale,
     /// Refused: the incarnation sequence is exhausted.
     ///
@@ -2481,22 +2480,17 @@ impl LearnedCapabilityRegistry {
         };
     }
 
-    /// Run `op` under the generation guard, refusing a stale catalog-scoped
-    /// operation.
+    /// Run `op` under the generation guard.
     ///
     /// THE single validated-operation shape. The generation READ lock is
-    /// acquired first and held across `op`, so validation and the entries work it
-    /// guards are one atomic step: a boundary transition (which takes the same
-    /// lock for WRITING, in the same order) cannot land between them. A
-    /// check-then-lock shape would leave a window where a catalog-scoped write
-    /// lands after the generation advanced and the prune ran -- repopulating
-    /// exactly what the boundary evicted.
+    /// acquired first and held across `op`, so the effective generation an
+    /// operation is stamped with and the entries work it describes are one
+    /// atomic step: a boundary transition (which takes the same lock for
+    /// WRITING, in the same order) cannot land between them.
     ///
-    /// A catalog-independent key is always admissible: its truth does not depend
+    /// Every key is admissible from any generation: its truth does not depend
     /// on the catalog revision, so an older generation observing one is still
-    /// observing a fact. A catalog-scoped key is admissible only from the active
-    /// generation, or from the PENDING generation a boundary has installed (see
-    /// `install_pending_generation`, which is test-only).
+    /// observing a fact.
     /// The per-key guarded operation: [`Self::guarded_keyed`] with the key built
     /// from the same three components the operation itself keys on, so the lease
     /// validated is the lease for the entry being mutated.
@@ -2590,11 +2584,11 @@ impl LearnedCapabilityRegistry {
     /// with the operation.
     fn guarded_keyed_checked<T>(
         &self,
-        generation: u64,
+        _generation: u64,
         lifetime: Option<u64>,
         key: Option<&RegistryKey>,
         intent: Intent,
-        feature_key: &str,
+        _feature_key: &str,
         op: impl FnOnce(
             &mut BTreeMap<RegistryKey, LearnedEntry>,
             &std::collections::HashSet<RegistryKey>,
@@ -2615,14 +2609,6 @@ impl LearnedCapabilityRegistry {
         }
         let pending = self.pending_generation.read();
         self.note_acquired("pending_generation");
-        let admitted = !crate::field_capability::capability_key_is_catalog_scoped(feature_key)
-            || generation == *active
-            // A caller stamped with the admitted-but-uncommitted generation is
-            // acting for the boundary that is landing, not against it.
-            || pending.is_some_and(|r| r.generation == generation);
-        if !admitted {
-            return Ok(GenerationOutcome::Stale);
-        }
         // `entries` before `purge_leases`, the documented order, held across
         // `op` below -- so `prepare_purge` (which takes the same two locks in
         // the same order) cannot interleave at all while this runs.
@@ -2866,11 +2852,6 @@ impl LearnedCapabilityRegistry {
     pub(crate) const fn fire_post_observe_test_hook(&self) {}
 
     /// Record a negative observation on behalf of `generation`.
-    ///
-    /// Returns [`GenerationOutcome::Stale`] when the submitting generation has
-    /// been superseded and the key is catalog-scoped: the caller must then emit
-    /// no ledger event and bump no metric, because the observation describes a
-    /// catalog revision the daemon has left.
     ///
     /// Returns [`GenerationOutcome::FieldNamespace`] when the stored key would
     /// sit in the envelope-field namespace; see [`Self::observe`].
@@ -3237,15 +3218,12 @@ impl LearnedCapabilityRegistry {
             .map_or(RoutingDecision::Allow, LearnedEntry::acting_decision)
     }
 
-    /// Remove a keyed entry on behalf of `generation` (the probe-settlement
-    /// clear), with the same staleness rule.
+    /// Reserve `(state_key, feature_key)` for an operator purge: capture the
+    /// resident entry and take the key's lease.
     ///
-    /// A stale settlement is a no-op AND emits nothing: the probe it settles
-    /// was issued against a catalog revision the daemon has left, so treating
-    /// it as authoritative would clear an entry the live generation still
-    /// believes.
-    /// Reserve `(state_key, feature_key)` for an operator purge: validate the
-    /// generation, capture the resident entry, and take the key's lease.
+    /// `_generation` names the Router generation the purge arrived through. It
+    /// gates nothing: no learned key is catalog-scoped, so a purge through a
+    /// superseded Router reserves the same key the published one would.
     ///
     /// The entry is LEFT RESIDENT. Nothing is removed until
     /// [`Self::finalize_purge`], which the caller reaches only after its durable
@@ -3256,13 +3234,13 @@ impl LearnedCapabilityRegistry {
     /// silent mutation.
     ///
     /// Takes the documented locks in the documented order, once, top to bottom,
-    /// so a boundary transition cannot land between the generation check and the
-    /// capture. Returns while still holding nothing: the caller awaits SQLite with
+    /// so a boundary transition cannot land between the pending-boundary check and
+    /// the capture. Returns while still holding nothing: the caller awaits SQLite with
     /// no registry lock held, which is the whole point of splitting prepare from
     /// finalize.
     pub fn prepare_purge(
         &self,
-        generation: u64,
+        _generation: u64,
         state_key: &str,
         feature_key_raw: &str,
         provider_kind: &str,
@@ -3272,17 +3250,8 @@ impl LearnedCapabilityRegistry {
         self.note_acquired("generation");
         let pending = self.pending_generation.read();
         self.note_acquired("pending_generation");
-        // Same admission rule as every other generation-validated operation: a
-        // wire-shape fact is catalog-independent and admitted regardless of age; a
-        // catalog-scoped one belongs to the generation that learned it.
-        let admitted = !crate::field_capability::capability_key_is_catalog_scoped(&key.feature_key)
-            || generation == *active
-            || pending.is_some_and(|r| r.generation == generation);
-        if !admitted {
-            return PurgePreparation::Stale;
-        }
         // An ADMITTED-BUT-UNSETTLED boundary refuses the purge, in the same
-        // acquisition as the staleness check above. A purge admitted now would
+        // acquisition as the generation read above. A purge admitted now would
         // commit its clear stamped with a generation whose promotion is still
         // undecided: if the boundary then rolls back, the writer rejects that row
         // as belonging to a generation that never landed, and the operator would
@@ -3489,12 +3458,7 @@ impl LearnedCapabilityRegistry {
     }
 
     /// Remove a keyed entry on behalf of `generation` (the probe-settlement
-    /// clear), with the same staleness rule.
-    ///
-    /// A stale settlement is a no-op AND emits nothing: the probe it settles
-    /// was issued against a catalog revision the daemon has left, so treating
-    /// it as authoritative would clear an entry the live generation still
-    /// believes.
+    /// clear), under the same atomic guard.
     ///
     /// Does not check the learning admission lifetime; crate code teaches
     /// through the stamped doors that take a `LearningAdmission` instead.
@@ -3740,9 +3704,6 @@ impl LearnedCapabilityRegistry {
 
         let survivors: Vec<RecordedLearnedEntry> = entries
             .iter()
-            .filter(|(key, _)| {
-                !crate::field_capability::capability_key_is_catalog_scoped(&key.feature_key)
-            })
             .map(|(key, entry)| Self::recorded_row(self.field_repair_table(), key, entry))
             .collect();
 
@@ -3773,14 +3734,11 @@ impl LearnedCapabilityRegistry {
         self.entries.try_read().map(|entries| entries.len())
     }
 
-    /// Advance the generation and run the catalog-scoped prune as ONE
-    /// transition, returning `(new_generation, pruned)`. The prune removes
-    /// nothing: no key is catalog-scoped.
+    /// Promote the admitted pending generation, keeping every entry and
+    /// seed-clear marker: no key is catalog-scoped, so `pruned` is always 0.
     ///
-    /// Paired under a single lock acquisition so there is no window in which the
-    /// generation has advanced but the stale entries are still readable, nor one
-    /// in which they are gone while an old generation is still admitted to
-    /// re-learn them.
+    /// Takes `generation -> pending_generation -> entries`, the cut's own order,
+    /// and holds the `entries` write lock across the promotion.
     pub fn commit_boundary_transition(&self, receipt: &BoundaryReceipt) -> BoundarySettlement {
         let mut generation = self.generation.write();
         self.note_acquired("generation");
@@ -3816,18 +3774,15 @@ impl LearnedCapabilityRegistry {
             return BoundarySettlement::StaleReceipt;
         }
 
-        let mut entries = self.entries.write();
+        // Held to the end, so no entries reader observes the generation
+        // mid-promotion.
+        let _entries = self.entries.write();
         self.note_acquired("entries");
         *pending = None;
         *generation = receipt.generation;
-        let before = entries.len();
-        entries.retain(|key, _| {
-            !crate::field_capability::capability_key_is_catalog_scoped(&key.feature_key)
-        });
-        self.prune_catalog_scoped_seed_clears();
         BoundarySettlement::Applied {
             generation: *generation,
-            pruned: before - entries.len(),
+            pruned: 0,
         }
     }
 
@@ -3997,9 +3952,7 @@ impl LearnedCapabilityRegistry {
     }
 
     /// Lapse an entry into a single re-probe on behalf of `generation`, under
-    /// the same atomic guard. A stale catalog-scoped expiry is refused: the
-    /// entry belongs to a catalog revision the daemon has left, so resetting its
-    /// decay clock would extend a verdict the boundary is discarding.
+    /// the same atomic guard.
     pub fn expire_keyed_in_generation(
         &self,
         generation: u64,
@@ -4021,11 +3974,6 @@ impl LearnedCapabilityRegistry {
     }
 
     /// Settle a re-probe on behalf of `generation`, under the same atomic guard.
-    ///
-    /// A stale catalog-scoped settlement is refused, so the caller emits no
-    /// cleared event and bumps no metric: the probe was issued against a catalog
-    /// revision the daemon has left, and treating its result as authoritative
-    /// would clear or back off an entry the live generation still believes.
     ///
     /// Does not check the learning admission lifetime; crate code teaches
     /// through the stamped doors that take a `LearningAdmission` instead.
@@ -4078,33 +4026,6 @@ impl LearnedCapabilityRegistry {
             | GenerationOutcome::Exhausted
             | GenerationOutcome::FieldNamespace => None,
         }
-    }
-
-    /// Drop every catalog-scoped entry, keeping the catalog-independent ones.
-    /// Returns how many were removed.
-    ///
-    /// The eviction half of the boundary: paired with
-    /// [`Self::advance_generation`] under one caller-held transition so no
-    /// window exists where the generation advanced but the stale entries are
-    /// still resident.
-    #[cfg(test)]
-    pub(crate) fn prune_catalog_scoped(&self) -> usize {
-        let mut entries = self.entries.write();
-        let before = entries.len();
-        entries.retain(|key, _| {
-            !crate::field_capability::capability_key_is_catalog_scoped(&key.feature_key)
-        });
-        self.prune_catalog_scoped_seed_clears();
-        before - entries.len()
-    }
-
-    /// Drop every catalog-scoped seed-clear marker. Runs inside the boundary
-    /// transition, under the `entries` write lock, because the next boot's
-    /// replay drops the rows behind them at the same boundary.
-    fn prune_catalog_scoped_seed_clears(&self) {
-        self.seed_clears.write().retain(|key| {
-            !crate::field_capability::capability_key_is_catalog_scoped(&key.feature_key)
-        });
     }
 
     /// Build the map key, normalizing the raw capability key so an insert

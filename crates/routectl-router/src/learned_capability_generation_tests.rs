@@ -143,8 +143,8 @@ fn stale_generation_reads_answer_for_every_key_class() {
     }
 }
 
-/// The boundary prune removes nothing: every resident entry, field or not,
-/// survives it.
+/// A real boundary keeps every resident entry, field or not: the cut restates
+/// each one and the commit removes none.
 #[test]
 fn the_boundary_prune_keeps_every_entry() {
     let reg = registry();
@@ -167,10 +167,36 @@ fn the_boundary_prune_keeps_every_entry() {
         );
     }
 
-    let pruned = reg.prune_catalog_scoped();
+    let mut expected = vec![
+        "computer_use".to_string(),
+        key.clone(),
+        "web_search".to_string(),
+    ];
+    expected.sort();
 
-    assert_eq!(pruned, 0);
-    assert_eq!(reg.snapshot().len(), 3);
+    let BoundaryCut::Taken { outcome, receipt } = reg.with_boundary_cut(
+        |survivors, _pending| {
+            let mut keys: Vec<String> = survivors
+                .iter()
+                .map(|s| s.entry.feature_key.clone())
+                .collect();
+            keys.sort();
+            keys
+        },
+        |_| true,
+    ) else {
+        panic!("the boundary must be admitted");
+    };
+    let settled = reg.commit_boundary_transition(&receipt);
+
+    assert_eq!(outcome, expected, "the cut restates every entry");
+    assert!(
+        matches!(settled, BoundarySettlement::Applied { pruned: 0, .. }),
+        "got {settled:?}"
+    );
+    let mut resident: Vec<String> = reg.snapshot().into_iter().map(|e| e.feature_key).collect();
+    resident.sort();
+    assert_eq!(resident, expected);
 }
 
 /// A probe settlement from a superseded generation on a non-field key applies:

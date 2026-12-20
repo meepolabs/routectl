@@ -1510,9 +1510,9 @@ fn a_reload_under_frozen_revision_stamps_neither_invalidates_nor_warns() {
     );
 }
 
-/// The boundary prune evicts nothing: no learned key is catalog-scoped, so a
+/// A real boundary evicts nothing: no learned key is catalog-scoped, so a
 /// field verdict and a former catalog-scoped verdict sharing one registry both
-/// survive the generation advance.
+/// survive the cut and the generation advance.
 #[test]
 fn the_boundary_prune_keeps_field_and_non_field_entries() {
     // Arrange
@@ -1527,11 +1527,24 @@ fn the_boundary_prune_keeps_field_and_non_field_entries() {
     assert_eq!(resident_feature_keys(&router).len(), 2);
 
     // Act
-    router.learned_capabilities.advance_generation();
-    let pruned = router.learned_capabilities.prune_catalog_scoped();
+    let crate::learned_capability::BoundaryCut::Taken { receipt, .. } = router
+        .learned_capabilities
+        .with_boundary_cut(|_, _| (), |()| true)
+    else {
+        panic!("the boundary must be admitted");
+    };
+    let settled = router
+        .learned_capabilities
+        .commit_boundary_transition(&receipt);
 
     // Assert
-    assert_eq!(pruned, 0);
+    assert!(
+        matches!(
+            settled,
+            crate::learned_capability::BoundarySettlement::Applied { pruned: 0, .. }
+        ),
+        "got {settled:?}"
+    );
     let mut expected = vec![field_key, "web_search".to_string()];
     expected.sort();
     assert_eq!(resident_feature_keys(&router), expected);

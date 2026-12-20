@@ -8,7 +8,7 @@ use crate::capability_strip::{
     CapabilityAction, Outcome, RequestInterceptor, StripContext, StripInterceptor, StripKind,
     action_for, is_strippable, strippable_keys,
 };
-use crate::field_capability::{capability_key_is_catalog_scoped, capability_key_is_field_verdict};
+use crate::field_capability::capability_key_is_field_verdict;
 use crate::key_literal_scan;
 use routectl_core::wire_check::EgressKind;
 
@@ -222,10 +222,9 @@ fn the_normalizer_leaves_a_beta_key_unchanged() {
 }
 
 #[test]
-fn beta_keys_are_neither_catalog_scoped_nor_field_verdicts() {
+fn beta_keys_are_not_field_verdicts() {
     let key = dated_key();
 
-    assert!(!capability_key_is_catalog_scoped(&key));
     assert!(!capability_key_is_field_verdict(&key));
 }
 
