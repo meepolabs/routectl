@@ -1,9 +1,11 @@
 //! Auto-activation inventory: which routectl-owned OAuth providers carry
 //! a usable local credential, computed purely from local probes plus the
-//! operator config. A leaf module -- it never imports the dispatch path
-//! (`router` / `factory`), so activation state is "never traffic" by
-//! construction. The server layer maps [`diff`] output to tracing events;
-//! this module emits none itself and stays testable without a subscriber.
+//! operator config. It never imports the dispatch path (`router` /
+//! `factory`), so activation state is "never traffic" by construction;
+//! alias reachability shares only the bounded walk in `alias_walk` with
+//! dispatch, under its own overflow policy. The server layer maps [`diff`]
+//! output to tracing events; this module emits none itself and stays
+//! testable without a subscriber.
 //!
 //! Redaction contract (hard rule): no type in this module ever carries a
 //! token, a filesystem path, or an env-var value. Every field is a
@@ -11,19 +13,14 @@
 //! kind token, a machine-readable reason code, or a bool.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::fmt;
 
 use routectl_auth::LocalProbe;
 
+use crate::alias_walk::walk_value;
 use crate::config::provider_descriptor::{format_row, vendor_row};
 use crate::config::{AliasValue, Config, is_config_provider_kind};
-
-/// Local depth cap for the alias-reachability walk. Kept independent of
-/// the router's `ALIAS_MAX_RECURSION_DEPTH` on purpose: this module does
-/// not import the dispatch path. The static config validator already
-/// rejects alias cycles; this is a defensive bound so a cycle a glob
-/// value could reintroduce cannot spin the walk forever.
-const MAX_ALIAS_DEPTH: usize = 8;
 
 /// Machine-readable reason an OAuth provider is not activated. Closed set
 /// of display-safe discriminants (snake_case reason codes chosen to match
@@ -403,34 +400,38 @@ pub fn oauth_id_from_api_key_ref(api_key_ref: &str) -> Option<&str> {
     Some(rest.split_once('#').map_or(rest, |(p, _)| p))
 }
 
-/// All model nicknames reachable from the alias table, following nested
-/// alias keys (alias wins over model nickname, matching the router's
-/// shadowing rule). Glob alias values are followed like any other value,
-/// so a `"claude-*" = "sonnet"` entry makes `sonnet` reachable.
+/// All model nicknames reachable from the alias table: the union of
+/// [`reachable_from`] over every alias value, glob keys and `default`
+/// included, so a `"claude-*" = "sonnet"` entry makes `sonnet` reachable.
 fn reachable_model_nicknames(config: &Config) -> BTreeSet<String> {
-    let mut reached = BTreeSet::new();
-    for value in config.aliases.values() {
-        collect_reachable(config, value, 0, &mut reached);
-    }
-    reached
+    config
+        .aliases
+        .values()
+        .flat_map(|value| reachable_from(config, value))
+        .collect()
 }
 
-fn collect_reachable(
-    config: &Config,
-    value: &AliasValue,
-    depth: usize,
-    reached: &mut BTreeSet<String>,
-) {
-    if depth > MAX_ALIAS_DEPTH {
-        return;
-    }
-    for name in value.nicknames() {
-        if let Some(nested) = config.aliases.get(name) {
-            collect_reachable(config, nested, depth + 1, reached);
-        } else if config.models.contains_key(name) {
-            reached.insert(name.to_string());
-        }
-    }
+/// The `[models]` nicknames one alias value reaches, following nested
+/// alias keys (an alias key wins over a model nickname of the same name,
+/// as in dispatch). A branch nested past the shared depth bound is skipped
+/// and the walk continues with its next sibling, so a too-deep or cyclic
+/// branch never hides the leaves written after it.
+pub fn reachable_from(config: &Config, value: &AliasValue) -> BTreeSet<String> {
+    let mut reached = BTreeSet::new();
+    let Ok(()) = walk_value(
+        &config.aliases,
+        value,
+        0,
+        &mut || Ok::<(), Infallible>(()),
+        &mut |name: &str| {
+            let is_model = config.models.contains_key(name);
+            if is_model {
+                reached.insert(name.to_string());
+            }
+            is_model
+        },
+    );
+    reached
 }
 
 #[cfg(test)]
@@ -902,6 +903,83 @@ mod tests {
         )]);
 
         // Act / Assert
+        assert_eq!(
+            unresolved_alias_referenced_entries(&state, &cfg),
+            vec!["seat-a", "seat-b"]
+        );
+    }
+
+    #[test]
+    fn referenced_by_aliases_follows_a_leaf_written_after_a_too_deep_branch() {
+        // Arrange: `r0 = ["before", "r1", "after"]` with `r1 -> ... -> r9 ->
+        // "end"`, nine alias edges deep. Only `after` sits on the OAuth
+        // provider, and only the root `r0` reaches it.
+        let mut cfg = Config::default();
+        cfg.providers.insert(
+            "anthropic".to_string(),
+            ProviderEntry::anthropic_api("oauth://anthropic"),
+        );
+        cfg.providers.insert(
+            "other".to_string(),
+            ProviderEntry::openai_compat("https://example.com/v1", "literal:k"),
+        );
+        cfg.models.insert(
+            "after".to_string(),
+            ModelEntry::new("anthropic", "claude-sonnet-4-5"),
+        );
+        for nickname in ["before", "end"] {
+            cfg.models
+                .insert(nickname.to_string(), ModelEntry::new("other", "x"));
+        }
+        cfg.aliases.insert(
+            "r0".to_string(),
+            AliasValue::Chain(["before", "r1", "after"].map(String::from).to_vec()),
+        );
+        for i in 1..=9 {
+            let next = if i == 9 {
+                "end".to_string()
+            } else {
+                format!("r{}", i + 1)
+            };
+            cfg.aliases
+                .insert(format!("r{i}"), AliasValue::Single(next));
+        }
+
+        // Act
+        let state = compute_activation(&[("anthropic", LocalProbe::Missing)], &cfg);
+
+        // Assert
+        assert!(state.get("anthropic").unwrap().referenced_by_aliases);
+    }
+
+    #[test]
+    fn a_pool_only_reach_lists_the_members_but_leaves_the_reference_bit_unset() {
+        // Arrange: alias `fast` reaches model `pooled` on pool `seats`, whose
+        // members are logged-out anthropic seats no model names directly.
+        let mut cfg = Config::default();
+        for key in ["seat-a", "seat-b"] {
+            cfg.providers.insert(
+                key.to_string(),
+                ProviderEntry::anthropic_api(format!("oauth://anthropic#{key}")),
+            );
+        }
+        cfg.pools.insert(
+            "seats".to_string(),
+            crate::config::PoolEntry::new(vec!["seat-a".into(), "seat-b".into()]),
+        );
+        cfg.models.insert(
+            "pooled".to_string(),
+            ModelEntry::new("seats", "claude-sonnet-4-5"),
+        );
+        cfg.aliases
+            .insert("fast".to_string(), AliasValue::Single("pooled".to_string()));
+
+        // Act
+        let state = compute_activation(&[("anthropic", LocalProbe::Missing)], &cfg);
+
+        // Assert: the boot summary follows pool membership; the inventory
+        // bit follows only a model's own `provider` value.
+        assert!(!state.get("anthropic").unwrap().referenced_by_aliases);
         assert_eq!(
             unresolved_alias_referenced_entries(&state, &cfg),
             vec!["seat-a", "seat-b"]

@@ -2,7 +2,7 @@
 //! precedence step, the chain read off the config matches the chain
 //! `dispatch_chain` builds from the installed model table.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -305,6 +305,288 @@ fn alias_steps_depth_bound_matches_the_router_at_every_length() {
     }
 }
 
+/// The alias-key step of dispatch for `root`, before seat placement, as
+/// nicknames in dispatch order.
+fn dispatched_alias_step(router: &Router, root: &str) -> Result<Option<Vec<String>>> {
+    Ok(router
+        .resolve_v6_alias(root)?
+        .map(|chain| chain.iter().map(|m| m.nickname.clone()).collect()))
+}
+
+fn names(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_string()).collect()
+}
+
+fn name_set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|item| (*item).to_string()).collect()
+}
+
+/// `r0 = ["before", "r1", "after"]`, then `r1 -> r2 -> ...` down to
+/// `r(edges) = "end"`: `edges` alias edges from `r0` to the value holding
+/// `end`, with `before` and `after` around the deep branch, and a valid
+/// `default` to fall back to.
+fn deep_branch_config(edges: usize) -> Config {
+    let mut aliases = vec![("r0".to_string(), chain(&["before", "r1", "after"]))];
+    for i in 1..=edges {
+        let next = if i == edges {
+            "end".to_string()
+        } else {
+            format!("r{}", i + 1)
+        };
+        aliases.push((format!("r{i}"), single(&next)));
+    }
+    aliases.push(("default".to_string(), single("backup")));
+    let borrowed: Vec<(&str, AliasValue)> = aliases
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    config_with(&["before", "end", "after", "backup"], &borrowed)
+}
+
+fn nested_dup_config() -> Config {
+    config_with(
+        &["m1", "m2"],
+        &[
+            ("outer", chain(&["inner", "m1"])),
+            ("inner", chain(&["m2", "m1", "m2"])),
+        ],
+    )
+}
+
+fn nested_shadow_config() -> Config {
+    config_with(
+        &["m1", "m2", "choice"],
+        &[
+            ("outer", chain(&["choice", "m1"])),
+            ("choice", chain(&["m2", "m1", "m2"])),
+        ],
+    )
+}
+
+fn unknown_only_config() -> Config {
+    config_with(&["m1"], &[("outer", chain(&["ghost", "ghost2"]))])
+}
+
+fn empty_chain_config() -> Config {
+    config_with(&["m1"], &[("outer", chain(&[]))])
+}
+
+fn cycle_config() -> Config {
+    config_with(
+        &["head", "tail", "backup"],
+        &[
+            ("a", chain(&["head", "b", "tail"])),
+            ("b", single("a")),
+            ("default", single("backup")),
+        ],
+    )
+}
+
+fn self_reference_config() -> Config {
+    config_with(
+        &["loop", "tail", "backup"],
+        &[
+            ("loop", chain(&["loop", "tail"])),
+            ("default", single("backup")),
+        ],
+    )
+}
+
+/// One parity row: case name, config, root alias key, the expected
+/// dispatch vector (`None` when the alias step yields no chain), and the
+/// expected activation set.
+type ParityRow = (
+    &'static str,
+    Config,
+    &'static str,
+    Option<&'static [&'static str]>,
+    &'static [&'static str],
+);
+
+#[test]
+fn activation_reaches_the_set_of_what_dispatch_expands_for_every_root() {
+    // Arrange: one row per root; `None` is an alias step that yields no
+    // chain. Configured and installed model sets are identical.
+    let literal_glob = config_with(
+        &["m2", "vis-hd-live"],
+        &[
+            ("vis-*", single("m2")),
+            ("outer", single("vis-*")),
+            ("outer2", single("vis-hd-live")),
+        ],
+    );
+    let rows: [ParityRow; 9] = [
+        (
+            "nested-dup",
+            nested_dup_config(),
+            "outer",
+            Some(&["m2", "m1", "m2", "m1"]),
+            &["m1", "m2"],
+        ),
+        (
+            "nested-shadow",
+            nested_shadow_config(),
+            "outer",
+            Some(&["m2", "m1", "m2", "m1"]),
+            &["m1", "m2"],
+        ),
+        (
+            "shadow-control",
+            config_with(
+                &["m1", "m2", "choice"],
+                &[("outer", chain(&["choice", "m1"]))],
+            ),
+            "outer",
+            Some(&["choice", "m1"]),
+            &["choice", "m1"],
+        ),
+        (
+            "mixed-unknown",
+            config_with(
+                &["m1", "m2"],
+                &[("outer", chain(&["ghost", "m1", "ghost2", "m2"]))],
+            ),
+            "outer",
+            Some(&["m1", "m2"]),
+            &["m1", "m2"],
+        ),
+        ("unknown-only", unknown_only_config(), "outer", None, &[]),
+        ("empty chain", empty_chain_config(), "outer", None, &[]),
+        (
+            "literal-glob-ref",
+            literal_glob.clone(),
+            "outer",
+            Some(&["m2"]),
+            &["m2"],
+        ),
+        (
+            "literal-glob-ref, wire-name-shaped entry",
+            literal_glob,
+            "outer2",
+            Some(&["vis-hd-live"]),
+            &["vis-hd-live"],
+        ),
+        (
+            "eight-edge",
+            deep_branch_config(8),
+            "r0",
+            Some(&["before", "end", "after"]),
+            &["before", "end", "after"],
+        ),
+    ];
+
+    let mut mismatches = Vec::new();
+    for (case, config, root, expected_dispatch, expected_reached) in rows {
+        let router = router_for(&config);
+
+        // Act
+        let dispatched = dispatched_alias_step(&router, root);
+        let reached = crate::activation::reachable_from(&config, &config.aliases[root]);
+
+        // Assert: every row is checked, so a regression names each row it breaks.
+        let expected_dispatch = expected_dispatch.map(names);
+        match dispatched {
+            Ok(dispatched) if dispatched == expected_dispatch => {
+                let dispatched_set: BTreeSet<String> = dispatched.into_iter().flatten().collect();
+                if reached != dispatched_set {
+                    mismatches.push(format!(
+                        "{case}: activation {reached:?} vs dispatch {dispatched_set:?}"
+                    ));
+                }
+            }
+            other => mismatches.push(format!(
+                "{case}: dispatch {other:?}, expected {expected_dispatch:?}"
+            )),
+        }
+        if reached != name_set(expected_reached) {
+            mismatches.push(format!(
+                "{case}: activation {reached:?}, expected {expected_reached:?}"
+            ));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn past_the_depth_bound_dispatch_fails_the_chain_while_activation_keeps_the_siblings() {
+    // Arrange: each root overflows the bound inside a branch, with a leaf
+    // written after it and a valid `default` dispatch could fall back to.
+    let rows: [(&str, Config, &str, &[&str]); 3] = [
+        (
+            "nine-edge",
+            deep_branch_config(9),
+            "r0",
+            &["before", "after"],
+        ),
+        ("cycle", cycle_config(), "a", &["head", "tail"]),
+        ("self-reference", self_reference_config(), "loop", &["tail"]),
+    ];
+    let documented = "alias chain recursion exceeded depth 8; possible cycle that startup \
+                      validation missed -- run `routectl config check` to surface the \
+                      offending alias";
+
+    let mut mismatches = Vec::new();
+    for (case, config, root, expected_reached) in rows {
+        let router = router_for(&config);
+
+        // Act
+        let dispatched = dispatched_alias_step(&router, root);
+        let routed = router.resolve_route(root, true);
+        let steps = alias_steps(&config, &config.aliases[root]);
+        let reached = crate::activation::reachable_from(&config, &config.aliases[root]);
+
+        // Assert: every row is checked, so a regression names each row it breaks.
+        match dispatched {
+            Err(Error::Config(message)) if message == documented => {}
+            other => mismatches.push(format!(
+                "{case}: alias step {other:?}, expected the depth-bound error"
+            )),
+        }
+        match routed {
+            Err(Error::Config(message)) if message == documented => {}
+            other => mismatches.push(format!(
+                "{case}: route {:?}, expected the depth-bound error without fallback",
+                other
+                    .map(|chain| chain
+                        .map(|c| c.iter().map(|m| m.nickname.clone()).collect::<Vec<_>>()))
+            )),
+        }
+        match steps {
+            Err(Error::Config(message)) if message == documented => {}
+            other => mismatches.push(format!(
+                "{case}: alias_steps {other:?}, expected the depth-bound error"
+            )),
+        }
+        if reached != name_set(expected_reached) {
+            mismatches.push(format!(
+                "{case}: activation {reached:?}, expected {expected_reached:?}"
+            ));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn the_validator_refuses_the_invalid_parity_rows_and_accepts_the_deep_ones() {
+    // Arrange
+    let rows: [(&str, Config, bool); 6] = [
+        ("cycle", cycle_config(), false),
+        ("self-reference", self_reference_config(), false),
+        ("unknown-only", unknown_only_config(), false),
+        ("empty chain", empty_chain_config(), false),
+        ("eight-edge", deep_branch_config(8), true),
+        ("nine-edge", deep_branch_config(9), true),
+    ];
+
+    for (case, config, accepted) in rows {
+        // Act
+        let verdict = crate::validate_alias_chain_targets(&config);
+
+        // Assert
+        assert_eq!(verdict.is_ok(), accepted, "{case}: {verdict:?}");
+    }
+}
+
 /// Strips `//` comments, keeping every line, `use` lines included, so an
 /// import scan sees what the module depends on.
 fn without_comments(source: &str) -> String {
@@ -385,6 +667,33 @@ fn alias_precedence_and_expansion_live_only_in_the_shared_matcher() {
         assert!(
             !matcher.contains(needle),
             "alias_match.rs restates `{needle}`"
+        );
+    }
+    let activation = include_str!("../activation.rs");
+    let activation = without_comments(
+        activation
+            .split("#[cfg(test)]")
+            .next()
+            .expect("split yields a first part"),
+    );
+    // Activation adapts the walk with its own policy and depends on
+    // nothing of the dispatch path.
+    assert!(
+        activation.contains("walk_value("),
+        "activation.rs bypasses the shared walk"
+    );
+    for needle in [
+        "aliases.get(",
+        "MAX_ALIAS_DEPTH",
+        "depth >",
+        "crate::router",
+        "crate::factory",
+        "Router",
+        "alias_match",
+    ] {
+        assert!(
+            !activation.contains(needle),
+            "activation.rs names `{needle}`"
         );
     }
     for (file, source) in &callers {
