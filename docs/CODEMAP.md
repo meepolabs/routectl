@@ -36,7 +36,9 @@ license.
 - `src/schema.rs` -- canonical wire types: `ChatRequest`, `ChatResponse`,
   `ChatChunk`, `Message`, `leading_system_turn_count` (length of the leading
   `Role::System` run), `MessageContent` (`has_non_text_part`),
-  `ReasoningDetail`, `ReasoningConfig` (`is_off`, `is_off_effort`), `Usage`,
+  `ReasoningDetail`, `ReasoningConfig` (`is_off`, `is_off_effort`,
+  `requests_reasoning`: the one "asks for reasoning" predicate the detectors
+  and the egress withheld-control report share), `Usage`,
   `CacheCreation` (per-lifetime cache-write map: lifetime seconds -> tokens,
   capped at `MAX_CACHE_LIFETIME_ENTRIES`; wire serde in `cache_lifetime.rs`),
   `RequestProvenance`, the Anthropic-ingress native `thinking` carrier
@@ -70,7 +72,10 @@ license.
   slot where an egress records a tool it withheld or could not translate, as a
   closed `TranslationReason` (`HostedToolWithheld`, `TranslationRejected`)
   carrying only the date-stripped `TranslationKey`, never a label, URL or
-  header; deduped, first-seen order; skipped for background probes
+  header; deduped, first-seen order; skipped for background probes. A second
+  slot (`record_withheld_capability` / `take_withheld_capabilities`, keyed by
+  `TranslationKey::from_capability_key`) carries the request controls a
+  finished body went out without
 - `src/request_observation.rs` -- `RequestObservation`, the content-free
   per-request observation slot shared across fallback hops: `ServedIdentity`,
   `SkipCounts` (`add_skip`), `WalkCounts` (`set_walk_counts`), `snapshot`
@@ -359,7 +364,10 @@ license.
   prior)` which reads the sibling columns -- unknown token or a data-carrying
   token missing its sibling column yields `Unknown`, never a fabricated
   phase/prior). The bool and phase carried by the data variants live in
-  sibling ledger fields, not in the verdict token
+  sibling ledger fields, not in the verdict token. Also
+  `requests_structured_output(tools, provider_extras, response_format)`, the
+  one constrained-decoding predicate the router's feature keys and every
+  egress's withheld-control report read
 - `src/cache_lifetime.rs` -- the cache-write lifetime grammar
   (`parse_cache_lifetime`, `parse_cache_lifetime_member`,
   `format_cache_lifetime`) and `CacheCreation`'s wire serde
@@ -2799,6 +2807,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`capability_owner_sweep.rs`), which runs here only on a config-only
   reload; a revision-changing reload defers it to the boundary commit. The
   invalidation WARN + counter still fire),
+  `learning_admission` / `learning_admission_at` / `probe_admission_at` (mint
+  the `LearningAdmission` work carries to settlement, from the per-Router
+  `learning_lifetime` set by `stamp_learning_lifetime_for_publication`, which
+  closes the registry's lifetime when this Router has learning disabled),
   `registry_generation` / `set_pending_registry_generation` (the generation token
   submitted with every registry operation; the reload coordinator stamps the
   PENDING generation between admitting a boundary batch and learning its
@@ -3085,7 +3097,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `presence_penalty` and `frequency_penalty` Drops over
   `FieldSurface::SamplingParam` (one canonical request field each); and the
   `max_tokens` Ceiling over `FieldSurface::MaxTokens` (never written below
-  `MIN_LEARNED_OUTPUT_CEILING`), present when the client
+  `MIN_LEARNED_OUTPUT_CEILING`; `ceiling_fit` -> `CeilingFit::{Invalid,
+  Within, Above}` is the one limit-vs-ceiling rule the clamp and the chain
+  filter share, `max_tokens_path` the row's path), present when the client
   sent a limit or the egress fills one (`routectl_internal.fills_max_tokens`,
   emitting the value `anthropic_api::resolve_max_tokens` resolves);
   `FieldRepairRow { path, surface, transform, class,
@@ -3154,7 +3168,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   into a re-probe only `RECHECK_BACKSTOP` past its decay deadline
   (`learned_capability::negative_lapsed`).
   `Router::plan_field_carry` admits BEFORE dispatch and without
-  touching the request, in this order: kill switch -> an admitted kind
+  touching the request (with the learned-capability switch off it plans the
+  walk `NonSettling` whatever the caller can settle: the rejection is still
+  repaired, nothing is read, claimed or settled), in this order: an admitted kind
   (`anthropic-api`, `bedrock`, `openai-compat`, `openai-responses`; the
   per-lane row view is `FieldRepairTable::for_lane`) -> NOT a forwarded-credential
   target -> `field_repair::attributable_field_lane` (entry present, admitted
@@ -3229,7 +3245,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   call sites (chain resolution, dispatch x2, count_tokens, and both
   learn/observe sites) that must treat a catalog capability and a field
   verdict alike, so each can feed an acting field verdict through the
-  existing `filter_chain_by_features` stable partition without a second
+  existing `filter_chain_for_request` stable partition without a second
   detector. The diagnostic-only feature-naming-drift path
   (`observe_feature_naming_drift` in `capability_learn.rs`) is deliberately
   NOT one of those call sites: it stays on the bare `derive_feature_keys`
@@ -3593,7 +3609,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `expand_chain_to_targets` (+ its only-when-None post-loop provider_kind
   fill) and `push_seat_targets`, plus the
   `into_one_dispatch_target`/`dispatch_target_for_seat`
-  (provider_kind-at-construction) target builders. Also owns
+  (provider_kind-at-construction) target builders; the capability pass reads
+  the client's explicit limit once (`feature_filter::ExplicitLimit::of`) and
+  hands it to `filter_chain_for_request`. Also owns
   `context_window_for` -- the public discovery read backing `/v1/models`
   `context_length`: `resolve_route` without `default`, FIRST chain entry,
   `ResolvedModel::context_window_tokens`, no `default` fallback and never
@@ -3607,6 +3625,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/learn_engine.rs` -- per-target learner state for one chain
   iteration of `dispatch_loop::run_walk` on any surface (a token-count seat
   included): `AttemptLearning` owns the
+  `LearningAdmission` minted when the target's work began (`None` with
+  learning off; the response `EvidenceScope` is taken under it, its detectors
+  reading the `sent` request the attempt succeeded with), the
   replay and envelope-field carry plans, the held `FieldPreflightPlan` (canary
   repair + settlement only on the `Complete` surface), the learned re-probe
   settle guard and each repair branch's repaired-state flags; the learn dedupe
@@ -3888,8 +3909,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/beta_withhold.rs` -- `withhold_betas_on_chain`,
   `withheld_betas_for_target`: per-target withheld client beta set
 - `src/router/feature_filter.rs` -- capability pre-filter + strip-interceptor
-  application: `filter_chain_by_features` (alias-chain pre-filter with the
-  learned soft-drop tail), `unsupported_feature_for_target` (gathers each
+  application: `filter_chain_for_request` (alias-chain pre-filter with the
+  learned soft-drop tail; a learned `max_tokens` ceiling the request's
+  `ExplicitLimit` fits, per `field_repair::ceiling_fit` against the lane's
+  acting verdict value, leaves its target in place;
+  `filter_chain_by_features` is its `cfg(test)` no-limit form),
+  `unsupported_feature_for_target_within` (gathers each
   feature's inputs and maps the `capability_precedence` seam's `Resolution`
   onto route-away source, strip keys and admissions: `resolve_operator` runs
   over every feature before any claiming learned read, so an override drop,
@@ -4096,9 +4121,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `probe_scheduler_snapshot()` is PURE and `pub`
   (the reload boundary tests read it across the crate boundary);
   `carry_over_probe_scheduler_from` ATTACHES the scheduler and incarnation
-  TICKET. SETTLEMENT of a re-check: an ACCEPTED count clears the negative only
-  through `probe_clear_ack.rs` -- the version asked about is stamped before the
-  dial, a negative replaced while the probe was out gets no clear, and the job
+  TICKET. SETTLEMENT of a re-check runs under the `LearningAdmission` taken
+  before the dial (`probe_admission_at`): an ACCEPTED count clears the
+  negative only through `probe_clear_ack.rs`, decided at writer admission
+  (`admit_probe_clear`; a closed lifetime queues nothing and retries) -- the
+  version asked about is stamped before the dial, a negative replaced while the probe was out gets no clear, and the job
   resolves only after the acknowledgement reports the `cleared` row durable and
   the incarnation-guarded removal applied; otherwise it is `Retryable` with no
   tombstone and `clear_persistence_failures_total` counts it. Before the gate
@@ -4107,14 +4134,20 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   is still the identity's kind and its view carries the probed row. A rejection
   the parser attributes to the very field under test as UNSUPPORTED, within
   the probed lane's view (`probe_failure_class::rechecked_field_rejection`),
-  refreshes the negative in place and spends the free step
+  refreshes the negative in place (`refresh_field_verdict_admitted`, refused
+  once the lifetime closed) and spends the free step
 - `src/router/probe_clear_ack.rs` -- the CRATE-BOUNDARY contract for persisting
   a probe-settled clear, on the `capability_health.rs` pattern: the async
-  `ProbeClearAcknowledgement` trait the writer-owning crate implements, the
+  `ProbeClearAcknowledgement` trait the writer-owning crate implements
+  (`acknowledge_clear`, plus `admit_clear`: the synchronous writer admission
+  run under the registry guard, returning the durability wait), the
   consuming `Router::with_probe_clear_acknowledgement` builder over an `Option`
   `Router::new` leaves absent (absent reads as NOT DURABLE, so no build path
   clears a negative in memory only), and the carry-over attach. The router
-  bounds each wait by `PROBE_CLEAR_ACK_TIMEOUT`; expiry reads as not durable
+  bounds each wait by `PROBE_CLEAR_ACK_TIMEOUT`; expiry reads as not durable.
+  `Router::admit_probe_clear` decides a clear under one registry guard
+  (lifetime check, incarnation check, writer admission) and
+  `await_probe_clear` polls the returned `ProbeClearDurability` after it
 - (providers) `anthropic_api::is_client_traffic` -- excludes background probes
   from this lane's translation metrics, the unified-quota shared claim/log state,
   and thinking-cache writes; response-local metadata unaffected. Rationale in module docs
@@ -4157,7 +4190,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   stay public and unchanged for compatibility
 - `src/router/probe_publication.rs` -- `publish_probe_incarnation`,
   `publish_probe_incarnation_into`, and `shutdown_probe_work`: the short SERIALIZED transitions that move the probe
-  lifecycle forward. Each takes the shared lifecycle transition for its whole
+  lifecycle forward; a publication also stamps the Router's learning lifetime
+  (`stamp_learning_lifetime_for_publication`) before the store. Each takes the shared lifecycle transition for its whole
   ticket/stamp-retire-clear/store sequence, because the ticket alone orders the
   GENERATION but says nothing about whether the rest of a transition has run --
   two could otherwise interleave their steps, most damagingly a publication whose
@@ -4408,17 +4442,26 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `learned_capability_snapshot` (each row carrying the value restated for its
   incarnation) and `learned_seed_clear_snapshot` (the status read-model), and
   `learned_replay` (the crate-internal `&self` delegate handing
-  the dispatch arm the `ReplayLearnRegistry` for its carry-slot claim)
+  the dispatch arm the `ReplayLearnRegistry` for its carry-slot claim). Every
+  teaching entry point (`observe_learned_capability`,
+  `observe_verified_capability`, `clear_learned_capability`, the mint) goes
+  through `Router::learning_admission` and answers `Stale` with learning
+  disabled or its lifetime closed
 - `src/router/beta_report_learn.rs` -- learning from the engine's beta repair:
   `install_beta_assembly` (fresh `BetaAssemblyReport` slot per provider call)
   and `settle_attempt_success` (`beta:<flag>` negatives for the flags the
   repair withheld, a `BETA_ACCEPTED` verified positive for an accepted
-  re-probe)
+  re-probe, under the probe's `LearningAdmission`; a closed one records
+  nothing and releases the claim)
 - `src/router/capability_observe.rs` -- response-evidence observer: the
   SUCCESS-arm mirror of `observe_for_learning`, run inline on the terminal
   successful NON-STREAMING response (the streaming arm hands its scope to
-  `stream_evidence.rs` instead). `Router::evidence_scope` builds the
-  attempt's `EvidenceScope` (public, not `Clone`: settles at most once);
+  `stream_evidence.rs` instead). `Router::evidence_scope_under(admission,
+  req, sent, ...)` builds the attempt's `EvidenceScope` (public, not `Clone`:
+  settles at most once) under the attempt's `LearningAdmission`: feature keys
+  from the client's `req`, `DetectorContext` from the `sent` request, and
+  `UntranslatedCapabilities` folding both the tool reasons and the egress's
+  withheld controls (`take_withheld_capabilities`) out of detection;
   `Router::observe_response_evidence(scope, resp, EvidencePolicy { admit_suspect
   }, events) -> bool` reads a response against it (`false` when this
   Router's config refuses the scope). `CapabilityObserveEvent` (the additive
@@ -4429,16 +4472,19 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `cfg(test)` scope-then-read entry the observer tests drive),
   `admit_observation` (stage-two admission with `now` +
   `EvidenceSource::Live`: `observe_positive` for a Verified positive,
-  `observe` at `FailurePhase::F3`/`SignalTier::Inferred` for a suspected
-  absence; on an acting outcome emits a structured WARN -- token + state_key
+  `observe_reporting_admitted` at `FailurePhase::F3`/`SignalTier::Inferred`
+  for a suspected absence, which persists a still-pending first suspicion's
+  row without WARN or metric; on an acting outcome emits a structured WARN -- token + state_key
   only -- bumps `RouterMetrics::verified_working_total`/`f3_suspect_total`,
   and rides the event out on `meta`; a same-verdict positive refresh bumps
   the counter only, so ledger rows scale with transitions, not traffic). Pure `DetectorContext` derivation
   helpers: strict-output via `derive_feature_keys` STRUCTURED_OUTPUT
   membership, `schema_required_keys` (top-level `required` from
   `output_config.format.schema` or a strict tool's `input_schema`),
-  `forces_web_search` (bounded `tool_choice` directive read),
-  `reasoning_requested`, `cache_requested`
+  `forces_web_search` (bounded `tool_choice` directive read; a general force
+  counts only when every offered tool is web search),
+  `reasoning_requested` (`ReasoningConfig::requests_reasoning`),
+  `cache_requested`
 - `src/router/stream_evidence.rs` -- streamed response evidence:
   `StreamEvidence` (public, opaque), carried on
   `DispatchMeta::stream_evidence` from a successful streamed attempt that
@@ -4675,7 +4721,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   breaker-accounting methods, `apply_breaker_outcome` (applies a
   `BreakerOutcome`, returning whether a debit opened the breaker plus the
   `breaker_effect` label), `force_open_breaker`/`breaker_open_for`, the
-  `ProbeSlotGuard`/`ProbeAdmission`/`LearnedProbeGuard`/`ProbeAdmissionSet`
+  `ProbeSlotGuard`/`ProbeAdmission` (carrying the granting
+  `LearningAdmission` and `ProbeClaimId`; a closed-lifetime settlement only
+  releases the slot, `emit_closed_probe_settlement`)/`LearnedProbeGuard`/`ProbeAdmissionSet`
   RAII guards (`ProbeSlotGuard::release`/`owns_slot` free only an owned
   slot; `ProbeSlotGuard::settle` picks release or disarm from the applied
   `BreakerOutcome`; Drop-settles the probe slot on every outcome incl. cancellation), and
@@ -4753,7 +4801,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   detection reaches the failure decision
 - `src/router/window_gate.rs` -- proactive context-window gate, the SECOND
   chain filter pass (called from `chain::dispatch_chain_for_request`
-  immediately after `filter_chain_by_features`, so the ordering makes "last
+  immediately after `filter_chain_for_request`, so the ordering makes "last
   surviving target" mean last after the hard capability drops):
   `filter_chain_by_window` skips a target whose configured
   window (read via `ResolvedModel::context_window_tokens`, the accessor
@@ -4894,10 +4942,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   paths in `capability_matcher.rs` key through the same function; `ToolDef::Custom` (user-defined tools) does not contribute
   tool-type keys. ALSO emits the request-derived `structured_output` key
   (appended after tool-type keys) when the request needs constrained decoding
-  -- either `provider_extras["output_config"]["format"]` is non-null, the
-  canonical top-level `response_format` requests json (`json_schema` /
-  `json_object`), or any tool is strict (`ToolDef::Custom.strict == Some(true)`
-  or `ToolDef::Other` with `"strict": true`);
+  -- decided by routectl-core's `capability::requests_structured_output`, the
+  same predicate the egresses read for their withheld-control report;
   `derive_feature_keys(tools, provider_extras, response_format)` is pure.
   `derive_history_feature_keys` yields `TOOL_CHANGES` for a system turn
   carrying a `tool_addition` / `tool_removal` block (`is_tool_change_block`).
@@ -4923,13 +4969,16 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   learning disabled, under the `generation` write lock), and the stamped
   teaching doors (`observe_admitted`, `remove_keyed_admitted`,
   `record_probe_outcome_admitted`, ...) that refuse a closed stamp inside the
-  same critical section as the mutation. A refused probe Success or
+  same critical section as the mutation, plus `with_open_admission` for
+  canary state kept beside the registry. A refused probe Success or
   same-capability settlement still releases its slot
 - `src/learned_capability_probe_clear.rs` -- the field-verdict operations a
   re-check settles through, keyed by the minted `FieldVerdictKey`:
   `field_verdict_presence_in_generation` (resident stamp, absent, or unreadable
-  under a purge lease), and the incarnation-guarded
-  `remove_field_verdict_at_incarnation` / `refresh_field_verdict_at_incarnation`.
+  under a purge lease), `admit_field_verdict_clear` (the clear decided under a
+  `LearningAdmission` and handed to the writer in the same guard), the
+  incarnation-guarded `remove_field_verdict_at_incarnation` (the drain of an
+  admitted clear, lifetime-exempt) and `refresh_field_verdict_admitted`.
   All run on the guarded READ primitive: neither retiring the version a durable
   clear names nor refreshing the resident one produces a new version, and
   minting one would orphan the canary state keyed on the old incarnation
@@ -4988,8 +5037,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   operation it guards one atomic step (a check-then-lock shape would let a
   catalog-scoped write land after the generation advanced and the prune ran).
   Lock order is documented on the `generation` field and is the same
-  everywhere: `generation` -> `pending_generation` -> `entries` ->
-  `purge_leases` -> `seed_clears` -> `tuning`. Seed-clear markers
+  everywhere: `generation` -> `learning_lifetime` -> `pending_generation` ->
+  `entries` -> `purge_leases` -> `seed_clears` -> `tuning` (the lifetime and
+  its stamped doors live in `learned_capability_admission.rs`; the checked
+  form of the shared helper is `guarded_keyed_checked`). Seed-clear markers
   (`seed_cleared`, `seed_clear_snapshot` / `SeedClearMarker`) sit beside
   `entries`, outside both caps, bounded instead by the installed
   `BetaSeedScope` (`set_seed_scope`; only a seeded cell is marked): a seeded
@@ -5048,7 +5099,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   verdict-discriminated by `EntryVerdict` (a `Verified` VerifiedWorking
   positive vs a learned `Negative`) so positives and negatives coexist on
   distinct keys. Each entry carries a `SignalTier`, an observation count,
-  `expires_at`, an `in_flight` flag, plus a `FailurePhase` + `EvidenceSource`
+  `expires_at`, the re-probe `claim: Option<ProbeClaimId>` (an identity minted
+  per grant, so a stale holder's release leaves a later claim held; the
+  snapshot still reports it as `in_flight`), plus a `FailurePhase` + `EvidenceSource`
   attribution threaded through every contract surface -- the snapshot row
   (which also exposes the derived read-model `Verdict` via `read_verdict`,
   consistent with `Verdict::from_parts`), export (which carries the raw
@@ -5062,7 +5115,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `SignalTier::Inferred` -- no new threshold). `observe_positive` admits a
   VerifiedWorking positive: acts on 1 observation, never decays (`is_expired`
   excludes it), never claims a re-probe slot, never backs off, and NO-OPs when
-  any negative resides (a passive positive never clears a negative).
+  a negative with routing authority resides; a live advisory F3 suspicion is
+  superseded by a positive `PositiveOrder` shows is later, and by a negative
+  with routing authority (`negative_is_advisory`, the one advisory rule).
   `PositiveOutcome` separates a verdict transition (`Recorded`, fresh insert)
   from a same-verdict refresh (`Refreshed`); only `Recorded` is persisted.
   Write-path recency: a fresh negative observation REPLACES a resident
@@ -5074,7 +5129,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   key. Expiry is
   lazy and gates single-flight probe admission; `record_probe_outcome` clears
   the entry on a probe success, refreshes it with a capped exponential backoff
-  on a reject, and releases the in-flight slot on any other outcome.
+  on a reject, and releases the re-probe slot on any other outcome
+  (`ClaimRelease::Held(id)` frees only the claim it names).
   `snapshot`/`export`/`import`/`clear` surface and seed the registry; a
   1024-entry cap evicts the oldest `last_seen` first, after a per-(lane, kind)
   beta-flag bound (`MAX_BETA_ENTRIES_PER_LANE` = 32) that evicts only that
@@ -5103,9 +5159,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   learned fact) and the capability key is `reasoning_replay:<artifact
   scheme>` -- the caller-supplied model string never enters a key, so every
   nickname on one endpoint shares ONE learned truth. `ReplayLearnRegistry::
-  admit_provisional -> Option<ReplayProbeGuard>` is the per-pair single-flight
-  claim: `Some` means carry the artifacts (unknown or lapsed pair, no other
-  probe outstanding), `None` means strip. The guard is the two-phase learn --
+  admit_provisional_as(key, admission, now) -> ReplayAdmission` is
+  the per-pair single-flight claim (its settlements teach only while the
+  `LearningAdmission` is open): `Admitted(guard)` means carry the artifacts
+  (unknown or lapsed pair, no other probe outstanding), `Acting` / `Carried`
+  mean strip, `Stale` falls back to the no-verdict path. The guard is the two-phase learn --
   `commit` persists the negative and returns the `CapabilityLearnEvent`
   emission row ONLY after the stripped repair succeeded, `clear` drops the
   entry when the carry itself succeeded and returns a `CapabilityClearedEvent`
@@ -5148,8 +5206,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   path that namespace refuses yields no identity at all, and refusing a lane
   whose capability-key normalization would REWRITE the minted key (the Stage 1
   exclusion, enforced without changing the shared normalizer).
-  `FieldVerdictRegistry::admit_provisional(key, target_base_url, generation,
-  now) -> FieldAdmission` (`Admitted(FieldRepairGuard)` / `Contended` /
+  `FieldVerdictRegistry::admit_provisional_as(key, target_base_url,
+  admission, now) -> FieldAdmission` (`admit_provisional` takes a bare
+  generation at the current lifetime) (`Admitted(FieldRepairGuard)` / `Contended` /
   `Acting` / `Refused`; variants documented on the enum) is the single-flight repair
   claim; it reads the decay state through `negative_state_in_generation`, so the
   generation is validated atomically with the state the claim rests on, and the
@@ -5235,8 +5294,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   a `field:` key is catalog-INDEPENDENT, so the barrier admits it from any
   generation -- this predicate is generation-TOLERANT for that key class by
   design, not generation-blind.
-  `record_canary_confirmation(key, claim, generation, status, features, now)` and
-  `record_canary_disproof(key, claim, generation)` are the canary's two persisting
+  `record_canary_confirmation(key, claim, admission, tier, status, features, now)` and
+  `record_canary_disproof(key, claim, admission)` are the canary's two persisting
   settlements, reusing the SAME guarded `observe_in_generation_with_observations`
   and `remove_keyed_in_generation` calls `commit` / `clear` make so a canary and
   a reactive settlement cannot diverge in what they record or remove. Neither
@@ -6952,9 +7011,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and called once from `serve.rs`; a reload needs none, since
   `carry_over_learned_from` attaches the outgoing installation
 - `src/server/probe_clear_ack.rs` -- `UsageProbeClearAck`, the daemon's
-  implementation of the router's `ProbeClearAcknowledgement`: submits a
-  re-check probe's `cleared` row through
-  `UsageHandle::admit_acknowledged_capability_event` and answers durable ONLY
+  implementation of the router's `ProbeClearAcknowledgement`: `admit_clear`
+  hands a re-check probe's `cleared` row to the writer synchronously through
+  `UsageHandle::admit_acknowledged_capability_event` (the router calls it under
+  its registry guard) and the returned future answers durable ONLY
   for `CapabilityEventWrite::is_durable()` -- a refused admission, a failed
   write, or a boundary- or purge-superseded row all keep the negative acting and
   the job retryable. The row is built by `usage_capture::probe_cleared_capability_row`
