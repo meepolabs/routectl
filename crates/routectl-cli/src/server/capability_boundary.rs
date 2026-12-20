@@ -1,68 +1,64 @@
-//! The capability replay boundary a revision-changing reload must commit.
+//! The capability replay boundary batch, and a test seam over the registry's
+//! cut/settle protocol.
 //!
-//! Unreachable from a reload while the capability revision stamps are frozen:
-//! no reload changes them, so none commits this boundary. The boot restate of
-//! a ledger whose tombstone carries another revision reuses `boundary_batch`.
+//! Production has one boundary writer: the boot restatement of a ledger whose
+//! newest tombstone carries another revision, which builds its batch with
+//! `boundary_batch`. A config reload never moves the boundary, because the
+//! capability revision stamps are frozen and both routers report the same
+//! ones. `admit_capability_boundary` and `AdmittedBoundary::settle` exist
+//! only under `cfg(test)`: they drive the public cut/settle protocol of
+//! [`routectl_router::LearnedCapabilityRegistry`] end to end, against a real
+//! writer, for tests that need a durable boundary taken over a live registry.
 //!
-//! # Why a reload has to WRITE to preserve state
+//! # Why moving the boundary has to WRITE to preserve state
 //!
 //! The cold-boot replayer reads only rows appended after the newest
 //! tombstone. So moving the boundary is not a neutral bookkeeping act: every
 //! row before the new tombstone becomes invisible to every later boot,
-//! whatever the replay predicate would have decided about it.
+//! whatever the replay predicate would have decided about it. Keeping the
+//! entries in memory is a half-measure: they act for the rest of the
+//! process's life and vanish at the next restart.
 //!
-//! That makes "carry the entries across the reload" a half-measure on its
-//! own. The in-memory registry keeps them, so they act for the rest of the
-//! process's life -- and then vanish at the next restart, when the replayer
-//! starts after a tombstone their original rows sit before. The
-//! symptom is a verdict that survives every reload and disappears at a restart
-//! weeks later: a warning that quietly stops appearing.
+//! The fix is to RE-APPEND them past the new boundary, as one batch:
 //!
-//! The fix is to RE-APPEND them past the new boundary. A reload that moves the
-//! boundary therefore commits one batch:
-//!
-//! 1. the new tombstone, stamped this reload's revision, then
-//! 2. a restatement of every carried entry.
+//! 1. the new tombstone, stamped the current revision, then
+//! 2. a `cleared` row per seed-clear marker, then
+//! 3. a restatement of every surviving entry.
 //!
 //! # Why the batch must be atomic and acknowledged
 //!
-//! The two halves are one indivisible fact. A committed tombstone whose
+//! The parts are one indivisible fact. A committed tombstone whose
 //! restatements were dropped is strictly WORSE than writing nothing: it
 //! evicts exactly the verdicts the batch existed to preserve. So the rows go
 //! through one transaction
 //! ([`routectl_usage::insert_capability_events_atomic`]), and the caller waits
-//! for the acknowledgement -- publishing a router whose verdicts the next boot
-//! cannot see is the failure being prevented, so the swap must not happen
-//! until the boundary is durable.
+//! for the acknowledgement before it installs anything on the strength of it.
 //!
 //! A restatement re-states an EXISTING fact, so each row is stamped from the
-//! entry's own `last_seen`, never from the reload instant: stamping "now"
-//! would silently extend every wire-shape verdict's life on every config
-//! reload, and a verdict could never lapse on a daemon that reloads
-//! regularly. For the same reason its provider kind is the kind the entry was
-//! WRITTEN under, never the replacement router's: a request still holding the
-//! outgoing router can write a lane after the carry-over, and stamping that
-//! entry with the new kind would have the next boot replay it as owned by an
-//! entry it never described.
-//!
-//! # Ownership at the boundary
-//!
-//! The owner sweep is deferred to the commit, because a refused or failed
-//! boundary leaves the previous router live and its entries must still be
-//! there. So the cut can see entries the replacement config does not own; it
-//! restates only the owned ones, and the commit arm sweeps the rest.
+//! entry's own `last_seen`, never from the instant the batch is built:
+//! stamping "now" would silently extend every wire-shape verdict's life on
+//! every boundary, and a verdict could never lapse. For the same reason its
+//! provider kind is the kind the entry was WRITTEN under, never the current
+//! router's.
 
+use routectl_router::{RecordedLearnedEntry, SeedClearMarker};
+use routectl_usage::CapabilityEvent;
+
+#[cfg(test)]
 use std::sync::Arc;
 
-use routectl_router::{LearnedCapabilityRegistry, RecordedLearnedEntry, Router, SeedClearMarker};
-use routectl_usage::{BatchCommit, BatchReceipt, CapabilityEvent, UsageHandle};
+#[cfg(test)]
+use routectl_router::{LearnedCapabilityRegistry, Router};
+#[cfg(test)]
+use routectl_usage::{BatchCommit, BatchReceipt, UsageHandle};
 
-/// The outcome of committing a reload's replay boundary.
+/// The outcome of committing a boundary through the test seam.
 ///
 /// `Failed` carries the underlying [`BatchCommit`] so the caller can log WHICH
 /// way it failed (an unavailable writer, a full channel, a DB fault) without
 /// re-deriving it. `Abandoned` is shutdown winning the race against the wait:
 /// no verdict on the write, and deliberately nothing published.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BoundaryOutcomeReport {
     /// The tombstone and every survivor restatement are durable, the
@@ -93,6 +89,7 @@ pub(super) enum BoundaryOutcomeReport {
 /// holding the registry lock across SQLite. The snapshot and the submission
 /// happen together under the registry guard; this value is what survives the
 /// guard's release.
+#[cfg(test)]
 pub(crate) struct AdmittedBoundary {
     batch_receipt: BatchReceipt,
     registry: Arc<LearnedCapabilityRegistry>,
@@ -111,8 +108,13 @@ pub(crate) struct AdmittedBoundary {
 /// attached it to the shared registry -- so the survivors read here are exactly
 /// the entries that must outlive the boundary.
 ///
+/// Only the entries `router` owns are restated; the owner sweep of the rest is
+/// deferred to a committed [`AdmittedBoundary::settle`], so a refused or
+/// failed boundary leaves every entry in place.
+///
 /// Nothing is mutated on failure: the generation does not move and no entry is
 /// pruned, so an admission refusal leaves the live state byte-identical.
+#[cfg(test)]
 pub(crate) fn admit_capability_boundary(
     usage: &UsageHandle,
     router: &Arc<Router>,
@@ -324,20 +326,18 @@ pub(crate) fn boundary_batch(
     batch
 }
 
+#[cfg(test)]
 impl AdmittedBoundary {
-    /// The generation this boundary will establish if it commits. Field
-    /// observations made after admission are stamped with it, so their events
-    /// sort after the boundary rather than being rejected by it.
-    /// Commit this boundary's transition, for tests that need a boundary to
-    /// SETTLE mid-request (the reload race the purge retry exists for).
-    ///
-    /// Production settles inside the reload pipeline, which owns the publication
-    /// ordering; this exposes only the registry half.
-    #[cfg(test)]
+    /// Commit only this boundary's registry transition, for tests that need a
+    /// boundary to SETTLE mid-request (the race the purge retry exists for),
+    /// without the writer wait [`Self::settle`] performs.
     pub(crate) fn commit_for_tests(&self) {
         let _ = self.registry.commit_boundary_transition(&self.receipt);
     }
 
+    /// The generation this boundary will establish if it commits. Field
+    /// observations made after admission are stamped with it, so their events
+    /// sort after the boundary rather than being rejected by it.
     pub(super) const fn pending_generation(&self) -> u64 {
         self.receipt.generation()
     }

@@ -395,13 +395,21 @@ async fn serve_inner(
     // One-shot warm of the learned-capability registry from the usage ledger,
     // on the owned `router` BEFORE it is wrapped in the ArcSwap and
     // bootstrap-only -- NOT on hot-reload, where `carry_over_learned_from`
-    // already carries or deliberately clears the live registry. Best-effort
-    // and fail-closed: a missing / unreadable ledger, an absent tombstone, or
-    // a revision mismatch replays nothing and enqueues one fresh tombstone
-    // (stamped this boot's revision) through the writer started just above.
+    // already carries or deliberately clears the live registry. Never fails
+    // boot. By the newest tombstone:
+    //  - a tombstone of this boot's revision replays the rows after it;
+    //  - a missing / unreadable ledger or no tombstone fails closed: nothing
+    //    replays, and one fresh tombstone stamped this boot's revision is
+    //    committed through the writer started just above;
+    //  - a tombstone of an older revision is restated: the rows after it are
+    //    read once, and the eligible verdicts and seed clears are committed
+    //    past a fresh tombstone in one acknowledged batch before they are
+    //    installed;
+    //  - a failed restatement (unreadable slice or refused batch) installs
+    //    nothing and keeps the old tombstone newest, so the next boot retries.
     //
     // The whole warm -- the synchronous ledger classify, the row read, and the
-    // fail-closed boundary write with its acknowledged wait -- is blocking, so
+    // boundary write with its acknowledged wait -- is blocking, so
     // it runs OFF the runtime and is awaited before anything serves. Left on a
     // worker it would stall every task sharing that thread for the duration of
     // a SQLite read plus a transaction, and the boundary wait would block a

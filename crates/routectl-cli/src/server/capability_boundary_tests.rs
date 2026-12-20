@@ -1,5 +1,9 @@
-//! Tests for the capability replay-boundary batch a revision-changing
-//! reload must commit before it publishes a replacement router.
+//! Tests for the capability replay-boundary batch and the cut/settle protocol
+//! it is committed through. Production builds the batch only at boot, to
+//! restate an older-revision ledger; no config reload moves the boundary while
+//! the revision stamps are frozen. The cases that take a boundary over a live
+//! registry drive the test-only `admit_capability_boundary` seam, which runs the
+//! registry's public cut/settle protocol against a real writer.
 //!
 //! These drive the REAL seams end to end -- a live `UsageWriter` over a real
 //! SQLite file, the production boundary batch, the shared ledger reader, and

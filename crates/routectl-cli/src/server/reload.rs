@@ -404,8 +404,8 @@ async fn run_reload_coordinator(
 
 /// Run one config reload and record its outcome on the daemon meta: an
 /// accepted reload advances the config, stamps the load, and recomputes
-/// activation; a rejected one records its class. An abandoned one records
-/// nothing.
+/// activation; a rejected one records its class. With no config path
+/// registered it records nothing.
 async fn apply_config_reload(
     ctx: &ReloadContext,
     current_config: &mut Arc<Config>,
@@ -641,15 +641,15 @@ async fn rebuild_router_for_seat_change(
 /// loader, rebuild the Router, and swap it in. Returns the new config on
 /// success so the coordinator diffs the next reload against it. A rejected
 /// reload warns, keeps the existing Router, and returns its
-/// [`ReloadFailure`] class; `Ok(None)` means no verdict (no config path, or
-/// shutdown abandoned the replay boundary).
+/// [`ReloadFailure`] class; `Ok(None)` means no verdict (no config path was
+/// registered).
 pub(super) async fn handle_config_reload(
     config_path: Option<&Path>,
     current_config: &Arc<Config>,
     secrets: Arc<dyn SecretStore>,
     router_swap: &Arc<ArcSwap<Router>>,
-    usage: &UsageHandle,
-    shutdown: &mut watch::Receiver<()>,
+    _usage: &UsageHandle,
+    _shutdown: &mut watch::Receiver<()>,
 ) -> Result<Option<Arc<Config>>, ReloadFailure> {
     let Some(path) = config_path else {
         tracing::debug!("config reload requested but no config path was registered; ignoring",);
@@ -692,66 +692,11 @@ pub(super) async fn handle_config_reload(
     new_router.carry_over_pool_state_from(&previous_router);
     new_router.carry_over_learned_from(&previous_router);
 
-    // A reload that advanced the capability revision stamps moves the replay
-    // boundary. Read both stamps before the swap (this coordinator is the sole
-    // writer, so the loaded Arc is the router being replaced).
-    let revision_changed = previous_router.catalog_version() != new_router.catalog_version()
-        || previous_router.overlay_revision() != new_router.overlay_revision();
-
-    // Moving the boundary makes every row before the new tombstone invisible
-    // to every later boot, so the carried verdicts must be re-appended past it
-    // BEFORE the replacement router is published -- otherwise they act for
-    // this process's life and vanish at the next restart.
-    //
-    // Three phases, in this order for a reason. The cut (snapshot + admit) runs
-    // under the registry guard so no observation can land between the two and
-    // be lost by both. The wait then runs with the guard RELEASED -- a lock is
-    // never held across SQLite. Only a committed batch advances the generation,
-    // runs the (no-op) catalog-scoped prune, and publishes; every failure leaves
-    // generation, registry and published Router untouched.
-    //
-    // Unreachable while the revision stamps are frozen: both routers report
-    // the same constants, so `revision_changed` is always false here.
-    if revision_changed {
-        let boundary_router = Arc::new(new_router);
-        let Ok(admitted) =
-            super::capability_boundary::admit_capability_boundary(usage, &boundary_router)
-        else {
-            tracing::warn!(
-                "config reload failed: capability replay boundary not admitted; \
-                 keeping previous router",
-            );
-            return Err(ReloadFailure::BoundaryNotAdmitted);
-        };
-        // Observations made from here on carry the PENDING generation, so their
-        // events sort after the boundary the writer is about to commit rather
-        // than being rejected as pre-boundary.
-        boundary_router.set_pending_registry_generation(admitted.pending_generation());
-        match admitted.settle(shutdown).await {
-            super::capability_boundary::BoundaryOutcomeReport::Committed { .. } => {}
-            super::capability_boundary::BoundaryOutcomeReport::Failed(reason) => {
-                tracing::warn!(
-                    reason = ?reason,
-                    "config reload failed: capability replay boundary not durable; \
-                     keeping previous router",
-                );
-                return Err(ReloadFailure::BoundaryNotDurable);
-            }
-            super::capability_boundary::BoundaryOutcomeReport::Abandoned => {
-                tracing::debug!("config reload abandoned at shutdown; keeping previous router",);
-                return Ok(None);
-            }
-        }
-        // Past every failure and abandonment return, so this is the commit
-        // point for the boundary-rebuilt router: only now may the carried
-        // gates and the account map, still shared with the live router, take
-        // the new tuning and placeholder marks.
-        boundary_router.commit_carried_state();
-        publish_router(router_swap, boundary_router);
-    } else {
-        new_router.commit_carried_state();
-        publish_router(router_swap, Arc::new(new_router));
-    }
+    // Past every failure return above, so this is the commit point: only now
+    // may the carried gates and the account map, still shared with the live
+    // router, take the new tuning and placeholder marks.
+    new_router.commit_carried_state();
+    publish_router(router_swap, Arc::new(new_router));
     // Only past the commit point: the candidate shares the live router's park
     // map from carry-over on, so lifting any earlier would lift the live parks
     // on a reload that is then rejected.
@@ -761,12 +706,6 @@ pub(super) async fn handle_config_reload(
             .lift_entry_credential_parks(&previous_router.config, &new_config),
         "config",
     );
-
-    // Stamp the replay boundary at the post-reload revision so negatives
-    // learned during the post-reload session sort after this tombstone and
-    // replay on the next boot. The revision-changed case already committed its
-    // boundary above (atomically, with the survivor restatements), so nothing
-    // remains to enqueue here.
 
     // The reduction and K-gated-emission master switches are the operator's
     // live kill switches for the dispatch-path minifier and for

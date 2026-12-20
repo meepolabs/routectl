@@ -2023,6 +2023,10 @@ async fn a_replacement_router_is_stamped_before_it_is_published() {
 /// stamp first, it checks that no copy EXISTS -- `reload.rs` performs no store
 /// of its own, so a future path cannot reintroduce an unstamped one without
 /// tripping this.
+///
+/// The two publication sites are attributed to the functions that own them, so
+/// a call moved into the wrong path (or dropped from one while another path
+/// gains a second) fails here rather than keeping the total right.
 #[test]
 fn every_reload_path_publishes_through_the_stamping_helper() {
     const RELOAD_SRC: &str = include_str!("reload.rs");
@@ -2036,9 +2040,17 @@ fn every_reload_path_publishes_through_the_stamping_helper() {
     );
     let calls = RELOAD_SRC.matches("publish_router(").count();
     assert_eq!(
-        calls, 3,
-        "expected the three publication sites to call the helper, found {calls}"
+        calls, 2,
+        "expected the two publication sites to call the helper, found {calls}"
     );
+    for owner in ["rebuild_router_for_seat_change", "handle_config_reload"] {
+        let body = top_level_fn_source(RELOAD_SRC, owner);
+        assert_eq!(
+            body.matches("publish_router(").count(),
+            1,
+            "`{owner}` must publish exactly once, through the stamping helper"
+        );
+    }
 
     // The helper delegates the ORDERING to the router, rather than sequencing a
     // stamp and a store itself.
@@ -2057,6 +2069,19 @@ fn every_reload_path_publishes_through_the_stamping_helper() {
         "the helper must publish through the router's callback protocol, which is \
          what owns the stamp-before-store ordering"
     );
+}
+
+/// The source of the top-level function `name`, from its `fn` keyword to the
+/// first column-zero closing brace after it (rustfmt's layout for an item).
+fn top_level_fn_source<'a>(src: &'a str, name: &str) -> &'a str {
+    let needle = format!("fn {name}(");
+    let start = src
+        .find(&needle)
+        .unwrap_or_else(|| panic!("`{name}` not found in reload.rs"));
+    let len = src[start..]
+        .find("\n}\n")
+        .unwrap_or_else(|| panic!("`{name}` has no closing brace"));
+    &src[start..start + len]
 }
 
 /// Simultaneous tick + shutdown: no provider call may START after the
