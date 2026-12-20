@@ -4,6 +4,32 @@
 // about the repair reads the body an upstream would receive.
 // An `include!`d FRAGMENT of `field_repair_tests.rs`.
 
+/// Mutation check: `>=` to `>` in `learned_ceiling_is_usable` -> red on the
+/// "at the floor" row.
+#[test]
+fn a_learned_ceiling_is_usable_exactly_where_ceiling_fit_calls_it_valid() {
+    // (name, ceiling, usable)
+    let rows = [
+        ("well below the floor", 1000, false),
+        ("one below the floor", 4095, false),
+        ("at the floor", 4096, true),
+        ("above the floor", 8192, true),
+        ("largest value", u32::MAX, true),
+    ];
+    for (name, ceiling, usable) in rows {
+        assert_eq!(
+            crate::learned_ceiling_is_usable(ceiling),
+            usable,
+            "{name}: usable"
+        );
+        assert_eq!(
+            super::ceiling_fit(1, ceiling) == super::CeilingFit::Invalid,
+            !usable,
+            "{name}: ceiling_fit agrees"
+        );
+    }
+}
+
 /// Mutation check: compare the ceiling with `0 <` in place of the floor in
 /// `FieldSurface::clamp_lowers` -> red on the rows one below the floor.
 #[test]

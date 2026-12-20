@@ -654,11 +654,18 @@ pub(super) enum CeilingFit {
     Above,
 }
 
+/// Whether a learned output ceiling names a limit routing acts on: the clamp,
+/// the chain filter and the registry read all ignore a smaller one.
+#[must_use]
+pub const fn learned_ceiling_is_usable(ceiling: u32) -> bool {
+    ceiling >= MIN_LEARNED_OUTPUT_CEILING
+}
+
 /// Compare `limit` with `ceiling`: the one rule both the clamp (which lowers
 /// only an [`CeilingFit::Above`] limit) and the chain filter (which keeps a
 /// target only for a [`CeilingFit::Within`] limit) apply.
 pub(super) const fn ceiling_fit(limit: u32, ceiling: u32) -> CeilingFit {
-    if ceiling < MIN_LEARNED_OUTPUT_CEILING {
+    if !learned_ceiling_is_usable(ceiling) {
         CeilingFit::Invalid
     } else if limit <= ceiling {
         CeilingFit::Within
@@ -696,7 +703,7 @@ pub(super) fn learned_output_ceiling(
         })
         .filter_map(|entry| match entry.value {
             Some(crate::field_verdict_value::VerdictValue::Ceiling(ceiling))
-                if ceiling >= MIN_LEARNED_OUTPUT_CEILING =>
+                if learned_ceiling_is_usable(ceiling) =>
             {
                 Some(ceiling)
             }

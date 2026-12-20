@@ -198,7 +198,7 @@ pub use router::{
     PlacementEvent, PlacementMoves, PlacementRecord, PlacementStatus, PolledUsageRejection,
     PoolEligibility, PoolPlacement, PreflightBlockedReason, ProbeClearAcknowledgement,
     ResolvedLearnedLane, ResponseCheck, Router, RouterOptions, SeatPlacement, StreamEvidence,
-    acting_field_verdicts, class_debits,
+    acting_field_verdicts, class_debits, learned_ceiling_is_usable,
 };
 pub use router::{AliasStep, AliasStepKind, alias_steps, resolve_alias_value};
 #[cfg(any(test, feature = "test-utils"))]
