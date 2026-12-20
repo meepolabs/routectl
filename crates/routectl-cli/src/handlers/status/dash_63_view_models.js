@@ -794,8 +794,9 @@
   var MODELS_SEED_WITHHOLD_WORDS = 'Withheld by default';
 
   // A learned output ceiling with routing authority reads as the limit it
-  // names. Whether routing acts on the value is the panel's `ceiling_usable`;
-  // the page never judges a value itself.
+  // names. Whether the stored value meets the router's usable floor is the
+  // panel's `ceiling_usable`, independent of the cell's action; the page
+  // never judges a value itself.
   var MODELS_AUTHORITATIVE = 'authoritative';
   var MODELS_ROUTE_AWAY = 'route_away';
   var MODELS_UNUSABLE_LIMIT = 'Unusable limit';
@@ -841,8 +842,10 @@
     return limit.isUsable ? groupedDigits(limit.tokens) + ' tokens' : MODELS_UNUSABLE_LIMIT;
   }
 
-  // Only `route_away` moves a request off the lane: a lapsed limit's
-  // `reprobe` still sends to the target, so it gets no fallback note.
+  // The fallback note shows only when the cell reports `route_away`, which
+  // demotes the target behind the chain's others without guaranteeing a
+  // request leaves it; a lapsed limit's `reprobe` keeps the target first, so
+  // it gets no note.
   function modelsLimitNote(limit, action) {
     if (action !== MODELS_ROUTE_AWAY) { return null; }
     return limit.isUsable ? 'May use fallback above ' + groupedDigits(limit.tokens) : MODELS_UNUSABLE_NOTE;

@@ -18,7 +18,7 @@ const LANE: &str = "p#up";
 
 /// A grounded field verdict key, spelled in pieces so the field prefix
 /// literal keeps its single owner.
-fn field_key(path: &str) -> String {
+pub(super) fn field_key(path: &str) -> String {
     let key = format!("{}{}{path}", "fie", "ld:");
     assert!(
         routectl_router::capability_key_is_field_verdict(&key),

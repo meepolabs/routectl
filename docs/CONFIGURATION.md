@@ -5812,7 +5812,10 @@ Two structured panels render after the sections:
   cleared-seed cells keep their verdict tokens. A mixed cell reads
   `mixed(<nickname>=<action>,...)`, each entry adding `[<word>]` when the
   verdicts differ, the word chosen as for a single cell without its source
-  tag (`mixed(first=none[suspected (1 observation) routing unaffected],second=allow[forced_supported])`).
+  tag (`mixed(first=none[suspected (1 observation) routing unaffected],second=allow[forced_supported])`);
+  a learned output ceiling's entry reads its limit, never `refused`, with
+  the fallback note only on `route_away`
+  (`first=route_away[limit 8,192 tokens may use fallback above 8,192]`).
   The grid ends each
   cell a learned entry backs in ` value=<token>` (`value=-` when there is
   none) and a stale verified cell in `(stale)`; its age and times are in the

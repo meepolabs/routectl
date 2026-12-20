@@ -9,12 +9,12 @@ use routectl_core::capability::{
     COMPUTER_USE, EvidenceSource, FailurePhase, PROMPT_CACHING, STRUCTURED_OUTPUT, SignalTier,
     THINKING, Verdict, WEB_SEARCH,
 };
-use routectl_router::{CapabilityMatrixPanel, LearnedRegistryEntry, MatrixCell};
+use routectl_router::{CapabilityMatrixPanel, LearnedRegistryEntry, MatrixCell, VerdictValue};
 use serde_json::{Value, json};
 
-use super::lane_matrix_tests::{available, cell, context, negative};
+use super::lane_matrix_tests::{ago, available, cell, context, negative};
 use super::matrix::build_capability_matrix_panel;
-use super::value_matrix_tests::present;
+use super::value_matrix_tests::{field_key, present};
 use super::*;
 use crate::commands::doctor_panels::cell_token;
 
@@ -114,7 +114,7 @@ fn wire(cell: &MatrixCell) -> Value {
 /// value on the wire, gains its evidence token, and leads its grid cell with
 /// its word; both suspicions say routing is unaffected.
 ///
-/// Mutation check: give the advisory arm of `cell_word` the pending word ->
+/// Mutation check: give the advisory arm of `signal_word` the pending word ->
 /// red at the advisory row.
 #[test]
 fn each_learned_state_carries_its_evidence_token_and_grid_word() {
@@ -235,15 +235,26 @@ fn shared_lane_forcing(cap: &str) -> Config {
     ))
 }
 
+/// An explicit learned output ceiling of `tokens` on [`LANE`].
+fn ceiling(tokens: u32, now: Instant) -> LearnedRegistryEntry {
+    LearnedRegistryEntry {
+        value: Some(VerdictValue::Ceiling(tokens)),
+        ..explicit(&field_key("max_tokens"), now)
+    }
+}
+
 /// A cell whose nicknames disagree lists each one with the same word a
 /// single-signal cell would lead with: a learned suspicion reads its
 /// evidence words and says routing is unaffected, a refusal reads
-/// `refused`, a positive `verified`. Each nickname entry carries its own
-/// evidence on the wire; the cell's verdict, action and evidence stay
-/// `mixed`, `mixed` and null.
+/// `refused`, a positive `verified`, and an output ceiling its limit, never
+/// `refused`, with the fallback note only on `route_away`. Each
+/// nickname entry carries its own evidence on the wire; the cell's verdict,
+/// action and evidence stay `mixed`, `mixed` and null.
 ///
-/// Mutation check: render `n.verdict` instead of `nickname_word(n)` in the
-/// mixed branch of `signal_token` -> red at every row.
+/// Mutation checks: render `n.verdict` instead of `nickname_word(n, cell)`
+/// in the mixed branch of `signal_token` -> red at every row; drop the
+/// ceiling branch from `nickname_word` -> red at every ceiling row; add the
+/// fallback note on any action -> red at the lapsed row.
 #[test]
 fn a_mixed_cell_names_each_nicknames_evidence_words() {
     // Arrange
@@ -253,14 +264,24 @@ fn a_mixed_cell_names_each_nicknames_evidence_words() {
         ("advisory", advisory(WEB_SEARCH, now)),
         ("explicit rejection", explicit(WEB_SEARCH, now)),
         ("verified", verified(WEB_SEARCH, now)),
+        ("usable ceiling 8192", ceiling(8_192, now)),
+        ("unusable ceiling 1000", ceiling(1_000, now)),
+        (
+            "lapsed ceiling 8192",
+            LearnedRegistryEntry {
+                expires_at: ago(now, Duration::from_secs(1)),
+                ..ceiling(8_192, now)
+            },
+        ),
     ];
 
     // Act
     let got: Vec<_> = rows
         .into_iter()
         .map(|(name, entry)| {
-            let panel = panel(shared_lane_forcing(WEB_SEARCH), vec![entry]);
-            let shown = cell(&panel, LANE, WEB_SEARCH);
+            let cap = entry.feature_key.clone();
+            let panel = panel(shared_lane_forcing(&cap), vec![entry]);
+            let shown = cell(&panel, LANE, &cap);
             let v = serde_json::to_value(shown).expect("cell serializes");
             let wire = json!([
                 v["verdict"],
@@ -296,6 +317,24 @@ fn a_mixed_cell_names_each_nicknames_evidence_words() {
             "verified",
             json!(["mixed", "allow", null, "verified", null]),
             "mixed(alpha=allow[verified],beta=allow[forced_supported]) value=-",
+        ),
+        (
+            "usable ceiling 8192",
+            json!(["mixed", "mixed", null, "authoritative", null]),
+            "mixed(alpha=route_away[limit 8,192 tokens may use fallback above 8,192],\
+             beta=allow[forced_supported]) value=ceiling:8192",
+        ),
+        (
+            "unusable ceiling 1000",
+            json!(["mixed", "mixed", null, "authoritative", null]),
+            "mixed(alpha=route_away[unusable limit may use fallback when a limit is sent],\
+             beta=allow[forced_supported]) value=ceiling:1000",
+        ),
+        (
+            "lapsed ceiling 8192",
+            json!(["mixed", "mixed", null, "authoritative", null]),
+            "mixed(alpha=reprobe[limit 8,192 tokens],beta=allow[forced_supported]) \
+             value=ceiling:8192",
         ),
     ];
     let want: Vec<_> = want

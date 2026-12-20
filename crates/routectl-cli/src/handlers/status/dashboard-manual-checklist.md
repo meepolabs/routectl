@@ -50,8 +50,8 @@ has not verified the failure that matters most.
   count per state not ok on the item with every such lane named by a cause
   line or under its count, each lane's capabilities one aligned row each,
   named by their plain label, a learned output limit as its grouped token
-  count or `Unusable limit` with its one fallback note only while an action
-  is taken, every learned row's one `Stored, not in use` note in place of
+  count or `Unusable limit` with its one fallback note only when the cell
+  reports `route_away`, every learned row's one `Stored, not in use` note in place of
   any other while learning is off and none on a row another tier decides,
   badge and Doctor counting raw lanes, one cause line per attention item,
   the muted section of models with no request in seven days and its
@@ -435,15 +435,17 @@ banner, no retry signal -- silently mislabeled data.
 - An output limit with routing authority reads as the limit. Seed an
   explicit `ceiling:8192` on one lane: its row is named `Output limit` and
   reads `8,192 tokens` (grouped digits, tabular figures), not `Refused`, and
-  is not marked; under it one note row reads `May use fallback above 8,192`.
+  is not marked; while its action is `route_away` (tooltip), one note row
+  under it reads `May use fallback above 8,192`.
   Seed `ceiling:4096` on another: it reads `4,096 tokens` with its note.
   Seed `ceiling:4095` on a third: it reads `Unusable limit`, with the note
   `May use fallback when a request sets a limit`, and 4095 is not shown as
   the visible limit anywhere on the pane; hovering the row, the tooltip
   still carries the raw stored `value ceiling:4095`. Let the usable and the
-  unusable entries lapse (a re-probe is due): each keeps `8,192 tokens` or
-  `Unusable limit` with no fallback note under it, since the next request
-  still goes to the lane, and the tooltip names `reprobe`. A ceiling seen once on an inferred signal reads `Suspected (1
+  unusable entries lapse (a re-probe is due): the tooltip names `reprobe`
+  in place of `route_away`, and each keeps `8,192 tokens` or `Unusable
+  limit` with no fallback note under it, since the note follows only a
+  `route_away` cell. A ceiling seen once on an inferred signal reads `Suspected (1
   observation)` with `Does not affect routing`, never a limit. A learned
   temperature drop reads `Temperature` beside `Refused`, with no note. A
   limit row never carries two notes. Check at 720 and 1440 px, light and

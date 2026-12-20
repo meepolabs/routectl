@@ -397,6 +397,35 @@ fn seed_suspicion_ledger(xdg: &Path, lane: &str, capability: &str, provider_kind
     }
 }
 
+/// Append one explicit live learned output ceiling of `tokens` on `lane` to
+/// a ledger [`seed_suspicion_ledger`] already opened with its tombstone.
+fn seed_ceiling_row(xdg: &Path, lane: &str, tokens: u32) {
+    let db = routectl_usage::open(routectl_dir(xdg).join("usage.db")).expect("open usage db");
+    let ts = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .expect("epoch ms fits i64");
+    let ceiling = routectl_usage::CapabilityEvent {
+        ts,
+        lane_key: lane.to_string(),
+        capability: ceiling_key(),
+        verdict: "broken".to_string(),
+        phase: "f1".to_string(),
+        source: "live".to_string(),
+        tier: "self-identifying".to_string(),
+        evidence_class: None,
+        upstream_token: Some(format!("ceiling:{tokens}")),
+        catalog_version: i64::from(routectl_router::FROZEN_CATALOG_VERSION),
+        overlay_revision: 0,
+        provider_kind: Some("openai-compat".to_string()),
+        vocab_version: Some(routectl_router::CURRENT_VOCAB_VERSION),
+    };
+    routectl_usage::insert_capability_event(db.conn(), &ceiling).expect("insert capability event");
+}
+
 /// The `doctor --json` matrix cell for `(lane, capability)`.
 fn matrix_cell(report: &serde_json::Value, lane: &str, capability: &str) -> serde_json::Value {
     let panel = &report["panels"]["capability_matrix"];
@@ -878,12 +907,14 @@ fn doctor_binary_renders_seeded_capability_matrix_and_leftover_files() {
 
 // ---------------------------------------------------------------------
 // A learned suspicion never reads as a refusal or as the cause of an action
-// in the real binary's grid: inside a cell whose nicknames disagree, and on a
-// beta flag the shipped seed withholds. The JSON tokens stay as they were.
+// in the real binary's grid, and a learned ceiling never reads as a refusal:
+// inside a cell whose nicknames disagree, and on a beta flag the shipped seed
+// withholds. The JSON tokens stay as they were.
 // ---------------------------------------------------------------------
 
-/// Two nicknames share one lane; only `second` force-supports `web_search`,
-/// over one live suspicion of it on the lane.
+/// Two nicknames share one lane; only `second` force-supports `web_search`
+/// (over one live suspicion of it on the lane) and the output limit key the
+/// test appends (over a learned ceiling).
 const SHARED_LANE_CONFIG_BODY: &str = "\
 [providers.local]
 format = \"openai-chat\"
@@ -900,17 +931,20 @@ provider = \"local\"
 upstream = \"m-a\"
 
 [capability.overrides.\"local:second\"]
-force_supported = [\"web_search\"]
-";
+force_supported = [\"web_search\", ";
 
 #[test]
-fn doctor_binary_words_a_suspicion_inside_a_mixed_nickname_cell() {
+fn doctor_binary_words_each_nickname_inside_a_mixed_cell() {
     // Arrange
     let xdg = tempfile::tempdir().unwrap();
     seed_suspicion_ledger(xdg.path(), "local#m-a", "web_search", "openai-compat");
+    seed_ceiling_row(xdg.path(), "local#m-a", 8_192);
     let config = write_config(
         xdg.path(),
-        &format!("version = {CURRENT}\n{SHARED_LANE_CONFIG_BODY}"),
+        &format!(
+            "version = {CURRENT}\n{SHARED_LANE_CONFIG_BODY}\"{}\"]\n",
+            ceiling_key()
+        ),
     );
 
     // Act
@@ -924,6 +958,14 @@ fn doctor_binary_words_a_suspicion_inside_a_mixed_nickname_cell() {
              second=allow[forced_supported])"
         ) && !human.stdout.contains("[broken]"),
         "the mixed cell words first's suspicion, never `broken`:\n{}",
+        human.context()
+    );
+    assert!(
+        human.stdout.contains(
+            "mixed(first=route_away[limit 8,192 tokens may use fallback above 8,192],\
+             second=allow[forced_supported]) value=ceiling:8192"
+        ) && !human.stdout.contains("[refused]"),
+        "the mixed cell words first's ceiling as its limit, never `refused`:\n{}",
         human.context()
     );
     let cell = matrix_cell(&parse_json(&json), "local#m-a", "web_search");

@@ -282,7 +282,8 @@ fn matrix_state_line(availability: &MatrixAvailability, source: MatrixSource) ->
 /// the floor). A cell whose nicknames disagree on the verdict or the action
 /// renders `mixed(nickname=action,...)` instead, because no single verdict
 /// describes it; each entry adds `[word]` when the verdicts differ, the word
-/// chosen and noted the same way. A cell a resident learned entry backs then
+/// chosen and noted the same way (a learned output ceiling's entry reads its
+/// limit, never `refused`). A cell a resident learned entry backs then
 /// ends in ` value=<token>` (`value=-` when the verdict writes none), the
 /// value being lane-wide. The precise age and timestamps live on the
 /// serialized DTO, not the compact human grid.
@@ -307,7 +308,7 @@ fn signal_token(cell: &MatrixCell) -> String {
             .iter()
             .map(|n| {
                 let verdict = if verdict_mixed {
-                    format!("[{}]", nickname_word(n))
+                    format!("[{}]", nickname_word(n, cell))
                 } else {
                     String::new()
                 };
@@ -334,8 +335,20 @@ fn signal_token(cell: &MatrixCell) -> String {
 
 /// One nickname's entry in a mixed cell: its word, and for a learned
 /// suspicion the same routing note a single-signal cell carries, without the
-/// source tags.
-fn nickname_word(n: &MatrixNicknameAction) -> String {
+/// source tags. A learned output ceiling with routing authority reads as its
+/// limit, with the fallback note while this nickname's action is
+/// `route_away`; the ceiling is the lane's, read off `cell`.
+fn nickname_word(n: &MatrixNicknameAction, cell: &MatrixCell) -> String {
+    if n.evidence == Some(EVIDENCE_AUTHORITATIVE)
+        && let (Some(tokens), Some(usable)) = (cell.ceiling, cell.ceiling_usable)
+    {
+        let (limit, fallback) = limit_words(tokens, usable);
+        return if n.action == ACTION_ROUTE_AWAY {
+            format!("{limit}{fallback}")
+        } else {
+            limit
+        };
+    }
     let (word, suspicion) = signal_word(n.evidence, n.layer, n.verdict);
     if !suspicion {
         return word.to_string();
@@ -354,18 +367,8 @@ fn nickname_word(n: &MatrixNicknameAction) -> String {
 /// unusable one. Any other action that is taken (a lapsed entry's
 /// `reprobe`) shows as `->action`, with no fallback note.
 fn limit_token(tokens: u32, usable: bool, source: &str, action: &str) -> String {
-    let limit = grouped(tokens);
-    let (mut token, fallback) = if usable {
-        (
-            format!("limit {limit} tokens[{source}]"),
-            format!(" may use fallback above {limit}"),
-        )
-    } else {
-        (
-            format!("unusable limit[{source}]"),
-            " may use fallback when a limit is sent".to_string(),
-        )
-    };
+    let (limit, fallback) = limit_words(tokens, usable);
+    let mut token = format!("{limit}[{source}]");
     if action == ACTION_ROUTE_AWAY {
         token.push_str(&fallback);
     } else if action != ACTION_NONE {
@@ -373,6 +376,24 @@ fn limit_token(tokens: u32, usable: bool, source: &str, action: &str) -> String 
         token.push_str(action);
     }
     token
+}
+
+/// A learned output ceiling's words, `limit <n> tokens` or `unusable limit`,
+/// and the fallback note, with its leading space, that follows them while
+/// the action is `route_away`.
+fn limit_words(tokens: u32, usable: bool) -> (String, String) {
+    if usable {
+        let limit = grouped(tokens);
+        (
+            format!("limit {limit} tokens"),
+            format!(" may use fallback above {limit}"),
+        )
+    } else {
+        (
+            "unusable limit".to_string(),
+            " may use fallback when a limit is sent".to_string(),
+        )
+    }
 }
 
 /// `n` in decimal with a comma between each group of three digits.

@@ -103,7 +103,7 @@ fn a_seeded_flag_is_a_seed_cell_on_a_bedrock_lane_with_no_ledger_row() {
 /// same lane still reads `refused`. Neither changes a wire token: the seed
 /// cell keeps verdict `broken` and carries no evidence.
 ///
-/// Mutation check: drop the seed arm from `cell_word` -> red at the seed row.
+/// Mutation check: drop the seed arm from `signal_word` -> red at the seed row.
 #[test]
 fn a_seed_withhold_reads_withheld_by_default_and_a_learned_refusal_reads_refused() {
     // Arrange

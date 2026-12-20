@@ -15,10 +15,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **Capability displays say how strong each learned fact is and what it does.** The Models pane and the
   `routectl doctor` grid read a learned capability by its evidence: `Suspected (1 observation)` and
   `Possibly ignored` (each with a visible note that routing is unaffected), `Refused` and `Verified`; a beta
-  flag the shipped Bedrock seed withholds reads `Withheld by default`, and a suspicion over it names that
-  default separately. A cell whose nicknames disagree words each nickname the same way. A learned output limit
-  reads in grouped digits (`8,192 tokens`), or `Unusable limit` for a stored value below the floor, with a
-  fallback note only while the target is routed away. Capability names are plain labels (`Output limit`,
+  flag the shipped Bedrock seed withholds reads `Withheld by default`. A learned output limit reads in grouped
+  digits (`8,192 tokens`), or `Unusable limit` for a stored value below the floor, never as a refusal, with a
+  fallback note only when the cell reports `route_away`. In `routectl doctor`, a suspicion over the seed's
+  withhold names that default separately, and a cell whose nicknames disagree words each nickname the same
+  way; Models shows such a cell as `Differs by nickname`. Capability names are plain labels (`Output limit`,
   `Web search`); the grid keeps the technical key in a second header row and Models keeps it in the tooltip.
   With learning off, learned rows in Models read `Stored, not in use`, and Doctor's `learning` warning now
   says stored entries are neither used nor updated while eligible requests can still be repaired after a
