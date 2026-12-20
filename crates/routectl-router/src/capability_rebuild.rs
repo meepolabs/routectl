@@ -206,9 +206,7 @@ pub trait CapabilityLedgerReader: Send + Sync {
 }
 
 /// Whether one event survives the replay boundary. The single pure owner of
-/// "which events survive": the rebuild loop is oblivious. `SkipRevision` is
-/// kept for a catalog-scoped straggler carrying a revision other than the
-/// boundary's, but no key is catalog-scoped, so it is never returned and every
+/// "which events survive": the rebuild loop is oblivious. Every
 /// post-tombstone event replays whatever revision it carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplayDecision {
@@ -216,26 +214,16 @@ pub enum ReplayDecision {
     /// At or before the tombstone rowid: this boot has already accounted for
     /// the event. Unconditional -- it applies to every key class.
     SkipBoundary,
-    /// Post-boundary, but the row's stamped revision is not this boundary's
-    /// and the row's fact is scoped to a catalog revision.
-    SkipRevision,
 }
 
-/// Pure replay-boundary rule. Skips rows at or before the tombstone rowid.
-///
-/// The rowid boundary is unconditional; the revision comparison applies only
-/// to catalog-scoped keys, and no key is catalog-scoped, so no row is skipped
-/// for the revision it carries.
-pub fn should_replay(event: &CapabilityEventRow, tombstone: &ReplayTombstone) -> ReplayDecision {
+/// Pure replay-boundary rule. Skips rows at or before the tombstone rowid;
+/// the stamped catalog and overlay revisions never decide.
+pub const fn should_replay(
+    event: &CapabilityEventRow,
+    tombstone: &ReplayTombstone,
+) -> ReplayDecision {
     if event.rowid <= tombstone.rowid {
         return ReplayDecision::SkipBoundary;
-    }
-    let revision_differs = event.catalog_version != tombstone.catalog_version
-        || event.overlay_revision != tombstone.overlay_revision;
-    if revision_differs
-        && crate::field_capability::capability_key_is_catalog_scoped(&event.capability)
-    {
-        return ReplayDecision::SkipRevision;
     }
     ReplayDecision::Replay
 }
@@ -261,9 +249,8 @@ pub struct CapabilityRebuildSummary {
     /// Events skipped because a token (source/verdict/tier/phase) was not
     /// recognized.
     pub skipped_unknown: usize,
-    /// Catalog-scoped events skipped because their stamped catalog / overlay
-    /// revision is not the replay boundary's. Always 0: no key is
-    /// catalog-scoped. Kept so the tally's field set is unchanged.
+    /// Always 0: no event is skipped for its stamped catalog / overlay
+    /// revision. Kept so the tally's field set is unchanged.
     pub skipped_revision: usize,
     /// Events skipped whole before decoding because their vocabulary version
     /// is unknown to this build or a vocabulary step retires one of their
@@ -388,9 +375,8 @@ pub fn rebuild_capabilities_with_values(
 
     let mut rows: Vec<CapabilityEventRow> = Vec::new();
     for row in reader.read_events() {
-        // The rowid boundary is checked on the raw row so a pre-boundary row in
-        // an unknown vocabulary stays uncounted bookkeeping; the revision check
-        // runs on the MAPPED row because it classifies the capability key.
+        // The boundary is checked on the raw row so a pre-boundary row in an
+        // unknown vocabulary stays uncounted bookkeeping.
         if should_replay(&row, &tombstone) == ReplayDecision::SkipBoundary {
             continue;
         }
@@ -424,11 +410,7 @@ pub fn rebuild_capabilities_with_values(
             summary.skipped_owner += 1;
             continue;
         }
-        match should_replay(&row, &tombstone) {
-            ReplayDecision::Replay => rows.push(row),
-            ReplayDecision::SkipRevision => summary.skipped_revision += 1,
-            ReplayDecision::SkipBoundary => {}
-        }
+        rows.push(row);
     }
     rows.sort_by_key(|row| row.rowid);
 
