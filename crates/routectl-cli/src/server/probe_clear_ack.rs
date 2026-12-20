@@ -23,6 +23,15 @@
 //! (while still refusing a probe-sourced field negative), so the negative this
 //! retracted stays retracted at the next boot.
 //!
+//! # Admission is the decision point
+//!
+//! The router decides a clear under its registry guard, at the moment the row is
+//! handed to the writer, so a disable published after that cannot strand a row
+//! already queued and one published before refuses the clear before anything is
+//! queued. `admit_clear` therefore does the writer's synchronous `try_send` and
+//! nothing else that could block; the wait for the commit is the returned future,
+//! which the router polls after releasing the guard.
+//!
 //! # Revision stamps come from the live router
 //!
 //! The installation is carried across every rebuild by
@@ -37,12 +46,14 @@
 //! Nothing here is installed by `Router::new`. A Router built outside the daemon's
 //! boot carries no installation, and the router reads that as NOT DURABLE.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwap;
 use routectl_router::router::CapabilityClearedEvent;
 use routectl_router::{ProbeClearAcknowledgement, Router};
-use routectl_usage::UsageHandle;
+use routectl_usage::{CapabilityEventReceipt, UsageHandle};
 
 use crate::handlers::usage_capture::{epoch_ms_now, probe_cleared_capability_row};
 
@@ -57,6 +68,32 @@ pub(super) struct UsageProbeClearAck {
 #[async_trait::async_trait]
 impl ProbeClearAcknowledgement for UsageProbeClearAck {
     async fn acknowledge_clear(&self, cleared: CapabilityClearedEvent) -> bool {
+        match self.admit(cleared) {
+            Some(receipt) => Self::durable(receipt).await,
+            None => false,
+        }
+    }
+
+    fn admit_clear(
+        &self,
+        cleared: CapabilityClearedEvent,
+    ) -> Option<Pin<Box<dyn Future<Output = bool> + Send + '_>>> {
+        let receipt = self.admit(cleared)?;
+        Some(Box::pin(Self::durable(receipt)))
+    }
+}
+
+impl UsageProbeClearAck {
+    /// An acknowledgement over `usage` reading revisions from `live`, for a test
+    /// that wraps the production one.
+    #[cfg(test)]
+    pub(super) const fn new_for_tests(usage: UsageHandle, live: Weak<ArcSwap<Router>>) -> Self {
+        Self { usage, live }
+    }
+
+    /// Hand the `cleared` row to the writer. Synchronous: the writer's
+    /// `try_send` either queues it or refuses it on the spot.
+    fn admit(&self, cleared: CapabilityClearedEvent) -> Option<CapabilityEventReceipt> {
         // A swap that is gone means the daemon is shutting down: nothing can be
         // published on the strength of this row, so it is not submitted at all.
         let Some((catalog_version, overlay_revision)) = self.live_revision() else {
@@ -64,7 +101,7 @@ impl ProbeClearAcknowledgement for UsageProbeClearAck {
                 "probe clear not submitted: the daemon's router is gone, so the \
                  negative stays as it is and the next boot's ledger replay restores it"
             );
-            return false;
+            return None;
         };
         let row = probe_cleared_capability_row(
             &cleared,
@@ -72,20 +109,24 @@ impl ProbeClearAcknowledgement for UsageProbeClearAck {
             catalog_version,
             overlay_revision,
         );
-        let receipt = match self.usage.admit_acknowledged_capability_event(
+        match self.usage.admit_acknowledged_capability_event(
             row,
             cleared.persistence_generation,
             cleared.incarnation,
         ) {
-            Ok(receipt) => receipt,
+            Ok(receipt) => Some(receipt),
             Err(refusal) => {
                 tracing::debug!(
                     outcome = refusal.as_str(),
                     "probe clear was not admitted; the negative stays acting"
                 );
-                return false;
+                None
             }
-        };
+        }
+    }
+
+    /// Wait for an admitted row's commit; `true` only when it is durable.
+    async fn durable(receipt: CapabilityEventReceipt) -> bool {
         let outcome = receipt.await_outcome().await;
         if !outcome.is_durable() {
             tracing::debug!(
@@ -95,9 +136,7 @@ impl ProbeClearAcknowledgement for UsageProbeClearAck {
         }
         outcome.is_durable()
     }
-}
 
-impl UsageProbeClearAck {
     /// The published router's `(catalog_version, overlay_revision)`, or `None`
     /// once the swap has been dropped.
     fn live_revision(&self) -> Option<(u32, u64)> {

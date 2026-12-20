@@ -529,6 +529,7 @@ const UNSTAMPED_TEACHING_CALLS: &[&str] = &[
     ".observe_accepted_beta_in_generation(",
     ".remove_keyed_in_generation(",
     ".record_probe_outcome_in_generation(",
+    ".refresh_field_verdict_at_incarnation(",
 ];
 
 /// The only production files that mint a learning admission. Each mints where
@@ -544,6 +545,7 @@ const ADMISSION_MINT_FILES: &[&str] = &[
     "routectl-router/src/router/field_repair_effort.rs",
     "routectl-router/src/router/learn_engine.rs",
     "routectl-router/src/router/mod.rs",
+    "routectl-router/src/router/probe_lifecycle.rs",
     "routectl-router/src/router/replay_repair.rs",
 ];
 

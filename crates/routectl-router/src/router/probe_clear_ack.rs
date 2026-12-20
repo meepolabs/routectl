@@ -25,9 +25,17 @@
 //! installs one leaves every disproved negative acting rather than clearing it
 //! in memory only.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use super::{CapabilityClearedEvent, Router};
+use crate::field_verdict::FieldVerdictKey;
+use crate::learned_capability::{FieldVerdictPresence, LearningAdmission, LearningClosed};
+
+/// The wait for an admitted clear's durability: resolves `true` only once the
+/// `cleared` row is on disk.
+pub(super) type ProbeClearDurability<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
 /// Persists a probe-settled clear and reports whether it is durable.
 ///
@@ -42,6 +50,29 @@ pub trait ProbeClearAcknowledgement: Send + Sync {
     /// returns it, and the negative keeps acting. The caller bounds the wait
     /// with its own timeout, which also reads as `false`.
     async fn acknowledge_clear(&self, cleared: CapabilityClearedEvent) -> bool;
+
+    /// Admit `cleared` to the writer and return the wait for its durability, or
+    /// `None` when the writer did not take it, so nothing will be written.
+    ///
+    /// Called with the registry's guard held: the clear is decided at the
+    /// moment the writer takes it, so a disable published afterwards cannot
+    /// stop a row already queued, and one published before refuses the clear
+    /// before anything is queued. An implementation therefore must not block,
+    /// await, or call back into the router or its registry here, and the
+    /// returned future must do its work only when polled; the caller polls it
+    /// after releasing the guard.
+    ///
+    /// The default admits by deferring to [`Self::acknowledge_clear`], whose
+    /// future does nothing until polled, so the decision point is the guard
+    /// and the write is submitted only afterwards. An implementation whose
+    /// writer admits synchronously should override this so that the writer
+    /// takes the row at the decision point itself.
+    fn admit_clear(
+        &self,
+        cleared: CapabilityClearedEvent,
+    ) -> Option<Pin<Box<dyn Future<Output = bool> + Send + '_>>> {
+        Some(self.acknowledge_clear(cleared))
+    }
 }
 
 impl Router {
@@ -68,18 +99,39 @@ impl Router {
         self.probe_clear_ack.as_ref()
     }
 
-    /// Submit `cleared` through the installed acknowledgement, bounded by
-    /// [`crate::probe_scheduler::PROBE_CLEAR_ACK_TIMEOUT`]. `false` with no
-    /// installation, on refusal, and on expiry.
-    pub(super) async fn acknowledge_probe_clear(&self, cleared: CapabilityClearedEvent) -> bool {
-        let Some(acknowledgement) = self.probe_clear_ack.as_ref() else {
-            return false;
-        };
-        tokio::time::timeout(
-            crate::probe_scheduler::PROBE_CLEAR_ACK_TIMEOUT,
-            acknowledgement.acknowledge_clear(cleared),
+    /// Decide `cleared` under `admission`: the learning lifetime check, the
+    /// check that `key` is still resident at the incarnation `cleared` names,
+    /// and the writer's admission of the row run under one registry guard.
+    /// Nothing here awaits.
+    ///
+    /// Reports what is resident, plus the durability wait when the writer took
+    /// the row. With no acknowledgement installed the writer takes nothing.
+    pub(super) fn admit_probe_clear(
+        &self,
+        admission: LearningAdmission,
+        key: &FieldVerdictKey,
+        cleared: CapabilityClearedEvent,
+    ) -> Result<(FieldVerdictPresence, Option<ProbeClearDurability<'_>>), LearningClosed> {
+        let incarnation = cleared.incarnation;
+        self.learned_capabilities.admit_field_verdict_clear(
+            admission,
+            key,
+            incarnation,
+            std::time::Instant::now(),
+            || {
+                self.probe_clear_ack
+                    .as_ref()
+                    .and_then(|acknowledgement| acknowledgement.admit_clear(cleared))
+            },
         )
-        .await
-        .unwrap_or(false)
+    }
+
+    /// Await an admitted clear's durability, bounded by
+    /// [`crate::probe_scheduler::PROBE_CLEAR_ACK_TIMEOUT`]. `false` on refusal
+    /// and on expiry.
+    pub(super) async fn await_probe_clear(durability: ProbeClearDurability<'_>) -> bool {
+        tokio::time::timeout(crate::probe_scheduler::PROBE_CLEAR_ACK_TIMEOUT, durability)
+            .await
+            .unwrap_or(false)
     }
 }

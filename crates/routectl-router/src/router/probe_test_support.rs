@@ -614,14 +614,29 @@ impl RecordingClearAck {
     }
 }
 
-#[async_trait::async_trait]
-impl super::ProbeClearAcknowledgement for RecordingClearAck {
-    async fn acknowledge_clear(&self, cleared: super::CapabilityClearedEvent) -> bool {
-        self.seen.lock().push(cleared);
-        match self.answer {
+impl RecordingClearAck {
+    async fn answer(answer: AckAnswer) -> bool {
+        match answer {
             AckAnswer::Durable => true,
             AckAnswer::Refused => false,
             AckAnswer::Silent => std::future::pending().await,
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl super::ProbeClearAcknowledgement for RecordingClearAck {
+    async fn acknowledge_clear(&self, cleared: super::CapabilityClearedEvent) -> bool {
+        self.seen.lock().push(cleared);
+        Self::answer(self.answer).await
+    }
+
+    /// Records the clear at admission, as a writer queues its row there.
+    fn admit_clear(
+        &self,
+        cleared: super::CapabilityClearedEvent,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>>> {
+        self.seen.lock().push(cleared);
+        Some(Box::pin(Self::answer(self.answer)))
     }
 }

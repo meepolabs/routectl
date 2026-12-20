@@ -22,7 +22,9 @@
 
 use super::Router;
 use crate::field_verdict::FieldVerdictKey;
-use crate::learned_capability::{FieldVerdictPresence, FieldVerdictStamp};
+use crate::learned_capability::{
+    FieldVerdictPresence, FieldVerdictStamp, LearningAdmission, LearningClosed,
+};
 #[cfg(test)]
 use crate::probe_scheduler::validator_plan;
 use crate::probe_scheduler::{
@@ -210,6 +212,9 @@ impl Router {
         // Read BEFORE the dial, so the answer is applied only to the version of
         // the negative the probe actually asked about.
         let asked = self.recheck_presence(lease.key()).stamp();
+        // The permission this probe's answer teaches under, taken before the
+        // dial: a disable published while the probe is out closes it.
+        let admission = self.probe_admission_at(self.registry_generation());
         let outcome = tokio::time::timeout(
             crate::probe_scheduler::PROBE_OPERATION_TIMEOUT,
             self.run_free_validator(lease.key(), lease.payload(), validator),
@@ -225,10 +230,11 @@ impl Router {
             // may not share would silently count nothing.
             Err(_elapsed) => ProbeSettlement::TimedOut,
             Ok(FreeValidatorOutcome::Settled) => {
-                self.settle_accepted_recheck(lease.key(), asked).await
+                self.settle_accepted_recheck(admission, lease.key(), asked)
+                    .await
             }
             Ok(FreeValidatorOutcome::FieldRejected { tier }) => {
-                self.settle_reconfirmed_recheck(lease.key(), asked, tier)
+                self.settle_reconfirmed_recheck(admission, lease.key(), asked, tier)
             }
             Ok(FreeValidatorOutcome::Transient) => ProbeSettlement::Retryable,
             // Neither of these spends a free step. A refused probe REQUEST is
@@ -419,8 +425,16 @@ impl Router {
     /// With nothing resident (purged while the probe was out) there is nothing
     /// to retract, so the job resolves without a clear; with the key unreadable
     /// (a purge holds its lease and may yet be abandoned) it retries.
+    ///
+    /// The clear is decided where the writer takes its row, under the same
+    /// guard as the learning lifetime check: once `admission` is closed by a
+    /// disable nothing is queued and the job retries (or settles stale, since
+    /// that publication retired it). A row the writer took before the disable
+    /// drains: its removal follows the durable acknowledgement regardless of
+    /// the lifetime, so memory ends where the ledger does.
     async fn settle_accepted_recheck(
         &self,
+        admission: LearningAdmission,
         key: &FieldVerdictKey,
         asked: Option<FieldVerdictStamp>,
     ) -> ProbeSettlement {
@@ -430,12 +444,7 @@ impl Router {
             FieldVerdictPresence::Unreadable => return ProbeSettlement::Retryable,
         };
         if asked.map(|asked| asked.incarnation) != Some(current.incarnation) {
-            tracing::debug!(
-                event = "probe_clear_stale",
-                capability_key = %key.capability_key(),
-                "re-check accepted, but the negative it asked about moved while \
-                 the probe was in flight; nothing cleared",
-            );
+            Self::note_recheck_moved(key);
             return ProbeSettlement::Retryable;
         }
         let cleared = super::CapabilityClearedEvent {
@@ -445,7 +454,30 @@ impl Router {
             capability_key: key.capability_key().to_string(),
             provider_kind: key.provider_kind().to_string(),
         };
-        if !self.acknowledge_probe_clear(cleared).await {
+        let durability = match self.admit_probe_clear(admission, key, cleared) {
+            Err(LearningClosed) => {
+                tracing::debug!(
+                    event = "probe_clear_learning_closed",
+                    capability_key = %key.capability_key(),
+                    "re-check accepted after learning was disabled; nothing cleared",
+                );
+                return ProbeSettlement::Retryable;
+            }
+            Ok((FieldVerdictPresence::Absent, _)) => return ProbeSettlement::Resolved,
+            Ok((FieldVerdictPresence::Unreadable, _)) => return ProbeSettlement::Retryable,
+            Ok((FieldVerdictPresence::Resident(now), _))
+                if now.incarnation != current.incarnation =>
+            {
+                Self::note_recheck_moved(key);
+                return ProbeSettlement::Retryable;
+            }
+            Ok((FieldVerdictPresence::Resident(_), admitted)) => admitted,
+        };
+        let durable = match durability {
+            Some(durability) => Self::await_probe_clear(durability).await,
+            None => false,
+        };
+        if !durable {
             self.probe_scheduler.note_clear_persistence_failure();
             tracing::debug!(
                 event = "probe_clear_not_durable",
@@ -475,24 +507,38 @@ impl Router {
         ProbeSettlement::Resolved
     }
 
+    fn note_recheck_moved(key: &FieldVerdictKey) {
+        tracing::debug!(
+            event = "probe_clear_stale",
+            capability_key = %key.capability_key(),
+            "re-check accepted, but the negative it asked about moved while \
+             the probe was in flight; nothing cleared",
+        );
+    }
+
     /// Settle a re-check whose rejection named the field under test: refresh
     /// the negative it asked about. The free step is spent -- the negative
     /// stands, and the plan has nothing further to ask this incarnation.
+    ///
+    /// A refresh is teaching with nothing to drain, so once a disable closed
+    /// `admission` it changes nothing and the job retries.
     fn settle_reconfirmed_recheck(
         &self,
+        admission: LearningAdmission,
         key: &FieldVerdictKey,
         asked: Option<FieldVerdictStamp>,
         tier: routectl_core::capability::SignalTier,
     ) -> ProbeSettlement {
         let refreshed = asked.is_some_and(|asked| {
             self.learned_capabilities
-                .refresh_field_verdict_at_incarnation(
-                    self.registry_generation(),
+                .refresh_field_verdict_admitted(
+                    admission,
                     key,
                     asked.incarnation,
                     tier,
                     Instant::now(),
                 )
+                .unwrap_or(false)
         });
         if refreshed {
             ProbeSettlement::SpentFreeStep

@@ -257,6 +257,14 @@ mod field_repair_learning_switch_restart_tests;
 mod learning_disable_settlement_tests;
 
 #[cfg(test)]
+#[path = "learning_disable_recheck_tests.rs"]
+mod learning_disable_recheck_tests;
+
+#[cfg(test)]
+#[path = "learning_disable_confirmation_tests.rs"]
+mod learning_disable_confirmation_tests;
+
+#[cfg(test)]
 #[path = "capability_positive_window_tests.rs"]
 mod capability_positive_window_tests;
 
