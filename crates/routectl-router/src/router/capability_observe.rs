@@ -177,7 +177,12 @@ pub struct EvidenceScope {
     request_features: Vec<String>,
     detector_context: DetectorContext,
     untranslated: UntranslatedCapabilities,
-    generation: u64,
+    /// The learning permission minted by the Router that ran the attempt, when
+    /// the scope was taken. A scope settled through a different Router (the
+    /// stream path reads the one published at the stream's end) still teaches
+    /// only under this stamp, so a publication that disabled learning in
+    /// between refuses it even if learning is on again by then.
+    admission: crate::learned_capability::LearningAdmission,
 }
 
 /// How much response evidence a reader may admit.
@@ -211,9 +216,10 @@ impl Router {
         target: &DispatchTarget,
         untranslated: &UntranslatedCapabilities,
     ) -> Option<EvidenceScope> {
-        if !self.config.capability.enabled || target.use_forwarded_credential {
+        if target.use_forwarded_credential {
             return None;
         }
+        let admission = self.learning_admission()?;
         let provider_kind = target.provider_kind?;
         let table = self.field_repair_table();
         let request_features = super::field_repair::request_feature_keys(table, req);
@@ -231,7 +237,7 @@ impl Router {
             request_features,
             detector_context,
             untranslated: untranslated.clone(),
-            generation: self.registry_generation(),
+            admission,
         })
     }
 
@@ -361,7 +367,7 @@ impl Router {
         let acting = match obs.direction {
             ObservationDirection::Verified => {
                 let outcome = self.observe_verified_capability_in(
-                    scope.generation,
+                    scope.admission,
                     LearnKey {
                         state_key: learned_key,
                         feature_key_raw: obs.capability_key,
@@ -376,11 +382,11 @@ impl Router {
                     now,
                 );
                 match outcome {
-                    GenerationOutcome::Applied {
+                    Ok(GenerationOutcome::Applied {
                         value: value @ (PositiveOutcome::Recorded | PositiveOutcome::Refreshed),
                         generation,
                         incarnation,
-                    } => {
+                    }) => {
                         self.metrics.incr_verified_working();
                         // Only a verdict transition produces an event. A
                         // same-verdict refresh restates nothing a warm rebuild
@@ -390,14 +396,15 @@ impl Router {
                         (value == PositiveOutcome::Recorded).then_some((generation, incarnation))
                     }
                     // Suppressed by a negative, refused as stale, refused by
-                    // a purge lease, or refused for the field namespace: no
-                    // metric, no event.
+                    // a purge lease, refused for the field namespace, or
+                    // refused because learning was disabled after the scope
+                    // was taken: no metric, no event.
                     _ => None,
                 }
             }
             ObservationDirection::SuspectAbsence => {
                 let outcome = self.observe_learned_capability_in(
-                    scope.generation,
+                    scope.admission,
                     LearnKey {
                         state_key: learned_key,
                         feature_key_raw: obs.capability_key,
@@ -414,11 +421,11 @@ impl Router {
                     now,
                 );
                 match outcome {
-                    GenerationOutcome::Applied {
+                    Ok(GenerationOutcome::Applied {
                         value: ObserveOutcome::Acting,
                         generation,
                         incarnation,
-                    } => {
+                    }) => {
                         self.metrics.incr_f3_suspect();
                         Some((generation, incarnation))
                     }

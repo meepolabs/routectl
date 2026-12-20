@@ -461,6 +461,7 @@ impl Router {
             now,
         );
         if let BetaLaneReading::ProbeAdmitted { .. } = reading {
+            let admission = self.probe_admission_at(generation);
             self.metrics.incr_probe_attempts();
             let normalized = normalize_capability_key(feature, provider_kind);
             if probe_bypasses_a_strip(ctx, cell) {
@@ -478,7 +479,7 @@ impl Router {
                 feature: normalized,
                 provider_kind,
                 // From the read that granted it, not a later sample.
-                generation,
+                admission,
             });
         }
         LearnedInput::from_reading(reading)

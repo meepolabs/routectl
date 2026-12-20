@@ -320,8 +320,9 @@ pub(super) struct CanaryPlan<'a> {
     surface: FieldSurface,
     /// The generation the ELIGIBILITY decision was validated under, carried so
     /// a settlement presents the same token rather than re-reading one a
-    /// boundary may have moved in the meantime.
-    generation: u64,
+    /// boundary may have moved in the meantime, with the learning lifetime the
+    /// canary was claimed in.
+    admission: crate::learned_capability::LearningAdmission,
     /// The tier of the verdict under test, from the same authorization read. A
     /// confirmation re-observes at this tier: the canary's own rejection says
     /// nothing about how the verdict was first attributed, so it must neither
@@ -345,7 +346,7 @@ impl std::fmt::Debug for CanaryPlan<'_> {
         // upstream text.
         f.debug_struct("CanaryPlan")
             .field("capability_key", &self.key.capability_key())
-            .field("generation", &self.generation)
+            .field("generation", &self.admission.generation())
             .finish_non_exhaustive()
     }
 }
@@ -423,7 +424,7 @@ impl CanaryPlan<'_> {
         registry.record_canary_confirmation(
             &self.key,
             claim,
-            self.generation,
+            self.admission,
             self.tier,
             upstream_status,
             request_features,
@@ -453,7 +454,7 @@ impl CanaryPlan<'_> {
         registry: &crate::field_verdict::FieldVerdictRegistry,
     ) -> Option<CapabilityClearedEvent> {
         let claim = self.claim.take()?;
-        registry.record_canary_disproof(&self.key, claim, self.generation)
+        registry.record_canary_disproof(&self.key, claim, self.admission)
     }
 }
 
@@ -837,6 +838,9 @@ impl Router {
         authorization: PreflightAuthorization,
         generation: u64,
     ) -> Result<FieldVerdictKey, Box<CanaryPlan<'_>>> {
+        let Some(admission) = self.learning_admission_at(generation) else {
+            return Ok(key);
+        };
         let canaries = self.field_verdicts().canaries();
         // The incarnation comes from the caller's ONE authorization read, never
         // from a fresh snapshot: a claim and its later settlement must carry the
@@ -851,7 +855,7 @@ impl Router {
                 claim: Some(claim),
                 key,
                 surface: row.surface,
-                generation,
+                admission,
                 tier: authorization.tier,
             }));
         }

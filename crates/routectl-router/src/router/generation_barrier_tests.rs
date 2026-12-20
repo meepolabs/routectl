@@ -515,3 +515,147 @@ fn the_ungated_api_scan_matches_the_spellings_it_bans() {
         );
     }
 }
+
+// ---- learning admission census ---------------------------------------------
+
+/// The generation-only teaching doors. Production teaches through the stamped
+/// doors instead, so a learning lifetime closed by a disable publication is
+/// checked on every write; these stay public for compatibility only.
+const UNSTAMPED_TEACHING_CALLS: &[&str] = &[
+    ".observe_in_generation(",
+    ".observe_in_generation_with_observations(",
+    ".observe_field_verdict_in_generation(",
+    ".observe_positive_in_generation(",
+    ".observe_accepted_beta_in_generation(",
+    ".remove_keyed_in_generation(",
+    ".record_probe_outcome_in_generation(",
+];
+
+/// The only production files that mint a learning admission. Each mints where
+/// work is admitted; a settlement path (the stream settle reads the live
+/// router) appearing here would mint from the wrong router.
+const ADMISSION_MINT_FILES: &[&str] = &[
+    "routectl-router/src/router/beta_withhold.rs",
+    "routectl-router/src/router/capability_learn.rs",
+    "routectl-router/src/router/capability_observe.rs",
+    "routectl-router/src/router/feature_filter.rs",
+    "routectl-router/src/router/field_preflight.rs",
+    "routectl-router/src/router/field_repair.rs",
+    "routectl-router/src/router/field_repair_effort.rs",
+    "routectl-router/src/router/mod.rs",
+    "routectl-router/src/router/replay_repair.rs",
+];
+
+const ADMISSION_MINT_CALLS: &[&str] = &[
+    ".learning_admission(",
+    ".learning_admission_at(",
+    ".probe_admission_at(",
+];
+
+/// Every production Rust source under the router and CLI crates, as
+/// (path relative to `crates/`, contents). Test sidecars and test-support
+/// files are left out; inline test modules are scanned with their file.
+fn production_sources() -> Vec<(String, String)> {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crate sits under crates/")
+        .to_path_buf();
+    let mut out = Vec::new();
+    let mut stack = vec![
+        crates.join("routectl-router/src"),
+        crates.join("routectl-cli/src"),
+    ];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("readable source dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if path.extension().and_then(|e| e.to_str()) != Some("rs")
+                || name.ends_with("_tests.rs")
+                || name.contains("test_support")
+            {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(&crates)
+                .expect("under crates/")
+                .to_string_lossy()
+                .into_owned();
+            out.push((
+                rel,
+                std::fs::read_to_string(&path).expect("readable source"),
+            ));
+        }
+    }
+    out
+}
+
+/// Findings for `needles` in `src`, one per hit.
+fn scan_for(label: &str, src: &str, needles: &[&str]) -> Vec<String> {
+    needles
+        .iter()
+        .filter_map(|needle| {
+            src.find(needle)
+                .map(|at| format!("{label}:{} calls {needle}", src[..at].lines().count()))
+        })
+        .collect()
+}
+
+#[test]
+fn no_production_code_teaches_through_an_unstamped_door() {
+    let sources = production_sources();
+    assert!(
+        sources.iter().any(|(p, _)| p.starts_with("routectl-cli/"))
+            && sources
+                .iter()
+                .any(|(p, _)| p.ends_with("router/learn_settle.rs")),
+        "premise: both crates were walked",
+    );
+
+    let findings: Vec<String> = sources
+        .iter()
+        .flat_map(|(path, src)| scan_for(path, src, UNSTAMPED_TEACHING_CALLS))
+        .collect();
+
+    assert!(
+        findings.is_empty(),
+        "production code must teach through a door that takes a LearningAdmission; \
+         found: {findings:?}",
+    );
+}
+
+#[test]
+fn learning_admissions_are_minted_only_at_admission_sites() {
+    let sources = production_sources();
+
+    let minting: Vec<String> = sources
+        .iter()
+        .filter(|(_, src)| !scan_for("", src, ADMISSION_MINT_CALLS).is_empty())
+        .map(|(path, _)| path.clone())
+        .collect();
+    let mut minting = minting;
+    minting.sort();
+
+    assert_eq!(
+        minting, ADMISSION_MINT_FILES,
+        "files that mint a learning admission"
+    );
+}
+
+/// REJECT control for both scans: each needle is found in a call it names, and
+/// the stamped spelling of a door is not mistaken for the unstamped one.
+#[test]
+fn the_admission_scans_match_the_spellings_they_ban() {
+    for needle in UNSTAMPED_TEACHING_CALLS.iter().chain(ADMISSION_MINT_CALLS) {
+        let sample = format!("x{needle}a)");
+        assert_eq!(scan_for("f.rs", &sample, &[needle]).len(), 1, "{needle}");
+    }
+    let stamped = "reg.observe_admitted(a, k, e, n); reg.remove_keyed_admitted(a, s, f, p);";
+    assert!(
+        scan_for("f.rs", stamped, UNSTAMPED_TEACHING_CALLS).is_empty(),
+        "a stamped door is not flagged",
+    );
+}

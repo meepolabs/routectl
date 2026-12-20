@@ -361,6 +361,12 @@ pub struct Router {
     /// observations must be stamped with the PENDING generation so their events
     /// sort after the boundary rather than being rejected as pre-boundary.
     registry_generation: std::sync::atomic::AtomicU64,
+    /// The learning admission lifetime this Router was published at: what every
+    /// [`LearningAdmission`](crate::learned_capability::LearningAdmission) it
+    /// mints carries. Copied from the shared registry at construction and
+    /// carry-over, and set again at publication, where publishing a Router with
+    /// learning disabled closes the lifetime before storing it.
+    learning_lifetime: std::sync::atomic::AtomicU64,
     /// Envelope-field verdict lifecycle over the SAME `learned_capabilities`
     /// registry: per-identity single-flight admission, the loopback mint
     /// suppression, and the two-phase learn the reactive field-repair arm
@@ -2129,6 +2135,9 @@ impl Router {
             registry_generation: std::sync::atomic::AtomicU64::new(
                 learned_capabilities.generation(),
             ),
+            learning_lifetime: std::sync::atomic::AtomicU64::new(
+                learned_capabilities.learning_lifetime(),
+            ),
             learned_capabilities,
             learned_replay,
             field_verdicts,
@@ -2861,6 +2870,8 @@ impl Router {
         self.probe_clear_ack = previous.probe_clear_acknowledgement().cloned();
         self.registry_generation =
             std::sync::atomic::AtomicU64::new(self.learned_capabilities.generation());
+        self.learning_lifetime =
+            std::sync::atomic::AtomicU64::new(self.learned_capabilities.learning_lifetime());
         if catalog_changed || overlay_changed {
             // Unreachable while the revision stamps are frozen.
             //
@@ -2916,6 +2927,62 @@ impl Router {
     pub fn registry_generation(&self) -> u64 {
         self.registry_generation
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The permission work admitted on this Router carries to teach the shared
+    /// registry, or `None` when this Router's learning is disabled.
+    ///
+    /// Mint it where the work is admitted and carry it to where it settles. The
+    /// lifetime is the one this Router was published at, so a successful
+    /// publication that disabled learning refuses it from then on, including
+    /// after learning is enabled again.
+    pub(crate) fn learning_admission(
+        &self,
+    ) -> Option<crate::learned_capability::LearningAdmission> {
+        self.config.capability.enabled.then(|| {
+            crate::learned_capability::LearningAdmission::new(
+                self.registry_generation(),
+                self.learning_lifetime
+                    .load(std::sync::atomic::Ordering::Acquire),
+            )
+        })
+    }
+
+    /// [`Self::learning_admission`] presenting `generation`, for an admission
+    /// whose generation was read under the guard that granted it.
+    pub(crate) fn learning_admission_at(
+        &self,
+        generation: u64,
+    ) -> Option<crate::learned_capability::LearningAdmission> {
+        self.learning_admission().map(|admission| {
+            crate::learned_capability::LearningAdmission::new(generation, admission.lifetime())
+        })
+    }
+
+    /// The admission a re-probe granted under `generation` settles with.
+    ///
+    /// A probe is granted only by a learned reading, which a disabled Router
+    /// never takes. Should one be granted anyway, its admission names no
+    /// lifetime that is ever current, so its settlement only releases the slot.
+    pub(super) fn probe_admission_at(
+        &self,
+        generation: u64,
+    ) -> crate::learned_capability::LearningAdmission {
+        self.learning_admission_at(generation)
+            .unwrap_or_else(|| crate::learned_capability::LearningAdmission::closed(generation))
+    }
+
+    /// Set the learning lifetime this Router mints with at publication: close
+    /// the registry's current one when this Router has learning disabled,
+    /// otherwise adopt it. Synchronous and takes only registry locks.
+    pub(super) fn stamp_learning_lifetime_for_publication(&self) {
+        let lifetime = if self.config.capability.enabled {
+            self.learned_capabilities.learning_lifetime()
+        } else {
+            self.learned_capabilities.close_learning_lifetime()
+        };
+        self.learning_lifetime
+            .store(lifetime, std::sync::atomic::Ordering::Release);
     }
 
     /// Stamp subsequent registry operations with `generation`.
@@ -3480,6 +3547,10 @@ mod probe_attribution_parity_tests;
 #[cfg(test)]
 #[path = "generation_barrier_tests.rs"]
 mod generation_barrier_tests;
+
+#[cfg(test)]
+#[path = "learning_admission_tests.rs"]
+mod learning_admission_tests;
 
 #[cfg(test)]
 #[path = "tests.rs"]

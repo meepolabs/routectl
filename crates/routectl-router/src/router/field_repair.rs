@@ -1928,7 +1928,8 @@ impl Router {
         now: Instant,
         preflighted: &[FieldVerdictKey],
     ) -> Option<FieldRepairPlan<'a>> {
-        let mode = if self.config.capability.enabled {
+        let admission = self.learning_admission();
+        let mode = if admission.is_some() {
             mode
         } else {
             FieldSettlementMode::NonSettling
@@ -1981,7 +1982,6 @@ impl Router {
         let table = self
             .field_repair_table()
             .for_lane(provider_kind, Some(lane.egress));
-        let generation = self.registry_generation();
         let candidates: Vec<FieldRepairCandidate<'a>> = present_rows(table, attempt_req)
             .filter_map(|row| {
                 // A NON-SETTLING walk admits the row guardless: it repairs for
@@ -1990,15 +1990,18 @@ impl Router {
                 // reads no resident verdict, and is structurally unable to
                 // mint or clear -- the guard it would need does not exist on
                 // its candidate.
-                if mode == FieldSettlementMode::NonSettling {
+                let Some(admission) = admission.filter(|_| mode == FieldSettlementMode::Settling)
+                else {
                     return Some(FieldRepairCandidate::unsettled(row));
-                }
+                };
                 let key =
                     FieldVerdictKey::new(target.learned_lane.as_ref()?, row.path, provider_kind)?;
-                match self
-                    .field_verdicts()
-                    .admit_provisional(&key, &lane.base_url, generation, now)
-                {
+                match self.field_verdicts().admit_provisional_as(
+                    &key,
+                    &lane.base_url,
+                    admission,
+                    now,
+                ) {
                     FieldAdmission::Admitted(guard) => {
                         Some(FieldRepairCandidate::admitted(row, key, guard))
                     }
@@ -2023,15 +2026,17 @@ impl Router {
         if candidates.is_empty() && !field_repair_step::carries_unmodeled_members(attempt_req) {
             return None;
         }
-        let reclaim = match (mode, target.learned_lane.as_ref()) {
-            (FieldSettlementMode::Settling, Some(learned_lane)) => Some(GuardAdmission {
-                registry: self.field_verdicts(),
-                lane: learned_lane.clone(),
-                provider_kind,
-                base_url: lane.base_url,
-                generation,
-                exits: &self.metrics.field_chain_steps,
-            }),
+        let reclaim = match (mode, admission, target.learned_lane.as_ref()) {
+            (FieldSettlementMode::Settling, Some(admission), Some(learned_lane)) => {
+                Some(GuardAdmission {
+                    registry: self.field_verdicts(),
+                    lane: learned_lane.clone(),
+                    provider_kind,
+                    base_url: lane.base_url,
+                    admission,
+                    exits: &self.metrics.field_chain_steps,
+                })
+            }
             _ => None,
         };
         Some(FieldRepairPlan::admitted(

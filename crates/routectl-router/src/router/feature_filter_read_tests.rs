@@ -152,7 +152,7 @@ fn a_lapsed_negative_admits_once_under_the_generation_its_read_saw() {
     assert_eq!(verdict, None);
     assert!(strip_keys.is_empty(), "an admitted probe is never stripped");
     assert_eq!(admissions.len(), 1);
-    assert_eq!(admissions[0].generation, receipt.generation());
+    assert_eq!(admissions[0].admission.generation(), receipt.generation());
     assert_eq!(admissions[0].learned_key, lane_of("nick"));
 }
 

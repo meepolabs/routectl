@@ -64,14 +64,15 @@ fn registry_with_claimed_probe() -> (Arc<LearnedCapabilityRegistry>, Instant) {
     (reg, t_probe)
 }
 
-/// An admission granted under `generation`.
+/// An admission granted under `generation`, in a fresh registry's first
+/// learning lifetime.
 fn admission_at(generation: u64) -> ProbeAdmission {
     ProbeAdmission {
         state_key: "nick".to_string(),
         learned_key: "nick".to_string(),
         feature: probe_key(),
         provider_kind: PROVIDER,
-        generation,
+        admission: crate::learned_capability::LearningAdmission::new(generation, 1),
     }
 }
 

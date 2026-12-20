@@ -252,12 +252,30 @@ impl ReplayLearnRegistry {
     ///
     /// A lapsed negative is admissible: exactly one caller gets the guard
     /// and re-verifies the pair against live upstream behavior.
+    #[cfg(test)]
     pub fn admit_provisional(
         &self,
         key: &ReplayLearnKey,
         generation: u64,
         now: Instant,
     ) -> ReplayAdmission<'_> {
+        let admission = crate::learned_capability::LearningAdmission::new(
+            generation,
+            self.learned.learning_lifetime(),
+        );
+        self.admit_provisional_as(key, admission, now)
+    }
+
+    /// Claim the single-flight carry slot for `key` under `admission`, the
+    /// permission the admitting Router minted. Its settlement teaches only
+    /// while that admission's learning lifetime is current.
+    pub(crate) fn admit_provisional_as(
+        &self,
+        key: &ReplayLearnKey,
+        admission: crate::learned_capability::LearningAdmission,
+        now: Instant,
+    ) -> ReplayAdmission<'_> {
+        let generation = admission.generation();
         // The claim is taken under the in-flight lock together with the
         // decay read, so two callers racing an unknown pair cannot both
         // observe "absent" and both carry.
@@ -280,7 +298,10 @@ impl ReplayLearnRegistry {
                     registry: self,
                     key: key.clone(),
                     settled: false,
-                    generation: admitted_generation,
+                    admission: crate::learned_capability::LearningAdmission::new(
+                        admitted_generation,
+                        admission.lifetime(),
+                    ),
                 })
             }
         }
@@ -359,7 +380,11 @@ pub struct ReplayProbeGuard<'a> {
     /// in-flight slot is still released either way: it is request-local
     /// coordination, shared across facade rebuilds, and leaking it would latch
     /// the pair forever.
-    generation: u64,
+    ///
+    /// The admission also carries the learning lifetime the carry was admitted
+    /// in: once a publication that disabled learning closes it, neither
+    /// settlement teaches, even after learning is enabled again.
+    admission: crate::learned_capability::LearningAdmission,
 }
 
 impl ReplayProbeGuard<'_> {
@@ -399,27 +424,35 @@ impl ReplayProbeGuard<'_> {
         // rather than a second, unguarded `snapshot()` call after the guard
         // releases -- a concurrent purge or sibling mutation between those two
         // calls could otherwise report a count this mutation never produced.
-        let observed = self
-            .registry
-            .learned
-            .observe_in_generation_with_observations(
-                self.generation,
-                crate::learned_capability::LearnKey {
-                    state_key: key.lane_key(),
-                    feature_key_raw: &key.capability_key,
-                    provider_kind: &key.provider_kind,
-                },
-                crate::learned_capability::NegativeEvidence {
-                    tier: SignalTier::SelfIdentifying,
-                    phase: FailurePhase::F1,
-                    source: EvidenceSource::Live,
-                    // A `broken` verdict carries no evidence class (only the
-                    // positive-detection verdicts do), matching what the ledger
-                    // persists for this shape.
-                    evidence_class: None,
-                },
-                now,
+        let observed = self.registry.learned.observe_counted_admitted(
+            self.admission,
+            crate::learned_capability::LearnKey {
+                state_key: key.lane_key(),
+                feature_key_raw: &key.capability_key,
+                provider_kind: &key.provider_kind,
+            },
+            crate::learned_capability::NegativeEvidence {
+                tier: SignalTier::SelfIdentifying,
+                phase: FailurePhase::F1,
+                source: EvidenceSource::Live,
+                // A `broken` verdict carries no evidence class (only the
+                // positive-detection verdicts do), matching what the ledger
+                // persists for this shape.
+                evidence_class: None,
+            },
+            now,
+        );
+        let Ok(observed) = observed else {
+            self.registry.release_slot(&key);
+            tracing::debug!(
+                event = "replay_learn_closed",
+                state_key = %key.lane.for_log(),
+                capability_key = %key.capability_key,
+                "reasoning-replay settlement refused: learning was disabled after \
+                 this carry was admitted"
             );
+            return None;
+        };
         // The generation comes FROM the mutation, under its guard.
         let (observations, persistence_generation, incarnation) = match observed {
             crate::learned_capability::GenerationOutcome::Applied {
@@ -512,12 +545,22 @@ impl ReplayProbeGuard<'_> {
     /// rather than a generic one. The in-flight slot is released on every arm.
     pub fn clear(mut self) -> Option<CapabilityClearedEvent> {
         self.settled = true;
-        let removed = self.registry.learned.remove_keyed_in_generation(
-            self.generation,
+        let Ok(removed) = self.registry.learned.remove_keyed_admitted(
+            self.admission,
             self.key.lane_key(),
             &self.key.capability_key,
             &self.key.provider_kind,
-        );
+        ) else {
+            self.registry.release_slot(&self.key);
+            tracing::debug!(
+                event = "replay_clear_closed",
+                state_key = %self.key.lane.for_log(),
+                capability_key = %self.key.capability_key,
+                "reasoning-replay clear refused: learning was disabled after this \
+                 carry was admitted"
+            );
+            return None;
+        };
         // A lease-refused, stale, or exhausted removal clears nothing and
         // emits nothing: all three are refusals, so none may produce an
         // event.

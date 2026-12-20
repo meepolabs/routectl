@@ -204,21 +204,19 @@ impl SurfaceAdapter for CountAdapter {
         let now = Instant::now();
         for admission in admissions {
             if matches!(
-                router
-                    .learned_capabilities
-                    .record_probe_outcome_in_generation(
-                        // The generation the FILTER granted this admission
-                        // under. Sampling here instead would read after
-                        // `dispatch_chain_for_request`, which a boundary can
-                        // span.
-                        admission.generation,
-                        &admission.learned_key,
-                        &admission.feature,
-                        admission.provider_kind,
-                        crate::learned_capability::ProbeOutcome::OtherError,
-                        now,
-                    ),
-                crate::learned_capability::GenerationOutcome::Stale
+                router.learned_capabilities.record_probe_outcome_admitted(
+                    // The admission the FILTER granted. Sampling here
+                    // instead would read after
+                    // `dispatch_chain_for_request`, which a boundary can
+                    // span.
+                    admission.admission,
+                    &admission.learned_key,
+                    &admission.feature,
+                    admission.provider_kind,
+                    crate::learned_capability::ProbeOutcome::OtherError,
+                    now,
+                ),
+                Ok(crate::learned_capability::GenerationOutcome::Stale)
             ) {
                 tracing::debug!(
                     event = "probe_settlement_stale",

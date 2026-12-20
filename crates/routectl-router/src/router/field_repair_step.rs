@@ -125,7 +125,9 @@ pub(super) struct GuardAdmission<'a> {
     /// The provider kind every candidate's key names.
     pub(super) provider_kind: &'static str,
     pub(super) base_url: Cow<'a, str>,
-    pub(super) generation: u64,
+    /// The learning permission the plan was admitted under; a reclaimed guard
+    /// settles under the same one.
+    pub(super) admission: crate::learned_capability::LearningAdmission,
     /// The tally the plan's step exits are counted on.
     pub(super) exits: &'a ChainStepTally,
 }

@@ -212,13 +212,14 @@ impl Router {
         let (reading, generation) =
             self.beta_reading_with_generation(learned_key, key, provider_kind, claim, now);
         if let BetaLaneReading::ProbeAdmitted { .. } = reading {
+            let admission = self.probe_admission_at(generation);
             self.metrics.incr_probe_attempts();
             admissions.push(ProbeAdmission {
                 state_key: target.state_key.clone(),
                 learned_key: learned_key.to_string(),
                 feature: normalize_capability_key(key, provider_kind),
                 provider_kind,
-                generation,
+                admission,
             });
         }
         LearnedInput::from_reading(reading)

@@ -70,10 +70,10 @@ impl<'a> FieldRepairPlan<'a> {
         let (Some(admission), Some(key)) = (self.reclaim.as_ref(), candidate.key.as_ref()) else {
             return Some(Claim::Kept);
         };
-        match admission.registry.admit_provisional(
+        match admission.registry.admit_provisional_as(
             key,
             &admission.base_url,
-            admission.generation,
+            admission.admission,
             Instant::now(),
         ) {
             FieldAdmission::Admitted(guard) => Some(Claim::Reclaimed(guard)),

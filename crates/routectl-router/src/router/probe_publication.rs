@@ -72,6 +72,10 @@ impl Router {
             + 1;
         self.probe_incarnation
             .store(next, std::sync::atomic::Ordering::Release);
+        // Before the store, like the incarnation: a disabled replacement closes
+        // the learning lifetime here, so no work admitted before this point can
+        // teach once it is live.
+        self.stamp_learning_lifetime_for_publication();
         // Retire everything below the new incarnation. Outstanding leases
         // settle as stale: they release nothing they no longer hold and
         // schedule no follow-up work.

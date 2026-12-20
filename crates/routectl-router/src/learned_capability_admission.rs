@@ -1,0 +1,276 @@
+//! The learning admission lifetime: the permission a piece of work holds to
+//! change learned state, stamped where the work starts and checked under the
+//! same guard as the mutation it permits.
+//!
+//! A router is published with the registry's current lifetime and keeps it.
+//! Publishing a router with learning disabled closes that lifetime, so every
+//! stamp taken before the publication is refused from then on. Turning
+//! learning back on later opens nothing old: the replacement is published at
+//! the new lifetime, and only work it admits may teach.
+//!
+//! Only TEACHING is gated: a new verdict, a refresh, a clear, a probe success
+//! or a same-capability backoff. Releasing a claim, an operator purge, owner
+//! sweeps, override expiry, boundary restatement and rebuild are not learning
+//! and keep their ungated or generation-only doors.
+
+use std::time::Instant;
+
+use super::{
+    AcceptedBetaEvidence, GenerationOutcome, Intent, LearnGate, LearnKey, LearnTarget,
+    LearnedCapabilityRegistry, NegativeEvidence, ObserveOutcome, PositiveEvidence, PositiveOutcome,
+    ProbeOutcome,
+};
+use crate::field_verdict::FieldVerdictKey;
+use routectl_core::capability::EvidenceSource;
+
+/// Lifetimes start at one and only grow, so zero is never current.
+const CLOSED_LIFETIME: u64 = 0;
+
+/// The permission one piece of work holds to teach the shared registry.
+///
+/// Minted only by a router whose learning is enabled, at the point the work is
+/// admitted, and carried to wherever the work settles. Never re-derived at
+/// settlement: a stamp read from the registry or the live router at that point
+/// would belong to whatever was published since, not to the work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LearningAdmission {
+    /// The registry generation the admitting router was stamped with, presented
+    /// to the generation barrier exactly as a bare generation was.
+    generation: u64,
+    /// The learning lifetime the admitting router was published at.
+    lifetime: u64,
+}
+
+impl LearningAdmission {
+    /// A stamp at `generation` and `lifetime`.
+    pub(crate) const fn new(generation: u64, lifetime: u64) -> Self {
+        Self {
+            generation,
+            lifetime,
+        }
+    }
+
+    /// A stamp whose lifetime is never current: every teaching operation it
+    /// presents is refused, and a probe settlement under it only releases.
+    pub(crate) const fn closed(generation: u64) -> Self {
+        Self {
+            generation,
+            lifetime: CLOSED_LIFETIME,
+        }
+    }
+
+    /// The generation the stamp presents to the generation barrier.
+    pub(crate) const fn generation(self) -> u64 {
+        self.generation
+    }
+
+    /// The learning lifetime the stamp was taken in.
+    pub(crate) const fn lifetime(self) -> u64 {
+        self.lifetime
+    }
+}
+
+/// Refused: the stamp's learning lifetime was closed by a successful
+/// publication that disabled learning. Nothing was touched, no incarnation
+/// was reserved and no seed-clear marker moved, so the caller emits no event,
+/// bumps no metric and changes no sidecar state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LearningClosed;
+
+impl LearnedCapabilityRegistry {
+    /// The current learning lifetime, read in the documented lock order.
+    pub(crate) fn learning_lifetime(&self) -> u64 {
+        let _generation = self.generation.read();
+        *self.learning_lifetime.read()
+    }
+
+    /// A stamp at the current generation and learning lifetime, for tests that
+    /// drive a facade directly without a Router to mint one.
+    #[cfg(test)]
+    pub(crate) fn current_admission_for_tests(&self) -> LearningAdmission {
+        LearningAdmission::new(self.generation(), self.learning_lifetime())
+    }
+
+    /// Close the current learning lifetime and return the new one.
+    ///
+    /// Takes `generation` for WRITING first, which waits for every guarded
+    /// operation in progress and excludes new ones until the bump is done:
+    /// work stamped with the old lifetime either landed before this returns
+    /// or is refused after it.
+    ///
+    /// Takes only registry locks and awaits nothing, so it is safe inside the
+    /// publication transition's non-blocking callback contract.
+    pub(crate) fn close_learning_lifetime(&self) -> u64 {
+        let _generation = self.generation.write();
+        self.note_acquired("generation");
+        let mut lifetime = self.learning_lifetime.write();
+        self.note_acquired("learning_lifetime");
+        *lifetime = lifetime.saturating_add(1);
+        *lifetime
+    }
+
+    /// [`Self::observe_in_generation`] under a learning admission.
+    pub(crate) fn observe_admitted(
+        &self,
+        admission: LearningAdmission,
+        key: LearnKey<'_>,
+        evidence: NegativeEvidence<'_>,
+        now: Instant,
+    ) -> Result<GenerationOutcome<ObserveOutcome>, LearningClosed> {
+        let gate = LearnGate::Admitted(admission);
+        Ok(self
+            .learn_checked(gate, LearnTarget::Screened(key), evidence, now)?
+            .map_value(|(outcome, _)| outcome))
+    }
+
+    /// [`Self::observe_in_generation_with_observations`] under a learning
+    /// admission.
+    pub(crate) fn observe_counted_admitted(
+        &self,
+        admission: LearningAdmission,
+        key: LearnKey<'_>,
+        evidence: NegativeEvidence<'_>,
+        now: Instant,
+    ) -> Result<GenerationOutcome<(ObserveOutcome, u32)>, LearningClosed> {
+        self.observe_counted_checked(
+            LearnGate::Admitted(admission),
+            LearnTarget::Screened(key),
+            evidence,
+            now,
+        )
+    }
+
+    /// [`Self::observe_field_verdict_in_generation`] under a learning
+    /// admission.
+    pub(crate) fn observe_field_verdict_admitted(
+        &self,
+        admission: LearningAdmission,
+        key: &FieldVerdictKey,
+        evidence: NegativeEvidence<'_>,
+        now: Instant,
+    ) -> Result<GenerationOutcome<(ObserveOutcome, u32)>, LearningClosed> {
+        let target = LearnTarget::Unscreened(LearnKey::field_verdict(key));
+        self.observe_counted_checked(LearnGate::Admitted(admission), target, evidence, now)
+    }
+
+    /// [`Self::observe_positive_in_generation`] under a learning admission.
+    pub(crate) fn observe_positive_admitted(
+        &self,
+        admission: LearningAdmission,
+        key: LearnKey<'_>,
+        source: EvidenceSource,
+        evidence_class: Option<&str>,
+        now: Instant,
+    ) -> Result<GenerationOutcome<PositiveOutcome>, LearningClosed> {
+        let evidence = PositiveEvidence {
+            source,
+            evidence_class,
+        };
+        let gate = LearnGate::Admitted(admission);
+        Ok(self
+            .learn_checked(gate, LearnTarget::Screened(key), evidence, now)?
+            .map_value(|(outcome, _)| outcome))
+    }
+
+    /// [`Self::observe_accepted_beta_in_generation`] under a learning
+    /// admission.
+    pub(crate) fn observe_accepted_beta_admitted(
+        &self,
+        admission: LearningAdmission,
+        state_key: &str,
+        feature_key_raw: &str,
+        provider_kind: &str,
+        now: Instant,
+    ) -> Result<GenerationOutcome<PositiveOutcome>, LearningClosed> {
+        let target = LearnTarget::Screened(LearnKey {
+            state_key,
+            feature_key_raw,
+            provider_kind,
+        });
+        let evidence = AcceptedBetaEvidence {
+            source: EvidenceSource::Live,
+        };
+        let gate = LearnGate::Admitted(admission);
+        Ok(self
+            .learn_checked(gate, target, evidence, now)?
+            .map_value(|(outcome, _)| outcome))
+    }
+
+    /// [`Self::remove_keyed_in_generation`] under a learning admission: a
+    /// clear is a change to learned state like any other.
+    pub(crate) fn remove_keyed_admitted(
+        &self,
+        admission: LearningAdmission,
+        state_key: &str,
+        feature_key_raw: &str,
+        provider_kind: &str,
+    ) -> Result<GenerationOutcome<bool>, LearningClosed> {
+        let key = Self::make_key(state_key, feature_key_raw, provider_kind);
+        self.guarded_keyed_checked(
+            admission.generation,
+            Some(admission.lifetime),
+            Some(&key),
+            Intent::Mutate,
+            feature_key_raw,
+            |entries, _leased| Self::remove_keyed_in(entries, &key),
+        )
+    }
+
+    /// [`Self::remove_field_verdict_in_generation`] under a learning
+    /// admission.
+    pub(crate) fn remove_field_verdict_admitted(
+        &self,
+        admission: LearningAdmission,
+        key: &FieldVerdictKey,
+    ) -> Result<GenerationOutcome<bool>, LearningClosed> {
+        self.remove_keyed_admitted(
+            admission,
+            key.registry_key(),
+            key.capability_key(),
+            key.provider_kind(),
+        )
+    }
+
+    /// [`Self::record_probe_outcome_in_generation`] under a learning admission.
+    ///
+    /// [`ProbeOutcome::OtherError`] is a release, not learning, and applies
+    /// whatever the lifetime. A `Success` or `SameCapabilityRejection` whose
+    /// lifetime is closed changes no verdict and is refused, but its claim is
+    /// still released, so a refused settlement never strands the re-probe
+    /// slot. That release reserves no incarnation and moves no seed-clear
+    /// marker.
+    pub(crate) fn record_probe_outcome_admitted(
+        &self,
+        admission: LearningAdmission,
+        state_key: &str,
+        feature_key_raw: &str,
+        provider_kind: &str,
+        outcome: ProbeOutcome,
+        now: Instant,
+    ) -> Result<GenerationOutcome<()>, LearningClosed> {
+        let key = Self::make_key(state_key, feature_key_raw, provider_kind);
+        let lifetime = (outcome != ProbeOutcome::OtherError).then_some(admission.lifetime);
+        let settled = self.guarded_keyed_checked(
+            admission.generation,
+            lifetime,
+            Some(&key),
+            Intent::Mutate,
+            feature_key_raw,
+            |entries, _leased| self.record_probe_outcome_in(entries, &key, outcome, now),
+        );
+        if settled.is_err() {
+            let _ = self.guarded_keyed(
+                admission.generation,
+                Some(&key),
+                Intent::Read,
+                feature_key_raw,
+                |entries, _leased| {
+                    if let Some(entry) = entries.get_mut(&key) {
+                        entry.in_flight = false;
+                    }
+                },
+            );
+        }
+        settled
+    }
+}

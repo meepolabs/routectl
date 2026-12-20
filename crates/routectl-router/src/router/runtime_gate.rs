@@ -511,8 +511,9 @@ pub(super) struct ProbeAdmission {
     /// Carried on the admission rather than sampled when the guard is built: the
     /// chain resolve sits between the two, and a boundary completing there would
     /// have the settlement validated against a generation that never admitted
-    /// it.
-    pub(super) generation: u64,
+    /// it. The learning lifetime rides with it: a settlement after a
+    /// publication that disabled learning only releases the slot.
+    pub(super) admission: crate::learned_capability::LearningAdmission,
 }
 
 /// What a same-capability rejection did to the held admission.
@@ -627,14 +628,18 @@ impl LearnedProbeGuard {
         if let Some(registry) = registry {
             let now = Instant::now();
             for probe in settled {
-                let settled = registry.record_probe_outcome_in_generation(
-                    probe.generation,
+                let settled = registry.record_probe_outcome_admitted(
+                    probe.admission,
                     &probe.learned_key,
                     &probe.feature,
                     probe.provider_kind,
                     crate::learned_capability::ProbeOutcome::Success,
                     now,
                 );
+                let Ok(settled) = settled else {
+                    emit_closed_probe_settlement(&probe, self.surface, "success");
+                    continue;
+                };
                 // The generation comes FROM the settlement, under its guard: a
                 // separately-sampled value could straddle a boundary and stamp
                 // the cleared row with a generation that does not match the
@@ -715,16 +720,20 @@ impl LearnedProbeGuard {
         let probe = self.probes.remove(pos);
         let mut outcome = SameCapabilitySettlement::NoMatch;
         if let Some(registry) = &self.registry {
-            if matches!(
-                registry.record_probe_outcome_in_generation(
-                    probe.generation,
-                    &probe.learned_key,
-                    &probe.feature,
-                    probe.provider_kind,
-                    crate::learned_capability::ProbeOutcome::SameCapabilityRejection,
-                    Instant::now(),
-                ),
-                crate::learned_capability::GenerationOutcome::Stale
+            let settled = registry.record_probe_outcome_admitted(
+                probe.admission,
+                &probe.learned_key,
+                &probe.feature,
+                probe.provider_kind,
+                crate::learned_capability::ProbeOutcome::SameCapabilityRejection,
+                Instant::now(),
+            );
+            if settled.is_err() {
+                emit_closed_probe_settlement(&probe, self.surface, "same_capability");
+                outcome = SameCapabilitySettlement::Stale;
+            } else if matches!(
+                settled,
+                Ok(crate::learned_capability::GenerationOutcome::Stale)
             ) {
                 emit_stale_probe_settlement(&probe, self.surface, "same_capability");
                 outcome = SameCapabilitySettlement::Stale;
@@ -753,15 +762,15 @@ impl Drop for LearnedProbeGuard {
             let now = Instant::now();
             for probe in &self.probes {
                 if matches!(
-                    registry.record_probe_outcome_in_generation(
-                        probe.generation,
+                    registry.record_probe_outcome_admitted(
+                        probe.admission,
                         &probe.learned_key,
                         &probe.feature,
                         probe.provider_kind,
                         crate::learned_capability::ProbeOutcome::OtherError,
                         now,
                     ),
-                    crate::learned_capability::GenerationOutcome::Stale
+                    Ok(crate::learned_capability::GenerationOutcome::Stale)
                 ) {
                     emit_stale_probe_settlement(probe, self.surface, "other_error");
                     continue;
@@ -837,15 +846,15 @@ impl Drop for ProbeAdmissionSet {
         for admissions in self.pending.values() {
             for admission in admissions {
                 if matches!(
-                    self.registry.record_probe_outcome_in_generation(
-                        admission.generation,
+                    self.registry.record_probe_outcome_admitted(
+                        admission.admission,
                         &admission.learned_key,
                         &admission.feature,
                         admission.provider_kind,
                         crate::learned_capability::ProbeOutcome::OtherError,
                         now,
                     ),
-                    crate::learned_capability::GenerationOutcome::Stale
+                    Ok(crate::learned_capability::GenerationOutcome::Stale)
                 ) {
                     emit_stale_probe_settlement(admission, self.surface, "other_error");
                     continue;
@@ -868,6 +877,20 @@ fn emit_stale_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted:
         capability_key = %probe.feature,
         attempted_outcome = attempted,
         "probe settlement refused: its admission predates the live capability generation"
+    );
+}
+
+/// Record that a settlement was refused because learning was disabled after
+/// the admission was granted. The slot was released; nothing else moved, so
+/// the ordinary settlement event is not emitted.
+fn emit_closed_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted: &str) {
+    tracing::debug!(
+        event = "probe_settlement_closed",
+        surface,
+        state_key = %routectl_core::sanitize_for_log(&probe.state_key),
+        capability_key = %probe.feature,
+        attempted_outcome = attempted,
+        "probe settlement refused: learning was disabled after the admission was granted"
     );
 }
 

@@ -4916,6 +4916,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `context_trim::fnv1a_hash`, which must stay cross-process stable because it
   fingerprints a trimmed prefix; nothing may persist or cross-restart compare
   a value from here
+- `src/learned_capability_admission.rs` -- the learning admission lifetime:
+  `LearningAdmission` (generation plus the learning lifetime a Router was
+  published at, minted where work is admitted), `LearningClosed`, the
+  registry's `close_learning_lifetime` (run at publication of a Router with
+  learning disabled, under the `generation` write lock), and the stamped
+  teaching doors (`observe_admitted`, `remove_keyed_admitted`,
+  `record_probe_outcome_admitted`, ...) that refuse a closed stamp inside the
+  same critical section as the mutation. A refused probe Success or
+  same-capability settlement still releases its slot
 - `src/learned_capability_probe_clear.rs` -- the field-verdict operations a
   re-check settles through, keyed by the minted `FieldVerdictKey`:
   `field_verdict_presence_in_generation` (resident stamp, absent, or unreadable

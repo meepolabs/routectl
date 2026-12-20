@@ -420,10 +420,10 @@ impl<'a> FieldRepairPlan<'a> {
             return Some(MemberClaim::Unheld);
         };
         let key = FieldVerdictKey::new(&admission.lane, dotted, admission.provider_kind)?;
-        match admission.registry.admit_provisional(
+        match admission.registry.admit_provisional_as(
             &key,
             &admission.base_url,
-            admission.generation,
+            admission.admission,
             Instant::now(),
         ) {
             FieldAdmission::Admitted(guard) => Some(MemberClaim::Held(guard)),

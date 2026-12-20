@@ -307,7 +307,7 @@ impl Router {
             return None;
         }
         let gray_count = nonportable_count(attempt_req, lane);
-        if !self.config.capability.enabled {
+        let Some(admission) = self.learning_admission() else {
             // Learning off: learned state is neither read nor claimed, so no
             // proactive strip and no guard to commit or clear. The plan still
             // carries what the immediate strip repair needs.
@@ -317,14 +317,14 @@ impl Router {
                 schemes,
                 guards: Vec::new(),
             });
-        }
+        };
         let provider_kind = target.provider_kind.unwrap_or("");
         let mut guards: Vec<ReplayProbeGuard<'a>> = Vec::with_capacity(schemes.len());
         for &scheme in &schemes {
             let key = ReplayLearnKey::new(learned_lane, provider_kind, scheme);
             match self
                 .learned_replay()
-                .admit_provisional(&key, self.registry_generation(), now)
+                .admit_provisional_as(&key, admission, now)
             {
                 crate::learned_replay::ReplayAdmission::Admitted(guard) => guards.push(guard),
                 crate::learned_replay::ReplayAdmission::Acting

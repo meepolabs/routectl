@@ -96,21 +96,31 @@ impl Router {
     ) {
         // A beta key never enters the field namespace (a flag holds neither
         // `.` nor `:`), so the namespace refusal does not reach this call.
-        let outcome = self
-            .learned_capabilities
-            .observe_accepted_beta_in_generation(
-                admission.generation,
-                &admission.learned_key,
-                &admission.feature,
-                admission.provider_kind,
-                Instant::now(),
-            );
-        let GenerationOutcome::Applied {
+        let outcome = self.learned_capabilities.observe_accepted_beta_admitted(
+            admission.admission,
+            &admission.learned_key,
+            &admission.feature,
+            admission.provider_kind,
+            Instant::now(),
+        );
+        let Ok(GenerationOutcome::Applied {
             value,
             generation: persistence_generation,
             incarnation,
-        } = outcome
+        }) = outcome
         else {
+            if outcome.is_err() {
+                // Learning was disabled after the probe was granted: nothing is
+                // recorded, but the claim is released so the slot is not stranded.
+                let _ = self.learned_capabilities.record_probe_outcome_admitted(
+                    admission.admission,
+                    &admission.learned_key,
+                    &admission.feature,
+                    admission.provider_kind,
+                    crate::learned_capability::ProbeOutcome::OtherError,
+                    Instant::now(),
+                );
+            }
             tracing::debug!(
                 event = "probe_settlement_stale",
                 state_key = %routectl_core::sanitize_for_log(&admission.state_key),

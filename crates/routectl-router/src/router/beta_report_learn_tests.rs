@@ -411,7 +411,7 @@ fn admit_beta_probe(router: &Router) -> LearnedProbeGuard {
             learned_key: LANE.into(),
             feature: flag_key(),
             provider_kind: "bedrock",
-            generation: router.registry_generation(),
+            admission: router.probe_admission_at(router.registry_generation()),
         }],
         "complete",
     )
@@ -640,7 +640,7 @@ fn a_repeated_accepted_beta_settlement_emits_no_second_event() {
             learned_key: LANE.into(),
             feature: flag_key(),
             provider_kind: "bedrock",
-            generation: router.registry_generation(),
+            admission: router.probe_admission_at(router.registry_generation()),
         }],
         "complete",
     );

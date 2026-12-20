@@ -62,11 +62,14 @@ use routectl_core::capability::{
 
 use crate::beta_capability::{BetaSeedScope, capability_key_is_beta};
 
+#[path = "learned_capability_admission.rs"]
+mod admission;
 #[path = "learned_capability_probe_clear.rs"]
 mod probe_clear;
 use crate::field_capability::learned_key_enters_field_namespace;
 use crate::field_verdict::FieldVerdictKey;
 use crate::field_verdict_value::VerdictValue;
+pub use admission::{LearningAdmission, LearningClosed};
 pub use probe_clear::{FieldVerdictPresence, FieldVerdictStamp};
 
 /// Default resident-entry ceiling. A safety valve, not a cache policy:
@@ -630,8 +633,8 @@ pub struct LearnedCapabilityRegistry {
     ///
     /// # Lock order (the ONE order every path uses)
     ///
-    /// `generation` -> `pending_generation` -> `entries` -> `purge_leases` ->
-    /// `seed_clears` -> `tuning`.
+    /// `generation` -> `learning_lifetime` -> `pending_generation` -> `entries`
+    /// -> `purge_leases` -> `seed_clears` -> `tuning`.
     ///
     /// Every generation-validated operation acquires `generation` FIRST and holds
     /// it across the `entries` work, so validation and the operation it guards
@@ -645,7 +648,22 @@ pub struct LearnedCapabilityRegistry {
     /// Reversing that pair was a live deadlock against
     /// `commit_boundary_transition`, which write-locks both. No path takes any
     /// two of these in reverse.
+    ///
+    /// `learning_lifetime` is read directly after `generation` by every stamped
+    /// teaching operation and written only by [`Self::close_learning_lifetime`],
+    /// which holds `generation` for WRITING first. That write excludes every
+    /// guarded operation, so a teaching operation is either finished before a
+    /// disable lands or refused after it, never half of each.
     generation: RwLock<u64>,
+    /// The current learning admission lifetime: what a [`LearningAdmission`]
+    /// stamped on a router must still equal for its teaching to land.
+    ///
+    /// Distinct from `generation`, which is a persistence boundary and admits a
+    /// catalog-independent key from any value. This one advances only when a
+    /// router with learning disabled is published, and never goes back, so
+    /// every admission taken before that publication stays refused even after
+    /// learning is turned on again.
+    learning_lifetime: RwLock<u64>,
     /// The generation a boundary has ADMITTED but not yet committed, if any.
     ///
     /// Installed under the boundary cut before the guard is released, so from
@@ -1167,6 +1185,10 @@ enum LearnGate {
     /// lease, in the one critical section [`LearnedCapabilityRegistry::guarded_keyed`]
     /// holds.
     InGeneration(u64),
+    /// [`Self::InGeneration`] at the admission's generation, additionally
+    /// refused with [`LearningClosed`] once the admission's learning lifetime
+    /// has been closed, inside the same critical section.
+    Admitted(LearningAdmission),
     /// No generation to validate against (rebuild, replay, tests): takes the
     /// entries and lease locks directly and stamps no incarnation.
     Ungated,
@@ -1379,6 +1401,7 @@ impl LearnedCapabilityRegistry {
             // Generations are 1-based so that zero is never a valid live
             // generation: a default-constructed token cannot pass as current.
             generation: RwLock::new(1),
+            learning_lifetime: RwLock::new(1),
             pending_generation: RwLock::new(None),
             next_receipt_id: RwLock::new(1),
             purge_leases: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -1467,8 +1490,21 @@ impl LearnedCapabilityRegistry {
         evidence: E,
         now: Instant,
     ) -> GenerationOutcome<(E::Outcome, u32)> {
+        self.learn_checked(gate, target, evidence, now)
+            .unwrap_or(GenerationOutcome::Stale)
+    }
+
+    /// [`Self::learn`], reporting a closed learning lifetime as its own
+    /// refusal. Only [`LearnGate::Admitted`] can produce it.
+    fn learn_checked<E: LearnEvidence>(
+        &self,
+        gate: LearnGate,
+        target: LearnTarget<'_>,
+        evidence: E,
+        now: Instant,
+    ) -> Result<GenerationOutcome<(E::Outcome, u32)>, LearningClosed> {
         if target.is_refused() {
-            return GenerationOutcome::FieldNamespace;
+            return Ok(GenerationOutcome::FieldNamespace);
         }
         let learn_key = target.key();
         let key = learn_key.registry_key();
@@ -1479,8 +1515,16 @@ impl LearnedCapabilityRegistry {
             (outcome, observations)
         };
         match gate {
-            LearnGate::InGeneration(generation) => self.guarded_keyed(
+            LearnGate::InGeneration(generation) => Ok(self.guarded_keyed(
                 generation,
+                Some(&key),
+                Intent::Mutate,
+                learn_key.feature_key_raw,
+                write,
+            )),
+            LearnGate::Admitted(admission) => self.guarded_keyed_checked(
+                admission.generation(),
+                Some(admission.lifetime()),
                 Some(&key),
                 Intent::Mutate,
                 learn_key.feature_key_raw,
@@ -1491,11 +1535,11 @@ impl LearnedCapabilityRegistry {
                 let leased = self.purge_leases.read();
                 let value = write(&mut entries, &leased);
                 let incarnation = entries.get(&key).map_or(0, |entry| entry.incarnation);
-                GenerationOutcome::Applied {
+                Ok(GenerationOutcome::Applied {
                     value,
                     incarnation,
                     generation: 0,
-                }
+                })
             }
         }
     }
@@ -2401,12 +2445,40 @@ impl LearnedCapabilityRegistry {
             &std::collections::HashSet<RegistryKey>,
         ) -> T,
     ) -> GenerationOutcome<T> {
+        self.guarded_keyed_checked(generation, None, key, intent, feature_key, op)
+            .unwrap_or(GenerationOutcome::Stale)
+    }
+
+    /// [`Self::guarded_keyed`] that also refuses with [`LearningClosed`] when
+    /// `lifetime` is given and is no longer the registry's current learning
+    /// lifetime. The check runs under the held `generation` read lock, which
+    /// [`Self::close_learning_lifetime`] needs for writing, so it is atomic
+    /// with the operation.
+    fn guarded_keyed_checked<T>(
+        &self,
+        generation: u64,
+        lifetime: Option<u64>,
+        key: Option<&RegistryKey>,
+        intent: Intent,
+        feature_key: &str,
+        op: impl FnOnce(
+            &mut BTreeMap<RegistryKey, LearnedEntry>,
+            &std::collections::HashSet<RegistryKey>,
+        ) -> T,
+    ) -> Result<GenerationOutcome<T>, LearningClosed> {
         // ONE critical section. Every guard taken here is HELD across `op`, in
         // the documented order, and released together at the end -- so
         // validation, the lease check, the incarnation reservation and the
         // mutation are indivisible.
         let active = self.generation.read();
         self.note_acquired("generation");
+        if let Some(lifetime) = lifetime {
+            let current = *self.learning_lifetime.read();
+            self.note_acquired("learning_lifetime");
+            if lifetime != current {
+                return Err(LearningClosed);
+            }
+        }
         let pending = self.pending_generation.read();
         self.note_acquired("pending_generation");
         let admitted = !crate::field_capability::capability_key_is_catalog_scoped(feature_key)
@@ -2415,7 +2487,7 @@ impl LearnedCapabilityRegistry {
             // acting for the boundary that is landing, not against it.
             || pending.is_some_and(|r| r.generation == generation);
         if !admitted {
-            return GenerationOutcome::Stale;
+            return Ok(GenerationOutcome::Stale);
         }
         // `entries` before `purge_leases`, the documented order, held across
         // `op` below -- so `prepare_purge` (which takes the same two locks in
@@ -2427,7 +2499,7 @@ impl LearnedCapabilityRegistry {
         if let Some(key) = key
             && leases.contains(key)
         {
-            return GenerationOutcome::Reserved;
+            return Ok(GenerationOutcome::Reserved);
         }
         // Fired with EVERY guard held, immediately before the operation, to prove
         // they are one critical section: a competing boundary or purge needs a
@@ -2448,7 +2520,7 @@ impl LearnedCapabilityRegistry {
         let reserved = match (key, intent) {
             (Some(_), Intent::Mutate) => match self.reserve_incarnation() {
                 Some(reserved) => Some(reserved),
-                None => return GenerationOutcome::Exhausted,
+                None => return Ok(GenerationOutcome::Exhausted),
             },
             // A read, or a whole-registry operation naming no key: no version is
             // produced, so none is named.
@@ -2483,11 +2555,11 @@ impl LearnedCapabilityRegistry {
         drop(entries);
         drop(pending);
         drop(active);
-        GenerationOutcome::Applied {
+        Ok(GenerationOutcome::Applied {
             value: out,
             incarnation,
             generation,
-        }
+        })
     }
 
     /// Reserve the next incarnation WITHOUT touching any entry.
@@ -2668,6 +2740,9 @@ impl LearnedCapabilityRegistry {
     ///
     /// Returns [`GenerationOutcome::FieldNamespace`] when the stored key would
     /// sit in the envelope-field namespace; see [`Self::observe`].
+    ///
+    /// Does not check the learning admission lifetime; crate code teaches
+    /// through the stamped doors that take a `LearningAdmission` instead.
     pub fn observe_in_generation(
         &self,
         generation: u64,
@@ -2726,6 +2801,7 @@ impl LearnedCapabilityRegistry {
     /// Refuses a field-namespace key exactly as [`Self::observe_in_generation`]
     /// does; a field verdict goes through
     /// [`Self::observe_field_verdict_in_generation`].
+    #[cfg(test)]
     pub(crate) fn observe_in_generation_with_observations(
         &self,
         generation: u64,
@@ -2738,6 +2814,7 @@ impl LearnedCapabilityRegistry {
 
     /// [`Self::observe_in_generation_with_observations`] for a field verdict,
     /// keyed by its minted identity.
+    #[cfg(any(test, feature = "test-utils"))]
     pub(crate) fn observe_field_verdict_in_generation(
         &self,
         generation: u64,
@@ -2749,6 +2826,7 @@ impl LearnedCapabilityRegistry {
         self.observe_counted_in_generation(generation, target, evidence, now)
     }
 
+    #[cfg(any(test, feature = "test-utils"))]
     fn observe_counted_in_generation(
         &self,
         generation: u64,
@@ -2756,21 +2834,35 @@ impl LearnedCapabilityRegistry {
         evidence: NegativeEvidence<'_>,
         now: Instant,
     ) -> GenerationOutcome<(ObserveOutcome, u32)> {
-        let result = self.learn(LearnGate::InGeneration(generation), target, evidence, now);
+        self.observe_counted_checked(LearnGate::InGeneration(generation), target, evidence, now)
+            .unwrap_or(GenerationOutcome::Stale)
+    }
+
+    fn observe_counted_checked(
+        &self,
+        gate: LearnGate,
+        target: LearnTarget<'_>,
+        evidence: NegativeEvidence<'_>,
+        now: Instant,
+    ) -> Result<GenerationOutcome<(ObserveOutcome, u32)>, LearningClosed> {
+        let result = self.learn_checked(gate, target, evidence, now)?;
         if result == GenerationOutcome::FieldNamespace {
-            return result;
+            return Ok(result);
         }
         // `learn` has already released every lock it took by the time it
         // returns, so this fires with no lock held: the exact point a test
         // needs to run a sibling mutation on the same key and prove THIS
         // call's captured `observations` survives it unread-back.
         self.fire_post_observe_test_hook();
-        result
+        Ok(result)
     }
 
     /// Record a positive observation on behalf of `generation`, with the same
     /// staleness rule and the same field-namespace refusal as
     /// [`Self::observe_in_generation`].
+    ///
+    /// Does not check the learning admission lifetime; crate code teaches
+    /// through the stamped doors that take a `LearningAdmission` instead.
     pub fn observe_positive_in_generation(
         &self,
         generation: u64,
@@ -2802,6 +2894,9 @@ impl LearnedCapabilityRegistry {
     /// replaced negative, or no entry); `Refreshed` when a positive already
     /// resided. [`GenerationOutcome::FieldNamespace`] when the key is or
     /// normalizes into the envelope-field namespace.
+    ///
+    /// Does not check the learning admission lifetime; crate code teaches
+    /// through the stamped doors that take a `LearningAdmission` instead.
     pub fn observe_accepted_beta_in_generation(
         &self,
         generation: u64,
@@ -3264,6 +3359,9 @@ impl LearnedCapabilityRegistry {
     /// was issued against a catalog revision the daemon has left, so treating
     /// it as authoritative would clear an entry the live generation still
     /// believes.
+    ///
+    /// Does not check the learning admission lifetime; crate code teaches
+    /// through the stamped doors that take a `LearningAdmission` instead.
     pub fn remove_keyed_in_generation(
         &self,
         generation: u64,
@@ -3280,21 +3378,6 @@ impl LearnedCapabilityRegistry {
                 let key = Self::make_key(state_key, feature_key_raw, provider_kind);
                 Self::remove_keyed_in(entries, &key)
             },
-        )
-    }
-
-    /// [`Self::remove_keyed_in_generation`] for a field verdict, keyed by its
-    /// minted identity.
-    pub(crate) fn remove_field_verdict_in_generation(
-        &self,
-        generation: u64,
-        key: &FieldVerdictKey,
-    ) -> GenerationOutcome<bool> {
-        self.remove_keyed_in_generation(
-            generation,
-            key.registry_key(),
-            key.capability_key(),
-            key.provider_kind(),
         )
     }
 
@@ -3807,6 +3890,9 @@ impl LearnedCapabilityRegistry {
     /// cleared event and bumps no metric: the probe was issued against a catalog
     /// revision the daemon has left, and treating its result as authoritative
     /// would clear or back off an entry the live generation still believes.
+    ///
+    /// Does not check the learning admission lifetime; crate code teaches
+    /// through the stamped doors that take a `LearningAdmission` instead.
     pub fn record_probe_outcome_in_generation(
         &self,
         generation: u64,
@@ -5677,6 +5763,10 @@ mod namespace_tests;
 #[cfg(test)]
 #[path = "learned_capability_beta_cap_tests.rs"]
 mod beta_cap_tests;
+
+#[cfg(test)]
+#[path = "learned_capability_admission_tests.rs"]
+mod admission_tests;
 
 #[cfg(test)]
 #[path = "learned_capability_seed_clear_tests.rs"]

@@ -234,9 +234,7 @@ impl Router {
         removed: &[FieldVerdictKey],
         is_row: fn(&FieldRepairRow) -> bool,
     ) -> Option<CapabilityClearedEvent> {
-        if !self.config.capability.enabled {
-            return None;
-        }
+        let admission = self.learning_admission()?;
         let provider_kind = target.provider_kind?;
         let lane = super::attributable_field_lane(
             &self.config,
@@ -254,8 +252,7 @@ impl Router {
         if removed.contains(&key) {
             return None;
         }
-        self.field_verdicts()
-            .clear_accepted(&key, self.registry_generation())
+        self.field_verdicts().clear_accepted(&key, admission)
     }
 }
 

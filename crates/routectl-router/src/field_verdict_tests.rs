@@ -1253,7 +1253,8 @@ fn a_disproof_that_removed_nothing_keeps_the_identity_suspended() {
         "fixture premise: the row was resident before this removal",
     );
 
-    let cleared = reg.record_canary_disproof(&k, claim, reg.learned().generation());
+    let cleared =
+        reg.record_canary_disproof(&k, claim, reg.learned().current_admission_for_tests());
 
     assert!(
         cleared.is_none(),
@@ -1307,7 +1308,7 @@ fn an_accepted_clear_that_removed_nothing_keeps_a_retained_suspension() {
         "fixture premise: the row was resident before this removal",
     );
     assert!(
-        reg.record_canary_disproof(&k, claim, reg.learned().generation())
+        reg.record_canary_disproof(&k, claim, reg.learned().current_admission_for_tests())
             .is_none()
     );
     assert!(
@@ -1318,7 +1319,7 @@ fn an_accepted_clear_that_removed_nothing_keeps_a_retained_suspension() {
         "fixture premise: the disproof's suspension stands",
     );
 
-    let cleared = reg.clear_accepted(&k, reg.learned().generation());
+    let cleared = reg.clear_accepted(&k, reg.learned().current_admission_for_tests());
 
     assert!(
         cleared.is_none(),
@@ -1342,7 +1343,7 @@ fn an_accepted_clear_that_removes_a_row_drops_the_canary_state() {
     let k = key("t");
     plant_eligible(&reg, &k, t0);
 
-    let cleared = reg.clear_accepted(&k, reg.learned().generation());
+    let cleared = reg.clear_accepted(&k, reg.learned().current_admission_for_tests());
 
     assert!(
         cleared.is_some(),
@@ -1407,7 +1408,7 @@ fn a_refused_confirmation_preserves_the_affected_request_tally() {
     let event = reg.record_canary_confirmation(
         &k,
         claim,
-        reg.learned().generation(),
+        reg.learned().current_admission_for_tests(),
         SignalTier::SelfIdentifying,
         400,
         vec![],
@@ -1514,7 +1515,7 @@ fn a_retained_suspension_survives_a_relearn_until_the_state_is_dropped() {
         "fixture premise: the row was resident before this removal",
     );
     assert!(
-        reg.record_canary_disproof(&k, claim, reg.learned().generation())
+        reg.record_canary_disproof(&k, claim, reg.learned().current_admission_for_tests())
             .is_none(),
         "premise: the clear removed nothing, so the suspension is retained",
     );
@@ -2367,7 +2368,7 @@ fn a_stale_claim_confirms_nothing_and_observes_nothing() {
     let event = reg.record_canary_confirmation(
         &k,
         claim,
-        reg.learned().generation(),
+        reg.learned().current_admission_for_tests(),
         SignalTier::SelfIdentifying,
         400,
         vec![],
@@ -2463,7 +2464,8 @@ fn a_stale_disproof_cannot_clear_the_current_lifecycles_verdict() {
         .expect("the carried lifecycle claims its own slot");
     let alarm_before = reg.canaries().disproved_requests_total();
 
-    let cleared = reg.record_canary_disproof(&k, claim, reg.learned().generation());
+    let cleared =
+        reg.record_canary_disproof(&k, claim, reg.learned().current_admission_for_tests());
 
     assert!(
         cleared.is_none(),
@@ -2540,7 +2542,8 @@ fn an_owning_disproof_still_suspends_charges_and_clears() {
         .expect("claim admitted");
     let alarm_before = reg.canaries().disproved_requests_total();
 
-    let cleared = reg.record_canary_disproof(&k, claim, reg.learned().generation());
+    let cleared =
+        reg.record_canary_disproof(&k, claim, reg.learned().current_admission_for_tests());
 
     assert!(
         cleared.is_some(),
@@ -3001,7 +3004,8 @@ fn a_clear_inside_a_commits_record_window_leaves_nothing_for_pre_flight_to_apply
         let cleared = Arc::clone(&cleared);
         move |sibling| {
             let _ = confirm_resident(sibling, &k);
-            *cleared.lock() = sibling.clear_accepted(&k, sibling.learned().generation());
+            *cleared.lock() =
+                sibling.clear_accepted(&k, sibling.learned().current_admission_for_tests());
         }
     });
 

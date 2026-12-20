@@ -447,6 +447,10 @@ impl Router {
     /// refused with [`crate::learned_capability::GenerationOutcome::FieldNamespace`]
     /// and nothing is recorded: field verdicts are written only by the
     /// field-repair guard, through its own identity.
+    ///
+    /// Also reports `Stale`, with nothing recorded, when this Router has
+    /// learning disabled or a later publication that disabled learning closed
+    /// the learning lifetime this Router was published at.
     pub fn observe_learned_capability(
         &self,
         key: LearnKey<'_>,
@@ -454,26 +458,34 @@ impl Router {
         now: Instant,
     ) -> crate::learned_capability::GenerationOutcome<crate::learned_capability::ObserveOutcome>
     {
-        self.observe_learned_capability_in(self.registry_generation(), key, evidence, now)
+        self.learning_admission()
+            .and_then(|admission| {
+                self.observe_learned_capability_in(admission, key, evidence, now)
+                    .ok()
+            })
+            .unwrap_or(crate::learned_capability::GenerationOutcome::Stale)
     }
 
-    /// [`Self::observe_learned_capability`] submitted at a caller-held
-    /// `generation` instead of this Router's current one, for evidence whose
-    /// scope was taken earlier and may have outlived a reload.
+    /// [`Self::observe_learned_capability`] under a caller-held `admission`
+    /// instead of this Router's current one, for evidence whose scope was
+    /// taken earlier and may have outlived a reload.
     pub(super) fn observe_learned_capability_in(
         &self,
-        generation: u64,
+        admission: crate::learned_capability::LearningAdmission,
         key: LearnKey<'_>,
         evidence: NegativeEvidence<'_>,
         now: Instant,
-    ) -> crate::learned_capability::GenerationOutcome<crate::learned_capability::ObserveOutcome>
-    {
+    ) -> Result<
+        crate::learned_capability::GenerationOutcome<crate::learned_capability::ObserveOutcome>,
+        crate::learned_capability::LearningClosed,
+    > {
         self.learned_capabilities
-            .observe_in_generation(generation, key, evidence, now)
+            .observe_admitted(admission, key, evidence, now)
     }
 
     /// Record a verified positive through the generation barrier, with the same
-    /// staleness rule as [`Self::observe_learned_capability`].
+    /// staleness rule as [`Self::observe_learned_capability`], including its
+    /// `Stale` answer for a disabled or closed learning lifetime.
     pub fn observe_verified_capability(
         &self,
         state_key: &str,
@@ -489,28 +501,29 @@ impl Router {
             feature_key_raw: feature_key,
             provider_kind,
         };
-        self.observe_verified_capability_in(
-            self.registry_generation(),
-            key,
-            source,
-            evidence_class,
-            now,
-        )
+        self.learning_admission()
+            .and_then(|admission| {
+                self.observe_verified_capability_in(admission, key, source, evidence_class, now)
+                    .ok()
+            })
+            .unwrap_or(crate::learned_capability::GenerationOutcome::Stale)
     }
 
-    /// [`Self::observe_verified_capability`] submitted at a caller-held
-    /// `generation`, with the same staleness rule.
+    /// [`Self::observe_verified_capability`] under a caller-held `admission`,
+    /// with the same staleness rule.
     pub(super) fn observe_verified_capability_in(
         &self,
-        generation: u64,
+        admission: crate::learned_capability::LearningAdmission,
         key: LearnKey<'_>,
         source: EvidenceSource,
         evidence_class: Option<&str>,
         now: Instant,
-    ) -> crate::learned_capability::GenerationOutcome<crate::learned_capability::PositiveOutcome>
-    {
-        self.learned_capabilities.observe_positive_in_generation(
-            generation,
+    ) -> Result<
+        crate::learned_capability::GenerationOutcome<crate::learned_capability::PositiveOutcome>,
+        crate::learned_capability::LearningClosed,
+    > {
+        self.learned_capabilities.observe_positive_admitted(
+            admission,
             key,
             source,
             evidence_class,
@@ -548,19 +561,23 @@ impl Router {
 
     /// Clear a keyed entry (the probe settlement) through the generation
     /// barrier. A stale settlement on a catalog-scoped key is a no-op and
-    /// reports `Stale`, so no cleared event rides out to the ledger.
+    /// reports `Stale`, so no cleared event rides out to the ledger. A clear on
+    /// a Router with learning disabled, or after a publication that disabled
+    /// learning closed this Router's learning lifetime, is a clear of learned
+    /// state like any other and also reports `Stale` with nothing removed.
     pub fn clear_learned_capability(
         &self,
         state_key: &str,
         feature_key: &str,
         provider_kind: &str,
     ) -> crate::learned_capability::GenerationOutcome<bool> {
-        self.learned_capabilities.remove_keyed_in_generation(
-            self.registry_generation(),
-            state_key,
-            feature_key,
-            provider_kind,
-        )
+        self.learning_admission()
+            .and_then(|admission| {
+                self.learned_capabilities
+                    .remove_keyed_admitted(admission, state_key, feature_key, provider_kind)
+                    .ok()
+            })
+            .unwrap_or(crate::learned_capability::GenerationOutcome::Stale)
     }
 
     /// Whether the capability is verified-working, or `false` when this
@@ -1089,28 +1106,34 @@ impl Router {
             return;
         }
 
-        // Through the generation barrier: a catalog-scoped negative arriving on
-        // a superseded Router is refused, so it neither lands in the shared
-        // registry nor rides an event out to the ledger.
-        let outcome = self
-            .learned_capabilities
-            .observe_in_generation_with_observations(
-                self.registry_generation(),
-                crate::learned_capability::LearnKey {
-                    state_key: &learned_key,
-                    feature_key_raw: &feature_key,
-                    provider_kind,
-                },
-                crate::learned_capability::NegativeEvidence {
-                    tier,
-                    phase,
-                    source: EvidenceSource::Live,
-                    // A learned `broken` negative carries no evidence class; the
-                    // positive-detection verdicts are the ones that do.
-                    evidence_class: None,
-                },
-                Instant::now(),
-            );
+        // Through the generation barrier and this Router's learning lifetime:
+        // a catalog-scoped negative arriving on a superseded Router, or any
+        // negative after a publication that disabled learning, is refused, so
+        // it neither lands in the shared registry nor rides an event out.
+        let Some(admission) = self.learning_admission() else {
+            dedupe.remove(&LearnDedupeKey::Capability {
+                learned_key,
+                feature_key,
+            });
+            return;
+        };
+        let outcome = self.learned_capabilities.observe_counted_admitted(
+            admission,
+            crate::learned_capability::LearnKey {
+                state_key: &learned_key,
+                feature_key_raw: &feature_key,
+                provider_kind,
+            },
+            crate::learned_capability::NegativeEvidence {
+                tier,
+                phase,
+                source: EvidenceSource::Live,
+                // A learned `broken` negative carries no evidence class; the
+                // positive-detection verdicts are the ones that do.
+                evidence_class: None,
+            },
+            Instant::now(),
+        );
         // The generation, the outcome, and the observation count all come FROM
         // the mutation under one guard. Reading the count separately (a second
         // snapshot after this guard releases) could straddle a sibling
@@ -1124,11 +1147,11 @@ impl Router {
         // generation, a beta lane with an unleased entry again); undo the
         // speculative insert above on every refusal arm.
         let (observe_outcome, observations, persistence_generation, incarnation) = match outcome {
-            crate::learned_capability::GenerationOutcome::Applied {
+            Ok(crate::learned_capability::GenerationOutcome::Applied {
                 value: (observe_outcome, observations),
                 generation,
                 incarnation,
-            } if observe_outcome != crate::learned_capability::ObserveOutcome::Refused => {
+            }) if observe_outcome != crate::learned_capability::ObserveOutcome::Refused => {
                 (observe_outcome, observations, generation, incarnation)
             }
             _ => {

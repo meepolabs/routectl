@@ -1706,7 +1706,7 @@ fn armed_guard_for(router: &Router, feature: &str) -> LearnedProbeGuard {
             learned_key: M1_LANE.into(),
             feature: feature.into(),
             provider_kind: "anthropic-api",
-            generation: 1,
+            admission: router.probe_admission_at(1),
         }],
         "complete",
     )
