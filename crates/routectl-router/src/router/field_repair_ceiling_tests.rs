@@ -589,6 +589,12 @@ mod converse_ceiling {
                     as BoxStream<'static, Result<ChatChunk>>
             })
         }
+        async fn count_tokens(&self, req: ChatRequest) -> Result<TokenCount> {
+            self.answer(&req).map(|()| TokenCount {
+                input_tokens: 7,
+                ..Default::default()
+            })
+        }
     }
 
     /// A router whose alias walks one model per seat, in order.

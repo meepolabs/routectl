@@ -88,6 +88,105 @@ async fn the_count_surface_orders_the_chain_by_the_same_ceiling_rule() {
     }
 }
 
+/// What one token count did on the pair: whether it served, the dial order,
+/// the served model, and the limit each seat's count received.
+type Counted = (
+    bool,
+    Vec<&'static str>,
+    Option<String>,
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+);
+
+/// Count `limit` on the pair through the settling count entry point and
+/// observe only what this request did.
+async fn count_on(pair: &OrderedPair, limit: u32) -> Counted {
+    pair.dials.lock().clear();
+    let preferred_before = pair.preferred.sent_limits().len();
+    let fallback_before = pair.fallback.sent_limits().len();
+    let counted = pair
+        .router
+        .count_tokens_with_meta(limit_req(Some(limit)))
+        .await;
+    (
+        counted.result.is_ok(),
+        pair.dials(),
+        counted.meta.served_model.clone(),
+        pair.preferred.sent_limits().split_off(preferred_before),
+        pair.fallback.sent_limits().split_off(fallback_before),
+    )
+}
+
+/// A token count walks the chain the same ceiling rule orders: a limit at or
+/// below the preferred seat's learned ceiling counts on the preferred seat
+/// with the client's limit, and one above it counts on the fallback. The
+/// no-ceiling twin dials the preferred seat first at every limit, so the
+/// above-limit reorder is the learned ceiling's.
+#[tokio::test]
+async fn a_token_count_dials_the_seats_in_the_ceiling_order() {
+    let preferred_serves = |limit: u32| -> Counted {
+        (
+            true,
+            vec![PREFERRED],
+            Some(PREFERRED.to_string()),
+            vec![json!(limit)],
+            Vec::new(),
+        )
+    };
+    // (row, limit, with a learned ceiling, without one)
+    let rows: [(&str, u32, Counted, Counted); 3] = [
+        (
+            "below",
+            BELOW,
+            preferred_serves(BELOW),
+            preferred_serves(BELOW),
+        ),
+        (
+            "equal",
+            NAMED_LIMIT,
+            preferred_serves(NAMED_LIMIT),
+            preferred_serves(NAMED_LIMIT),
+        ),
+        (
+            "above",
+            ABOVE,
+            (
+                true,
+                vec![FALLBACK],
+                Some(FALLBACK.to_string()),
+                Vec::new(),
+                vec![json!(ABOVE)],
+            ),
+            (
+                true,
+                vec![PREFERRED, PREFERRED],
+                Some(PREFERRED.to_string()),
+                vec![json!(ABOVE), json!(NAMED_LIMIT)],
+                Vec::new(),
+            ),
+        ),
+    ];
+
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    for (row, limit, learned, control) in rows {
+        // Arrange
+        let pair = OrderedPair::counting(Seat::CapsThenServes, Seat::ServesAll);
+        pair.learn_on_preferred().await;
+        let fresh = OrderedPair::counting(Seat::CapsThenServes, Seat::ServesAll);
+
+        // Act
+        got.push((row, "learned", count_on(&pair, limit).await));
+        got.push((row, "no ceiling", count_on(&fresh, limit).await));
+
+        want.push((row, "learned", learned));
+        want.push((row, "no ceiling", control));
+    }
+
+    // Assert
+    assert_eq!(got, want);
+}
+
 /// With learning switched off, the learned ceiling decides no order: the
 /// preferred seat is first whatever the limit, and serves a limit within it.
 #[tokio::test]

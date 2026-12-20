@@ -31,10 +31,20 @@ impl Provider for LoggedSeat {
         self.dials.lock().push(self.nickname);
         self.inner.stream(req).await
     }
+    async fn count_tokens(&self, req: ChatRequest) -> Result<TokenCount> {
+        self.dials.lock().push(self.nickname);
+        self.inner.count_tokens(req).await
+    }
 }
 
 const PREFERRED: &str = "m0";
 const FALLBACK: &str = "m1";
+
+/// The upstream model ids of the preferred and fallback seats.
+const WIRES: [&str; 2] = ["wire-0", "wire-1"];
+
+/// Upstream ids of the Anthropic family, which the token-count walk admits.
+const COUNTING_WIRES: [&str; 2] = ["anthropic.zz-0", "anthropic.zz-1"];
 
 /// The preferred seat, the fallback seat, the router walking them in that
 /// order, and the dial log both seats write to.
@@ -43,6 +53,7 @@ struct OrderedPair {
     fallback: Arc<ConverseSeat>,
     router: Router,
     dials: Arc<Mutex<Vec<&'static str>>>,
+    upstreams: [&'static str; 2],
 }
 
 impl OrderedPair {
@@ -50,15 +61,33 @@ impl OrderedPair {
         Self::of(ConverseSeat::new(preferred), ConverseSeat::new(fallback))
     }
 
+    /// [`Self::new`] on upstreams the token-count walk can dial.
+    fn counting(preferred: Seat, fallback: Seat) -> Self {
+        Self::on(
+            COUNTING_WIRES,
+            ConverseSeat::new(preferred),
+            ConverseSeat::new(fallback),
+        )
+    }
+
     fn of(preferred: Arc<ConverseSeat>, fallback: Arc<ConverseSeat>) -> Self {
+        Self::on(WIRES, preferred, fallback)
+    }
+
+    fn on(
+        upstreams: [&'static str; 2],
+        preferred: Arc<ConverseSeat>,
+        fallback: Arc<ConverseSeat>,
+    ) -> Self {
         let dials = Arc::new(Mutex::new(Vec::new()));
         let mut router = converse_router(&[&preferred, &fallback]);
-        router.install_resolved_models(Self::models(&preferred, &fallback, &dials));
+        router.install_resolved_models(Self::models_on(upstreams, &preferred, &fallback, &dials));
         Self {
             preferred,
             fallback,
             router,
             dials,
+            upstreams,
         }
     }
 
@@ -67,9 +96,18 @@ impl OrderedPair {
         fallback: &Arc<ConverseSeat>,
         dials: &Arc<Mutex<Vec<&'static str>>>,
     ) -> BTreeMap<String, Arc<ResolvedModel>> {
+        Self::models_on(WIRES, preferred, fallback, dials)
+    }
+
+    fn models_on(
+        upstreams: [&'static str; 2],
+        preferred: &Arc<ConverseSeat>,
+        fallback: &Arc<ConverseSeat>,
+        dials: &Arc<Mutex<Vec<&'static str>>>,
+    ) -> BTreeMap<String, Arc<ResolvedModel>> {
         [
-            (PREFERRED, preferred, "wire-0"),
-            (FALLBACK, fallback, "wire-1"),
+            (PREFERRED, preferred, upstreams[0]),
+            (FALLBACK, fallback, upstreams[1]),
         ]
         .into_iter()
         .map(|(nickname, seat, upstream)| {
@@ -95,7 +133,7 @@ impl OrderedPair {
     /// verdict the router holds for that lane.
     fn swap_preferred(&mut self, preferred: Seat) {
         self.preferred = ConverseSeat::new(preferred);
-        let models = Self::models(&self.preferred, &self.fallback, &self.dials);
+        let models = Self::models_on(self.upstreams, &self.preferred, &self.fallback, &self.dials);
         self.router.install_resolved_models(models);
     }
 
@@ -131,7 +169,7 @@ impl OrderedPair {
             "premise: one learned row, on the preferred lane only",
         );
         assert!(
-            event.state_key.ends_with("wire-0"),
+            event.state_key.ends_with(self.upstreams[0]),
             "premise: preferred lane"
         );
         self.dials.lock().clear();

@@ -32,8 +32,8 @@ use routectl_core::{
     RequestObservation, Result, Role,
 };
 use routectl_router::{
-    CellContext, Config, DisplayInputs, LearnedInput, LearnedRegistryEntry, ResolvedModel, Router,
-    RouterOptions, resolve_display,
+    AliasValue, CellContext, Config, DisplayInputs, LearnedInput, LearnedRegistryEntry,
+    ResolvedModel, Router, RouterOptions, resolve_display,
 };
 use routectl_usage::{CHANNEL_CAPACITY, UsageHandle, UsageWriter};
 use serde_json::{Value, json};
@@ -44,6 +44,12 @@ use crate::server::capability_rebuild::warm_capability_registry_from_ledger;
 use crate::server::test_support::drain_usage_writer_strict;
 
 const LANE: &str = "p1#wire-1";
+
+/// An alias walking the learned model first, then a second model on its own
+/// lane of the same provider.
+const PAIR: &str = "pair";
+const PREFERRED: &str = "m1";
+const FALLBACK: &str = "m2";
 
 // --- scripted provider -------------------------------------------------
 
@@ -59,6 +65,9 @@ enum Step {
     /// Signal that the attempt reached the upstream, then answer as
     /// [`Step::Conforming`] only once the test releases it.
     HeldConforming(Arc<Hold>),
+    /// A reply cut off at the output limit: served, but no clean stop, so no
+    /// detector reads it and it is evidence of nothing.
+    Truncated,
 }
 
 /// The two signals of a held reply. `Notify` keeps a permit, so neither side
@@ -70,7 +79,9 @@ struct Hold {
 }
 
 struct Scripted {
+    name: &'static str,
     steps: Mutex<VecDeque<Step>>,
+    dials: Arc<Mutex<Vec<&'static str>>>,
 }
 
 #[async_trait::async_trait]
@@ -85,9 +96,15 @@ impl Provider for Scripted {
         Err(Error::normalize_response("p1", "unused"))
     }
     async fn complete(&self, _: ChatRequest) -> Result<ChatResponse> {
+        self.dials.lock().push(self.name);
         let step = self.steps.lock().pop_front();
         match step {
             Some(Step::Prose) => Ok(prose()),
+            Some(Step::Truncated) => {
+                let mut cut = reply_text("{");
+                cut.choices[0].finish_reason = Some("length".into());
+                Ok(cut)
+            }
             Some(Step::Conforming) => Ok(reply_text(r#"{"name":"x"}"#)),
             Some(Step::HeldConforming(hold)) => {
                 hold.entered.notify_one();
@@ -171,19 +188,72 @@ fn config_with(db_path: &Path, capability_extra: &str) -> Arc<Config> {
     );
     let mut config: Config = toml::from_str(&toml_text).expect("valid test toml");
     config.usage.db_path = db_path.to_path_buf();
+    config.aliases.insert(
+        PAIR.to_string(),
+        AliasValue::Chain(vec![PREFERRED.to_string(), FALLBACK.to_string()]),
+    );
     Arc::new(config)
 }
 
-fn router_with(config: &Arc<Config>, steps: &[Step]) -> Router {
-    let provider = Arc::new(Scripted {
-        steps: Mutex::new(steps.iter().cloned().collect()),
-    });
+/// A router and the two scripted seats it dispatches to.
+struct Seated {
+    router: Router,
+    seats: [Arc<Scripted>; 2],
+    dials: Arc<Mutex<Vec<&'static str>>>,
+}
+
+/// A router serving `m1` on the learned lane from `steps`, and `m2` on a
+/// lane of its own with no script.
+fn router_with(config: &Arc<Config>, steps: &[Step]) -> Seated {
+    let dials = Arc::new(Mutex::new(Vec::new()));
+    let seat = |name, steps: &[Step]| {
+        Arc::new(Scripted {
+            name,
+            steps: Mutex::new(steps.iter().cloned().collect()),
+            dials: Arc::clone(&dials),
+        })
+    };
+    let seats = [seat(PREFERRED, steps), seat(FALLBACK, &[])];
     let mut router = Router::new(config.clone());
-    router.install_resolved_models(BTreeMap::from([(
-        "m1".to_string(),
-        Arc::new(ResolvedModel::new("m1", "p1", provider, "wire-1")),
-    )]));
-    router
+    router.install_resolved_models(
+        [("wire-1", &seats[0]), ("wire-2", &seats[1])]
+            .into_iter()
+            .map(|(upstream, seat)| {
+                let provider: Arc<dyn Provider> = Arc::clone(seat) as Arc<dyn Provider>;
+                (
+                    seat.name.to_string(),
+                    Arc::new(ResolvedModel::new(seat.name, "p1", provider, upstream)),
+                )
+            })
+            .collect::<BTreeMap<_, _>>(),
+    );
+    Seated {
+        router,
+        seats,
+        dials,
+    }
+}
+
+/// The next routing decision on the alias for the strict-output request:
+/// the seats dialed in order and the model that served. Each seat answers
+/// with a truncated reply, which serves and is evidence of nothing.
+type Route = (Vec<&'static str>, Option<String>);
+
+async fn next_route(seated: &Seated) -> Route {
+    seated.dials.lock().clear();
+    for seat in &seated.seats {
+        *seat.steps.lock() = VecDeque::from([Step::Truncated]);
+    }
+    let mut req = structured_output_request();
+    req.model = PAIR.into();
+    let done = seated
+        .router
+        .complete_with_options(req, RouterOptions::default())
+        .await;
+    for seat in &seated.seats {
+        seat.steps.lock().clear();
+    }
+    (seated.dials.lock().clone(), done.meta.served_model)
 }
 
 fn warm_off_runtime(db_path: &Path, router: &Router, usage: &UsageHandle) {
@@ -236,7 +306,8 @@ enum Restart {
 }
 
 /// What one arm observed: the live registry before shutdown, the persisted
-/// rows, and the restarted registry.
+/// rows, and the restarted registry, with the next routing decision on each
+/// side of the restart.
 #[derive(Debug)]
 struct Session {
     live: Resident,
@@ -246,6 +317,8 @@ struct Session {
     restarted_display: Shown,
     live_entry: Option<LearnedRegistryEntry>,
     restarted_entry: Option<LearnedRegistryEntry>,
+    live_route: Route,
+    restarted_route: Route,
 }
 
 /// Run `steps` as live traffic on a fresh ledger, drain each dispatch through
@@ -268,16 +341,25 @@ async fn run_session_with(
     let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
 
     // The live boot: an empty ledger fails closed to a fresh tombstone.
-    let live = router_with(&config, steps);
-    warm_off_runtime(&db_path, &live, &usage);
-    drive(&live, &usage, steps, gap).await;
-    let live_state = resident(&live);
-    let live_display = display(&live, &config);
-    let live_entry = entry(&live);
+    let live_seated = router_with(&config, steps);
+    let live = &live_seated.router;
+    warm_off_runtime(&db_path, live, &usage);
+    drive(live, &usage, steps, gap).await;
+    let live_state = resident(live);
+    let live_display = display(live, &config);
+    let live_entry = entry(live);
+    // A truncated reply teaches nothing, so routing here leaves the registry
+    // both restarts start from as the live traffic left it.
+    let live_route = next_route(&live_seated).await;
+    assert_eq!(
+        resident(live),
+        live_state,
+        "premise: routing left the live entry as it was",
+    );
 
     if matches!(restart, Restart::ReloadThenRestart) {
-        let mut reloaded = router_with(&config, &[]);
-        reloaded.carry_over_learned_from(&live);
+        let mut reloaded = router_with(&config, &[]).router;
+        reloaded.carry_over_learned_from(live);
         let reloaded = Arc::new(reloaded);
         let (_tx, mut never) = tokio::sync::watch::channel(());
         let outcome = match admit_capability_boundary(&usage, &reloaded) {
@@ -289,18 +371,25 @@ async fn run_session_with(
             "premise: the boundary committed, got {outcome:?}",
         );
     }
-    drop(live);
+    drop(live_seated);
     drop(usage);
     drain_usage_writer_strict(writer).await;
     let rows = ledger_rows(&db_path);
 
     let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
-    let restarted = router_with(&config, &[]);
-    warm_off_runtime(&db_path, &restarted, &usage);
-    let restarted_state = resident(&restarted);
-    let restarted_display = display(&restarted, &config);
-    let restarted_entry = entry(&restarted);
-    drop(restarted);
+    let restarted_seated = router_with(&config, &[]);
+    let restarted = &restarted_seated.router;
+    warm_off_runtime(&db_path, restarted, &usage);
+    let restarted_state = resident(restarted);
+    let restarted_display = display(restarted, &config);
+    let restarted_entry = entry(restarted);
+    let restarted_route = next_route(&restarted_seated).await;
+    assert_eq!(
+        resident(restarted),
+        restarted_state,
+        "premise: routing left the restarted entry as it was",
+    );
+    drop(restarted_seated);
     drop(usage);
     drain_usage_writer_strict(writer).await;
 
@@ -312,6 +401,8 @@ async fn run_session_with(
         restarted_display,
         live_entry,
         restarted_entry,
+        live_route,
+        restarted_route,
     }
 }
 
@@ -501,12 +592,21 @@ async fn an_explicit_rejection_after_a_suspicion_holds_f1_live_and_after_restart
 /// pending first suspicion does not yet reconstruct.
 type Authority = Option<(Verdict, FailurePhase, SignalTier, EvidenceSource)>;
 
-/// (name, steps, holder, shown, persisted verdicts in order)
-type AgreementRow = (&'static str, Vec<Step>, Authority, Shown, Vec<&'static str>);
+/// (name, steps, holder, shown, next route, persisted verdicts in order)
+type AgreementRow = (
+    &'static str,
+    Vec<Step>,
+    Authority,
+    Shown,
+    Route,
+    Vec<&'static str>,
+);
 
 /// Live, direct restart and reload then restart agree on which evidence holds
 /// the lane, read through the resident entry and the shared display resolver,
-/// and the ledger holds exactly the rows that make it so.
+/// and on the next request's route: advisory and verified states keep the
+/// learned seat first, and only an explicit rejection moves it behind the
+/// second seat. The ledger holds exactly the rows that make it so.
 #[tokio::test]
 async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
     let suspect = Some((
@@ -530,6 +630,8 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
     let shown_suspect: Shown = ("broken", Some("live"), "none");
     let shown_verified: Shown = ("verified", Some("live"), "allow");
     let shown_f1: Shown = ("broken", Some("live"), "route_away");
+    let preferred_first: Route = (vec![PREFERRED], Some(PREFERRED.to_string()));
+    let demoted: Route = (vec![FALLBACK], Some(FALLBACK.to_string()));
     let held = || Step::HeldConforming(Arc::new(Hold::default()));
     let rows: Vec<AgreementRow> = vec![
         (
@@ -537,6 +639,7 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
             vec![Step::Prose, Step::Prose, Step::Conforming],
             verified,
             shown_verified,
+            preferred_first.clone(),
             vec!["suspect", "suspect", "verified"],
         ),
         (
@@ -544,6 +647,7 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
             vec![Step::Prose, Step::Conforming],
             verified,
             shown_verified,
+            preferred_first.clone(),
             vec!["suspect", "verified"],
         ),
         (
@@ -551,6 +655,7 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
             vec![held(), Step::Prose, Step::Prose],
             suspect,
             shown_suspect,
+            preferred_first.clone(),
             vec!["suspect", "suspect"],
         ),
         (
@@ -558,6 +663,7 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
             vec![Step::Prose, Step::Prose, held()],
             verified,
             shown_verified,
+            preferred_first.clone(),
             vec!["suspect", "suspect", "verified"],
         ),
         (
@@ -565,6 +671,7 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
             vec![Step::Conforming, Step::Prose, Step::Prose],
             verified,
             shown_verified,
+            preferred_first.clone(),
             vec!["verified"],
         ),
         (
@@ -572,14 +679,31 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
             vec![Step::Conforming, Step::RejectResponseFormat],
             f1,
             shown_f1,
+            demoted.clone(),
             vec!["verified", "broken"],
+        ),
+        (
+            "pending suspicion then explicit rejection",
+            vec![Step::Prose, Step::RejectResponseFormat],
+            f1,
+            shown_f1,
+            demoted.clone(),
+            vec!["suspect", "broken"],
+        ),
+        (
+            "corroborated suspicion then explicit rejection",
+            vec![Step::Prose, Step::Prose, Step::RejectResponseFormat],
+            f1,
+            shown_f1,
+            demoted.clone(),
+            vec!["suspect", "suspect", "broken"],
         ),
     ];
     let strip = |r: Resident| r.map(|(v, p, t, s, _)| (v, p, t, s));
 
     let mut got = Vec::new();
     let mut want = Vec::new();
-    for (name, steps, holder, shown, persisted) in &rows {
+    for (name, steps, holder, shown, route, persisted) in &rows {
         for restart in RESTARTS {
             // Act
             let session = run_session(steps, restart).await;
@@ -596,21 +720,25 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
                 format!("{restart:?}"),
                 strip(session.live),
                 session.live_display,
+                session.live_route,
                 live_rows,
                 strip(session.restarted),
                 session.restarted_display,
+                session.restarted_route,
             ));
             want.push((
                 *name,
                 format!("{restart:?}"),
                 *holder,
                 *shown,
+                route.clone(),
                 persisted
                     .iter()
                     .map(|v| (*v).to_string())
                     .collect::<Vec<_>>(),
                 *holder,
                 *shown,
+                route.clone(),
             ));
         }
     }
