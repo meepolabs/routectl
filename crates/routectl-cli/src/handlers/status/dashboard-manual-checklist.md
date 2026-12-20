@@ -53,6 +53,9 @@ has not verified the failure that matters most.
   count or `Unusable limit` with its one fallback note only when the cell
   reports `route_away`, every learned row's one `Stored, not in use` note in place of
   any other while learning is off and none on a row another tier decides,
+  a learned row without force over a seed-withheld flag reading `Withheld
+  by default` with one note naming the learned evidence, a plain label set
+  as text and only a raw-key name as code,
   badge and Doctor counting raw lanes, one cause line per attention item,
   the muted section of models with no request in seven days and its
   survival of a failed refresh, the first item picked on load, arrow keys
@@ -461,7 +464,8 @@ banner, no retry signal -- silently mislabeled data.
   observation)`, `Possibly ignored`, `Refused`, `Verified`, `8,192 tokens`,
   `Unusable limit`) and has exactly one note row under it, `Stored, not in
   use`; no `Does not affect routing` and no `May use fallback` text shows
-  anywhere on the pane. The overridden row, a Bedrock lane's
+  anywhere on the pane. The one exception is a learned row on a flag the
+  shipped seed withholds, below. The overridden row, a Bedrock lane's
   `Withheld by default` rows and a capability whose nicknames disagree get
   no note. With the model picked and its list item focused, turn learning
   back on and reload: the stored notes go, the routing and fallback notes
@@ -470,7 +474,28 @@ banner, no retry signal -- silently mislabeled data.
   count is the same as with learning on. Check at 720 and 1440 px.
 - On a Bedrock entry, a beta flag the shipped seed withholds reads
   `Withheld by default`, never `Refused`; once that lane has learned an
-  actual refusal of the same flag it reads `Refused`.
+  actual refusal of the same flag it reads `Refused` (learning on).
+- A learned row whose evidence has no force over a flag the shipped seed
+  withholds still shows the default withhold as its value. On a Bedrock
+  lane, seed a suspicion seen once and a live F3 suspicion seen twice of two
+  seeded flags, and an explicit refusal of the third. With learning on, each
+  suspicion reads `Withheld by default`, marked like the seed-only lane's
+  row, with one note `Learned suspicion does not affect routing`; the
+  refusal reads `Refused`, marked, no note. Set `[capability] enabled =
+  false` and reload: both suspicions read `Withheld by default` with
+  `Learned suspicion not in use`, and the refusal reads `Withheld by
+  default` with `Learned refusal not in use`. The tooltip of each of these
+  default rows says `decided by seed`, never `decided by learned`. A
+  suspicion of a non-beta capability on the same lane keeps `Suspected (1
+  observation)` with `Does not affect routing` (or `Stored, not in use` with
+  learning off). `routectl doctor` names both facts in the same cells:
+  `suspected (1 observation)[live] routing unaffected; withheld by
+  default[seed]->withhold` with learning on, `refused[live] not in use;
+  withheld by default[seed]->withhold` with learning off. Check at 720 and
+  1440 px.
+- A plain capability name (`Web search`, `Output limit`) is text, not code,
+  in the accessibility tree; a beta flag or another key with no plain label
+  is shown as its key and set as code.
 - A `verified` row on the same lane must not render as a refused row. Seed
   it with a recognized `evidence_class` (for example `schema_parse`): replay
   skips a `verified` row whose class is missing or unrecognized, so a row

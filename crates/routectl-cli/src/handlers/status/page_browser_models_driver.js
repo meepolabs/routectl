@@ -1533,7 +1533,8 @@
   // ---- evidence words ----------------------------------------------------
 
   // One row of a lane as drawn: a capability row, a note row or another,
-  // its two cells' shown text and boxes, its tooltip and its mark.
+  // its two cells' shown text and boxes, its name cell's element, its
+  // tooltip and its mark.
   function evidenceRow(row) {
     var name = row.querySelector(':scope > .models-row-name');
     var value = row.querySelector(':scope > .models-row-value');
@@ -1543,6 +1544,7 @@
     return {
       kind: kind,
       name: d.shownText(name),
+      name_tag: name ? name.tagName.toLowerCase() : null,
       value: d.shownText(value),
       title: row.title,
       unsupported: row.classList.contains('models-cap--unsupported'),

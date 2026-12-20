@@ -282,6 +282,110 @@ fn the_seed_withholds_with_the_capability_switch_off() {
     assert_eq!(cell(&panel, BEDROCK_LANE, &beta(SEEDED)).action, "withhold");
 }
 
+/// With learning off, the learned tier holds no routing opinion, so a
+/// learned refusal or suspicion on a flag the shipped seed covers leaves the
+/// seed's withhold in charge. The rendered report's grid says the learned
+/// signal is not in use and names the seed's withhold as its own fact; the
+/// wire tokens keep the learned layer, its evidence and the action.
+/// Controls: the same refusal with learning on still reads `refused`, the
+/// seed alone reads `withheld by default`, and a learned refusal the seed
+/// does not cover (action `none`) keeps its plain token.
+///
+/// Mutation check: drop the learning-off arm of `cell_token_for` -> red at
+/// both learning-off rows over the seed.
+#[test]
+fn learning_off_names_the_seed_withhold_under_a_learned_cell() {
+    // Arrange
+    let now = Instant::now();
+    let refusal = || {
+        negative(
+            BEDROCK_LANE,
+            &beta(SEEDED),
+            FailurePhase::F1,
+            now,
+            now + Duration::from_mins(1),
+        )
+    };
+    let report_of = |enabled: bool, entries: Vec<LearnedRegistryEntry>, seed| {
+        let mut config = seed_config();
+        config.capability.enabled = enabled;
+        let source = if entries.is_empty() {
+            empty_source()
+        } else {
+            available(entries, now, 0)
+        };
+        build_report(&DoctorContext {
+            beta_seed: seed,
+            ..context(config, source)
+        })
+    };
+
+    // Act
+    let reports = [
+        (
+            "refusal, off",
+            report_of(false, vec![refusal()], seed_scope(SEED)),
+        ),
+        (
+            "pending, off",
+            report_of(false, vec![suspicion(SEEDED, 1, now)], seed_scope(SEED)),
+        ),
+        (
+            "refusal, on",
+            report_of(true, vec![refusal()], seed_scope(SEED)),
+        ),
+        (
+            "seed alone, off",
+            report_of(false, Vec::new(), seed_scope(SEED)),
+        ),
+        (
+            "refusal without seed, off",
+            report_of(false, vec![refusal()], BetaSeedScope::EMPTY),
+        ),
+    ];
+
+    // Assert
+    let learned = |evidence, action| ("broken", Some("learned"), Some(evidence), action);
+    let want = [
+        (
+            learned("authoritative", "withhold"),
+            "refused[live] not in use; withheld by default[seed]->withhold value=-",
+        ),
+        (
+            learned("pending", "withhold"),
+            "suspected (1 observation)[live] not in use; \
+             withheld by default[seed]->withhold value=-",
+        ),
+        (
+            learned("authoritative", "withhold"),
+            "refused[live]->withhold value=-",
+        ),
+        (
+            ("broken", Some("seed"), None, "withhold"),
+            "withheld by default[seed]->withhold",
+        ),
+        (learned("authoritative", "none"), "refused[live] value=-"),
+    ];
+    for ((name, report), (wire, token)) in reports.iter().zip(want) {
+        let panel = report
+            .panels
+            .capability_matrix
+            .as_ref()
+            .expect("a matrix panel");
+        let c = cell(panel, BEDROCK_LANE, &beta(SEEDED));
+        assert_eq!((c.verdict, c.layer, c.evidence, c.action), wire, "{name}");
+        let human = render::render_human(report).join("\n");
+        let row = human
+            .lines()
+            .find(|line| line.trim_start().starts_with(BEDROCK_LANE))
+            .unwrap_or_else(|| panic!("{name}: no {BEDROCK_LANE} row: {human}"));
+        assert!(row.contains(token), "{name}: want `{token}` in `{row}`");
+        if !token.contains("not in use") {
+            assert!(!row.contains("not in use"), "{name}: `{row}`");
+        }
+    }
+}
+
 #[test]
 fn no_seed_column_appears_without_a_lane_of_the_seed_kind() {
     let mut config = seed_config();

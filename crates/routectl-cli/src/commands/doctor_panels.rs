@@ -124,7 +124,17 @@ pub(crate) fn render_would_trim_panel(panel: &WouldTrimPanel) -> String {
 /// it. Empty and Unavailable render a distinct honest state line and still
 /// show any config-derived (seed / override) cells. A lane the loaded config
 /// no longer maps is marked `(unrouted)`.
+#[cfg(test)]
 pub(crate) fn render_capability_matrix_panel(panel: &CapabilityMatrixPanel) -> String {
+    render_capability_matrix_panel_for(panel, false)
+}
+
+/// [`render_capability_matrix_panel`] with learning switched off when
+/// `is_learning_off`, so a learned cell's withhold reads as the seed's.
+pub(crate) fn render_capability_matrix_panel_for(
+    panel: &CapabilityMatrixPanel,
+    is_learning_off: bool,
+) -> String {
     let mut out = String::new();
     out.push_str("capability matrix: ");
     out.push_str(&matrix_state_line(&panel.availability, panel.source));
@@ -165,7 +175,11 @@ pub(crate) fn render_capability_matrix_panel(panel: &CapabilityMatrixPanel) -> S
         } else {
             routectl_core::sanitize_for_log(&lane.nicknames.join(","))
         });
-        row.extend(lane.cells.iter().map(cell_token));
+        row.extend(
+            lane.cells
+                .iter()
+                .map(|cell| cell_token_for(cell, is_learning_off)),
+        );
         rows.push(row);
     }
 
@@ -286,9 +300,24 @@ fn matrix_state_line(availability: &MatrixAvailability, source: MatrixSource) ->
 /// limit, never `refused`). A cell a resident learned entry backs then
 /// ends in ` value=<token>` (`value=-` when the verdict writes none), the
 /// value being lane-wide. The precise age and timestamps live on the
-/// serialized DTO, not the compact human grid.
+/// serialized DTO, not the compact human grid. This is the grid with
+/// learning on; [`cell_token_for`] takes the switch.
+#[cfg(test)]
 pub(crate) fn cell_token(cell: &MatrixCell) -> String {
-    let token = signal_token(cell);
+    cell_token_for(cell, false)
+}
+
+/// [`cell_token`] with learning switched off when `is_learning_off`. A
+/// learned cell then holds no routing opinion, so a `withhold` on it is the
+/// seed's: the learned word says ` not in use` and the seed's withhold is
+/// named after `; ` (`refused[live] not in use; withheld by
+/// default[seed]->withhold`).
+pub(crate) fn cell_token_for(cell: &MatrixCell, is_learning_off: bool) -> String {
+    let token = if is_learning_off && is_unused_learned_withhold(cell) {
+        unused_learned_token(cell)
+    } else {
+        signal_token(cell)
+    };
     if cell.first_seen_ms.is_none() {
         return token;
     }
@@ -357,6 +386,26 @@ fn nickname_word(n: &MatrixNicknameAction, cell: &MatrixCell) -> String {
         Some(seed) => format!("{word} routing unaffected; {seed}"),
         None => format!("{word} routing unaffected"),
     }
+}
+
+/// Whether `cell` is a single learned signal whose served action is a
+/// withhold: with learning off, that withhold is the seed's.
+fn is_unused_learned_withhold(cell: &MatrixCell) -> bool {
+    cell.layer == Some(LAYER_LEARNED) && cell.action == ACTION_WITHHOLD && cell.source.is_some()
+}
+
+/// A learned signal learning-off leaves unused, over the seed's withhold.
+fn unused_learned_token(cell: &MatrixCell) -> String {
+    let (word, _) = signal_word(cell.evidence, cell.layer, cell.verdict);
+    let source = cell.source.unwrap_or_default();
+    let mut token = format!(
+        "{word}[{source}] not in use; {WITHHELD_BY_DEFAULT}[{SOURCE_SEED}]->{}",
+        cell.action
+    );
+    if cell.stale {
+        token.push_str(" (stale)");
+    }
+    token
 }
 
 /// A learned output ceiling that holds routing authority, as the limit it
@@ -468,6 +517,9 @@ const VERDICT_CLEARED: &str = routectl_core::capability::Verdict::Cleared.as_str
 
 /// The display layer token of the shipped beta seed.
 const LAYER_SEED: &str = routectl_router::Layer::Seed.as_str();
+
+/// The display layer token of the learned capability registry.
+const LAYER_LEARNED: &str = routectl_router::Layer::Learned.as_str();
 
 #[cfg(test)]
 mod tests {

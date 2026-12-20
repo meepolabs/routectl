@@ -4414,7 +4414,11 @@ essential = []
   keeps its stored value with one note under it, "Stored, not in use", in
   place of any routing or fallback note. Rows an override, a pin, the lane's
   representability or the shipped seed decides, and cells whose nicknames
-  disagree, are not marked.
+  disagree, are not marked. A learned row on a beta flag the shipped seed
+  withholds reads the seed's "Withheld by default" instead, with the note
+  "Learned refusal not in use" or "Learned suspicion not in use", and
+  `routectl doctor` names both facts in that cell
+  (`refused[live] not in use; withheld by default[seed]->withhold`).
 - **`decay_hours`** (u64, default 48) -- how long a learned negative acts
   before it lapses into a single re-probe. A field negative a free token
   count re-checks (on a lane that has such a count) does not lapse at that
@@ -5794,6 +5798,10 @@ Two structured panels render after the sections:
   takes an action: when the shipped seed below it still decides a beta
   flag, the seed is named after it as a separate fact
   (`suspected (1 observation)[live] routing unaffected; withheld by default[seed]->withhold`).
+  With learning off a learned cell takes no action either, so a seed
+  withhold below any learned word is named the same way, the learned word
+  followed by ` not in use`
+  (`refused[live] not in use; withheld by default[seed]->withhold`).
   The shipped seed's withhold reads
   `withheld by default[seed]->withhold`, since no provider refused the
   flag; its JSON verdict stays `broken`. A learned output ceiling with

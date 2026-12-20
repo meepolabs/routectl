@@ -742,10 +742,21 @@ pub(super) fn section_capability(ctx: &DoctorContext) -> Vec<Finding> {
     }
 }
 
+/// The section and name of the finding that says learning is off.
+const CAPABILITY_SECTION: &str = "capability";
+const LEARNING_OFF_NAME: &str = "learning";
+
+/// Whether `findings` carry the learning-off finding.
+pub(super) fn reports_learning_off(findings: &[Finding]) -> bool {
+    findings
+        .iter()
+        .any(|f| f.section == CAPABILITY_SECTION && f.name == LEARNING_OFF_NAME)
+}
+
 fn capability_learning_off() -> Finding {
     Finding {
-        section: "capability",
-        name: "learning".to_string(),
+        section: CAPABILITY_SECTION,
+        name: LEARNING_OFF_NAME.to_string(),
         status: Status::Warn,
         detail: "Learning is off. Stored entries are not used or updated. Eligible requests can \
                  still be repaired after rejection, within the per-request limit."
@@ -769,7 +780,7 @@ fn capability_unavailable(redacted: &str) -> Finding {
         format!("capability panel unavailable: {redacted}")
     };
     Finding {
-        section: "capability",
+        section: CAPABILITY_SECTION,
         name: "panel".to_string(),
         status: Status::Warn,
         detail,

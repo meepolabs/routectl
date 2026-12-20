@@ -3810,11 +3810,14 @@ fn page_browser_models_a_limit_with_no_action_draws_no_fallback_note() {
 
 /// Every capability row the builders made is named by its cell's `label`
 /// (an `Output limit`, a `Web search`), never by its key; a cell served
-/// without a label reads its key with its underscores spaced. No visible
-/// text carries the field prefix, and each tooltip starts with the raw key.
+/// without a label reads its key with its underscores spaced. A labelled
+/// name is plain text in a span; only the raw-key fallback is set as code.
+/// No visible text carries the field prefix, and each tooltip starts with
+/// the raw key.
 ///
-/// Mutation check: name the row by `cell.capability` in modelsCapName -> red
-/// (every labelled row).
+/// Mutation checks: name the row by `cell.capability` in modelsCapName -> red
+/// (every labelled row); set every name as code in modelsCapRow -> red (the
+/// labelled rows).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_capability_rows_are_named_by_their_label() {
@@ -3869,8 +3872,10 @@ fn page_browser_models_capability_rows_are_named_by_their_label() {
             title.starts_with(&format!("{key} - ")),
             "`{label}`: {title}"
         );
+        assert_eq!(cap["name_tag"], "span", "`{label}`: {cap:#}");
     }
     let (fallback, _) = cap_and_next(drawn, "unlabelled cap");
+    assert_eq!(fallback["name_tag"], "code", "{fallback:#}");
     assert!(
         fallback["title"]
             .as_str()
@@ -4219,5 +4224,237 @@ fn page_browser_models_learning_off_with_nothing_learned_marks_nothing() {
             let text = view["text"].as_str().expect("the pane text");
             assert!(!text.contains(STORED_NOTE), "{at}: {text}");
         }
+    }
+}
+
+// ---- a default withhold under learned evidence with no force ---------------
+
+/// The note under a suspicion on a flag the shipped seed withholds, with
+/// learning on.
+const DEFAULT_SUSPICION_NOTE: &str = "Learned suspicion does not affect routing";
+
+/// What one capability row of the Bedrock pane should show in a round: its
+/// words, whether it is marked, the tier its tooltip credits, and the notes
+/// under it.
+struct Withheld<'a> {
+    words: &'a str,
+    unsupported: bool,
+    decided_by: &'a str,
+    notes: &'a [&'a str],
+}
+
+/// The served `(layer, evidence, action)` of the Bedrock lane's `key` cell.
+fn served_cell(panel: &Value, key: &str) -> (Value, Value, Value) {
+    let lane = bed_lane();
+    let cell = panel["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["lane"] == lane.as_str())
+        .unwrap_or_else(|| panic!("no {lane} row"))["capabilities"]
+        .as_array()
+        .expect("capabilities")
+        .iter()
+        .find(|c| c["capability"] == key)
+        .unwrap_or_else(|| panic!("no {lane} {key} cell"))
+        .clone();
+    (
+        cell["layer"].clone(),
+        cell["evidence"].clone(),
+        cell["action"].clone(),
+    )
+}
+
+/// On the Bedrock lane, whose flags the shipped seed withholds, at 720 and
+/// 1440 px, on rows the real builders made, served learning on, learning
+/// off, then with nothing learned:
+/// - learning on, a pending and an advisory suspicion of a seeded flag (each
+///   served `withhold` by the seed) read `Withheld by default`, marked, with
+///   one note `Learned suspicion does not affect routing`, and their
+///   tooltips credit the seed, never the learned tier;
+/// - learning off, the same two read `Withheld by default` with `Learned
+///   suspicion not in use`, and an explicit learned refusal of the third
+///   seeded flag reads `Withheld by default` with `Learned refusal not in
+///   use`;
+/// - controls: the explicit refusal with learning on stays `Refused`, marked,
+///   no note, credited to the learned tier; with nothing learned each seeded
+///   flag reads `Withheld by default` with no note; a suspicion of a non-beta
+///   capability on the same lane (served action `none`) keeps `Suspected (1
+///   observation)` with `Does not affect routing`, or `Stored, not in use`
+///   with learning off.
+///
+/// Each beta row's name is its raw key, set as code; the labelled row's name
+/// is a plain span. No row faults, nothing scrolls sideways, and focus stays
+/// on the picked item.
+///
+/// Mutation checks: drop the learning-off arm of modelsIsDefaultWithhold ->
+/// red (the learning-off refusal row reads `Refused`); show the learned
+/// words as the value again in modelsCellWords -> red (the suspicion rows).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_learned_cell_without_force_reads_the_default_withhold() {
+    // Arrange
+    let now = std::time::Instant::now();
+    let seeded = routectl_router::shipped_beta_seed_scope().seeded_keys();
+    let [pending_key, advisory_key, refused_key] = [0, 1, 2].map(|i| {
+        seeded
+            .get(i)
+            .unwrap_or_else(|| panic!("premise: the shipped seed names three flags: {seeded:?}"))
+            .clone()
+    });
+    let lane = bed_lane();
+    let entries = [
+        learned_negative(&lane, &pending_key, Grade::Pending, now),
+        learned_negative(&lane, &advisory_key, Grade::Advisory, now),
+        learned_negative(&lane, &refused_key, Grade::Explicit, now),
+        learned_negative(&lane, "web_search", Grade::Pending, now),
+    ];
+    let on = built_panel_over(config_learning(true), &entries, now);
+    let off = built_panel_over(config_learning(false), &entries, now);
+    let bare = built_panel_over(config_learning(true), &[], now);
+    let learned = |evidence: &str, action: &str| (json!("learned"), json!(evidence), json!(action));
+    for (panel, key, want) in [
+        (&on, &pending_key, learned("pending", "withhold")),
+        (&on, &advisory_key, learned("advisory", "withhold")),
+        (&on, &refused_key, learned("authoritative", "withhold")),
+        (&on, &"web_search".to_owned(), learned("pending", "none")),
+        (&off, &pending_key, learned("pending", "withhold")),
+        (&off, &refused_key, learned("authoritative", "withhold")),
+        (&off, &"web_search".to_owned(), learned("pending", "none")),
+        (
+            &bare,
+            &pending_key,
+            (json!("seed"), Value::Null, json!("withhold")),
+        ),
+    ] {
+        assert_eq!(served_cell(panel, key), want, "premise: served {key}");
+    }
+    let input = learning_input(&[on, off, bare], BED_MODEL, None);
+    let default = |notes| Withheld {
+        words: "Withheld by default",
+        unsupported: true,
+        decided_by: "seed",
+        notes,
+    };
+    let suspicion_off: &[&str] = &["Learned suspicion not in use"];
+    let refusal_off: &[&str] = &["Learned refusal not in use"];
+    let rounds: [[(&str, Withheld); 4]; 3] = [
+        [
+            (&pending_key, default(&[DEFAULT_SUSPICION_NOTE])),
+            (&advisory_key, default(&[DEFAULT_SUSPICION_NOTE])),
+            (
+                &refused_key,
+                Withheld {
+                    words: "Refused",
+                    unsupported: true,
+                    decided_by: "learned",
+                    notes: &[],
+                },
+            ),
+            (
+                "web_search",
+                Withheld {
+                    words: "Suspected (1 observation)",
+                    unsupported: false,
+                    decided_by: "learned",
+                    notes: &[ROUTING_NOTE],
+                },
+            ),
+        ],
+        [
+            (&pending_key, default(suspicion_off)),
+            (&advisory_key, default(suspicion_off)),
+            (&refused_key, default(refusal_off)),
+            (
+                "web_search",
+                Withheld {
+                    words: "Suspected (1 observation)",
+                    unsupported: false,
+                    decided_by: "learned",
+                    notes: &[STORED_NOTE],
+                },
+            ),
+        ],
+        [
+            (&pending_key, default(&[])),
+            (&advisory_key, default(&[])),
+            (&refused_key, default(&[])),
+            (
+                "web_search",
+                Withheld {
+                    words: "",
+                    unsupported: false,
+                    decided_by: "",
+                    notes: &[],
+                },
+            ),
+        ],
+    ];
+
+    for (at, window) in EVIDENCE_SETUPS {
+        // Act
+        let out = evidence_run("models-evidence-swap", input, window);
+
+        // Assert
+        let views = out["views"].as_array().expect("views");
+        assert_eq!(views.len(), rounds.len(), "{at}: {out:#}");
+        for (i, (view, want)) in views.iter().zip(&rounds).enumerate() {
+            let at = format!("{at} round {i}");
+            assert_eq!(
+                view["focused"],
+                format!("item {BED_MODEL}"),
+                "{at}: {view:#}"
+            );
+            assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+            assert_rows_fit(view, &at);
+            let rows = lane_rows(view, "bed");
+            for (key, want) in want {
+                let name = routectl_router::capability_label(key);
+                if want.words.is_empty() {
+                    assert!(
+                        !rows
+                            .iter()
+                            .any(|r| r["kind"] == "cap" && r["name"] == name.as_str()),
+                        "{at}: no `{name}` row with nothing learned: {rows:#?}"
+                    );
+                    continue;
+                }
+                let (cap, next) = cap_and_next(rows, &name);
+                assert_eq!(cap["value"], want.words, "{at} `{name}`: {cap:#}");
+                assert_eq!(
+                    cap["unsupported"], want.unsupported,
+                    "{at} `{name}`: {cap:#}"
+                );
+                let title = cap["title"].as_str().expect("a tooltip");
+                assert!(
+                    title.starts_with(&format!("{key} - ")),
+                    "{at} `{name}`: {title}"
+                );
+                assert!(
+                    title.contains(&format!(", decided by {}", want.decided_by))
+                        && title.matches(", decided by ").count() == 1,
+                    "{at} `{name}`: {title}"
+                );
+                assert_eq!(
+                    notes_under(rows, &name),
+                    want.notes,
+                    "{at} `{name}`: {rows:#?}"
+                );
+                if let Some(note) = next.filter(|_| !want.notes.is_empty()) {
+                    assert_note_under(cap, note, &at);
+                }
+                let tag = if name == key.replace('_', " ") {
+                    "code"
+                } else {
+                    "span"
+                };
+                assert_eq!(cap["name_tag"], tag, "{at} `{name}`: {cap:#}");
+            }
+        }
+        let labelled = cap_and_next(lane_rows(&views[0], "bed"), "Web search").0;
+        assert_eq!(
+            labelled["name_tag"], "span",
+            "{at}: positive control: a labelled row is a span: {labelled:#}"
+        );
     }
 }

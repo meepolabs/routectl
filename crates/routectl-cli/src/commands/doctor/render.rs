@@ -2,10 +2,10 @@
 
 use routectl_router::{DoctorReport, Finding, Status};
 
-use crate::commands::doctor_panels::{render_capability_matrix_panel, render_would_trim_panel};
+use crate::commands::doctor_panels::{render_capability_matrix_panel_for, render_would_trim_panel};
 
 use super::daemon_attention;
-use super::sections::POOLS_SECTION;
+use super::sections::{POOLS_SECTION, reports_learning_off};
 use super::{AttentionRead, SECTIONS};
 
 /// The report alone, with no attention block.
@@ -44,7 +44,8 @@ fn render_with_block(report: &DoctorReport, block: Vec<String>) -> Vec<String> {
         out.push(String::new());
     }
     if let Some(panel) = &report.panels.capability_matrix {
-        for line in render_capability_matrix_panel(panel).lines() {
+        let is_learning_off = reports_learning_off(&report.findings);
+        for line in render_capability_matrix_panel_for(panel, is_learning_off).lines() {
             out.push(line.to_string());
         }
         out.push(String::new());
