@@ -236,9 +236,8 @@ impl LearnedInput {
                 tier,
                 source,
             }),
-            BetaLaneReading::ProbeAdmitted { source } | BetaLaneReading::ProbeFree { source } => {
-                Some(Self::Lapsed { source })
-            }
+            BetaLaneReading::ProbeAdmitted { source, .. }
+            | BetaLaneReading::ProbeFree { source } => Some(Self::Lapsed { source }),
             BetaLaneReading::VerifiedPositive { source } => Some(Self::Verified { source }),
             BetaLaneReading::NoVerdict => None,
         }

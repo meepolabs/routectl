@@ -200,10 +200,9 @@ fn a_held_re_probe_success_after_a_disable_clears_nothing_and_frees_the_slot() {
     let probe_at = t0 + Duration::from_hours(1) + Duration::from_secs(1);
     let (reading, generation) =
         admitting.beta_reading_with_generation(LANE, FEATURE, KIND, ProbeClaim::Claim, probe_at);
-    assert!(
-        matches!(reading, BetaLaneReading::ProbeAdmitted { .. }),
-        "premise: the re-probe is granted"
-    );
+    let BetaLaneReading::ProbeAdmitted { claim, .. } = reading else {
+        panic!("premise: the re-probe is granted, got {reading:?}");
+    };
     let mut guard = LearnedProbeGuard::armed(
         Arc::clone(&admitting.learned_capabilities),
         vec![ProbeAdmission {
@@ -212,6 +211,7 @@ fn a_held_re_probe_success_after_a_disable_clears_nothing_and_frees_the_slot() {
             feature: FEATURE.into(),
             provider_kind: KIND,
             admission: admitting.probe_admission_at(generation),
+            claim,
         }],
         "complete",
     );
@@ -255,7 +255,9 @@ fn a_held_re_probe_success_across_an_enabled_reload_clears() {
     let probe_at = t0 + Duration::from_hours(1) + Duration::from_secs(1);
     let (reading, generation) =
         admitting.beta_reading_with_generation(LANE, FEATURE, KIND, ProbeClaim::Claim, probe_at);
-    assert!(matches!(reading, BetaLaneReading::ProbeAdmitted { .. }));
+    let BetaLaneReading::ProbeAdmitted { claim, .. } = reading else {
+        panic!("premise: the re-probe is granted, got {reading:?}");
+    };
     let mut guard = LearnedProbeGuard::armed(
         Arc::clone(&admitting.learned_capabilities),
         vec![ProbeAdmission {
@@ -264,6 +266,7 @@ fn a_held_re_probe_success_across_an_enabled_reload_clears() {
             feature: FEATURE.into(),
             provider_kind: KIND,
             admission: admitting.probe_admission_at(generation),
+            claim,
         }],
         "complete",
     );

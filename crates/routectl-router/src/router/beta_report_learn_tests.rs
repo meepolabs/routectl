@@ -412,6 +412,10 @@ fn admit_beta_probe(router: &Router) -> LearnedProbeGuard {
             feature: flag_key(),
             provider_kind: "bedrock",
             admission: router.probe_admission_at(router.registry_generation()),
+            claim: router
+                .learned_capabilities
+                .held_claim_for_tests(LANE, &flag_key(), "bedrock")
+                .expect("the read claimed the slot"),
         }],
         "complete",
     )
@@ -641,6 +645,7 @@ fn a_repeated_accepted_beta_settlement_emits_no_second_event() {
             feature: flag_key(),
             provider_kind: "bedrock",
             admission: router.probe_admission_at(router.registry_generation()),
+            claim: crate::learned_capability::ProbeClaimId::unheld_for_tests(),
         }],
         "complete",
     );

@@ -62,6 +62,12 @@ fn claimed_negative(reg: &LearnedCapabilityRegistry, feature: &str, at: Instant)
     probe_at
 }
 
+/// The claim holding `feature`'s re-probe slot.
+fn held_claim(reg: &LearnedCapabilityRegistry, feature: &str) -> ProbeClaimId {
+    reg.held_claim_for_tests(LANE, feature, KIND)
+        .expect("premise: the slot is claimed")
+}
+
 /// Every stamped teaching door, each with the state it starts from.
 #[derive(Debug, Clone, Copy)]
 enum Door {
@@ -145,11 +151,20 @@ fn call(
             .is_err(),
         Door::RemoveFieldVerdict => reg.remove_field_verdict_admitted(admission, &fk).is_err(),
         Door::ProbeSuccess => reg
-            .record_probe_outcome_admitted(admission, LANE, &beta, KIND, ProbeOutcome::Success, now)
+            .record_probe_outcome_admitted(
+                admission,
+                held_claim(reg, &beta),
+                LANE,
+                &beta,
+                KIND,
+                ProbeOutcome::Success,
+                now,
+            )
             .is_err(),
         Door::ProbeSameCapability => reg
             .record_probe_outcome_admitted(
                 admission,
+                held_claim(reg, &beta),
                 LANE,
                 &beta,
                 KIND,
@@ -230,8 +245,15 @@ fn a_refused_probe_settlement_frees_the_slot_for_a_later_admission() {
         reg.close_learning_lifetime();
 
         // Act
-        let settled =
-            reg.record_probe_outcome_admitted(stamp, LANE, "web_search", KIND, outcome, probe_at);
+        let settled = reg.record_probe_outcome_admitted(
+            stamp,
+            held_claim(&reg, "web_search"),
+            LANE,
+            "web_search",
+            KIND,
+            outcome,
+            probe_at,
+        );
 
         // Assert: refused, the verdict stays, and the slot is free again.
         assert_eq!(settled, Err(LearningClosed), "{outcome:?}: refused");
@@ -255,6 +277,7 @@ fn an_other_error_release_applies_under_a_closed_stamp() {
     // Act
     let released = reg.record_probe_outcome_admitted(
         stamp,
+        held_claim(&reg, "web_search"),
         LANE,
         "web_search",
         KIND,

@@ -401,7 +401,10 @@ fn learned_input_from_a_dispatch_reading_maps_a_claimed_probe_to_lapsed() {
             }),
         ),
         (
-            BetaLaneReading::ProbeAdmitted { source: probe },
+            BetaLaneReading::ProbeAdmitted {
+                source: probe,
+                claim: crate::learned_capability::ProbeClaimId::unheld_for_tests(),
+            },
             Some(LearnedInput::Lapsed { source: probe }),
         ),
         (

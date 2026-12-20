@@ -514,6 +514,9 @@ pub(super) struct ProbeAdmission {
     /// it. The learning lifetime rides with it: a settlement after a
     /// publication that disabled learning only releases the slot.
     pub(super) admission: crate::learned_capability::LearningAdmission,
+    /// The claim the read granted. Every settlement presents it, so a slot
+    /// claimed again after an expiry or a replacement is not released here.
+    pub(super) claim: crate::learned_capability::ProbeClaimId,
 }
 
 /// What a same-capability rejection did to the held admission.
@@ -630,6 +633,7 @@ impl LearnedProbeGuard {
             for probe in settled {
                 let settled = registry.record_probe_outcome_admitted(
                     probe.admission,
+                    probe.claim,
                     &probe.learned_key,
                     &probe.feature,
                     probe.provider_kind,
@@ -722,6 +726,7 @@ impl LearnedProbeGuard {
         if let Some(registry) = &self.registry {
             let settled = registry.record_probe_outcome_admitted(
                 probe.admission,
+                probe.claim,
                 &probe.learned_key,
                 &probe.feature,
                 probe.provider_kind,
@@ -764,6 +769,7 @@ impl Drop for LearnedProbeGuard {
                 if matches!(
                     registry.record_probe_outcome_admitted(
                         probe.admission,
+                        probe.claim,
                         &probe.learned_key,
                         &probe.feature,
                         probe.provider_kind,
@@ -848,6 +854,7 @@ impl Drop for ProbeAdmissionSet {
                 if matches!(
                     self.registry.record_probe_outcome_admitted(
                         admission.admission,
+                        admission.claim,
                         &admission.learned_key,
                         &admission.feature,
                         admission.provider_kind,

@@ -460,7 +460,7 @@ impl Router {
             ProbeClaim::Claim,
             now,
         );
-        if let BetaLaneReading::ProbeAdmitted { .. } = reading {
+        if let BetaLaneReading::ProbeAdmitted { claim, .. } = reading {
             let admission = self.probe_admission_at(generation);
             self.metrics.incr_probe_attempts();
             let normalized = normalize_capability_key(feature, provider_kind);
@@ -480,6 +480,7 @@ impl Router {
                 provider_kind,
                 // From the read that granted it, not a later sample.
                 admission,
+                claim,
             });
         }
         LearnedInput::from_reading(reading)

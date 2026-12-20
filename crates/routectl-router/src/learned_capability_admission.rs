@@ -16,9 +16,9 @@
 use std::time::Instant;
 
 use super::{
-    AcceptedBetaEvidence, GenerationOutcome, Intent, LearnGate, LearnKey, LearnTarget,
-    LearnedCapabilityRegistry, NegativeEvidence, ObserveOutcome, PositiveEvidence, PositiveOutcome,
-    ProbeOutcome,
+    AcceptedBetaEvidence, ClaimRelease, GenerationOutcome, Intent, LearnGate, LearnKey,
+    LearnTarget, LearnedCapabilityRegistry, NegativeEvidence, ObserveOutcome, PositiveEvidence,
+    PositiveOutcome, ProbeClaimId, ProbeOutcome,
 };
 use crate::field_verdict::FieldVerdictKey;
 use routectl_core::capability::EvidenceSource;
@@ -231,17 +231,21 @@ impl LearnedCapabilityRegistry {
         )
     }
 
-    /// [`Self::record_probe_outcome_in_generation`] under a learning admission.
+    /// [`Self::record_probe_outcome_in_generation`] under a learning admission,
+    /// for the probe holding `claim`.
     ///
     /// [`ProbeOutcome::OtherError`] is a release, not learning, and applies
     /// whatever the lifetime. A `Success` or `SameCapabilityRejection` whose
     /// lifetime is closed changes no verdict and is refused, but its claim is
     /// still released, so a refused settlement never strands the re-probe
     /// slot. That release reserves no incarnation and moves no seed-clear
-    /// marker.
+    /// marker. Every release frees the slot only while `claim` still holds
+    /// it: a claim granted since an expiry or replacement is left alone.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_probe_outcome_admitted(
         &self,
         admission: LearningAdmission,
+        claim: ProbeClaimId,
         state_key: &str,
         feature_key_raw: &str,
         provider_kind: &str,
@@ -249,6 +253,7 @@ impl LearnedCapabilityRegistry {
         now: Instant,
     ) -> Result<GenerationOutcome<()>, LearningClosed> {
         let key = Self::make_key(state_key, feature_key_raw, provider_kind);
+        let release = ClaimRelease::Held(claim);
         let lifetime = (outcome != ProbeOutcome::OtherError).then_some(admission.lifetime);
         let settled = self.guarded_keyed_checked(
             admission.generation,
@@ -256,7 +261,7 @@ impl LearnedCapabilityRegistry {
             Some(&key),
             Intent::Mutate,
             feature_key_raw,
-            |entries, _leased| self.record_probe_outcome_in(entries, &key, outcome, now),
+            |entries, _leased| self.record_probe_outcome_in(entries, &key, outcome, release, now),
         );
         if settled.is_err() {
             let _ = self.guarded_keyed(
@@ -266,7 +271,7 @@ impl LearnedCapabilityRegistry {
                 feature_key_raw,
                 |entries, _leased| {
                     if let Some(entry) = entries.get_mut(&key) {
-                        entry.in_flight = false;
+                        entry.release_claim(release);
                     }
                 },
             );

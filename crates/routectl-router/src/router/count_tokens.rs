@@ -210,6 +210,7 @@ impl SurfaceAdapter for CountAdapter {
                     // `dispatch_chain_for_request`, which a boundary can
                     // span.
                     admission.admission,
+                    admission.claim,
                     &admission.learned_key,
                     &admission.feature,
                     admission.provider_kind,

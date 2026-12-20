@@ -202,7 +202,12 @@ struct LearnedEntry {
     first_seen: Instant,
     last_seen: Instant,
     expires_at: Instant,
-    in_flight: bool,
+    /// The re-probe claim currently holding this entry's single slot.
+    ///
+    /// An identity rather than a flag: an expiry or a replacement drops the
+    /// claim, a later request claims again, and the earlier holder's release
+    /// must then leave the later claim alone.
+    claim: Option<ProbeClaimId>,
     consecutive_failed_probes: u32,
     /// The detection phase that attributed this entry. For a negative this
     /// is F1/F2/F3; for a `Verified` positive it is always F3 (the
@@ -239,6 +244,17 @@ pub const fn signal_acts(signal: SignalTier, observations: u32) -> bool {
 }
 
 impl LearnedEntry {
+    /// Free the re-probe slot when `release` may release the claim holding it.
+    fn release_claim(&mut self, release: ClaimRelease) {
+        let releases = match release {
+            ClaimRelease::Held(id) => self.claim == Some(id),
+            ClaimRelease::Any => true,
+        };
+        if releases {
+            self.claim = None;
+        }
+    }
+
     /// A self-identifying signal acts on one observation; an inferred
     /// signal needs corroboration (two observations). A `Verified` positive
     /// is always self-identifying, so it acts on its single observation.
@@ -367,6 +383,29 @@ pub enum RoutingDecision {
     ProbeAdmitted,
 }
 
+/// The identity of one granted re-probe claim, minted under the guard that
+/// grants it and presented by whatever settles or releases that probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeClaimId(u64);
+
+impl ProbeClaimId {
+    /// An id no registry mints, for fixtures that arm a settlement over an
+    /// entry no read claimed.
+    #[cfg(test)]
+    pub(crate) const fn unheld_for_tests() -> Self {
+        Self(0)
+    }
+}
+
+/// Which claim a probe settlement may release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaimRelease {
+    /// Only the claim with this id; a claim granted since is left held.
+    Held(ProbeClaimId),
+    /// Whatever claim is held: the id-less public settlement doors.
+    Any,
+}
+
 /// One generation-guarded read of a lane's learned verdict on a beta flag or
 /// a request feature key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,6 +426,8 @@ pub enum BetaLaneReading {
     ProbeAdmitted {
         /// Where the lapsed negative's evidence came from.
         source: EvidenceSource,
+        /// The claim this read was granted; its settlement presents it.
+        claim: ProbeClaimId,
     },
     /// A lapsed negative whose re-probe slot is free, read under
     /// [`ProbeClaim::Peek`]: the slot was left unclaimed for a later
@@ -736,6 +777,9 @@ pub struct LearnedCapabilityRegistry {
     /// at one mutation per nanosecond), so a nonzero value means the counter is
     /// being driven by something other than real traffic.
     exhausted_incarnations: std::sync::atomic::AtomicU64,
+    /// The last re-probe claim id minted. Advanced only with `entries` held
+    /// for writing, by the read that grants the claim.
+    last_probe_claim: std::sync::atomic::AtomicU64,
     /// Test-only hook fired between generation validation and the entries
     /// operation, to prove the two are ATOMIC.
     ///
@@ -1409,6 +1453,7 @@ impl LearnedCapabilityRegistry {
             seed_scope: RwLock::new(BetaSeedScope::EMPTY),
             next_incarnation: RwLock::new(0),
             exhausted_incarnations: std::sync::atomic::AtomicU64::new(0),
+            last_probe_claim: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             pause_hook: Mutex::new(None),
             #[cfg(test)]
@@ -1713,7 +1758,9 @@ impl LearnedCapabilityRegistry {
                     if matches!(decision, RoutingDecision::Allow) {
                         return RoutingDecision::Allow;
                     }
-                    if !entry.has_lapsed(self.field_repair_table(), &key, now) || entry.in_flight {
+                    if !entry.has_lapsed(self.field_repair_table(), &key, now)
+                        || entry.claim.is_some()
+                    {
                         return decision;
                     }
                     // Lapsed and unclaimed: fall through to claim the probe.
@@ -1724,11 +1771,12 @@ impl LearnedCapabilityRegistry {
         // Slow path: claim the single re-probe slot, re-checking under the
         // exclusive lock (the entry may have changed since the read).
         let mut entries = self.entries.write();
-        self.acting_negative_for_in(&mut entries, &key, now)
+        self.acting_negative_for_in(&mut entries, &key, now).0
     }
 
     /// [`Self::acting_negative_for`]'s claim-the-probe-slot logic, operating
-    /// on an already-held `entries` write guard.
+    /// on an already-held `entries` write guard. A granted claim comes back
+    /// with the id its settlement must present.
     ///
     /// [`Self::guarded_keyed`] holds `entries` for WRITE across every
     /// generation-validated call, including reads, so the fast read-only path
@@ -1739,21 +1787,23 @@ impl LearnedCapabilityRegistry {
         entries: &mut BTreeMap<RegistryKey, LearnedEntry>,
         key: &RegistryKey,
         now: Instant,
-    ) -> RoutingDecision {
+    ) -> (RoutingDecision, Option<ProbeClaimId>) {
         match entries.get_mut(key) {
-            None => RoutingDecision::Allow,
+            None => (RoutingDecision::Allow, None),
             Some(entry) => {
                 if !entry.is_acting() {
-                    return RoutingDecision::Allow;
+                    return (RoutingDecision::Allow, None);
                 }
                 let decision = entry.acting_decision();
                 if matches!(decision, RoutingDecision::Allow) {
-                    RoutingDecision::Allow
-                } else if !entry.has_lapsed(self.field_repair_table(), key, now) || entry.in_flight
+                    (RoutingDecision::Allow, None)
+                } else if !entry.has_lapsed(self.field_repair_table(), key, now)
+                    || entry.claim.is_some()
                 {
-                    decision
+                    (decision, None)
                 } else {
-                    entry.in_flight = true;
+                    let claim = self.mint_probe_claim();
+                    entry.claim = Some(claim);
                     tracing::info!(
                         event = "expire_probe",
                         state_key = %routectl_core::sanitize_for_log(&key.state_key),
@@ -1761,10 +1811,31 @@ impl LearnedCapabilityRegistry {
                         signal_tier = entry.signal.as_str(),
                         "lapsed learned negative admitted for its single re-probe",
                     );
-                    RoutingDecision::ProbeAdmitted
+                    (RoutingDecision::ProbeAdmitted, Some(claim))
                 }
             }
         }
+    }
+
+    /// A claim id no earlier grant on this registry carried. Called only with
+    /// `entries` held for writing, which orders every grant.
+    fn mint_probe_claim(&self) -> ProbeClaimId {
+        let previous = self
+            .last_probe_claim
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ProbeClaimId(previous.wrapping_add(1))
+    }
+
+    /// The claim holding the entry's re-probe slot, if any.
+    #[cfg(test)]
+    pub(crate) fn held_claim_for_tests(
+        &self,
+        state_key: &str,
+        feature_key_raw: &str,
+        provider_kind: &str,
+    ) -> Option<ProbeClaimId> {
+        let key = Self::make_key(state_key, feature_key_raw, provider_kind);
+        self.entries.read().get(&key).and_then(|entry| entry.claim)
     }
 
     /// Read the resident negative's decay state WITHOUT claiming the
@@ -1844,16 +1915,19 @@ impl LearnedCapabilityRegistry {
     ) {
         let key = Self::make_key(state_key, feature_key_raw, provider_kind);
         let mut entries = self.entries.write();
-        self.record_probe_outcome_in(&mut entries, &key, outcome, now);
+        self.record_probe_outcome_in(&mut entries, &key, outcome, ClaimRelease::Any, now);
     }
 
     /// [`Self::record_probe_outcome`]'s body, operating on an already-held
-    /// `entries` write guard.
+    /// `entries` write guard. A success clears the entry whoever holds its
+    /// slot; the other outcomes free the slot only when `release` names the
+    /// claim holding it.
     fn record_probe_outcome_in(
         &self,
         entries: &mut BTreeMap<RegistryKey, LearnedEntry>,
         key: &RegistryKey,
         outcome: ProbeOutcome,
+        release: ClaimRelease,
         now: Instant,
     ) {
         match outcome {
@@ -1877,14 +1951,14 @@ impl LearnedCapabilityRegistry {
                         entry.consecutive_failed_probes.saturating_add(1);
                     entry.observations = entry.observations.saturating_add(1);
                     entry.last_seen = now;
-                    entry.in_flight = false;
+                    entry.release_claim(release);
                     let window = self.backoff_window(key, entry.consecutive_failed_probes);
                     entry.expires_at = now + window;
                 }
             }
             ProbeOutcome::OtherError => {
                 if let Some(entry) = entries.get_mut(key) {
-                    entry.in_flight = false;
+                    entry.release_claim(release);
                 }
             }
         }
@@ -2029,7 +2103,7 @@ impl LearnedCapabilityRegistry {
                 expires_at: entry.expires_at,
                 phase: entry.phase,
                 source: entry.source,
-                in_flight: entry.in_flight,
+                in_flight: entry.claim.is_some(),
                 consecutive_failed_probes: entry.consecutive_failed_probes,
                 evidence_class: entry.evidence_class.clone(),
                 provider_kind: key.provider_kind.clone(),
@@ -2077,7 +2151,7 @@ impl LearnedCapabilityRegistry {
                     source: exported.source,
                     // A probe settling on the pre-swap router cannot clear a
                     // slot copied onto the new one, so carry across as free.
-                    in_flight: false,
+                    claim: None,
                     consecutive_failed_probes: exported.consecutive_failed_probes,
                     evidence_class: exported.evidence_class,
                 },
@@ -2125,7 +2199,7 @@ impl LearnedCapabilityRegistry {
         match entries.get_mut(key) {
             Some(entry) => {
                 entry.expires_at = now;
-                entry.in_flight = false;
+                entry.claim = None;
                 true
             }
             None => false,
@@ -2986,7 +3060,7 @@ impl LearnedCapabilityRegistry {
             provider_kind,
             |entries, _leased| {
                 let key = Self::make_key(state_key, feature_key_raw, provider_kind);
-                self.acting_negative_for_in(entries, &key, now)
+                self.acting_negative_for_in(entries, &key, now).0
             },
         ) {
             // A read reports the resident entry's own metadata; `Reserved` and
@@ -3032,10 +3106,10 @@ impl LearnedCapabilityRegistry {
                 let Some(source) = entries.get(&key).map(|entry| entry.source) else {
                     return BetaLaneReading::NoVerdict;
                 };
-                let decision = match claim {
+                let (decision, granted) = match claim {
                     ProbeClaim::Claim => self.acting_negative_for_in(entries, &key, now),
-                    ProbeClaim::Forgo => Self::unclaimed_decision_in(entries, &key),
-                    ProbeClaim::Peek => self.peeked_decision_in(entries, &key, now),
+                    ProbeClaim::Forgo => (Self::unclaimed_decision_in(entries, &key), None),
+                    ProbeClaim::Peek => (self.peeked_decision_in(entries, &key, now), None),
                 };
                 match decision {
                     RoutingDecision::RouteAway { signal, phase } => {
@@ -3045,10 +3119,10 @@ impl LearnedCapabilityRegistry {
                             source,
                         }
                     }
-                    RoutingDecision::ProbeAdmitted if claim == ProbeClaim::Peek => {
-                        BetaLaneReading::ProbeFree { source }
-                    }
-                    RoutingDecision::ProbeAdmitted => BetaLaneReading::ProbeAdmitted { source },
+                    RoutingDecision::ProbeAdmitted => match granted {
+                        Some(claim) => BetaLaneReading::ProbeAdmitted { source, claim },
+                        None => BetaLaneReading::ProbeFree { source },
+                    },
                     RoutingDecision::Allow if Self::is_verified_working_in(entries, &key) => {
                         BetaLaneReading::VerifiedPositive { source }
                     }
@@ -3081,7 +3155,7 @@ impl LearnedCapabilityRegistry {
         let decision = entry.acting_decision();
         if matches!(decision, RoutingDecision::Allow)
             || !entry.has_lapsed(self.field_repair_table(), key, now)
-            || entry.in_flight
+            || entry.claim.is_some()
         {
             decision
         } else {
@@ -3167,7 +3241,7 @@ impl LearnedCapabilityRegistry {
         // slot, and an open lease refuses that settlement: leasing now would
         // leave the slot claimed after a restore, with no re-probe left to
         // release it.
-        if entry.in_flight {
+        if entry.claim.is_some() {
             return PurgePreparation::Busy;
         }
         let captured = entry.clone();
@@ -3909,7 +3983,7 @@ impl LearnedCapabilityRegistry {
             provider_kind,
             |entries, _leased| {
                 let key = Self::make_key(state_key, feature_key_raw, provider_kind);
-                self.record_probe_outcome_in(entries, &key, outcome, now);
+                self.record_probe_outcome_in(entries, &key, outcome, ClaimRelease::Any, now);
             },
         )
     }
@@ -4064,7 +4138,7 @@ impl LearnedCapabilityRegistry {
             first_seen: now,
             last_seen: now,
             expires_at,
-            in_flight: false,
+            claim: None,
             consecutive_failed_probes: 0,
             phase,
             source,
@@ -4092,7 +4166,7 @@ impl LearnedCapabilityRegistry {
             first_seen: now,
             last_seen: now,
             expires_at: now,
-            in_flight: false,
+            claim: None,
             consecutive_failed_probes: 0,
             phase: FailurePhase::F3,
             source,

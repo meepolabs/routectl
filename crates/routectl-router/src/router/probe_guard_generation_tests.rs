@@ -65,14 +65,17 @@ fn registry_with_claimed_probe() -> (Arc<LearnedCapabilityRegistry>, Instant) {
 }
 
 /// An admission granted under `generation`, in a fresh registry's first
-/// learning lifetime.
-fn admission_at(generation: u64) -> ProbeAdmission {
+/// learning lifetime, holding the claim on `reg`'s probe slot.
+fn admission_at(reg: &LearnedCapabilityRegistry, generation: u64) -> ProbeAdmission {
     ProbeAdmission {
         state_key: "nick".to_string(),
         learned_key: "nick".to_string(),
         feature: probe_key(),
         provider_kind: PROVIDER,
         admission: crate::learned_capability::LearningAdmission::new(generation, 1),
+        claim: reg
+            .held_claim_for_tests("nick", &probe_key(), PROVIDER)
+            .expect("the fixture holds a claimed probe slot"),
     }
 }
 
@@ -89,7 +92,7 @@ fn a_success_settlement_across_a_reload_clears_and_emits() {
     let admitted_generation = reg.generation();
     let mut guard = LearnedProbeGuard::armed(
         Arc::clone(&reg),
-        vec![admission_at(admitted_generation)],
+        vec![admission_at(&reg, admitted_generation)],
         "complete",
     );
 
@@ -108,7 +111,7 @@ fn a_live_success_settlement_clears_and_emits() {
     let (reg, _t) = registry_with_claimed_probe();
     let mut guard = LearnedProbeGuard::armed(
         Arc::clone(&reg),
-        vec![admission_at(reg.generation())],
+        vec![admission_at(&reg, reg.generation())],
         "complete",
     );
 
@@ -126,7 +129,7 @@ fn a_rejection_settlement_across_a_reload_refreshes_backoff() {
     let admitted_generation = reg.generation();
     let mut guard = LearnedProbeGuard::armed(
         Arc::clone(&reg),
-        vec![admission_at(admitted_generation)],
+        vec![admission_at(&reg, admitted_generation)],
         "complete",
     );
     let expires_before = reg.snapshot()[0].expires_at;
@@ -147,7 +150,7 @@ fn a_live_rejection_settlement_refreshes_backoff() {
     let (reg, _t) = registry_with_claimed_probe();
     let mut guard = LearnedProbeGuard::armed(
         Arc::clone(&reg),
-        vec![admission_at(reg.generation())],
+        vec![admission_at(&reg, reg.generation())],
         "complete",
     );
     let expires_before = reg.snapshot()[0].expires_at;
@@ -170,7 +173,7 @@ fn a_drop_across_a_reload_frees_the_slot_and_records_no_observation() {
     {
         let _guard = LearnedProbeGuard::armed(
             Arc::clone(&reg),
-            vec![admission_at(admitted_generation)],
+            vec![admission_at(&reg, admitted_generation)],
             "complete",
         );
         advance_generation(&reg);
@@ -198,7 +201,7 @@ fn an_unreached_admission_set_drop_across_a_reload_frees_the_slot() {
     {
         let _set = ProbeAdmissionSet::new(
             Arc::clone(&reg),
-            vec![admission_at(admitted_generation)],
+            vec![admission_at(&reg, admitted_generation)],
             "complete",
         );
         advance_generation(&reg);
@@ -253,7 +256,7 @@ fn a_same_capability_settlement_across_a_reload_applies_and_releases() {
     let admitted_generation = reg.generation();
     let mut guard = LearnedProbeGuard::armed(
         Arc::clone(&reg),
-        vec![admission_at(admitted_generation)],
+        vec![admission_at(&reg, admitted_generation)],
         "complete",
     );
 
@@ -275,7 +278,7 @@ fn a_live_same_capability_settlement_reports_applied() {
     let (reg, _t) = registry_with_claimed_probe();
     let mut guard = LearnedProbeGuard::armed(
         Arc::clone(&reg),
-        vec![admission_at(reg.generation())],
+        vec![admission_at(&reg, reg.generation())],
         "complete",
     );
     let expires_before = reg.snapshot()[0].expires_at;
@@ -297,7 +300,7 @@ fn a_rejection_for_an_unheld_capability_reports_no_match() {
     let (reg, _t) = registry_with_claimed_probe();
     let mut guard = LearnedProbeGuard::armed(
         Arc::clone(&reg),
-        vec![admission_at(reg.generation())],
+        vec![admission_at(&reg, reg.generation())],
         "complete",
     );
 

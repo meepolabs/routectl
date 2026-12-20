@@ -114,6 +114,7 @@ impl Router {
                 // recorded, but the claim is released so the slot is not stranded.
                 let _ = self.learned_capabilities.record_probe_outcome_admitted(
                     admission.admission,
+                    admission.claim,
                     &admission.learned_key,
                     &admission.feature,
                     admission.provider_kind,

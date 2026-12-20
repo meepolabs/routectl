@@ -1707,6 +1707,7 @@ fn armed_guard_for(router: &Router, feature: &str) -> LearnedProbeGuard {
             feature: feature.into(),
             provider_kind: "anthropic-api",
             admission: router.probe_admission_at(1),
+            claim: crate::learned_capability::ProbeClaimId::unheld_for_tests(),
         }],
         "complete",
     )

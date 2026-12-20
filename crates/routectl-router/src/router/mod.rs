@@ -3553,6 +3553,10 @@ mod generation_barrier_tests;
 mod learning_admission_tests;
 
 #[cfg(test)]
+#[path = "probe_claim_lifetime_tests.rs"]
+mod probe_claim_lifetime_tests;
+
+#[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
 
