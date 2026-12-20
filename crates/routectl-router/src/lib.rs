@@ -91,6 +91,7 @@ pub use beta_seed::{
 pub use calibration::{CalibrationLedgerReader, CalibrationLedgerRow, CalibrationRebuildSummary};
 pub use capability_detect::{CapabilityObservation, DetectorContext, ObservationDirection, detect};
 pub use capability_display::{
+    EVIDENCE_ADVISORY, EVIDENCE_AUTHORITATIVE, EVIDENCE_PENDING, EVIDENCE_VERIFIED,
     FORCED_SUPPORTED, FORCED_UNSUPPORTED, SOURCE_LIVE, SOURCE_OVERRIDE, SOURCE_PIN, SOURCE_PROBE,
     SOURCE_REPRESENTABILITY, SOURCE_SEED, VERDICT_MIXED, VERDICT_UNREPRESENTABLE,
 };

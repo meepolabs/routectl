@@ -42,6 +42,18 @@ pub const SOURCE_PIN: &str = "pin";
 /// Source tag: the lane cannot represent the capability on its wire.
 pub const SOURCE_REPRESENTABILITY: &str = "representability";
 
+/// Evidence token: a learned negative still waiting for corroboration. It
+/// routes nothing. PANEL-ONLY, like every token here.
+pub const EVIDENCE_PENDING: &str = "pending";
+/// Evidence token: a corroborated learned negative of the advisory kind,
+/// which is shown but routes nothing until a probe settles it.
+pub const EVIDENCE_ADVISORY: &str = "advisory";
+/// Evidence token: a learned negative with routing authority, acting or
+/// lapsed into a re-probe.
+pub const EVIDENCE_AUTHORITATIVE: &str = "authoritative";
+/// Evidence token: a verified-working learned positive.
+pub const EVIDENCE_VERIFIED: &str = "verified";
+
 #[cfg(test)]
 #[path = "capability_display_tests.rs"]
 mod capability_display_tests;
