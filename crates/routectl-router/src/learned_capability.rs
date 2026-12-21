@@ -3525,8 +3525,9 @@ impl LearnedCapabilityRegistry {
 
     /// Install the generation a boundary has admitted.
     ///
-    /// Production installs it INSIDE [`Self::with_boundary_cut`], which is the only
-    /// window where the install and the survivor snapshot are indivisible. This
+    /// The boundary protocol installs it INSIDE [`Self::with_boundary_cut`], the
+    /// only window where the install and the survivor snapshot are indivisible
+    /// (the daemon itself takes no live cut). This
     /// entry point exists for tests that stage a pending generation directly;
     /// it takes `generation` before `pending_generation` like every other path.
     #[cfg(test)]

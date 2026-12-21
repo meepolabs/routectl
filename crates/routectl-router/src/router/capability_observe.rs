@@ -374,8 +374,8 @@ impl Router {
     ) {
         let provider_kind = scope.provider_kind;
         // Both arms submit the scope's admission through the barrier. A
-        // `Stale` outcome means the admission's learning lifetime is closed:
-        // the observation is neither recorded nor counted, and nothing rides
+        // closed learning lifetime comes back as `Err(LearningClosed)`; it and
+        // every refused outcome record and count nothing, and nothing rides
         // out on `events`, so no ledger event is produced either.
         let acting = match obs.direction {
             ObservationDirection::Verified => {

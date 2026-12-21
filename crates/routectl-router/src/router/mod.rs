@@ -2887,8 +2887,8 @@ impl Router {
     }
 
     /// The shared registry generation this Router was published at. Submitted
-    /// with every registry operation so the barrier can tell a live call from
-    /// one arriving through a superseded Router.
+    /// with every registry operation as a persistence stamp; a generation
+    /// older than the registry's refuses nothing.
     pub fn registry_generation(&self) -> u64 {
         self.registry_generation
             .load(std::sync::atomic::Ordering::Acquire)
@@ -2957,9 +2957,10 @@ impl Router {
 
     /// Stamp subsequent registry operations with `generation`.
     ///
-    /// A retained primitive of the boundary protocol: the daemon writes a
-    /// boundary only when boot restates an old-stamp ledger, before any
-    /// Router serves, so nothing in it calls this. The generation is a
+    /// A retained primitive of the boundary protocol: the daemon writes
+    /// boundaries only at boot, before any Router serves (a bare tombstone
+    /// for a missing or unusable ledger, or a restatement past an old-stamp
+    /// one), and neither path calls this. The generation is a
     /// persistence stamp, not an admission check: a caller that admits a
     /// boundary batch on a live Router stamps it with the pending generation
     /// so the events it produces sort after that boundary instead of being
