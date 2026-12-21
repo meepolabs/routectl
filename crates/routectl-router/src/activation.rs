@@ -401,23 +401,22 @@ pub fn oauth_id_from_api_key_ref(api_key_ref: &str) -> Option<&str> {
 }
 
 /// All model nicknames reachable from the alias table: the union of
-/// [`reachable_from`] over every alias value, glob keys and `default`
+/// [`reach_into`] over every alias value, glob keys and `default`
 /// included, so a `"claude-*" = "sonnet"` entry makes `sonnet` reachable.
 fn reachable_model_nicknames(config: &Config) -> BTreeSet<String> {
-    config
-        .aliases
-        .values()
-        .flat_map(|value| reachable_from(config, value))
-        .collect()
+    let mut reached = BTreeSet::new();
+    for value in config.aliases.values() {
+        reach_into(config, value, &mut reached);
+    }
+    reached
 }
 
-/// The `[models]` nicknames one alias value reaches, following nested
-/// alias keys (an alias key wins over a model nickname of the same name,
-/// as in dispatch). A branch nested past the shared depth bound is skipped
-/// and the walk continues with its next sibling, so a too-deep or cyclic
-/// branch never hides the leaves written after it.
-pub fn reachable_from(config: &Config, value: &AliasValue) -> BTreeSet<String> {
-    let mut reached = BTreeSet::new();
+/// Adds the `[models]` nicknames `value` reaches to `reached`, following
+/// nested alias keys (an alias key wins over a model nickname of the same
+/// name, as in dispatch). A branch nested past the shared depth bound is
+/// skipped and the walk continues with its next sibling, so a too-deep or
+/// cyclic branch never hides the leaves written after it.
+fn reach_into(config: &Config, value: &AliasValue, reached: &mut BTreeSet<String>) {
     let Ok(()) = walk_value(
         &config.aliases,
         value,
@@ -431,6 +430,13 @@ pub fn reachable_from(config: &Config, value: &AliasValue) -> BTreeSet<String> {
             is_model
         },
     );
+}
+
+/// The `[models]` nicknames one alias value reaches, by [`reach_into`].
+#[cfg(test)]
+pub fn reachable_from(config: &Config, value: &AliasValue) -> BTreeSet<String> {
+    let mut reached = BTreeSet::new();
+    reach_into(config, value, &mut reached);
     reached
 }
 

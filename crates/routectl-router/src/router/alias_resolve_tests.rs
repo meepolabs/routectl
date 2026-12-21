@@ -620,6 +620,19 @@ fn code_only(source: &str) -> String {
         .join("\n")
 }
 
+/// The text of the top-level `fn {name}` in `source`, from its signature
+/// to its closing brace at column 0.
+fn fn_body<'a>(source: &'a str, name: &str) -> &'a str {
+    let start = source
+        .find(&format!("fn {name}<"))
+        .or_else(|| source.find(&format!("fn {name}(")))
+        .unwrap_or_else(|| panic!("no `fn {name}` in source"));
+    let len = source[start..]
+        .find("\n}")
+        .unwrap_or_else(|| panic!("`fn {name}` has no closing brace"));
+    &source[start..start + len]
+}
+
 #[test]
 fn alias_precedence_and_expansion_live_only_in_the_shared_matcher() {
     // Arrange: the shared walk, the matcher that adapts it, the runtime
@@ -663,6 +676,18 @@ fn alias_precedence_and_expansion_live_only_in_the_shared_matcher() {
         matcher.contains("walk_value(") || matcher.contains("walk_entry("),
         "alias_match.rs bypasses the shared walk"
     );
+    // Each adapter delegates to the shared walk itself, so neither can
+    // regain a local walk while the other keeps the shared call.
+    for (adapter, call) in [
+        ("expand_value", "walk_value("),
+        ("expand_entry", "walk_entry("),
+    ] {
+        let body = fn_body(&matcher, adapter);
+        assert!(body.contains(call), "{adapter} bypasses `{call}`");
+        for needle in [".get(", "ALIAS_MAX_RECURSION_DEPTH", "ALIAS_DEPTH_BOUND"] {
+            assert!(!body.contains(needle), "{adapter} restates `{needle}`");
+        }
+    }
     for needle in ["aliases.get(", "depth >"] {
         assert!(
             !matcher.contains(needle),

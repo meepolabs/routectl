@@ -325,9 +325,9 @@ impl ReplayLearnRegistry {
 
     /// The decay state for `generation`, validated atomically with the read.
     ///
-    /// `None` means STALE: a superseded Router asking about a catalog-scoped
-    /// replay key. It must not decide to strip on the replacement generation's
-    /// state, so the caller treats it as its own distinct outcome.
+    /// `None` means the guarded read was refused (a purge holds the key's
+    /// lease); the generation alone never refuses. The caller treats it as its
+    /// own distinct outcome rather than deciding to strip.
     fn negative_state_in_generation(
         &self,
         key: &ReplayLearnKey,

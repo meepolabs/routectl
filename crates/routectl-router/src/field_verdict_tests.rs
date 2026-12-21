@@ -1716,9 +1716,8 @@ fn a_repeated_confirmed_rejection_refreshes_the_same_row() {
 /// because the upstream statement about its own request envelope is not
 /// invalidated by a catalog revision change.
 ///
-/// This is a POSITIVE control against testing for a staleness that cannot happen
-/// on this key class: the generation barrier rejects only catalog-scoped keys,
-/// and a `field:` key is never scoped.
+/// This is a POSITIVE control against testing for a staleness that cannot happen:
+/// the generation barrier refuses no key by generation.
 #[test]
 fn a_field_verdict_commit_from_a_superseded_generation_still_persists() {
     let reg = registry();
@@ -1799,10 +1798,7 @@ fn the_event_generation_comes_from_the_applied_outcome() {
 
 /// Admission with a stale generation still succeeds for a field key, because
 /// the negative-state read goes through `negative_state_in_generation`, and the
-/// generation barrier admits catalog-independent keys from any generation.
-///
-/// This is the distinction from the replay lifecycle, whose `reasoning_replay:`
-/// key IS catalog-scoped and therefore stale-refused.
+/// generation barrier admits every key from any generation.
 #[test]
 fn a_stale_generation_at_admission_still_admits_a_field_key() {
     let reg = registry();

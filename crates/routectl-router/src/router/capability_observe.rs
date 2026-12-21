@@ -373,13 +373,10 @@ impl Router {
         now: Instant,
     ) {
         let provider_kind = scope.provider_kind;
-        // Both arms submit the scope's generation through the barrier. A
-        // `Stale` outcome means the scope was taken under a superseded
-        // generation and the key is catalog-scoped: the observation is neither
-        // recorded nor counted, and nothing rides out on `events`, so no ledger
-        // event is produced either. That is what stops a request that began on
-        // the pre-swap Router from repopulating the catalog-scoped state the
-        // boundary just evicted.
+        // Both arms submit the scope's admission through the barrier. A
+        // `Stale` outcome means the admission's learning lifetime is closed:
+        // the observation is neither recorded nor counted, and nothing rides
+        // out on `events`, so no ledger event is produced either.
         let acting = match obs.direction {
             ObservationDirection::Verified => {
                 let outcome = self.observe_verified_capability_in(

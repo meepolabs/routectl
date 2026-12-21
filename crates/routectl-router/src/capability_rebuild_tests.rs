@@ -168,10 +168,9 @@ fn should_replay_carries_every_key_class_across_a_revision_difference() {
     }
 }
 
-/// The rowid boundary is unconditional: it applies to a wire-shape key
-/// exactly as it does to a catalog-scoped one, because it guards against
-/// double-replaying an event this boot has already accounted for -- a
-/// guarantee the field namespace needs and the revision guard is not.
+/// The rowid boundary applies to a wire-shape key like any other, because it
+/// guards against double-replaying an event this boot has already accounted
+/// for -- a guarantee the field namespace needs.
 #[test]
 fn should_replay_applies_the_rowid_boundary_to_field_keys() {
     let base = Instant::now();

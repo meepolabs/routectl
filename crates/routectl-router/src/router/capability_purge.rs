@@ -164,8 +164,10 @@ pub enum PurgeOutcome {
     /// The entry is held for now: another purge holds its lease, an admitted
     /// re-probe has not settled, or a reload boundary is still undecided.
     Busy,
-    /// The request arrived through a superseded Router, whose registry the
-    /// published Router no longer reads.
+    /// The purge was refused for the Router generation it arrived through.
+    /// Retained compatibility vocabulary with no current producer in the
+    /// daemon: no learned key is catalog-scoped, so a purge through a
+    /// superseded Router is reserved like any other.
     Stale,
 }
 

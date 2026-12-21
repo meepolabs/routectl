@@ -2218,7 +2218,7 @@ impl LearnedCapabilityRegistry {
         }
     }
 
-    /// Drop every entry (invalidation on catalog / overlay change).
+    /// Drop every entry.
     #[cfg(test)]
     pub fn clear_all(&self) {
         self.entries.write().clear();

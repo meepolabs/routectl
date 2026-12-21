@@ -218,11 +218,9 @@ impl Router {
                     .get(provider_name)
                     .map_or("", |p| p.kind_str())
             });
-            // Through the barrier: this sweep runs on the REPLACEMENT Router
-            // during a carry-over, so its generation is the live one -- but
-            // routing it through the facade keeps the invariant that no
-            // catalog-scoped mutation bypasses a generation check, rather
-            // than relying on where this happens to be called from.
+            // Through the guarded registry door, like every keyed mutation,
+            // so the purge-lease check and the incarnation stamp apply here
+            // too rather than depending on where this is called from.
             if matches!(
                 self.learned_capabilities.expire_keyed_in_generation(
                     self.registry_generation(),
@@ -435,13 +433,13 @@ impl Router {
 
     /// Record a learned negative through the generation barrier.
     ///
-    /// THE entry point for the learn path. Submits this Router's generation, so
-    /// a catalog-scoped observation arriving through a superseded Router is
-    /// refused ([`crate::learned_capability::GenerationOutcome::Stale`]) and the
-    /// caller must then emit no ledger event and bump no metric. A wire-shape
-    /// observation is accepted regardless of age -- its truth does not depend on
-    /// the catalog revision, and the shared registry means it lands in the store
-    /// the published Router reads.
+    /// THE entry point for the learn path. Submits this Router's generation as
+    /// the persistence stamp; no key is catalog-scoped, so an observation is
+    /// accepted regardless of the generation it arrives through, and the
+    /// shared registry means it lands in the store the published Router reads.
+    /// A refusal ([`crate::learned_capability::GenerationOutcome::Stale`] once
+    /// this Router's learning is closed) means the caller emits no ledger
+    /// event and bumps no metric.
     ///
     /// A key that is, or normalizes into, the envelope-field namespace is
     /// refused with [`crate::learned_capability::GenerationOutcome::FieldNamespace`]
@@ -533,9 +531,9 @@ impl Router {
 
     /// The act-side routing decision, through the generation barrier.
     ///
-    /// `None` means this Router's generation may not read this key -- a
-    /// superseded Router asking about catalog-scoped truth. The caller treats it
-    /// as no verdict rather than routing on state the reload replaced.
+    /// `None` means the guarded read was refused (a purge holds the key's
+    /// lease); the generation alone never refuses, since no key is
+    /// catalog-scoped. The caller treats it as no verdict.
     /// Reached only from tests today: the production read path wants the
     /// generation and the verified bit alongside the decision and calls
     /// `beta_reading_with_generation`. Kept because it is the narrowest read
@@ -560,11 +558,11 @@ impl Router {
     }
 
     /// Clear a keyed entry (the probe settlement) through the generation
-    /// barrier. A stale settlement on a catalog-scoped key is a no-op and
-    /// reports `Stale`, so no cleared event rides out to the ledger. A clear on
-    /// a Router with learning disabled, or after a publication that disabled
-    /// learning closed this Router's learning lifetime, is a clear of learned
-    /// state like any other and also reports `Stale` with nothing removed.
+    /// barrier. A clear on a Router with learning disabled, or after a
+    /// publication that disabled learning closed this Router's learning
+    /// lifetime, is a clear of learned state like any other: it reports
+    /// `Stale` with nothing removed, so no cleared event rides out to the
+    /// ledger.
     pub fn clear_learned_capability(
         &self,
         state_key: &str,
@@ -580,11 +578,10 @@ impl Router {
             .unwrap_or(crate::learned_capability::GenerationOutcome::Stale)
     }
 
-    /// Whether the capability is verified-working, or `false` when this
-    /// Router's generation may not read it.
+    /// Whether the capability is verified-working, or `false` when the
+    /// guarded read is refused.
     ///
-    /// A superseded Router must not treat catalog-scoped positive truth as its
-    /// own; `false` falls through to the ordinary no-positive path. Reached
+    /// `false` falls through to the ordinary no-positive path. Reached
     /// only from tests: the feature filter takes the verified bit from its one
     /// `beta_reading_with_generation` read.
     #[cfg(test)]
@@ -1106,10 +1103,9 @@ impl Router {
             return;
         }
 
-        // Through the generation barrier and this Router's learning lifetime:
-        // a catalog-scoped negative arriving on a superseded Router, or any
-        // negative after a publication that disabled learning, is refused, so
-        // it neither lands in the shared registry nor rides an event out.
+        // Through this Router's learning lifetime: a negative after a
+        // publication that disabled learning is refused, so it neither lands
+        // in the shared registry nor rides an event out.
         let Some(admission) = self.learning_admission() else {
             dedupe.remove(&LearnDedupeKey::Capability {
                 learned_key,

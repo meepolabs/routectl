@@ -1386,12 +1386,11 @@ impl FieldRepairGuard<'_> {
     /// rides out -- the caller must never emit a learn row for a verdict it
     /// did not persist.
     ///
-    /// For a valid `field:` key that arm is DEFENSIVE rather than expected: the
-    /// key class is catalog-independent, so the barrier admits it from any
-    /// generation. It exists because this lifecycle calls the same generic
-    /// registry API the catalog-scoped lifecycles use, and silently treating a
-    /// refusal as success there would emit a row for a mutation that never
-    /// happened.
+    /// The barrier admits every key from any generation, so a refusal here
+    /// comes from a purge lease, a closed learning lifetime or an exhausted
+    /// incarnation sequence. This lifecycle calls the same generic registry
+    /// API every other lifecycle uses, and silently treating a refusal as
+    /// success would emit a row for a mutation that never happened.
     pub fn commit(
         mut self,
         tier: SignalTier,

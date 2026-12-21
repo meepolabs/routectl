@@ -354,14 +354,13 @@ pub struct Router {
     /// The registry is shared across Router generations, so an in-flight
     /// request can submit an operation from a Router that has already been
     /// replaced. This token is what the registry compares against its active
-    /// generation to tell a live operation from a stale one -- catalog-scoped
-    /// work from a stale Router is refused, while a catalog-independent
-    /// observation still lands in the live store.
+    /// generation. No learned key is catalog-scoped, so the token refuses
+    /// nothing by age: it is the persistence stamp an operation's events
+    /// carry, and an observation from a replaced Router still lands in the
+    /// live store.
     ///
-    /// Atomic because the reload coordinator advances it on an already-`Arc`ed
-    /// Router: between admitting the boundary batch and learning its outcome,
-    /// observations must be stamped with the PENDING generation so their events
-    /// sort after the boundary rather than being rejected as pre-boundary.
+    /// Atomic so [`Router::set_pending_registry_generation`] can move it on an
+    /// already-`Arc`ed Router; nothing in the daemon calls that today.
     registry_generation: std::sync::atomic::AtomicU64,
     /// The learning admission lifetime this Router was published at: what every
     /// [`LearningAdmission`](crate::learned_capability::LearningAdmission) it
@@ -2873,11 +2872,12 @@ impl Router {
     /// Apply this Router's `[capability]` tempo and capacity to the shared
     /// registry.
     ///
-    /// Separate from the carry-over because a revision-changing reload must not
-    /// retune until its boundary commits: the previous Router stays live on
-    /// failure or shutdown abandonment, and must keep the settings it was
-    /// serving under. Called at publication in that case, and directly by the
-    /// carry-over when no boundary is involved.
+    /// Called by the carry-over on every hot reload: the revision stamps are
+    /// frozen, so a reload never crosses a boundary and the carry-over is the
+    /// publication. Kept separate so a caller settling a boundary through the
+    /// retained cut/settle protocol can retune only once that boundary has
+    /// committed, leaving a Router that stays live on failure with the
+    /// settings it was serving under.
     pub fn apply_capability_tuning(&self) {
         self.learned_capabilities.retune(
             std::time::Duration::from_hours(self.config.capability.decay_hours),
@@ -2957,20 +2957,22 @@ impl Router {
 
     /// Stamp subsequent registry operations with `generation`.
     ///
-    /// Called once by the reload coordinator between ADMITTING a boundary batch
-    /// and learning its outcome. In that window a request still dispatching on
-    /// this Router may observe a wire-shape fact; stamping it with the pending
-    /// generation puts its ledger event AFTER the boundary being committed,
-    /// instead of having the writer reject it as older than the new boundary.
+    /// A retained primitive of the boundary protocol: the daemon writes a
+    /// boundary only when boot restates an old-stamp ledger, before any
+    /// Router serves, so nothing in it calls this. The generation is a
+    /// persistence stamp, not an admission check: a caller that admits a
+    /// boundary batch on a live Router stamps it with the pending generation
+    /// so the events it produces sort after that boundary instead of being
+    /// rejected by the writer as older than it.
     pub fn set_pending_registry_generation(&self, generation: u64) {
         self.registry_generation
             .store(generation, std::sync::atomic::Ordering::Release);
     }
 
-    /// The shared learned-capability registry. Handed to the reload
-    /// coordinator so it can establish the boundary transition (snapshot,
-    /// generation advance, catalog-scoped prune) on the same store the
-    /// published Router reads.
+    /// The shared learned-capability registry, the one store every Router
+    /// generation attached to it reads. Boot restatement replays the ledger
+    /// into it, and the retained boundary protocol (snapshot and generation
+    /// advance; no entry is removed) runs on it.
     pub const fn learned_registry(
         &self,
     ) -> &Arc<crate::learned_capability::LearnedCapabilityRegistry> {
