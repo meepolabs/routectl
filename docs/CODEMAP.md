@@ -1996,9 +1996,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `ReadingSource`, `Started`, `RejectionReason`, `RejectionTotals`,
   `UsageVendor`, `BodyError`, `MAX_USAGE_BODY_BYTES`) and `AccountIdentities` /
   `AccountIdentity` / `PolledUsageRejection`
-- `src/activation.rs` -- PURE auto-activation inventory (leaf module; imports
-  ONLY `config` types, `config::is_config_provider_kind`, and
-  `routectl_auth::LocalProbe` -- no `router`/`factory` dep, so activation
+- `src/activation.rs` -- PURE auto-activation inventory (imports
+  only `config`, `alias_walk::walk_value` and `routectl_auth::LocalProbe` --
+  no `router`/`factory` dep, so activation
   state is "never traffic" by construction). `compute_activation(probes:
   &[(&str, LocalProbe)], config) -> ActivationState` is pure + infallible: the
   candidate universe is the caller-supplied probe slice (each
@@ -2018,8 +2018,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (read through `api_key_ref()`) names `oauth://<id>` (bare or
   `#seat-label`) AND that provider is reachable
   through the alias->nickname->model->provider walk
-  (`reachable_model_nicknames` follows every alias value recursively,
-  alias-key-wins-over-model shadowing, glob-key values included). `diff(prev,
+  (`reachable_model_nicknames` unions `reach_into` over every alias value,
+  glob keys included; `reach_into` adapts `alias_walk` and skips only a
+  branch past the shared depth bound). `diff(prev,
   next) -> ActivationDelta` is pure and emits NO tracing (the server maps
   deltas to events): newly-activated + newly-deactivated (with the new reason)
   only, nothing for unchanged or reason-only-among-unresolved changes.
@@ -2039,8 +2040,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   callback (`WalkedEntry::{Alias, Leaf, Unknown}`); one bound,
   `ALIAS_DEPTH_BOUND` (8, the value of the public
   `ALIAS_MAX_RECURSION_DEPTH`). The caller's `on_overflow` sets the policy:
-  `router/alias_match.rs` fails the whole chain with `Error::Config`; an
-  `Ok` skips only the overflowing branch
+  `router/alias_match.rs` fails the whole chain with `Error::Config`;
+  `activation.rs` returns `Ok`, which skips only the overflowing branch
 - `src/alloc_probe.rs` -- TEST-ONLY (`#[cfg(test)]`) `#[global_allocator]`
   installed by `lib.rs`: `ProbeAllocator` forwards to `System` and tallies
   allocations in THREAD-LOCAL cells, so `count_allocs(f) -> (T, u64)` can
@@ -2805,34 +2806,25 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   registry `Arc` rather than copying entries -- one store spans generations, so a
   request still in flight on the pre-swap Router writes where the published
   Router reads; also rebuilds the learned-replay facade on that same Arc
-  carrying its in-flight admissions, and adopts the shared generation. Retuning
-  the shared registry from the reloaded `[capability]` knobs -- the only path by
-  which changed tuning can take effect, since the registry outlives the Router
-  that built it -- happens HERE only for a config-only reload, where the reload
-  IS the publication. A revision-changing reload defers it to
-  `apply_capability_tuning` at publication, after the boundary has committed,
-  because a failed or abandoned boundary leaves the previous Router live and it
-  must keep the settings it was serving under. Evicts nothing either way;
-  the boundary transition's catalog-scoped prune is a no-op. The one removal is the owner sweep
-  (`capability_owner_sweep.rs`), which runs here only on a config-only
-  reload; a revision-changing reload defers it to the boundary commit. The
-  invalidation WARN + counter still fire),
+  carrying its in-flight admissions, and adopts the shared generation; then
+  runs `apply_capability_tuning`, the owner sweep
+  (`capability_owner_sweep.rs`) and the override-change expiry on every
+  reload; `rc_invalidations_total` is still snapshotted, always 0),
   `learning_admission` / `learning_admission_at` / `probe_admission_at` (mint
   the `LearningAdmission` work carries to settlement, from the per-Router
   `learning_lifetime` set by `stamp_learning_lifetime_for_publication`, which
   closes the registry's lifetime when this Router has learning disabled),
-  `registry_generation` / `set_pending_registry_generation` (the generation token
-  submitted with every registry operation; the reload coordinator stamps the
-  PENDING generation between admitting a boundary batch and learning its
-  outcome, so an observation in that window sorts after the boundary rather than
-  being rejected as pre-boundary), the barrier entry points
+  `registry_generation` / `set_pending_registry_generation` (the generation
+  submitted with every registry operation, a persistence stamp that refuses
+  nothing by age; the setter is a retained boundary-protocol primitive with no
+  daemon caller), the barrier entry points
   `observe_learned_capability` / `observe_verified_capability` /
   `beta_reading_with_generation` (THE one guarded act-side read for both beta
   flags and request feature keys: acting negative with its phase / probe
   admitted / verified positive / none, plus the effective generation, under one
-  guard) / `clear_learned_capability` (catalog-scoped work from a superseded
-  Router would be refused as `Stale`; no key is catalog-scoped, so every
-  observation is accepted into the live store);
+  guard) / `clear_learned_capability` (`Stale` means this
+  Router's learning is disabled or its lifetime closed, never an older
+  generation);
   `acting_negative_with_generation` and `is_verified_working_or_false` are
   test-only (`cfg(test)`),
   per-event `persistence_generation` on `CapabilityLearnEvent` /
@@ -2845,8 +2837,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   itself refuses any ride-along EVENT stamped generation 0: loud via
   `debug_assert`, fail-closed in release, because per-event silent discards are
   the loss the barrier exists to prevent),
-  `apply_capability_tuning` and `commit_carried_state` (both called at
-  publication; the latter retunes the runtime-state slots
+  `apply_capability_tuning` (called by `carry_over_learned_from`) and
+  `commit_carried_state` (called at publication; retunes the runtime-state slots
   `carry_over_runtime_state_from` recorded as carried, resets each account
   the outgoing router held as a placeholder and this one builds a target on
   (a pool seat or a direct model), fenced on the mark carried at carry-over,
@@ -2890,7 +2882,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `resolve_nickname`, `has_forwarded_provider`, `override_registry`. Also owns
   the header-compose constants
   (`AUTH_HEADERS`/`MANAGED_HEADERS`/`LIST_VALUED_HEADERS`, consumed by
-  `overlays`) and `ALIAS_MAX_RECURSION_DEPTH` (consumed by `chain`), and
+  `overlays`) and `ALIAS_MAX_RECURSION_DEPTH` (public alias of
+  `alias_walk::ALIAS_DEPTH_BOUND`), and
   declares the per-concern submodules: `dispatch`, `class_observe`, `chain`,
   `overlays`, `feature_filter`, `capability_learn`, `capability_observe`,
   `capability_cleared`, `cache_plan`, `prefix_rewrite`, `runtime_gate`,
@@ -3590,8 +3583,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   chain expansion, pure over the `[aliases]` table: `ROUTE_PRECEDENCE`
   (alias key, nickname, `default`), `route_match` (exact key, else the
   longest prefix glob of `glob_index`), and `expand_value`/`expand_entry`
-  (alias key wins over a nickname, unknown entries dropped, `Error::Config`
-  past `ALIAS_MAX_RECURSION_DEPTH`). The caller supplies the nickname
+  (adapters over `alias_walk` whose overflow policy fails the whole chain
+  with `Error::Config` past `ALIAS_MAX_RECURSION_DEPTH`). The caller supplies the nickname
   lookup: the installed model table in `chain.rs`, `[models]` in
   `alias_resolve.rs`
 - `src/router/attempt_opening.rs` -- `AttemptOpening` (public, re-exported
@@ -3609,8 +3602,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   from the crate root: `resolve_alias_value` (exact key, longest prefix
   glob, direct nickname, `default`) and `alias_steps` (each top-level chain
   entry as an `AliasStep {name, kind: Model|Alias, models}`, expanded by
-  `alias_match.rs`'s `expand_entry` rules and depth bound, an `Error::Config` past
-  `ALIAS_MAX_RECURSION_DEPTH`). Reads no installed model table and has no
+  `alias_match.rs`'s `expand_entry`, so by `alias_walk` under the same
+  fail-the-chain policy). Reads no installed model table and has no
   dispatch side effects; welded to `dispatch_chain` by its tests
 - `src/router/chain.rs` -- alias/chain resolution and expansion into dispatch
   targets:
@@ -4536,21 +4529,21 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   every lane-keyed entry whose provider entry this config dropped or
   configures under a kind other than the one the ENTRY recorded, resetting a
   dropped field verdict's canary state; same rule as boot replay via
-  `capability_owner::owner_decision`. Run by `carry_over_learned_from` on a
-  config-only reload, and by the boundary commit arm on a revision-changing
-  one. `with_restated_value` fills the recorded row's `LearnedRegistryEntry.value` with the
+  `capability_owner::owner_decision`. Run by `carry_over_learned_from` on
+  every reload. `with_restated_value` fills the recorded row's `LearnedRegistryEntry.value` with the
   field verdict's value at the snapshotted incarnation, only for a row whose
   repair row writes one (every catalog key and every drop restates with none)
 - `src/router/capability_purge.rs` -- operator-initiated purge of ONE
   `(StateKey, capability)` learned entry, as a TWO-PHASE protocol whose ORDER is the contract (a purge is
   a memory mutation plus a SQLite transaction, and the transaction must not be
   awaited under a registry lock, so it cannot be one step):
-  `Router::reserve_learned_capability_purge` validates the generation, captures
+  `Router::reserve_learned_capability_purge` captures
   the entry and LEASES the key while LEAVING it resident and acting, returning a
   `PurgeOutcome` (`Reserved(ReservedPurge)` / `SeedLift(ReservedSeedLift)` /
-  `Absent` / `Busy` / `Stale`, because "already gone" is not "ask the current
-  router" and neither is "the entry is held for now" (`Busy`: another purge's
-  lease, an unsettled re-probe, or an admitted-but-unsettled reload boundary);
+  `Absent` / `Busy` / `Stale`, because "already gone" is not "the entry is
+  held for now" (`Busy`: another purge's
+  lease, an unsettled re-probe, or an admitted-but-unsettled boundary);
+  `Stale` is retained vocabulary with no current producer;
   `SeedLift` is a seeded
   `beta:` cell with nothing resident and no marker yet, whose incarnation-0
   `cleared` row commits before `Router::finalize_seed_lift` records the marker,
@@ -4565,7 +4558,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   can tell it from a removal. `ReservedPurge::generation` carries the EFFECTIVE
   generation out of the reservation, so the settlement is stamped with the
   generation the removal runs under rather than a value sampled across a possible
-  reload boundary. The provider kind that normalizes the registry key is derived
+  boundary. The provider kind that normalizes the registry key is derived
   HERE from the config tables (the lane's own provider entry first, then the
   runtime-key readings for a key that is not a lane; empty = identity
   normalization for a provider entry the operator has since removed) rather than accepted
@@ -5012,10 +5005,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `incarnation` for the owner sweep and the boundary restatement;
   `RecordedLearnedEntry::into_entry` returns the surface row
   (`LearnedRegistryEntry`, whose `value` is the one value slot); `generation` / `advance_generation` /
-  `commit_boundary_transition` (promotes the pending generation, or advances,
-  plus the catalog-scoped prune, a no-op since no key is catalog-scoped, under
-  one acquisition), the `*_in_generation`
-  entry points returning `GenerationOutcome::{Applied{value,generation}, Stale}`
+  `commit_boundary_transition` (promotes the pending generation; removes no
+  entry or marker, so `pruned` is always 0), the `*_in_generation`
+  entry points returning `GenerationOutcome` (the generation is a persistence stamp:
+  `Stale` comes from a closed learning lifetime, not from an older generation)
   -- `Applied` carries the EFFECTIVE persistence generation chosen under the SAME
   guard as the read or mutation, so an event's stamp cannot drift from the state
   it describes -- observe,
@@ -5047,7 +5040,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   public/rebuild/test wrappers acquire `entries` once and delegate. Holding
   the generation READ lock ACROSS the entries work makes validation and the
   operation it guards one atomic step (a check-then-lock shape would let a
-  catalog-scoped write land after the generation advanced and the prune ran).
+  boundary or a purge lease land between the two).
   Lock order is documented on the `generation` field and is the same
   everywhere: `generation` -> `learning_lifetime` -> `pending_generation` ->
   `entries` -> `purge_leases` -> `seed_clears` -> `tuning` (the lifetime and
@@ -5058,10 +5051,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `BetaSeedScope` (`set_seed_scope`; only a seeded cell is marked): a seeded
   `beta:` key's replayed `cleared` row (`replay_cleared`), probe-success clear
   or finalized purge records one, an acting learned negative lifts it, and
-  the reload owner sweep drops unowned ones; `commit_boundary_transition`'s
-  catalog-scoped prune of them is a no-op, and a revision-bump boot's
-  restatement of the surviving ones as `cleared` rows past its fresh tombstone
-  is unreachable while the revision stamps are frozen. A path needing
+  the reload owner sweep drops unowned ones, and the boot
+  restatement re-appends the surviving ones as `cleared` rows past its fresh
+  tombstone. A path needing
   only a subset still takes what it needs in that sequence, including
   `effective_persistence_generation`, the hand-rolled `Debug` (which SNAPSHOTS all
   four values in order and drops every guard before formatting -- reading them
@@ -5082,9 +5074,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   boundary was settled already, including the ABA case where two boundaries
   derive the same persistence generation after a rollback -- the receipt's opaque
   monotonic ID distinguishes them). `BoundarySettlement` is `#[must_use]` so
-  `StaleReceipt` cannot be silently ignored. `advance_generation` and
-  `prune_catalog_scoped` are test-only; production transition exists only through
-  the cut + receipt settlement path. Test-only lock-acquisition hooks record the
+  `StaleReceipt` cannot be silently ignored. `advance_generation` is
+  test-only; every other transition goes through the cut + receipt settlement
+  path, which the daemon itself never takes on a live registry. Test-only lock-acquisition hooks record the
   acquisition order, so the ordering tests fail on a rearrangement instead of
   merely timing out. `effective_persistence_generation` returns the pending
   generation when a boundary is in flight, otherwise the active one; it is what
@@ -5102,10 +5094,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the same rule.
   Also: `retune` / `decay` /
   `inferred_window` / `max_entries` (hot-reloadable behind the same lock; applied
-  in `carry_over_learned_from` for a config-only reload, and deferred to
-  `Router::apply_capability_tuning` at publication for a revision-changing one,
-  so a failed or abandoned boundary leaves the still-live previous Router on the
-  settings it was serving under).
+  by `Router::apply_capability_tuning` from `carry_over_learned_from`).
   Also: bounded in-memory capability-truth registry
   keyed `(state_key, normalized feature_key) -> LearnedEntry`,
   verdict-discriminated by `EntryVerdict` (a `Verified` VerifiedWorking
@@ -5206,9 +5195,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/field_capability.rs` -- sole owner of the envelope-field capability
   namespace (crate-internal): `field_capability_key` mints a bounded key from a
   qualified dotted path, `capability_key_is_field_verdict` is the namespace
-  test, and `capability_key_is_catalog_scoped` (asked only by the generation
-  and revision boundary paths in `learned_capability` and
-  `capability_rebuild::should_replay`) answers `false` for every key
+  test
 - `src/field_verdict.rs` -- the envelope-field verdict lifecycle layered over
   the learned registry, the concrete sibling of `learned_replay` rather than a
   generic over both (the two identities share no field, and only this one
@@ -5239,9 +5226,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   holds, sharing the guard's removal body. Both settlements take their event's
   `persistence_generation` from their own `Applied` outcome, so the row sorts
   after a boundary the daemon is committing rather than being dropped as older
-  than it. A valid `field:` key is catalog-INDEPENDENT, so settlements cross a
-  catalog revision change by design; the `Stale` arms are defensive handling of
-  the shared generic registry API, not expected behavior for this key class.
+  than it. A settlement is refused only by a purge lease, a closed learning
+  lifetime or an exhausted incarnation sequence, never by an older generation.
   `commit` does NOT touch the canary confirmation count: the `Applied`
   outcome it reads off `observe_in_generation` is in-memory admission through
   the generation barrier, not a durable writer acknowledgment, so reconciling
@@ -5569,13 +5555,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   replay parses them open-set-tolerant), the `ReplayTombstone` boundary
   descriptor (`rowid` + stamped `catalog_version`/`overlay_revision`), and the
   `CapabilityRebuildSummary` tally. `should_replay(event, tombstone) ->
-  Replay|SkipBoundary|SkipRevision` is the pure replay-boundary seam:
+  ReplayDecision::{Replay, SkipBoundary}` is the pure replay-boundary seam:
   `SkipBoundary` at-or-before the tombstone rowid (unconditional, every key
-  class), and `SkipRevision` for a post-tombstone straggler whose revision
-  differs from the boundary's AND whose key
-  `field_capability::capability_key_is_catalog_scoped` classifies as
-  catalog-scoped -- no key is, so `SkipRevision` is never returned and every
-  post-tombstone row replays whatever revision it carries. The frozen stamps
+  class); every post-tombstone row replays whatever revision it carries. The frozen stamps
   every event and tombstone carries are `FROZEN_CATALOG_VERSION` /
   `FROZEN_OVERLAY_REVISION` (root re-exports). `rebuild_capabilities_into(reader, registry,
   providers)` -- `providers` is the current `[providers]` table the owner
@@ -5591,16 +5573,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the resident negative so a probe-settled clear does not resurrect across
   restart; a probe-sourced clear reaches the same source-agnostic removal
   arm), a probe-source row bumps the by-source `replayed_probe` tally
-  alongside its by-verdict counter, a revision eviction bumps
-  `skipped_revision` (distinct from `skipped_unknown`, which counts an
-  unrecognized TOKEN, so an absent verdict history is distinguishable from a
-  fully evicted one), unrecognized verdict/source/tier/phase ->
+  alongside its by-verdict counter, `skipped_revision` is a retained
+  tally that stays 0, unrecognized verdict/source/tier/phase ->
   skip + DEBUG (the caller's aggregated INFO carries the tallies), never panic. Each post-boundary row is first mapped to the
   current vocabulary (`capability_vocab::map_to_current`, the row carrying
   `vocab_version` via `with_vocab_version`); an unmappable row bumps
   `skipped_vocab` and never reaches an arm; a row in any namespace whose lane
   key does not parse as a `StateKey` bumps `skipped_lane` (before the owner
-  and revision checks); a lane-keyed row that fails
+  check); a lane-keyed row that fails
   `capability_owner::owner_decision` against the `providers` table the caller
   passes bumps `skipped_owner`; a field-namespace row no field-repair guard
   could have written (namespace reached only after normalization, or a non-live
@@ -6785,35 +6765,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   writes on the ledger row (complete and streamed, anthropic-api and
   openai-responses), over a seeded schema-20 file migrated at boot and read
   back after a restart; declared from `server/mod.rs`
-- `src/server/capability_boundary.rs` -- the replay boundary a
-  revision-changing reload must commit BEFORE it publishes the replacement
-  router, in two phases. `admit_capability_boundary(usage, router) ->
-  Result<AdmittedBoundary, BatchCommit>` takes the CUT: under
-  `LearnedCapabilityRegistry::with_boundary_cut` (registry guard held) it
-  snapshots the catalog-independent survivors the replacement config owns and
-  ADMITS one atomic batch of the new tombstone plus a restatement of each,
-  stamped with the kind the entry recorded -- indivisible, so no observation can
-  land between snapshot and submit and be lost by both. `AdmittedBoundary::settle`
-  then runs with the guard RELEASED (a lock is never held across SQLite),
-  selecting the receipt against the shutdown signal, and only on commit runs
-  `commit_boundary_transition` (generation advance + the no-op catalog-scoped
-  prune) as one
-  transition, then the deferred retune and owner sweep. `BoundaryOutcomeReport::{Committed{survivors,generation,pruned},
-  Failed(BatchCommit), Abandoned}`; `Abandoned` is shutdown winning, which
-  publishes nothing and must not resume serving. Load-bearing because the cold-boot read starts at the
-  NEWEST tombstone: moving the boundary without re-appending the survivors
-  leaves them acting for this process's life and gone at the next restart. Each
-  restatement is stamped from the entry's own `last_seen`, never the reload
-  instant, so a reload never extends a verdict's decay life, and carries the
-  survivor's value (`Router::with_restated_value`) as its `upstream_token` in
-  the live write's encoding, so a rewrite verdict keeps its value across the
-  boundary. The tombstone-plus-
-  restatement rows are built by `boundary_batch`, shared with the boot
-  revision-mismatch path in `capability_rebuild.rs`. `Failed` or
-  `Abandoned` makes `handle_config_reload` reject the reload and keep the
-  previous router live, with generation, registry and published Router
-  untouched. Tests in the `#[path]`-included `capability_boundary_tests.rs` drive the
-  real writer / SQLite / reload / ledger-reader / restart path
+- `src/server/capability_boundary.rs` -- `boundary_batch`, the rows that move
+  the capability replay boundary (fresh tombstone, seed-clear rows, survivor
+  restatements), used by the boot restatement in `capability_rebuild.rs`; plus
+  the `#[cfg(test)]` seam `admit_capability_boundary` /
+  `AdmittedBoundary::settle` / `BoundaryOutcomeReport` over the registry's
+  cut/settle protocol
 - `src/server/capability_rebuild.rs` -- serve-side reaction to the shared
   capability-ledger read (the reader, clock map, and boundary classification
   live in `ledger_reader.rs`). `warm_capability_registry_from_ledger` (called
@@ -6828,10 +6785,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   tombstone), restates survivors on a stale-revision tombstone, or fails
   closed. `restate_survivors_past_new_boundary` (revision mismatch) replays
   the slice after the STALE tombstone into a scratch registry under this
-  boot's revision (`should_replay` keeps every row, since no key is
-  catalog-scoped, each survivor carrying its replayed value via
+  boot's revision (`should_replay` keeps every row whatever revision it
+  carries, each survivor carrying its replayed value via
   `ReplayedFieldValues::attach`), commits `capability_boundary::boundary_batch`
-  (fresh tombstone + restatements) atomically, and only on commit replays
+  (fresh tombstone + seed clears + restatements) atomically, and only on commit replays
   the same rows into the live registry; on failure (the slice read via
   `try_read_events` OR the batch commit) nothing is committed, an ERROR logs
   the path-free class, and the registry stays empty. `fail_closed_outcome` maps the remaining
@@ -6841,9 +6798,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   boot's revision through the ACKNOWLEDGED batch path -- not best-effort,
   because a boot that left a stale-revision tombstone in place would have every
   verdict this session learns land before the boundary a later boot reads from,
-  and a same-revision reload moves no boundary of its own. A failure logs at ERROR; boot never fails on the usage subsystem. `emit_rebuild_log` reports
+  and a reload moves no boundary of its own. A failure logs at ERROR; boot never fails on the usage subsystem. `emit_rebuild_log` reports
   the per-verdict tally plus the skip tallies (`skipped_unknown` for an
-  unrecognized token, `skipped_revision` for a revision eviction,
+  unrecognized token, `skipped_revision`, always 0,
   `skipped_vocab` for an unmappable vocabulary version, `skipped_lane`,
   `skipped_owner`, `skipped_namespace`) and `degraded_value` with
   WARN-on-`REBUILD_ROW_LIMIT`-truncate. Boot never
@@ -6861,7 +6818,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   one basis, `loaded_rows` count), the wall-clock-to-`Instant` `map_instant`
   (age clamped to zero so a future-dated row lands at `now`, `checked_sub`
   clamp so an ancient row never underflows), the `REBUILD_ROW_LIMIT` = 5000
-  read cap, and `epoch_ms_now` (shared with the hot-reload tombstone seam).
+  read cap, and `epoch_ms_now` (shared with the boot boundary writes).
   `classify_boundary(db_path, catalog_version, overlay_revision) ->
   BoundaryOutcome` resolves the tombstone boundary read-only and PURELY -- no
   logging, no writes -- into `Replay | Cold | NoTombstone |
@@ -6901,14 +6858,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   a `ReloadRequest` channel and fans each config request through
   `apply_config_reload` (on `Ok(Some(..))` advance the config,
   stamp the load, recompute activation; on `Err(ReloadFailure)` record the
-  class via `DaemonMeta::record_reload_failure`; a shutdown-abandoned boundary
-  returns `Ok(None)` and records nothing) into `handle_config_reload` (re-read
+  class via `DaemonMeta::record_reload_failure`; `Ok(None)`, no config path
+  registered, records nothing) into `handle_config_reload` (re-read
   config.toml via `read_parse_validate_config` off a
   `spawn_blocking` worker, rebuild the live `Router` behind `ArcSwap`, carry
   over per-nickname runtime state, flip the usage capture gate, log the new
-  config's advisory warnings (`log_advisory_warnings`), commit one
-  capability replay boundary when the routers' revision stamps differ
-  (unreachable while the stamps are frozen), and emit the restart-required diff via
+  config's advisory warnings (`log_advisory_warnings`), and emit the restart-required diff via
   `config_classify::collect_restart_required_changes` --
   bind/listener-auth/body-limit, `usage.db_path`, and
   `[mitm]` all restart-required since their listeners/state are startup-only;
@@ -6923,7 +6878,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   only the parks of `[providers]` entries it changed
   (`lift_entry_credential_parks`); every lift, the carried-slot retune and the
   placeholder marks (`Router::commit_carried_state`) reach the live router
-  only at the commit point, so a reload that fails or is abandoned leaves the
+  only at the commit point, so a reload that fails leaves the
   live credential state untouched; `log_lifted_parks` logs the lifted parks and cleared
   unusable marks from the `AccountReset`s; a changed record for a placeholder
   seat's account (`is_placeholder_account`) forces the seat-set rebuild, since
@@ -7078,7 +7033,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/server/reload_failure.rs` -- `ReloadFailure`, the closed path-free
   class a rejected config reload returns and the daemon records
   (`config_load_failed`, `loader_panicked`,
-  `router_build_failed`, `boundary_not_admitted`, `boundary_not_durable`), and
+  `router_build_failed`, `boundary_not_admitted`, `boundary_not_durable`; the two
+  boundary classes are retained tokens with no current producer), and
   `ReloadFailureSnapshot` (class + age) the served doctor renders. Never the
   loader's error text
 - `src/server/reload_shutdown.rs` -- `await_reload_tasks` and
@@ -7231,10 +7187,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   an unavailable writer, a full channel, a failed transaction, or a caller that
   cancelled mid-commit -- releases the lease, leaves the entry acting, and
   answers a non-2xx `durability_failed`; a leased key, an entry whose admitted
-  re-probe has not settled (`in_flight`), or an admitted-but-unsettled reload
-  boundary answers `purge_busy` (`prepare_purge`'s `Busy`) and a
-  superseded Router answers `purge_stale` after ONE bounded retry against the
-  current `ArcSwap` (safe because a stale reservation took no lease and committed
+  re-probe has not settled (`in_flight`), or an admitted-but-unsettled
+  boundary answers `purge_busy` (`prepare_purge`'s `Busy`) and
+  `PurgeOutcome::Stale` (no current producer) maps to `purge_stale`, each after
+  ONE bounded retry against the
+  current `ArcSwap` (safe because a refused reservation took no lease and committed
   nothing, so there is no partial state to collide with). A seeded beta flag with
   nothing resident runs the same path as a seed lift and answers with an added
   `seed_lifted: true`. `generation` rides the
