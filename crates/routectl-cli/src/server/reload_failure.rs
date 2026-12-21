@@ -16,8 +16,14 @@ pub enum ReloadFailure {
     /// The candidate router could not be built from the loaded config.
     RouterBuildFailed,
     /// The capability replay boundary was refused before it was queued.
+    ///
+    /// A retained class and token with no current producer, kept for
+    /// compatibility: a config reload no longer moves the replay boundary.
     BoundaryNotAdmitted,
     /// The capability replay boundary was queued but did not commit.
+    ///
+    /// A retained class and token with no current producer, kept for
+    /// compatibility: a config reload no longer moves the replay boundary.
     BoundaryNotDurable,
 }
 

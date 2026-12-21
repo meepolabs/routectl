@@ -12,7 +12,8 @@
 //!   left behind;
 //! - a reload then restart: the live router published behind a swap, the
 //!   production config reload run over a file written for the same lane, then
-//!   a fresh router warmed;
+//!   a fresh router warmed; its ledger must equal the direct arm's row for
+//!   row, since the reload writes nothing;
 //! - an upgrade booted twice: the ledger restamped as a previous build wrote
 //!   it, then a first boot that restates the survivors past a fresh tombstone
 //!   and a second boot that replays them.
@@ -310,6 +311,55 @@ fn ledger_rows(path: &Path) -> Vec<(String, String, String, Option<String>)> {
     .expect("rows")
 }
 
+/// Every capability row on the ledger, tombstones included, in append order,
+/// with each column except the timestamp and the row id: (lane, capability,
+/// verdict, phase, source, tier, evidence class, upstream token, catalog
+/// version, overlay revision, provider kind, vocabulary version).
+type LedgerRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+);
+
+fn every_ledger_row(path: &Path) -> Vec<LedgerRow> {
+    let conn = rusqlite::Connection::open(path).expect("read open");
+    let mut stmt = conn
+        .prepare(
+            "SELECT lane_key, capability, verdict, phase, source, tier, evidence_class, \
+             upstream_token, catalog_version, overlay_revision, provider_kind, vocab_version \
+             FROM capability_events ORDER BY id",
+        )
+        .expect("prepare");
+    stmt.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+            r.get(7)?,
+            r.get(8)?,
+            r.get(9)?,
+            r.get(10)?,
+            r.get(11)?,
+        ))
+    })
+    .expect("query")
+    .collect::<std::result::Result<Vec<_>, _>>()
+    .expect("rows")
+}
+
 #[derive(Clone, Copy, Debug)]
 enum RestartArm {
     Direct,
@@ -324,6 +374,8 @@ enum RestartArm {
 struct Session {
     live: Resident,
     rows: Vec<(String, String, String, Option<String>)>,
+    /// Every row on the ledger as the restart found it, across all lanes.
+    ledger: Vec<LedgerRow>,
     restarted: Resident,
     live_display: Shown,
     restarted_display: Shown,
@@ -381,6 +433,7 @@ async fn run_session_with(
         boot_restating_past_the_previous_build(&db_path, &config, live_state).await;
     }
     let rows = ledger_rows(&db_path);
+    let ledger = every_ledger_row(&db_path);
     let expected_tombstones: &[i64] = match restart {
         RestartArm::Direct | RestartArm::ReloadThenRestart => &[0],
         RestartArm::UpgradeBootTwice => &[PREVIOUS_BUILD_OVERLAY, 0],
@@ -422,6 +475,7 @@ async fn run_session_with(
     Session {
         live: live_state,
         rows,
+        ledger,
         restarted: restarted_state,
         live_display,
         restarted_display,
@@ -691,6 +745,41 @@ const RESTARTS: [RestartArm; 3] = [
     RestartArm::UpgradeBootTwice,
 ];
 
+/// Pairs each reload arm's ledger with the direct arm's ledger for the same
+/// live history. A reload over unchanged revision stamps writes nothing, so
+/// the two must hold the same rows in the same order, across every lane.
+#[derive(Default)]
+struct LedgerParity {
+    direct: Option<Vec<LedgerRow>>,
+    got: Vec<(String, Vec<LedgerRow>)>,
+    want: Vec<(String, Vec<LedgerRow>)>,
+}
+
+impl LedgerParity {
+    fn record(&mut self, name: &str, restart: RestartArm, session: &Session) {
+        match restart {
+            RestartArm::Direct => self.direct = Some(session.ledger.clone()),
+            RestartArm::ReloadThenRestart => {
+                let direct = self
+                    .direct
+                    .take()
+                    .expect("premise: the direct arm runs before the reload arm");
+                self.got.push((name.to_string(), session.ledger.clone()));
+                self.want.push((name.to_string(), direct));
+            }
+            RestartArm::UpgradeBootTwice => {}
+        }
+    }
+
+    fn assert_equal(self) {
+        assert!(!self.got.is_empty(), "premise: a reload arm ran");
+        assert_eq!(
+            self.got, self.want,
+            "the reload arm's ledger must equal the direct arm's, row for row",
+        );
+    }
+}
+
 const PENDING: &str = routectl_router::EVIDENCE_PENDING;
 const ADVISORY: &str = routectl_router::EVIDENCE_ADVISORY;
 const AUTHORITATIVE: &str = routectl_router::EVIDENCE_AUTHORITATIVE;
@@ -733,10 +822,12 @@ async fn each_evidence_strength_reads_the_same_live_and_after_either_restart() {
 
     let mut got = Vec::new();
     let mut want = Vec::new();
+    let mut parity = LedgerParity::default();
     for (name, steps, shown) in rows {
         for restart in RESTARTS {
             // Act
             let session = run_session(steps, restart).await;
+            parity.record(name, restart, &session);
 
             // Assert (collected)
             got.push((
@@ -749,6 +840,7 @@ async fn each_evidence_strength_reads_the_same_live_and_after_either_restart() {
         }
     }
     assert_eq!(got, want);
+    parity.assert_equal();
 }
 
 // --- corroborated suspicion alone ----------------------------------------
@@ -770,9 +862,11 @@ async fn a_corroborated_suspicion_replays_corroborated_after_either_restart() {
     ));
 
     let mut got = Vec::new();
+    let mut parity = LedgerParity::default();
     for restart in RESTARTS {
         // Act
         let session = run_session(&steps, restart).await;
+        parity.record("corroborated suspicion", restart, &session);
 
         // Assert (collected): the live premise, then the restarted state.
         assert_eq!(session.live, expected_live, "{restart:?}: live premise");
@@ -787,6 +881,7 @@ async fn a_corroborated_suspicion_replays_corroborated_after_either_restart() {
         .map(|restart| (format!("{restart:?}"), expected_live))
         .collect();
     assert_eq!(restarted, want, "persisted rows per arm: {got:?}");
+    parity.assert_equal();
 }
 
 // --- suspicion then explicit rejection -------------------------------------
@@ -820,10 +915,12 @@ async fn an_explicit_rejection_after_a_suspicion_holds_f1_live_and_after_restart
 
     let mut got = Vec::new();
     let mut want = Vec::new();
+    let mut parity = LedgerParity::default();
     for (name, steps) in rows {
         for restart in RESTARTS {
             // Act
             let session = run_session(steps, restart).await;
+            parity.record(name, restart, &session);
 
             // Assert (collected): live, last persisted row, restarted.
             let last_row = session.rows.last().map(|r| (r.0.clone(), r.1.clone()));
@@ -844,6 +941,7 @@ async fn an_explicit_rejection_after_a_suspicion_holds_f1_live_and_after_restart
         }
     }
     assert_eq!(got, want);
+    parity.assert_equal();
 }
 
 // --- authority and order across restart ------------------------------------
@@ -964,10 +1062,12 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
 
     let mut got = Vec::new();
     let mut want = Vec::new();
+    let mut parity = LedgerParity::default();
     for (name, steps, holder, shown, route, persisted) in &rows {
         for restart in RESTARTS {
             // Act
             let session = run_session(steps, restart).await;
+            parity.record(name, restart, &session);
 
             // Assert (collected): live, ledger, restarted.
             let verdicts: Vec<String> = session.rows.iter().map(|r| r.0.clone()).collect();
@@ -1012,6 +1112,7 @@ async fn live_and_both_restarts_agree_on_which_evidence_holds_the_lane() {
         }
     }
     assert_eq!(format!("{got:#?}"), format!("{want:#?}"));
+    parity.assert_equal();
 }
 
 // --- pending suspicions across restart ----------------------------------------
@@ -1045,9 +1146,11 @@ async fn a_pending_suspicion_replays_pending_after_either_restart() {
     );
 
     let mut got = Vec::new();
+    let mut parity = LedgerParity::default();
     for restart in RESTARTS {
         // Act
         let session = run_session(&[Step::Prose], restart).await;
+        parity.record("pending suspicion", restart, &session);
 
         // Assert (collected)
         got.push((
@@ -1071,6 +1174,7 @@ async fn a_pending_suspicion_replays_pending_after_either_restart() {
         })
         .collect();
     assert_eq!(got, want);
+    parity.assert_equal();
 }
 
 /// A second suspicion outside the inferred window resets the entry to a fresh
@@ -1097,11 +1201,13 @@ async fn a_second_suspicion_outside_the_window_replays_as_a_reset_pending_entry(
 
     let mut got = Vec::new();
     let mut want = Vec::new();
+    let mut parity = LedgerParity::default();
     for (name, extra, expected) in rows {
         for restart in RESTARTS {
             // Act
             let session =
                 run_session_with(extra, DISTINCT_MS, &[Step::Prose, Step::Prose], restart).await;
+            parity.record(name, restart, &session);
 
             // Assert (collected)
             let live_rows = session.rows.iter().filter(|r| r.0 == "suspect").count();
@@ -1116,6 +1222,7 @@ async fn a_second_suspicion_outside_the_window_replays_as_a_reset_pending_entry(
         }
     }
     assert_eq!(got, want);
+    parity.assert_equal();
 }
 
 /// Three suspicions inside the window replay as an acting, corroborated
@@ -1126,6 +1233,7 @@ async fn a_second_suspicion_outside_the_window_replays_as_a_reset_pending_entry(
 #[serial_test::serial]
 async fn three_suspicions_replay_acting_with_decay_from_the_last() {
     let mut got = Vec::new();
+    let mut parity = LedgerParity::default();
     for restart in RESTARTS {
         // Act
         let session = run_session_with(
@@ -1135,6 +1243,7 @@ async fn three_suspicions_replay_acting_with_decay_from_the_last() {
             restart,
         )
         .await;
+        parity.record("three suspicions", restart, &session);
 
         // Assert (collected)
         let live = session.live_entry.expect("premise: the live entry resides");
@@ -1171,6 +1280,7 @@ async fn three_suspicions_replay_acting_with_decay_from_the_last() {
         })
         .collect();
     assert_eq!(got, want);
+    parity.assert_equal();
 }
 
 /// Persisting the pending observation adds exactly one row per pending

@@ -399,8 +399,9 @@ async fn serve_inner(
     // boot. By the newest tombstone:
     //  - a tombstone of this boot's revision replays the rows after it;
     //  - a missing / unreadable ledger or no tombstone fails closed: nothing
-    //    replays, and one fresh tombstone stamped this boot's revision is
-    //    committed through the writer started just above;
+    //    replays, and boot attempts one acknowledged write of a fresh
+    //    tombstone stamped this boot's revision through the writer started
+    //    just above; a failed write is logged and boot continues;
     //  - a tombstone of an older revision is restated: the rows after it are
     //    read once, and the eligible verdicts and seed clears are committed
     //    past a fresh tombstone in one acknowledged batch before they are

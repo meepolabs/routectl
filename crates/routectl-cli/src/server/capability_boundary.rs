@@ -1,9 +1,10 @@
 //! The capability replay boundary batch, and a test seam over the registry's
 //! cut/settle protocol.
 //!
-//! Production has one boundary writer: the boot restatement of a ledger whose
-//! newest tombstone carries another revision, which builds its batch with
-//! `boundary_batch`. A config reload never moves the boundary, because the
+//! In production, `boundary_batch` has one caller: the boot restatement of a
+//! ledger whose newest tombstone carries another revision. Boot also writes a
+//! bare tombstone, without this batch, when it fails closed on a missing or
+//! unreadable ledger. A config reload never moves the boundary, because the
 //! capability revision stamps are frozen and both routers report the same
 //! ones. `admit_capability_boundary` and `AdmittedBoundary::settle` exist
 //! only under `cfg(test)`: they drive the public cut/settle protocol of
@@ -22,8 +23,11 @@
 //! The fix is to RE-APPEND them past the new boundary, as one batch:
 //!
 //! 1. the new tombstone, stamped the current revision, then
-//! 2. a `cleared` row per seed-clear marker, then
+//! 2. a `cleared` row per seed-clear marker the caller passes, then
 //! 3. a restatement of every surviving entry.
+//!
+//! The boot restatement passes the seed-clear markers its replay recorded; the
+//! test seam below passes none.
 //!
 //! # Why the batch must be atomic and acknowledged
 //!
@@ -63,15 +67,14 @@ use routectl_usage::{BatchCommit, BatchReceipt, UsageHandle};
 pub(super) enum BoundaryOutcomeReport {
     /// The tombstone and every survivor restatement are durable, the
     /// generation advanced, and the entries the replacement config does not
-    /// own were swept. The catalog-scoped prune is a no-op: no key is
-    /// catalog-scoped.
+    /// own were swept. The registry's settlement transition prunes nothing.
     Committed {
         /// Number of entries restated past the boundary.
         survivors: usize,
         /// The generation now active on the shared registry.
         generation: u64,
-        /// Entries the catalog-scoped prune removed; always 0, since no key
-        /// is catalog-scoped.
+        /// The settlement's prune count, carried from the registry; always 0,
+        /// since settlement only promotes the generation.
         pruned: usize,
     },
     /// Nothing durable was written; the caller must keep the previous router
@@ -342,9 +345,10 @@ impl AdmittedBoundary {
         self.receipt.generation()
     }
 
-    /// Await the writer's definitive outcome, then -- only on commit -- advance
-    /// the generation and run the catalog-scoped prune as one transition. The
-    /// prune is a no-op: no key is catalog-scoped.
+    /// Await the writer's definitive outcome, then -- only on commit -- promote
+    /// the pending generation, apply the deferred retune and sweep the entries
+    /// the router does not own. The registry's settlement transition prunes
+    /// nothing, so the result reports `pruned: 0`.
     ///
     /// `shutdown` is selected against the wait: if it fires first the receipt is
     /// dropped, nothing is published, and the caller must not resume serving.
@@ -371,10 +375,8 @@ impl AdmittedBoundary {
 
         match outcome {
             BatchCommit::Committed { .. } => {
-                // Promotes the pending generation (so the events stamped with it
-                // remain valid) and runs the catalog-scoped prune as one
-                // transition; the prune removes nothing, since no key is
-                // catalog-scoped.
+                // Promotes the pending generation, so the events stamped with it
+                // remain valid. Nothing is pruned here: `pruned` is always 0.
                 let routectl_router::BoundarySettlement::Applied { generation, pruned } =
                     self.registry.commit_boundary_transition(&self.receipt)
                 else {

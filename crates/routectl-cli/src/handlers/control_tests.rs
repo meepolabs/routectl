@@ -2073,10 +2073,9 @@ async fn repeated_busy_refusals_exhaust_the_bound_and_report_it_distinguishably(
          registry -- telling an operator the entry is gone is the answer a refusal must never \
          give; body {body}",
     );
-    assert_eq!(
-        body["purged"].as_bool(),
-        None,
-        "a refusal carries no purge verdict at all",
+    assert!(
+        body.get("purged").is_none(),
+        "a refusal carries no purge verdict at all; body {body}",
     );
     assert!(
         fixture.resident(LANE, WEB_SEARCH),

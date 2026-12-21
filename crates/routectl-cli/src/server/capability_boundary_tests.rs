@@ -1406,86 +1406,144 @@ fn observations_of(router: &Router, capability: &str) -> u32 {
         .map_or(0, |entry| entry.observations)
 }
 
-/// A long-lived inferred negative -- corroborated, then reconfirmed LONG after
-/// its inferred window -- still replays as acting after a reload and restart.
+/// A three-observation inferred negative keeps its exact count, its tier and
+/// the decay stamped from its LAST observation across a live boundary cut, its
+/// commit and a restart.
 ///
-/// This is the case a `first_seen`/`last_seen` pair gets wrong. An inferred
-/// negative's corroborating observation must arrive INSIDE the inferred window; a
-/// later one resets the entry to a fresh PENDING observation. So for an entry
-/// whose `last_seen` is far past that window, replaying two rows at
-/// (`first_seen`, `last_seen`) hits the too-late branch and the entry lands
-/// resident but silently NOT acting -- traffic resumes to a target the daemon had
-/// already learned was broken.
+/// The cut restates an inferred entry with more than two observations as two
+/// rows at `first_seen` and one at `last_seen`, so replay lands exactly three.
+/// Two rows suffice when the span fits the inferred window, which is why the
+/// in-window row pins the exact count rather than mere corroboration.
 ///
-/// The fixture makes `last_seen - first_seen` exceed the configured window
-/// deliberately, which is exactly the shape a real long-running daemon produces:
-/// two rejections close together, then another hours later.
+/// The reconfirmed row is the case a `first_seen`/`last_seen` pair gets wrong.
+/// An inferred negative's corroborating observation must arrive INSIDE the
+/// inferred window; a later one resets the entry to a fresh PENDING
+/// observation. So for an entry whose `last_seen` is far past that window,
+/// replaying two rows at (`first_seen`, `last_seen`) hits the too-late branch
+/// and the entry lands resident but silently NOT acting -- traffic resumes to a
+/// target the daemon had already learned was broken. Its fixture makes
+/// `last_seen - first_seen` exceed the configured window deliberately, which is
+/// exactly the shape a real long-running daemon produces: two rejections close
+/// together, then another hours later.
 #[tokio::test]
-async fn a_reconfirmed_inferred_survivor_still_acts_after_a_reload_and_restart() {
+async fn a_three_observation_inferred_survivor_replays_exactly_after_a_cut_and_restart() {
+    use std::time::Duration;
+    // (name, observation offsets from the first, whether the span exceeds
+    // the one-hour inferred window)
+    let rows: [(&str, [Duration; 3], bool); 2] = [
+        (
+            "reconfirmed long after the window",
+            [
+                Duration::ZERO,
+                Duration::from_mins(1),
+                Duration::from_hours(6),
+            ],
+            true,
+        ),
+        (
+            "three inside the window",
+            [
+                Duration::ZERO,
+                Duration::from_mins(1),
+                Duration::from_mins(2),
+            ],
+            false,
+        ),
+    ];
+
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    for (name, offsets, wide) in rows {
+        // Act
+        let (live, restarted) = cut_commit_and_restart_inferred(&offsets).await;
+
+        // Assert (collected)
+        let span = live.last_seen.saturating_duration_since(live.first_seen);
+        assert_eq!(
+            span > Duration::from_hours(1),
+            wide,
+            "{name}: premise: the span sits on its side of the window",
+        );
+        let drift = |a: std::time::Instant, b: std::time::Instant| {
+            a.max(b).saturating_duration_since(a.min(b)) < Duration::from_secs(1)
+        };
+        let decay = |e: &routectl_router::LearnedRegistryEntry| {
+            e.expires_at.saturating_duration_since(e.last_seen)
+        };
+        got.push((
+            name,
+            live.observations,
+            restarted.as_ref().map(|r| r.observations),
+            restarted.as_ref().map(|r| r.signal_tier),
+            restarted.as_ref().map(|r| decay(r) == decay(&live)),
+            restarted
+                .as_ref()
+                .map(|r| drift(r.last_seen, live.last_seen)),
+            restarted
+                .as_ref()
+                .map(|r| drift(r.expires_at, live.expires_at)),
+        ));
+        want.push((
+            name,
+            3,
+            Some(3),
+            Some(routectl_core::capability::SignalTier::Inferred),
+            Some(true),
+            Some(true),
+            Some(true),
+        ));
+    }
+    assert_eq!(got, want);
+}
+
+/// Observe an inferred field negative at `t0 + offset` for each offset, with
+/// the last observation one hour in the past, then take a live boundary cut
+/// over a replacement router, commit it, and restart from the ledger.
+///
+/// Returns the live entry before the cut and the restarted entry, if any.
+/// Instants are in the PAST, as a real long-running entry has them: a future
+/// `t0` would make every `elapsed()` zero and collapse the restated rows onto
+/// the same stamp, hiding the very ordering under test.
+async fn cut_commit_and_restart_inferred(
+    offsets: &[std::time::Duration; 3],
+) -> (
+    routectl_router::LearnedRegistryEntry,
+    Option<routectl_router::LearnedRegistryEntry>,
+) {
     use routectl_core::capability::SignalTier;
 
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
-    // A one-hour inferred window, so the third observation below is far outside it.
     config.capability.inferred_window_hours = 1;
     let config = Arc::new(config);
     let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
-    // Arrange: corroborate inside the window, then reconfirm 6h later.
+    // Arrange
     let key = field_key();
     let live = Router::new(config.clone());
-    // Instants in the PAST, as a real long-running entry has them: `first_seen`
-    // 7h ago, corroborated a minute later, reconfirmed 1h ago. A future `t0`
-    // would make every `elapsed()` zero and collapse both rows onto the same
-    // stamp, hiding the very ordering under test (measured: two identical `ts`).
     let now = std::time::Instant::now();
     let t0 = now
-        .checked_sub(std::time::Duration::from_hours(7))
+        .checked_sub(offsets[2] + std::time::Duration::from_hours(1))
         .expect("test clock is well past boot");
-    let observe_at = |at: std::time::Instant| {
+    for offset in offsets {
         let _ = routectl_router::observe_field_verdict_for_tests(
             &live,
             "nick#upstream",
             &key,
             "anthropic-api",
             SignalTier::Inferred,
-            at,
+            t0 + *offset,
         );
+    }
+    let entry_of = |router: &Router| {
+        router
+            .learned_capability_snapshot()
+            .into_iter()
+            .find(|e| e.feature_key == key)
     };
-    observe_at(t0);
-    observe_at(t0 + std::time::Duration::from_mins(1));
-    observe_at(t0 + std::time::Duration::from_hours(6));
-    // Sanity: the reconfirmation is in the past, so its row carries a real age.
-    assert!(t0 + std::time::Duration::from_hours(6) < now);
+    let live_entry = entry_of(&live).expect("premise: the live entry resides");
 
-    // Premise: more than two observations, and a span wider than the window --
-    // without both, this is just the two-observation case already covered.
-    let entry = live
-        .learned_capability_snapshot()
-        .into_iter()
-        .find(|e| e.feature_key == key)
-        .expect("resident");
-    eprintln!(
-        "LIVE_DIAG obs={} span_secs={}",
-        entry.observations,
-        entry
-            .last_seen
-            .saturating_duration_since(entry.first_seen)
-            .as_secs(),
-    );
-    assert!(
-        entry.observations > 2,
-        "the fixture must reconfirm past corroboration, got {}",
-        entry.observations,
-    );
-    assert!(
-        entry.last_seen.saturating_duration_since(entry.first_seen)
-            > std::time::Duration::from_hours(1),
-        "the span must exceed the inferred window, or the too-late branch is \
-         never reached on replay",
-    );
-
-    // Act: revision-changing reload, boundary committed, then a restart.
+    // Act: a live cut over the replacement router, committed, then a restart.
     let mut reloaded = Router::new(config.clone());
     reloaded.carry_over_learned_from(&live);
     let reloaded = Arc::new(reloaded);
@@ -1495,20 +1553,14 @@ async fn a_reconfirmed_inferred_survivor_still_acts_after_a_reload_and_restart()
             outcome,
             BoundaryOutcomeReport::Committed { survivors: 1, .. }
         ),
-        "got {outcome:?}",
+        "premise: the cut committed its one survivor, got {outcome:?}",
     );
     let restarted = restart_from_ledger(&config, &usage);
-
-    // Assert: still CORROBORATED, so still acting. A first_seen/last_seen pair
-    // would have replayed the second row as too-late and reset this to 1.
-    assert!(
-        observations_of(&restarted, &key) >= 2,
-        "a reconfirmed inferred survivor must replay corroborated, got {}",
-        observations_of(&restarted, &key),
-    );
+    let restarted_entry = entry_of(&restarted);
 
     drop(usage);
     drain_usage_writer_strict(writer).await;
+    (live_entry, restarted_entry)
 }
 
 /// The generation the LEDGER records and the generation the registry holds stay
