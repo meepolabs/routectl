@@ -374,12 +374,12 @@ pub struct ReplayProbeGuard<'a> {
     /// The capability-registry generation this carry was admitted under.
     ///
     /// Settlement lands after the repaired retry, and a reload can complete in
-    /// between. `reasoning_replay:<scheme>` is catalog-SCOPED, so a stale
-    /// settlement must persist nothing and emit no row -- otherwise it plants a
-    /// negative attributed to a catalog revision the daemon has left. The
-    /// in-flight slot is still released either way: it is request-local
-    /// coordination, shared across facade rebuilds, and leaking it would latch
-    /// the pair forever.
+    /// between. The generation is a persistence stamp: a generation change
+    /// alone refuses nothing, so the carry still persists across a reload. A
+    /// refused settlement (a purge holds the key's lease, or the learning
+    /// lifetime closed) persists nothing and emits no row. The in-flight slot
+    /// is released either way: it is request-local coordination, shared across
+    /// facade rebuilds, and leaking it would latch the pair forever.
     ///
     /// The admission also carries the learning lifetime the carry was admitted
     /// in: once a publication that disabled learning closes it, neither
@@ -402,12 +402,12 @@ impl ReplayProbeGuard<'_> {
     ///
     /// `request_features` is the request's derived in-flight feature set;
     /// no request body, artifact, or artifact id can enter the row.
-    /// `None` when the carry was admitted under a generation the daemon has
-    /// since left, when an operator purge holds this pair's lease, or when
-    /// the incarnation sequence is exhausted -- nothing is persisted and no
-    /// row rides out for any of the three, because the negative would be
-    /// attributed to a mutation that never happened. The in-flight slot is
-    /// released on every arm, including these refusals.
+    /// `None` when learning was disabled after the carry was admitted, when
+    /// an operator purge holds this pair's lease, or when the incarnation
+    /// sequence is exhausted (a generation change alone refuses nothing) --
+    /// nothing is persisted and no row rides out for any of them, because
+    /// the negative would be attributed to a mutation that never happened.
+    /// The in-flight slot is released on every arm, including these refusals.
     #[must_use]
     pub fn commit(
         mut self,
