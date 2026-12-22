@@ -564,16 +564,6 @@ impl Router {
     ///    found a cut, so near-lossless opportunity is measured even where
     ///    the size baseline declines.
     ///
-    /// `meta.calib_estimated_tokens` is the ONE exception to the trigger
-    /// gate: it is stamped before the early return, for every dispatched
-    /// attempt. It is calibration evidence, not a trim advisory -- gating it
-    /// on size would train a correction factor on large requests only. This
-    /// stamp is the estimate for the request as it stands HERE, before the
-    /// retry loop; a later reasoning-replay strip shrinks the dispatched
-    /// payload and re-stamps it (see
-    /// `strip_replay_artifacts_recalibrating`), so the persisted value always
-    /// describes the bytes that actually went upstream.
-    ///
     /// CRITICAL: this NEVER mutates `attempt_req`. Both measurements only
     /// read the request and never call `apply_trim_plan`, so the bytes sent
     /// upstream are identical with or without this call. It is extracted
@@ -622,14 +612,6 @@ impl Router {
     ) {
         let params = SteadyStateTrimParams::default();
         let estimated_tokens = estimate_total_tokens(attempt_req);
-        // The calibration numerator is stamped HERE, before the trigger
-        // check, so it lands for every dispatched attempt rather than only
-        // for the large ones the trim advisories select for. It reuses the
-        // one estimate this function already needs, so an unconditional
-        // stamp costs no extra serialization of the request.
-        meta.calib_estimated_tokens = Some(estimated_tokens);
-        #[cfg(test)]
-        tally_calibration_stamp();
         if estimated_tokens <= params.trigger_tokens {
             return;
         }

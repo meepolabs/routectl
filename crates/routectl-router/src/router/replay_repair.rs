@@ -167,20 +167,20 @@ fn join_schemes(schemes: &[ReplayScheme]) -> String {
         .join(",")
 }
 
-/// Bring `meta.calib_estimated_tokens` back in line with `attempt_req` after
-/// a dispatch-path mutation shrank the payload.
+/// Set `meta.calib_estimated_tokens` to the estimate of `attempt_req` as it
+/// stands now.
 ///
-/// `record_would_trim` stamps the estimate ONCE, before the retry loop, from
-/// the request as it stood then. A reactive repair -- dropping a rejected
-/// envelope field, stripping a rejected artifact -- makes the dispatched
-/// payload smaller than that stamp describes, while the provider's reported
-/// prompt total reflects the smaller payload. Left uncorrected the evidence
-/// ratio comes out too low, and a low correction factor shrinks a corrected
-/// estimate until the window gate admits requests the static estimate had
-/// correctly judged too large.
+/// Message shaping calls this once per target, above the retry loop. A
+/// reactive repair -- dropping a rejected envelope field, stripping a rejected
+/// artifact -- then makes the dispatched payload smaller than that stamp
+/// describes, while the provider's reported prompt total reflects the smaller
+/// payload. Left uncorrected the evidence ratio comes out too low, and a low
+/// correction factor shrinks a corrected estimate until the window gate admits
+/// requests the static estimate had correctly judged too large.
 ///
-/// THE single re-stamp entry point for every such mutation, so a new repair
-/// class cannot land on this path without going through it.
+/// THE single stamp entry point, for the first stamp and for every such
+/// mutation, so a new repair class cannot land on this path without going
+/// through it.
 pub(super) fn restamp_calibration_estimate(attempt_req: &ChatRequest, meta: &mut DispatchMeta) {
     meta.calib_estimated_tokens = Some(estimate_total_tokens(attempt_req));
 }

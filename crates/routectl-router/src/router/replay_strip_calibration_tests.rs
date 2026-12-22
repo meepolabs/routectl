@@ -1,7 +1,7 @@
 //! The calibration estimate must describe the payload that actually went
 //! upstream, on every path where a reasoning-replay strip shrinks it.
 //!
-//! `record_would_trim` stamps the estimate once, above the retry loop. Both
+//! Message shaping stamps the estimate once, above the retry loop. Both
 //! strip moments happen after that stamp -- the proactive strip a resident
 //! negative forces, and the strip repair an upstream rejection triggers -- and
 //! each makes the dispatched request smaller than the stamp describes while the
@@ -334,7 +334,7 @@ async fn a_proactive_strip_restamps_the_estimate_on_the_streaming_path() {
 async fn a_dispatch_that_strips_nothing_keeps_the_original_stamp() {
     // Arrange: no reasoning artifact at all -- the overwhelmingly common
     // shape. Nothing is stripped, so nothing is re-estimated: the stamp
-    // `record_would_trim` produced is the one that persists.
+    // message shaping produced is the one that persists.
     let provider = Arc::new(RecordingReplayMock::new());
     let router = router_with(provider.clone());
     let plain = ChatRequest {

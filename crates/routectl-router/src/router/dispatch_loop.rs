@@ -51,7 +51,9 @@ use super::outcome_rule::{
 use super::overlays::apply_layered_overlays;
 use super::probe_payload_capture::ProbeFieldCapture;
 use super::repair_budget::RepairBudget;
-use super::replay_repair::{emit_replay_degradation, replay_rejection_body_free};
+use super::replay_repair::{
+    emit_replay_degradation, replay_rejection_body_free, restamp_calibration_estimate,
+};
 use super::runtime_gate::{LearnedProbeGuard, ProbeAdmission, ProbeAdmissionSet, is_probe_request};
 use super::transcript_defect::{
     egress_pairing_refusal, is_transcript_rejection, record_transcript_defect,
@@ -1021,9 +1023,10 @@ impl Router {
     }
 
     /// Shape one target's attempt as a message dispatch: context reduction,
-    /// auto-cache placement and its observability, and the would-trim
-    /// advisory. Runs once per chain entry, outside the attempt loop, so
-    /// every retry on the target reuses identical bytes.
+    /// auto-cache placement and its observability, the calibration estimate
+    /// of the shaped body, and the would-trim advisory. Runs once per chain
+    /// entry, outside the attempt loop, so every retry on the target reuses
+    /// identical bytes.
     fn shape_message_attempt(
         &self,
         target: &DispatchTarget,
@@ -1089,6 +1092,13 @@ impl Router {
             terminal_decision = terminal_token,
             "cache_auto_decision",
         );
+
+        // After minification and marker placement so the estimate describes
+        // the shaped body, and never gated on request size: a size gate would
+        // train the correction factor on large requests only.
+        restamp_calibration_estimate(attempt_req, meta);
+        #[cfg(test)]
+        super::dispatch::tally_calibration_stamp();
 
         // Steady-state would-trim advisory: NON-MUTATING. Reads the
         // dispatched clone, prices the would-cut candidate, and records it
