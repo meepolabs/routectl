@@ -14,7 +14,8 @@ use routectl_router::{
     AccountIdentities, Config, ModelEntry, PricingConfig, ProviderEntry, Router,
 };
 use routectl_usage::{
-    CostStatus, EquivalentStatus, QueryGroup, QueryMetrics, QuerySeries, SeriesBucket, open,
+    CostStatus, CredentialSource, EquivalentStatus, QueryGroup, QueryMetrics, QuerySeries,
+    SeriesBucket, SourceUsage, open,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -719,3 +720,4 @@ include!("query_price_pickup_tests.rs");
 include!("query_model_filter_tests.rs");
 include!("query_gate_tests.rs");
 include!("query_alias_steps_tests.rs");
+include!("query_credential_sources_tests.rs");

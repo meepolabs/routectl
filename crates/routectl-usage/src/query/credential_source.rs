@@ -2,6 +2,7 @@
 //! recorded and never from current configuration.
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
+use serde::{Serialize, Serializer};
 
 /// Whether one row recorded usage that has a price.
 macro_rules! priceable_usage {
@@ -71,7 +72,7 @@ impl CredentialSource {
         Self::Unknown,
     ];
 
-    /// The token the ledger reads decide this source under.
+    /// The token of this source, in the ledger reads and on the wire.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ManagedLogin => "managed_login",
@@ -79,6 +80,12 @@ impl CredentialSource {
             Self::ClientProvided => "client_provided",
             Self::Unknown => "unknown",
         }
+    }
+}
+
+impl Serialize for CredentialSource {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }
 

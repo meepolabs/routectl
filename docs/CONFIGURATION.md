@@ -5376,6 +5376,31 @@ requests can make the set `partial`: a missing price on any other request
 `missing_prices` but leaves `equivalent_status` as it was. Totals are
 `partial` when any group is.
 
+Every metric set also carries `credential_sources`, an object that splits its
+requests and its estimated dollars by the credential each request was served
+with, as recorded with the request and never read from the current config:
+
+- `managed_login`: a login routectl manages.
+- `configured_credential`: a credential from the provider's config, such as an
+  API key or a cloud identity.
+- `client_provided`: the client's own credential, forwarded.
+- `unknown`: the request does not record enough to tell, as for requests
+  recorded by older versions.
+
+Each entry is `{requests, estimated_cost_usd}`. The source says which
+credential was used, not who paid. The amounts of a set add up to every dollar
+priced for it, each counted once, so their sum is the set's whole estimate.
+Never add `cost_usd` or `equivalent_cost_usd` to it: those hold the same
+dollars. `estimated_cost_usd` is `null`, never `0`, when nothing of that source
+was priced or the sum is too large to represent; a price of zero is `0`. It
+leaves out usage with no price, which `missing_prices` names. An entry is
+present only when the set has a request of that source, and the object is `{}`
+when it has none. Accept keys not listed here: a later version may add one. The
+entries' `requests` can sum to less than the set's `requests`, because a
+request recorded with no provider or no attempt, and with no usage, has no
+source. That does not mean it was never sent: a request dropped in flight can
+be recorded that way.
+
 The groups and `totals` are priced over the whole window, and are the same
 whether or not a `bucket` series was requested. Each series bucket is priced
 and derived over its own requests alone. The counts of the buckets (requests,

@@ -16,8 +16,8 @@ use crate::query::deadline::ReadLimit;
 use crate::query::grouped::query_with;
 use crate::query::slices::{ReadPlan, read_merged};
 use crate::query::{
-    AggRow, BucketSpec, CacheWriteLifetimes, GroupDim, QueryError, QuerySpec, RowCost, aggregate,
-    aggregate_with_cache_lifetimes, errors_by_class,
+    AggRow, BucketSpec, CacheWriteLifetimes, GroupDim, QueryError, QueryMetrics, QuerySpec,
+    RowCost, aggregate, aggregate_with_cache_lifetimes, errors_by_class,
 };
 
 const FORWARDED: &str = r#"{"credential_source":"forwarded"}"#;
@@ -725,3 +725,5 @@ fn a_lifetime_entry_with_no_fine_row_fails_instead_of_pricing_at_nothing() {
         }
     }
 }
+
+include!("grouped_credential_sources_tests.rs");

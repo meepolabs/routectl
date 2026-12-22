@@ -5,6 +5,25 @@
 // there stay in scope. All imports come from the host `query_tests.rs` (its
 // `use super::*`); do not add `use` lines here.
 
+/// Two sources' entries for a drift-test metric set.
+fn wire_sources(
+    offset: i64,
+    configured: Option<f64>,
+    login: Option<f64>,
+) -> std::collections::BTreeMap<CredentialSource, SourceUsage> {
+    let entry = |requests, estimated_cost_usd| SourceUsage {
+        requests,
+        estimated_cost_usd,
+    };
+    std::collections::BTreeMap::from([
+        (
+            CredentialSource::ConfiguredCredential,
+            entry(80 + offset, configured),
+        ),
+        (CredentialSource::ManagedLogin, entry(20 + offset, login)),
+    ])
+}
+
 /// The DRIFT TEST. A fully-populated response is serialized and compared to
 /// exact JSON, so every metric name, every `cost_status` token, and the
 /// envelope shape are pinned: renaming or dropping any of them fails here.
@@ -74,6 +93,7 @@ fn wire_shape_pins_every_metric_token() {
                 Vec::new()
             },
             cache_write_unknown_tokens: 25 + offset,
+            credential_sources: wire_sources(offset, cost, equivalent),
         }
     }
 
@@ -112,9 +132,9 @@ fn wire_shape_pins_every_metric_token() {
         ),
     );
 
-    // Built in parts: one literal for the whole envelope exceeds the
-    // `json!` macro recursion limit.
-    let group_metrics = serde_json::json!({
+    // Built in parts: one literal for the whole envelope, or for every metric
+    // of one set, exceeds the `json!` macro recursion limit.
+    let mut group_metrics = serde_json::json!({
         "requests": 100,
         "ok": 90,
         "errors": 9,
@@ -157,6 +177,10 @@ fn wire_shape_pins_every_metric_token() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 25,
     });
+    group_metrics["credential_sources"] = serde_json::json!({
+        "managed_login": {"requests": 20, "estimated_cost_usd": null},
+        "configured_credential": {"requests": 80, "estimated_cost_usd": 1.25},
+    });
     let missing_30m = serde_json::json!([
         {
             "model": "sonnet",
@@ -164,7 +188,7 @@ fn wire_shape_pins_every_metric_token() {
             "config_key": "models.sonnet.pricing.cache_write_per_mtok.30m"
         }
     ]);
-    let totals = serde_json::json!({
+    let mut totals = serde_json::json!({
         "requests": 101,
         "ok": 91,
         "errors": 10,
@@ -206,6 +230,10 @@ fn wire_shape_pins_every_metric_token() {
         "missing_price_dimensions": ["cache write 30m"],
         "missing_prices": missing_30m,
         "cache_write_unknown_tokens": 26,
+    });
+    totals["credential_sources"] = serde_json::json!({
+        "managed_login": {"requests": 21, "estimated_cost_usd": 3.5},
+        "configured_credential": {"requests": 81, "estimated_cost_usd": 1.25},
     });
     let expected = serde_json::json!({
         "schema_version": 7,
@@ -297,6 +325,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
                 Vec::new()
             },
             cache_write_unknown_tokens: 25 + offset,
+            credential_sources: wire_sources(offset, cost, equivalent),
         }
     }
 
@@ -353,7 +382,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         ),
     );
 
-    let first_bucket_metrics = serde_json::json!({
+    let mut first_bucket_metrics = serde_json::json!({
         "requests": 42,
         "ok": 33,
         "errors": 10,
@@ -396,11 +425,15 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 27,
     });
+    first_bucket_metrics["credential_sources"] = serde_json::json!({
+        "managed_login": {"requests": 22, "estimated_cost_usd": null},
+        "configured_credential": {"requests": 82, "estimated_cost_usd": 0.75},
+    });
     let first_bucket = serde_json::json!({
         "start_ms": 1000000,
         "metrics": first_bucket_metrics,
     });
-    let empty_bucket_metrics = serde_json::json!({
+    let mut empty_bucket_metrics = serde_json::json!({
         "requests": 0,
         "ok": 0,
         "errors": 0,
@@ -443,12 +476,13 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 0,
     });
+    empty_bucket_metrics["credential_sources"] = serde_json::json!({});
     let empty_bucket = serde_json::json!({
         "start_ms": 4600000,
         "metrics": empty_bucket_metrics,
     });
 
-    let group_metrics = serde_json::json!({
+    let mut group_metrics = serde_json::json!({
         "requests": 40,
         "ok": 31,
         "errors": 8,
@@ -491,6 +525,10 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_prices": [],
         "cache_write_unknown_tokens": 25,
     });
+    group_metrics["credential_sources"] = serde_json::json!({
+        "managed_login": {"requests": 20, "estimated_cost_usd": null},
+        "configured_credential": {"requests": 80, "estimated_cost_usd": 2.5},
+    });
     let missing_30m = serde_json::json!([
         {
             "model": "sonnet",
@@ -498,7 +536,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
             "config_key": "models.sonnet.pricing.cache_write_per_mtok.30m"
         }
     ]);
-    let totals = serde_json::json!({
+    let mut totals = serde_json::json!({
         "requests": 41,
         "ok": 32,
         "errors": 9,
@@ -540,6 +578,10 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "missing_price_dimensions": ["cache write 30m"],
         "missing_prices": missing_30m,
         "cache_write_unknown_tokens": 26,
+    });
+    totals["credential_sources"] = serde_json::json!({
+        "managed_login": {"requests": 21, "estimated_cost_usd": 4.25},
+        "configured_credential": {"requests": 81, "estimated_cost_usd": 2.5},
     });
     let expected = serde_json::json!({
         "schema_version": 7,

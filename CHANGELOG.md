@@ -10,6 +10,18 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ## [Unreleased]
 
+### Added
+
+- **`/status/query` splits its estimated cost by the credential each request was served with.** Every group, the
+  totals and every series bucket carry `credential_sources`: per source (`managed_login`,
+  `configured_credential`, `client_provided` or `unknown`) the `requests` and the `estimated_cost_usd`, which
+  is `null` when nothing was priced. The source is what was recorded with the request, not who paid, and
+  requests recorded by older versions can read `unknown`. The amounts add up to every priced dollar once, so
+  never add `cost_usd` or `equivalent_cost_usd` to them. Costs are now also worked out per source, so requests
+  whose cost was withheld because they shared a model, provider, upstream, alias, provider kind and seat with
+  a request from another source whose cache-write lifetimes do not add up can now have a price, here and in
+  `routectl usage`. The `/status/query` `schema_version` stays 7.
+
 ### Changed
 
 - **"Served by fallback" counts only requests that succeeded.** The figure on the dashboard's Now tab, and

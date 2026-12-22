@@ -112,7 +112,7 @@ const SHARED: [&str; 17] = [
 /// `QueryMetrics` tokens with NO panel counterpart. They cannot diverge
 /// BETWEEN the paths because only one path computes them; their correctness
 /// rests on the query path's own tests.
-const QUERY_ONLY: [&str; 24] = [
+const QUERY_ONLY: [&str; 25] = [
     "fallback_served",
     "server_tool_present",
     "client_disconnect_pre_dispatch",
@@ -137,6 +137,7 @@ const QUERY_ONLY: [&str; 24] = [
     "missing_price_dimensions",
     "missing_prices",
     "cache_write_unknown_tokens",
+    "credential_sources",
 ];
 
 /// Panel metric-surface fields with NO `/status/query` counterpart: the group

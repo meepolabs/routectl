@@ -27,7 +27,7 @@ use super::cache_lifetimes::attach_all;
 use super::deadline::{DeadlineGuard, ReadLimit};
 use super::slices::{MergedRead, ReadPlan, WindowRows, read_merged};
 use super::timings::{Percentiles, TimingRanks};
-use super::{AggRow, GroupKey, QueryError};
+use super::{AggRow, CredentialSource, GroupKey, QueryError};
 
 /// The most buckets a series may carry. The caller resolves the bucket width so
 /// its count fits under this cap; this crate re-checks it as its own trust
@@ -209,6 +209,17 @@ pub enum RowCost {
     /// A row with no usable price, and the used dimensions that had no rate:
     /// counts toward usage, contributes no cost.
     Unpriced(Vec<String>),
+}
+
+impl RowCost {
+    /// The row's dollars, whichever cost field they feed.
+    const fn dollars(&self) -> Option<f64> {
+        match self {
+            Self::Subscription(usd, _) => *usd,
+            Self::Priced(usd) | Self::PricedPart(usd, _) => Some(*usd),
+            Self::Unpriced(_) => None,
+        }
+    }
 }
 
 /// How completely a group's cost could be resolved.
@@ -411,6 +422,23 @@ pub struct QueryMetrics {
     /// [`super::CacheWriteLifetimes::unknown_tokens`]). A ledger row whose
     /// lifetime split sums above its total adds nothing.
     pub cache_write_unknown_tokens: i64,
+    /// Requests and estimated dollars per credential source, with an entry
+    /// only for a source the set holds a row of. The amounts add up to every
+    /// priced dollar of the set once, whether it is in `cost_usd` or in
+    /// `equivalent_cost_usd`, so neither is ever added to them. A row with no
+    /// source is in no entry.
+    pub credential_sources: BTreeMap<CredentialSource, SourceUsage>,
+}
+
+/// One credential source's share of a metric set.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SourceUsage {
+    /// Requests served with this source.
+    pub requests: i64,
+    /// Estimated dollars of those requests, at the rates that priced them. It
+    /// does not say who paid, and a dimension with no rate is left out. Absent
+    /// when nothing was priced or the sum is not finite.
+    pub estimated_cost_usd: Option<f64>,
 }
 
 /// One dimension a model's rows used that had no rate.
@@ -781,9 +809,44 @@ struct GroupAcc {
     /// (fine model, dimension) pairs that had no rate.
     missing_prices: BTreeSet<(String, String)>,
     cache_write_unknown_tokens: i64,
+    sources: BTreeMap<CredentialSource, SourceAcc>,
     /// Requests per served fine model; `Some` only on a coarse group under
     /// the alias grouping, so bucket and totals accumulators never carry it.
     requests_by_model: Option<BTreeMap<String, i64>>,
+}
+
+/// One credential source's requests and priced dollars.
+#[derive(Default)]
+struct SourceAcc {
+    requests: i64,
+    usd: f64,
+    any_priced: bool,
+}
+
+impl SourceAcc {
+    fn add(&mut self, requests: i64, dollars: Option<f64>) {
+        self.requests += requests;
+        if let Some(usd) = dollars {
+            self.usd += usd;
+            self.any_priced = true;
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.requests += other.requests;
+        self.usd += other.usd;
+        self.any_priced |= other.any_priced;
+    }
+
+    fn finish(self) -> SourceUsage {
+        SourceUsage {
+            requests: self.requests,
+            estimated_cost_usd: self
+                .any_priced
+                .then_some(self.usd)
+                .filter(|usd| usd.is_finite()),
+        }
+    }
 }
 
 impl GroupAcc {
@@ -844,6 +907,12 @@ impl GroupAcc {
         self.gen_output_tokens += agg.gen_output_tokens;
         self.gen_window_ms += agg.gen_window_ms;
         self.cache_hit_base += fine.cache_hit_base;
+        if let Some(source) = agg.key.source {
+            self.sources
+                .entry(source)
+                .or_default()
+                .add(agg.requests, cost.dollars());
+        }
         match cost {
             RowCost::Subscription(equivalent, missing) => {
                 self.any_subscription = true;
@@ -940,6 +1009,9 @@ impl GroupAcc {
         self.cache_write_unknown_tokens = self
             .cache_write_unknown_tokens
             .saturating_add(other.cache_write_unknown_tokens);
+        for (source, share) in &other.sources {
+            self.sources.entry(*source).or_default().merge(share);
+        }
     }
 
     /// Resolve the derived metrics and the cost tri-state, with the set's
@@ -993,6 +1065,11 @@ impl GroupAcc {
             missing_price_dimensions,
             missing_prices,
             cache_write_unknown_tokens: self.cache_write_unknown_tokens,
+            credential_sources: self
+                .sources
+                .into_iter()
+                .map(|(source, share)| (source, share.finish()))
+                .collect(),
         }
     }
 

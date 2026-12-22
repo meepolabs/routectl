@@ -107,7 +107,9 @@ use super::{Panel, StatusState, now_utc_rfc3339, run_blocking_panel};
 /// outcome. `cache_hit_pct` is decided per request: its base is the prompt of
 /// the requests that reported a cache read. It used to be decided per set of
 /// requests sharing a model, provider, upstream, alias, provider kind and seat,
-/// so one report brought in the prompt of every request in the set.
+/// so one report brought in the prompt of every request in the set. Added
+/// within 7: per metric set `credential_sources`, a map from credential source
+/// to its `requests` and `estimated_cost_usd`.
 pub const SCHEMA_VERSION: u32 = 7;
 
 /// The one method this route answers. Not expressible as an axum

@@ -6258,7 +6258,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   exports `query(db, &QuerySpec, price, limit)` (`limit` a `ReadLimit` or a
   bare deadline `Instant`) plus `QuerySpec`,
   `GroupDim`, `RowCost`, `QueryResult`, `QueryGroup`, `QueryMetrics` /
-  `QueryTotals`, `MissingPrice`, `CostStatus`, `EquivalentStatus`, and the time-series types `BucketSpec` /
+  `QueryTotals`, `SourceUsage`, `MissingPrice`, `CostStatus`, `EquivalentStatus`, and the time-series types `BucketSpec` /
   `QuerySeries` / `SeriesBucket`. `GroupDim` is THE one grouping list every
   usage reader offers (`model`, `alias`, `provider`, `seat`; `ALL`, `as_str`,
   `parse`, NULL reading as `(unattributed)`), shared by `routectl
@@ -6326,7 +6326,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `QueryMetrics::equivalent_status` (`EquivalentStatus`: `none` with no
   subscription row, `complete`, or `partial` when any subscription row named a
   dimension with no rate) says whether that value is whole, so no reader infers
-  completeness from presence.
+  completeness from presence. `QueryMetrics::credential_sources` keeps, per
+  `CredentialSource` of the row's key, its requests and its dollars from either
+  channel, so its amounts sum to every priced dollar once.
   `QueryResult`/`QueryGroup`/`QueryMetrics`/`CostStatus`/`EquivalentStatus`/`QuerySeries`/`SeriesBucket`
   derive `Serialize`: the metric field names ARE the `/status/query` wire
   vocabulary, absent `Option`s serialize as explicit `null` (never skipped,
@@ -7738,7 +7740,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `ttft_p50/p90/p99_ms` and `latency_p50/p90/p99_ms`, `missing_prices` and
   `cache_write_unknown_tokens`, and each `alias` group `steps` / `off_chain` /
   `not_dispatched`; every metric set also carries `equivalent_status`
-  (`none`/`complete`/`partial`), added within 6; carried from 5,
+  (`none`/`complete`/`partial`), added within 6, and `credential_sources`,
+  added within 7; carried from 5,
   where a seatless row served by an API-key or cloud entry groups under that
   entry's `#<entry>` account rather than `(unattributed)`),
   the grouped windowed aggregate. Three EXCLUSIVE regimes: 405 (method is not

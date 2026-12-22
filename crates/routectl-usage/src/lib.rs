@@ -62,11 +62,11 @@ pub use query::{
     CancelFlag, CapabilityEventRow, CostStatus, CredentialSource, DeadlineGuard, EquivalentStatus,
     GroupDim, GroupKey, MissingPrice, QueryError, QueryGroup, QueryMetrics, QueryResult,
     QuerySeries, QuerySpec, QueryTotals, QuotaSnapshot, ReadLimit, ReductionSummary, RowCost,
-    SUPPRESSED_SESSION_CAP, SeriesBucket, StreamExtraRow, SuppressedSessionRow, SuppressedSessions,
-    TombstoneRow, UNATTRIBUTED, aggregate, aggregate_with_cache_lifetimes, cache_decision_summary,
-    earliest_ts_start, errors_by_class, for_each_stream_extra, latest_quota_by_seat,
-    latest_tombstone, query, read_calibration_samples_since, read_capability_events_after,
-    reduction_summary, suppressed_sessions,
+    SUPPRESSED_SESSION_CAP, SeriesBucket, SourceUsage, StreamExtraRow, SuppressedSessionRow,
+    SuppressedSessions, TombstoneRow, UNATTRIBUTED, aggregate, aggregate_with_cache_lifetimes,
+    cache_decision_summary, earliest_ts_start, errors_by_class, for_each_stream_extra,
+    latest_quota_by_seat, latest_tombstone, query, read_calibration_samples_since,
+    read_capability_events_after, reduction_summary, suppressed_sessions,
 };
 pub use query::{
     CACHE_IGNORE_LANE_CAP, CacheIgnoreLane, CacheIgnoreLanes, CacheIgnoreRule, ObservationTotals,
