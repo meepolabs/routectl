@@ -59,6 +59,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **`routectl usage --k-calibration` is removed.** The flag and its report, which scored past cache-reuse
   predictions, are gone; passing it is now an unknown-argument error. All other `routectl usage` output is
   unchanged. Token-count calibration is a separate feature and is not affected.
+- **`routectl prompt-size` no longer prices a hypothetical cut.** `--hypothetical-d`, `--steady-state`,
+  `--hypothetical-k` and `--c-after` are gone with the cache-break economics section they printed; passing any
+  of them is now an unknown-argument error, so drop them from scripts. The size breakdown, auto-emit and
+  reduction sections are unchanged.
 - **`routectl doctor` no longer reports a hypothetical trim (doctor schema 33).** The would-trim block is gone
   from the text output, and `panels.would_trim` is gone from `routectl doctor --json` and `/status/doctor`: it
   estimated a trim that was never applied to a request. The key is absent, not `null`, so a script that reads
