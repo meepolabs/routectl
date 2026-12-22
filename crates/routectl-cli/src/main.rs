@@ -274,18 +274,11 @@ enum Cmd {
         /// Override the usage DB path. Defaults to `[usage] db_path`.
         #[arg(long)]
         db: Option<PathBuf>,
-        /// Print the K-estimator calibration diagnostic over all history
-        /// and exit. Window, --by, and --detail flags are ignored.
-        #[arg(long = "k-calibration")]
-        k_calibration: bool,
         /// Print the context meter's anchored opening-accuracy gate over an
         /// explicit window (a window flag or `--since`) and exit. A
         /// numerical result only: it never establishes the backend
         /// provenance of a relayed terminal count.
-        #[arg(
-            long = "opening-accuracy",
-            conflicts_with_all = ["by", "detail", "k_calibration"]
-        )]
+        #[arg(long = "opening-accuracy", conflicts_with_all = ["by", "detail"])]
         opening_accuracy: bool,
     },
     // Takes any arguments so every old spelling, `--help` included, gets
@@ -808,7 +801,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             by,
             detail,
             db,
-            k_calibration,
             opening_accuracy,
             ..
         } => {
@@ -847,7 +839,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     by,
                     detail,
                     db,
-                    k_calibration,
                 };
                 if let Err(e) = commands::usage::run(&config, &args) {
                     eprintln!("error: {e}");
@@ -1906,15 +1897,36 @@ mod tests {
                 ..
             }
         ));
-        for other in [
-            ["--by", "model"].as_slice(),
-            ["--detail"].as_slice(),
-            ["--k-calibration"].as_slice(),
-        ] {
+        for other in [["--by", "model"].as_slice(), ["--detail"].as_slice()] {
             let mut argv = vec!["routectl", "usage", "--opening-accuracy", "--all"];
             argv.extend_from_slice(other);
-            assert!(Cli::try_parse_from(argv).is_err(), "{other:?}");
+            let err = Cli::try_parse_from(argv)
+                .err()
+                .unwrap_or_else(|| panic!("{other:?} parsed but must conflict"));
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{other:?}"
+            );
         }
+    }
+
+    /// The K prediction report was removed outright: its flag is an unknown
+    /// argument, while the same command line without it parses.
+    #[test]
+    fn usage_rejects_the_removed_k_calibration_flag() {
+        let base = ["routectl", "usage", "--today", "--detail"];
+        assert!(
+            Cli::try_parse_from(base).is_ok(),
+            "the base command line must parse without the flag"
+        );
+
+        let argv: Vec<&str> = base.into_iter().chain(["--k-calibration"]).collect();
+        let err = Cli::try_parse_from(&argv)
+            .err()
+            .unwrap_or_else(|| panic!("{argv:?} parsed but must be rejected"));
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
     /// One row: the subcommand path, the rest of a parseable command line,

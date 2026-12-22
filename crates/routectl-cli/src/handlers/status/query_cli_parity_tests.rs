@@ -444,7 +444,6 @@ fn cli_report_with(fx: &Fixture, flag: &str, by: Option<GroupDim>, detail: bool)
         by,
         detail,
         db: None,
-        k_calibration: false,
     };
     let mut db = open(&fx.ledger).expect("open ledger");
     let mut reports = build_window_reports(

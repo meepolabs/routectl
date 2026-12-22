@@ -26,11 +26,11 @@ use routectl_core::render_operator_text;
 use routectl_router::prices::{PriceSubject, effective_pricing};
 use routectl_router::{AccountIdentities, Config, PriceDimension};
 use routectl_usage::{
-    AggRow, BucketSpec, CacheDecisionSummary, CostStatus, EquivalentStatus, GroupDim, KCalibration,
+    AggRow, BucketSpec, CacheDecisionSummary, CostStatus, EquivalentStatus, GroupDim,
     ObservationTotals, OpenError, QueryError, QueryMetrics, QuerySpec, QuotaSnapshot, Rates,
     ReductionSummary, RowCost, SUPPRESSED_SESSION_CAP, SuppressedSessions, UsageDb,
-    cache_decision_summary, estimate_cost_tokens, k_calibration_summary, latest_quota_by_seat,
-    observation_totals, open_readonly, query, reduction_summary, suppressed_sessions,
+    cache_decision_summary, estimate_cost_tokens, latest_quota_by_seat, observation_totals,
+    open_readonly, query, reduction_summary, suppressed_sessions,
 };
 
 use crate::commands::pricing::{
@@ -50,8 +50,6 @@ pub struct UsageArgs {
     pub by: Option<GroupDim>,
     pub detail: bool,
     pub db: Option<PathBuf>,
-    /// When true, emit only the k-calibration diagnostic and return.
-    pub k_calibration: bool,
 }
 
 /// The `routectl usage` window flags. clap's `window` group admits at most
@@ -1555,48 +1553,11 @@ const LEGEND: &str = concat!(
     "                and a k-suppressed-session finder (triples with a recorded below-break-even skip decision)",
 );
 
-// --- k-calibration report -----------------------------------------------
-
-const K_CALIBRATION_COVERAGE_PASS: f64 = 0.90;
-const K_CALIBRATION_ACCURACY_PASS: f64 = 0.40;
-const K_CALIBRATION_SUFFICIENCY_PASS: usize = 200;
-
-const fn gate_label(pass: bool) -> &'static str {
-    if pass { "PASS" } else { "FAIL" }
-}
-
-/// Render the k-calibration ASCII report. Consistent with the usage output
-/// style. Returns a no-data message when `cal.n == 0`.
-pub fn render_k_calibration(cal: &KCalibration) -> String {
-    if cal.n == 0 {
-        return "no calibrated predictions recorded yet\n".to_string();
-    }
-    let cov_pass = cal.coverage >= K_CALIBRATION_COVERAGE_PASS;
-    let suf_pass = cal.n >= K_CALIBRATION_SUFFICIENCY_PASS;
-    let overall = cov_pass && suf_pass;
-    format!(
-        "== k-calibration (all history) ==\ncoverage     {:.2}   (>= {:.2})  {}\naccuracy     {:.2}   (<= {:.2})  (diagnostic, not a gate)\nsufficiency  {}    (>= {})   {}\nhazard_decay {:+.3}         (diagnostic; age-conditioning trigger, not a gate)\noverall: {}\n",
-        cal.coverage,
-        K_CALIBRATION_COVERAGE_PASS,
-        gate_label(cov_pass),
-        cal.accuracy,
-        K_CALIBRATION_ACCURACY_PASS,
-        cal.n,
-        K_CALIBRATION_SUFFICIENCY_PASS,
-        gate_label(suf_pass),
-        cal.hazard_decay,
-        gate_label(overall),
-    )
-}
-
 // --- entry point --------------------------------------------------------
 
 /// Run `routectl usage`. Resolves the DB path, opens read-only, builds the
 /// requested report(s), and prints them. `NoData` is a friendly message +
 /// exit 0; `VersionTooNew` is a hard error.
-///
-/// When `--k-calibration` is set, emits only the calibration report over all
-/// history and returns immediately (window/by/detail flags are ignored).
 ///
 /// The price tables are read once, here, so every block of one run prices
 /// against the same snapshot.
@@ -1631,9 +1592,9 @@ pub fn run(config: &Config, args: &UsageArgs) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-/// Build the output string for the usage command: the k-calibration report
-/// when `args.k_calibration` is set, else the joined window blocks. Separated
-/// from `run` so it is testable without touching stdout or the clock.
+/// Build the output string for the usage command: the joined window blocks.
+/// Separated from `run` so it is testable without touching stdout or the
+/// clock.
 pub fn build_output(
     db: &mut UsageDb,
     config: &Config,
@@ -1642,10 +1603,6 @@ pub fn build_output(
     zone: &LocalZone,
     now: OffsetDateTime,
 ) -> Result<String, UsageError> {
-    if args.k_calibration {
-        let cal = k_calibration_summary(db)?;
-        return Ok(render_k_calibration(&cal));
-    }
     let blocks = build_blocks(db, config, prices, args, zone, now)?;
     Ok(blocks.join("\n"))
 }

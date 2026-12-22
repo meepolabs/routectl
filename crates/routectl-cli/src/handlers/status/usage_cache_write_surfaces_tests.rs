@@ -62,7 +62,6 @@ fn three_surfaces(db: &mut UsageDb) -> (String, UsagePanel, QueryResult) {
         by: Some(GroupDim::Model),
         detail: true,
         db: None,
-        k_calibration: false,
     };
     let report = build_output(
         db,

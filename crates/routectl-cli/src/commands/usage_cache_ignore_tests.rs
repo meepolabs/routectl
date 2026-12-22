@@ -87,7 +87,6 @@ fn args(window: WindowFlag, since: Option<&str>, detail: bool) -> UsageArgs {
         by: None,
         detail,
         db: None,
-        k_calibration: false,
     }
 }
 

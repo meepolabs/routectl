@@ -81,7 +81,6 @@ fn detail_output(db: &mut UsageDb, window: WindowFlag) -> String {
         by: None,
         detail: true,
         db: None,
-        k_calibration: false,
     };
     build_output(
         db,

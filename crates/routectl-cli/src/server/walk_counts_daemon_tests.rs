@@ -630,7 +630,6 @@ fn usage_cli_output(config: &Config, usage_db: &std::path::Path) -> String {
         by: None,
         detail: false,
         db: Some(usage_db.to_path_buf()),
-        k_calibration: false,
     };
     crate::commands::usage::build_output(
         &mut db,

@@ -4355,8 +4355,8 @@ Three reasons, in weight order:
    mitigation: the windows re-fill under emission first.
 2. **The calibration threshold is provisional.** A window is treated as
    calibrated after 8 samples, a value documented in the estimator as
-   provisional and not yet tuned by the calibration harness. The
-   estimator-coverage bar for acting on reuse evidence is not met yet.
+   provisional and not yet tuned. The estimator-coverage bar for acting on
+   reuse evidence is not met yet.
 3. **A wrong-low estimate costs money at HTTP 200.** The estimator is
    deliberately biased low -- correct when the number authorizes a
    destructive trim, wrong when it withholds a beneficial marker. A
@@ -5145,8 +5145,8 @@ echo "exit status: $?"
 ```
 
 With no window flag and no `--since` it refuses rather than guessing. It
-cannot be combined with `--by`, `--detail` or `--k-calibration`, and it
-leaves the default `routectl usage` output unchanged.
+cannot be combined with `--by` or `--detail`, and it leaves the default
+`routectl usage` output unchanged.
 
 **Universe.** Every Anthropic-ingress streaming row whose start falls in
 the window, each counted in exactly one category; the report prints the

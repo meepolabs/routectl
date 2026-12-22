@@ -93,7 +93,6 @@ fn trailing_windows_select_rows_and_print_their_own_title() {
             by: None,
             detail: false,
             db: None,
-            k_calibration: false,
         };
 
         // Act
