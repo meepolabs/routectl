@@ -1470,52 +1470,6 @@ fn current_era_write_total_feeds_displayed_input_and_hit_rate() {
     assert!(out.contains("cache hit 60%"), "footer: {out}");
 }
 
-/// Insert a would-trim candidate row with the verdict-related advisory
-/// columns. `break_even` = None means unpriced; `k_floor` = None means cold.
-fn would_trim_verdict_row(
-    db: &UsageDb,
-    request_id: &str,
-    would_trim_tokens: i64,
-    break_even: Option<f64>,
-    k_floor: Option<f64>,
-) {
-    db.conn()
-        .execute(
-            "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
-             requested_model, alias, model, provider, upstream, stream, outcome, \
-             latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             would_trim_tokens, would_trim_break_even_k, would_trim_k_floor) \
-             VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, ?3, ?4)",
-            rusqlite::params![request_id, would_trim_tokens, break_even, k_floor],
-        )
-        .expect("insert would-trim verdict row");
-}
-
-#[test]
-fn would_trim_verdict_counts_one_of_each_shape() {
-    // Arrange: one row of each verdict shape.
-    //   unpriced : break_even=None
-    //   cold     : break_even=Some(2.0), k_floor=None
-    //   met      : break_even=Some(2.0), k_floor=Some(3.0)  (3 >= 2)
-    //   unmet    : break_even=Some(5.0), k_floor=Some(2.0)  (2 < 5)
-    let (_dir, _path, db) = temp_db();
-    would_trim_verdict_row(&db, "v-unpriced", 10_000, None, None);
-    would_trim_verdict_row(&db, "v-cold", 10_000, Some(2.0), None);
-    would_trim_verdict_row(&db, "v-met", 10_000, Some(2.0), Some(3.0));
-    would_trim_verdict_row(&db, "v-unmet", 10_000, Some(5.0), Some(2.0));
-
-    // Act
-    let wt = routectl_usage::would_trim_summary(&db, 0, 2_000).expect("summary");
-
-    // Assert: counts partition the 4 candidate rows exactly.
-    assert_eq!(wt.candidate_requests, 4);
-    assert_eq!(wt.verdict_met, 1, "met");
-    assert_eq!(wt.verdict_unmet, 1, "unmet");
-    assert_eq!(wt.verdict_cold, 1, "cold");
-    assert_eq!(wt.verdict_unpriced, 1, "unpriced");
-}
-
 // --- cache-breakpoint decision render tests ------------------------------
 
 /// Insert a row carrying the v16 cache-decision columns. All three are

@@ -33,14 +33,12 @@ fn insert_eligible_row(
              requested_model, alias, model, provider, provider_kind, upstream, seat, \
              session_id, stream, outcome, latency_ms, ttfb_ms, tool_count, msg_count, \
              attempt_count, fallback_count, input_tokens, output_tokens, cache_read, \
-             resolved_class, quota_status, quota_utilization, would_trim_tokens, \
-             would_trim_break_even_k, would_trim_k_floor, would_trim_shadow_misfire, \
-             would_trim_recorder_version, would_trim_dedup_tokens, \
+             resolved_class, quota_status, quota_utilization, \
              calib_estimated_tokens, calib_prompt_tokens, reduction_decision, \
              reduction_bytes_saved, cache_front_decision, operation) \
              VALUES (?1, ?1, ?2, 'openai', 'req', 'al', 'm', 'p', 'anthropic-api', 'u', \
              's', 'sess', 1, ?3, 900, 100, 0, 1, 1, 0, 10, 20, ?5, 'rate_limited', \
-             'allowed', 0.5, 7, 1.0, 2.0, 1, 1, 3, 10, 12, 'applied', 40, \
+             'allowed', 0.5, 10, 12, 'applied', 40, \
              'auto_skipped:k_below_break_even', ?4)",
             rusqlite::params![ts_start, request_id, outcome, operation, cache_read],
         )
@@ -61,8 +59,7 @@ fn base_ledger() -> (TempDir, UsageDb) {
 /// [`base_ledger`] plus an older success and a newer failure, both cache
 /// hits, tagged with `operation`. The older one is what an earliest-row
 /// reader sees; the newer one is what a latest-row reader sees; the failure
-/// is what an error reader sees. Together the session reaches the four turns
-/// the hazard-decay split needs, which the base ledger alone does not.
+/// is what an error reader sees.
 fn ledger_with(operation: Option<&str>) -> (TempDir, UsageDb) {
     let (dir, db) = base_ledger();
     insert_eligible_row(&db, "older-ok", 500, "ok", 5, operation);
@@ -120,33 +117,6 @@ const INFERENCE_READERS: &[(&str, Reader)] = &[
         format!(
             "{:?}",
             errors_by_class(db, WINDOW_FROM, WINDOW_TO).expect("read")
-        )
-    }),
-    ("would_trim_summary", |db| {
-        format!(
-            "{:?}",
-            would_trim_summary(db, WINDOW_FROM, WINDOW_TO).expect("read")
-        )
-    }),
-    ("shadow_misfire_summary", |db| {
-        format!(
-            "{:?}",
-            shadow_misfire_summary(db, WINDOW_FROM, WINDOW_TO).expect("read")
-        )
-    }),
-    ("near_lossless_attribution_summary", |db| {
-        format!(
-            "{:?}",
-            near_lossless_attribution_summary(db, WINDOW_FROM, WINDOW_TO).expect("read")
-        )
-    }),
-    ("k_calibration_summary", |db| {
-        format!("{:?}", k_calibration_summary(db).expect("read"))
-    }),
-    ("read_reuse_samples_since", |db| {
-        format!(
-            "{:?}",
-            read_reuse_samples_since(db.conn(), WINDOW_FROM, SAMPLE_LIMIT).expect("read")
         )
     }),
     ("read_calibration_samples_since", |db| {

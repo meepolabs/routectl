@@ -336,8 +336,8 @@ fn excludes_rows_carrying_a_different_decision_token() {
 
 #[test]
 fn excludes_a_suppressed_row_missing_part_of_the_triple() {
-    // Arrange: the K estimator keys on the full triple, so a row missing any
-    // part of it cannot be attributed to a suppressible triple.
+    // Arrange: a row missing any part of the triple cannot be attributed to
+    // one.
     let (_dir, db) = open_db();
     insert_triple_row(
         &db,

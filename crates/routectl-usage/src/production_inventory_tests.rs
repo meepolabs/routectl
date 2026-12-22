@@ -36,7 +36,6 @@ const USAGE_PRODUCTION_FILES: &[&str] = &[
     "query/slices.rs",
     "query/stream_extra.rs",
     "query/timings.rs",
-    "query/would_trim.rs",
     "record.rs",
     "retention.rs",
     "schema.rs",

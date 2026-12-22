@@ -120,7 +120,6 @@ mod session_ref;
 mod slices;
 mod stream_extra;
 mod timings;
-mod would_trim;
 
 pub use aggregate::{
     QuotaSnapshot, aggregate, earliest_ts_start, errors_by_class, latest_quota_by_seat,
@@ -145,11 +144,6 @@ pub use grouped::{
 pub use observation::{ObservationTotals, observation_totals};
 pub use reduction::{ReductionSummary, reduction_summary};
 pub use stream_extra::{StreamExtraRow, for_each_stream_extra};
-pub use would_trim::{
-    KCalibration, NearLosslessAttributionSummary, ReuseSampleRow, ShadowMisfireSummary,
-    WouldTrimSummary, k_calibration_summary, near_lossless_attribution_summary,
-    read_reuse_samples_since, shadow_misfire_summary, would_trim_summary,
-};
 
 /// Errors raised while querying the usage DB.
 #[derive(Debug, thiserror::Error)]

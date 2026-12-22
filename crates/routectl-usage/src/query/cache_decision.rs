@@ -113,17 +113,17 @@ pub fn cache_decision_summary(
     Ok(summary)
 }
 
-/// The `auto_skipped:k_below_break_even` token: auto-emit ran, the K
-/// estimator's calibrated per-turn reuse for this triple sat below the
-/// marker's break-even, and BOTH markers were withheld on economic grounds.
-/// Bound into [`SUPPRESSED_SESSIONS_SQL`] rather than inlined so the literal
-/// appears once on this side of the vocabulary.
+/// The `auto_skipped:k_below_break_even` token, found only in rows written by
+/// older versions: both markers were skipped because the session's measured
+/// reuse was below a break-even figure. Bound into [`SUPPRESSED_SESSIONS_SQL`]
+/// rather than inlined so the literal appears once on this side of the
+/// vocabulary.
 ///
 /// A deliberate MIRROR of `routectl_core::cache_decision`'s
 /// `AUTO_SKIPPED_K_BELOW_BREAK_EVEN`, duplicated rather than imported
 /// because this crate is a leaf and must not depend on core -- the same
 /// posture `query::reduction`'s `BYTES_PER_TOKEN_ESTIMATE` takes. Agreement
-/// with the emitting spelling is pinned by a behavioral round-trip test in
+/// with core's spelling is pinned by a behavioral round-trip test in
 /// routectl-cli (the only crate that sees both sides): it writes a row
 /// carrying the CORE const and asserts [`suppressed_sessions`] finds it, so
 /// a typo on either side fails loudly instead of returning no rows. Same
@@ -132,8 +132,8 @@ pub fn cache_decision_summary(
 const K_SUPPRESSION_TOKEN: &str = "auto_skipped:k_below_break_even";
 
 /// Most triples [`suppressed_sessions`] returns. A bound, not a page: the
-/// finder answers "which sessions are currently latched off caching", which
-/// is a short list to act on, and an operator who hits the cap gets
+/// finder answers "which sessions have a recorded suppression", which is a
+/// short list to read, and an operator who hits the cap gets
 /// [`SuppressedSessions::truncated`] rather than a silently clipped answer.
 pub const SUPPRESSED_SESSION_CAP: usize = 20;
 
@@ -157,14 +157,13 @@ pub struct SuppressedSessionRow {
     pub model: String,
     /// REQUESTS in the triple that carried the suppression token, counted
     /// once per request. A request whose front AND terminal decision both
-    /// carry the token is one suppressed request, not two -- the two markers
-    /// are withheld by a single shared verdict.
+    /// carry the token is one suppressed request, not two -- one shared
+    /// verdict covered both markers.
     pub suppressed_requests: i64,
     /// `ts_start` of the triple's earliest suppressed request in the window.
     pub first_suppressed_ms: i64,
     /// `ts_start` of the triple's latest suppressed request in the window.
-    /// The recency the ordering is by: a still-latched session sorts above
-    /// one that stopped being suppressed earlier in the window.
+    /// The recency the ordering is by.
     pub last_suppressed_ms: i64,
 }
 
@@ -193,9 +192,8 @@ pub struct SuppressedSessions {
 /// what makes a request with the token on BOTH columns count once: the row is
 /// selected once, not once per column.
 ///
-/// The three key columns must all be present -- the K estimator keys on the
-/// full triple, so a row missing any part of it cannot be attributed to a
-/// suppressible triple in the first place.
+/// The three key columns must all be present: a row missing any part of the
+/// triple cannot be attributed to one.
 ///
 /// Ordered newest-suppression first with `session_id, provider_kind, model`
 /// as the tiebreak, so the bounded prefix is deterministic for a given
@@ -230,11 +228,8 @@ LIMIT ?4"
 /// K-suppression token, with each triple's suppressed-request count and its
 /// first / last suppression instant.
 ///
-/// This is the detection surface for a wrongly-latched session. Suppression
-/// withholds a cache marker on economic evidence, and a wrong verdict costs
-/// money at HTTP 200 with every availability and error signal green -- so the
-/// regret is bounded by how fast the session can be FOUND and the kill switch
-/// thrown, which is what this query exists to serve.
+/// This reads history: no current version writes the token, so a window holding
+/// only current rows returns an empty list.
 ///
 /// One extra row beyond the cap is requested so the truncation indicator is a
 /// fact about the ledger rather than an inference from a full page.

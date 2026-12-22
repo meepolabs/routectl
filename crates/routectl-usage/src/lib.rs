@@ -59,16 +59,13 @@ pub use migrate::MigrateError;
 pub use query::{
     AggRow, BucketSpec, CacheDecisionSummary, CacheWriteLifetimes, CalibrationSampleRow,
     CancelFlag, CapabilityEventRow, CostStatus, DeadlineGuard, EquivalentStatus, GroupDim,
-    GroupKey, KCalibration, MissingPrice, NearLosslessAttributionSummary, QueryError, QueryGroup,
-    QueryMetrics, QueryResult, QuerySeries, QuerySpec, QueryTotals, QuotaSnapshot, ReadLimit,
-    ReductionSummary, ReuseSampleRow, RowCost, SUPPRESSED_SESSION_CAP, SeriesBucket,
-    ShadowMisfireSummary, StreamExtraRow, SuppressedSessionRow, SuppressedSessions, TombstoneRow,
-    UNATTRIBUTED, WouldTrimSummary, aggregate, aggregate_with_cache_lifetimes,
-    cache_decision_summary, earliest_ts_start, errors_by_class, for_each_stream_extra,
-    k_calibration_summary, latest_quota_by_seat, latest_tombstone,
-    near_lossless_attribution_summary, query, read_calibration_samples_since,
-    read_capability_events_after, read_reuse_samples_since, reduction_summary,
-    shadow_misfire_summary, suppressed_sessions, would_trim_summary,
+    GroupKey, MissingPrice, QueryError, QueryGroup, QueryMetrics, QueryResult, QuerySeries,
+    QuerySpec, QueryTotals, QuotaSnapshot, ReadLimit, ReductionSummary, RowCost,
+    SUPPRESSED_SESSION_CAP, SeriesBucket, StreamExtraRow, SuppressedSessionRow, SuppressedSessions,
+    TombstoneRow, UNATTRIBUTED, aggregate, aggregate_with_cache_lifetimes, cache_decision_summary,
+    earliest_ts_start, errors_by_class, for_each_stream_extra, latest_quota_by_seat,
+    latest_tombstone, query, read_calibration_samples_since, read_capability_events_after,
+    reduction_summary, suppressed_sessions,
 };
 pub use query::{
     CACHE_IGNORE_LANE_CAP, CacheIgnoreLane, CacheIgnoreLanes, CacheIgnoreRule, ObservationTotals,
