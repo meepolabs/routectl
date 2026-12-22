@@ -372,10 +372,12 @@ license.
   (`parse_cache_lifetime`, `parse_cache_lifetime_member`,
   `format_cache_lifetime`) and `CacheCreation`'s wire serde
 - `src/cache_decision.rs` -- the frozen cache-injection decision vocabulary:
-  the ten tokens the `cache_auto_decision` log emits and the usage ledger's
-  `cache_front_decision` / `cache_terminal_decision` columns persist
+  the ten tokens the usage ledger's `cache_front_decision` /
+  `cache_terminal_decision` columns hold
   (`AUTO_EMITTED`, `CALLER_SUPPLIED`, `VOLATILE_VETOED` and the seven
-  `AUTO_SKIPPED_*` decline reasons). Production code names the individual
+  `AUTO_SKIPPED_*` decline reasons). The `cache_auto_decision` log emits all but
+  `AUTO_SKIPPED_K_BELOW_BREAK_EVEN`, which is only in rows older versions wrote.
+  Production code names the individual
   consts (the router's emitter, the cli capture's thrash signal); the
   exhaustive `CACHE_DECISION_TOKENS` list compiles only under `test` or the
   `test-utils` feature, for tests that check another surface covers every
@@ -2042,12 +2044,6 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `ALIAS_MAX_RECURSION_DEPTH`). The caller's `on_overflow` sets the policy:
   `router/alias_match.rs` fails the whole chain with `Error::Config`;
   `activation.rs` returns `Ok`, which skips only the overflowing branch
-- `src/alloc_probe.rs` -- TEST-ONLY (`#[cfg(test)]`) `#[global_allocator]`
-  installed by `lib.rs`: `ProbeAllocator` forwards to `System` and tallies
-  allocations in THREAD-LOCAL cells, so `count_allocs(f) -> (T, u64)` can
-  assert a hot-path predicate's short-circuit allocates nothing without a
-  parallel test's allocations landing in the tally. Deliberately not the
-  process-global-atomic shape `routectl-testkit::bench_alloc` uses for benches
 - `src/doctor.rs` -- serialize-safe `routectl doctor` report data types
   (orchestration + rendering stay CLI-side): `Status` (fixed
   `Pass`/`Warn`/`Fail` triad), `Finding`
@@ -2484,16 +2480,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/cache_rules.rs` -- `cache_rules(kind)` -> `CacheRules`: the fixed cache
   lifetime and minimum cacheable prefix of `anthropic-api` and `bedrock`,
   `None` for every other provider kind; read by the CLI's cache-ignore report
-- `src/context_trim.rs` -- advisory steady-state trimmer
-  (`propose_steady_state_trim`, near-lossless marks)
 - `src/token_estimate.rs` -- the whole-request token estimates, bytes / 4
   (`BYTES_PER_TOKEN_ESTIMATE`): `estimate_total_tokens` (persisted floor),
   `estimate_meter_tokens` (client display wrapper over the same bytes), and
   `estimate_request` -> `RequestEstimate { total, meter }`, both from one
   serialization. Goldens in `token_estimate_tests.rs`
 - `src/fingerprint.rs` -- `fnv1a_hash`, the unsalted FNV-1a 64-bit hash behind
-  the prefix-epoch and trimmed-prefix fingerprints; never for log correlation
-  (`src/log_hash.rs`)
+  the prefix-epoch fingerprint; never for log correlation (`src/log_hash.rs`)
 - `src/calibration/mod.rs` -- learned per-lane correction of the router's token
   estimate; re-exports `Factor` + `CalibrationStore` / `LaneKey` / `cohort_of`
   and the warm-rebuild seam (`CalibrationLedgerReader` /
@@ -2504,8 +2497,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   nickname, pool seat and entry of one kind sending one upstream shares a
   lane and a renamed nickname keeps its evidence; the keyspace is bounded by
   the upstreams ever served, unlike the client-driven session keyspace
-  `k_estimator` guards; a forwarded-credential dispatch reads its lane but
-  never writes one). `record` converts one
+  `seat_pool::StickyPins` guards; a forwarded-credential dispatch reads its lane
+  but never writes one). `record` converts one
   estimate/actual pair to an integer permille ratio and pushes it onto the
   lane's bounded ring (`SAMPLES_PER_LANE`), dropping a pair with a zero on
   either side and REPORTING whether it stored (the warm rebuild tallies its
@@ -2546,48 +2539,6 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   carry-over) and keeps the store encapsulated. `CalibrationRebuildSummary` is
   `#[non_exhaustive]` with a `new` constructor, so a further tally field is not
   a breaking change
-- `src/k_estimator/mod.rs` -- per-session cache-reuse tracker feeding the cost
-  gate's advisory output. Ships the contract: the `KEstimator` trait
-  (`estimate(&KQuery) -> KEstimate`), the borrowed `KQuery` (session_key,
-  provider_kind, model, ttl, now), the bracketed `KEstimate`
-  (k_floor/k_point/k_ceiling/samples/confidence/source), and the
-  `Confidence` (Cold/Low/Calibrated) and `EstimateSource`
-  (LiveLedger/RebuildOnly/ColdDefault) enums. Only `k_floor` may gate a live
-  cut; point and ceiling are advisory-only
-- `src/k_estimator/default_impl.rs` -- `LedgerBackedK`, the default
-  `KEstimator` over a shared `KSessionStore`. Per-turn Bernoulli-hazard model
-  (not the earlier TTL-gap-run percentile one): `p_hat = successes / n`
-  drives the geometric horizon `E[K] = p / (1 - p)`; the floor comes from the
-  Wilson one-sided LOWER bound on `p`, the ceiling from the Wilson UPPER
-  bound, both via the isolated pure `wilson_bound` core. Bounds evidence by
-  age (`now - ttl`) without splitting on TTL gaps, and forces the floor to 0
-  below `CALIBRATED_MIN_TRIALS` (a thin sample must never authorize a cut)
-- `src/k_estimator/store.rs` -- `KSessionStore`, the session-keyed in-memory
-  cache of `KSessionWindow` samples, sibling to `seat_pool::StickyPins` (same
-  bounded `parking_lot::Mutex<lru::LruCache>` shape). Keyed by
-  `KSessionKey` (session_key, provider_kind, model) so K never bleeds across
-  providers or models inside one session; `KSessionWindow` is a bounded ring
-  of `Sample { ts, observed_reuse }` capped at `SAMPLES_PER_WINDOW`.
-  `export_entries` / `import_entries` back the boot warm-rebuild path and
-  tests; `Router::carry_over_k_store_from` shares the store `Arc` directly
-  (not these) so a sample recorded through the outgoing Router during the
-  swap window is never lost
-- `src/k_estimator/rebuild.rs` -- boot warm rebuild of `KSessionStore` from
-  the usage ledger so a fresh process does not start every estimate at
-  `Cold`. Owns the `LedgerReader` dependency-inversion seam (the usage crate
-  is a leaf this crate does not depend on; a concrete reader is injected by
-  the binary that owns both) plus `LedgerSampleRow`. `rebuild_into` groups
-  ledger rows by triple, sorts each group oldest-first, and derives the
-  reuse boolean as `cache_read > 0` -- the router owns that definition, not
-  the reader
-- `src/k_estimator/shadow.rs` -- `ShadowStore`, the session-keyed shadow
-  misfire monitor, a store separate from `KSessionStore` but keyed off the
-  identical triple via the shared `k_query_key` derivation, so the monitor and
-  the estimator always describe ONE population.
-  Recording only, never mutates a dispatched request: `record_and_compare`
-  compares a turn's trimmed-prefix fingerprint against the last stored one
-  for the triple and returns `FirstSeen` / `Stable` / `Misfire`, where a
-  `Misfire` is the canary that a real cut would break the upstream cache
 - `src/quota/mod.rs` -- provider-agnostic normalized subscription-quota
   vocabulary, `pub(crate)`; the crate root re-exports only the account-reading
   read surface (`view` types, reading token enums, `UsageVendor` /
@@ -2779,8 +2730,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `pool_reports` (read by `pool_reports()`; `log_placeholder_seats` logs one
   `seat_unusable` per placeholder once a boot router is final), resolved-model
   map, learned-capability
-  + override + k-sample registries) and the `RouterOptions` / `DispatchMeta` / `Dispatched` /
-  `DispatchedStream` / `RouterMetrics` / `DispatchTarget` types with their
+  + override registries) and the `RouterOptions` / `DispatchMeta` / `Dispatched`
+  / `DispatchedStream` / `RouterMetrics` / `DispatchTarget` types with their
   non-dispatch impls (the metric counters,
   `DispatchMeta::for_alias`/`mark_target`; `DispatchMeta` carries the additive
   capability ride-alongs `learned_capabilities` / `capability_observations` /
@@ -2798,7 +2749,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   token; and `placement`, the first pace-rule `PlacementRecord` a marked
   target carried, kept when a later target serves). Construction + hot-reload lifecycle: `new`,
   `install_resolved_models`, the `carry_over_runtime_state_from` /
-  `carry_over_sticky_from` / `carry_over_k_store_from` /
+  `carry_over_sticky_from` /
   `carry_over_prefix_epochs_from` /
   `carry_over_calibration_from` / `carry_over_quota_from` /
   `carry_over_pool_state_from` (the sticky-pin membership reconcile: re-picks
@@ -2865,8 +2816,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   of starting every field verdict at a fresh cadence),
   `rebuild_calibration_from_ledger` (the same shape for the PRIVATE
   calibration store, supplying the lane predicate that drops a remapped or
-  removed upstream), `register`, `record_k_sample`, `live_samples` (a
-  `LiveSampleSink`: the two live sample stores, shared with hot-reload
+  removed upstream), `register`, `live_samples` (a
+  `LiveSampleSink`: the live calibration store, shared with hot-reload
   successors, without the Router; its `record_calibration_sample` is the live
   per-lane token-estimate evidence write, which requires BOTH a served
   provider kind and the served wire upstream (`DispatchMeta::served_upstream`)
@@ -2972,35 +2923,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   / `upstream_facts`, safe structured dimensions only) plus a
   `routectl::feature_unsupported` INFO via `emit_feature_unsupported` on a
   lift, and bumps the `RouterMetrics` counters; the walk calls it through
-  each adapter's default `observe_failure`. Would-trim recording lives
-  here: `record_would_trim` + `would_trim_k_floor_for_meta` +
-  `record_near_lossless_marks` (`NEAR_LOSSLESS_RECORDER_VERSION`). The K
-  triple itself is derived in ONE place: `k_query_key(session_key,
-  provider_kind, served_model) -> KQueryKey`, projected to the read side via
-  `KQueryKey::query(ttl, now)` (a `k_estimator::KQuery`) and to the write side
-  via `KQueryKey::store_key()` (a `k_estimator::KSessionKey`, `None` when
-  keyless) -- so `record_would_trim`'s consult, its shadow-misfire recording,
-  and `Router::record_k_sample`'s write cannot drift apart, and the model
-  dimension is the served nickname on all three. `record_would_trim` therefore
-  never takes the upstream wire id at all: its economics are the served provider
-  kind's `cost_gate::cache_rules`. `may_suppress(estimate)` is the shared `Confidence::Calibrated` gate
-  (a `Low` estimate has its `k_floor` clamped to 0.0, so no caller may compare
-  the number without it). `Router::k_emission_suppressed(plan, target,
-  session_key)` is the K-gated emission consult built on the same two helpers:
-  called once per chain entry above the attempt loop, it short-circuits
-  (`[cache] k_gated_emission` off -> caller breakpoints -> global auto-emit off
-  -> keyless -> no nickname) before allocating anything, then compares the
-  Calibrated `k_floor` against `cost_gate::emission_break_even_k` over the
-  target's provider-kind `CacheRules` and returns a `k_suppressed: bool` that
-  `apply_auto_cache_placement` checks immediately after `shared_skip_reason`,
-  withholding BOTH markers as `auto_skipped:k_below_break_even`. No new store:
-  suppression is sticky because a suppressed session observes no reuse.
-  `record_would_trim` additionally stamps
-  `DispatchMeta.calib_estimated_tokens` -- the token-estimate calibration
-  numerator -- BEFORE its `trigger_tokens` early return, reusing the estimate
-  it already computes, so the evidence lands on every dispatched attempt
-  rather than only on trim-triggering ones (last-writer-wins across a chain
-  walk leaves the served attempt's estimate). The
+  each adapter's default `observe_failure`. The
   dispatch-path context reducer (`dispatch_loop::apply_context_reduction`, the single helper
   the walk calls on both message surfaces: `apply_json_minify` +
   `reduction_strategy_token` -> `DispatchMeta.reduction_strategy`, plus
@@ -3020,9 +2943,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `DispatchMeta.cache_strategy` / `cache_front_decision` /
   `cache_terminal_decision`; both run in the walk's per-attempt message
   shaping (`DispatchSurface::shapes_message`, so on `complete`/`stream` only,
-  never `count_tokens`), which calls back into `k_emission_suppressed` and
-  `record_would_trim` here. The walk's above-the-loop position also hosts the
-  once-per-client-request `prefix_rewrite::Router::observe_prefix_epoch` call on
+  never `count_tokens`; `dispatch_loop::shape_message_attempt`), which ends by
+  stamping `DispatchMeta.calib_estimated_tokens` -- the token-estimate
+  calibration numerator -- through
+  `replay_repair::restamp_calibration_estimate`,
+  on every target whatever the request size (last-writer-wins across a chain
+  walk leaves the served attempt's estimate). The walk's above-the-loop position
+  also hosts the once-per-client-request `prefix_rewrite::Router::observe_prefix_epoch` call on
   both message surfaces. Forwarded-credential handling (all in the walk):
   `dispatch_loop::missing_forwarded_bearer_error` refuses a `use_forwarded_credential` target
   with no client bearer BEFORE egress and ends the request (the one terminal
@@ -4590,12 +4517,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   global-switch gate plus the `front_slot: Option<FrontSlot>` anchor fact
   from `front_breakpoint_slot`, built once), `CacheInjection` (variants ->
   stable `strategy_str()` decision tokens, incl.
-  `auto_skipped:no_placement_region` for a front marker with no anchor and
-  `auto_skipped:k_below_break_even` for the K-gated emission verdict; the
+  `auto_skipped:no_placement_region` for a front marker with no anchor; the
   spellings come from `routectl_core::cache_decision`, not literals here) and
   `CacheDecision { front, terminal }` (the per-marker outcome pair). Byte
-  identity is documented per-TARGET, not per-request: a session-derived
-  verdict is deliberately NOT a plan field. The
+  identity is documented per-TARGET, not per-request: placement
+  also reads the per-target `CacheTargetGates`. The
   placement CALL (`apply_auto_cache_placement`) stays in the dispatch
   walk
 - `src/router/precontent.rs` -- content-free labels for chunks the
@@ -4614,16 +4540,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   newest turn EXCLUDED because it grows every turn by construction, cache
   markers left out, reusing `fingerprint::fnv1a_hash`) plus `PrefixRewriteStore`, a bounded
   4096-session LRU behind a `parking_lot::Mutex` keyed by the inbound session
-  key ALONE (not the K-estimator triple -- a fallback hop must not mint a
-  phantom epoch) storing `(prefix_len, fingerprint, epoch, compactions)`.
+  key ALONE (not a (session, provider_kind, model) triple -- a fallback hop must
+  not mint a phantom epoch) storing `(prefix_len, fingerprint, epoch, compactions)`.
   `observe` classifies a turn into `EpochEvent` {Stable=0, Rewritten=1,
   Reseeded=2}: a grown-or-equal prefix recomputes the fingerprint over the
   OLD region and reads equality as pure append / mismatch as an in-epoch
   rewrite (reseed + epoch++), while a SHORTENED prefix is recognized by
   length alone as the compaction shape (reseed + compaction count, never a
-  rewrite verdict). Its own type: `k_estimator::shadow::ShadowEntry` is NOT
-  widened. Structurally disjoint from `usage_capture::is_cache_thrash` -- this
-  module fingerprints bytes (cause) and never reads cache usage (symptom).
+  rewrite verdict). Structurally disjoint from `usage_capture::is_cache_thrash`
+  -- this module fingerprints bytes (cause) and never reads cache usage (symptom).
   Also owns the dispatch-path wiring: `Router::observe_prefix_epoch` (called
   ONCE per client request above the walk's chain loop, so no per-target state reaches
   the emission path and the detector can never influence marker bytes) stamps
@@ -4815,8 +4740,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `token_estimate::estimate_total_tokens`
   AS CORRECTED by the target's own learned per-lane factor (`calibration`, via
   `opening_lookup`'s shared `lane_calibration_factor`; the
-  corrected figure is a LOCAL here and deliberately not a shared helper the
-  trim / advisory estimate call sites could adopt, and an uncorrected lane
+  corrected figure is a LOCAL here, deliberately out of reach of every other
+  estimate consumer, and an uncorrected lane
   compares the raw estimate byte-identically), keyed on the integer
   `exceeds_window(estimate, reserve, window)` predicate: skip when the
   estimate plus the output reserve (`output_reserve`: the request's
@@ -4965,8 +4890,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   run so an operator can group lines, unpredictable across runs so a logged
   hash of a guessable input (a client keying its session by email or
   username) is not dictionary-invertible. Deliberately NOT
-  `fingerprint::fnv1a_hash`, which must stay cross-process stable because it
-  fingerprints a trimmed prefix; nothing may persist or cross-restart compare
+  `fingerprint::fnv1a_hash`, which is unsalted, so equal bytes hash
+  equally in every process; nothing may persist or cross-restart compare
   a value from here
 - `src/learned_capability_admission.rs` -- the learning admission lifetime:
   `LearningAdmission` (generation plus the learning lifetime a Router was
@@ -5547,8 +5472,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
     too, and shutdown clears in-flight rows where retirement keeps them. Named
     mutation check: removing the in-flight retention reds the first two.
 - `src/capability_rebuild.rs` -- boot warm-rebuild of the learned registry
-  from the persisted capability-event ledger, mirroring the K estimator's
-  `rebuild.rs`. Owns the `CapabilityLedgerReader` dependency-inversion trait
+  from the persisted capability-event ledger. Owns the `CapabilityLedgerReader`
+  dependency-inversion trait
   (`tombstone` + `read_events`, the concrete reader lives in the binary that
   bridges the usage crate), the router-side `CapabilityEventRow`
   (`#[non_exhaustive]`, built through `new`, carrying `observed_at: Instant`
@@ -6422,13 +6347,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   raw split is parsed and folded per fine group in Rust; `attach` merges the
   aggregate's legacy 5m/1h column sums as the 300 s / 3600 s lifetimes. The
   unpriced `aggregate` never runs it
-- `src/query/would_trim.rs` -- would-trim + K-calibration read queries;
-  exports `would_trim_summary`, `shadow_misfire_summary`,
-  `near_lossless_attribution_summary`, `k_calibration_summary`,
-  `read_reuse_samples_since` with their summary/row types (`WouldTrimSummary`,
-  `ShadowMisfireSummary`, `NearLosslessAttributionSummary`, `KCalibration`,
-  `ReuseSampleRow`); carries the COALESCE zero-row guards so a SUM/CASE over
-  an empty ledger reads as 0 rather than erroring
 - `src/query/observation.rs` -- `observation_totals(db, from, to)` ->
   `ObservationTotals`: a window's summed per-request observation counts plus
   its `ledger_gaps` totals (`has_gap()`). Tests: `observation_tests.rs`
@@ -6476,14 +6394,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   front + terminal suppression is one withheld request), first/last suppression
   instants, newest-last-suppression-first ordering with the raw triple as the
   tiebreak, a fixed cap, and a `truncated` flag proven by requesting one row
-  past the cap. Rows missing any part of the triple are excluded (the estimator
-  keys on the whole triple). It is the DETECTION surface for a session wrongly
-  latched off caching -- that loss accrues at HTTP 200 with every health signal
-  green, so it is bounded by find-time. VALIDITY: sessions seen, never a rate --
-  same drop-counter caveat as `reduction.rs`. The two token literals here are
+  past the cap. Rows missing any part of the triple are excluded (they cannot be
+  attributed to one). It reads history: no current version writes the token, so
+  a window of only current rows returns an empty list. VALIDITY: sessions seen,
+  never a rate -- same drop-counter caveat as `reduction.rs`. The two token literals here are
   deliberate leaf-preserving MIRRORS of `routectl_core::cache_decision` (same
   posture as `reduction.rs`'s `BYTES_PER_TOKEN_ESTIMATE` and
-  `capability_event.rs`'s `TOMBSTONE_VERDICT`); agreement with the emitting
+  `capability_event.rs`'s `TOMBSTONE_VERDICT`); agreement with core's
   spelling is pinned by a BEHAVIORAL round-trip test in routectl-cli, the only
   crate seeing both sides -- it writes a row carrying the core const and
   asserts the finder returns it, because a divergence would otherwise surface
@@ -6689,7 +6606,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `[mitm]`-on-non-loopback hard refuse, then the token-less public-bind refuse)
   BEFORE any ledger-reading warm and before the writer starts, so a doomed boot
   never opens, migrates, or writes the usage ledger. Only then, on the owned
-  router before the `ArcSwap`, boot runs the K-store warm (`k_rebuild`), the
+  router before the `ArcSwap`, boot runs the
   calibration-lane warm (`calibration_rebuild`), and -- after
   `build_usage_writer`, so the fail-closed boot tombstone has a `UsageHandle` to
   enqueue through -- the learned-capability warm (`capability_rebuild` -- see
@@ -6699,9 +6616,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   forwarded (pure-proxy) egress is an explicit `[providers.X]` entry with
   `credential = "forwarded"` -- no zero-config synthetic-egress injection
 - `src/server/warm_open.rs` -- `migrate_before_warm(db_path, warm,
-  consequence)`, the migrating open EVERY ledger-reading bootstrap warm performs
-  synchronously before its first query, shared by `k_rebuild` and
-  `calibration_rebuild`. The read-only open a warm's query needs rejects any
+  consequence)`, the migrating open the calibration warm
+  (`calibration_rebuild`) performs synchronously before its first query; the
+  capability warm runs after the writer starts and never migrates. The read-only
+  open a warm's query needs rejects any
   schema version other than this binary's, so a warm sequenced after the usage
   writer would read ZERO rows off a not-yet-migrated file -- and zero rows is
   indistinguishable from an empty ledger, so the loss reads as health. Running
@@ -6842,7 +6760,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   that must tell a failed read from an empty one (the doctor gather, the boot
   survivor restatement) replays only rows it actually read.
   `open_error_class` maps a usage-DB `OpenError` to a fixed path-free class
-  token (a new variant is a compile error; reused by `doctor_panels.rs`; see
+  token (a new variant is a compile error; reused by `src/cache_ignore.rs`; see
   the function's own doc comment for the `version_too_old` / `expected` split).
   Lane-key contract: the persisted `lane_key` IS the registry `state_key` and
   the persisted `capability` is already normalized; the persisted
@@ -6878,9 +6796,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `config_classify::collect_restart_required_changes` --
   bind/listener-auth/body-limit, `usage.db_path`, and
   `[mitm]` all restart-required since their listeners/state are startup-only;
-  the success line stamps a before/after pair per kill switch that FLIPPED
-  (`[reduction] enabled`, `[cache] k_gated_emission`), single-sourcing the
-  message text through a local macro so every arm is byte-identical)
+  the success line stamps a before/after pair when the `[reduction] enabled`
+  kill switch FLIPPED, single-sourcing the
+  message text through a local macro so both arms are byte-identical)
   or `handle_credentials_reload` -> `rebuild_router_for_seat_change`
   (seat-set-gated rebuild off the unchanged config);
   a credentials reload lifts only the OAuth seat parks whose stored record
@@ -7173,7 +7091,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the BUDGETED stretches and explicitly NOT end-to-end request time: the
   ledger open, anchor probe and serialization sit outside the query
   deadline's reach), the reserve identity
-  (`AGGREGATE_RESERVE_MS / 4 + MODELS_PANEL_ALLOWANCE_MS = 350 < 1000`), why
+  (`AGGREGATE_RESERVE_MS / 2 + MODELS_PANEL_ALLOWANCE_MS = 600 < 1000`), why
   the query abort may outlast the 5000ms cadence (the nudge skips while a
   query is in flight), the cancel-on-drop path, and the
   occupancy relationship; each const's own comment points there instead of
@@ -7393,7 +7311,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   a `ResponseCheck` and hand them to `compare_traced_stream` at drop;
   `CheckedBody`, `response_edits_for` and `abandon_unrendered` serve the
   complete path; `PendingRow` holds the rendered response's usage row (and
-  live samples) inside `CheckedBody` until the body is sent or dropped
+  live calibration sample) inside `CheckedBody` until the body is sent or dropped
 - `src/handlers/credential_message.rs` -- the fixed client message for a
   local `Error::Credential`: the reason token and, when a wait is carried,
   the remaining seconds; never the provider id or OAuth detail
@@ -7574,15 +7492,15 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   AND a nonzero reported total, otherwise NULL (the canonical field is
   not optional, so an unreported total arrives as a real 0).
   `record_calibration_sample` feeds that SAME admitted pair into the router's
-  in-memory per-lane store (post-response, best-effort, sibling to
-  `record_k_sample`), keyed on the served wire upstream the ledger row's
+  in-memory per-lane store (post-response, best-effort), keyed on the served
+  wire upstream the ledger row's
   `upstream` column also carries.
-  The non-streaming caller records BOTH live evidence writes INSIDE the
-  successful-render arm, on the same boundary as `finalize(Ok)`: a render
+  The non-streaming caller records it on the same boundary as `finalize(Ok)`,
+  once the rendered body is sent (`response_wire::PendingRow`): a render
   failure finalizes `upstream_error`, which clears the persisted calibration
-  columns and is refused by the K startup replay (`outcome = 'ok'` only), so
-  recording earlier would leave the live stores holding evidence the ledger
-  refused
+  columns and is refused by the calibration startup replay (`outcome = 'ok'`
+  only), so recording earlier would leave the live store holding evidence the
+  ledger refused
 - `src/handlers/status/mod.rs` -- read-only `/status` family. `StatusState`
   carries ONLY read handles (a `StatusRouterHandle` read-only facade over the
   router `ArcSwap` -- see `router_view.rs` -- plus the `activation` `ArcSwap`
@@ -8150,8 +8068,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/status/doctor.rs` -- `/status/doctor`, strictly NO network.
   Runs only the no-network doctor sections via
   `commands::doctor::gather_context_no_network(config_path,
-  GatherSources::Served(..), &legacy_dirs, &zone)` (one `LocalZone::load` per
-  request; inputs from the facade's
+  GatherSources::Served(..), &legacy_dirs)` (inputs from the facade's
   `served_doctor_inputs(*state.warm_report(), prices)`, so a poll parses no
   config and replays no ledger; `legacy_dirs` are the old
   folders `StatusState` carries) +
@@ -9460,16 +9377,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   provider build, no network) through the router's own
   `resolve_alias_value` + `alias_steps` (the first nickname of the first
   step). Runs the same cheap config guards as `test`.
-  OPTIONAL fourth section -- the advisory cache-break economics projection --
-  emitted only when `--hypothetical-d <TOKENS>` or `--steady-state` (the real
-  `propose_steady_state_trim` candidate; the two conflict) is supplied:
-  `resolve_target` gets `(provider_kind, upstream)` offline,
-  `build_economics` / `build_steady_state_economics` price the candidate in
-  `price_candidate` against the kind's `cost_gate::cache_rules` (`None` ->
-  unpriced, verdict `KEEP (insufficient data)`) via `break_even_k` /
-  `evaluate`, and `render_economics` prints the rules, K* and, with
-  `--hypothetical-k`, the KEEP/BREAK verdict with its `strategy_str()` token.
-  `--c-after` defaults to C, the report's TOTAL approx-token count
 - `src/commands/login.rs` -- `routectl login <provider> [--label <name>]
   [--yes]` runs the OAuth 2.0 PKCE flow (anthropic, codex), persists tokens via
   `OAuthStore`; `--label` registers an additional seat without overwriting the
@@ -9724,8 +9631,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   columns (`DETAIL_HEADERS`) and two summary lines (window TTFT p50/p90/p99,
   throughput, streaming share; end-to-end latency p50/p90/p99 over every
   request); cache hit renders through `cache_hit_text` (exact 100 reads
-  `100%`, above 99 one decimal rounded down, else a whole percent), plus the advisory would-trim / shadow /
-  near-lossless blocks and `render_reduction`: the lossless-minifier outcome
+  `100%`, above 99 one decimal rounded down, else a whole percent), plus
+  `render_reduction`: the lossless-minifier outcome
   block (per-decision histogram, summed raw counters, read-time-derived
   `bytes/4` token estimate) which renders NO ratio and NO cost figure and
   always carries the usage-channel drop-counter validity caveat, and which
@@ -9734,7 +9641,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   emitted-of-decided counts and the prefix-epoch stable/rewritten/reseeded
   breakdown), suppressed entirely on a window with no decision and no
   classified epoch, plus `render_suppressed_sessions`: the K-suppressed-session
-  finder block (one line per triple with the opaque per-process session
+  finder block over skip decisions only older versions wrote (one line per
+  triple with the opaque per-process session
   reference -- never the raw session key -- the provider kind, the model, the
   suppressed-request count and both suppression instants), newest first, with a
   cap-hit truncation line and the same drop-counter validity caveat, suppressed
@@ -9943,8 +9851,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   login seat), rendered by `unusable_seat_finding` as one
   `unusable seat <state_key>` Warn each. `ServedInputs` also carries the
   daemon's boot-time `usage_db_path` (the cache section reads that ledger,
-  never a reloaded config's path) and the per-read ledger budget both of its
-  ledger reads use (`with_cache_read_budget`). `served_layers` folds them into the shared gather's layers with
+  never a reloaded config's path) and the budget of its one ledger
+  read (`with_cache_read_budget`). `served_layers` folds them into the shared
+  gather's layers with
   `MatrixOrigin::Resident` (panel `source: resident`, `warm` set with an
   `unreadable` warm's class, no replay tally) and the accepted config's
   version, which the version finding reports instead of preflighting the
