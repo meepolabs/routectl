@@ -133,15 +133,76 @@
     return acrossRounds('Cache traffic', [
       {
         cache_read_billed: [50, 60, 70, 80, 90, 100],
+        cache_read_present: [1, 1, 1, 1, 1, 1],
         cache_write_tokens: [10, 20, 0, 0, 30, 40],
         cache_write_present: [1, 1, 0, 0, 1, 1]
       },
       {
         cache_read_billed: [50, 60, 70, 80, 90, 100],
+        cache_read_present: [1, 1, 1, 1, 1, 1],
         cache_write_tokens: [0, 0, 0, 0, 0, 0],
         cache_write_present: [0, 0, 0, 0, 0, 0]
       }
     ]);
+  });
+
+  // Serve `answers` in turn as the series answer, each as the server built it
+  // (the last repeats), and take one `observe()` once each has been drawn.
+  function acrossAnswers(answers, label, observe) {
+    var served = 0;
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status/query') { return text; }
+      var panel = JSON.parse(text);
+      if (!panel.data || !panel.data.series) { return text; }
+      var answer = answers[Math.min(served, answers.length - 1)];
+      served += 1;
+      return JSON.stringify(answer);
+    });
+    var out = [];
+    var step = d.waitUntil('the ' + label + ' tile', function () { return tileByLabel(label); })
+      .then(function () { out.push(observe()); });
+    answers.slice(1).forEach(function () {
+      step = step.then(function () { return d.waitFor('/status/query', 1); })
+        .then(function () { out.push(observe()); });
+    });
+    return step.then(function () { return out; });
+  }
+
+  // The line under the Requests tile, per answer of
+  // `window.routectlRequestAnswers`.
+  d.scenario('tiles-requests-line', function () {
+    return acrossAnswers(window.routectlRequestAnswers, 'Requests', function () {
+      var tile = tileByLabel('Requests');
+      var sub = tile.querySelector('.kpi-sub');
+      return {
+        value: tile.querySelector('.kpi-value').textContent,
+        sub: sub.textContent,
+        failing: !!sub.querySelector('.neg')
+      };
+    });
+  });
+
+  function figureSeen(node) {
+    return { text: node.textContent, faint: !!node.querySelector('.mag-zero') };
+  }
+
+  // Both cache tiles, per answer of `window.routectlCacheAnswers`: their
+  // figures, the line under each, and the lines drawn.
+  d.scenario('tiles-cache-reads', function () {
+    return acrossAnswers(window.routectlCacheAnswers, 'Cache traffic', function () {
+      var traffic = tileByLabel('Cache traffic');
+      var hit = tileByLabel('Cache hit');
+      var halves = traffic.querySelectorAll('.kpi-halfvalue');
+      return {
+        read: figureSeen(halves[0]),
+        write: figureSeen(halves[1]),
+        traffic_note: traffic.querySelector('.kpi-sub').textContent,
+        traffic_spark: sparkOf('Cache traffic'),
+        hit: figureSeen(hit.querySelector('.kpi-value')),
+        hit_note: hit.querySelector('.kpi-sub').textContent,
+        hit_spark: sparkOf('Cache hit')
+      };
+    });
   });
 
   // A day-wide grid whose third bucket is the busiest. Each bucket starts at
@@ -442,53 +503,5 @@
       out.push({ tiles: tileLines(), providers: providerRow() });
       return out;
     });
-  });
-})(window.routectlDriver);
-
-// ---- scenario: the line under the Requests tile ---------------------------
-//
-// The n-th series answer is the n-th entry of `window.routectlRequestAnswers`
-// (the last repeats), each as the server built it.
-(function (d) {
-  'use strict';
-
-  function requestsTile() {
-    var tiles = document.querySelectorAll('#body-now .kpi');
-    for (var i = 0; i < tiles.length; i++) {
-      if (d.shownText(tiles[i].querySelector('.kpi-label')) === 'Requests') { return tiles[i]; }
-    }
-    return null;
-  }
-
-  function requestsSeen() {
-    var tile = requestsTile();
-    var sub = tile.querySelector('.kpi-sub');
-    return {
-      value: tile.querySelector('.kpi-value').textContent,
-      sub: sub.textContent,
-      failing: !!sub.querySelector('.neg')
-    };
-  }
-
-  d.scenario('tiles-requests-line', function () {
-    var answers = window.routectlRequestAnswers;
-    var served = 0;
-    d.rewrite(function (url, text) {
-      if (url.pathname !== '/status/query') { return text; }
-      var panel = JSON.parse(text);
-      if (!panel.data || !panel.data.series) { return text; }
-      var answer = answers[Math.min(served, answers.length - 1)];
-      served += 1;
-      return JSON.stringify(answer);
-    });
-    var out = [];
-    var step = d.waitUntil('the Requests tile', requestsTile).then(function () {
-      out.push(requestsSeen());
-    });
-    answers.slice(1).forEach(function () {
-      step = step.then(function () { return d.waitFor('/status/query', 1); })
-        .then(function () { out.push(requestsSeen()); });
-    });
-    return step.then(function () { return out; });
   });
 })(window.routectlDriver);

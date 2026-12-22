@@ -252,7 +252,11 @@ banner, no retry signal -- silently mislabeled data.
   row's CACHE READ and CACHE WRITE columns read a faint `-` and the
   second's a faint `0`; scoped to a provider with no
   reported write, the Now WRITE tile reads `-` and its note says no cache
-  write was reported.
+  write was reported. Scoped to a provider with no reported read, whatever it
+  wrote, Now's Cache traffic Read figure and Cache hit both read a faint `-`
+  with `no cache read reported` under each, and no read line is drawn; hours
+  with no reported read are gaps in the line. With only zero reads reported,
+  Read is a faint `0` and Cache hit `0%` over `no cache hits yet`.
 - Every cost is one estimated dollar figure, never a word. In a ledger
   copy, give one subscription model some rows with a cache write of unknown
   lifetime and some fully priced rows, give another subscription model only
@@ -312,7 +316,8 @@ banner, no retry signal -- silently mislabeled data.
   `(matches any model name starting with claude-sonnet)` and a plain step
   adds nothing. On Now, hovering the TIME TO FIRST TOKEN (P50) and CACHE HIT
   labels shows how each is computed; the line under TTFT is its p90, and
-  under CACHE HIT nothing while there are hits.
+  under CACHE HIT nothing while there are hits, `no cache hits yet` at a
+  measured 0%, and `no cache read reported` when no request reported one.
 
 ## 5. Doctor tab
 

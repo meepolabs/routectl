@@ -49,6 +49,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   client disconnects no longer lower it. A group with neither a success nor an error reads `-` instead of
   `0%` and sorts last. An opened row lists the two counts under "Ended early", and Requests still counts
   every request. On the Now tab, the line under Requests says "no errors" only when something succeeded.
+- **The dashboard's Now tab tells an unreported cache read from a zero.** When no request in the range reported
+  a cache read, Cache traffic's Read figure is `-` instead of `0`, its line has a gap instead of a zero, and
+  the lines under Cache traffic and Cache hit say "no cache read reported". They used to read "0.0x read
+  amplification" after a cache write, and "no cache hits yet". A reported zero still reads `0`.
 - **Concurrent status reads no longer reverse the needs-attention list.** When two `/status` or
   `/status/attention` reads observe the daemon in one order and finish in the other, the older observation no
   longer rewrites the remembered history: an item is not marked recovered before it was first seen, and its

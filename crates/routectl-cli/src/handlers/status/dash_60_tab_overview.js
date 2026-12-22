@@ -661,9 +661,9 @@
   // Cache volumes come from the ledger's own billed read and write counters,
   // never from a ratio of the input tokens.
   function cacheTrafficTile(t, series, gap) {
-    var read = num0(t.cache_read_billed);
+    var read = cacheReadTokens(t);
     var written = cacheWritten(t);
-    var readSpark = bucketSamples(series, function (m) { return m.cache_read_billed; });
+    var readSpark = bucketSamples(series, cacheReadTokens);
     var writeSpark = bucketSamples(series, cacheWritten);
     return kpiSplitTile('Cache traffic',
       [['Read', magSpan(read), false], ['Write', magSpan(written), true]],
@@ -680,9 +680,13 @@
     return num0(m.cache_write_present) > 0 ? num0(m.cache_write_tokens) : null;
   }
 
+  // The note under both cache tiles when no request reported a cache read.
+  var NO_CACHE_READ_NOTE = 'no cache read reported';
+
   // How many times over the window read back what it wrote. Undefined without
-  // a write, so it says so instead of dividing by zero.
+  // a reported read or without a write, so it says so instead.
   function cacheAmplification(read, written) {
+    if (read === null) { return NO_CACHE_READ_NOTE; }
     if (written === null) { return 'no cache write reported'; }
     if (written <= 0) {
       return read > 0 ? 'read from an earlier window' : 'nothing written to cache yet';
@@ -694,14 +698,20 @@
   // figure stays empty while there are hits: the prompt tokens behind the
   // share are the Tokens tile's "in" figure beside it.
   function cacheHitTile(t, series, gap) {
-    var hit = num0(t.cache_hit_pct);
     var text = cacheHitText(t.cache_hit_pct);
     var shown = text === '-' ? figure('-', null, null)
       : figure(text.slice(0, text.length - 1), '%', null);
     return kpiTile(methodLabel('Cache hit', CACHE_HIT_METHOD),
       shown,
-      subNote(hit > 0 ? '' : 'no cache hits yet', false),
+      subNote(cacheHitNote(t), false),
       sparkArea(bucketSamples(series, function (m) { return m.cache_hit_pct; }), gap));
+  }
+
+  // A share of zero is a measurement and says so. With no reported read there
+  // is no share, which is not the same as no hits.
+  function cacheHitNote(t) {
+    if (cacheReadTokens(t) === null) { return NO_CACHE_READ_NOTE; }
+    return t.cache_hit_pct === 0 ? 'no cache hits yet' : '';
   }
 
   // A tile label whose method is its title and visually hidden text, so the

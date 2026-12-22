@@ -929,6 +929,26 @@ mod tests {
         );
     }
 
+    /// The billed cache-read sum is 0 both when a provider reported zero and
+    /// when it reported nothing, so one function reads it, beside the count
+    /// that tells the two apart; every figure and line goes through that.
+    ///
+    /// Mutation check: read `t.cache_read_billed` in cacheTrafficTile -> red.
+    #[test]
+    fn the_billed_cache_read_is_read_only_beside_its_presence() {
+        let read = compact(&function_body("cacheReadTokens"));
+        let mentions = strip_js_comments(&script())
+            .matches("cache_read_billed")
+            .count();
+
+        assert!(
+            read.contains("num0(m.cache_read_present)>0?num0(m.cache_read_billed):null"),
+            "{read}"
+        );
+        assert!(string_array("QUERY_METRICS").contains(&"cache_read_billed".to_string()));
+        assert_eq!(mentions, 2, "the vocabulary entry and cacheReadTokens");
+    }
+
     /// The string entries of a `var <name> = [ ... ]` array literal in the
     /// dashboard script.
     fn string_array(name: &str) -> Vec<String> {

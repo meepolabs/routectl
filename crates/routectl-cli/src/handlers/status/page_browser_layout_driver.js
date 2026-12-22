@@ -38,6 +38,7 @@
     input_tokens: 2912345,
     output_tokens: 10234567,
     cache_read_billed: 1234567890,
+    cache_read_present: 316,
     cache_write_tokens: 23456789,
     cache_write_present: 316,
     ttft_avg_ms: 11634,

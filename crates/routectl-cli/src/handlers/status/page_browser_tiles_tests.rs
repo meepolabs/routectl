@@ -763,3 +763,230 @@ fn page_browser_tiles_requests_say_no_errors_only_after_a_success() {
         assert_eq!(seen["failing"], *failing, "{outcomes:?}: {seen:#}");
     }
 }
+
+/// One request of a cache window: its fresh input, cache read and cache write
+/// tokens, `None` where the provider reported no such count.
+type CacheTurn = (i64, Option<i64>, Option<i64>);
+
+/// The bucketed answer the Now tiles read, over a ledger holding one request
+/// an hour, oldest first, each reporting what its `CacheTurn` says.
+fn cache_series(turns: &[CacheTurn]) -> Value {
+    use crate::handlers::status::panel_fixtures::{FIXTURE_NOW_MS, fixture_config};
+    use crate::handlers::status::query::fixture::{Seed, query_answer, seed_ledger};
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let db_path = dir.path().join("usage.db");
+    let ids: Vec<String> = (0..turns.len()).map(|i| format!("turn-{i}")).collect();
+    let seeds: Vec<Seed<'_>> = ids
+        .iter()
+        .zip((1_i64..=6).rev())
+        .map(|(id, hours_ago)| {
+            (
+                id.as_str(),
+                hours_ago,
+                "fast",
+                Some("sonnet"),
+                Some("anthropic"),
+                None,
+                "ok",
+                None,
+            )
+        })
+        .collect();
+    assert_eq!(seeds.len(), turns.len(), "at most six turns");
+    seed_ledger(&db_path, &seeds, FIXTURE_NOW_MS);
+    {
+        let db = routectl_usage::open(&db_path).expect("open the fixture ledger");
+        for (id, (input, read, written)) in ids.iter().zip(turns) {
+            db.conn()
+                .execute(
+                    "UPDATE requests SET input_tokens = ?2, cache_read = ?3, \
+                     cache_write_tokens = ?4, cache_write_lifetimes = NULL \
+                     WHERE request_id = ?1",
+                    rusqlite::params![id, input, read, written],
+                )
+                .expect("set a turn's counts");
+        }
+    }
+    let body = json!({"window": "today", "group_by": "provider", "bucket": "hour"});
+    let panel = query_answer(
+        &db_path,
+        fixture_config(),
+        body.to_string().as_bytes(),
+        FIXTURE_NOW_MS,
+    )
+    .expect("the route takes the body");
+    assert!(panel.unavailable.is_none(), "the fixture read succeeds");
+    serde_json::to_value(panel).expect("the query panel serializes")
+}
+
+/// Both cache tiles as drawn for each window of `windows`, in order.
+fn cache_tiles(windows: &[&[CacheTurn]]) -> Vec<Value> {
+    let answers: Vec<Value> = windows.iter().map(|w| cache_series(w)).collect();
+    let set = format!("window.routectlCacheAnswers = {};", json!(answers));
+    let snippets: &'static [&'static str] =
+        Box::leak(vec![&*Box::leak(set.into_boxed_str()), TILES_DRIVER].into_boxed_slice());
+    let out = browser::run_scenario(&browser::Scenario {
+        name: "tiles-cache-reads",
+        hash: "now",
+        snippets,
+        budget_ms: TILES_BUDGET_MS,
+    })
+    .result;
+    let seen = out.as_array().expect("one observation per window").clone();
+    assert_eq!(seen.len(), windows.len(), "{out:#}");
+    seen
+}
+
+/// One window and what the two cache tiles say of it.
+struct CacheWindow {
+    name: &'static str,
+    turns: [CacheTurn; 2],
+    read: &'static str,
+    read_lines: usize,
+    traffic_note: &'static str,
+    hit: &'static str,
+    hit_note: &'static str,
+}
+
+const CACHE_WINDOWS: [CacheWindow; 6] = [
+    CacheWindow {
+        name: "written, no read reported",
+        turns: [(1_200, None, Some(120)), (1_200, None, Some(120))],
+        read: "-",
+        read_lines: 0,
+        traffic_note: "no cache read reported",
+        hit: "-",
+        hit_note: "no cache read reported",
+    },
+    CacheWindow {
+        name: "nothing reported",
+        turns: [(1_200, None, None), (1_200, None, None)],
+        read: "-",
+        read_lines: 0,
+        traffic_note: "no cache read reported",
+        hit: "-",
+        hit_note: "no cache read reported",
+    },
+    CacheWindow {
+        name: "written, zero read reported",
+        turns: [(1_200, Some(0), Some(120)), (1_200, Some(0), Some(120))],
+        read: "0",
+        read_lines: 1,
+        traffic_note: "0.0x read amplification",
+        hit: "0%",
+        hit_note: "no cache hits yet",
+    },
+    CacheWindow {
+        name: "zeros over no prompt tokens",
+        turns: [(0, Some(0), Some(0)), (0, Some(0), Some(0))],
+        read: "0",
+        read_lines: 1,
+        traffic_note: "nothing written to cache yet",
+        hit: "-",
+        hit_note: "",
+    },
+    CacheWindow {
+        name: "written and read",
+        turns: [(400, Some(400), Some(200)), (400, Some(400), Some(200))],
+        read: "800",
+        read_lines: 1,
+        traffic_note: "2.0x read amplification",
+        hit: "40%",
+        hit_note: "",
+    },
+    CacheWindow {
+        name: "read, no write reported",
+        turns: [(600, Some(400), None), (600, Some(400), None)],
+        read: "800",
+        read_lines: 1,
+        traffic_note: "no cache write reported",
+        hit: "40%",
+        hit_note: "",
+    },
+];
+
+/// A window whose provider reported no cache read has no read figure: a faint
+/// `-`, no read line, and a note saying so under both cache tiles, whatever
+/// was written. A reported zero is a measurement: it draws `0` and a line, and
+/// only then does Cache hit say "no cache hits yet".
+///
+/// Mutation checks: cacheTrafficTile reading `t.cache_read_billed` -> red (the
+/// first window reads "0"); its sparkline reading `m.cache_read_billed` -> red
+/// (a read line in the first window); cacheHitNote saying "no cache hits yet"
+/// for a null share -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_an_unreported_cache_read_is_no_value_and_a_zero_is_zero() {
+    let turns: Vec<&[CacheTurn]> = CACHE_WINDOWS.iter().map(|w| &w.turns[..]).collect();
+
+    let seen = cache_tiles(&turns);
+
+    for (window, tiles) in CACHE_WINDOWS.iter().zip(&seen) {
+        let name = window.name;
+        assert_eq!(tiles["read"]["text"], window.read, "{name}: {tiles:#}");
+        assert_eq!(
+            tiles["read"]["faint"],
+            matches!(window.read, "-" | "0"),
+            "{name}: {tiles:#}"
+        );
+        assert_eq!(
+            runs(&tiles["traffic_spark"], "a").len(),
+            window.read_lines,
+            "{name}: {tiles:#}"
+        );
+        assert_eq!(
+            tiles["traffic_note"], window.traffic_note,
+            "{name}: {tiles:#}"
+        );
+        assert_eq!(tiles["hit"]["text"], window.hit, "{name}: {tiles:#}");
+        assert_eq!(tiles["hit_note"], window.hit_note, "{name}: {tiles:#}");
+    }
+    let written = &seen[0];
+    assert_eq!(written["write"]["text"], "240", "{written:#}");
+    assert_eq!(
+        runs(&written["traffic_spark"], "b").len(),
+        1,
+        "positive control: the write line is drawn: {written:#}"
+    );
+}
+
+/// In a window where some hours reported a cache read and some did not, the
+/// read line breaks over the hours that did not and touches the baseline at
+/// the one that reported zero, beside a write line that stays whole. The hit
+/// line breaks at the same hours.
+///
+/// Mutation check: the sparkline reading `m.cache_read_billed` -> red (one
+/// unbroken line).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_unreported_cache_read_hours_break_the_read_line() {
+    let turns: [CacheTurn; 6] = [
+        (100, Some(800), Some(120)),
+        (100, Some(600), Some(120)),
+        (100, None, Some(120)),
+        (100, None, Some(120)),
+        (100, Some(0), Some(120)),
+        (100, Some(900), Some(120)),
+    ];
+
+    let seen = &cache_tiles(&[&turns])[0];
+
+    let write = runs(&seen["traffic_spark"], "b");
+    assert_eq!(write.len(), 1, "{seen:#}");
+    let hours = xs(&write[0]);
+    assert_eq!(
+        hours.len(),
+        turns.len(),
+        "one write point an hour: {seen:#}"
+    );
+    for (tile, spark) in [
+        ("traffic", &seen["traffic_spark"]),
+        ("hit", &seen["hit_spark"]),
+    ] {
+        let read = runs(spark, "a");
+        assert_eq!(read.len(), 2, "{tile}: {seen:#}");
+        assert_eq!(xs(&read[0]), hours[..2], "{tile}: {seen:#}");
+        assert_eq!(xs(&read[1]), hours[4..], "{tile}: {seen:#}");
+        assert_eq!(read[1][0].1, SPARK_BASELINE_Y, "{tile}: {seen:#}");
+    }
+}

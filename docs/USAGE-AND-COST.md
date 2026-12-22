@@ -190,7 +190,8 @@ read.
   rate, and a request that reported zero does.
 - To find where the rate is low, group by alias or by account.
 - On the dashboard, Now shows Cache hit and Cache traffic for the range, and Traffic has the Cache read,
-  Cache write and Cache hit columns for each row.
+  Cache write and Cache hit columns for each row. There too, `-` means not reported and `0` means a reported
+  zero. When no request in the range reported a cache read, Now says "no cache read reported".
 
 ## 5. Set a missing price, or refresh the prices
 
