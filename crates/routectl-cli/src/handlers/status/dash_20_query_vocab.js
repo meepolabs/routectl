@@ -40,14 +40,11 @@
     'throughput_tok_s',
     'ctx_avg',
     'ctx_peak',
-    'cache_hit_pct',
-    'cost_usd',
-    'equivalent_cost_usd'
+    'cache_hit_pct'
   ];
 
   // The metrics the server sends as an explicit null when no row could
-  // contribute to them (an average with no samples, a cost with no priced
-  // row). Every other metric is a count that is always present; a payload
+  // contribute to them (an average with no samples). Every other metric is a count that is always present; a payload
   // missing one, or carrying it as anything but a finite number, is malformed.
   // A test derives both halves from a serialized default `QueryMetrics`.
   var QUERY_NULLABLE_METRICS = [
@@ -64,9 +61,7 @@
     'throughput_tok_s',
     'ctx_avg',
     'ctx_peak',
-    'cache_hit_pct',
-    'cost_usd',
-    'equivalent_cost_usd'
+    'cache_hit_pct'
   ];
 
   // Fields whose value is a TOKEN, not a figure: carried through verbatim,
@@ -98,6 +93,29 @@
   var QUERY_COUNT_MAPS = [
     'errors_by_class'
   ];
+
+  // Fields whose value is a map of a credential source to its share of the
+  // set, always present (empty when no request has a source). Each share holds
+  // the amounts below, null when nothing was priced. The keys are open: a
+  // source with no name in CREDENTIAL_SOURCES is still read.
+  var QUERY_SOURCE_MAPS = [
+    'credential_sources'
+  ];
+
+  var SOURCE_AMOUNTS = [
+    'estimated_cost_usd'
+  ];
+
+  // The credential sources the page names, as [token, name], in the order an
+  // opened row lists them; a page.rs test pins the tokens to the server's.
+  var CREDENTIAL_SOURCES = [
+    ['managed_login', 'Managed login'],
+    ['configured_credential', 'Configured credential'],
+    ['client_provided', 'Client-provided'],
+    ['unknown', 'Unknown']
+  ];
+
+  var CONFIGURED_SOURCE = 'configured_credential';
 
   // What an alias group carries beside its label and metrics: its chain steps
   // and the two remainders, which together count every request of the group.
@@ -270,6 +288,7 @@
     QUERY_TOKENS.forEach(function (key) { out[key] = raw[key]; });
     QUERY_MISSING_PRICE_LISTS.forEach(function (key) { out[key] = raw[key]; });
     QUERY_COUNT_MAPS.forEach(function (key) { out[key] = raw[key]; });
+    QUERY_SOURCE_MAPS.forEach(function (key) { out[key] = raw[key]; });
     return out;
   }
 
@@ -378,13 +397,22 @@
     });
     var tokensOk = QUERY_TOKENS.every(function (key) { return typeof m[key] === 'string'; });
     var mapsOk = QUERY_COUNT_MAPS.every(function (key) { return isCountMap(m[key]); });
-    return metricsOk && tokensOk && mapsOk && QUERY_MISSING_PRICE_LISTS.every(function (key) {
+    var sourcesOk = QUERY_SOURCE_MAPS.every(function (key) { return isSourceMap(m[key]); });
+    return metricsOk && tokensOk && mapsOk && sourcesOk && QUERY_MISSING_PRICE_LISTS.every(function (key) {
       return Array.isArray(m[key]) && m[key].every(isMissingPriceShape);
     });
   }
 
   function isCountMap(v) {
     return isPlainObject(v) && Object.keys(v).every(function (k) { return isFiniteNumber(v[k]); });
+  }
+
+  function isSourceMap(v) {
+    return isPlainObject(v) && Object.keys(v).every(function (source) {
+      return isPlainObject(v[source]) && SOURCE_AMOUNTS.every(function (key) {
+        return isNullableNumberMember(v[source], key);
+      });
+    });
   }
 
   function isMissingPriceShape(p) {

@@ -1194,7 +1194,7 @@ fn row<'a>(out: &'a Value, label: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("a `{label}` row in {out:#}"))
 }
 
-use super::browser_tiles::{API_PRICE_NOTE, assert_cost_figure, cost_rows};
+use super::browser_tiles::{API_PRICE_NOTE, assert_cost_figure, cost_fields, cost_rows};
 
 /// `observe` with the API-price note handed to the driver, so it can count
 /// the times the card says it.
@@ -1213,15 +1213,15 @@ fn observe_costs(hash: &'static str, answer: Value, open: &[&str]) -> Value {
 }
 
 /// Each Traffic row draws its cost as one estimated figure in one cost
-/// column, by the same table of rows the Now tile is checked against: the
-/// priced cost plus the API-price value, starred when any of it is
-/// API-price value, a faint dash when nothing was priced or valued, and the
-/// gap on hover, never a word in place of the figure. The card says what the
+/// column, by the same table of rows the Now tile is checked against: every
+/// credential source's estimate added up, starred when any of it is from a
+/// source other than a configured credential, a faint dash when nothing was
+/// priced, and the gap on hover, never a word in place of the figure. The card says what the
 /// star means exactly once.
 ///
-/// Mutation checks: the cost column handed the old priced-only figure -> red
-/// (subscription only reads `-`); the star note drawn per starred row -> red
-/// (five notes); leftOutText dropped -> red (the unknown-lifetime title).
+/// Mutation checks: estimatedCost summing `cost_usd` and
+/// `equivalent_cost_usd` -> red (configured credential only); the star note
+/// drawn per starred row -> red; leftOutText dropped -> red (the unknown-lifetime title).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_cost_is_one_estimated_figure_per_row() {
@@ -1247,9 +1247,9 @@ fn page_browser_traffic_cost_is_one_estimated_figure_per_row() {
     }
 }
 
-/// With no API-price value on any row, the card does not explain a star it
-/// never draws. Positive control: the same table with one subscription row
-/// draws the note.
+/// With every row served by a configured credential, the card does not explain
+/// a star it never draws. Positive control: the same table with one
+/// managed-login row draws the note.
 ///
 /// Mutation check: trafficNotes always drawing the note -> red.
 #[test]
@@ -1274,25 +1274,25 @@ fn page_browser_traffic_the_star_note_shows_only_beside_a_star() {
     assert_eq!(starred["star_notes"], 1, "positive control: {starred:#}");
 }
 
-/// Sorting by cost orders by the figure shown: a row whose priced cost is
-/// the smallest but whose API-price value makes its figure the largest sorts
-/// last ascending and first descending, and a row with no figure sorts last
+/// Sorting by cost orders by the figure shown: a row whose configured
+/// credential's part is the smallest but whose managed login's part makes its
+/// figure the largest sorts last ascending and first descending, and a row with no figure sorts last
 /// both ways.
 ///
-/// Mutation check: the cost column's sort value back on `cost_usd` -> red
-/// (the starred row sorts first ascending).
+/// Mutation check: the cost column sorting by the configured credential's
+/// part alone -> red (the starred row sorts first ascending).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_sorting_by_cost_orders_by_the_shown_figure() {
-    let fields = |cost: Option<f64>, equivalent: Option<f64>| {
-        json!({
-            "cost_status": if equivalent.is_some() { "partial" } else { "priced" },
-            "cost_usd": cost,
-            "equivalent_cost_usd": equivalent,
-            "equivalent_status": if equivalent.is_some() { "complete" } else { "none" },
-            "missing_prices": [],
-            "missing_price_dimensions": [],
-        })
+    let fields = |configured: Option<f64>, managed: Option<f64>| {
+        cost_fields(
+            &[
+                ("configured_credential", configured),
+                ("managed_login", managed),
+            ],
+            &[],
+            0,
+        )
     };
     let mut set: Vec<(String, Value)> = (1..=14)
         .map(|n| (format!("model-{n:02}"), fields(Some(f64::from(n)), None)))
@@ -1370,10 +1370,9 @@ fn page_browser_traffic_unknown_lifetime_writes_are_named_on_the_cost_hover() {
     };
     let writes = |unknown_tokens: i64, missing: Value| {
         json!({
-            "cost_status": "subscription",
-            "cost_usd": null,
-            "equivalent_cost_usd": 3.5,
-            "equivalent_status": "partial",
+            "credential_sources": {
+                "managed_login": {"requests": 1, "estimated_cost_usd": 3.5}
+            },
             "cache_write_present": 1,
             "cache_write_tokens": 16_017,
             "cache_write_unknown_tokens": unknown_tokens,
@@ -1780,6 +1779,330 @@ fn page_browser_traffic_a_group_with_no_error_rate_sorts_last_both_ways() {
             .collect();
         assert_eq!(drawn, [&rated[..], &unrated[..]].concat(), "{dir}");
     }
+}
+
+/// One ledger row of the sourced fixture: the credential that served it, its
+/// provider, its model, its input tokens in millions and its age in days.
+type Sourced = (
+    crate::handlers::status::query::fixture::RowCredential<'static>,
+    &'static str,
+    &'static str,
+    i64,
+    i64,
+);
+
+mod sourced {
+    use crate::handlers::status::query::fixture::RowCredential;
+
+    /// The provider name every source is served under, and its model, priced
+    /// at a dollar per million input tokens.
+    pub(super) const PROVIDER: &str = "shared";
+    pub(super) const MODEL: &str = "sourced-model";
+    /// A second provider whose one model has no price.
+    pub(super) const UNPRICED_PROVIDER: &str = "unlisted";
+    pub(super) const UNPRICED_MODEL: &str = "unlisted-model";
+
+    pub(super) const LOGIN: RowCredential<'static> = RowCredential::Login("anthropic#work");
+    pub(super) const KEY: RowCredential<'static> = RowCredential::Key;
+    pub(super) const CLIENT: RowCredential<'static> = RowCredential::Client;
+    pub(super) const UNRECORDED: RowCredential<'static> = RowCredential::Unrecorded;
+}
+
+/// All four sources under one provider name, $31 in all, over a span the
+/// query reads in slices.
+pub(super) const FOUR_SOURCES: &[Sourced] = &[
+    (sourced::LOGIN, sourced::PROVIDER, sourced::MODEL, 1, 1),
+    (sourced::KEY, sourced::PROVIDER, sourced::MODEL, 2, 2),
+    (sourced::KEY, sourced::PROVIDER, sourced::MODEL, 16, 19),
+    (sourced::CLIENT, sourced::PROVIDER, sourced::MODEL, 4, 12),
+    (sourced::UNRECORDED, sourced::PROVIDER, sourced::MODEL, 8, 6),
+];
+
+/// The names the page gives the four sources, in its order, with their dollars
+/// in `FOUR_SOURCES`.
+const FOUR_SOURCE_LINES: [(&str, &str); 4] = [
+    ("Managed login", "$1.00"),
+    ("Configured credential", "$18.00"),
+    ("Client-provided", "$4.00"),
+    ("Unknown", "$8.00"),
+];
+
+/// The route's all-time answer by `group_by` over a ledger holding `rows`, in
+/// day-wide buckets when `is_bucketed`. Positive control: the read is sliced.
+pub(super) fn sourced_answer(rows: &[Sourced], group_by: &str, is_bucketed: bool) -> Value {
+    use crate::handlers::status::panel_fixtures::{FIXTURE_NOW_MS, fixture_config};
+    use crate::handlers::status::query::fixture::{LedgerRow, query_answer, seed_rows};
+    let mut config = fixture_config();
+    for (provider, model, usd) in [
+        (sourced::PROVIDER, sourced::MODEL, Some(1.0)),
+        (sourced::UNPRICED_PROVIDER, sourced::UNPRICED_MODEL, None),
+    ] {
+        config.providers.insert(
+            provider.to_owned(),
+            routectl_router::ProviderEntry::anthropic_api("env://ROUTECTL_PAGE_KEY_TEST"),
+        );
+        let mut entry = routectl_router::ModelEntry::new(provider, "up-sourced");
+        entry.pricing = usd.map(|usd| routectl_router::PricingConfig {
+            input_per_mtok: Some(usd),
+            ..Default::default()
+        });
+        config.models.insert(model.to_owned(), entry);
+    }
+    let ledger: Vec<LedgerRow<'_>> = rows
+        .iter()
+        .enumerate()
+        .map(
+            |(i, &(credential, provider, model, mtok, days))| LedgerRow {
+                id: format!("sourced-{i}"),
+                ts_ms: FIXTURE_NOW_MS - days * 86_400_000,
+                model,
+                upstream: "up-sourced",
+                provider,
+                kind: "anthropic-api",
+                credential,
+                outcome: "ok",
+                class: None,
+                tokens: (mtok * 1_000_000, 0, 0, 0),
+                latency_ms: 900,
+                ttfb_ms: 200,
+                session: None,
+            },
+        )
+        .collect();
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let db_path = dir.path().join("usage.db");
+    seed_rows(&db_path, &ledger);
+    let mut body = json!({"window": "all", "group_by": group_by});
+    if is_bucketed {
+        body["bucket"] = json!("day");
+    }
+    let panel = query_answer(
+        &db_path,
+        config,
+        body.to_string().as_bytes(),
+        FIXTURE_NOW_MS,
+    )
+    .expect("the route takes the body");
+    assert!(panel.unavailable.is_none(), "the fixture read succeeds");
+    let answer = serde_json::to_value(panel).expect("the query panel serializes");
+    let earliest = answer["data"]["earliest_ms"].as_i64().expect("an instant");
+    assert!(
+        FIXTURE_NOW_MS - earliest > SLICED_SPAN_MS,
+        "the read is sliced"
+    );
+    answer
+}
+
+/// `observe` for any grouping, every group of `answer` opened.
+fn observe_sources(group_by: &str, answer: &Value) -> Value {
+    let keys: Vec<String> = answer["data"]["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
+        .map(|g| id_key(g["label"].as_str().expect("a label")))
+        .collect();
+    let hash: &'static str =
+        Box::leak(format!("traffic?range=all&group={group_by}").into_boxed_str());
+    browser::run_scenario(&traffic_scenario(
+        "traffic-observe",
+        hash,
+        &[
+            ("routectlTrafficAnswers", json!({ group_by: answer })),
+            ("routectlTrafficOpen", json!(keys)),
+            ("routectlApiPriceNote", json!(API_PRICE_NOTE)),
+        ],
+    ))
+    .result
+}
+
+/// A dollar text as drawn (`$4.00`, a star allowed), in cents.
+fn cents(text: &str) -> i64 {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    assert!(text.starts_with('$') && text.contains('.'), "`{text}`");
+    digits.parse().expect("cents")
+}
+
+/// All four credential sources under one provider name are one starred $31
+/// figure under every grouping, each priced dollar in it once, and the opened
+/// rows list each source's part. By model, alias and provider the sources are
+/// one group, which lists all four in one fixed order; by seat each is a group
+/// of its own, and their figures and lines add up to the same.
+///
+/// Mutation checks: the star drawn for managed logins alone -> red (by seat);
+/// `unknown` left out of the sum -> red; costSourcesBlock left out of
+/// trafficRow -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping() {
+    for dim in routectl_usage::GroupDim::ALL {
+        let by = dim.as_str();
+        let answer = sourced_answer(FOUR_SOURCES, by, false);
+
+        let out = observe_sources(by, &answer);
+
+        let rows = out["rows"].as_array().expect("rows");
+        let total: i64 = rows
+            .iter()
+            .map(|r| cents(r["cost"]["shown"].as_str().expect("a figure")))
+            .sum();
+        assert_eq!(total, 3_100, "by {by}: {out:#}");
+        assert_eq!(out["star_notes"], 1, "by {by}: {out:#}");
+        let mut lines: std::collections::BTreeMap<String, i64> = Default::default();
+        for r in rows {
+            let label = r["label"].as_str().expect("a label");
+            let block = &out["details"][id_key(label)]["sources"];
+            let listed = if block.is_null() {
+                let shown = r["cost"]["shown"].as_str().expect("a figure");
+                rows_of(&[("Configured credential", shown)])
+            } else {
+                tally_rows(block)
+            };
+            let is_starred = listed
+                .iter()
+                .any(|(name, _)| name != "Configured credential");
+            assert_eq!(r["cost"]["star"], is_starred, "by {by}: {r:#}");
+            for (name, usd) in listed {
+                *lines.entry(name).or_default() += cents(&usd);
+            }
+        }
+        let want: std::collections::BTreeMap<String, i64> = FOUR_SOURCE_LINES
+            .iter()
+            .map(|(name, usd)| ((*name).to_owned(), cents(usd)))
+            .collect();
+        assert_eq!(lines, want, "by {by}: {out:#}");
+        if dim == routectl_usage::GroupDim::Seat {
+            let mut seats: Vec<(&str, &str)> = rows
+                .iter()
+                .map(|r| {
+                    let shown = r["cost"]["shown"].as_str().expect("a figure");
+                    (r["label"].as_str().expect("a label"), shown)
+                })
+                .collect();
+            seats.sort_unstable();
+            assert_eq!(
+                seats,
+                [
+                    ("#shared", "$18.00"),
+                    ("(client-provided)", "$4.00*"),
+                    ("(unattributed)", "$8.00*"),
+                    ("anthropic#work", "$1.00*"),
+                ],
+                "{out:#}"
+            );
+        } else {
+            assert_eq!(rows.len(), 1, "by {by}: {out:#}");
+            let label = rows[0]["label"].as_str().expect("a label");
+            let block = &out["details"][id_key(label)]["sources"];
+            assert_eq!(rows[0]["cost"]["shown"], "$31.00*", "by {by}: {out:#}");
+            assert_eq!(block["head"], "Cost by credential", "by {by}: {block:#}");
+            assert_eq!(tally_rows(block), rows_of(&FOUR_SOURCE_LINES), "by {by}");
+        }
+    }
+}
+
+/// Client-provided traffic is named in the opened row of the provider that
+/// served it when it has no price, with a dash for its dollars, and a provider
+/// that served nothing but its configured credential has no such block.
+///
+/// Mutation checks: costSourcesBlock listing priced sources alone -> red;
+/// drawing the block for a configured credential alone -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_an_unpriced_client_request_is_named_under_its_provider() {
+    use sourced::{CLIENT, KEY, MODEL, PROVIDER, UNPRICED_MODEL, UNPRICED_PROVIDER};
+    let answer = sourced_answer(
+        &[
+            (CLIENT, UNPRICED_PROVIDER, UNPRICED_MODEL, 4, 12),
+            (KEY, PROVIDER, MODEL, 2, 1),
+        ],
+        "provider",
+        false,
+    );
+
+    let out = observe_sources("provider", &answer);
+
+    let unpriced = row(&out, UNPRICED_PROVIDER);
+    assert_eq!(unpriced["cost"]["shown"], "-", "{unpriced:#}");
+    assert_eq!(unpriced["cost"]["faint"], true, "{unpriced:#}");
+    assert_eq!(
+        unpriced["cost"]["title"], "leaves out unlisted-model requests (no price)",
+        "{unpriced:#}"
+    );
+    assert_eq!(
+        tally_rows(&out["details"][id_key(UNPRICED_PROVIDER)]["sources"]),
+        rows_of(&[("Client-provided", "-")]),
+        "{out:#}"
+    );
+    assert_eq!(row(&out, PROVIDER)["cost"]["shown"], "$2.00", "{out:#}");
+    assert_eq!(
+        out["details"][id_key(PROVIDER)]["sources"],
+        Value::Null,
+        "{out:#}"
+    );
+    assert_eq!(out["star_notes"], 0, "{out:#}");
+}
+
+/// An opened row follows its sources from one poll to the next: a source the
+/// page has no name for is listed last under its own token, and once only the
+/// configured credential is left, the list, the star and the note are gone
+/// while the row stays open.
+///
+/// Mutation check: credentialSourceTokens dropping a token it has no name for
+/// -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_the_source_list_follows_the_next_answer() {
+    let configured = ("configured_credential", Some(2.0));
+    let with = |sources: &[(&str, Option<f64>)]| {
+        let mut answer = dense_with(&[("model-01", cost_fields(sources, &[], 0))]);
+        let groups = answer["data"]["groups"].as_array_mut().expect("groups");
+        groups.retain(|g| g["label"] == "model-01");
+        answer
+    };
+    let answers = [
+        with(&[("later_source", Some(16.0)), configured, ("unknown", None)]),
+        with(&[configured]),
+        with(&[configured, ("client_provided", Some(4.0))]),
+    ];
+
+    let out = browser::run_scenario(&traffic_scenario(
+        "traffic-sources-across-answers",
+        "traffic",
+        &[
+            ("routectlTrafficAnswers", json!({ "model": answers })),
+            ("routectlTrafficOpen", json!([id_key("model-01")])),
+        ],
+    ))
+    .result;
+
+    let seen = out.as_array().expect("one observation per answer");
+    assert_eq!(seen.len(), answers.len(), "{out:#}");
+    for obs in seen {
+        assert_eq!(obs["detail_shown"], true, "{out:#}");
+    }
+    assert_eq!(seen[0]["cost"]["shown"], "$18.00*", "{out:#}");
+    assert_eq!(
+        tally_rows(&seen[0]["sources"]),
+        rows_of(&[
+            ("Configured credential", "$2.00"),
+            ("Unknown", "-"),
+            ("later_source", "$16.00"),
+        ]),
+        "{out:#}"
+    );
+    assert_eq!(seen[0]["notes"], 1, "{out:#}");
+    assert_eq!(seen[1]["cost"]["name"], "$2.00", "{out:#}");
+    assert_eq!(seen[1]["sources"], Value::Null, "{out:#}");
+    assert_eq!(seen[1]["notes"], 0, "{out:#}");
+    assert_eq!(seen[2]["cost"]["shown"], "$6.00*", "{out:#}");
+    assert_eq!(
+        tally_rows(&seen[2]["sources"]),
+        rows_of(&[
+            ("Configured credential", "$2.00"),
+            ("Client-provided", "$4.00"),
+        ]),
+        "{out:#}"
+    );
 }
 
 /// The population each timing is read over is said once, on its own

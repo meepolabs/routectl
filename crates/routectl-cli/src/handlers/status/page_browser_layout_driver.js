@@ -47,7 +47,9 @@
     ctx_peak: 449412,
     ctx_avg: 162345,
     stream_count: 7311,
-    cost_usd: 1234.56
+    credential_sources: {
+      managed_login: { requests: 316, estimated_cost_usd: 1234.56 }
+    }
   };
 
   function widenMetrics(m) {

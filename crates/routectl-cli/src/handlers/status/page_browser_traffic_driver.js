@@ -3,7 +3,8 @@
 // Test-only snippet injected after page_browser_driver.js. A scenario that
 // needs a QUERY answer the populated fixtures do not hold reads it from
 // `window.routectlTrafficAnswers`, keyed by `group_by`, as the server built
-// it; every other answer is the harness's own. `window.routectlTrafficFail`
+// it (a list is answered in turn, its last entry repeating); every other
+// answer is the harness's own. `window.routectlTrafficFail`
 // fails the Traffic QUERY: `network` fails every one the way an unreachable
 // daemon does, `unavailable-after-first` answers every one after the first
 // with the ledger's `db_unavailable`.
@@ -16,6 +17,7 @@
   var served = window.routectlTrafficAnswers || {};
   var failMode = window.routectlTrafficFail || null;
   var trafficAnswers = 0;
+  var answersTo = {};
   var inner = window.fetch;
   window.fetch = function (input, init) {
     var url = new URL(String(input), location.href);
@@ -27,7 +29,11 @@
       if (body.bucket) { return resp; }
       trafficAnswers += 1;
       if (failMode === 'network') { throw new TypeError('Failed to fetch'); }
+      answersTo[body.group_by] = (answersTo[body.group_by] || 0) + 1;
       var answer = served[body.group_by];
+      if (Array.isArray(answer)) {
+        answer = answer[Math.min(answersTo[body.group_by], answer.length) - 1];
+      }
       if (failMode === 'unavailable-after-first' && trafficAnswers > 1) {
         return resp.json().then(function (json) {
           return jsonResponse({
@@ -172,10 +178,34 @@
       }),
       errors: tallyBlock(detail, '.traffic-errors'),
       ended: tallyBlock(detail, '.traffic-ended'),
+      sources: tallyBlock(detail, '.traffic-sources'),
       chain: blockLines(detail, '.traffic-chain'),
       prices: blockLines(detail, '.traffic-prices')
     };
   }
+
+  // The view after each entry of the list `routectlTrafficAnswers` serves for
+  // the model grouping, the first row of `routectlTrafficOpen` opened once.
+  d.scenario('traffic-sources-across-answers', function () {
+    var rowId = TABLE + '-' + window.routectlTrafficOpen[0];
+    var out = [];
+    function observe() {
+      var row = byId(rowId);
+      out.push({
+        cost: costFigureSeen(row.querySelector('.cost-fig')),
+        sources: detailOf(rowId).sources,
+        detail_shown: !byId(rowId + '-detail').hidden,
+        notes: document.querySelectorAll('#body-traffic .traffic-note').length
+      });
+    }
+    var step = tableShown().then(function () { return openRow(rowId); }).then(observe);
+    served.model.slice(1).forEach(function (_, i) {
+      step = step.then(function () {
+        return d.waitUntil('answer ' + (i + 2), function () { return answersTo.model >= i + 2; });
+      }).then(function () { return d.sleep(200); }).then(observe);
+    });
+    return step.then(function () { return out; });
+  });
 
   function openRow(rowId) {
     byId(rowId + '-toggle').click();

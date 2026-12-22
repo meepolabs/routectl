@@ -333,6 +333,17 @@
     }));
   });
 
+  // The tile and cards over `window.routectlCostAnswer`, a bucketed answer as
+  // the server built it.
+  d.scenario('tiles-cost-answer', function () {
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status/query') { return text; }
+      var panel = JSON.parse(text);
+      return panel.data && panel.data.series ? JSON.stringify(window.routectlCostAnswer) : text;
+    });
+    return d.waitUntil('the cost tile', costTile).then(costObservation);
+  });
+
   // The series answer reports no request in the window, and the ledger's
   // first request at `earliestMs` (null: the ledger holds none).
   function emptyWindow(earliestMs) {

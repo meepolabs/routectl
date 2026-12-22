@@ -627,6 +627,7 @@ mod tests {
             "QUERY_TOKENS",
             "QUERY_MISSING_PRICE_LISTS",
             "QUERY_COUNT_MAPS",
+            "QUERY_SOURCE_MAPS",
         ] {
             let tokens = string_array(name);
             assert!(
@@ -774,18 +775,19 @@ mod tests {
         assert_eq!(page_nullable, server_nullable);
     }
 
-    /// The `[token, label]` pairs of the page's `GROUP_BYS`, tokens only, in
-    /// declaration order. One pair per line, as the page writes it.
-    fn group_by_tokens() -> Vec<String> {
+    /// The `[token, label]` pairs of the page's `var <name> = [ ... ]` list,
+    /// tokens only, in declaration order. One pair per line, as the page
+    /// writes it.
+    fn pair_tokens(name: &str) -> Vec<String> {
         let script = script();
-        let needle = "var GROUP_BYS = [";
+        let needle = format!("var {name} = [");
         let start = script
-            .find(needle)
-            .expect("dashboard JS declares `var GROUP_BYS = [`")
+            .find(&needle)
+            .unwrap_or_else(|| panic!("dashboard JS declares `{needle}`"))
             + needle.len();
         let end = script[start..]
             .find("\n  ];")
-            .expect("GROUP_BYS literal is closed")
+            .unwrap_or_else(|| panic!("{name} literal is closed"))
             + start;
         script[start..end]
             .lines()
@@ -796,7 +798,7 @@ mod tests {
                     .trim_end_matches(',')
                     .strip_prefix('[')
                     .and_then(|rest| rest.strip_suffix(']'))
-                    .unwrap_or_else(|| panic!("GROUP_BYS line `{line}` is not one pair"));
+                    .unwrap_or_else(|| panic!("{name} line `{line}` is not one pair"));
                 let token = pair.split(',').next().unwrap_or_default();
                 token.trim().trim_matches('\'').to_string()
             })
@@ -816,7 +818,7 @@ mod tests {
             .map(|dim| dim.as_str().to_string())
             .collect();
 
-        let page = group_by_tokens();
+        let page = pair_tokens("GROUP_BYS");
 
         assert_eq!(page, server);
     }
@@ -912,6 +914,65 @@ mod tests {
         assert!(
             function_body("trafficRow").contains("endedEarlyBlock(m)"),
             "the opened row draws the block"
+        );
+    }
+
+    /// The amounts the page reads from a credential source's entry are fields
+    /// the server sends, null when nothing was priced.
+    ///
+    /// Mutation check: spell `'estimated_cost'` in SOURCE_AMOUNTS -> red.
+    #[test]
+    fn the_source_amounts_are_nullable_dto_fields() {
+        let entry = serde_json::to_value(routectl_usage::SourceUsage::default())
+            .expect("SourceUsage serializes");
+
+        let amounts = string_array("SOURCE_AMOUNTS");
+
+        assert!(!amounts.is_empty());
+        for amount in &amounts {
+            assert_eq!(
+                entry.get(amount),
+                Some(&serde_json::Value::Null),
+                "{amount}"
+            );
+        }
+    }
+
+    /// The credential sources the page names are the server's tokens.
+    ///
+    /// Mutation check: spell `'client-provided'` in CREDENTIAL_SOURCES -> red.
+    #[test]
+    fn the_named_credential_sources_are_the_server_tokens() {
+        use routectl_usage::CredentialSource;
+        let server = [
+            CredentialSource::ManagedLogin,
+            CredentialSource::ConfiguredCredential,
+            CredentialSource::ClientProvided,
+            CredentialSource::Unknown,
+        ]
+        .map(CredentialSource::as_str);
+
+        assert_eq!(pair_tokens("CREDENTIAL_SOURCES"), server);
+        assert!(script().contains(&format!(
+            "var CONFIGURED_SOURCE = '{}';",
+            CredentialSource::ConfiguredCredential.as_str()
+        )));
+    }
+
+    /// The page's one cost figure is read from the credential sources, and
+    /// nothing on the page reads either single-channel amount of the wire.
+    ///
+    /// Mutation check: add `m.cost_usd` in estimatedCost -> red.
+    #[test]
+    fn the_cost_figure_reads_the_credential_sources_alone() {
+        let figure = function_body("estimatedCost");
+        let code = strip_js_comments(&script());
+
+        assert!(figure.contains("m.credential_sources"), "{figure}");
+        assert!(code.contains("estimated_cost_usd"), "positive control");
+        assert!(
+            !code.replace("estimated_cost_usd", "").contains("cost_usd"),
+            "the page reads a single-channel amount"
         );
     }
 
@@ -1574,7 +1635,7 @@ mod tests {
                 .map(|shape| serde_json::from_str(shape).expect("QUERY_SHAPES entry is JSON"))
                 .collect();
         let windows = string_array("WINDOWS");
-        let groups = group_by_tokens();
+        let groups = pair_tokens("GROUP_BYS");
         let mut checked = 0;
         for def in query_source_defs() {
             let call = def

@@ -202,13 +202,12 @@ pub(super) struct CostRow {
     pub(super) title: Option<&'static str>,
 }
 
-/// A metric set's cost fields: priced cost, API-price value and its status,
-/// the missing prices and the written tokens of unknown lifetime.
-fn cost_fields(
-    status: &str,
-    cost: Option<f64>,
-    equivalent: Option<f64>,
-    equivalent_status: &str,
+/// A metric set's cost fields: each credential source's estimate, the missing
+/// prices and the written tokens of unknown lifetime. The two single-channel
+/// amounts of the wire hold figures no row shows, so a view reading either
+/// draws a wrong one.
+pub(super) fn cost_fields(
+    sources: &[(&str, Option<f64>)],
     missing: &[(&str, &str, Option<&str>)],
     unknown_tokens: i64,
 ) -> Value {
@@ -224,21 +223,29 @@ fn cost_fields(
         .collect();
     dims.sort_unstable();
     dims.dedup();
+    let sources: serde_json::Map<String, Value> = sources
+        .iter()
+        .map(|(source, usd)| {
+            let entry = json!({"requests": 1, "estimated_cost_usd": usd});
+            ((*source).to_owned(), entry)
+        })
+        .collect();
     json!({
-        "cost_status": status,
-        "cost_usd": cost,
-        "equivalent_cost_usd": equivalent,
-        "equivalent_status": equivalent_status,
+        "credential_sources": sources,
+        "cost_usd": 7000.0,
+        "equivalent_cost_usd": 900.0,
         "missing_prices": missing,
         "missing_price_dimensions": dims,
         "cache_write_unknown_tokens": unknown_tokens,
     })
 }
 
-/// The estimated-cost rows: priced only, subscription only, the two summed,
-/// subscription traffic whose cache writes of unknown lifetime have no
-/// price, subscription traffic beside requests with no price at all, and
-/// nothing priced or valued.
+/// The estimated-cost rows: each source alone and mixed, a source the page
+/// has no name for, a source whose requests cost
+/// nothing, managed-login traffic whose cache writes of unknown
+/// lifetime have no price or that sits beside requests with no price at all,
+/// a client-provided request with no price beside a priced one, and nothing
+/// priced.
 pub(super) fn cost_rows() -> Vec<CostRow> {
     let unknown = crate::commands::usage::UNKNOWN_LIFETIME_LABEL;
     let passthrough = [(
@@ -246,41 +253,80 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
         "input",
         Some("models.pt-codex-sol.pricing.input_per_mtok"),
     )];
+    let priced = |name, sources: &[(&str, Option<f64>)], shown, star, spoken| CostRow {
+        name,
+        metrics: cost_fields(sources, &[], 0),
+        shown,
+        star,
+        faint: false,
+        spoken,
+        title: None,
+    };
     vec![
+        priced(
+            "configured credential only",
+            &[("configured_credential", Some(12.5))],
+            "$12.50",
+            false,
+            "$12.50",
+        ),
+        priced(
+            "managed login only",
+            &[("managed_login", Some(40.25))],
+            "$40.25*",
+            true,
+            "$40.25 at API prices",
+        ),
+        priced(
+            "client-provided only",
+            &[("client_provided", Some(4.0))],
+            "$4.00*",
+            true,
+            "$4.00 at API prices",
+        ),
+        priced(
+            "unknown only",
+            &[("unknown", Some(8.0))],
+            "$8.00*",
+            true,
+            "$8.00 at API prices",
+        ),
+        priced(
+            "every source",
+            &[
+                ("managed_login", Some(1.0)),
+                ("configured_credential", Some(18.0)),
+                ("client_provided", Some(4.0)),
+                ("unknown", Some(8.0)),
+            ],
+            "$31.00*",
+            true,
+            "$31.00 at API prices",
+        ),
+        priced(
+            "a source the page has no name for",
+            &[
+                ("configured_credential", Some(2.0)),
+                ("later_source", Some(16.0)),
+            ],
+            "$18.00*",
+            true,
+            "$18.00 at API prices",
+        ),
+        priced(
+            "a client-provided request that used nothing",
+            &[
+                ("configured_credential", Some(3.0)),
+                ("client_provided", Some(0.0)),
+            ],
+            "$3.00",
+            false,
+            "$3.00",
+        ),
         CostRow {
-            name: "priced only",
-            metrics: cost_fields("priced", Some(12.5), None, "none", &[], 0),
-            shown: "$12.50",
-            star: false,
-            faint: false,
-            spoken: "$12.50",
-            title: None,
-        },
-        CostRow {
-            name: "subscription only",
-            metrics: cost_fields("subscription", None, Some(40.25), "complete", &[], 0),
-            shown: "$40.25*",
-            star: true,
-            faint: false,
-            spoken: "$40.25 at API prices",
-            title: None,
-        },
-        CostRow {
-            name: "mixed",
-            metrics: cost_fields("partial", Some(2.5), Some(40.25), "complete", &[], 0),
-            shown: "$42.75*",
-            star: true,
-            faint: false,
-            spoken: "$42.75 at API prices",
-            title: None,
-        },
-        CostRow {
-            name: "subscription with unknown-lifetime writes",
+            name: "managed login with unknown-lifetime writes",
             metrics: cost_fields(
-                "subscription",
-                None,
-                Some(617.54),
-                "partial",
+                &[("managed_login", Some(617.54))],
                 &[("opus", unknown, None)],
                 501_100,
             ),
@@ -292,8 +338,8 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
             title: Some("leaves out 501.1K cache-write tokens of unknown lifetime (no price)"),
         },
         CostRow {
-            name: "subscription with unpriced requests",
-            metrics: cost_fields("partial", None, Some(13.21), "complete", &passthrough, 0),
+            name: "managed login with unpriced requests",
+            metrics: cost_fields(&[("managed_login", Some(13.21))], &passthrough, 0),
             shown: "$13.21*",
             star: true,
             faint: false,
@@ -301,8 +347,24 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
             title: Some("leaves out pt-codex-sol requests (no price)"),
         },
         CostRow {
-            name: "nothing valued",
-            metrics: cost_fields("unpriced", None, None, "none", &passthrough, 0),
+            name: "configured credential beside an unpriced client-provided one",
+            metrics: cost_fields(
+                &[
+                    ("configured_credential", Some(2.5)),
+                    ("client_provided", None),
+                ],
+                &passthrough,
+                0,
+            ),
+            shown: "$2.50",
+            star: false,
+            faint: false,
+            spoken: "$2.50 (leaves out pt-codex-sol requests (no price))",
+            title: Some("leaves out pt-codex-sol requests (no price)"),
+        },
+        CostRow {
+            name: "nothing priced",
+            metrics: cost_fields(&[("managed_login", None)], &passthrough, 0),
             shown: "-",
             star: false,
             faint: true,
@@ -359,16 +421,17 @@ pub(super) fn cost_scenario(
 }
 
 /// Now draws every cost as one estimated figure, on the tile and on each
-/// provider card alike: the priced cost plus the API-price value, starred
-/// when any of it is API-price value, a faint dash when nothing was priced
-/// or valued, and what it leaves out for want of a price on hover and in
-/// the spoken name, never as a word in its place. The tile's note says what
+/// provider card alike: every credential source's estimate added up, starred
+/// when any of it is from a source other than a configured credential, a
+/// faint dash when nothing was priced, and what it leaves out for want of a
+/// price on hover and in the spoken name, never as a word in its place. The tile's note says what
 /// the star means, and Now says it exactly once whenever a star is drawn.
 ///
-/// Mutation checks: estimatedCost returning the priced cost alone -> red
-/// (subscription only reads `-`); the star dropped -> red (mixed); the hover
+/// Mutation checks: estimatedCost summing `cost_usd` and
+/// `equivalent_cost_usd` -> red (configured credential only); the star drawn
+/// for managed logins alone -> red (client-provided only); the hover
 /// title dropped -> red (unknown-lifetime row); the API-price note left on
-/// the tile when nothing is starred -> red (priced only counts one note).
+/// the tile when nothing is starred -> red (the first row counts one note).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
@@ -405,6 +468,46 @@ fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
             );
         }
     }
+}
+
+/// Now over a ledger holding all four credential sources under one provider
+/// name, read by the route in day-wide buckets: the tile and the provider's
+/// card each hold every priced dollar once, with one star explained once.
+///
+/// Mutation check: the star drawn for managed logins alone, or `unknown` left
+/// out of the sum -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_cost_holds_every_credential_source_once() {
+    let answer = super::browser_traffic::sourced_answer(
+        super::browser_traffic::FOUR_SOURCES,
+        "provider",
+        true,
+    );
+    let set = format!(
+        "window.routectlCostAnswer = {answer};\nwindow.routectlApiPriceNote = {};",
+        json!(API_PRICE_NOTE)
+    );
+    let snippets: &'static [&'static str] =
+        Box::leak(vec![&*Box::leak(set.into_boxed_str()), TILES_DRIVER].into_boxed_slice());
+
+    let out = browser::run_scenario(&browser::Scenario {
+        name: "tiles-cost-answer",
+        hash: "now?range=all",
+        snippets,
+        budget_ms: TILES_BUDGET_MS,
+    })
+    .result;
+
+    assert_eq!(out["tile"]["shown"], "$31.00*", "{out:#}");
+    let cards: Vec<&Value> = out["cards"]
+        .as_array()
+        .expect("cards")
+        .iter()
+        .map(|card| &card["cost"]["shown"])
+        .collect();
+    assert_eq!(cards, ["$31.00*", "$31.00*"], "all, then the one provider");
+    assert_eq!(out["star_notes"], 1, "{out:#}");
 }
 
 /// With nothing ever routed (the series answer's `earliest_ms` null), Now

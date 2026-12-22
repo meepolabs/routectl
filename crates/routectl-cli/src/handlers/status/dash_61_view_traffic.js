@@ -143,7 +143,7 @@
     ], {
       pairs: trafficPairs(m),
       blocks: [errorClassBlock(m), endedEarlyBlock(m), aliasChainBlock(g),
-        missingPriceBlock(trafficMissingPrices(m))]
+        costSourcesBlock(m), missingPriceBlock(trafficMissingPrices(m))]
     });
   }
 
@@ -249,6 +249,36 @@
       tally.appendChild(tallyRow(kind[0], countCell(humanCount(kind[1]))));
     });
     return { label: 'Ended early', node: tally, cls: 'traffic-ended' };
+  }
+
+  // The cost's dollars by the credential each request was served with, one row
+  // per source present, `-` for one with no price; null when a configured
+  // credential served everything, as the Cost column then says it all.
+  function costSourcesBlock(m) {
+    var sources = m.credential_sources;
+    var tokens = credentialSourceTokens(sources);
+    if (tokens.every(function (token) { return token === CONFIGURED_SOURCE; })) { return null; }
+    var tally = tallyList();
+    tokens.forEach(function (token) {
+      var dollars = dollarFigure(sources[token].estimated_cost_usd);
+      dollars.classList.add('traffic-tally-value', 'traffic-tally-count');
+      tally.appendChild(tallyRow(credentialSourceName(token), dollars));
+    });
+    return { label: 'Cost by credential', node: tally, cls: 'traffic-sources' };
+  }
+
+  // The sources present, the named ones in their listed order, then any other
+  // in the server's.
+  function credentialSourceTokens(sources) {
+    var named = CREDENTIAL_SOURCES.map(function (pair) { return pair[0]; });
+    var present = Object.keys(sources);
+    return named.filter(function (token) { return present.indexOf(token) >= 0; })
+      .concat(present.filter(function (token) { return named.indexOf(token) < 0; }));
+  }
+
+  function credentialSourceName(token) {
+    var pair = CREDENTIAL_SOURCES.filter(function (p) { return p[0] === token; })[0];
+    return pair ? pair[1] : token;
   }
 
   // Rows of a name and its value, the names in one column and the values

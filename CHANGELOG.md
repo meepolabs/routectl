@@ -73,6 +73,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   a cache read, Cache traffic's Read figure is `-` instead of `0`, its line has a gap instead of a zero, and
   the lines under Cache traffic and Cache hit say "no cache read reported". They used to read "0.0x read
   amplification" after a cache write, and "no cache hits yet". A reported zero still reads `0`.
+- **The dashboard's cost counts every priced request once, and shows which credential served it.** The one
+  estimated figure on Now, Accounts and Traffic is now the sum of `credential_sources` in `/status/query`, and
+  requests served with a client's own credential, or whose credential was not recorded, now carry the
+  `* at API prices` mark, as managed logins already did. Usage recorded by older versions can gain the mark. An
+  opened Traffic row lists the dollars under "Cost by credential", with `-` for a credential whose requests have
+  no price; a row served by configured credentials alone has no list.
 - **Concurrent status reads no longer reverse the needs-attention list.** When two `/status` or
   `/status/attention` reads observe the daemon in one order and finish in the other, the older observation no
   longer rewrites the remembered history: an item is not marked recovered before it was first seen, and its

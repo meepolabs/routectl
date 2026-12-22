@@ -271,8 +271,16 @@ banner, no retry signal -- silently mislabeled data.
   first model's row shows no sentence about unknown-lifetime tokens. The
   Now Est. cost tile, each provider card and each Accounts `Cost` cell
   read the same way, with `* at API prices` once per view (on Now, under
-  the tile; on Accounts, under the pools). Sort Traffic by cost: a row
-  whose total is larger sorts after one whose priced cost alone is larger.
+  the tile; on Accounts, under the pools). The star shows when any of the
+  dollars came from a managed login, a client-provided credential or an
+  unknown source; a configured credential's alone have none, and are still
+  an estimate. Forward a client's own credential through a provider: the
+  provider's opened Traffic row lists `Client-provided` under `Cost by
+  credential`, with its dollars, or `-` when it has no price, and one line for
+  each other source present; the lines add up to the Cost cell. A row served
+  by configured credentials alone has no such block. Sort Traffic by cost: a
+  row whose total is larger sorts after one whose configured credential's
+  part alone is larger.
   Open `#traffic?sort=traffic-groups.equivalent.desc`: the address becomes
   `sort=traffic-groups.cost.desc` and the table is sorted by cost. Check
   the star and the faint dash at 4.5:1 in both themes.

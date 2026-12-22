@@ -27,12 +27,15 @@ const AGGREGATE_FIELD_LIST: &str = "AGGREGATE_FIELDS";
 
 /// The query vocabulary lists, each pinned to the server's serialization by
 /// its own drift test (`dashboard_metric_tokens_are_in_the_query_vocabulary`,
-/// `missing_price_entry_fields_are_the_dto_fields` and the alias step weld).
+/// `missing_price_entry_fields_are_the_dto_fields`,
+/// `the_source_amounts_are_nullable_dto_fields` and the alias step weld).
 const QUERY_FIELD_LISTS: &[&str] = &[
     "QUERY_METRICS",
     "QUERY_TOKENS",
     "QUERY_MISSING_PRICE_LISTS",
     "QUERY_COUNT_MAPS",
+    "QUERY_SOURCE_MAPS",
+    "SOURCE_AMOUNTS",
     "MISSING_PRICE_TEXT",
     "MISSING_PRICE_NULLABLE_TEXT",
     "ALIAS_GROUP_LISTS",

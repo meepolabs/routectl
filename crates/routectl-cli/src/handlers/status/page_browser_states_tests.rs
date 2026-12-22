@@ -565,12 +565,13 @@ fn page_browser_a_selection_changed_on_another_view_resets_its_query() {
 }
 
 /// A query payload missing a required metric, with a malformed series
-/// bucket, without `earliest_ms`, or with a missing-price entry that names no
-/// model, puts an error card in the section that reads it; the populated
+/// bucket, without `earliest_ms`, with a credential source that carries no
+/// amount, or with a missing-price entry that names no model, puts an error card in the section that reads it; the populated
 /// payload before it rendered figures and no error card.
 ///
 /// Mutation check: make isMetricsShape return true for any object -> red
-/// (every row renders zeros instead of the card).
+/// (every row renders zeros instead of the card); make isSourceMap return true
+/// -> red (the source row).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_malformed_query_payload_is_an_error_never_a_zero() {
@@ -579,6 +580,7 @@ fn page_browser_a_malformed_query_payload_is_an_error_never_a_zero() {
         ("states-query-group-missing-a-metric", "traffic"),
         ("states-query-malformed-series-bucket", "now"),
         ("states-query-missing-earliest-ms", "traffic"),
+        ("states-query-source-without-an-amount", "traffic"),
         ("states-query-missing-price-without-model", "traffic"),
     ];
     for (name, hash) in rows {

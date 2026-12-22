@@ -823,9 +823,10 @@ fn page_browser_accounts_a_payload_not_grouped_by_seat_is_never_read_as_traffic(
 /// by the same table of rows the Now tile is checked against, and the view
 /// says what the star means once, only while a line carries it.
 ///
-/// Mutation checks: acctCostNode handed the priced cost alone -> red
-/// (subscription only reads `-`); acctApiPriceNote drawn unconditionally ->
-/// red (priced only counts one note).
+/// Mutation checks: estimatedCost summing `cost_usd` and
+/// `equivalent_cost_usd` -> red (configured credential only);
+/// acctApiPriceNote drawn unconditionally -> red (the first row counts one
+/// note).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_traffic_cost_is_one_estimated_figure() {
@@ -836,7 +837,7 @@ fn page_browser_accounts_traffic_cost_is_one_estimated_figure() {
         "accounts-traffic-cost-rows",
         "accounts",
         ACCOUNTS_DRIVER,
-        ACCOUNTS_BUDGET_MS * 2,
+        ACCOUNTS_BUDGET_MS * 3,
     );
 
     let seen = out.as_array().expect("one observation per row");
@@ -848,8 +849,8 @@ fn page_browser_accounts_traffic_cost_is_one_estimated_figure() {
     }
 }
 
-/// A priced API-key line keeps its dollar figure with no star, beside a
-/// subscription seat's starred one.
+/// A configured credential's line keeps its dollar figure with no star,
+/// beside a managed login's starred one.
 ///
 /// Mutation check: drop the `$` mark in estimatedCostFigure -> red.
 #[test]

@@ -438,21 +438,20 @@
   }
 
   // The seat answer gains a decoy group keyed `CODEX` (configured: `codex`);
-  // the served API-key group is priced and the compat one partial; the
-  // labeled seat's group is subscription traffic with an API-price
-  // equivalent. The retired login's group stays as served.
+  // the served API-key and compat groups are priced configured-credential
+  // traffic and the labeled seat's is a managed login's. The retired login's
+  // group stays as served.
   d.scenario('accounts-traffic', function () {
     rewriteSeatAnswers(function (data) {
       setMetrics(data, 'anthropic#a', {
-        cost_status: 'subscription', cost_usd: null, equivalent_cost_usd: 1.234,
-        equivalent_status: 'complete'
+        credential_sources: { managed_login: { requests: 1, estimated_cost_usd: 1.234 } }
       });
       data.groups.push(seatGroup(data, 'CODEX', { requests: 777 }));
       setMetrics(data, '#anthropic', {
-        cost_status: 'priced', cost_usd: 0.5, equivalent_cost_usd: null
+        credential_sources: { configured_credential: { requests: 1, estimated_cost_usd: 0.5 } }
       });
       setMetrics(data, '#compat', {
-        cost_status: 'partial', cost_usd: 0.25, equivalent_cost_usd: null
+        credential_sources: { configured_credential: { requests: 1, estimated_cost_usd: 0.25 } }
       });
     });
     return trafficSettled(SEAT_TRAFFIC).then(function () {

@@ -1,11 +1,12 @@
   // ---- shared:cost -----------------------------------------------------
 
   // Every view draws a metric set's cost as ONE estimated dollar figure: the
-  // priced cost plus the API-price value of its subscription requests. The
-  // wire keeps the two apart (`cost_usd`, `equivalent_cost_usd`); only the
-  // page adds them. A figure holding any API-price value carries a star that
-  // its view explains once (API_PRICE_NOTE). Usage with no price is left out
-  // of the figure, and the figure's hover names it.
+  // sum of its credential sources' estimates, which hold every priced dollar
+  // once. A figure with dollars from any source but a configured credential
+  // carries a star that its view explains once (API_PRICE_NOTE). A source
+  // names the credential a request was served with, never who paid for it, so
+  // a figure with no star is still an estimate. Usage with no price is left
+  // out of the figure, and the figure's hover names it.
 
   var API_PRICE_STAR = '*';
   var API_PRICE_NOTE = API_PRICE_STAR + ' at API prices';
@@ -15,23 +16,28 @@
   // it to the server's label.
   var UNKNOWN_LIFETIME_DIMENSION = 'cache write (unknown lifetime)';
 
-  // The figure's dollars (null when nothing was priced or valued) and whether
-  // any of them are API-price value.
+  // The figure's dollars (null when nothing was priced) and whether it carries
+  // the star. Every source counts, one this page has no name for included.
   function estimatedCost(m) {
-    var priced = isFiniteNumber(m.cost_usd) ? m.cost_usd : null;
-    var valued = isFiniteNumber(m.equivalent_cost_usd) ? m.equivalent_cost_usd : null;
-    if (priced === null && valued === null) { return { usd: null, atApiPrices: false }; }
-    return { usd: (priced || 0) + (valued || 0), atApiPrices: valued !== null };
+    var usd = null;
+    var isStarred = false;
+    Object.keys(m.credential_sources).forEach(function (source) {
+      var part = m.credential_sources[source].estimated_cost_usd;
+      if (part === null) { return; }
+      usd = (usd || 0) + part;
+      if (part > 0 && source !== CONFIGURED_SOURCE) { isStarred = true; }
+    });
+    return { usd: usd, atApiPrices: isStarred };
   }
 
-  // The figure as drawn: a faint dash for nothing, the star beside API-price
-  // value, and what it leaves out as its title and as visually hidden text,
+  // The figure as drawn: a faint dash for nothing, the star when it has one,
+  // and what it leaves out as its title and as visually hidden text,
   // so the reason reaches a keyboard and a screen reader too. The hidden
   // text needs a positioned ancestor inside a scrolling table, or it widens
   // the page.
   function estimatedCostFigure(m) {
     var est = estimatedCost(m);
-    var fig = figure(money(est.usd), null, est.usd === null ? null : '$');
+    var fig = dollarFigure(est.usd);
     fig.classList.add('cost-fig');
     if (est.atApiPrices) {
       var star = document.createElement('span');
@@ -47,6 +53,10 @@
       fig.appendChild(srOnlyText(' (' + gap + ')'));
     }
     return fig;
+  }
+
+  function dollarFigure(usd) {
+    return figure(money(usd), null, usd === null ? null : '$');
   }
 
   // What the figure leaves out for want of a price, or null: written cache
