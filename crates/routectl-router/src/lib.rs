@@ -42,7 +42,6 @@ pub(crate) mod field_verdict;
 pub(crate) mod field_verdict_value;
 pub(crate) mod fingerprint;
 pub(crate) mod glob;
-pub(crate) mod k_estimator;
 #[cfg(test)]
 #[path = "key_literal_scan_tests.rs"]
 pub(crate) mod key_literal_scan;
@@ -145,11 +144,6 @@ pub use field_canary::CanaryOutcome;
 pub use field_capability::capability_key_is_field_verdict;
 pub use field_verdict_value::VerdictValue;
 pub use glob::{AliasPattern, PrefixIndex};
-pub use k_estimator::{
-    Confidence, EstimateSource, K_SESSION_CAPACITY, KEstimate, KEstimator, KQuery, KSessionKey,
-    KSessionStore, KSessionWindow, LedgerBackedK, LedgerReader, LedgerSampleRow, Sample,
-    rebuild_into,
-};
 pub use learned_capability::{
     BoundaryCut, BoundaryReceipt, BoundarySettlement, GenerationOutcome, LearnKey,
     LearnedCapabilityRegistry, LearnedRegistryEntry, NegativeEvidence, NegativeState,

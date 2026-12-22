@@ -1,9 +1,9 @@
 //! In-memory per-lane evidence store for the token-estimate correction.
 //!
 //! One bounded ring of recent ratio samples per lane, behind a single mutex.
-//! Deliberately NOT the bounded-LRU shape the cache-reuse tracker uses: that
-//! keyspace is inbound-session-keyed and therefore client-driven and
-//! unbounded, whereas a lane is `(provider_kind, wire upstream)`.
+//! Deliberately NOT the bounded-LRU shape [`crate::seat_pool::StickyPins`]
+//! uses: that keyspace is inbound-session-keyed and therefore client-driven
+//! and unbounded, whereas a lane is `(provider_kind, wire upstream)`.
 //!
 //! # The carry-over contract
 //!

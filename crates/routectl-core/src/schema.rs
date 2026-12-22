@@ -664,12 +664,10 @@ pub struct RoutectlInternal {
     ///
     /// This is the CANONICAL inbound session identity: both the usage
     /// ledger's `UsageRecord.session_id` column (`build_usage_draft` reads
-    /// this field directly) and the K-estimator's per-session sample store
-    /// (`record_k_sample`) key on this SAME value. A session identified
-    /// only via a body fallback (no header) therefore still gets a durable
-    /// ledger row and survives a K-store rebuild after a restart -- there
-    /// is no separate, header-only derivation to drift out of sync with
-    /// this one.
+    /// this field directly) and the router's sticky pin key on this SAME
+    /// value. A session identified only via a body fallback (no header)
+    /// therefore still gets a durable ledger row -- there is no separate,
+    /// header-only derivation to drift out of sync with this one.
     ///
     /// CAVEAT for every consumer: the field carries NO provenance, and not
     /// every source means the same thing. A header-derived key is a real

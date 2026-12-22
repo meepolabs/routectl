@@ -2,7 +2,7 @@
 //! dialects.
 //!
 //! `inbound_session_key` is routectl's conversation identity: it keys the
-//! K estimator, the ledger `session_id` column and the sticky pin. Every
+//! ledger `session_id` column and the sticky pin. Every
 //! dialect resolves it from a HEADER candidate first and a BODY candidate
 //! second, and the tail of that resolution -- trim,
 //! empty-as-absent, precedence, the bound, and the never-log-raw conflict
@@ -67,7 +67,7 @@ pub const OPENAI_SESSION_HEADERS: &[&str] = &[
 
 /// Maximum accepted length, in UTF-8 bytes, of a trimmed inbound session
 /// key. The value is client-controlled and is CLONED into the canonical
-/// request, every ledger row, the K-estimator key and the sticky pin key; the
+/// request, every ledger row and the sticky pin key; the
 /// entry-count bounds downstream bound entries, not owned bytes, and no
 /// ingress-captured string is length-capped today.
 /// 256 bytes is far above every observed emitter (all send a uuid or a
@@ -139,7 +139,7 @@ pub fn first_session_header(headers: &HeaderMap) -> Option<&str> {
 /// mismatch and nothing else. The raw values are never logged: they are
 /// client-controlled and may identify a user. The conflict is worth a WARN
 /// because it means the same conversation would key into a different
-/// K-estimator and ledger session depending on which source a given
+/// sticky pin and ledger session depending on which source a given
 /// request happened to carry.
 pub fn resolve_session_key(header: Option<&str>, body: Option<&str>) -> Option<String> {
     let header_key = header.and_then(accept_candidate);

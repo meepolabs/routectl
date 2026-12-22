@@ -405,7 +405,7 @@ fn carry_over_sticky_from_preserves_pins() {
 fn carry_over_sticky_from_shares_the_pins_arc() {
     // Regression guard for the silent-collapse trap, sticky-pin edition: the
     // carry-over shares the outgoing Router's `StickyPins` Arc rather than
-    // snapshotting it, mirroring `carry_over_k_store_from`.
+    // snapshotting it.
     let config = Arc::new(Config::default());
     let before = Router::new(config.clone());
     let mut after = Router::new(config);
@@ -456,51 +456,27 @@ fn carry_over_sticky_from_makes_a_swap_window_pin_visible() {
     );
 }
 
-#[test]
-fn carry_over_k_store_from_shares_the_store_arc() {
-    // Regression guard for the silent-collapse trap, K-store edition: a
-    // hot-reload must NOT drop per-session K windows. The carry-over shares
-    // the outgoing Router's store Arc rather than snapshotting it (see
-    // `carry_over_k_store_from`'s doc comment for why); LRU-order
-    // preservation under Arc-sharing is covered at the store level
-    // (`k_session_store_export_returns_lru_order` in `k_estimator::store`).
-    let config = Arc::new(Config::default());
-    let before = Router::new(config.clone());
-    let mut after = Router::new(config);
-
-    // Act
-    after.carry_over_k_store_from(&before);
-
-    // Assert: the store handle itself is shared, not copied.
-    assert!(
-        Arc::ptr_eq(&after.k_session_store, &before.k_session_store),
-        "carry_over_k_store_from must share the store Arc, not snapshot it",
-    );
-}
-
 /// A sample sink taken from a Router that a hot reload then replaces keeps
-/// writing into the live stores, and does not keep the replaced Router
+/// writing into the live store, and does not keep the replaced Router
 /// alive: a response body still being sent across a reload records its
 /// samples where the new Router reads them.
 #[test]
 fn a_live_sample_sink_outlives_its_router_across_a_reload() {
     use std::time::SystemTime;
 
-    // Arrange: the reload's own carry-over of both stores.
+    // Arrange: the reload's own carry-over of the store.
     let kind = "openai-compat";
     let nickname = "opus";
     let config = config_serving_lanes();
     let before = Arc::new(Router::new(config.clone()));
     let sink = before.live_samples();
     let mut after = router_serving_nicknames(&config, &[nickname]);
-    after.carry_over_k_store_from(&before);
     after.carry_over_calibration_from(&before);
     let replaced = Arc::downgrade(&before);
     drop(before);
 
     // Act
     let now = SystemTime::now();
-    sink.record_k_sample(Some("sess-reload"), kind, nickname, 7, now);
     sink.record_calibration_sample(
         Some(kind),
         Some(nickname),
@@ -515,18 +491,9 @@ fn a_live_sample_sink_outlives_its_router_across_a_reload() {
         replaced.upgrade().is_none(),
         "the sink must not keep the replaced Router alive",
     );
-    let window = after
-        .k_session_store
-        .get(&crate::k_estimator::KSessionKey {
-            session_key: "sess-reload".to_string(),
-            provider_kind: kind.to_string(),
-            model: nickname.to_string(),
-        })
-        .expect("the K sample reaches the new Router's store");
-    assert_eq!(window.len(), 1);
     assert_eq!(
-        after.calibration_lanes(),
-        vec![(kind.to_string(), nickname.to_string())],
+        after.calibration_sample_counts_for_tests(),
+        vec![(kind.to_string(), nickname.to_string(), 1)],
         "the calibration sample reaches the new Router's store",
     );
 }
@@ -642,7 +609,7 @@ fn carry_over_calibration_from_drops_lanes_the_new_config_no_longer_serves() {
 fn carry_over_calibration_from_shares_the_store_arc() {
     // Regression guard for the silent-collapse trap, calibration edition: the
     // carry-over shares the outgoing Router's store Arc rather than
-    // snapshotting it, mirroring `carry_over_k_store_from`.
+    // snapshotting it.
     let config = Arc::new(Config::default());
     let before = Router::new(config.clone());
     let mut after = Router::new(config);
@@ -876,7 +843,7 @@ fn carry_over_quota_from_drops_a_seat_the_new_config_no_longer_declares() {
 fn carry_over_quota_from_shares_the_store_arc() {
     // Regression guard for the silent-collapse trap, quota edition: the
     // carry-over shares the outgoing Router's store Arc rather than
-    // snapshotting it, mirroring `carry_over_k_store_from`.
+    // snapshotting it.
     let config = Arc::new(Config::default());
     let before = router_serving_one_oauth_seat(&config, Some("seat-b"));
     let mut after = router_serving_one_oauth_seat(&config, Some("seat-b"));
@@ -1786,83 +1753,6 @@ fn cold_rebuild_seeds_field_canary_state_from_the_replayed_entries() {
     );
     assert_eq!(quiet_snap.confirmations, 1);
     assert_eq!(quiet_snap.incarnation, quiet_resident_incarnation);
-}
-
-#[test]
-fn record_k_sample_skips_keyless_and_records_keyed() {
-    use crate::k_estimator::KSessionKey;
-    use std::time::UNIX_EPOCH;
-
-    // Arrange
-    let config = Arc::new(Config::default());
-    let router = Router::new(config);
-
-    // Act: a keyless request must NOT create any window.
-    router.record_k_sample(None, "anthropic-api", "opus", 5, UNIX_EPOCH);
-
-    // Assert: the store stays empty -- keyless requests are untracked.
-    assert!(
-        router.k_session_store.is_empty(),
-        "a keyless request must not be recorded",
-    );
-
-    // Act: a keyed request with a cache hit records one reuse sample.
-    router.record_k_sample(Some("sess-1"), "anthropic-api", "opus", 7, UNIX_EPOCH);
-    // A keyed request with no cache hit records a no-reuse sample.
-    router.record_k_sample(Some("sess-1"), "anthropic-api", "opus", 0, UNIX_EPOCH);
-
-    // Assert: both samples landed under the one triple, with
-    // observed_reuse tracking cache_read > 0.
-    let window = router
-        .k_session_store
-        .get(&KSessionKey {
-            session_key: "sess-1".into(),
-            provider_kind: "anthropic-api".into(),
-            model: "opus".into(),
-        })
-        .expect("triple recorded");
-    let reuse: Vec<bool> = window.iter().map(|s| s.observed_reuse).collect();
-    assert_eq!(reuse, vec![true, false]);
-}
-
-#[test]
-fn carry_over_k_store_from_makes_a_swap_window_sample_visible() {
-    // Regression guard for the snapshot-copy race: a response that completes
-    // AFTER `carry_over_k_store_from` runs but BEFORE the new Router is
-    // published still holds a reference to the OUTGOING Router. Under a
-    // copy-based carry-over that late sample lands only in the store the
-    // swap discards; under a shared store it lands in the same map the new
-    // Router holds.
-    use std::time::SystemTime;
-
-    let config = Arc::new(Config::default());
-    let before = Router::new(config.clone());
-    let mut after = Router::new(config);
-
-    // Act: carry over first, exactly as the hot-reload coordinator does
-    // before publishing the new Router...
-    after.carry_over_k_store_from(&before);
-
-    // ...then a request still in flight against the OUTGOING router records
-    // its sample after the carry-over ran.
-    let now = SystemTime::now();
-    for _ in 0..12 {
-        before.record_k_sample(Some("late-sess"), "anthropic-api", "opus", 7, now);
-    }
-
-    // Assert: the shared store already reflects every late sample.
-    let window = after
-        .k_session_store
-        .get(&crate::k_estimator::KSessionKey {
-            session_key: "late-sess".into(),
-            provider_kind: "anthropic-api".into(),
-            model: "opus".into(),
-        })
-        .expect(
-            "a sample recorded on the outgoing router after carry-over must \
-             land in the store the new router holds",
-        );
-    assert_eq!(window.len(), 12);
 }
 
 #[test]

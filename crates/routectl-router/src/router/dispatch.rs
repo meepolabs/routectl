@@ -537,51 +537,6 @@ impl Router {
     }
 }
 
-/// The single (session_key, provider_kind, served_model) triple every K
-/// window is written under.
-///
-/// Constructed by [`k_query_key`] and turned into the store's key by
-/// [`KQueryKey::store_key`]. The model dimension is the served NICKNAME,
-/// never the upstream wire id.
-pub(super) struct KQueryKey<'a> {
-    session_key: Option<&'a str>,
-    provider_kind: &'a str,
-    served_model: &'a str,
-}
-
-/// Derive the K triple for one dispatch.
-///
-/// `provider_kind` is `None` for a target that never stamped one; it
-/// normalizes to `""` so its window is keyed deterministically. `session_key`
-/// is `None` for a keyless request: its write is skipped, because there is no
-/// stable identity to accumulate against.
-pub(super) const fn k_query_key<'a>(
-    session_key: Option<&'a str>,
-    provider_kind: Option<&'a str>,
-    served_model: &'a str,
-) -> KQueryKey<'a> {
-    KQueryKey {
-        session_key,
-        provider_kind: match provider_kind {
-            Some(kind) => kind,
-            None => "",
-        },
-        served_model,
-    }
-}
-
-impl KQueryKey<'_> {
-    /// Project to the write-side store key. `None` for a keyless request --
-    /// the caller has nothing to record against.
-    pub(super) fn store_key(&self) -> Option<crate::k_estimator::KSessionKey> {
-        Some(crate::k_estimator::KSessionKey {
-            session_key: self.session_key?.to_string(),
-            provider_kind: self.provider_kind.to_string(),
-            model: self.served_model.to_string(),
-        })
-    }
-}
-
 /// Safe, structured inputs for the per-arm class-decision observability
 /// event. Carries only already-structured facts: NEVER a body, prompt,
 /// header, token, or the [`Error`] Display/Debug string.
@@ -714,10 +669,6 @@ mod precontent_guard_tests;
 #[cfg(test)]
 #[path = "context_reduction_dispatch_tests.rs"]
 mod context_reduction_dispatch_tests;
-
-#[cfg(test)]
-#[path = "k_query_key_tests.rs"]
-mod k_query_key_tests;
 
 #[cfg(test)]
 #[path = "calibration_evidence_tests.rs"]

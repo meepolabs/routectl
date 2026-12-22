@@ -31,9 +31,9 @@
 //! store keeps a bounded RING per lane because its reduction takes a median
 //! over recent history; quota has no reduction -- the freshest reading is the
 //! answer and an older one is not evidence about the current window, so a ring
-//! would only cost memory. The K tracker keeps an LRU because its key is a
-//! client-supplied session; nothing here is client-supplied, so there is no
-//! eviction policy to get wrong.
+//! would only cost memory. [`crate::seat_pool::StickyPins`] keeps an LRU
+//! because its key holds a client-supplied session; nothing here is
+//! client-supplied, so there is no eviction policy to get wrong.
 //!
 //! # The merge rule
 //!

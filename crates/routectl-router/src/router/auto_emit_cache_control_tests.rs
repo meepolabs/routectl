@@ -1383,18 +1383,26 @@ async fn front_and_terminal_retries_are_byte_identical() {
     );
 }
 
-/// A session whose turns never read the cache is dispatched the same bytes,
-/// markers included, as one with no history, on complete, retry and stream.
+/// A lane with a learned token-estimate correction is dispatched the same
+/// bytes, markers included, as one without, on complete, retry and stream.
 #[tokio::test]
-async fn a_session_with_no_measured_reuse_is_dispatched_the_same_bytes() {
+async fn a_calibrated_lane_is_dispatched_the_same_bytes() {
     // Arrange: the first dial fails, so the completion is sent twice.
-    let session = "sess-no-reuse";
+    let session = "sess-calibrated";
     let (fresh, fresh_sent) = rig(anthropic_entry(), true, 1);
     let (seasoned, seasoned_sent) = rig(anthropic_entry(), true, 1);
     let now = std::time::SystemTime::now();
-    for _ in 0..12 {
-        seasoned.record_k_sample(Some(session), "anthropic-api", "m", 0, now);
+    for i in 0..9 {
+        seasoned.record_calibration_sample(
+            Some("anthropic-api"),
+            Some("upstream-model"),
+            Some(&format!("caller-{}", i % 3)),
+            10_000,
+            13_000,
+            now,
+        );
     }
+    assert_eq!(seasoned.calibration_store.calibrated_lane_count(now), 1);
     let mut req = blocks_system_req();
     req.routectl_internal.inbound_session_key = Some(session.to_string());
 

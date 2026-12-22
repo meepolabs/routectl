@@ -94,7 +94,6 @@ pub use capability_health::CapabilityPersistenceHealth;
 pub use capability_learn::CapabilityLearnEvent;
 pub use capability_observe::{CapabilityObserveEvent, EvidencePolicy, EvidenceScope};
 pub use capability_purge::{PurgeOutcome, ReservedPurge, ReservedSeedLift};
-use dispatch::k_query_key;
 #[cfg(test)]
 use feature_filter::FilterSource;
 pub use fidelity_status::{
@@ -250,15 +249,6 @@ pub struct Router {
     /// carry-over and the swap lands in the same map the incoming Router
     /// reads. See `carry_over_sticky_from`.
     sticky_pins: Arc<crate::seat_pool::StickyPins>,
-    /// Per-session K-estimator window store, sibling to `sticky_pins`.
-    /// Triple-keyed by (session, provider_kind, model) so a session that
-    /// switches provider or model does not bleed its cache-reuse history
-    /// onto the new triple. Survives a hot-reload: see
-    /// `carry_over_k_store_from`.
-    ///
-    /// Held behind an `Arc` so [`LiveSampleSink`] and a hot-reload successor
-    /// share the SAME store.
-    pub k_session_store: Arc<crate::k_estimator::KSessionStore>,
     /// In-process prefix-epoch store for the prefix-rewrite detector, keyed by
     /// the inbound session key ALONE (see `prefix_rewrite`): the question is
     /// whether the CLIENT rewrote its own bytes, which does not vary by
@@ -282,7 +272,7 @@ pub struct Router {
     /// decision point to correct the estimate it compares, written
     /// post-response from the ingress capture path.
     ///
-    /// Not the LRU shape `k_session_store` uses: an own-credential lane is a
+    /// Not the LRU shape `sticky_pins` uses: an own-credential lane is a
     /// configured upstream on one provider kind, so across reloads the
     /// keyspace is bounded by the upstreams ever served in this process
     /// rather than by client traffic (forwarded lanes: see the store's doc).
@@ -311,14 +301,14 @@ pub struct Router {
     /// SHARING the `Arc` and then re-declaring write admission against the new
     /// config -- see the store's own doc for the carry-over contract.
     quota_store: Arc<crate::quota::store::QuotaStore>,
-    /// In-memory learned-capability registry (the `k_session_store`
-    /// pattern): per-(target, feature) negatives the dispatch path learns
-    /// from upstream request faults. Interior-locked and mutated through
-    /// `&self`, so it is held behind an `Arc` and shared, never cloned per
-    /// request. Constructed from the `[capability]` decay / inferred-window
-    /// knobs; the kill switch is NOT read here (the act / learn sites gate
-    /// on it). Attached across every hot-reload by `carry_over_learned_from`:
-    /// the replacement Router shares this registry rather than copying it.
+    /// In-memory learned-capability registry: per-(target, feature) negatives
+    /// the dispatch path learns from upstream request faults. Interior-locked
+    /// and mutated through `&self`, so it is held behind an `Arc` and shared,
+    /// never cloned per request. Constructed from the `[capability]` decay /
+    /// inferred-window knobs; the kill switch is NOT read here (the act /
+    /// learn sites gate on it). Attached across every hot-reload by
+    /// `carry_over_learned_from`: the replacement Router shares this registry
+    /// rather than copying it.
     learned_capabilities: Arc<crate::learned_capability::LearnedCapabilityRegistry>,
     /// Reasoning-replay lifecycle over `learned_capabilities`: per-pair
     /// single-flight admission plus the two-phase learn the dispatch repair
@@ -1983,7 +1973,6 @@ impl Router {
             );
         });
 
-        let k_session_store = Arc::new(crate::k_estimator::KSessionStore::default());
         let prefix_epoch_store = Arc::new(prefix_rewrite::PrefixRewriteStore::new());
         let calibration_store = Arc::new(crate::calibration::CalibrationStore::default());
         let quota_store = Arc::new(crate::quota::store::QuotaStore::default());
@@ -2020,7 +2009,6 @@ impl Router {
             resolved_models: BTreeMap::new(),
             alias_glob_index,
             sticky_pins: Default::default(),
-            k_session_store,
             prefix_epoch_store,
             calibration_store,
             quota_store,
@@ -2308,8 +2296,7 @@ impl Router {
     /// a pin whose member left the pool re-picks once onto a survivor there,
     /// while every surviving pin is left byte-for-byte alone.
     ///
-    /// Carried by SHARING the `Arc` rather than copying entries, the same
-    /// fix `carry_over_k_store_from` applies to the K-estimator store: a
+    /// Carried by SHARING the `Arc` rather than copying entries: a
     /// snapshot-and-replay has a window between the snapshot and the new
     /// Router's publish where a pin written through the outgoing Router (a
     /// repin racing the swap) would land only in the map this
@@ -2424,35 +2411,16 @@ impl Router {
         }
     }
 
-    /// Carry the previous Router's per-session K-estimator windows into
-    /// this freshly-built Router during a hot-reload.
-    ///
-    /// Each window is a recorded per-(session, provider_kind, model) cache-
-    /// reuse history; a rebuild without this call would start empty.
-    ///
-    /// Carried by SHARING the `Arc` rather than copying entries, the same fix
-    /// `carry_over_prefix_epochs_from` applies to the prefix-epoch store: a
-    /// snapshot-and-reimport has a window between the export and the new
-    /// Router's publish where a sample recorded through the outgoing Router
-    /// (a response completing late) would land only in the store this
-    /// carry-over is about to discard. Sharing the store means both Routers'
-    /// writes land on the same map, so a sample racing the swap is neither
-    /// lost nor written to a copy nobody reads.
-    pub fn carry_over_k_store_from(&mut self, previous: &Self) {
-        self.k_session_store = Arc::clone(&previous.k_session_store);
-    }
-
     /// Carry the previous Router's prefix-epoch detector state into this
     /// freshly-built Router during a hot-reload.
     ///
-    /// Mandatory, and the same silent-collapse shape as
-    /// `carry_over_k_store_from`: an emptied store makes every live session's
-    /// next turn first-seen, and a first-seen turn is deliberately
-    /// unclassified -- no event code, no WARN. So a dropped store does not
-    /// error and does not warn; the detector simply stops finding anything
-    /// until each session has taken two more turns, which reads exactly like
-    /// healthy traffic. A process restart accepts that window (bounded
-    /// false-negative, never a false positive); a config reload must not.
+    /// Mandatory: an emptied store makes every live session's next turn
+    /// first-seen, and a first-seen turn is deliberately unclassified -- no
+    /// event code, no WARN. So a dropped store does not error and does not
+    /// warn; the detector simply stops finding anything until each session
+    /// has taken two more turns, which reads exactly like healthy traffic. A
+    /// process restart accepts that window (bounded false-negative, never a
+    /// false positive); a config reload must not.
     ///
     /// Carried by SHARING the `Arc`s rather than copying entries -- both the
     /// store and the rewrite-line latch. Sharing rather than snapshotting is what makes
@@ -2608,8 +2576,7 @@ impl Router {
     /// [`crate::capability_rebuild::rebuild_capabilities_into`] over the
     /// registry this Router owns, so the registry stays encapsulated behind
     /// the Router rather than being handed out. Best-effort and idempotent
-    /// against a fresh registry, mirroring the K-store warm rebuild; the
-    /// returned tally is for boot observability.
+    /// against a fresh registry; the returned tally is for boot observability.
     pub fn rebuild_learned_from_ledger(
         &self,
         reader: &dyn crate::capability_rebuild::CapabilityLedgerReader,
@@ -2884,35 +2851,6 @@ impl Router {
         self
     }
 
-    /// Record one live cache-reuse observation into the per-session K
-    /// estimator store. Called best-effort from the ingress capture path
-    /// AFTER a dispatched response's `cache_read` and served target are
-    /// known.
-    ///
-    /// Keyless requests (a one-shot probe, an unauthenticated dev call)
-    /// carry no session identity and are not tracked: there is no stable
-    /// triple to accumulate against, so the call is a no-op rather than
-    /// keyed on an empty string. A keyed request builds the
-    /// (session, provider_kind, model) triple through the shared
-    /// `k_query_key` derivation and appends a sample whose `observed_reuse`
-    /// is `cache_read > 0` (the router owns the reuse definition, mirroring
-    /// the ledger rebuild). `model` is the served NICKNAME.
-    ///
-    /// This is a single mutex lock plus a small push; it must never fail,
-    /// panic, or meaningfully slow the request, so it returns nothing and
-    /// swallows the keyless case silently.
-    pub fn record_k_sample(
-        &self,
-        session_key: Option<&str>,
-        provider_kind: &str,
-        model: &str,
-        cache_read: u64,
-        ts: std::time::SystemTime,
-    ) {
-        self.live_samples()
-            .record_k_sample(session_key, provider_kind, model, cache_read, ts);
-    }
-
     /// Record one calibration sample into this Router's live store, exactly
     /// as [`LiveSampleSink::record_calibration_sample`] does. A test seam:
     /// production records through [`Router::live_samples`].
@@ -2936,14 +2874,12 @@ impl Router {
         );
     }
 
-    /// The live K and calibration stores, for a caller that records its
-    /// samples after this Router may have been replaced by a hot reload.
-    /// The reload shares both stores with the new Router, so samples
-    /// recorded through the sink reach the live stores without the sink
-    /// keeping this Router alive.
+    /// The live calibration store, for a caller that records its samples
+    /// after this Router may have been replaced by a hot reload. The reload
+    /// shares the store with the new Router, so samples recorded through the
+    /// sink reach the live store without the sink keeping this Router alive.
     pub fn live_samples(&self) -> LiveSampleSink {
         LiveSampleSink {
-            k: Arc::clone(&self.k_session_store),
             calibration: Arc::clone(&self.calibration_store),
         }
     }
@@ -3200,12 +3136,10 @@ impl Router {
     }
 }
 
-/// Where a request's live K and calibration samples go: the two stores a
-/// Router shares with its hot-reload successors, without the Router.
-/// Records exactly as [`Router::record_k_sample`] does for K samples.
+/// Where a request's live calibration samples go: the store a Router shares
+/// with its hot-reload successors, without the Router.
 #[derive(Clone)]
 pub struct LiveSampleSink {
-    k: Arc<crate::k_estimator::KSessionStore>,
     calibration: Arc<crate::calibration::CalibrationStore>,
 }
 
@@ -3216,27 +3150,6 @@ impl std::fmt::Debug for LiveSampleSink {
 }
 
 impl LiveSampleSink {
-    /// See [`Router::record_k_sample`].
-    pub fn record_k_sample(
-        &self,
-        session_key: Option<&str>,
-        provider_kind: &str,
-        model: &str,
-        cache_read: u64,
-        ts: std::time::SystemTime,
-    ) {
-        let Some(key) = k_query_key(session_key, Some(provider_kind), model).store_key() else {
-            return;
-        };
-        self.k.record_sample(
-            key,
-            crate::k_estimator::Sample {
-                ts,
-                observed_reuse: cache_read > 0,
-            },
-        );
-    }
-
     /// Record one live token-estimate observation into the per-lane
     /// calibration store. Called best-effort from the ingress capture path
     /// AFTER the served target and the response's own prompt total are known.

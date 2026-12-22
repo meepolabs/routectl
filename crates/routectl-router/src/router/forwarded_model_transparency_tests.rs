@@ -337,7 +337,7 @@ async fn stream_rewrites_model_to_upstream_on_an_own_target() {
 // the dropped `DispatchTarget` chain) can tell a forwarded row's
 // actual served model apart from `target.upstream`, and flag the row
 // as forwarded without re-deriving it from request-global bearer
-// presence. `served_model` (the K-triple nickname) is asserted
+// presence. `served_model` (the served nickname) is asserted
 // unchanged on both lanes -- it must never carry the wire model.
 
 #[tokio::test]
@@ -355,7 +355,7 @@ async fn complete_forwarded_target_records_client_model_as_served_upstream() {
     assert_eq!(
         dispatched.meta.served_model,
         Some("opus".to_string()),
-        "the K-triple nickname dimension must stay stable on the forwarded lane",
+        "the served nickname must stay stable on the forwarded lane",
     );
     assert!(
         dispatched.meta.served_forwarded_credential,

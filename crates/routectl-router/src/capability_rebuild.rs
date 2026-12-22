@@ -9,11 +9,10 @@
 //!
 //! The ledger lives in a leaf crate this crate does not depend on, so the
 //! read is expressed through the [`CapabilityLedgerReader`] dependency-
-//! inversion seam (mirroring the K estimator's `LedgerReader`): a concrete
-//! reader bridging the usage crate to the router-side row type is injected
-//! from the binary that owns both clocks and both crates. That bridge owns
-//! the wall-clock-to-`Instant` map, the row cap, and writing the boot
-//! tombstone; this module owns replay only.
+//! inversion seam: a concrete reader bridging the usage crate to the
+//! router-side row type is injected from the binary that owns both clocks and
+//! both crates. That bridge owns the wall-clock-to-`Instant` map, the row
+//! cap, and writing the boot tombstone; this module owns replay only.
 //!
 //! # Replay boundary
 //!
