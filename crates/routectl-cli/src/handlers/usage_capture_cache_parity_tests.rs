@@ -239,16 +239,6 @@ fn complete_and_streamed_usage_record_the_same_cache_writes() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-fn finalized_events(usage: &str) -> Vec<CapturedEvent> {
-    capture_events(|| {
-        let (mut capture, _rx) = capture();
-        capture.cache_strategy = Some(AUTO_EMITTED);
-        let resp = response::normalize("test", complete_body(usage)).expect("complete parses");
-        capture.observe_response(&resp);
-        capture.finalize(Outcome::Ok);
-    })
-}
-
 fn outcome_levels(events: &[CapturedEvent]) -> Vec<tracing::Level> {
     events
         .iter()
@@ -287,7 +277,7 @@ fn the_cache_logs_read_the_write_total_of_any_lifetime() {
 
     for (name, usage, want_outcome, want_summary) in rows {
         // Act
-        let events = finalized_events(usage);
+        let (_, events) = finalized(AUTO_EMITTED, usage, None);
 
         // Assert
         assert_eq!(outcome_levels(&events), want_outcome, "{name}: {events:#?}");
@@ -415,4 +405,105 @@ fn anthropic_stream_order_records_the_closing_delta_input() {
     assert_eq!(record.input_tokens, Some(100));
     assert_eq!(record.cache_read, Some(600));
     assert_eq!(record.cache_write_tokens, Some(300));
+}
+
+/// The record's cache read, then the finalize-time log lines, of one request
+/// under `strategy`: a complete body stating `usage`, or a stream opening with
+/// `usage` and closing with `delta`.
+fn finalized(
+    strategy: &'static str,
+    usage: &str,
+    delta: Option<&str>,
+) -> (Option<u64>, Vec<CapturedEvent>) {
+    let mut recorded = None;
+    let events = capture_events(|| {
+        let (mut capture, _rx) = capture();
+        capture.cache_strategy = Some(strategy);
+        if let Some(delta) = delta {
+            let mut state = SseState::default();
+            for event in stream_events(usage, delta) {
+                if let Some(chunk) = state.parse_event("test", &event).expect("stream parses") {
+                    capture.observe_chunk(&chunk);
+                }
+            }
+        } else {
+            let resp = response::normalize("test", complete_body(usage)).expect("complete parses");
+            capture.observe_response(&resp);
+        }
+        recorded = capture.record.cache_read;
+        capture.finalize(Outcome::Ok);
+    });
+    (recorded, events)
+}
+
+#[test]
+fn the_cache_outcome_warns_on_a_stated_zero_read_and_is_silent_without_a_report() {
+    use routectl_core::cache_decision::CALLER_SUPPLIED;
+    use tracing::Level;
+    // Arrange: every request writes 300 tokens beside 100 uncached ones.
+    // (case, strategy, complete usage or stream opener, closing delta when
+    // streamed, recorded read, outcome level, breadcrumb, read on the
+    // finished line).
+    const MISSING: &str =
+        r#"{"input_tokens":100,"output_tokens":7,"cache_creation_input_tokens":300}"#;
+    const ZERO: &str = r#"{"input_tokens":100,"output_tokens":7,"cache_creation_input_tokens":300,"cache_read_input_tokens":0}"#;
+    const HIT: &str = r#"{"input_tokens":100,"output_tokens":7,"cache_creation_input_tokens":300,"cache_read_input_tokens":600}"#;
+    const OUTPUT_ONLY: Option<&str> = Some(r#"{"output_tokens":7}"#);
+    const NO_READ: &str = "cache=0/400 (0%)";
+    const READ: &str = "cache=600/1000 (60%)";
+    const SKIPPED: &str = "auto_skipped:no_capability";
+    type Row = (
+        &'static str,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<u64>,
+        Option<Level>,
+        &'static str,
+        &'static str,
+    );
+    #[rustfmt::skip]
+    let rows: [Row; 11] = [
+        ("complete, missing", AUTO_EMITTED, MISSING, None, None, None, NO_READ, "-"),
+        ("complete, zero", AUTO_EMITTED, ZERO, None, Some(0), Some(Level::WARN), NO_READ, "0"),
+        ("complete, hit", AUTO_EMITTED, HIT, None, Some(600), Some(Level::DEBUG), READ, "600"),
+        ("stream, missing", AUTO_EMITTED, MISSING, OUTPUT_ONLY, None, None, NO_READ, "-"),
+        ("stream, zero opener", AUTO_EMITTED, ZERO, OUTPUT_ONLY, Some(0), Some(Level::WARN), NO_READ, "0"),
+        ("stream, restated zero", AUTO_EMITTED, ZERO, Some(ZERO), Some(0), Some(Level::WARN), NO_READ, "0"),
+        ("stream, hit", AUTO_EMITTED, HIT, OUTPUT_ONLY, Some(600), Some(Level::DEBUG), READ, "600"),
+        ("caller's marker, zero", CALLER_SUPPLIED, ZERO, None, Some(0), None, NO_READ, "0"),
+        ("caller's marker, stream zero", CALLER_SUPPLIED, ZERO, OUTPUT_ONLY, Some(0), None, NO_READ, "0"),
+        ("skipped marker, zero", SKIPPED, ZERO, None, Some(0), None, NO_READ, "0"),
+        ("skipped marker, stream zero", SKIPPED, ZERO, OUTPUT_ONLY, Some(0), None, NO_READ, "0"),
+    ];
+
+    // Act: every row runs, so one failure does not hide another.
+    let failures: Vec<String> = rows
+        .into_iter()
+        .filter_map(
+            |(name, strategy, usage, delta, read, level, breadcrumb, finished)| {
+                let (recorded, events) = finalized(strategy, usage, delta);
+                let finished_read = events
+                    .iter()
+                    .find(|e| e.message == "request finished")
+                    .and_then(|e| e.field("cache_read"));
+                let got = (
+                    recorded,
+                    outcome_levels(&events),
+                    summary(&events),
+                    finished_read,
+                );
+                let want = (
+                    read,
+                    level.into_iter().collect(),
+                    vec![breadcrumb],
+                    Some(finished),
+                );
+                (got != want).then(|| format!("{name}: got {got:?}, want {want:?}"))
+            },
+        )
+        .collect();
+
+    // Assert
+    assert!(failures.is_empty(), "{failures:#?}");
 }

@@ -68,7 +68,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
   before: `cache_read_input_tokens: 0` in Anthropic Messages and Chat Completions usage,
   `input_tokens_details.cached_tokens: 0` in Responses usage. A count the upstream does not report stays
   absent, a positive count on a stream's first event still wins over placeholder zeros at its close, and
-  prompt totals are unchanged. Rows already in the ledger are not changed.
+  prompt totals are unchanged. Rows already in the ledger are not changed. The `cache_auto_outcome` warning
+  now fires only on a stated zero: a reply that wrote to the cache and reported no cache read no longer logs
+  that line. The cache-ignore report counts the recorded zeros, so its verdict for a lane can change.
 - **An attempt deadline is now the `timeout` failure class.** A completion or token count that outlives
   `request_timeout_ms`, or a stream with no content within `stream_first_byte_timeout_ms`, logs and records
   `timeout` instead of `network-error`. A completion's same-target retries after a deadline follow

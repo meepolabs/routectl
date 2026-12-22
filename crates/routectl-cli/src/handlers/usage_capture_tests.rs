@@ -574,29 +574,26 @@ async fn finalize_then_drop_still_one_row() {
 }
 
 #[test]
-fn thrash_fires_only_for_auto_emitted_create_without_read() {
-    // Thrash: routectl auto-emitted, a cache entry was created, no read.
-    assert!(is_cache_thrash(Some("auto_emitted"), 300, 0));
+fn thrash_fires_only_for_an_auto_emitted_write_with_a_stated_zero_read() {
+    // Arrange: (case, strategy, cache write, reported cache read, thrash).
+    let auto = Some("auto_emitted");
+    let rows = [
+        ("written, stated zero read", auto, 300, Some(0), true),
+        ("written, no read reported", auto, 300, None, false),
+        ("written and read", auto, 300, Some(600), false),
+        ("nothing written, zero read", auto, 0, Some(0), false),
+        ("nothing written, no read reported", auto, 0, None, false),
+        ("read of an earlier entry", auto, 0, Some(600), false),
+        ("never dispatched", None, 300, Some(0), false),
+    ];
 
-    // Healthy: created AND read -> the cache is working, not thrash.
-    assert!(!is_cache_thrash(Some("auto_emitted"), 300, 600));
+    for (name, strategy, cache_creation, cache_read, want) in rows {
+        // Act
+        let thrash = is_cache_thrash(strategy, cache_creation, cache_read);
 
-    // Auto-emitted but nothing created -> not thrash.
-    assert!(!is_cache_thrash(Some("auto_emitted"), 0, 0));
-
-    // Read-only hit on a pre-existing entry (no new creation this request)
-    // -> not thrash; the cache is being used.
-    assert!(!is_cache_thrash(Some("auto_emitted"), 0, 600));
-
-    // Caller-supplied breakpoint -> routectl did not decide; never thrash.
-    assert!(!is_cache_thrash(Some("caller_supplied"), 300, 0));
-
-    // Skipped strategies -> never thrash.
-    assert!(!is_cache_thrash(Some("auto_skipped:no_capability"), 300, 0));
-    assert!(!is_cache_thrash(Some("volatile_vetoed"), 300, 0));
-
-    // No strategy recorded (request never dispatched) -> never thrash.
-    assert!(!is_cache_thrash(None, 300, 0));
+        // Assert
+        assert_eq!(thrash, want, "{name}");
+    }
 }
 
 #[test]
@@ -613,7 +610,7 @@ fn thrash_never_fires_for_any_decision_but_auto_emitted() {
     let flagged: Vec<&str> = others
         .iter()
         .copied()
-        .filter(|token| is_cache_thrash(Some(token), 300, 0))
+        .filter(|token| is_cache_thrash(Some(token), 300, Some(0)))
         .collect();
 
     // Assert

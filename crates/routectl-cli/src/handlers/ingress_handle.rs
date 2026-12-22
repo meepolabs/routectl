@@ -1893,6 +1893,10 @@ mod placement_ledger_e2e_tests;
 mod usage_figures_e2e_tests;
 
 #[cfg(test)]
+#[path = "cache_read_presence_e2e_tests.rs"]
+mod cache_read_presence_e2e_tests;
+
+#[cfg(test)]
 #[path = "conversation_key_arrival_e2e_tests.rs"]
 mod conversation_key_arrival_e2e_tests;
 

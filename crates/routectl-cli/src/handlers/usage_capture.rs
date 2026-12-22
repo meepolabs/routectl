@@ -197,17 +197,18 @@ pub(crate) const fn outcome_for_dispatch_err(meta: &DispatchMeta) -> Outcome {
 /// True when an auto-emitted breakpoint created a cache entry that got no
 /// read this request -- the thrash signature. The router auto-emitted
 /// (`strategy` is [`AUTO_EMITTED`]), the upstream reported cache CREATION
-/// (`cache_creation > 0`), and NO cache READ (`cache_read == 0`). A
-/// caller-supplied or skipped strategy is never thrash here (routectl did
-/// not make the decision); a created-and-read entry is the healthy case.
+/// (`cache_creation > 0`), and it stated a cache READ of zero. A read it did
+/// not report is unknown, never thrash. A caller-supplied or skipped strategy
+/// is never thrash here (routectl did not make the decision); a
+/// created-and-read entry is the healthy case.
 ///
 /// Pure + total so it can be unit-tested without a live capture.
 pub(crate) fn is_cache_thrash(
     strategy: Option<&str>,
     cache_creation: u64,
-    cache_read: u64,
+    cache_read: Option<u64>,
 ) -> bool {
-    strategy == Some(AUTO_EMITTED) && cache_creation > 0 && cache_read == 0
+    strategy == Some(AUTO_EMITTED) && cache_creation > 0 && cache_read == Some(0)
 }
 
 /// Cache-EXCLUSIVE new input for the DB `input_tokens` column. This is
@@ -1364,27 +1365,30 @@ impl UsageCapture {
     }
 
     /// Emit the auto-cache outcome signal for an auto-emitted breakpoint:
-    /// WARN on thrash (created an entry, got no read this request), debug
-    /// on the healthy created-and-read case. No-op for caller-supplied /
-    /// skipped strategies and when nothing was created. Counts only --
-    /// never message content / secrets. `cache_creation` is the write
-    /// total the row records, over every lifetime and any unknown-lifetime
-    /// remainder; `cache_read` is the read count.
+    /// WARN on thrash (created an entry, stated a zero read this request),
+    /// debug on the healthy created-and-read case. No-op for caller-supplied /
+    /// skipped strategies, when nothing was created and when no read was
+    /// reported. Counts only -- never message content / secrets.
+    /// `cache_creation` is the write total the row records, over every
+    /// lifetime and any unknown-lifetime remainder; `cache_read` is the read
+    /// count.
     fn emit_cache_outcome(&self) {
         let strategy = self.cache_strategy;
         if strategy != Some(AUTO_EMITTED) {
             return;
         }
         let cache_creation = self.cache_write_total();
-        let cache_read = self.record.cache_read.unwrap_or(0);
         if cache_creation == 0 {
             // Auto-emitted but the upstream reported no creation: not a
             // thrash, not a confirmed-working cache. Nothing actionable.
             return;
         }
+        let Some(cache_read) = self.record.cache_read else {
+            return;
+        };
         let provider = self.record.provider.as_deref().unwrap_or("");
         let model = self.record.upstream.as_deref().unwrap_or("");
-        if is_cache_thrash(strategy, cache_creation, cache_read) {
+        if is_cache_thrash(strategy, cache_creation, Some(cache_read)) {
             tracing::warn!(
                 provider = %routectl_core::sanitize_for_log(provider),
                 model = %routectl_core::sanitize_for_log(model),
