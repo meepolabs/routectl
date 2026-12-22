@@ -71,6 +71,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `auto_skipped:k_below_break_even` stay readable in `routectl usage --detail`, and no new ones are written. The
   reload log line no longer carries `k_gated_emission_before` and `k_gated_emission_after`. For Rust users,
   `routectl_router::CacheConfig::k_gated_emission` is removed.
+- **Breaking for Rust users: the prompt-cache break-even arithmetic is removed.** `routectl_router` no longer
+  exports `GateDecision`, `KeepReason`, `PrefixReductionCandidate`, `break_even_k` or `evaluate`, and
+  `CacheRules` keeps only `ttl_seconds` and `min_prefix_tokens`. `cache_rules` now returns `None` for
+  `openai-compat` and `openai-responses`; the values for `anthropic-api` and `bedrock` are unchanged. No config
+  key, request or report changes.
 - **routectl no longer records hypothetical trims.** It stopped estimating what trimming a long conversation
   would save, scanning it for repeated or superseded tool results, and comparing trimmed prefixes between
   turns. Requests sent upstream are unchanged. The `would_trim_*` columns stay in the usage database and are
