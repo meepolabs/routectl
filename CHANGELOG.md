@@ -79,6 +79,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **routectl no longer keeps a per-session cache-reuse record.** Nothing used it any more. It is not rebuilt from
   the usage database at startup, and the log lines `warmed K-estimator session store from usage ledger` and
   `usage ledger read failed during K-estimator startup warm` are gone. Token-estimate calibration is unchanged.
+- **Breaking for Rust users: the per-session cache-reuse estimator is removed.** `routectl_router` no longer exports
+  `Confidence`, `EstimateSource`, `K_SESSION_CAPACITY`, `KEstimate`, `KEstimator`, `KQuery`, `KSessionKey`,
+  `KSessionStore`, `KSessionWindow`, `LedgerBackedK`, `LedgerReader`, `LedgerSampleRow`, `Sample` or
+  `rebuild_into`. The `Router::k_session_store` field, `Router::carry_over_k_store_from`,
+  `Router::record_k_sample` and `LiveSampleSink::record_k_sample` are gone too. Nothing replaces them.
 - **routectl no longer records hypothetical trims.** It stopped estimating what trimming a long conversation
   would save, scanning it for repeated or superseded tool results, and comparing trimmed prefixes between
   turns. Requests sent upstream are unchanged. The `would_trim_*` columns stay in the usage database and are

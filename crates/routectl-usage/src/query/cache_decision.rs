@@ -153,7 +153,7 @@ pub struct SuppressedSessionRow {
     pub session_ref: u64,
     /// Provider kind persisted with the rows.
     pub provider_kind: String,
-    /// Served model nickname the K estimator keyed on.
+    /// Served model nickname the recorded decision was made for.
     pub model: String,
     /// REQUESTS in the triple that carried the suppression token, counted
     /// once per request. A request whose front AND terminal decision both
