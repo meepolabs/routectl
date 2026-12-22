@@ -2453,8 +2453,8 @@ fn a_v1_db_climbs_the_whole_ladder_to_the_fresh_v18_shape() {
 /// `UsageRecord` field set by fourteen write-stopped legacy columns
 /// (`strategy`, `reduction_strategy`, `selection_decision` and the eleven
 /// `would_trim_*` columns), which the DDL
-/// retains so old databases keep opening and historical values stay
-/// readable. This test fails loudly if the physical schema drifts.
+/// retains so old databases keep opening and older binaries can still
+/// insert. This test fails loudly if the physical schema drifts.
 #[test]
 fn requests_columns_match_physical_schema() {
     // Arrange: (column name, expected NOT NULL). Written columns mirror

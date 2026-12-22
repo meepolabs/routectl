@@ -6583,6 +6583,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   INFO summary (`from_version`, `to_version`, `steps`) when any step ran;
   `log_stopped_partway` logs a WARN with `reached_version` when a step fails
   after an earlier one of the same run committed
+- `src/speculative_clear.rs` -- `SpeculativeClear`, the one-time clear of the
+  eleven `would_trim_*` columns of `requests` (no version bump): `turn(conn)`
+  does one bounded piece (`TURN_ROWS` rows read, written only if one holds a
+  value, log truncated after) and returns a `Turn`; the `META_SPECULATIVE_CLEAR`
+  marker lands after a whole pass that changed nothing while `PRAGMA
+  data_version` stood still. Progress is in memory only. The writer thread's
+  `drain` loop runs one turn each time it looks at its queue and finds it empty
+  and still open. Tests:
+  `speculative_clear_tests.rs`, `writer_clear_tests.rs`, on the ledgers and
+  digests of `src/speculative_clear_test_support.rs`
 - `src/retention.rs` -- `prune` (startup-only, best-effort) dropping
   `requests` rows older than the configured retention window, and
   `prune_capability_events` (same shape for the `capability_events` ledger)
@@ -10256,6 +10266,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   hermetic child process; also boots the shipped example
   config (oauth-backed entries removed) in a cleared env, Bedrock default chain
   included, to a serving `/health` and a clean SIGTERM exit
+- `tests/usage_clear_start_e2e.rs` -- real-binary starts on a ledger that still
+  holds `would_trim_*` values and again once they are cleared, each with and
+  without a capability boundary to restate: serves, records every row, warms
+  calibration, logs no WARN or ERROR, and drains on SIGTERM
 - `tests/count_tokens_operator_extra_revert.rs` -- real-binary token-count
   revert: boots a hermetic child daemon whose anthropic-api provider declares
   an operator payload extra, against a wiremock upstream that refuses it, and

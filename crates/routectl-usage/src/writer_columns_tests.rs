@@ -397,7 +397,7 @@ fn typed_value(position: i64, name: &str, declared: &str) -> Value {
 }
 
 #[tokio::test]
-async fn the_v0_10_0_insert_lands_every_value_on_a_ledger_this_build_opened() {
+async fn the_v0_10_0_insert_lands_every_value_on_a_cleared_ledger_and_a_restart_keeps_them() {
     // Arrange: a file this build created and wrote to.
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("usage.db");
@@ -422,16 +422,67 @@ async fn the_v0_10_0_insert_lands_every_value_on_a_ledger_this_build_opened() {
         .zip(&bound)
         .map(|(position, (name, declared))| typed_value(position, name, declared))
         .collect();
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, '0')",
+        [crate::schema::META_SPECULATIVE_CLEAR],
+    )
+    .expect("the clear already ran");
 
-    // Act
+    // Act: the older release writes, then this build starts again.
     let inserted = conn
         .execute(V0_10_0_INSERT_SQL, rusqlite::params_from_iter(&values))
         .expect("the v0.10.0 insert succeeds");
+    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    drop(handle);
+    writer.shutdown();
 
-    // Assert
+    // Assert: every value is still there, the would_trim ones included.
     assert_eq!(inserted, 1);
     let row = row_by_name(&conn, "old-request_id");
     for (name, value) in names.iter().zip(&values) {
         assert_eq!(&row[name], value, "{name}");
     }
+}
+
+#[test]
+fn values_v0_10_0_adds_before_the_clear_finishes_are_cleared_too() {
+    use crate::speculative_clear::test_support::{self as ledgers, marker, speculative_cells};
+    use crate::speculative_clear::{SpeculativeClear, Turn};
+
+    // Arrange: one row before the clear starts, one between two of its turns.
+    let conn = ledgers::empty().open();
+    let bound: Vec<(String, String)> = physical_columns(&conn)
+        .into_iter()
+        .take(V0_10_0_COLUMN_COUNT)
+        .filter(|(name, _)| !V0_10_0_OMITTED.contains(&name.as_str()))
+        .collect();
+    let insert = |request_id: &str| {
+        let values = (0i64..).zip(&bound).map(|(position, (name, declared))| {
+            if name == "request_id" {
+                text(request_id)
+            } else {
+                typed_value(position, name, declared)
+            }
+        });
+        conn.execute(V0_10_0_INSERT_SQL, rusqlite::params_from_iter(values))
+            .expect("the v0.10.0 insert succeeds");
+    };
+    insert("before");
+    let mut clear = SpeculativeClear::pending(&conn)
+        .expect("look")
+        .expect("pending");
+    assert_eq!(clear.turn(&conn).expect("turn"), Turn::Cleared);
+    insert("between");
+
+    // Act
+    while !matches!(clear.turn(&conn).expect("turn"), Turn::Finished { .. }) {}
+
+    // Assert
+    assert_eq!(speculative_cells(&conn), []);
+    assert_eq!(marker(&conn), Some("2".to_string()));
+    let row = row_by_name(&conn, "between");
+    assert_eq!(
+        row["cache_front_decision"],
+        text("old-cache_front_decision")
+    );
 }

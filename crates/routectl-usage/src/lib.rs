@@ -27,6 +27,7 @@ mod query;
 mod record;
 mod retention;
 mod schema;
+mod speculative_clear;
 mod writer;
 
 // The acknowledged single capability-event write. `CapabilityEventReceipt` is

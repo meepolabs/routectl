@@ -39,6 +39,7 @@ const USAGE_PRODUCTION_FILES: &[&str] = &[
     "record.rs",
     "retention.rs",
     "schema.rs",
+    "speculative_clear.rs",
     "writer.rs",
 ];
 

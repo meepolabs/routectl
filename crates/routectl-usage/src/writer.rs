@@ -21,7 +21,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 use tokio::sync::mpsc;
@@ -33,6 +33,7 @@ use crate::handle::{UsageCounters, UsageHandle};
 use crate::ledger_gap::GapTracker;
 use crate::record::UsageRecord;
 use crate::retention::{self, PruneOutcome};
+use crate::speculative_clear::{SpeculativeClear, Stopped, Turn};
 
 /// A message on the producer -> writer channel, as an OPAQUE envelope.
 ///
@@ -495,8 +496,9 @@ fn report_prune(
     }
 }
 
-/// Consumer-thread entry point: open the DB (or degrade), prune once,
-/// then drain the channel until all senders are gone.
+/// Consumer-thread entry point: open the DB (or degrade), prune once, then
+/// handle messages until all senders are gone. The one-time clear, while it is
+/// pending, runs between messages; see [`drain`].
 fn run_writer(
     db_path: PathBuf,
     retention_days: u32,
@@ -505,37 +507,63 @@ fn run_writer(
 ) {
     let mut state = WriterState::open(db_path, &counters);
     state.prune_once(retention_days, &counters);
+    let clear = state.pending_clear();
+    drain(&mut state, clear, &mut rx, &counters);
+}
 
-    while let Some(msg) = rx.blocking_recv() {
+/// Handle messages until all senders are gone, and run `clear` in between.
+///
+/// A look at the queue that finds it empty and still open is the decision to
+/// run one unit. A message or a close that arrives after that look can wait
+/// behind that one unit, and never behind a second one without a new look.
+fn drain(
+    state: &mut WriterState,
+    mut clear: Option<PendingClear>,
+    rx: &mut mpsc::Receiver<WriterMessage>,
+    counters: &Arc<UsageCounters>,
+) {
+    loop {
+        let received = match clear.take() {
+            None => rx.blocking_recv(),
+            Some(pending) => match receive_until(rx, pending.due) {
+                Err(Due) => {
+                    clear = state.run_clear_unit(pending, counters);
+                    continue;
+                }
+                Ok(received) => {
+                    clear = Some(pending);
+                    received
+                }
+            },
+        };
+        let Some(msg) = received else { break };
         let _handling = counters.begin_handling_message();
         match msg.into_command() {
-            WriterCommand::Request(record) => state.persist(&record, &counters),
+            WriterCommand::Request(record) => state.persist(&record, counters),
             WriterCommand::CapabilityEvent(event, stamp) => {
                 // Best effort: the outcome is discarded, because nothing waits on
                 // it. The ACKNOWLEDGED variant below is the one whose caller acts
                 // on the answer.
-                let _ = state.persist_capability_event(&event, stamp, &counters);
+                let _ = state.persist_capability_event(&event, stamp, counters);
             }
             WriterCommand::AcknowledgedCapabilityEvent(command) => {
                 let outcome =
-                    state.persist_capability_event(&command.event, command.stamp, &counters);
+                    state.persist_capability_event(&command.event, command.stamp, counters);
                 // A dropped receiver (the caller left) makes this fail silently,
                 // which is correct: the writer must never block on a caller that
                 // is gone, and the row it wrote stays written either way.
                 let _ = command.ack.send(outcome);
             }
-            WriterCommand::CapabilityBatch(batch) => {
-                state.commit_capability_batch(batch, &counters)
-            }
+            WriterCommand::CapabilityBatch(batch) => state.commit_capability_batch(batch, counters),
             WriterCommand::AccountReadings(rows) => {
-                state.persist_account_readings(&rows, &counters);
+                state.persist_account_readings(&rows, counters);
             }
         }
-        state.persist_ledger_gaps(&counters);
+        state.persist_ledger_gaps(counters);
     }
     // Drops counted after the last message (a burst right before shutdown)
     // would otherwise never reach a gap row.
-    state.persist_ledger_gaps(&counters);
+    state.persist_ledger_gaps(counters);
 }
 
 /// The in-memory sequencing metadata a capability event carries to the writer.
@@ -710,6 +738,61 @@ fn purge_legacy_capability_rows(conn: &Connection) {
     }
 }
 
+/// After a unit that wrote, so another process waiting for the write lock gets it.
+const PAUSE_AFTER_WRITING: Duration = Duration::from_millis(10);
+
+/// Before trying again after another connection was in the way.
+const PAUSE_WHEN_BLOCKED: Duration = Duration::from_millis(250);
+
+/// Before reading the whole table again because another process wrote to it.
+const PAUSE_BEFORE_A_NEW_PASS: Duration = Duration::from_secs(5);
+
+/// A clear that still has units to run, the next one not before `due`.
+struct PendingClear {
+    clear: SpeculativeClear,
+    due: Instant,
+}
+
+fn warn_clear_stopped(err: &rusqlite::Error) {
+    tracing::warn!(
+        target: "routectl_usage::writer",
+        error = %err,
+        "speculative measurement clear stopped -- continuing at the next start"
+    );
+}
+
+/// The queue was still empty when the time came.
+struct Due;
+
+struct UnparkOnWake(std::thread::Thread);
+
+impl std::task::Wake for UnparkOnWake {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Wait until `due` for the next message, or for `None` once every sender is
+/// gone and the queue is empty. A waiting message always wins, even when `due`
+/// has passed.
+fn receive_until(
+    rx: &mut mpsc::Receiver<WriterMessage>,
+    due: Instant,
+) -> Result<Option<WriterMessage>, Due> {
+    let waker = Arc::new(UnparkOnWake(std::thread::current())).into();
+    let mut context = std::task::Context::from_waker(&waker);
+    loop {
+        if let std::task::Poll::Ready(message) = rx.poll_recv(&mut context) {
+            return Ok(message);
+        }
+        let left = due.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Due);
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
 impl WriterState {
     /// Open the DB, degrading to a no-connection drain loop on failure.
     /// A failed open is logged once and counted; the thread keeps running
@@ -779,6 +862,54 @@ impl WriterState {
             retention_days,
             counters,
         );
+    }
+
+    /// The clear of the speculative measurements earlier releases recorded, or
+    /// `None` when this database has had it. A prune that failed does not stop
+    /// it: it does not depend on which rows were removed.
+    fn pending_clear(&self) -> Option<PendingClear> {
+        let clear = SpeculativeClear::pending(self.conn.as_ref()?).unwrap_or_else(|err| {
+            warn_clear_stopped(&err);
+            None
+        })?;
+        Some(PendingClear {
+            clear,
+            due: Instant::now(),
+        })
+    }
+
+    /// Run one unit of `pending` and return what remains. After an error
+    /// nothing does until the next start; the connection stays usable.
+    fn run_clear_unit(
+        &mut self,
+        mut pending: PendingClear,
+        counters: &Arc<UsageCounters>,
+    ) -> Option<PendingClear> {
+        let pause = match pending.clear.turn(self.conn.as_ref()?) {
+            Ok(Turn::Scanned) => Duration::ZERO,
+            Ok(Turn::Cleared) => PAUSE_AFTER_WRITING,
+            Ok(Turn::Blocked) => PAUSE_WHEN_BLOCKED,
+            Ok(Turn::PassVoided) => PAUSE_BEFORE_A_NEW_PASS,
+            Ok(Turn::Finished { cleared }) => {
+                tracing::info!(
+                    target: "routectl_usage::writer",
+                    cleared,
+                    "speculative measurements cleared"
+                );
+                return None;
+            }
+            Err(Stopped::Failed(err)) => {
+                warn_clear_stopped(&err);
+                return None;
+            }
+            Err(Stopped::ConnectionLost(err)) => {
+                self.conn = None;
+                self.record_failure(Some(err), counters);
+                return None;
+            }
+        };
+        pending.due = Instant::now() + pause;
+        Some(pending)
     }
 
     /// Persist one record, tracking degraded-state transitions. A real
@@ -1223,6 +1354,10 @@ INSERT OR IGNORE INTO requests (
 #[cfg(test)]
 #[path = "writer_history_tests.rs"]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "writer_clear_tests.rs"]
+mod clear_tests;
 
 #[cfg(test)]
 #[path = "writer_columns_tests.rs"]

@@ -4968,6 +4968,41 @@ row categories, anchored/pass counts, unverified reports, defect rows and
 source, reason and `terminal_source` counts.
 
 
+### Removed trim measurements
+
+Earlier releases stored estimates of context trims that routectl never made.
+Nothing uses them any more. This release clears them from each usage database
+by itself: it empties the eleven `would_trim_*` columns of the `requests`
+table. No other value changes, and no request row is removed.
+
+- **It runs in the background, in small steps.** routectl starts a step only when
+  no usage is waiting to be written; usage that arrives during a step is written
+  after that step. With traffic that never pauses, it waits, and goes on at the
+  next pause.
+- **Each step briefly needs free disk space** for the rows it changes, in the
+  database's directory. The space is normally given back right after the step.
+- **You can stop routectl at any time.** Steps already done stay done. The next
+  start reads the table from the beginning and clears what is left.
+- **It happens once per database.** When it is done, the log has one INFO line,
+  `speculative measurements cleared`. Its count covers only the rows cleared
+  since routectl last started. Later starts skip it.
+- **Other programs can delay it.** It waits while another process is writing to
+  the database, or is reading it in a way that keeps SQLite from emptying its
+  write-ahead log. If another process keeps writing to the database, it may not
+  finish until that stops.
+- **If a step fails,** for example because the disk is full, that step changes
+  nothing. The log has one WARN line, `speculative measurement clear stopped`,
+  and the rest is cleared from the next start on. Usage is still recorded, as
+  long as the disk has room for it.
+- **It is not a secure erase.** The values are gone from every query, but their
+  old bytes can stay inside the database file until SQLite reuses the space, and
+  the file does not get smaller. Backups are not changed, including the
+  `.pre-v<N>-<time>.bak` copies described below: they still hold the values.
+- **If you go back to v0.10.0,** it opens the database and works as before, and
+  it records new estimates. If the clear had already finished, those stay when
+  you upgrade again, and nothing in this release shows them. If it had not, they
+  are cleared too. A restored backup made before the clear is cleared as well.
+
 ### Restoring the usage database
 
 When a new release changes the layout of the usage database, routectl

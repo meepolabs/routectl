@@ -9,10 +9,13 @@
 //! intentionally write-stopped legacy columns (`strategy`,
 //! `reduction_strategy`, `selection_decision` and the eleven `would_trim_*`
 //! columns) that have no `UsageRecord` field: new rows store NULL in them, old
-//! databases keep opening, historical values stay readable, and older binaries
-//! that still name them in their INSERT can write to the file. Timestamps
-//! are epoch-millis `INTEGER`; JSON columns are `TEXT` (JSON1-queryable);
-//! the two quota-utilization ratios are `REAL`.
+//! databases keep opening, and older binaries that still name them in their
+//! INSERT can write to the file. Historical values stay readable in `strategy`,
+//! `reduction_strategy` and `selection_decision`. The usage writer sets the
+//! eleven `would_trim_*` columns to NULL once per database
+//! (`speculative_clear.rs`); a value an older binary adds after that stays.
+//! Timestamps are epoch-millis `INTEGER`; JSON columns are `TEXT`
+//! (JSON1-queryable); the two quota-utilization ratios are `REAL`.
 
 /// Current on-disk schema version. The migrate-on-open ladder advances a
 /// freshly-created or older DB to this version. Bump alongside a new
@@ -31,6 +34,12 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 /// has run; its value is the number of rows that purge deleted. Its presence is
 /// what makes the purge run at most once per database.
 pub const META_LEGACY_CAPABILITY_PURGE: &str = "legacy_capability_purge_deleted";
+
+/// `meta` key recording that the one-time clear of the `would_trim_*` columns
+/// has finished. Its value is the number of rows changed by the process that
+/// finished it, not by earlier ones that were stopped part way. Its presence is
+/// what keeps the clear from running again.
+pub const META_SPECULATIVE_CLEAR: &str = "speculative_measurements_cleared";
 
 /// DDL for the `requests` table.
 ///

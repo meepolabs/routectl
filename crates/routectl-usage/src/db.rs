@@ -786,13 +786,14 @@ fn verify_wal_readonly(conn: &Connection) -> Result<(), OpenError> {
 
 /// SQLite busy timeout for this open path, in milliseconds. The
 /// one-writer/N-reader contract must not rely on a crate default.
-const BUSY_TIMEOUT_MS: u64 = 5000;
+pub const BUSY_TIMEOUT_MS: u64 = 5000;
 
-/// SQLite busy timeout for the fast-fail read-only open path, in
-/// milliseconds. The status surface polls under load and must shed to a
-/// busy error quickly rather than hold a request open for seconds, so this
-/// is far smaller than `BUSY_TIMEOUT_MS`.
-const FASTFAIL_BUSY_TIMEOUT_MS: u64 = 50;
+/// SQLite busy timeout, in milliseconds, for work that must give up quickly
+/// rather than wait for a lock. The fast-fail read-only open path uses it
+/// because the status surface polls under load and must not hold a request open
+/// for seconds; the one-time clear uses it for each lock it waits for. Far
+/// smaller than `BUSY_TIMEOUT_MS`.
+pub const FASTFAIL_BUSY_TIMEOUT_MS: u64 = 50;
 
 const _: () = assert!(FASTFAIL_BUSY_TIMEOUT_MS < BUSY_TIMEOUT_MS);
 
