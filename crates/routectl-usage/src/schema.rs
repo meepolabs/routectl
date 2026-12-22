@@ -5,11 +5,12 @@
 //! non-`Option` fields are NOT NULL, except the v18 request-observation
 //! columns, the v19 skip counts and the v20 walk counts, which are
 //! non-`Option` in the record but NULLable on disk so rows written before
-//! them need no rewrite. The DDL additionally retains four
+//! them need no rewrite. The DDL additionally retains fourteen
 //! intentionally write-stopped legacy columns (`strategy`,
-//! `reduction_strategy`, `selection_decision`, `would_trim_raw_marks`) that
-//! have no `UsageRecord` field, so old databases keep opening and historical
-//! values stay readable. Timestamps
+//! `reduction_strategy`, `selection_decision` and the eleven `would_trim_*`
+//! columns) that have no `UsageRecord` field: new rows store NULL in them, old
+//! databases keep opening, historical values stay readable, and older binaries
+//! that still name them in their INSERT can write to the file. Timestamps
 //! are epoch-millis `INTEGER`; JSON columns are `TEXT` (JSON1-queryable);
 //! the two quota-utilization ratios are `REAL`.
 
@@ -129,55 +130,41 @@ CREATE TABLE IF NOT EXISTS requests (
     -- selection_decision`, which always appends).
     selection_decision TEXT,
 
-    -- STEADY-STATE WOULD-TRIM ADVISORY (v5): the non-mutating record of the
-    -- steady-state trimmer's would-cut candidate for this request. NULL when
-    -- the trimmer proposed no cut. `would_trim_tokens` is the candidate's
-    -- freed-token count `d`; `would_trim_break_even_k` is the break-even reuse
-    -- count K* the cost gate priced for it. Appended last so these columns
-    -- land in the same ordinal position whether the DB was created fresh at v5
-    -- or migrated from v4 via `ALTER TABLE ... ADD COLUMN` (which always
-    -- appends). The live request is NEVER mutated -- this is recording only.
+    -- STEADY-STATE WOULD-TRIM ADVISORY (v5): write-stopped; new rows store
+    -- NULL. Older rows may hold an estimate of a trim that was never applied:
+    -- `would_trim_tokens` is the estimated freed-token count and
+    -- `would_trim_break_even_k` the reuse count at which that trim would have
+    -- paid for itself. Appended last so these columns land in the same ordinal
+    -- position whether the DB was created fresh at v5 or migrated from v4 via
+    -- `ALTER TABLE ... ADD COLUMN` (which always appends).
     would_trim_tokens INTEGER,
     would_trim_break_even_k REAL,
 
-    -- STEADY-STATE WOULD-TRIM K FLOOR (v6): the per-session K estimator's
-    -- lower confidence bound `k_floor`, recorded only when the estimate was
-    -- `Calibrated` for the request's (session, provider_kind, model) triple.
-    -- NULL for a cold / thin estimate, for an unverified pricing cell, and
-    -- when the trimmer proposed no cut. Appended last so it lands in the same
-    -- ordinal position whether the DB was created fresh at v6 or migrated from
-    -- v5 via `ALTER TABLE ... ADD COLUMN` (which always appends). The live
-    -- request is NEVER mutated -- this is recording only.
+    -- STEADY-STATE WOULD-TRIM K FLOOR (v6): write-stopped; new rows store
+    -- NULL. Older rows may hold the lower confidence bound of the session's
+    -- estimated prefix reuse. Appended last so it lands in the same ordinal
+    -- position whether the DB was created fresh at v6 or migrated from v5 via
+    -- `ALTER TABLE ... ADD COLUMN` (which always appends).
     would_trim_k_floor REAL,
 
-    -- SHADOW MISFIRE MONITOR (v7): 0 = Stable (prefix byte-identical),
-    -- 1 = Misfire (prefix shifted turn-to-turn), NULL = FirstSeen or no session
-    -- key. Appended last so it lands in the same ordinal position whether the
-    -- DB was created fresh at v7 or migrated from v6 via `ALTER TABLE ... ADD
-    -- COLUMN` (which always appends). The live request is NEVER mutated.
+    -- SHADOW MISFIRE MONITOR (v7): write-stopped; new rows store NULL. Older
+    -- rows may hold 0 (the trimmed prefix was byte-identical to the prior
+    -- turn's) or 1 (it shifted). Appended last so it lands in the same ordinal
+    -- position whether the DB was created fresh at v7 or migrated from v6 via
+    -- `ALTER TABLE ... ADD COLUMN` (which always appends).
     would_trim_shadow_misfire INTEGER,
 
-    -- NEAR-LOSSLESS ATTRIBUTION (v8): plumbing only -- this wires the
-    -- columns end-to-end (DispatchMeta -> observe_meta -> UsageRecord ->
-    -- SQLite); the near-lossless recorder pass computes the values.
-    -- `would_trim_dedup_tokens`
-    -- / `would_trim_supersession_tokens` are per-heuristic freed-token counts
-    -- (plain columns, not a bitmask). `would_trim_path_units` /
-    -- `would_trim_path_extractable` are a count-pair (NOT a pre-averaged
-    -- rate) so the extractability rate is reconstructable offline via
-    -- SUM/SUM. `would_trim_recorder_version` is NULL on rows written before
-    -- the recorder existed and stamped by the near-lossless recorder, so
-    -- reporting can filter to non-NULL rows and never mix unstamped baseline
-    -- against recorded semantics in an aggregate.
-    -- `would_trim_raw_marks` is write-stopped: it held a capped JSON blob of
-    -- per-mark ordering, is no longer written (new rows store NULL), and is
-    -- kept so older binaries that still name it in their INSERT can write
-    -- to this file. `would_trim_context_fraction` is NULL
-    -- when the pricing row's context window is unknown. Appended last so
-    -- these columns land in the same ordinal position whether the DB was
-    -- created fresh at v8 or migrated from v7 via `ALTER TABLE ... ADD
-    -- COLUMN` (which always appends). The live request is NEVER mutated --
-    -- this is recording only.
+    -- NEAR-LOSSLESS ATTRIBUTION (v8): write-stopped; new rows store NULL in
+    -- all seven. In older rows `would_trim_dedup_tokens` and
+    -- `would_trim_supersession_tokens` are per-heuristic freed-token estimates;
+    -- `would_trim_path_units` / `would_trim_path_extractable` are a count pair
+    -- to be read as SUM/SUM, not a rate; `would_trim_recorder_version` is
+    -- non-NULL only where the recorder ran; `would_trim_raw_marks` is a capped
+    -- JSON blob of per-mark ordering; and `would_trim_context_fraction` is
+    -- NULL when the context window was unknown. Appended last so these columns
+    -- land in the same ordinal position whether the DB was created fresh at v8
+    -- or migrated from v7 via `ALTER TABLE ... ADD COLUMN` (which always
+    -- appends).
     would_trim_dedup_tokens INTEGER,
     would_trim_supersession_tokens INTEGER,
     would_trim_path_units INTEGER,
@@ -270,14 +257,15 @@ CREATE TABLE IF NOT EXISTS requests (
     -- -- one contract-frozen vocabulary across log and ledger, never the
     -- write-stopped v1 `strategy` column above.
     --
-    -- `prefix_epoch_event` is an INTEGER fact mirroring
-    -- `would_trim_shadow_misfire`'s shape: 0 = stable (the cacheable prefix was
-    -- byte-identical to the prior turn's), 1 = rewritten (the prefix shifted),
-    -- 2 = reseeded (a new epoch was seeded for the session). NULL whenever there
-    -- was no comparable prior prefix to classify against: no session key, the
-    -- session's first turn, the first turn after a process restart, or the first
-    -- turn after the session was evicted from the detector's bounded store.
-    -- NULL is therefore an ABSENCE of evidence, never a measured `stable`.
+    -- `prefix_epoch_event` is an INTEGER fact: 0 = stable (the cacheable prefix
+    -- was byte-identical to the prior turn's), 1 = rewritten (the prefix
+    -- shifted), 2 = reseeded (the prefix got shorter, so the baseline was
+    -- replaced). NULL whenever there was no comparable prior prefix to classify
+    -- against: no session key, the session's first turn, the first turn after a
+    -- process restart, or the first turn after the session was evicted from the
+    -- detector's bounded store. NULL too when the detector never ran: a token
+    -- count, or a request refused before dispatch. NULL is therefore an ABSENCE
+    -- of evidence, never a measured `stable`.
     --
     -- There is deliberately NO per-marker OUTCOME column: providers report
     -- cache-write tokens only in aggregate, so per-breakpoint economic

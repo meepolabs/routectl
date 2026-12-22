@@ -1057,10 +1057,9 @@ fn json_text(value: &Option<serde_json::Value>) -> Option<String> {
 }
 
 /// `INSERT OR IGNORE` one record, binding every column `UsageRecord`
-/// carries, in schema order. The four write-stopped legacy columns
-/// (`strategy`, `reduction_strategy`, `selection_decision`,
-/// `would_trim_raw_marks`) are intentionally omitted, so a newly inserted
-/// row stores NULL for them.
+/// carries. The write-stopped legacy columns (listed in the `schema.rs`
+/// header) are intentionally omitted, so a newly inserted row stores NULL
+/// for them.
 /// Duplicate `request_id`s are silently ignored (the idempotency
 /// contract). All values are bound parameters. Returns the number of rows
 /// actually inserted (1 for a new row, 0 for an ignored duplicate).
@@ -1114,16 +1113,6 @@ fn insert_record(conn: &Connection, r: &UsageRecord) -> Result<usize, rusqlite::
             r.quota_reset,
             quota_extras,
             extra,
-            r.would_trim_tokens,
-            r.would_trim_break_even_k,
-            r.would_trim_k_floor,
-            r.would_trim_shadow_misfire,
-            r.would_trim_dedup_tokens,
-            r.would_trim_supersession_tokens,
-            r.would_trim_path_units,
-            r.would_trim_path_extractable,
-            r.would_trim_recorder_version,
-            r.would_trim_context_fraction,
             r.resolved_class,
             r.calib_estimated_tokens,
             r.calib_prompt_tokens,
@@ -1160,9 +1149,9 @@ fn insert_record(conn: &Connection, r: &UsageRecord) -> Result<usize, rusqlite::
     )
 }
 
-/// The bound `INSERT OR IGNORE`. Column order mirrors `record.rs` /
-/// `schema.rs` exactly; `?1..?84` positions match the params list above.
-/// The DDL's four write-stopped legacy columns are absent from this list on
+/// The bound `INSERT OR IGNORE`. `?1..?74` positions match the params list
+/// above, in the same order as the column list.
+/// The DDL's write-stopped legacy columns are absent from this list on
 /// purpose -- an omitted nullable column stores NULL. That
 /// includes `reduction_strategy`: the current context-reduction outcome
 /// lands in `reduction_decision`, so a NULL in the legacy column keeps
@@ -1181,16 +1170,6 @@ INSERT OR IGNORE INTO requests (
     quota_claim, quota_status, quota_overage_status, quota_utilization,
     quota_overage_utilization, quota_reset, quota_extras,
     extra,
-    would_trim_tokens,
-    would_trim_break_even_k,
-    would_trim_k_floor,
-    would_trim_shadow_misfire,
-    would_trim_dedup_tokens,
-    would_trim_supersession_tokens,
-    would_trim_path_units,
-    would_trim_path_extractable,
-    would_trim_recorder_version,
-    would_trim_context_fraction,
     resolved_class,
     calib_estimated_tokens,
     calib_prompt_tokens,
@@ -1232,28 +1211,22 @@ INSERT OR IGNORE INTO requests (
     ?51,
     ?52,
     ?53,
-    ?54,
-    ?55,
-    ?56,
-    ?57,
-    ?58,
-    ?59,
-    ?60,
-    ?61,
-    ?62,
-    ?63,
-    ?64, ?65, ?66,
-    ?67, ?68, ?69, ?70, ?71,
-    ?72, ?73, ?74,
-    ?75, ?76, ?77,
-    ?78, ?79, ?80,
-    ?81, ?82,
-    ?83, ?84
+    ?54, ?55, ?56,
+    ?57, ?58, ?59, ?60, ?61,
+    ?62, ?63, ?64,
+    ?65, ?66, ?67,
+    ?68, ?69, ?70,
+    ?71, ?72,
+    ?73, ?74
 )";
 
 #[cfg(test)]
 #[path = "writer_history_tests.rs"]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "writer_columns_tests.rs"]
+mod columns_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1313,16 +1286,6 @@ mod tests {
             quota_reset: None,
             quota_extras: None,
             extra: None,
-            would_trim_tokens: None,
-            would_trim_break_even_k: None,
-            would_trim_k_floor: None,
-            would_trim_shadow_misfire: None,
-            would_trim_dedup_tokens: None,
-            would_trim_supersession_tokens: None,
-            would_trim_path_units: None,
-            would_trim_path_extractable: None,
-            would_trim_recorder_version: None,
-            would_trim_context_fraction: None,
             calib_estimated_tokens: None,
             calib_prompt_tokens: None,
             reduction_decision: None,
@@ -1429,9 +1392,9 @@ mod tests {
 
     #[tokio::test]
     async fn try_send_round_trips_a_representative_row() {
-        // Arrange: `would_trim_tokens` is the first column bound after the
-        // write-stopped legacy gap and `resolved_class` is the last bound
-        // column, so distinct values in both catch a placeholder shift.
+        // Arrange: `resolved_class` is the first column bound after the
+        // write-stopped legacy gap and `cache_write_tokens` is next to last,
+        // so distinct values in both catch a placeholder shift.
         let (_dir, path) = temp_path();
         let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-1");
@@ -1439,7 +1402,7 @@ mod tests {
         rec.stream = true;
         rec.input_tokens = Some(42);
         rec.quota_extras = Some(json!({"plan": "pro"}));
-        rec.would_trim_tokens = Some(31_337);
+        rec.cache_write_tokens = Some(31_337);
         rec.resolved_class = Some("upstream-timeout".into());
 
         // Act
@@ -1449,7 +1412,7 @@ mod tests {
 
         // Assert: exact bound values for the representative row.
         let conn = Connection::open(&path).expect("read");
-        let (outcome, stream, input, extras, would_trim_tokens, resolved_class): (
+        let (outcome, stream, input, extras, cache_write_tokens, resolved_class): (
             String,
             i64,
             i64,
@@ -1458,7 +1421,7 @@ mod tests {
             String,
         ) = conn
             .query_row(
-                "SELECT outcome, stream, input_tokens, quota_extras, would_trim_tokens, resolved_class FROM requests WHERE request_id='rt-1'",
+                "SELECT outcome, stream, input_tokens, quota_extras, cache_write_tokens, resolved_class FROM requests WHERE request_id='rt-1'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
@@ -1467,12 +1430,12 @@ mod tests {
         assert_eq!(stream, 1);
         assert_eq!(input, 42);
         assert_eq!(extras, "{\"plan\":\"pro\"}");
-        assert_eq!(would_trim_tokens, 31_337);
+        assert_eq!(cache_write_tokens, 31_337);
         assert_eq!(resolved_class, "upstream-timeout");
     }
 
-    /// The four write-stopped legacy columns survive in the DDL but are no
-    /// longer bound by the INSERT, so every newly written row stores NULL.
+    /// The write-stopped legacy columns survive in the DDL but are no longer
+    /// bound by the INSERT, so every newly written row stores NULL, never 0.
     /// Fails loudly if a binding is ever re-added.
     #[tokio::test]
     async fn insert_leaves_write_stopped_legacy_columns_null() {
@@ -1487,80 +1450,20 @@ mod tests {
 
         // Assert
         let conn = Connection::open(&path).expect("read");
-        let (strategy, reduction, selection, raw_marks): (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ) = conn
-            .query_row(
-                "SELECT strategy, reduction_strategy, selection_decision, would_trim_raw_marks \
-                 FROM requests WHERE request_id='ws-1'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .expect("row");
-        assert_eq!(strategy, None, "strategy must be write-stopped");
-        assert_eq!(reduction, None, "reduction_strategy must be write-stopped");
-        assert_eq!(selection, None, "selection_decision must be write-stopped");
-        assert_eq!(
-            raw_marks, None,
-            "would_trim_raw_marks must be write-stopped"
-        );
-    }
-
-    #[tokio::test]
-    async fn try_send_round_trips_every_v8_attribution_column() {
-        // Arrange: every v8 column carries a non-NULL value.
-        let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
-        let mut rec = record("rt-v8");
-        rec.would_trim_dedup_tokens = Some(1_200);
-        rec.would_trim_supersession_tokens = Some(800);
-        rec.would_trim_path_units = Some(10);
-        rec.would_trim_path_extractable = Some(7);
-        rec.would_trim_recorder_version = Some(1);
-        rec.would_trim_context_fraction = Some(0.25);
-
-        // Act
-        handle.try_send(rec);
-        assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
-
-        // Assert: every new column reads back exactly what was sent.
-        let conn = Connection::open(&path).expect("read");
-        let (
-            dedup,
-            supersession,
-            path_units,
-            path_extractable,
-            recorder_version,
-            context_fraction,
-        ): (i64, i64, i64, i64, i64, f64) = conn
-            .query_row(
-                "SELECT would_trim_dedup_tokens, would_trim_supersession_tokens, \
-                 would_trim_path_units, would_trim_path_extractable, \
-                 would_trim_recorder_version, would_trim_context_fraction \
-                 FROM requests WHERE request_id='rt-v8'",
-                [],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
-                },
-            )
-            .expect("row");
-        assert_eq!(dedup, 1_200);
-        assert_eq!(supersession, 800);
-        assert_eq!(path_units, 10);
-        assert_eq!(path_extractable, 7);
-        assert_eq!(recorder_version, 1);
-        assert_eq!(context_fraction, 0.25);
+        for column in columns_tests::WRITE_STOPPED {
+            let value: rusqlite::types::Value = conn
+                .query_row(
+                    &format!("SELECT {column} FROM requests WHERE request_id='ws-1'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .expect(column);
+            assert_eq!(
+                value,
+                rusqlite::types::Value::Null,
+                "{column} must be write-stopped"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1679,16 +1582,16 @@ mod tests {
         );
     }
 
-    /// The v16 decision set binds at the three LAST column positions and must
-    /// land in the NEW `cache_front_decision` / `cache_terminal_decision`
-    /// columns while the write-stopped v1 `strategy` column stays NULL.
+    /// The v16 decision set must land in the NEW `cache_front_decision` /
+    /// `cache_terminal_decision` columns while the write-stopped v1 `strategy`
+    /// column stays NULL.
     ///
-    /// Distinct values are set at an EARLY (`input_tokens`), a MIDDLE
-    /// (`would_trim_shadow_misfire`) and the three TAIL positions, and all five
-    /// are asserted together: appending placeholders shifts every later index
-    /// if the VALUES list and the params list ever disagree, and a shift is
-    /// only detectable when the surrounding columns carry values distinct from
-    /// each other.
+    /// Distinct values are set before the write-stopped gap (`input_tokens`),
+    /// just after it (`calib_estimated_tokens`) and in the three decision
+    /// columns, and all five are asserted together: adding or removing
+    /// placeholders shifts every later index if the VALUES list and the params
+    /// list ever disagree, and a shift is only detectable when the surrounding
+    /// columns carry values distinct from each other.
     #[tokio::test]
     async fn try_send_writes_cache_decisions_without_shifting_earlier_columns() {
         // Arrange
@@ -1696,7 +1599,7 @@ mod tests {
         let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-v16");
         rec.input_tokens = Some(7_101);
-        rec.would_trim_shadow_misfire = Some(1);
+        rec.calib_estimated_tokens = Some(8_202);
         rec.cache_front_decision = Some("auto_emitted".to_string());
         rec.cache_terminal_decision = Some("auto_skipped:breakpoint_cap".to_string());
         rec.prefix_epoch_event = Some(2);
@@ -1708,7 +1611,7 @@ mod tests {
 
         // Assert
         let conn = Connection::open(&path).expect("read");
-        let (input_tokens, misfire, front, terminal, epoch, legacy): (
+        let (input_tokens, calib_estimated, front, terminal, epoch, legacy): (
             i64,
             i64,
             Option<String>,
@@ -1717,7 +1620,7 @@ mod tests {
             Option<String>,
         ) = conn
             .query_row(
-                "SELECT input_tokens, would_trim_shadow_misfire, cache_front_decision, \
+                "SELECT input_tokens, calib_estimated_tokens, cache_front_decision, \
                  cache_terminal_decision, prefix_epoch_event, strategy \
                  FROM requests WHERE request_id='rt-v16'",
                 [],
@@ -1734,7 +1637,7 @@ mod tests {
             )
             .expect("row");
         assert_eq!(input_tokens, 7_101);
-        assert_eq!(misfire, 1);
+        assert_eq!(calib_estimated, 8_202);
         assert_eq!(front, Some("auto_emitted".to_string()));
         assert_eq!(
             terminal,

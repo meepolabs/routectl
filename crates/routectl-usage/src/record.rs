@@ -207,8 +207,8 @@ pub const PREFIX_EPOCH_STABLE: i64 = 0;
 /// the upstream cache entry was invalidated.
 pub const PREFIX_EPOCH_REWRITTEN: i64 = 1;
 
-/// `prefix_epoch_event` value: a new prefix epoch was seeded for the session
-/// (no comparable prior prefix, or the stored one was deliberately replaced).
+/// `prefix_epoch_event` value: the prefix got shorter than the prior turn's,
+/// the shape of a client compaction, so the stored baseline was replaced.
 pub const PREFIX_EPOCH_RESEEDED: i64 = 2;
 
 /// One persisted usage-accounting row. One field per capture column.
@@ -299,65 +299,6 @@ pub struct UsageRecord {
     pub attempt_count: u32,
     /// Number of fallbacks past the first target.
     pub fallback_count: u32,
-    /// Non-mutating steady-state would-trim advisory: the freed-token count
-    /// `d` of the trimmer's would-cut candidate for this request. `None` when
-    /// the steady-state trimmer proposed no cut. The live request is NEVER
-    /// mutated -- this is recording only.
-    pub would_trim_tokens: Option<u64>,
-    /// Non-mutating steady-state would-trim advisory: the break-even reuse
-    /// count K* the cost gate priced for the would-cut candidate. `None` when
-    /// the trimmer proposed no cut, when the pricing cell is unverified /
-    /// sentinel (an unknown / unverified provider records the freed-token
-    /// count but no K* -- no trusted pricing), or when a verified row carried
-    /// no finite break-even. Recording only.
-    pub would_trim_break_even_k: Option<f64>,
-    /// Non-mutating steady-state would-trim advisory: the per-session K
-    /// estimator's lower confidence bound `k_floor`, recorded ONLY when the
-    /// estimator returned a `Calibrated` confidence for the request's
-    /// (session, provider_kind, model) triple. `None` for a `Cold` / `Low`
-    /// estimate (insufficient session history), when the pricing cell was
-    /// unverified (no K* to compare against), and when no would-cut candidate
-    /// was proposed. Recording only.
-    pub would_trim_k_floor: Option<f64>,
-    /// Non-mutating shadow misfire monitor advisory: `Some(0)` when the
-    /// trimmed cacheable prefix fingerprint matched the stored value for this
-    /// (session, provider_kind, model) triple (Stable), `Some(1)` when it
-    /// differed (Misfire), `None` when no session key was present or this was
-    /// the first observation for the triple (FirstSeen). Recording only.
-    pub would_trim_shadow_misfire: Option<i64>,
-    /// Non-mutating near-lossless attribution: freed tokens attributed to
-    /// the dedup heuristic for this request's would-cut candidate. Plumbing
-    /// only -- this field is always `None` until the near-lossless recorder
-    /// pass computes it. Recording only.
-    pub would_trim_dedup_tokens: Option<u64>,
-    /// Non-mutating near-lossless attribution: freed tokens attributed to
-    /// the supersession heuristic for this request's would-cut candidate.
-    /// Plumbing only -- this field is always `None` until the near-lossless
-    /// recorder pass computes it. Recording only.
-    pub would_trim_supersession_tokens: Option<u64>,
-    /// Non-mutating path-extractability count-pair: the denominator (total
-    /// path units considered). Paired with `would_trim_path_extractable` so
-    /// the extractability rate is reconstructable offline via SUM/SUM
-    /// rather than pre-averaged per row. Plumbing only -- always `None`
-    /// until the near-lossless recorder pass computes it. Recording only.
-    pub would_trim_path_units: Option<u64>,
-    /// Non-mutating path-extractability count-pair: the numerator (path
-    /// units that were extractable). See `would_trim_path_units`. Plumbing
-    /// only -- always `None` until the near-lossless recorder pass computes
-    /// it. Recording only.
-    pub would_trim_path_extractable: Option<u64>,
-    /// Recorder-version marker: `None` on baseline rows and on rows where
-    /// the near-lossless pass did not run; stamped by the near-lossless
-    /// recorder on every trigger-clearing row. Lets reporting filter to
-    /// non-NULL rows so aggregates never mix baseline vs near-lossless
-    /// semantics. Plumbing only -- always `None` until that pass stamps it.
-    pub would_trim_recorder_version: Option<i64>,
-    /// Non-mutating context-fraction advisory: `estimate_total_tokens /
-    /// max_context_tokens` from the resolved pricing row. `None` when the
-    /// context window is unknown (fail-closed). Plumbing only -- always
-    /// `None` until the near-lossless recorder pass computes it. Recording
-    /// only.
-    pub would_trim_context_fraction: Option<f64>,
     /// Token-estimate calibration evidence, numerator side: routectl's own
     /// byte-heuristic token estimate of the payload that was dispatched.
     /// Stamped for every dispatched request regardless of size, so the
@@ -426,9 +367,13 @@ pub struct UsageRecord {
     /// Prefix-rewrite epoch event for this request's session:
     /// [`PREFIX_EPOCH_STABLE`] (the cacheable prefix was byte-identical to the
     /// prior turn's), [`PREFIX_EPOCH_REWRITTEN`] (it shifted), or
-    /// [`PREFIX_EPOCH_RESEEDED`] (a new epoch was seeded). `None` when no
-    /// session key was present, so no epoch could be keyed. An INTEGER fact,
-    /// deliberately not a token -- same shape as `would_trim_shadow_misfire`.
+    /// [`PREFIX_EPOCH_RESEEDED`] (it got shorter). `None` whenever there was no
+    /// prior prefix to compare against: the client sent no session key, this
+    /// was the first sight of the session, or its stored prefix was lost to a
+    /// process restart or to eviction from the detector's bounded store. Also
+    /// `None` when the detector never ran: a token count, or a request refused
+    /// before dispatch. `None` is absence of evidence, never a measured
+    /// `stable`. An INTEGER fact, deliberately not a token.
     pub prefix_epoch_event: Option<i64>,
 
     // REQUEST OBSERVATION
@@ -709,16 +654,6 @@ mod tests {
             finish_reason: Some("stop".to_string()),
             attempt_count: 1,
             fallback_count: 0,
-            would_trim_tokens: Some(40_000),
-            would_trim_break_even_k: Some(50.0),
-            would_trim_k_floor: Some(60.0),
-            would_trim_shadow_misfire: None,
-            would_trim_dedup_tokens: Some(1_200),
-            would_trim_supersession_tokens: Some(800),
-            would_trim_path_units: Some(10),
-            would_trim_path_extractable: Some(7),
-            would_trim_recorder_version: Some(1),
-            would_trim_context_fraction: Some(0.25),
             calib_estimated_tokens: Some(9_500),
             calib_prompt_tokens: Some(10_000),
             reduction_decision: Some("applied".to_string()),
@@ -804,16 +739,6 @@ mod tests {
             finish_reason: None,
             attempt_count: 1,
             fallback_count: 0,
-            would_trim_tokens: None,
-            would_trim_break_even_k: None,
-            would_trim_k_floor: None,
-            would_trim_shadow_misfire: None,
-            would_trim_dedup_tokens: None,
-            would_trim_supersession_tokens: None,
-            would_trim_path_units: None,
-            would_trim_path_extractable: None,
-            would_trim_recorder_version: None,
-            would_trim_context_fraction: None,
             calib_estimated_tokens: None,
             calib_prompt_tokens: None,
             reduction_decision: None,
