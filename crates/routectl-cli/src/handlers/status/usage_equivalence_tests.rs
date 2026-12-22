@@ -438,7 +438,6 @@ fn both_folds() -> (TempDir, UsagePanel, QueryResult) {
         provider_filter: None,
         model_filter: None,
         bucket: None,
-        entry_accounts: Default::default(),
     };
     let result = query(
         &mut db,

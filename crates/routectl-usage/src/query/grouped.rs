@@ -16,6 +16,7 @@
 //! Cost never enters this crate as a dependency -- only as the closure's
 //! [`RowCost`] verdict, which keeps `routectl-usage` a leaf.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -34,8 +35,33 @@ use super::{AggRow, CredentialSource, GroupKey, QueryError};
 /// boundary, since an unbounded count would densify an unbounded vector.
 const SERIES_BUCKET_CAP: usize = 1000;
 
-/// Label for a group whose grouping column is NULL (no target was dispatched).
+/// Label for a group whose grouping column is NULL (no target was dispatched),
+/// and for a seat group whose rows do not say which credential served them.
 pub const UNATTRIBUTED: &str = "(unattributed)";
+
+/// Label of the seat group of the requests served with the client's own
+/// credential. It names no account.
+pub const CLIENT_PROVIDED: &str = "(client-provided)";
+
+/// The seat label of a row, from what was recorded with it and never from
+/// current config: its seat, else `#<provider>` for a configured credential,
+/// which is the account the router names such an entry by. The aggregate and
+/// the timing read both label by this, so a group's percentiles are of its own
+/// rows.
+pub(super) fn seat_label<'r>(
+    seat: Option<&'r str>,
+    provider: Option<&'r str>,
+    source: Option<CredentialSource>,
+) -> Cow<'r, str> {
+    match (seat, source, provider) {
+        (Some(seat), _, _) => Cow::Borrowed(seat),
+        (None, Some(CredentialSource::ConfiguredCredential), Some(entry)) => {
+            Cow::Owned(format!("#{entry}"))
+        }
+        (None, Some(CredentialSource::ClientProvided), _) => Cow::Borrowed(CLIENT_PROVIDED),
+        _ => Cow::Borrowed(UNATTRIBUTED),
+    }
+}
 
 /// A resolved time-bucket grid: uniform-width buckets anchored at
 /// [`QuerySpec::from_ms`].
@@ -100,32 +126,16 @@ pub struct QuerySpec {
     /// asks for no series at all, and reads the ledger exactly as it would
     /// without this field.
     pub bucket: Option<BucketSpec>,
-    /// Provider entry -> credential account, for the entries whose account is
-    /// the entry itself (an API key or a cloud credential). Read only by the
-    /// seat grouping, and only for a row with no persisted seat; empty leaves
-    /// every such row `(unattributed)`.
-    pub entry_accounts: BTreeMap<String, String>,
 }
 
 impl QuerySpec {
     /// The label a fine row rolls up under for this spec's grouping: the one
     /// rule every reader of a grouped result labels its rows by.
     ///
-    /// Under the seat grouping a persisted seat always wins; a row with none
-    /// takes the account its served provider entry maps to in
-    /// [`Self::entry_accounts`]; anything else reads as `(unattributed)`.
-    /// Every other grouping reads its own column and ignores the map.
+    /// Every grouping reads its own column; the seat grouping reads the row's
+    /// credential evidence, `(client-provided)` included.
     #[must_use]
     pub fn group_label(&self, key: &GroupKey) -> String {
-        if self.group_by == GroupDim::Seat
-            && key.seat.is_none()
-            && let Some(account) = key
-                .provider
-                .as_ref()
-                .and_then(|entry| self.entry_accounts.get(entry))
-        {
-            return account.clone();
-        }
         self.group_by.label(key)
     }
 }
@@ -144,9 +154,8 @@ pub enum GroupDim {
     Alias,
     /// Served provider name.
     Provider,
-    /// The credential account the row was served under: the persisted
-    /// `seat` column, or for a row without one, the account of its served
-    /// provider entry (see [`QuerySpec::group_label`]).
+    /// The credential the row was served under: the persisted `seat` column,
+    /// or for a row without one, what its credential source says.
     Seat,
 }
 
@@ -169,14 +178,18 @@ impl GroupDim {
         Self::ALL.into_iter().find(|dim| dim.as_str() == token)
     }
 
-    /// The grouping column of `key`, or `(unattributed)` when it is NULL.
-    /// Readers label rows through [`QuerySpec::group_label`].
+    /// The grouping column of `key`, or `(unattributed)` when it is NULL; the
+    /// seat grouping's is [`seat_label`]. Readers label rows through
+    /// [`QuerySpec::group_label`].
     pub(crate) fn label(self, key: &GroupKey) -> String {
         let column = match self {
             Self::Model => key.model.as_deref(),
             Self::Alias => Some(key.alias.as_str()),
             Self::Provider => key.provider.as_deref(),
-            Self::Seat => key.seat.as_deref(),
+            Self::Seat => {
+                return seat_label(key.seat.as_deref(), key.provider.as_deref(), key.source)
+                    .into_owned();
+            }
         };
         column.unwrap_or(UNATTRIBUTED).to_string()
     }
@@ -459,7 +472,7 @@ pub struct MissingPrice {
 /// metrics.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct QueryGroup {
-    /// The grouping column's value, or `(unattributed)` when it is NULL.
+    /// The label [`QuerySpec::group_label`] gives the group's rows.
     pub label: String,
     /// The group's display figures.
     pub metrics: QueryMetrics,

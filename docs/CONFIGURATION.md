@@ -4736,13 +4736,20 @@ month / all time) as separate blocks. The only trailing windows are
 
 **Breakdown.** `--by model|alias|provider|seat` rolls the rows up to
 that dimension; omit `--by` to group by model. Every report ends with a
-`total` row. `seat` is the credential account each request was served
-under: the seat recorded with it, or, for a request with none recorded,
-`#<entry>` when the `[providers]` entry that served it uses its own API key
-or cloud credential (not a login, not forwarded). Everything else groups
-as `(unattributed)`. That account is read from the current config, so an
-entry that changed from forwarded to its own credential claims its earlier
-rows too. The report reads
+`total` row. `seat` is the credential each request was served with, as
+recorded with the request and never read from the current config, so
+switching, renaming or removing a provider moves no past request:
+
+- the login's own name, for a request served by a login (`anthropic#work`);
+- `#<entry>`, for a request served with the credential configured for the
+  `[providers]` entry `<entry>`, such as an API key or a cloud credential;
+- `(client-provided)`, for a request that used the client's own credential
+  (`credential = "forwarded"`);
+- `(unattributed)`, for everything else: a request that was refused or
+  dropped before any attempt was recorded, and a request an older version
+  recorded without saying which credential served it.
+
+The report reads
 the same grouped query as `/status/query`, so for the same window and
 grouping its groups and figures match the dashboard's. `--detail` adds
 extra columns: cost, `ctx_peak` and `ctx_avg` (the largest and the mean
@@ -5301,10 +5308,10 @@ QUERY /status/query
 (`last24h` and `last7d` are the trailing 24 hours and 7 days ending at the
 request, the rest local calendar windows, as for `routectl usage`; a series
 on a trailing window starts its buckets at the window's start); `group_by` is one of
-`model`, `alias`, `provider`, `seat` (`seat` groups by the credential
-account each request was served under, by the same rule as `routectl usage
---by seat`: the recorded seat, else `#<entry>` for an entry with its own API
-key or cloud credential, else `(unattributed)`); optional `alias`, `provider` and `model` keys narrow
+`model`, `alias`, `provider`, `seat` (`seat` groups by the credential each
+request was served with, by the same rule as `routectl usage --by seat`: the
+recorded seat, `#<entry>`, `(client-provided)` or `(unattributed)`, never
+read from the current config); optional `alias`, `provider` and `model` keys narrow
 the result to one routing alias, served provider or model. `model` matches the
 model label the `model` grouping shows: the served model, or the requested model
 for a request that was never dispatched. An optional `bucket` key, `hour` or
@@ -5321,9 +5328,9 @@ three identity fields, resolved from the served config the same way
 `#<entry>` account, the key `/status/accounts` lists it under), `provider_entry` (the `[providers]` entry
 it is reported under) and `login_label` (the `<label>` of an
 `oauth://<provider>#<label>` login, null for an unlabeled one). A recorded
-seat the config no longer names keeps its `account` with null
-`provider_entry` and `login_label`, and the `(unattributed)` group carries
-null for all three. Read these fields; never split the label. Groups of the
+seat or entry the config no longer names keeps its `account` with null
+`provider_entry` and `login_label`, and the `(client-provided)` and
+`(unattributed)` groups carry null for all three. Read these fields; never split the label. Groups of the
 other groupings carry no identity fields. Do not build a durable
 integration on the response shape before 1.0.
 

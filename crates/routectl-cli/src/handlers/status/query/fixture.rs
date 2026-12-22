@@ -87,7 +87,6 @@ pub fn query_panel_over(
         provider_filter: None,
         model_filter: None,
         bucket: None,
-        entry_accounts: Default::default(),
     };
     read_and_name(db_path, config, spec, bucket, now_ms)
 }

@@ -424,8 +424,9 @@ fn group_by_label<'a>(json: &'a Value, label: &str) -> &'a Value {
 /// Each seat group names its account with the identity `/status/accounts`
 /// gives it: a configured labeled login carries all three fields (under the
 /// smaller of the two entries naming it), an unlabeled login a null label, a
-/// ledger seat the config no longer names its account and two nulls, and
-/// `(unattributed)`, here a row from before seats were recorded, three nulls.
+/// ledger seat the config no longer names its account and two nulls, and two
+/// groups that name no account three nulls: `(client-provided)`, and
+/// `(unattributed)`, here a row from before seats were recorded.
 #[tokio::test]
 async fn seat_groups_carry_the_account_identity_of_the_served_config() {
     // Arrange
@@ -439,6 +440,7 @@ async fn seat_groups_carry_the_account_identity_of_the_served_config() {
             RowCredential::Login("anthropic#work"),
             RowCredential::Login("codex"),
             RowCredential::Login("anthropic#gone"),
+            RowCredential::Client,
             RowCredential::Unrecorded,
         ],
     );
@@ -450,7 +452,7 @@ async fn seat_groups_carry_the_account_identity_of_the_served_config() {
     // Assert
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["schema_version"], SCHEMA_VERSION, "{json}");
-    let rows: [(&str, Value, Value, Value); 4] = [
+    let rows: [(&str, Value, Value, Value); 5] = [
         (
             "anthropic#work",
             Value::from("anthropic#work"),
@@ -469,6 +471,7 @@ async fn seat_groups_carry_the_account_identity_of_the_served_config() {
             Value::Null,
             Value::Null,
         ),
+        ("(client-provided)", Value::Null, Value::Null, Value::Null),
         ("(unattributed)", Value::Null, Value::Null, Value::Null),
     ];
     for (label, account, entry, login) in rows {
@@ -654,14 +657,15 @@ fn seed_seated_ledger(path: &Path, ts: i64, credentials: &[RowCredential<'_>]) {
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, upstream, stream, outcome, \
                  latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, fallback_count, \
-                 input_tokens, output_tokens, seat, operation) \
+                 input_tokens, output_tokens, seat, operation, extra) \
                  VALUES (?1, ?1, ?2, 'openai', 'm', 'a', 'm', 'p', 'u', 1, 'ok', \
-                 50, 10, 0, 0, 1, 0, 100, 20, ?3, ?4)",
+                 50, 10, 0, 0, 1, 0, 100, 20, ?3, ?4, ?5)",
                 rusqlite::params![
                     ts,
                     format!("r{i}"),
                     credential.seat(),
                     credential.operation(),
+                    credential.extra(),
                 ],
             )
             .expect("seed row");

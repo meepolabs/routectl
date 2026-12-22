@@ -69,8 +69,8 @@ pub use query::{
     read_capability_events_after, reduction_summary, suppressed_sessions,
 };
 pub use query::{
-    CACHE_IGNORE_LANE_CAP, CacheIgnoreLane, CacheIgnoreLanes, CacheIgnoreRule, ObservationTotals,
-    cache_ignore_lanes, observation_totals,
+    CACHE_IGNORE_LANE_CAP, CLIENT_PROVIDED, CacheIgnoreLane, CacheIgnoreLanes, CacheIgnoreRule,
+    ObservationTotals, cache_ignore_lanes, observation_totals,
 };
 pub use record::{
     Harness, Operation, Outcome, PREFIX_EPOCH_RESEEDED, PREFIX_EPOCH_REWRITTEN,

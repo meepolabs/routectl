@@ -947,7 +947,6 @@ pub fn build_window_report(
         provider_filter: None,
         model_filter: None,
         bucket: None,
-        entry_accounts: AccountIdentities::from_config(config).entry_accounts(),
     };
     let result = query(
         db,

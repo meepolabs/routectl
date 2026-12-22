@@ -448,7 +448,6 @@ fn shares(db: &mut UsageDb) -> BTreeMap<String, (i64, Option<f64>)> {
         provider_filter: None,
         model_filter: None,
         bucket: None,
-        entry_accounts: Default::default(),
     };
     let deadline = Instant::now() + Duration::from_mins(1);
     routectl_usage::query(db, &spec, |_| RowCost::Unpriced(Vec::new()), deadline)

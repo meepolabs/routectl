@@ -32,7 +32,6 @@
 //! result price against different rate tables. A `seat` grouping names each
 //! group's account from that same snapshot.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -50,8 +49,8 @@ use serde_json::json;
 
 use routectl_router::AccountIdentities;
 use routectl_usage::{
-    CancelFlag, GroupDim, QueryMetrics, QueryResult, QuerySeries, QuerySpec, QueryTotals,
-    ReadLimit, UNATTRIBUTED, earliest_ts_start, open_readonly_fastfail, query,
+    CLIENT_PROVIDED, CancelFlag, GroupDim, QueryMetrics, QueryResult, QuerySeries, QuerySpec,
+    QueryTotals, ReadLimit, UNATTRIBUTED, earliest_ts_start, open_readonly_fastfail, query,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
@@ -104,7 +103,10 @@ use super::{Panel, StatusState, now_utc_rfc3339, run_blocking_panel};
 ///
 /// At 7 `fallback_served` counts only requests that succeeded at a later chain
 /// position; it used to count every request recorded there, whatever its
-/// outcome. `cache_hit_pct` is decided per request: its base is the prompt of
+/// outcome. The `seat` grouping labels a request with no recorded seat from the
+/// credential evidence recorded with it, no longer from the served config, and
+/// adds `(client-provided)` for the client's own credential.
+/// `cache_hit_pct` is decided per request: its base is the prompt of
 /// the requests that reported a cache read. It used to be decided per set of
 /// requests sharing a model, provider, upstream, alias, provider kind and seat,
 /// so one report brought in the prompt of every request in the set. Added
@@ -332,7 +334,7 @@ struct GroupRow {
 #[derive(Debug, Clone, Serialize)]
 struct SeatIdentity {
     /// The ledger's seat value, the key `/status/accounts` lists the account
-    /// under; null for the `(unattributed)` group.
+    /// under; null for the `(client-provided)` and `(unattributed)` groups.
     account: Option<String>,
     /// The `[providers]` entry the account is reported under; null for an
     /// account the served config no longer names.
@@ -400,7 +402,7 @@ fn name_panel_groups(
 }
 
 fn seat_identity(label: &str, identities: &AccountIdentities) -> SeatIdentity {
-    if label == UNATTRIBUTED {
+    if [CLIENT_PROVIDED, UNATTRIBUTED].contains(&label) {
         return SeatIdentity {
             account: None,
             provider_entry: None,
@@ -451,7 +453,6 @@ impl ParsedQuery {
             provider_filter: self.provider_filter,
             model_filter: self.model_filter,
             bucket: None,
-            entry_accounts: BTreeMap::new(),
         };
         (spec, self.bucket)
     }
@@ -629,9 +630,6 @@ fn stall_until_stopped(limit: &ReadLimit) {
 /// on a blocking worker (SQLite is synchronous); the connection is opened and
 /// dropped within this call.
 ///
-/// The seat grouping's entry accounts are taken from `pricer`, so a row's
-/// label and its price read one config snapshot.
-///
 /// A limit that has already stopped the read (its request was dropped while
 /// this waited for a worker, or the budget ran out in the queue) answers
 /// `query_timeout` before the ledger is opened.
@@ -662,7 +660,6 @@ pub(super) fn read_panel(
     if read_stopped(limit) {
         return Panel::unavailable(SCHEMA_VERSION, codes::QUERY_TIMEOUT);
     }
-    spec.entry_accounts = pricer.entry_accounts();
     let mut db = match open_readonly_fastfail(db_path) {
         Ok(db) => db,
         Err(err) => return Panel::unavailable(SCHEMA_VERSION, open_error_code(&err)),
@@ -767,3 +764,7 @@ mod tests;
 #[cfg(test)]
 #[path = "query_cli_parity_tests.rs"]
 mod cli_parity_tests;
+
+#[cfg(test)]
+#[path = "query_payment_category_tests.rs"]
+mod payment_category_tests;

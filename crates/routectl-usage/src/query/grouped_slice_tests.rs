@@ -336,7 +336,6 @@ fn sliced_spec(group_by: GroupDim) -> QuerySpec {
         provider_filter: None,
         model_filter: None,
         bucket: None,
-        entry_accounts: Default::default(),
     }
 }
 

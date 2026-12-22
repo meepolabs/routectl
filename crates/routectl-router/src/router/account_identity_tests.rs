@@ -186,12 +186,10 @@ fn lookups_answer_for_listed_accounts_only() {
     assert_eq!(identities.get("anthropic#gone"), None);
 }
 
-/// A ledger row with no seat belongs to an account only where the account
-/// is its entry's own: an `env://` key and a cloud credential with no key
-/// reference map their entry to `#<entry>`; an `oauth://` entry, a
-/// forwarded entry and an entry no model dispatches on map nothing.
+/// A cloud credential with no key reference is its entry's own account, and an
+/// entry no model dispatches on lists none.
 #[test]
-fn entry_accounts_map_each_own_credential_entry_to_its_account() {
+fn a_cloud_entry_is_listed_as_its_own_account_and_an_unrouted_entry_is_not() {
     // Arrange
     let mut config = mixed_config(["a-direct", "b-pooled", "c-plain", "d-keyed"]);
     config.providers.insert(
@@ -211,22 +209,19 @@ fn entry_accounts_map_each_own_credential_entry_to_its_account() {
         "idle".into(),
         ProviderEntry::anthropic_api("env://ROUTECTL_ACCOUNT_IDENTITY_IDLE_KEY"),
     );
-    let identities = AccountIdentities::from_config(&config);
-    assert!(
-        identities.contains("anthropic#work") && identities.contains("anthropic"),
-        "positive control: the OAuth logins are listed accounts"
-    );
 
     // Act
-    let entries = identities.entry_accounts();
+    let identities = AccountIdentities::from_config(&config);
 
     // Assert
-    let expected: std::collections::BTreeMap<String, String> = [
-        ("cloud".to_string(), "#cloud".to_string()),
-        ("keyed".to_string(), "#keyed".to_string()),
-    ]
-    .into();
-    assert_eq!(entries, expected);
+    assert_eq!(
+        identities.get("#cloud"),
+        Some(&AccountIdentity {
+            provider_entry: "cloud".into(),
+            login_label: None,
+        })
+    );
+    assert!(!identities.contains("#idle"));
 }
 
 /// Each entry resolves to the account a built target on it carries, by the

@@ -35,6 +35,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
   that reported a read. Each request now decides for itself: one with no report is left out, and one that
   reported zero adds its prompt. The rate can read higher than before where some replies carry no cache
   figure. Part of `/status/query` schema 7.
+- **Seat groups name the credential recorded with each request, not today's config.** In `routectl usage --by
+  seat`, `/status/query` grouped by `seat` and the dashboard's Accounts tab, a request with no recorded login
+  used to be labelled from the current provider entry, so switching, renaming or removing a provider moved its
+  past requests. A request served with a configured API key or cloud credential now stays under `#<provider>`,
+  one that used the client's own credential is under the new `(client-provided)`, and the rest are under
+  `(unattributed)`. Three kinds of request leave their key account's row for `(unattributed)`: those an older
+  version recorded without saying which credential served them, those refused before any attempt, and those
+  dropped in flight, which record no attempt. Part of `/status/query` schema 7.
 - **Capability displays say how strong each learned fact is and what it does.** The Models pane and the
   `routectl doctor` grid read a learned capability by its evidence: `Suspected (1 observation)` and
   `Possibly ignored` (each with a visible note that routing is unaffected), `Refused` and `Verified`; a beta

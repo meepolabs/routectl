@@ -2,10 +2,10 @@
 
 use super::*;
 use crate::db::open;
-use crate::query::CancelFlag;
 use crate::query::aggregate::{ReadWindow, SERIES_AGG_SQL, read_error_classes, read_fine_rows};
 use crate::query::cache_lifetimes::read_lifetimes;
 use crate::query::slices::{ReadPlan, SliceRows, merge};
+use crate::query::{CancelFlag, CredentialSource};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -52,6 +52,9 @@ struct Fixture {
     /// The raw `server_tool_use` JSON object, whose integer values sum into
     /// `server_tool_calls`.
     server_tool_use: Option<&'static str>,
+    /// `None` is a row from before the operation was recorded.
+    operation: Option<&'static str>,
+    extra: Option<&'static str>,
 }
 
 impl Default for Fixture {
@@ -79,6 +82,8 @@ impl Default for Fixture {
             cache_write_tokens: None,
             cache_write_lifetimes: None,
             server_tool_use: None,
+            operation: None,
+            extra: None,
         }
     }
 }
@@ -91,10 +96,10 @@ fn insert(db: &UsageDb, f: &Fixture) {
              latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, \
              fallback_count, input_tokens, output_tokens, reasoning_tokens, \
              cache_read, cache_write_5m, cache_write_1h, server_tool_use, seat, \
-             resolved_class, cache_write_tokens, cache_write_lifetimes) \
+             resolved_class, cache_write_tokens, cache_write_lifetimes, operation, extra) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', ?3, ?4, ?5, ?6, ?7, ?8, \
              ?9, ?10, 0, 0, 1, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, \
-             ?21, ?22)",
+             ?21, ?22, ?23, ?24)",
             rusqlite::params![
                 f.ts_start,
                 f.request_id,
@@ -118,6 +123,8 @@ fn insert(db: &UsageDb, f: &Fixture) {
                 f.resolved_class,
                 f.cache_write_tokens,
                 f.cache_write_lifetimes,
+                f.operation,
+                f.extra,
             ],
         )
         .expect("insert fixture row");
@@ -132,7 +139,6 @@ fn spec(group_by: GroupDim) -> QuerySpec {
         provider_filter: None,
         model_filter: None,
         bucket: None,
-        entry_accounts: Default::default(),
     }
 }
 

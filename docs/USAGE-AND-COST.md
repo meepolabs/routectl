@@ -120,7 +120,9 @@ total             37    0  89.9K   12.6K      265.7K   81%
 
 An account that is an API key appears as `#` and the name of its provider entry. A subscription account
 appears under the name of its login: `anthropic`, or `anthropic#work` for a login made with `--label work`.
-Requests with no account recorded are grouped as `(unattributed)`.
+Requests that used the client's own credential are grouped as `(client-provided)`, and requests that do not
+record which credential served them as `(unattributed)`. These names come from what was recorded with each
+request, so changing a provider later does not move its past requests.
 
 ## 3. Read the cost
 

@@ -1893,6 +1893,14 @@ mod placement_ledger_e2e_tests;
 mod usage_figures_e2e_tests;
 
 #[cfg(test)]
+#[path = "usage_row_evidence_tests.rs"]
+pub(crate) mod usage_row_evidence_tests;
+
+#[cfg(test)]
+#[path = "usage_row_seat_kinds_tests.rs"]
+mod usage_row_seat_kinds_tests;
+
+#[cfg(test)]
 #[path = "cache_read_presence_e2e_tests.rs"]
 mod cache_read_presence_e2e_tests;
 

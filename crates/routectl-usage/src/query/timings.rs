@@ -14,25 +14,26 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::Transaction;
-use rusqlite::types::ValueRef;
 
-use super::QueryError;
 use super::aggregate::ReadWindow;
 use super::deadline::ReadLimit;
-use super::grouped::{GroupDim, UNATTRIBUTED};
+use super::grouped::{GroupDim, seat_label};
+use super::{CredentialSource, QueryError};
 
-/// The one statement shape: the display label first, then the served
-/// provider entry when the label falls back to that entry's account (NULL
-/// otherwise), the bucket index, the TTFT of an eligible row (NULL otherwise)
-/// and the latency, for every inference row of the window. Every column it
-/// reads is in the covering aggregate index.
+/// The one statement shape: the display column first, then the served provider
+/// and the credential source where the label depends on them (NULL otherwise),
+/// the bucket index, the TTFT of an eligible row (NULL otherwise) and the
+/// latency, for every inference row of the window. Without a source every
+/// column it reads is in the covering aggregate index.
 macro_rules! timings_sql {
-    ($label:literal, $fallback:literal, $bucket:literal) => {
+    ($label:literal, $provider:literal, $source:expr, $bucket:literal) => {
         concat!(
             "SELECT ",
             $label,
             ", ",
-            $fallback,
+            $provider,
+            ", ",
+            $source,
             ", ",
             $bucket,
             ",
@@ -49,47 +50,26 @@ WHERE ",
 /// The bucket expression of the series read: the same global grid index the
 /// series aggregate groups on (`?7` the width, `?8` the anchor).
 macro_rules! timings_sql_pair {
-    ($label:literal, $fallback:literal) => {
+    ($label:literal, $provider:literal, $source:expr) => {
         (
-            timings_sql!($label, $fallback, "0"),
-            timings_sql!($label, $fallback, "(ts_start - ?8) / ?7"),
+            timings_sql!($label, $provider, $source, "0"),
+            timings_sql!($label, $provider, $source, "(ts_start - ?8) / ?7"),
         )
     };
 }
 
 /// The `(unbucketed, bucketed)` statements of `group_by`. The label columns
-/// are the columns [`QuerySpec::group_label`] reads from the fine key.
+/// are the columns [`QuerySpec::group_label`] reads from the fine key, the
+/// source decided by the same expression.
 ///
 /// [`QuerySpec::group_label`]: super::grouped::QuerySpec::group_label
 pub(super) const fn statements(group_by: GroupDim) -> (&'static str, &'static str) {
     match group_by {
-        GroupDim::Model => timings_sql_pair!("COALESCE(model, requested_model)", "NULL"),
-        GroupDim::Alias => timings_sql_pair!("alias", "NULL"),
-        GroupDim::Provider => timings_sql_pair!("provider", "NULL"),
-        GroupDim::Seat => timings_sql_pair!("seat", "provider"),
+        GroupDim::Model => timings_sql_pair!("COALESCE(model, requested_model)", "NULL", "NULL"),
+        GroupDim::Alias => timings_sql_pair!("alias", "NULL", "NULL"),
+        GroupDim::Provider => timings_sql_pair!("provider", "NULL", "NULL"),
+        GroupDim::Seat => timings_sql_pair!("seat", "provider", credential_source_expr!()),
     }
-}
-
-/// The display label of one timing row, by the rule
-/// [`QuerySpec::group_label`] applies to a fine row: the label column when it
-/// is set, else the account `entry_accounts` maps the fallback entry to, else
-/// `(unattributed)`.
-///
-/// [`QuerySpec::group_label`]: super::grouped::QuerySpec::group_label
-fn row_label<'r>(
-    label: ValueRef<'r>,
-    fallback: ValueRef<'r>,
-    entry_accounts: &'r BTreeMap<String, String>,
-) -> Result<&'r str, rusqlite::Error> {
-    if let ValueRef::Text(text) = label {
-        return Ok(std::str::from_utf8(text)?);
-    }
-    if let ValueRef::Text(entry) = fallback
-        && let Some(account) = entry_accounts.get(std::str::from_utf8(entry)?)
-    {
-        return Ok(account);
-    }
-    Ok(UNATTRIBUTED)
 }
 
 /// The raw values of one metric set: every eligible TTFT and every latency.
@@ -229,16 +209,11 @@ fn nearest_ranks(values: &mut [i64]) -> [Option<i64>; 3] {
 }
 
 /// Read the timing values of `window` for `group_by`, each split further by
-/// bucket index when `bucket_width_ms` is set. `entry_accounts` labels a
-/// seat-grouped row with no persisted seat, as [`QuerySpec::entry_accounts`]
-/// does for the aggregate.
-///
-/// [`QuerySpec::entry_accounts`]: super::grouped::QuerySpec::entry_accounts
+/// bucket index when `bucket_width_ms` is set.
 pub(super) fn read_timings(
     tx: &Transaction<'_>,
     window: &ReadWindow<'_>,
     group_by: GroupDim,
-    entry_accounts: &BTreeMap<String, String>,
     bucket_width_ms: Option<i64>,
     limit: &ReadLimit,
 ) -> Result<TimingSamples, QueryError> {
@@ -258,16 +233,27 @@ pub(super) fn read_timings(
     let series = bucket_width_ms.is_some();
     while let Some(row) = rows.next()? {
         limit.check()?;
-        let label = row_label(row.get_ref(0)?, row.get_ref(1)?, entry_accounts)?;
-        let ttft: Option<i64> = row.get(3)?;
-        let latency: i64 = row.get(4)?;
-        let samples = match out.by_label.get_mut(label) {
+        let source: Option<CredentialSource> = row.get(2)?;
+        // Only the seat statement selects a provider and a source, so for the
+        // other groupings this is the display column, else `(unattributed)`.
+        let label = seat_label(
+            row.get_ref(0)?
+                .as_str_or_null()
+                .map_err(rusqlite::Error::from)?,
+            row.get_ref(1)?
+                .as_str_or_null()
+                .map_err(rusqlite::Error::from)?,
+            source,
+        );
+        let ttft: Option<i64> = row.get(4)?;
+        let latency: i64 = row.get(5)?;
+        let samples = match out.by_label.get_mut(label.as_ref()) {
             Some(samples) => samples,
-            None => out.by_label.entry(label.to_string()).or_default(),
+            None => out.by_label.entry(label.into_owned()).or_default(),
         };
         samples.push(ttft, latency);
         if series {
-            let bucket: i64 = row.get(2)?;
+            let bucket: i64 = row.get(3)?;
             out.by_bucket.entry(bucket).or_default().push(ttft, latency);
         }
     }

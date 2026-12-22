@@ -24,7 +24,6 @@ fn priced_query(
         provider_filter: None,
         model_filter: None,
         bucket,
-        entry_accounts: Default::default(),
     };
     let deadline = Instant::now() + Duration::from_mins(10);
     query(

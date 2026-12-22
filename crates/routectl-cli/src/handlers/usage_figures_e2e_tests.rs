@@ -244,7 +244,6 @@ fn recorded(db: &mut UsageDb) -> Recorded {
         provider_filter: None,
         model_filter: Some(model),
         bucket: None,
-        entry_accounts: Default::default(),
     };
     let result = routectl_usage::query(
         db,

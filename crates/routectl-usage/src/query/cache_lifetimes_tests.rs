@@ -97,7 +97,6 @@ fn spec(bucket: Option<BucketSpec>) -> QuerySpec {
         provider_filter: None,
         model_filter: None,
         bucket,
-        entry_accounts: Default::default(),
     }
 }
 

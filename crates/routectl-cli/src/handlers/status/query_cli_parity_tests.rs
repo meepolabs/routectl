@@ -561,7 +561,16 @@ fn the_parity_fixture_gives_every_window_its_own_figures() {
 
     let all = endpoint_result(&fx, "all", "seat");
     let seats: Vec<&str> = all.groups.iter().map(|g| g.label.as_str()).collect();
-    assert_eq!(seats, ["#paid", "(unattributed)", "home", "work"]);
+    assert_eq!(
+        seats,
+        [
+            "#paid",
+            "(client-provided)",
+            "(unattributed)",
+            "home",
+            "work"
+        ]
+    );
     let seat = |label: &str| {
         all.groups
             .iter()
@@ -572,9 +581,14 @@ fn the_parity_fixture_gives_every_window_its_own_figures() {
     };
     assert_eq!(seat("#paid"), 6, "one unseated API-key row per instant");
     assert_eq!(
+        seat("(client-provided)"),
+        6,
+        "one forwarded row per instant"
+    );
+    assert_eq!(
         seat("(unattributed)"),
-        18,
-        "the OAuth entry's two unseated rows and the forwarded row, per instant"
+        12,
+        "the OAuth entry's two unseated rows, per instant"
     );
     let by_model = endpoint_result(&fx, "all", "model");
     let status = |label: &str| {
@@ -654,27 +668,11 @@ fn an_unpriced_model_marks_the_cli_row_and_leaves_the_equivalent_status_alone() 
     let cli = cli_report_with(&fx, "--all", Some(GroupDim::Seat), true);
     let out = render_report(&cli, &zone());
 
-    // Assert: the unseated group mixes the fully priced subscription model
-    // with the forwarded one no source prices, and the totals add the
-    // unpriced API-key model; neither gap marks the equivalent, and each marks
-    // the CLI row.
-    let endpoint_unseated = &endpoint
-        .groups
-        .iter()
-        .find(|g| g.label == "(unattributed)")
-        .expect("endpoint unseated group")
-        .metrics;
-    let cli_unseated = &cli
-        .groups
-        .iter()
-        .find(|row| row.label == "(unattributed)")
-        .expect("cli unseated row")
-        .metrics;
-    let cases = [
-        ("(unattributed)", endpoint_unseated, cli_unseated, "relayed"),
-        ("total", &endpoint.totals, &cli.total.metrics, "haiku"),
-    ];
-    for (label, endpoint_m, cli_m, unpriced_model) in cases {
+    // Assert: the totals mix the fully priced subscription model with the
+    // forwarded model and the API-key one that no source prices; neither gap
+    // marks the equivalent, and the CLI row is marked.
+    let (label, endpoint_m, cli_m) = ("total", &endpoint.totals, &cli.total.metrics);
+    for unpriced_model in ["relayed", "haiku"] {
         assert_eq!(cli_m, endpoint_m, "{label}");
         assert_eq!(
             endpoint_m.equivalent_status,
@@ -780,7 +778,7 @@ fn the_parity_fixture_yields_every_percentile_in_every_window() {
 
 /// Under `--detail` each group's TTFT percentiles come from the rows
 /// labelled the way the group is: the API-key entry's unseated stream lands
-/// on its account's row, and the forwarded entry's on `(unattributed)`.
+/// on its account's row, and the forwarded entry's on `(client-provided)`.
 #[test]
 fn detail_ttft_follows_the_seat_label_of_each_group() {
     // Arrange
@@ -804,7 +802,8 @@ fn detail_ttft_follows_the_seat_label_of_each_group() {
             )
     };
     assert_eq!(ttft("#paid"), (Some(700), Some(700), Some(700)));
-    assert_eq!(ttft("(unattributed)"), (Some(500), Some(900), Some(900)));
+    assert_eq!(ttft("(client-provided)"), (Some(900), Some(900), Some(900)));
+    assert_eq!(ttft("(unattributed)"), (Some(500), Some(500), Some(500)));
     assert_eq!(
         ttft("work"),
         (Some(120), Some(300), Some(300)),

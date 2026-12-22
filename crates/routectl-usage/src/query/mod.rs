@@ -160,9 +160,9 @@ pub use capability::{
 pub use credential_source::CredentialSource;
 pub use deadline::{CancelFlag, DeadlineGuard, ReadLimit};
 pub use grouped::{
-    BucketSpec, CostStatus, EquivalentStatus, GroupDim, MissingPrice, QueryGroup, QueryMetrics,
-    QueryResult, QuerySeries, QuerySpec, QueryTotals, RowCost, SeriesBucket, SourceUsage,
-    UNATTRIBUTED, query,
+    BucketSpec, CLIENT_PROVIDED, CostStatus, EquivalentStatus, GroupDim, MissingPrice, QueryGroup,
+    QueryMetrics, QueryResult, QuerySeries, QuerySpec, QueryTotals, RowCost, SeriesBucket,
+    SourceUsage, UNATTRIBUTED, query,
 };
 pub use observation::{ObservationTotals, observation_totals};
 pub use reduction::{ReductionSummary, reduction_summary};
