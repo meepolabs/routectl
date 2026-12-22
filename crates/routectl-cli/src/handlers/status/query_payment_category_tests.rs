@@ -625,3 +625,5 @@ async fn a_request_with_no_attempt_and_no_usage_leaves_every_cost_field_alone() 
         assert!(!line("total").contains("partial"), "{name}: {out}");
     }
 }
+
+include!("query_exact_evidence_tests.rs");
