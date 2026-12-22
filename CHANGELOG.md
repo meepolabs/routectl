@@ -88,7 +88,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `UsageRecord` literal. `routectl_router` no longer exports `ElisionMark`, `NearLosslessMarks`,
   `SteadyStateTrimParams`, `SteadyStateTrimPlan`, `ShadowOutcome`, `ShadowStore`,
   `collect_near_lossless_marks`, `near_lossless_candidate`, `propose_steady_state_trim` or
-  `trimmed_prefix_fingerprint`; nothing replaces them.
+  `trimmed_prefix_fingerprint`; nothing replaces them. `routectl_usage` no longer exports `would_trim_summary`,
+  `shadow_misfire_summary`, `near_lossless_attribution_summary`, `k_calibration_summary` or
+  `read_reuse_samples_since`, or their result types `WouldTrimSummary`, `ShadowMisfireSummary`,
+  `NearLosslessAttributionSummary`, `KCalibration` and `ReuseSampleRow`.
 - **`routectl doctor` no longer reports a hypothetical trim (doctor schema 33).** The would-trim block is gone
   from the text output, and `panels.would_trim` is gone from `routectl doctor --json` and `/status/doctor`: it
   estimated a trim that was never applied to a request. The key is absent, not `null`, so a script that reads

@@ -519,8 +519,7 @@ pub struct WindowReport {
     pub cache_decision: CacheDecisionSummary,
     /// The window's K-suppressed `(session, provider_kind, model)` triples,
     /// bounded and newest-first (only populated and surfaced under `--detail`).
-    /// The detection surface for a session the break-even gate may have wrongly
-    /// latched off caching, which no health signal shows.
+    /// History only: older versions wrote these decisions, this one never does.
     pub suppressed_sessions: SuppressedSessions,
     /// The window's ledger observation totals: the dispatch walk counts that
     /// the walk line prints, and the gap fields that make them a lower bound.
@@ -1409,15 +1408,10 @@ a serve-log session hash or another usage run\n";
 /// caveat. Emitted only under `--detail`, and only when the window carries at
 /// least one suppression, so an ordinary window stays uncluttered.
 ///
-/// The header claims a decision, not a withheld marker or a saving: the gate
-/// runs before the target's marker support is checked, so a row can name a
-/// target that would have received no marker anyway.
-///
-/// This block exists to make a latched session FINDABLE rather than merely
-/// counted: where a marker would have been sent, a wrong suppression keeps
-/// paying uncached prices at HTTP 200 with every availability, latency, and
-/// error signal green, so the loss is bounded only by how fast the session is
-/// located and the kill switch thrown.
+/// The header claims a decision, not a withheld marker or a saving: older
+/// versions decided before the target's marker support was checked, so a row
+/// can name a target that would have received no marker anyway. No current
+/// version writes such a row.
 ///
 /// `session` renders the opaque per-process reference, never the raw
 /// client-supplied session key. It is scoped to THIS report: the reference
