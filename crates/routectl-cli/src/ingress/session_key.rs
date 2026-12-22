@@ -2,8 +2,9 @@
 //! dialects.
 //!
 //! `inbound_session_key` is routectl's conversation identity: it keys the
-//! K estimator, the ledger `session_id` column and the sticky pin. Every dialect resolves it from a HEADER candidate first and a
-//! BODY candidate second, and the tail of that resolution -- trim,
+//! K estimator, the ledger `session_id` column and the sticky pin. Every
+//! dialect resolves it from a HEADER candidate first and a BODY candidate
+//! second, and the tail of that resolution -- trim,
 //! empty-as-absent, precedence, the bound, and the never-log-raw conflict
 //! WARN -- lives here so the dialects cannot drift apart on it.
 //!
@@ -66,8 +67,9 @@ pub const OPENAI_SESSION_HEADERS: &[&str] = &[
 
 /// Maximum accepted length, in UTF-8 bytes, of a trimmed inbound session
 /// key. The value is client-controlled and is CLONED into the canonical
-/// request, every ledger row, the K-estimator key and the sticky pin key; the entry-count bounds downstream bound entries, not
-/// owned bytes, and no ingress-captured string is length-capped today.
+/// request, every ledger row, the K-estimator key and the sticky pin key; the
+/// entry-count bounds downstream bound entries, not owned bytes, and no
+/// ingress-captured string is length-capped today.
 /// 256 bytes is far above every observed emitter (all send a uuid or a
 /// hash of one) and far below a size worth propagating.
 pub(crate) const MAX_INBOUND_SESSION_KEY_BYTES: usize = 256;

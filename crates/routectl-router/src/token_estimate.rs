@@ -17,7 +17,8 @@ pub const BYTES_PER_TOKEN_ESTIMATE: u64 = 4;
 ///
 /// The FLOOR division is load-bearing: this value keys the window gate,
 /// calibration evidence and the persisted `calib_estimated_tokens` column,
-/// whose meaning must stay comparable across deploys. A client-facing display reads [`estimate_meter_tokens`] instead.
+/// whose meaning must stay comparable across deploys. A client-facing display
+/// reads [`estimate_meter_tokens`] instead.
 pub fn estimate_total_tokens(req: &ChatRequest) -> u64 {
     serialized_len(req) / BYTES_PER_TOKEN_ESTIMATE
 }

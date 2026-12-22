@@ -2897,8 +2897,8 @@ async fn record_k_sample_lands_keyed_sample_and_skips_keyless() {
 ///
 /// Drives the real non-streaming handler (`complete_response`) end-to-end
 /// against a mock upstream, then asserts BOTH halves together from one row:
-/// the request really was small (its estimate is under the trigger) AND the served triple still holds
-/// exactly one sample.
+/// the request really was small (its estimate is under the trigger) AND the
+/// served triple still holds exactly one sample.
 #[tokio::test]
 async fn sub_trigger_keyed_dispatch_still_lands_a_k_sample() {
     use crate::ingress::openai::OpenAiIngress;

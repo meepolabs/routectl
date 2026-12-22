@@ -63,6 +63,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `--hypothetical-k` and `--c-after` are gone with the cache-break economics section they printed; passing any
   of them is now an unknown-argument error, so drop them from scripts. The size breakdown, auto-emit and
   reduction sections are unchanged.
+- **routectl no longer records hypothetical trims.** It stopped estimating what trimming a long conversation
+  would save, scanning it for repeated or superseded tool results, and comparing trimmed prefixes between
+  turns. Requests sent upstream are unchanged. The `would_trim_*` columns stay in the usage database and are
+  empty on new rows. A config that still has the retired `trim` table is refused as before, and the message now
+  says nothing replaces it. For Rust users this is a source break: the ten `would_trim_*` fields of
+  `routectl_router::DispatchMeta` are removed.
 - **`routectl doctor` no longer reports a hypothetical trim (doctor schema 33).** The would-trim block is gone
   from the text output, and `panels.would_trim` is gone from `routectl doctor --json` and `/status/doctor`: it
   estimated a trim that was never applied to a request. The key is absent, not `null`, so a script that reads
