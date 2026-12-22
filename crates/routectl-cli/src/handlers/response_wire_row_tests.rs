@@ -292,6 +292,193 @@ async fn a_complete_body_dropped_unread_writes_one_disconnect_row_and_no_sample(
     );
 }
 
+/// Replace the live router the way a hot reload does: build the next one,
+/// hand it the live calibration store, and publish it.
+async fn reload(dialect: Dialect, base: &str, swap: &RouterSwap) {
+    let previous = swap.load_full();
+    let mut next = router(dialect, base, CHECK_EVERY).await;
+    next.carry_over_calibration_from(&previous);
+    swap.store(Arc::new(next));
+}
+
+/// What a response in flight across a reload left behind: the published
+/// router's samples per calibration lane, and each persisted row's outcome
+/// and input tokens. The input tokens show the upstream's prompt total was
+/// observed, so a missing sample is a refusal rather than missing evidence.
+#[derive(Debug, PartialEq, Eq)]
+struct AfterReload {
+    samples: Vec<(String, String, usize)>,
+    rows: Vec<(String, Option<i64>)>,
+}
+
+impl AfterReload {
+    async fn read(swap: &RouterSwap, mut ledger: Ledger) -> Self {
+        let samples = swap.load().calibration_sample_counts_for_tests();
+        drop(ledger.handle.take());
+        drain_usage_writer_strict(ledger.writer.take().expect("writer present")).await;
+        let conn = rusqlite::Connection::open(&ledger.db_path).expect("read open");
+        let rows = conn
+            .prepare("SELECT outcome, input_tokens FROM requests ORDER BY rowid")
+            .expect("prepare")
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("rows");
+        Self { samples, rows }
+    }
+
+    fn one_sample(provider_kind: &str) -> Self {
+        Self {
+            samples: vec![(provider_kind.to_string(), "upstream".to_string(), 1)],
+            rows: vec![("ok".to_string(), Some(3))],
+        }
+    }
+
+    fn no_sample(outcome: &str) -> Self {
+        Self {
+            samples: Vec::new(),
+            rows: vec![(outcome.to_string(), Some(3))],
+        }
+    }
+}
+
+/// What the client does with a complete body it holds across the reload.
+#[derive(Clone, Copy)]
+enum Client {
+    Reads,
+    Leaves,
+}
+
+/// Answer one complete request, reload before its body is read, then let
+/// `client` take or drop the body.
+async fn complete_body_across_a_reload(client: Client) -> AfterReload {
+    let dialect = Dialect::Chat;
+    let server = upstream(dialect, false, None).await;
+    let swap = swap_over(dialect, &server.uri()).await;
+    let ledger = Ledger::started().await;
+    let resp = respond(dialect, ledger.state(&swap), false, Render::AsShipped).await;
+
+    reload(dialect, &server.uri(), &swap).await;
+    match client {
+        Client::Reads => {
+            to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .expect("the client takes the body");
+        }
+        Client::Leaves => drop(resp),
+    }
+
+    AfterReload::read(&swap, ledger).await
+}
+
+#[tokio::test]
+async fn a_complete_body_read_after_a_reload_adds_one_calibration_sample_to_the_new_router() {
+    let after = complete_body_across_a_reload(Client::Reads).await;
+
+    assert_eq!(after, AfterReload::one_sample("openai-compat"));
+}
+
+#[tokio::test]
+async fn a_complete_body_dropped_unread_after_a_reload_adds_no_calibration_sample() {
+    let after = complete_body_across_a_reload(Client::Leaves).await;
+
+    assert_eq!(after, AfterReload::no_sample("client_disconnect"));
+}
+
+/// How the upstream ends a stream it was holding open. Both send the closing
+/// `message_delta`, where the prompt total reaches the usage row; only
+/// `Finishes` sends the `message_stop` after it.
+#[derive(Clone, Copy)]
+enum Ending {
+    Finishes,
+    BreaksOff,
+}
+
+/// An upstream that answers one request with the opening frames of a stream
+/// and holds the rest until released.
+struct HeldUpstream {
+    base: String,
+    release: tokio::sync::oneshot::Sender<()>,
+}
+
+impl HeldUpstream {
+    async fn start(ending: Ending) -> Self {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let whole = Dialect::Anthropic.stream_body(None);
+        let opening = anthropic_unfinished_stream();
+        let rest = whole
+            .strip_prefix(opening.as_str())
+            .expect("the unfinished stream opens the whole one");
+        let (unterminated, _) = rest
+            .split_once("event: message_stop")
+            .expect("the whole stream ends with message_stop");
+        let chunk = |body: &str| format!("{:x}\r\n{body}\r\n", body.len());
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+             transfer-encoding: chunked\r\n\r\n{}",
+            chunk(&opening)
+        );
+        let ending = match ending {
+            Ending::Finishes => rest,
+            Ending::BreaksOff => unterminated,
+        };
+        let tail = format!("{}0\r\n\r\n", chunk(ending));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let (release, released) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0_u8; 64 * 1024];
+            let _ = socket.read(&mut buf).await;
+            socket.write_all(head.as_bytes()).await.expect("opening");
+            released.await.expect("the test releases the stream");
+            socket.write_all(tail.as_bytes()).await.expect("ending");
+        });
+        Self { base, release }
+    }
+}
+
+/// Open one stream, reload once its first frame reached the client, then let
+/// the upstream end it as `ending` and read it to the end.
+async fn stream_across_a_reload(ending: Ending) -> AfterReload {
+    use futures::StreamExt;
+
+    let dialect = Dialect::Anthropic;
+    let upstream = HeldUpstream::start(ending).await;
+    let swap = swap_over(dialect, &upstream.base).await;
+    let ledger = Ledger::started().await;
+    let resp = respond(dialect, ledger.state(&swap), true, Render::AsShipped).await;
+    let mut frames = resp.into_body().into_data_stream();
+    let first = frames.next().await.expect("a first frame").expect("bytes");
+    assert!(!first.is_empty());
+
+    reload(dialect, &upstream.base, &swap).await;
+    upstream.release.send(()).expect("the upstream is waiting");
+    while let Some(frame) = frames.next().await {
+        frame.expect("bytes");
+    }
+
+    AfterReload::read(&swap, ledger).await
+}
+
+#[tokio::test]
+async fn a_stream_finishing_after_a_reload_adds_one_calibration_sample_to_the_new_router() {
+    let after = stream_across_a_reload(Ending::Finishes).await;
+
+    assert_eq!(after, AfterReload::one_sample("anthropic-api"));
+}
+
+#[tokio::test]
+async fn a_stream_breaking_off_after_a_reload_adds_no_calibration_sample() {
+    let after = stream_across_a_reload(Ending::BreaksOff).await;
+
+    assert_eq!(after, AfterReload::no_sample("upstream_error"));
+}
+
 /// The complete path through a real hyper server: the handler returns, and
 /// hyper polls the body afterwards. The row, written once the body is sent,
 /// carries the loss the compare found.

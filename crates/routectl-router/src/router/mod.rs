@@ -3083,6 +3083,19 @@ impl Router {
             .collect()
     }
 
+    /// How many samples each calibration lane holds, as
+    /// `(provider_kind, upstream, samples)`, so a test outside this crate can
+    /// tell one recorded sample from several.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn calibration_sample_counts_for_tests(&self) -> Vec<(String, String, usize)> {
+        self.calibration_store
+            .export_entries()
+            .into_iter()
+            .map(|(key, samples)| (key.provider_kind, key.upstream, samples.iter().count()))
+            .collect()
+    }
+
     /// Replay a slice of persisted calibration evidence into the private
     /// per-lane store during boot warm-rebuild, returning the tally.
     ///

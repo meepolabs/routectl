@@ -1262,6 +1262,25 @@ fn the_usage_writer_starts_before_the_capability_warm() {
     );
 }
 
+/// The calibration warm migrates the ledger itself, so it must finish before
+/// the usage writer opens the same file on its own thread. The two orders
+/// differ only in a race between those opens, which no assertion on a booted
+/// daemon can settle, so this pins the call order in the source text.
+#[test]
+fn the_calibration_warm_runs_before_the_usage_writer_starts() {
+    let src = without_comments(include_str!("serve.rs"));
+    let warm_at = src
+        .find("warm_calibration_from_ledger(")
+        .expect("warm_calibration_from_ledger call present");
+    let writer_at = src
+        .find("build_usage_writer(&config)")
+        .expect("build_usage_writer call present");
+    assert!(
+        warm_at < writer_at,
+        "warm_calibration_from_ledger must run before build_usage_writer"
+    );
+}
+
 /// A new inference route must decide, in its own diff, whether it observes
 /// the inbound client's Claude Code version.
 ///

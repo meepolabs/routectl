@@ -420,6 +420,75 @@ async fn the_warm_migrates_before_reading_and_the_writer_still_attaches() {
     assert_eq!(summary.lanes_calibrated, 1);
 }
 
+/// Lower a closed current-schema ledger to the previous version: without the
+/// table the newest step creates, and with both version stamps one back.
+fn lower_to_previous_version(path: &Path, previous: i64) {
+    rusqlite::Connection::open(path)
+        .expect("raw open")
+        .execute_batch(&format!(
+            "DROP TABLE account_readings;
+             UPDATE meta SET value = '{previous}' WHERE key = 'schema_version';
+             PRAGMA user_version = {previous};"
+        ))
+        .expect("lower the schema version");
+}
+
+fn user_version(path: &Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .expect("raw open")
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("read user_version")
+}
+
+/// The copies of `usage.db` made in `dir` before migrating from `previous`.
+fn copies_before_migration(dir: &Path, previous: i64) -> Vec<PathBuf> {
+    let prefix = format!("usage.db.pre-v{previous}-");
+    std::fs::read_dir(dir)
+        .expect("read ledger dir")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|path| {
+            path.extension().is_some_and(|ext| ext == "bak")
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+        })
+        .collect()
+}
+
+/// The first start after an upgrade: this warm alone brings the ledger to
+/// the current schema, keeps a copy of the old one, and still learns from
+/// the evidence recorded before the upgrade.
+#[tokio::test]
+async fn the_warm_alone_upgrades_an_older_ledger_and_learns_from_its_evidence() {
+    // Arrange
+    let previous = routectl_usage::SCHEMA_VERSION - 1;
+    let (dir, path) = temp_db_path();
+    let db = open(&path).expect("open");
+    seed_balanced_lane(&db, WIRE_ID, 12_000);
+    drop(db);
+    lower_to_previous_version(&path, previous);
+    assert!(
+        open_readonly(&path).is_err(),
+        "the evidence is unreadable until the ledger is migrated"
+    );
+    let tmp = TempDir::new().expect("tempdir");
+    let router = router_with_one_lane(&tmp).await;
+
+    // Act
+    let summary = warm_calibration_from_ledger(&path, &router);
+
+    // Assert
+    assert_eq!(summary.lanes_calibrated, 1);
+    assert_eq!(
+        router.calibration_sample_counts_for_tests(),
+        [(PROVIDER_KIND.to_string(), WIRE_ID.to_string(), 9)]
+    );
+    assert_eq!(user_version(&path), routectl_usage::SCHEMA_VERSION);
+    let copies = copies_before_migration(dir.path(), previous);
+    assert_eq!(copies.len(), 1, "one copy of the old ledger: {copies:?}");
+    assert_eq!(user_version(&copies[0]), previous);
+}
+
 /// The warm is BOOTSTRAP ONLY. Re-running it on a hot reload would clobber
 /// fresher live samples with older ledger history; a reload instead CARRIES
 /// the live store over, which is a different mechanism entirely. Neither

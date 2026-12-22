@@ -2975,6 +2975,58 @@ async fn sub_trigger_keyed_dispatch_still_lands_a_k_sample() {
     );
 }
 
+/// Calibration evidence does not depend on prompt size: an ordinary small
+/// request persists its estimate and records one sample in its lane.
+#[tokio::test]
+async fn a_small_request_persists_its_estimate_and_records_one_calibration_sample() {
+    use crate::ingress::openai::OpenAiIngress;
+
+    // Arrange
+    const SMALL_REQUEST_TOKENS: i64 = 100_000;
+    let upstream = calibration_upstream().await;
+    let router = Arc::new(calibration_recording_router(&upstream.uri()).await);
+    let rig = CaptureRig::new().await;
+    let req = sample_request("a", false);
+    let draft = build_usage_draft(
+        "openai",
+        &req,
+        "req-calib-small".to_string(),
+        routectl_usage::Harness::Other,
+    );
+
+    // Act
+    let resp = complete_response(
+        Arc::clone(&router),
+        req,
+        Default::default(),
+        OpenAiIngress,
+        ErrorEnvelopeShape::OpenAi,
+        rig.handle.clone().expect("rig handle present"),
+        Arc::new(crate::server::confirmation_advance::ConfirmationTracker::new()),
+        draft,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("the client takes the body");
+
+    // Assert
+    assert_eq!(
+        router.calibration_sample_counts_for_tests(),
+        [("openai-compat".to_string(), "gpt-4o".to_string(), 1)],
+    );
+    let rows = rig.flush_and_read().await;
+    assert_eq!(rows.len(), 1);
+    let estimate = rows[0]
+        .calib_estimated_tokens
+        .expect("a served request persists its estimate");
+    assert!(
+        (1..SMALL_REQUEST_TOKENS).contains(&estimate),
+        "the fixture must be a small request: {estimate}",
+    );
+}
+
 /// Build a `Router` from `config` for the dispatch-meta tests, wiring an
 /// in-memory secret store (the `literal:` ref resolves through it).
 async fn build_test_router(
