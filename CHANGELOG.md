@@ -76,6 +76,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `CacheRules` keeps only `ttl_seconds` and `min_prefix_tokens`. `cache_rules` now returns `None` for
   `openai-compat` and `openai-responses`; the values for `anthropic-api` and `bedrock` are unchanged. No config
   key, request or report changes.
+- **routectl no longer keeps a per-session cache-reuse record.** Nothing used it any more. It is not rebuilt from
+  the usage database at startup, and the log lines `warmed K-estimator session store from usage ledger` and
+  `usage ledger read failed during K-estimator startup warm` are gone. Token-estimate calibration is unchanged.
 - **routectl no longer records hypothetical trims.** It stopped estimating what trimming a long conversation
   would save, scanning it for repeated or superseded tool results, and comparing trimmed prefixes between
   turns. Requests sent upstream are unchanged. The `would_trim_*` columns stay in the usage database and are
