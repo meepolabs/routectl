@@ -10,17 +10,8 @@
 //! validation, the model price tables,
 //! the OAuth activation inventory, and the `doctor` report shapes.
 
-/// Test-only global allocator: lets a test assert that a hot-path predicate
-/// allocates nothing on its short-circuit path. Only compiled into the lib
-/// test binary, never into the shipped library.
-#[cfg(test)]
-#[global_allocator]
-static ALLOC_PROBE: alloc_probe::ProbeAllocator = alloc_probe::ProbeAllocator;
-
 pub(crate) mod activation;
 pub(crate) mod alias_walk;
-#[cfg(test)]
-pub(crate) mod alloc_probe;
 pub(crate) mod beta_capability;
 pub(crate) mod beta_seed;
 pub(crate) mod calibration;

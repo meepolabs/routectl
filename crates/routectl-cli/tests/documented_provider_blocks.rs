@@ -385,17 +385,17 @@ fn documented_config_blocks_parse_and_whole_configs_validate() {
 
     // A refactor that breaks the fence scanner or the block classifier
     // would otherwise leave this test vacuously green over zero blocks.
-    // Floors equal today's counts (50 blocks, 76 units, 1 whole config):
+    // Floors equal today's counts (49 blocks, 75 units, 1 whole config):
     // the scanner only sees column-0 fences, so a block indented under a
     // list item silently drops out and must trip the floor. An edit that
     // removes a block on purpose lowers the floor in the same change.
     assert!(
-        checked.blocks >= 50,
+        checked.blocks >= 49,
         "expected the docs to carry many config blocks, checked only {}",
         checked.blocks
     );
     assert!(
-        checked.units >= 76,
+        checked.units >= 75,
         "expected the docs to populate many config tables, checked only {}",
         checked.units
     );

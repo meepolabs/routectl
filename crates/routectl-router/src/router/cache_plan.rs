@@ -7,9 +7,8 @@ use routectl_core::cache_control::{
 };
 use routectl_core::cache_decision::{
     AUTO_EMITTED, AUTO_SKIPPED_BREAKPOINT_CAP, AUTO_SKIPPED_GLOBAL_DISABLED,
-    AUTO_SKIPPED_K_BELOW_BREAK_EVEN, AUTO_SKIPPED_NO_CAPABILITY, AUTO_SKIPPED_NO_PLACEMENT_REGION,
-    AUTO_SKIPPED_PROVIDER_DISABLED, AUTO_SKIPPED_VALIDATION_ROLLED_BACK, CALLER_SUPPLIED,
-    VOLATILE_VETOED,
+    AUTO_SKIPPED_NO_CAPABILITY, AUTO_SKIPPED_NO_PLACEMENT_REGION, AUTO_SKIPPED_PROVIDER_DISABLED,
+    AUTO_SKIPPED_VALIDATION_ROLLED_BACK, CALLER_SUPPLIED, VOLATILE_VETOED,
 };
 use routectl_core::{CacheControl, ChatRequest, scan_volatile};
 
@@ -23,12 +22,9 @@ use crate::config::CacheCapability;
 /// previous hop.
 ///
 /// Idempotence is per-TARGET, not per-REQUEST. Every fact here is
-/// target-invariant, but the placement step also consults a per-target
-/// verdict (the K-gated emission gate, consulted once per chain entry
-/// above the retry loop), so two targets in one fallback chain may
-/// legitimately differ on emit-vs-skip. That is why a session-derived
-/// suppression verdict must never be stored on this struct: it would apply
-/// one target's economics to a different model's target.
+/// target-invariant, but the placement step also reads per-target gates
+/// ([`CacheTargetGates`]), so two targets in one fallback chain may
+/// legitimately differ on emit-vs-skip.
 ///
 /// The gate reads `has_caller_breakpoints` / `caller_breakpoint_count`
 /// (snapshotted from the frozen floor at build time) directly so the
@@ -92,12 +88,6 @@ pub(super) enum CacheInjection {
     /// The caller already supplied at least one breakpoint; auto-emit
     /// would risk a second marker / byte rewrite, so we defer entirely.
     SkippedCallerSupplied,
-    /// The session's CALIBRATED per-turn reuse floor sits below the target
-    /// row's emission break-even `K*`, so placing a marker would pay a write
-    /// premium the observed reuse rate cannot recover. Withholds BOTH
-    /// markers, and only ever for a calibrated estimate on a priced,
-    /// non-auto-cacher row while `[cache] k_gated_emission` is on.
-    SkippedKBelowBreakEven,
     /// The stable cacheable prefix carries high-confidence volatile
     /// tokens; caching it would write-without-read every request.
     SkippedVolatileHigh,
@@ -139,7 +129,6 @@ impl CacheInjection {
             Self::SkippedNoCapability => AUTO_SKIPPED_NO_CAPABILITY,
             Self::SkippedBreakpointCap => AUTO_SKIPPED_BREAKPOINT_CAP,
             Self::SkippedNoPlacementRegion => AUTO_SKIPPED_NO_PLACEMENT_REGION,
-            Self::SkippedKBelowBreakEven => AUTO_SKIPPED_K_BELOW_BREAK_EVEN,
             Self::ValidationRolledBack => AUTO_SKIPPED_VALIDATION_ROLLED_BACK,
         }
     }
@@ -240,29 +229,15 @@ pub(super) fn cache_target_gates(
 /// that already carries caller breakpoints is independent of which target /
 /// provider is selected, so it takes precedence over every per-target /
 /// config `auto_skipped:*` reason (global kill-switch, kind default, capability).
-///
-/// `k_suppressed` is the per-target verdict of `Router::k_emission_suppressed`,
-/// consulted once at the call site. It withholds BOTH markers as a shared
-/// reason, checked immediately AFTER `shared_skip_reason` so
-/// `caller_supplied` and `global_disabled` keep their precedence -- both are
-/// already short-circuits inside the gate itself, so the ordering here only
-/// pins that the recorded TOKEN stays theirs.
 pub(super) fn apply_auto_cache_placement(
     attempt_req: &mut ChatRequest,
     plan: &AutoCacheRequestPlan,
     gates: CacheTargetGates,
-    k_suppressed: bool,
 ) -> CacheDecision {
     if let Some(reason) = shared_skip_reason(plan) {
         return CacheDecision {
             front: reason,
             terminal: reason,
-        };
-    }
-    if k_suppressed {
-        return CacheDecision {
-            front: CacheInjection::SkippedKBelowBreakEven,
-            terminal: CacheInjection::SkippedKBelowBreakEven,
         };
     }
 

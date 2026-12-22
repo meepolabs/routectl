@@ -2486,6 +2486,78 @@ fn config_set_refuses_the_retired_wire_check_table_with_the_loaders_line() {
     );
 }
 
+/// A file carrying the retired cache key is refused by name on every surface
+/// that reads it, whatever the value, and is never rewritten. The same file
+/// without the key passes each surface, so the refusals are the key's doing.
+#[test]
+fn every_config_surface_refuses_the_retired_cache_key_and_leaves_the_file_alone() {
+    const LINE: &str = "`cache.k_gated_emission` is retired: nothing replaces it: automatic \
+                        cache markers no longer depend on measured reuse; delete it";
+    let surfaces: [(&str, &[&str]); 5] = [
+        ("startup", &["serve", "--port", "0"]),
+        ("config check", &["config", "check"]),
+        (
+            "config show --effective",
+            &["config", "show", "--effective"],
+        ),
+        (
+            "config set on the key",
+            &["config", "set", "cache.k_gated_emission", "true"],
+        ),
+        (
+            "config set on another key",
+            &["config", "set", "cache.normalize_tools", "false"],
+        ),
+    ];
+
+    for value in ["true", "false", "\"x\""] {
+        for (surface, args) in surfaces {
+            // Arrange
+            let tmp = tempfile::tempdir().unwrap();
+            let config_path = two_seat_pool_config(tmp.path());
+            let mut text = std::fs::read_to_string(&config_path).expect("read config");
+            text.push_str(&format!(
+                "[cache]\nnormalize_tools = true\nk_gated_emission = {value}\n"
+            ));
+            std::fs::write(&config_path, &text).expect("write config");
+            let mut full = vec!["--config", config_path.to_str().unwrap()];
+            full.extend(args);
+
+            // Act
+            let (code, stdout, stderr) = run_routectl_with_xdg(tmp.path(), &full);
+
+            // Assert
+            assert_ne!(code, 0, "{surface}, {value}: {stdout} / {stderr}");
+            assert!(
+                format!("{stdout}{stderr}").contains(LINE),
+                "{surface}, {value}: {stdout} / {stderr}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&config_path).expect("read config"),
+                text,
+                "{surface}, {value}: the file must be unchanged"
+            );
+        }
+    }
+
+    for (surface, args) in &surfaces[1..] {
+        if *surface == "config set on the key" {
+            continue;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let config_path = two_seat_pool_config(tmp.path());
+        let mut text = std::fs::read_to_string(&config_path).expect("read config");
+        text.push_str("[cache]\nnormalize_tools = true\n");
+        std::fs::write(&config_path, &text).expect("write config");
+        let mut full = vec!["--config", config_path.to_str().unwrap()];
+        full.extend(*args);
+
+        let (code, stdout, stderr) = run_routectl_with_xdg(tmp.path(), &full);
+
+        assert_eq!(code, 0, "control, {surface}: {stdout} / {stderr}");
+    }
+}
+
 // -- config check's secret-ref validation: read-only by construction, and
 // control-char-filtered at the one point it prints operator-written keys.
 

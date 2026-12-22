@@ -117,7 +117,6 @@ pub(super) fn rig(
         cache: CacheConfig {
             auto_emit_top_level_breakpoint: global_enabled,
             normalize_tools: true,
-            k_gated_emission: false,
         },
         // Zero backoff keeps the multi-attempt test fast.
         retry: RetryPolicy {
@@ -592,7 +591,7 @@ fn helper_emits_on_clean_capable_request() {
     let mut req = base_req();
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false));
     assert_eq!(out.terminal, CacheInjection::Emitted);
     assert_eq!(req.cache_control, Some(CacheControl::ephemeral_5m()));
 }
@@ -601,7 +600,7 @@ fn helper_emits_on_clean_capable_request() {
 fn helper_fails_closed_on_unknown_capability() {
     let mut req = base_req();
     let p = plan(0, false, true, &req);
-    let out = apply_auto_cache_placement(&mut req, &p, gates(None, false), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(None, false));
     assert_eq!(out.terminal, CacheInjection::SkippedNoCapability);
     assert_eq!(req.cache_control, None);
 }
@@ -665,7 +664,7 @@ fn helper_rolls_back_when_validation_fails() {
     // branch given the production no-caller gate.
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false));
     assert_eq!(out.terminal, CacheInjection::ValidationRolledBack);
     assert_eq!(
         req.cache_control, None,
@@ -683,7 +682,7 @@ fn helper_caller_supplied_dominates_all_per_target_skip_reasons() {
 
     // Act + Assert: capability unknown (None) -> caller_supplied, NOT
     // no_capability (the key precedence change).
-    let out = apply_auto_cache_placement(&mut req, &p, gates(None, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(None, true));
     assert_eq!(out.front, CacheInjection::SkippedCallerSupplied);
     assert_eq!(out.terminal, CacheInjection::SkippedCallerSupplied);
     assert_eq!(
@@ -694,19 +693,19 @@ fn helper_caller_supplied_dominates_all_per_target_skip_reasons() {
     // Global kill-switch off -> caller still dominates.
     let p_global_off = plan(1, false, false, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p_global_off, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p_global_off, gates(cap, true));
     assert_eq!(out.terminal, CacheInjection::SkippedCallerSupplied);
     assert_eq!(req.cache_control, None);
 
     // Front marker off for the kind -> caller still dominates.
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false));
     assert_eq!(out.front, CacheInjection::SkippedCallerSupplied);
     assert_eq!(out.terminal, CacheInjection::SkippedCallerSupplied);
     assert_eq!(req.cache_control, None);
 
     // Volatile-high veto must not override caller_supplied either.
     let p_volatile = plan(1, true, true, &req);
-    let out = apply_auto_cache_placement(&mut req, &p_volatile, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p_volatile, gates(cap, true));
     assert_eq!(out.terminal, CacheInjection::SkippedCallerSupplied);
     assert_eq!(req.cache_control, None);
 }
@@ -924,7 +923,7 @@ fn front_and_terminal_roll_back_together_on_validation_failure() {
 
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::ValidationRolledBack);
     assert_eq!(out.terminal, CacheInjection::ValidationRolledBack);
@@ -996,7 +995,7 @@ fn rollback_preserves_overlay_mutations_and_every_cache_slot() {
 
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
     assert_eq!(out.front, CacheInjection::ValidationRolledBack);
     assert_eq!(out.terminal, CacheInjection::ValidationRolledBack);
 
@@ -1021,7 +1020,7 @@ fn front_missing_skips_only_the_front_marker() {
     req.system = Some(SystemContent::Text("flat system".into()));
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::SkippedNoPlacementRegion);
     assert_eq!(out.terminal, CacheInjection::Emitted);
@@ -1037,7 +1036,7 @@ fn terminal_missing_skips_only_the_terminal_marker() {
     let mut req = blocks_system_req();
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(false, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::Emitted);
     assert_eq!(out.terminal, CacheInjection::SkippedNoCapability);
@@ -1056,7 +1055,7 @@ fn both_missing_skips_both_with_their_own_reasons() {
     req.system = Some(SystemContent::Text("flat system".into()));
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(false, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::SkippedNoPlacementRegion);
     assert_eq!(out.terminal, CacheInjection::SkippedNoCapability);
@@ -1098,7 +1097,7 @@ fn no_placement_region_survives_a_validation_rollback() {
     .into();
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(
         out.front,
@@ -1115,7 +1114,7 @@ fn front_marker_lands_on_the_last_custom_tool_when_system_is_flat() {
     let mut req = tools_only_req();
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::Emitted);
     let tools = req.tools.as_ref().expect("tools present");
@@ -1151,7 +1150,6 @@ fn placement_fails_closed_when_the_resolved_slot_no_longer_matches() {
         &mut req,
         &p,
         gates(Some(CacheCapability::new(false, true)), true),
-        false,
     );
     assert_eq!(
         out.front,
@@ -1183,7 +1181,6 @@ fn placement_skips_a_slot_that_became_wire_ineligible() {
         &mut req,
         &p,
         gates(Some(CacheCapability::new(false, true)), true),
-        false,
     );
     assert_eq!(out.front, CacheInjection::SkippedNoPlacementRegion);
     assert_eq!(front_marker(&req), None);
@@ -1253,7 +1250,7 @@ fn front_gate_off_withholds_only_the_front_marker() {
     let mut req = blocks_system_req();
     let p = plan(0, false, true, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, false));
 
     assert_eq!(out.front, CacheInjection::SkippedProviderDisabled);
     assert_eq!(out.terminal, CacheInjection::Emitted);
@@ -1275,7 +1272,6 @@ fn front_marker_is_withheld_where_the_wire_cannot_carry_it() {
         &mut req,
         &p,
         gates_front_unsupported(Some(CacheCapability::new(true, true))),
-        false,
     );
 
     assert_eq!(
@@ -1304,7 +1300,7 @@ fn global_kill_switch_withholds_both_markers() {
     let mut req = blocks_system_req();
     let p = plan(0, false, false, &req);
     let cap = Some(CacheCapability::new(true, true));
-    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+    let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
 
     assert_eq!(out.front, CacheInjection::SkippedGlobalDisabled);
     assert_eq!(out.terminal, CacheInjection::SkippedGlobalDisabled);
@@ -1320,7 +1316,7 @@ fn injected_front_marker_is_never_at_the_messages_position() {
     for mut req in [blocks_system_req(), tools_only_req()] {
         let p = plan(0, false, true, &req);
         let cap = Some(CacheCapability::new(false, true));
-        let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true), false);
+        let out = apply_auto_cache_placement(&mut req, &p, gates(cap, true));
         assert_eq!(out.front, CacheInjection::Emitted);
 
         let positions: Vec<_> = compute_frozen_floor(&req).positions().to_vec();
@@ -1385,6 +1381,43 @@ async fn front_and_terminal_retries_are_byte_identical() {
         front_marker(&captured[0]),
         Some(CacheControl::ephemeral_5m())
     );
+}
+
+/// A session whose turns never read the cache is dispatched the same bytes,
+/// markers included, as one with no history, on complete, retry and stream.
+#[tokio::test]
+async fn a_session_with_no_measured_reuse_is_dispatched_the_same_bytes() {
+    // Arrange: the first dial fails, so the completion is sent twice.
+    let session = "sess-no-reuse";
+    let (fresh, fresh_sent) = rig(anthropic_entry(), true, 1);
+    let (seasoned, seasoned_sent) = rig(anthropic_entry(), true, 1);
+    let now = std::time::SystemTime::now();
+    for _ in 0..12 {
+        seasoned.record_k_sample(Some(session), "anthropic-api", "m", 0, now);
+    }
+    let mut req = blocks_system_req();
+    req.routectl_internal.inbound_session_key = Some(session.to_string());
+
+    // Act
+    for router in [&fresh, &seasoned] {
+        router.complete(req.clone()).await.expect("ok after retry");
+        let _ = router.stream(req.clone()).await.expect("stream opens");
+    }
+
+    // Assert
+    let bytes = |sent: &ParkingMutex<Vec<ChatRequest>>| -> Vec<Vec<u8>> {
+        sent.lock()
+            .iter()
+            .map(|r| serde_json::to_vec(r).expect("serialize"))
+            .collect()
+    };
+    let seasoned_bytes = bytes(&seasoned_sent);
+    assert_eq!(seasoned_bytes.len(), 3, "two completion dials, one stream");
+    assert_eq!(seasoned_bytes, bytes(&fresh_sent));
+    for up in seasoned_sent.lock().iter() {
+        assert_eq!(front_marker(up), Some(CacheControl::ephemeral_5m()));
+        assert_eq!(up.cache_control, Some(CacheControl::ephemeral_5m()));
+    }
 }
 
 #[tokio::test]
@@ -1646,7 +1679,7 @@ fn a_rolled_back_target_leaves_the_next_target_a_pristine_canonical_request() {
     // Target 1: both regions enabled -> two injections -> over the cap ->
     // the whole candidate is discarded.
     let mut attempt_one = canonical.clone();
-    let first = apply_auto_cache_placement(&mut attempt_one, &shared_plan, gates(cap, true), false);
+    let first = apply_auto_cache_placement(&mut attempt_one, &shared_plan, gates(cap, true));
 
     assert_eq!(first.front, CacheInjection::ValidationRolledBack);
     assert_eq!(first.terminal, CacheInjection::ValidationRolledBack);
@@ -1661,8 +1694,7 @@ fn a_rolled_back_target_leaves_the_next_target_a_pristine_canonical_request() {
     // attempt started from the canonical request rather than from target 1's
     // discarded candidate.
     let mut attempt_two = canonical.clone();
-    let second =
-        apply_auto_cache_placement(&mut attempt_two, &shared_plan, gates(cap, false), false);
+    let second = apply_auto_cache_placement(&mut attempt_two, &shared_plan, gates(cap, false));
 
     assert_eq!(second.front, CacheInjection::SkippedProviderDisabled);
     assert_eq!(
@@ -1697,7 +1729,7 @@ fn a_rolled_back_target_leaves_the_next_target_a_pristine_canonical_request() {
         "the fixture must offer a front slot for the control to be meaningful",
     );
     let contaminated_out =
-        apply_auto_cache_placement(&mut contaminated, &shared_plan, gates(cap, false), false);
+        apply_auto_cache_placement(&mut contaminated, &shared_plan, gates(cap, false));
     assert_eq!(
         contaminated_out.terminal,
         CacheInjection::ValidationRolledBack,

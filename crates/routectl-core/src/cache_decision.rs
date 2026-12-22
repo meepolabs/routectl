@@ -1,9 +1,10 @@
 //! Cache-injection decision vocabulary shared across routectl-core
 //! consumers.
 //!
-//! Single namespace source for the ten tokens the `cache_auto_decision`
-//! log emits and the usage ledger's `cache_front_decision` /
-//! `cache_terminal_decision` columns persist. The router's
+//! Single namespace source for the tokens the `cache_auto_decision` log
+//! emits and the usage ledger's `cache_front_decision` /
+//! `cache_terminal_decision` columns hold. One of them,
+//! [`AUTO_SKIPPED_K_BELOW_BREAK_EVEN`], is only in stored rows. The router's
 //! `CacheInjection::strategy_str` maps its variants onto these consts, so
 //! the emitted spelling and any reader's expectation meet on one literal.
 //!
@@ -54,10 +55,9 @@ pub const AUTO_SKIPPED_BREAKPOINT_CAP: &str = "auto_skipped:breakpoint_cap";
 /// a flat-string system with no typed custom tool.
 pub const AUTO_SKIPPED_NO_PLACEMENT_REGION: &str = "auto_skipped:no_placement_region";
 
-/// The session's calibrated per-turn reuse floor sits below the target
-/// row's emission break-even, so placing a marker would pay a write premium
-/// the observed reuse rate cannot recover. Withholds BOTH markers, which is
-/// why a request carrying it on both columns is ONE withheld request.
+/// Read-only: found in rows written by older versions, never written now.
+/// Both markers were skipped because the session's measured reuse was below a
+/// break-even figure, so a request carrying it on both columns is ONE request.
 pub const AUTO_SKIPPED_K_BELOW_BREAK_EVEN: &str = "auto_skipped:k_below_break_even";
 
 /// Injection was attempted but validating the COMBINED breakpoint sequence

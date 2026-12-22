@@ -53,7 +53,6 @@ overlays merge, what's reserved.
 
 **Caching and cost**
 - [Prompt-cache auto-emission (`[cache]`)](#prompt-cache-auto-emission-cache)
-  ([break-even emission gate](#break-even-emission-gate-k_gated_emission))
 - [Context reduction (`[reduction]`)](#context-reduction-reduction)
   ([kill switch + recovery](#kill-switch-reduction-enabled-is-the-live-off-switch))
 - [Model prices (`[models.X.pricing]`)](#model-prices-modelsxpricing)
@@ -199,9 +198,7 @@ version = 5           # config schema version; see "Config schema version"
 
 [cache]               # prompt-cache auto-emission policy
                       # (auto_emit_top_level_breakpoint,
-                      # normalize_tools, k_gated_emission). Optional;
-                      # emission and normalization default on, the
-                      # break-even emission gate defaults off.
+                      # normalize_tools). Optional; both default on.
 
 [reduction]           # dispatch-time context-reduction policy
                       # (enabled). Optional; default on.
@@ -591,6 +588,7 @@ development, not ready to use.
 | Retired key | What replaces it |
 | --- | --- |
 | `bedrock` | nothing replaces it: client betas and body fields pass through, minus what the router withholds from the lane |
+| `cache.k_gated_emission` | nothing replaces it: automatic cache markers no longer depend on measured reuse |
 | `cache_pricing` | set prices under `[models.X.pricing]` |
 | `calibration` | the learned token-estimate correction always applies |
 | `capability.staleness_hint_days` | diagnostics use a fixed 14-day hint |
@@ -1007,7 +1005,6 @@ semantics in the [field-assignment table](#field-assignment-table).
 | `max_body_bytes`               | `[server]`                      | u32 bytes, default 33554432 (32 MiB); caps inbound body size; HTTP 413 on excess; restart required |
 | `auto_emit_top_level_breakpoint` | `[cache]` global              | bool, default true; master switch for dispatch-path auto-cache (see `[cache]`)                    |
 | `normalize_tools`              | `[cache]` global                | bool, default true; stable-sorts the tool array on the OAuth Anthropic path for cache stability (see `[cache]`) |
-| `k_gated_emission`             | `[cache]` global                | bool, default **false**; when true, withholds auto-emitted markers on a session whose measured reuse sits below the marker's break-even (see `[cache]`) |
 | `cache_capability`             | `[providers.X]`                 | see [Per-provider capability](#per-provider-capability-cache_capability) |
 | `enabled`                      | `[reduction]` global            | bool, default true; master switch for dispatch-path context reduction (see `[reduction]`)         |
 | `reduction_enabled`            | `[providers.X]`                 | `Option<bool>`, default None (inherits global); `false` disables reduction for this provider      |
@@ -4058,8 +4055,7 @@ is re-validated before dispatch and rolled back on any doubt.
 
 The optional `[cache]` block is the only operator switch for
 auto-emission; past it, each provider's `cache_capability` decides. A
-missing block keeps the default: auto-emit enabled, and the break-even
-emission gate off.
+missing block keeps the default: auto-emit enabled.
 
 ```toml
 [cache]
@@ -4070,10 +4066,6 @@ auto_emit_top_level_breakpoint = true
 # path so a random client tool order can still hit the prompt cache.
 # Default true.
 normalize_tools = true
-# Withhold auto-emitted markers on a session whose measured per-turn
-# reuse sits below the marker's break-even point. Default FALSE -- see
-# "Break-even emission gate" below before turning it on.
-k_gated_emission = false
 ```
 
 Auto-emit applies to completions and streaming. It is **not** applied to
@@ -4211,113 +4203,6 @@ normalize_tools = false
 ```
 
 A missing `[cache]` block keeps the default: normalization enabled.
-
-### Break-even emission gate (`k_gated_emission`)
-
-`k_gated_emission` (bool, **default false**) is the master switch for
-withholding an auto-emitted cache marker on a session whose *measured*
-per-turn reuse is too low for the marker to pay for itself. It is a
-cost knob only: with it on, an affected request goes out uncached and
-still returns a correct HTTP 200. Nothing about the response changes.
-
-```toml
-[cache]
-# Opt in to withholding markers on measurably low-reuse sessions.
-# Default false.
-k_gated_emission = true
-```
-
-It is hot-reloadable, like the rest of `[cache]`: write the value and
-let the running daemon reload, no restart. A reload that CHANGED it
-stamps `k_gated_emission_before` / `k_gated_emission_after` on the reload
-success line, and stamps neither when the value was already what the
-file says -- so the pair's presence is the confirmation that the flip
-landed. A reload that fails parse or validation keeps the previous
-config and logs no success line at all, so the gate never half-applies.
-See [LOGGING.md](LOGGING.md), "Config-reload transition fields".
-
-Turning it back off restores the ungated emission behavior immediately
-for everything admitted after the swap, and the reuse evidence keeps
-accumulating while the switch is off -- so enabling it later does not
-start from a cold estimator.
-
-#### When suppression fires: the K\* arithmetic
-
-Emitting a marker trades a one-time write premium for a per-read
-discount. Over one write plus `K` subsequent reads of that prefix, with
-`C` the cost of the same prefix sent uncached, `Wm` the tier's write
-multiplier and `Rm` its read multiplier:
-
-```
-no marker:    (1 + K) * C * 1.0
-with marker:  C*Wm + K * C * Rm
-
-marker wins iff  Wm + K*Rm < 1 + K
-              -> K* = (Wm - 1) / (1 - Rm)
-```
-
-`C` cancels, so the threshold depends only on the tier's multipliers --
-no token counting, no prefix size. `K*` is the reuse count at which the
-marker breaks even; suppression fires only when the session's *measured*
-reuse floor sits below it.
-
-| Tier                            | `Wm`  | `Rm` | `K*`   |
-|---------------------------------|-------|------|--------|
-| Anthropic / Bedrock 5-minute    | 1.25  | 0.10 | ~0.278 |
-| Anthropic / Bedrock 1-hour      | 2.0   | 0.10 | ~1.11  |
-| Any server-side auto-cacher     | (exempt) | -- | never suppress |
-
-Two conditions exempt a tier from suppression regardless of `K*`. A
-server-side auto-cacher is exempt by an explicit flag check, not by its
-`Wm` -- these providers cache for free, so a marker is never withheld on
-economic grounds even though a row like `openai-responses` carries a
-`Wm` of 1.25. Separately, a `Wm` of 1.0 or below means the write carries
-no premium, so no reuse is needed to justify it and suppression cannot
-fire there either.
-
-**Read the 5-minute number as the operating point: `K*` of ~0.278 means
-suppression should almost never fire.** It takes a session whose
-lower-confidence-bound reuse estimate sits below roughly a quarter of a
-reuse per turn -- a near-all-miss session, which is exactly the
-write-premium-for-nothing case the gate exists to stop. Reuse evidence
-also has to be *calibrated* before it can suppress at all: a thin-sampled
-session reads as low-confidence and always emits. If suppression fires
-broadly on your traffic with the switch on, the estimate or its keying is
-wrong, not the traffic -- turn the switch back off and treat it as a bug
-report.
-
-#### Why the default is off
-
-Three reasons, in weight order:
-
-1. **Stale evidence predates the caching it is measuring.** Front-marker
-   emission is recent. Every reuse window recorded before it shipped
-   describes a world with LESS caching in it, so a large share of
-   otherwise-calibrated windows read as all-miss for *structural*
-   reasons rather than economic ones. Turning suppression on at upgrade
-   time would withhold markers from sessions on evidence gathered before
-   those sessions could have cached at all. Default-off is the whole
-   mitigation: the windows re-fill under emission first.
-2. **The calibration threshold is provisional.** A window is treated as
-   calibrated after 8 samples, a value documented in the estimator as
-   provisional and not yet tuned. The estimator-coverage bar for acting on
-   reuse evidence is not met yet.
-3. **A wrong-low estimate costs money at HTTP 200.** The estimator is
-   deliberately biased low -- correct when the number authorizes a
-   destructive trim, wrong when it withholds a beneficial marker. A
-   false suppression produces no error, no latency change, and no alert:
-   just a higher bill. Regret is bounded only by how fast it is noticed
-   and this switch is flipped back.
-
-Default-off makes an upgrade a no-op on live traffic. You are not blind
-before flipping it: routectl already WARNs on cache thrash -- sessions
-recording an auto-emitted marker with cache writes and no reads, i.e.
-precisely the sessions paying the write premium for nothing (see
-[LOGGING.md](LOGGING.md)). Read that warning first; it tells you whether
-there is anything for this gate to suppress.
-
-There is no per-provider override. The global switch already restores the
-previous behavior instantly, and a narrower knob has no stated need.
 
 ## Learned capability tempo (`[capability]`)
 
@@ -4970,12 +4855,14 @@ The `--detail` reduction and k-suppressed-session blocks end with a
 the running service's usage-channel `dropped_full`, `dropped_closed`
 and `write_errors` counters flat across the window.
 
-A k-suppressed-session line records that the
-[break-even gate](#break-even-emission-gate-k_gated_emission) decided to
-skip the cache markers for that session, provider kind and model. The gate
-decides before routectl checks whether the target takes a marker, so some
-of these requests might have carried none anyway: the block claims neither
-that a marker would have been sent nor that skipping it saved money.
+A k-suppressed-session line comes only from rows written by an older
+version. That version had an opt-in setting (since retired) that skipped
+the cache markers for a session, provider kind and model whose measured
+reuse was below a break-even figure, and the line records that decision.
+It was made before routectl checked whether the target takes a marker, so
+some of these requests might have carried none anyway: the block claims
+neither that a marker would have been sent nor that skipping it saved
+money. This version never makes that decision and adds no such row.
 
 `--detail` also ends the output with one `cache-ignore:` block, the same
 report the daemon logs and `routectl doctor` shows in its `cache`

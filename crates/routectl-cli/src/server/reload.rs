@@ -707,15 +707,14 @@ pub(super) async fn handle_config_reload(
         "config",
     );
 
-    // The reduction and K-gated-emission master switches are the operator's
-    // live kill switches for the dispatch-path minifier and for
-    // break-even-gated cache emission, so a reload that flipped either says so
-    // on the success line -- an operator disabling one needs proof the intended
-    // transition landed, not just that the router swapped. Each pair is
-    // omitted when that value did not change, which keeps every ordinary
-    // reload's line unchanged and makes a flip greppable. Every arm must carry
-    // the identical message text; the local macro single-sources it and the
-    // sibling unit tests pin it.
+    // The reduction master switch is the operator's live kill switch for the
+    // dispatch-path minifier, so a reload that flipped it says so on the
+    // success line -- an operator disabling it needs proof the intended
+    // transition landed, not just that the router swapped. The pair is omitted
+    // when the value did not change, which keeps every ordinary reload's line
+    // unchanged and makes a flip greppable. Both arms must carry the identical
+    // message text; the local macro single-sources it and the sibling unit
+    // tests pin it.
     macro_rules! reload_success_line {
         ($($transition:tt)*) => {
             tracing::info!(
@@ -728,27 +727,13 @@ pub(super) async fn handle_config_reload(
     }
     let reduction_before = current_config.reduction.enabled;
     let reduction_after = new_config.reduction.enabled;
-    let k_gated_before = current_config.cache.k_gated_emission;
-    let k_gated_after = new_config.cache.k_gated_emission;
-    match (
-        reduction_before != reduction_after,
-        k_gated_before != k_gated_after,
-    ) {
-        (false, false) => reload_success_line!(),
-        (true, false) => reload_success_line!(
+    if reduction_before == reduction_after {
+        reload_success_line!();
+    } else {
+        reload_success_line!(
             reduction_enabled_before = reduction_before,
             reduction_enabled_after = reduction_after,
-        ),
-        (false, true) => reload_success_line!(
-            k_gated_emission_before = k_gated_before,
-            k_gated_emission_after = k_gated_after,
-        ),
-        (true, true) => reload_success_line!(
-            reduction_enabled_before = reduction_before,
-            reduction_enabled_after = reduction_after,
-            k_gated_emission_before = k_gated_before,
-            k_gated_emission_after = k_gated_after,
-        ),
+        );
     }
     log_advisory_warnings(&new_config);
 

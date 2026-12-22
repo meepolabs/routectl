@@ -32,6 +32,12 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
                       what the router withholds from the lane",
     },
     RetiredKey {
+        path: &["cache", "k_gated_emission"],
+        refused_value: None,
+        replacement: "nothing replaces it: automatic cache markers no longer depend on measured \
+                      reuse",
+    },
+    RetiredKey {
         path: &["cache_pricing"],
         refused_value: None,
         replacement: "set prices under `[models.X.pricing]`",

@@ -29,11 +29,6 @@
 //! never reaches [`evaluate`] / [`break_even_k`]: callers treat it as
 //! unpriced.
 //!
-//! A separate, simpler question lives here too:
-//! [`emission_break_even_k`] prices PLACING a breakpoint (1 write + `K`
-//! reads) rather than editing a warm prefix, so it needs no candidate and no
-//! token counts -- see its own docs.
-//!
 //! Purity: depends only on `routectl-core`'s provider-kind vocabulary and
 //! std. Rules are per provider kind, not per model: nothing here reads a
 //! price.
@@ -52,8 +47,7 @@ pub struct CacheRules {
     pub ttl_seconds: u32,
     /// Smallest prefix the provider caches, in tokens.
     pub min_prefix_tokens: u32,
-    /// The provider caches on its own with no write premium, so a marker
-    /// is never withheld on economic grounds.
+    /// The provider caches on its own with no write premium.
     pub auto_cacher: bool,
 }
 
@@ -205,39 +199,6 @@ pub fn break_even_k(rules: &CacheRules, candidate: &PrefixReductionCandidate) ->
     }
     let read_savings_per_reuse = candidate.d as f64 * rules.rm;
     Some(one_time_cost(rules, candidate.c_after) / read_savings_per_reuse)
-}
-
-/// Emission-side break-even reuse count `K*`: the minimum per-turn prefix
-/// reuse count at which PLACING a cache breakpoint pays for its write
-/// premium, over the honest 1-write + `K`-reads model:
-///
-/// ```text
-/// no marker:   (1 + K) * C * 1.0
-/// with marker: C * wm + K * C * rm
-/// marker wins iff  wm + K*rm < 1 + K   ->   K* = (wm - 1) / (1 - rm)
-/// ```
-///
-/// The base input price `C` cancels, so this needs no token counts and no
-/// [`PrefixReductionCandidate`] -- it is a per-kind constant. It is a
-/// deliberately separate function from [`break_even_k`], which prices a
-/// prefix EDIT and requires a candidate that has no emission-side analogue.
-///
-/// Returns `None` to mean NEVER SUPPRESS -- no finite positive break-even
-/// exists, or withholding a marker could not pay:
-/// - `wm <= 1.0`: writes carry no premium, so `K*` would be zero or
-///   negative.
-/// - `rm >= 1.0`: a read costs at least a fresh miss, which would make the
-///   denominator zero or negative.
-/// - [`CacheRules::auto_cacher`]: a provider that caches for free must never
-///   have a marker withheld on economic grounds. This is checked
-///   explicitly rather than inferred from `wm`: the Responses rules carry a
-///   `wm` above `1.0`.
-#[must_use]
-pub fn emission_break_even_k(rules: &CacheRules) -> Option<f64> {
-    if rules.auto_cacher || rules.wm <= 1.0 || rules.rm >= 1.0 {
-        return None;
-    }
-    Some((rules.wm - 1.0) / (1.0 - rules.rm))
 }
 
 /// Decide KEEP vs BREAK for a candidate at an assumed reuse count `k`.
@@ -440,50 +401,6 @@ mod tests {
         let k_wp = break_even_k(&wp, &scenario()).expect("d > 0");
         let k_ac = break_even_k(&ac, &scenario()).expect("d > 0");
         assert!(k_ac < k_wp, "auto-cacher K* {k_ac} must be below {k_wp}");
-    }
-
-    // -- emission_break_even_k -----------------------------------------------
-
-    #[test]
-    fn emission_break_even_k_per_provider_kind() {
-        // Write-premium kinds: (1.25 - 1) / (1 - 0.10) == 0.2777...
-        // Auto-cachers never suppress, including openai-responses whose wm
-        // is above 1.0, so the auto_cacher flag (not wm) decides it.
-        let cases = [
-            ("anthropic-api", Some(0.25 / 0.9)),
-            ("bedrock", Some(0.25 / 0.9)),
-            ("openai-compat", None),
-            ("openai-responses", None),
-        ];
-        for (provider_kind, expected) in cases {
-            let got = emission_break_even_k(&rules_for(provider_kind));
-            match (got, expected) {
-                (Some(g), Some(e)) => {
-                    assert!((g - e).abs() < 1e-12, "{provider_kind}: K* was {g}");
-                }
-                _ => assert_eq!(got, expected, "{provider_kind}"),
-            }
-        }
-    }
-
-    #[test]
-    fn emission_break_even_k_never_suppresses_without_a_finite_break_even() {
-        let cases = [
-            ("no write premium", write_premium(1.0, 0.1)),
-            ("write cheaper than a miss", write_premium(0.5, 0.1)),
-            ("read costs a full miss", write_premium(1.25, 1.0)),
-        ];
-        for (label, rules) in cases {
-            assert_eq!(emission_break_even_k(&rules), None, "{label}");
-        }
-    }
-
-    #[test]
-    fn emission_break_even_k_is_far_below_the_edit_side_k() {
-        let rules = rules_for("anthropic-api");
-        let emission = emission_break_even_k(&rules).expect("wm > 1.0");
-        let edit = break_even_k(&rules, &scenario()).expect("d > 0");
-        assert!(emission < edit, "emission K* {emission} vs edit K* {edit}");
     }
 
     // -- evaluate ------------------------------------------------------------

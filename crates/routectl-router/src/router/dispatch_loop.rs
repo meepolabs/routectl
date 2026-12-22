@@ -537,7 +537,7 @@ impl Router {
             // settlement site somebody has to remember.
             learning.hold_preflight(field_canary);
             if let Some(plan) = &auto_cache_plan {
-                self.shape_message_attempt(target, &req, plan, &mut attempt_req, meta);
+                self.shape_message_attempt(target, plan, &mut attempt_req, meta);
             }
 
             // Reasoning-replay carry admission: claim the single-flight slot
@@ -1029,7 +1029,6 @@ impl Router {
     fn shape_message_attempt(
         &self,
         target: &DispatchTarget,
-        req: &ChatRequest,
         auto_cache_plan: &AutoCacheRequestPlan,
         attempt_req: &mut ChatRequest,
         meta: &mut DispatchMeta,
@@ -1053,20 +1052,10 @@ impl Router {
         // Transactional: both markers validate as one candidate and
         // commit or discard together. Never mutates the original `req`;
         // any doubt sends un-injected.
-        //
-        // The K-gated verdict is consulted HERE, once per chain entry, so
-        // it is constant across this target's retries and re-derived for
-        // the next fallback target against its own row and triple.
-        let k_suppressed = self.k_emission_suppressed(
-            auto_cache_plan,
-            target,
-            req.routectl_internal.inbound_session_key.as_deref(),
-        );
         let cache_decision = apply_auto_cache_placement(
             attempt_req,
             auto_cache_plan,
             cache_target_gates(provider_cfg),
-            k_suppressed,
         );
         declare_cache_placement(
             attempt_req,

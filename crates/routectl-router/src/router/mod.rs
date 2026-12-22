@@ -253,29 +253,12 @@ pub struct Router {
     /// Per-session K-estimator window store, sibling to `sticky_pins`.
     /// Triple-keyed by (session, provider_kind, model) so a session that
     /// switches provider or model does not bleed its cache-reuse history
-    /// onto the new triple. MUST survive a hot-reload for the same reason
-    /// the sticky pins do: a wipe collapses every learned estimate back to
-    /// `Cold` and silently un-arms the cost gate. See
+    /// onto the new triple. Survives a hot-reload: see
     /// `carry_over_k_store_from`.
     ///
-    /// Held behind an `Arc` so the in-process [`crate::k_estimator::KEstimator`] reader
-    /// (`k_estimator` below) can share the SAME store as the dispatch path
-    /// that records samples into it -- the reader observes every sample the
-    /// writer lands, without any cross-store copy or refresh.
+    /// Held behind an `Arc` so [`LiveSampleSink`] and a hot-reload successor
+    /// share the SAME store.
     pub k_session_store: Arc<crate::k_estimator::KSessionStore>,
-    /// K-estimator reader over `k_session_store`. The constructor wires the
-    /// default [`crate::k_estimator::LedgerBackedK`] over a clone of the
-    /// `k_session_store` `Arc`, so a sample recorded into the store is
-    /// immediately visible to the next `estimate(...)` call.
-    ///
-    /// No carry-over field of its own: `carry_over_k_store_from` replaces
-    /// both `k_session_store` (with the previous Router's shared `Arc`) and
-    /// this field (with a fresh [`crate::k_estimator::LedgerBackedK`] bound
-    /// to that same shared `Arc`). The rebind is REQUIRED -- without it this
-    /// field would keep pointing at the fresh Router's own store, which the
-    /// carry-over is in the process of discarding, and every `estimate(...)`
-    /// call would read an empty map.
-    k_estimator: Arc<dyn crate::k_estimator::KEstimator>,
     /// In-process prefix-epoch store for the prefix-rewrite detector, keyed by
     /// the inbound session key ALONE (see `prefix_rewrite`): the question is
     /// whether the CLIENT rewrote its own bytes, which does not vary by
@@ -2001,9 +1984,6 @@ impl Router {
         });
 
         let k_session_store = Arc::new(crate::k_estimator::KSessionStore::default());
-        let k_estimator: Arc<dyn crate::k_estimator::KEstimator> = Arc::new(
-            crate::k_estimator::LedgerBackedK::new(k_session_store.clone()),
-        );
         let prefix_epoch_store = Arc::new(prefix_rewrite::PrefixRewriteStore::new());
         let calibration_store = Arc::new(crate::calibration::CalibrationStore::default());
         let quota_store = Arc::new(crate::quota::store::QuotaStore::default());
@@ -2041,7 +2021,6 @@ impl Router {
             alias_glob_index,
             sticky_pins: Default::default(),
             k_session_store,
-            k_estimator,
             prefix_epoch_store,
             calibration_store,
             quota_store,
@@ -2448,14 +2427,8 @@ impl Router {
     /// Carry the previous Router's per-session K-estimator windows into
     /// this freshly-built Router during a hot-reload.
     ///
-    /// Mandatory for the same reason `carry_over_sticky_from` is mandatory:
-    /// each window is a learned per-(session, provider_kind, model) cache-
-    /// reuse history. Dropping the windows on a rebuild would collapse every
-    /// estimate back to `Cold`, which the cost gate refuses to cut on, so a
-    /// hot-reload would silently un-arm advisory live-cut work and leave the
-    /// operator looking at a wall of cold defaults until traffic re-warmed
-    /// the store -- exactly the failure mode the sticky-pin carry-over was
-    /// added to prevent, applied to the same key space.
+    /// Each window is a recorded per-(session, provider_kind, model) cache-
+    /// reuse history; a rebuild without this call would start empty.
     ///
     /// Carried by SHARING the `Arc` rather than copying entries, the same fix
     /// `carry_over_prefix_epochs_from` applies to the prefix-epoch store: a
@@ -2465,16 +2438,8 @@ impl Router {
     /// carry-over is about to discard. Sharing the store means both Routers'
     /// writes land on the same map, so a sample racing the swap is neither
     /// lost nor written to a copy nobody reads.
-    ///
-    /// The estimator is rebound over the shared store for the same reason:
-    /// `k_estimator` was constructed against this (fresh, about-to-be-
-    /// discarded) Router's own store, so leaving it as-is would read an
-    /// empty map even after the store field itself is shared.
     pub fn carry_over_k_store_from(&mut self, previous: &Self) {
         self.k_session_store = Arc::clone(&previous.k_session_store);
-        self.k_estimator = Arc::new(crate::k_estimator::LedgerBackedK::new(Arc::clone(
-            &self.k_session_store,
-        )));
     }
 
     /// Carry the previous Router's prefix-epoch detector state into this
@@ -2929,11 +2894,9 @@ impl Router {
     /// triple to accumulate against, so the call is a no-op rather than
     /// keyed on an empty string. A keyed request builds the
     /// (session, provider_kind, model) triple through the shared
-    /// `k_query_key` derivation -- the same one the read side projects its
-    /// query from -- and appends a sample whose `observed_reuse` is
-    /// `cache_read > 0` (the router owns the reuse definition, mirroring the
-    /// ledger rebuild). `model` is the served NICKNAME, matching the read
-    /// side's model dimension.
+    /// `k_query_key` derivation and appends a sample whose `observed_reuse`
+    /// is `cache_read > 0` (the router owns the reuse definition, mirroring
+    /// the ledger rebuild). `model` is the served NICKNAME.
     ///
     /// This is a single mutex lock plus a small push; it must never fail,
     /// panic, or meaningfully slow the request, so it returns nothing and

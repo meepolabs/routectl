@@ -1825,64 +1825,6 @@ fn record_k_sample_skips_keyless_and_records_keyed() {
     assert_eq!(reuse, vec![true, false]);
 }
 
-/// `carry_over_k_store_from` rebinds `k_estimator` over the shared store:
-/// the freshly-built router's estimator was constructed against its OWN
-/// (about-to-be-discarded) store, so the carry-over must repoint it at the
-/// shared one or the estimator silently keeps reading an empty map even
-/// though `k_session_store` itself is now shared. Builds a
-/// `Calibrated`-sized window in the source, carries it over, and proves the
-/// new router's estimator returns a non-cold estimate for the carried
-/// triple.
-#[test]
-fn carried_store_is_read_by_new_routers_estimator() {
-    use crate::k_estimator::{Confidence, KQuery, KSessionKey, KSessionWindow, Sample};
-    use std::time::{Duration, SystemTime};
-
-    // Arrange: enough samples in the source store that the estimator
-    // classifies the triple as `Calibrated` (>= CALIBRATED_MIN_TRIALS
-    // trials). They are timestamped inside the TTL window of the query
-    // below, which runs on the real dispatch clock: the estimator counts
-    // only samples younger than the queried TTL.
-    let ttl = Duration::from_mins(5);
-    let base = SystemTime::now() - Duration::from_secs(30);
-    let mut window = KSessionWindow::new();
-    for i in 0..12u64 {
-        window.push(Sample {
-            ts: base + Duration::from_secs(i),
-            observed_reuse: true,
-        });
-    }
-    let key = KSessionKey {
-        session_key: "carried-sess".into(),
-        provider_kind: "anthropic-api".into(),
-        model: "opus".into(),
-    };
-
-    let config = Arc::new(Config::default());
-    let before = Router::new(config.clone());
-    before.k_session_store.put(key, window);
-
-    // Act: a freshly-built router shares the source's store, then its
-    // rebound estimator is queried.
-    let mut after = Router::new(config);
-    after.carry_over_k_store_from(&before);
-    let estimate = after.k_estimator.estimate(&KQuery {
-        session_key: Some("carried-sess"),
-        provider_kind: "anthropic-api",
-        model: "opus",
-        ttl,
-        now: SystemTime::now(),
-    });
-
-    // Assert: the estimator saw the carried samples (not a cold default).
-    assert_eq!(
-        estimate.confidence,
-        Confidence::Calibrated,
-        "new router's estimator must read the carried-over store",
-    );
-    assert!(estimate.samples >= 12);
-}
-
 #[test]
 fn carry_over_k_store_from_makes_a_swap_window_sample_visible() {
     // Regression guard for the snapshot-copy race: a response that completes
@@ -1890,10 +1832,7 @@ fn carry_over_k_store_from_makes_a_swap_window_sample_visible() {
     // published still holds a reference to the OUTGOING Router. Under a
     // copy-based carry-over that late sample lands only in the store the
     // swap discards; under a shared store it lands in the same map the new
-    // Router reads. Exercises both the shared store directly and the
-    // rebound estimator, so a regression in either the field-share or the
-    // estimator rebind fails this test.
-    use crate::k_estimator::{Confidence, KQuery};
+    // Router holds.
     use std::time::SystemTime;
 
     let config = Arc::new(Config::default());
@@ -1911,28 +1850,19 @@ fn carry_over_k_store_from_makes_a_swap_window_sample_visible() {
         before.record_k_sample(Some("late-sess"), "anthropic-api", "opus", 7, now);
     }
 
-    // Assert: the shared store already reflects the late sample.
-    assert!(
-        !after.k_session_store.is_empty(),
-        "a sample recorded on the outgoing router after carry-over must \
-             land in the store the new router reads",
-    );
-
-    // Assert: the new router's OWN estimator (rebound by the carry-over)
-    // reads it too, not just the raw store.
-    let estimate = after.k_estimator.estimate(&KQuery {
-        session_key: Some("late-sess"),
-        provider_kind: "anthropic-api",
-        model: "opus",
-        ttl: std::time::Duration::from_mins(5),
-        now,
-    });
-    assert_eq!(
-        estimate.confidence,
-        Confidence::Calibrated,
-        "the new router's estimator must observe a swap-window sample \
-             recorded through the outgoing router after carry-over",
-    );
+    // Assert: the shared store already reflects every late sample.
+    let window = after
+        .k_session_store
+        .get(&crate::k_estimator::KSessionKey {
+            session_key: "late-sess".into(),
+            provider_kind: "anthropic-api".into(),
+            model: "opus".into(),
+        })
+        .expect(
+            "a sample recorded on the outgoing router after carry-over must \
+             land in the store the new router holds",
+        );
+    assert_eq!(window.len(), 12);
 }
 
 #[test]

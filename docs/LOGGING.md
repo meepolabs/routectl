@@ -1553,7 +1553,7 @@ schema, NULL for every row written by this version onward):
 | `auto_skipped:no_capability`           | The target's egress cannot carry this marker (or its capability is unknown -- fail closed): no top-level support for the terminal marker, no per-block surface for the front marker. |
 | `auto_skipped:breakpoint_cap`          | Injecting would exceed the 4-breakpoint maximum.                        |
 | `auto_skipped:no_placement_region`     | The request offers no slot this marker could occupy -- a front marker on a flat-string system with no typed custom tool. |
-| `auto_skipped:k_below_break_even`      | The session's calibrated per-turn reuse is below this target's break-even for a cache write, so a marker would cost more than the observed reuse recovers. Both markers are withheld, so the token appears on both decisions. |
+| `auto_skipped:k_below_break_even`      | Written by older versions only, on both decisions: an opt-in setting, since retired, decided to skip both markers because the session's measured reuse was below a break-even figure. It does not say that a marker would otherwise have been sent. |
 | `auto_skipped:validation_rolled_back`  | Injection was attempted but the combined breakpoint sequence failed validation; the whole candidate was discarded. |
 
 ### `cache_auto_outcome` (DEBUG healthy / WARN on thrash)
@@ -1889,24 +1889,17 @@ config reloaded; router rebuilt and swapped path=... trigger=config change
 ```
 
 `[reduction] enabled` is the operator's live kill switch for the
-dispatch-path reducer (see CONFIGURATION.md, "Context reduction"), and
-`[cache] k_gated_emission` is the live kill switch for break-even-gated
-cache-marker suppression (see CONFIGURATION.md, "Break-even emission
-gate"), so a reload that CHANGED either adds that switch's before/after
-pair to the same line:
+dispatch-path reducer (see CONFIGURATION.md, "Context reduction"), so a
+reload that CHANGED it adds its before/after pair to the same line:
 
 | Field                      | Meaning                                                              |
 |----------------------------|----------------------------------------------------------------------|
 | `reduction_enabled_before` | The `[reduction] enabled` value the outgoing config carried.          |
 | `reduction_enabled_after`  | The value the freshly-loaded config carries (now live).               |
-| `k_gated_emission_before`  | The `[cache] k_gated_emission` value the outgoing config carried.     |
-| `k_gated_emission_after`   | The value the freshly-loaded config carries (now live).               |
 
-Each pair is emitted TOGETHER and ONLY when that switch's value changed.
-The two pairs are independent: a reload that flips one leaves the other's
-fields absent, and a reload that flips both stamps all four. A reload
-that left both alone logs the line without any of them, so a pair's
-presence is itself the signal that that flip landed:
+The pair is emitted TOGETHER and ONLY when the value changed. A reload
+that left it alone logs the line without either field, so the pair's
+presence is itself the signal that the flip landed:
 
 ```
 config reloaded; router rebuilt and swapped path=~/.config/routectl/config.toml \

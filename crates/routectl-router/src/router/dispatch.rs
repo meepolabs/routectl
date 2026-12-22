@@ -7,7 +7,6 @@
 //! `stream`.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
 use futures::stream::{BoxStream, StreamExt};
 use routectl_core::{
@@ -17,10 +16,8 @@ use routectl_core::{
 };
 
 use crate::config::{ResolvedTuning, RetryPolicy};
-use crate::cost_gate::{cache_rules, emission_break_even_k};
 
 use super::attempt_opening::AttemptOpening;
-use super::cache_plan::AutoCacheRequestPlan;
 use super::capability_observe::{EvidencePolicy, UntranslatedCapabilities};
 use super::class_observe::{
     DispatchSurface, UpstreamFacts, class_label, matched_by_label, upstream_facts,
@@ -538,85 +535,14 @@ impl Router {
     pub fn is_probe(&self, req: &ChatRequest) -> bool {
         is_probe_request(req, &self.policy_for(&req.model))
     }
-
-    /// Should BOTH auto-cache markers be withheld from this target because
-    /// the session's measured per-turn reuse cannot pay the write premium?
-    ///
-    /// Consulted ONCE per chain entry, immediately before
-    /// `apply_auto_cache_placement` and above the same-target retry loop, so
-    /// every retry of one target dispatches byte-identical bytes while a
-    /// fallback target re-evaluates against ITS own rules and triple. The
-    /// verdict is per-(session, provider_kind, served nickname),
-    /// which is why it is passed as an argument rather than stored on
-    /// `AutoCacheRequestPlan` (whose facts are target-invariant).
-    ///
-    /// Every branch fails toward EMIT -- the direction that preserves the
-    /// previously-shipped auto-emission behavior and can only cost a wasted
-    /// write premium, never lost output.
-    /// The short-circuits are ordered cheapest-first and all of them read
-    /// fields already in hand, so an ineligible dispatch allocates nothing:
-    ///
-    /// 1. `[cache] k_gated_emission` off (the default) -- no consultation at
-    ///    all, so the marker-emission behavior is preserved exactly.
-    /// 2. the request carries caller breakpoints -- placement defers for its
-    ///    own reason and this gate must not shadow that token.
-    /// 3. the global auto-emit switch is off -- likewise.
-    /// 4. no inbound session key -- there is no triple to accumulate reuse
-    ///    against, so no evidence can exist.
-    /// 5. no served nickname -- the sample write skips such a target
-    ///    entirely, so its window is permanently cold.
-    ///
-    /// Only then is the K triple built and the estimator consulted. The
-    /// numeric compare is additionally gated on `may_suppress` (Calibrated
-    /// only) and on the provider kind's [`CacheRules`] having a finite
-    /// emission break-even: an auto-cacher, a premium-free kind, or a kind
-    /// with no rules (Gemini) never suppresses.
-    pub(super) fn k_emission_suppressed(
-        &self,
-        plan: &AutoCacheRequestPlan,
-        target: &DispatchTarget,
-        session_key: Option<&str>,
-    ) -> bool {
-        if !self.config.cache.k_gated_emission
-            || plan.has_caller_breakpoints
-            || !plan.global_auto_emit_enabled
-        {
-            return false;
-        }
-        let (Some(session_key), Some(served_model)) = (session_key, target.nickname.as_deref())
-        else {
-            return false;
-        };
-
-        let Some(rules) = target.provider_kind.and_then(cache_rules) else {
-            return false;
-        };
-        let Some(break_even) = emission_break_even_k(&rules) else {
-            return false;
-        };
-
-        let key = k_query_key(Some(session_key), target.provider_kind, served_model);
-        let estimate = self.k_estimator.estimate(&key.query(
-            Duration::from_secs(u64::from(rules.ttl_seconds)),
-            SystemTime::now(),
-        ));
-        may_suppress(&estimate) && estimate.k_floor < break_even
-    }
 }
 
 /// The single (session_key, provider_kind, served_model) triple every K
-/// window is written and read under.
+/// window is written under.
 ///
-/// Constructed by [`k_query_key`] and projected to whichever side's type the
-/// caller needs: [`KQueryKey::query`] for a read
-/// ([`crate::k_estimator::KQuery`]), [`KQueryKey::store_key`] for a write
-/// ([`crate::k_estimator::KSessionKey`]). Both projections read the SAME
-/// three fields, so the write triple and the read triple cannot drift apart
-/// field-by-field.
-///
-/// The model dimension is the served NICKNAME, never the upstream wire id. A
-/// mis-keyed read does not fail loudly -- it silently returns another
-/// triple's window, or a permanent `Cold`.
+/// Constructed by [`k_query_key`] and turned into the store's key by
+/// [`KQueryKey::store_key`]. The model dimension is the served NICKNAME,
+/// never the upstream wire id.
 pub(super) struct KQueryKey<'a> {
     session_key: Option<&'a str>,
     provider_kind: &'a str,
@@ -626,10 +552,9 @@ pub(super) struct KQueryKey<'a> {
 /// Derive the K triple for one dispatch.
 ///
 /// `provider_kind` is `None` for a target that never stamped one; it
-/// normalizes to `""` so the read side keys deterministically rather than
-/// skipping the store. `session_key` is `None` for a keyless request: a read
-/// under it is `Cold` by construction and a write is skipped, because there
-/// is no stable identity to accumulate against.
+/// normalizes to `""` so its window is keyed deterministically. `session_key`
+/// is `None` for a keyless request: its write is skipped, because there is no
+/// stable identity to accumulate against.
 pub(super) const fn k_query_key<'a>(
     session_key: Option<&'a str>,
     provider_kind: Option<&'a str>,
@@ -645,23 +570,7 @@ pub(super) const fn k_query_key<'a>(
     }
 }
 
-impl<'a> KQueryKey<'a> {
-    /// Project to the read-side estimator query. `ttl` and `now` are
-    /// per-consult inputs, not part of the triple's identity.
-    pub(super) const fn query(
-        &self,
-        ttl: Duration,
-        now: SystemTime,
-    ) -> crate::k_estimator::KQuery<'a> {
-        crate::k_estimator::KQuery {
-            session_key: self.session_key,
-            provider_kind: self.provider_kind,
-            model: self.served_model,
-            ttl,
-            now,
-        }
-    }
-
+impl KQueryKey<'_> {
     /// Project to the write-side store key. `None` for a keyless request --
     /// the caller has nothing to record against.
     pub(super) fn store_key(&self) -> Option<crate::k_estimator::KSessionKey> {
@@ -671,19 +580,6 @@ impl<'a> KQueryKey<'a> {
             model: self.served_model.to_string(),
         })
     }
-}
-
-/// Is this estimate's numeric `k_floor` actionable at all?
-///
-/// True only for `Confidence::Calibrated`. `Low` force-clamps `k_floor` to
-/// `0.0` (`k_estimator::default_impl`'s thin-sample clamp) and `Cold`
-/// reports an all-zero default, so a bare numeric compare against a
-/// break-even K would read those clamps as real evidence of no reuse and
-/// suppress every thin-sampled or unseen session. Gating on the confidence
-/// class first makes "estimator not calibrated -> do not act" one branch
-/// rather than a comparison every caller has to remember to guard.
-pub(super) fn may_suppress(estimate: &crate::k_estimator::KEstimate) -> bool {
-    estimate.confidence == crate::k_estimator::Confidence::Calibrated
 }
 
 /// Safe, structured inputs for the per-arm class-decision observability
@@ -791,11 +687,12 @@ use routectl_core::{
 };
 
 #[cfg(test)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use super::cache_plan::{
-    CacheInjection, CacheTargetGates, apply_auto_cache_placement, place_front_marker,
+    AutoCacheRequestPlan, CacheInjection, CacheTargetGates, apply_auto_cache_placement,
+    place_front_marker,
 };
 #[cfg(test)]
 use super::dispatch_loop::reduction_strategy_token;
@@ -821,10 +718,6 @@ mod context_reduction_dispatch_tests;
 #[cfg(test)]
 #[path = "k_query_key_tests.rs"]
 mod k_query_key_tests;
-
-#[cfg(test)]
-#[path = "k_gated_emission_tests.rs"]
-mod k_gated_emission_tests;
 
 #[cfg(test)]
 #[path = "calibration_evidence_tests.rs"]

@@ -880,139 +880,50 @@ async fn reduction_flip_is_stamped_on_the_reload_success_log() {
     drain_usage_writer_strict(writer).await;
 }
 
-/// Minimal on-disk config text with `[cache] k_gated_emission` set explicitly,
-/// so a reload's value for the break-even emission gate is stated rather than
-/// inherited from the schema default (which is `false`).
+/// A reload candidate carrying the retired cache key is declined by name for
+/// every value: the running router stays published, no success line is
+/// logged, and the file is left as written.
+#[test]
+#[serial_test::serial]
+fn a_reload_carrying_the_retired_cache_key_is_declined_by_name() {
+    for value in ["true", "false", "\"x\""] {
+        let ((), events) =
+            routectl_testkit::block_on_with_capture(reload_the_retired_cache_key(value));
+
+        let declined = events
+            .iter()
+            .find(|e| e.message == "config reload failed; keeping previous config")
+            .unwrap_or_else(|| panic!("{value}: the decline is logged: {events:?}"));
+        assert_eq!(
+            declined.field("error"),
+            Some(
+                "`cache.k_gated_emission` is retired: nothing replaces it: automatic cache \
+                 markers no longer depend on measured reuse; delete it"
+            ),
+            "{value}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.message == "config reloaded; router rebuilt and swapped"),
+            "{value}: a declined reload logs no success line"
+        );
+    }
+}
+
+/// Reloads onto a file setting the retired cache key to `value`; the caller
+/// asserts the line the loader logged from the blocking pool.
 #[cfg(test)]
-fn k_gated_emission_config_text(enabled: bool) -> String {
-    format!(
+async fn reload_the_retired_cache_key(value: &str) {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    let cfg_path = dir.path().join("config.toml");
+    let text = format!(
         "version = {CURRENT_CONFIG_VERSION}\n[server]\nhost = \"127.0.0.1\"\nport = 0\n\n\
-         [cache]\nk_gated_emission = {enabled}\n"
-    )
-}
-
-/// A reload that FLIPS `[cache] k_gated_emission` stamps its own before/after
-/// pair on the success line, and a reload that leaves it alone omits both --
-/// the same contract the reduction kill switch carries, for the switch that
-/// governs whether break-even-gated suppression withholds cache markers.
-///
-/// The reduction pair must stay absent throughout: the two switches are
-/// independent failure domains, so one flipping must not stamp the other's
-/// fields.
-///
-/// Drives `handle_config_reload` directly (no `tokio::spawn`) under
-/// `with_capture` so the thread-local capture subscriber sees the event.
-#[tokio::test]
-#[serial_test::serial]
-async fn k_gated_emission_flip_is_stamped_on_the_reload_success_log() {
-    // Arrange: a live config with the gate OFF (the shipped default) and an
-    // on-disk candidate that turns it ON.
-    let dir = tempfile::tempdir().unwrap();
-    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
-    let cfg_path = dir.path().join("config.toml");
-    std::fs::write(&cfg_path, k_gated_emission_config_text(true)).unwrap();
-
-    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
-    let mut config = Config::default();
-    let _usage_dir = isolate_usage_db(&mut config);
-    let config = Arc::new(config);
-    assert!(
-        !config.cache.k_gated_emission,
-        "the shipped default must be off, so the flip below is a real transition"
+         [cache]\nk_gated_emission = {value}\n"
     );
-    let (usage, writer) = build_usage_writer(&config);
-    let router = build_router_from_config(config.clone(), secrets.clone())
-        .await
-        .unwrap();
-    let swap = Arc::new(ArcSwap::from_pointee(router));
-
-    // Act 1: reload against the flipping candidate. `Box::pin` keeps the
-    // future off this test's stack frame (clippy's large-futures lint).
-    let (flip_result, flip_events) =
-        routectl_testkit::with_capture(Box::pin(handle_config_reload(
-            Some(&cfg_path),
-            &config,
-            secrets.clone(),
-            &swap,
-            &usage,
-            &mut never_shutdown(),
-        )))
-        .await;
-    let flipped_config = flip_result
-        .expect("the flipping reload must apply")
-        .expect("a successful reload returns its config");
-    assert!(flipped_config.cache.k_gated_emission);
-
-    // Act 2: reload again from the ALREADY-flipped config -- same file, so
-    // the value does not change this time.
-    let (steady_result, steady_events) =
-        routectl_testkit::with_capture(Box::pin(handle_config_reload(
-            Some(&cfg_path),
-            &flipped_config,
-            secrets,
-            &swap,
-            &usage,
-            &mut never_shutdown(),
-        )))
-        .await;
-    steady_result
-        .expect("the no-change reload must apply")
-        .expect("a successful reload returns its config");
-
-    // Assert: the flip stamped both fields; the no-change reload stamped
-    // neither, on the SAME success message.
-    let success_message = "config reloaded; router rebuilt and swapped";
-    let flip_line = flip_events
-        .iter()
-        .find(|e| e.message == success_message)
-        .expect("the flipping reload must log the success line");
-    assert_eq!(flip_line.field("k_gated_emission_before"), Some("false"));
-    assert_eq!(flip_line.field("k_gated_emission_after"), Some("true"));
-    assert_eq!(
-        flip_line.field("reduction_enabled_before"),
-        None,
-        "an unchanged reduction value must not ride along with the cache flip"
-    );
-
-    let steady_line = steady_events
-        .iter()
-        .find(|e| e.message == success_message)
-        .expect("the no-change reload must log the success line");
-    assert_eq!(
-        steady_line.field("k_gated_emission_before"),
-        None,
-        "an unchanged k_gated_emission value must not stamp the transition fields"
-    );
-    assert_eq!(steady_line.field("k_gated_emission_after"), None);
-    drop(usage);
-    drain_usage_writer_strict(writer).await;
-}
-
-/// A candidate that would turn `[cache] k_gated_emission` ON but cannot parse
-/// logs NO success line at all, so the transition fields never appear for a
-/// transition that did not happen, and the live gate stays off.
-///
-/// The failure path is the one an operator reads under pressure: a stamped
-/// `k_gated_emission_after=true` on a reload that was declined would assert a
-/// live suppression gate that is not in fact armed.
-///
-#[tokio::test]
-#[serial_test::serial]
-async fn failed_reload_logs_no_k_gated_emission_transition() {
-    // Arrange: a live config with the gate OFF and an unparseable candidate
-    // that would turn it ON.
-    let dir = tempfile::tempdir().unwrap();
-    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
-    let cfg_path = dir.path().join("config.toml");
-    std::fs::write(
-        &cfg_path,
-        format!(
-            "version = {CURRENT_CONFIG_VERSION}\n[server]\nhost = \"127.0.0.1\"\nport = 0\nprt = 8080\n\n\
-            [cache]\nk_gated_emission = true\n"
-        ),
-    )
-    .unwrap();
-
+    std::fs::write(&cfg_path, &text).unwrap();
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
     let mut config = Config::default();
     let _usage_dir = isolate_usage_db(&mut config);
@@ -1024,99 +935,32 @@ async fn failed_reload_logs_no_k_gated_emission_transition() {
     let swap = Arc::new(ArcSwap::from_pointee(router));
     let router_before = swap.load_full();
 
-    // Act: the full reload against that candidate. `Box::pin` keeps the large
-    // future off this test's stack frame (clippy's large-futures lint).
-    let (result, events) = routectl_testkit::with_capture(Box::pin(handle_config_reload(
+    // Act
+    let result = Box::pin(handle_config_reload(
         Some(&cfg_path),
         &config,
         secrets,
         &swap,
         &usage,
         &mut never_shutdown(),
-    )))
+    ))
     .await;
 
-    // Assert: declined, no success line, prior router retained, gate still off.
+    // Assert
     assert_eq!(
         result.err(),
         Some(ReloadFailure::ConfigLoadFailed),
-        "an unparseable candidate must reject the reload"
+        "{value}"
     );
     assert!(
-        !events
-            .iter()
-            .any(|e| e.message == "config reloaded; router rebuilt and swapped"),
-        "a failed reload must log no success line, hence no transition fields"
+        Arc::ptr_eq(&router_before, &swap.load_full()),
+        "{value}: the prior router must stay installed"
     );
-    let router_after = swap.load_full();
-    assert!(
-        Arc::ptr_eq(&router_before, &router_after),
-        "the prior router must stay installed on a rejected reload"
+    assert_eq!(
+        std::fs::read_to_string(&cfg_path).unwrap(),
+        text,
+        "{value}: the file must be unchanged"
     );
-    assert!(
-        !router_after.config.cache.k_gated_emission,
-        "a rejected reload must not arm the break-even emission gate"
-    );
-    drop(usage);
-    drain_usage_writer_strict(writer).await;
-}
-
-/// A reload that flips BOTH kill switches at once stamps all four transition
-/// fields on the one success line -- the arm an operator hits when recovering
-/// from a bad rollout by reverting a config that changed both.
-///
-#[tokio::test]
-#[serial_test::serial]
-async fn a_reload_flipping_both_switches_stamps_both_pairs() {
-    // Arrange: live reduction ON and the cache gate OFF; the candidate
-    // inverts both.
-    let dir = tempfile::tempdir().unwrap();
-    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
-    let cfg_path = dir.path().join("config.toml");
-    std::fs::write(
-        &cfg_path,
-        format!(
-            "version = {CURRENT_CONFIG_VERSION}\n[server]\nhost = \"127.0.0.1\"\nport = 0\n\n\
-            [reduction]\nenabled = false\n\n[cache]\nk_gated_emission = true\n"
-        ),
-    )
-    .unwrap();
-
-    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
-    let mut config = Config::default();
-    let _usage_dir = isolate_usage_db(&mut config);
-    config.reduction.enabled = true;
-    let config = Arc::new(config);
-    let (usage, writer) = build_usage_writer(&config);
-    let router = build_router_from_config(config.clone(), secrets.clone())
-        .await
-        .unwrap();
-    let swap = Arc::new(ArcSwap::from_pointee(router));
-
-    // Act. `Box::pin` keeps the large future off this test's stack frame
-    // (clippy's large-futures lint).
-    let (result, events) = routectl_testkit::with_capture(Box::pin(handle_config_reload(
-        Some(&cfg_path),
-        &config,
-        secrets,
-        &swap,
-        &usage,
-        &mut never_shutdown(),
-    )))
-    .await;
-    result
-        .expect("the flipping reload must apply")
-        .expect("a successful reload returns its config");
-
-    // Assert: one line, four fields.
-    let line = events
-        .iter()
-        .find(|e| e.message == "config reloaded; router rebuilt and swapped")
-        .expect("the flipping reload must log the success line");
-    assert_eq!(line.field("reduction_enabled_before"), Some("true"));
-    assert_eq!(line.field("reduction_enabled_after"), Some("false"));
-    assert_eq!(line.field("k_gated_emission_before"), Some("false"));
-    assert_eq!(line.field("k_gated_emission_after"), Some("true"));
     drop(usage);
     drain_usage_writer_strict(writer).await;
 }

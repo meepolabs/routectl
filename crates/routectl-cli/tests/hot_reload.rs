@@ -2504,3 +2504,83 @@ async fn failed_reload_keeps_old_reduction_state() {
         "no reload landed after the rejected candidate, so the watcher was not delivering",
     );
 }
+
+/// A reload onto a file carrying the retired cache key is refused while a
+/// request is in flight: that request completes, the running router keeps
+/// serving, and the file is not rewritten.
+#[tokio::test]
+async fn retired_cache_key_reload_is_refused_with_a_request_in_flight() {
+    // Arrange: an upstream that holds each answer past the refused window.
+    let up = reduction_upstream_ok(REJECT_HOLD_WINDOW + Duration::from_secs(2)).await;
+    let (base_url, dir) =
+        spawn_server_with_config_text(&reduction_config(&up.uri(), true, None)).await;
+    let config_path = dir.path().join("config.toml");
+    let armed = reduction_config(&up.uri(), true, Some("watch-armed"));
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            armed.as_bytes(),
+            "watch-armed",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "the watch never armed"
+    );
+    let client = reqwest::Client::new();
+    let in_flight = {
+        let client = client.clone();
+        let base_url = base_url.clone();
+        tokio::spawn(async move { post_reduction_probe(&client, &base_url, "reduce-me").await })
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && mock_hits(&up).await == 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(mock_hits(&up).await, 1, "the request is in flight");
+
+    // Act: hold the refused file on disk while the request is open.
+    let refused = format!(
+        "{}\n[cache]\nk_gated_emission = true\n",
+        reduction_config(&up.uri(), true, Some("reject-marker"))
+    );
+    hold_rejected_candidate(
+        &base_url,
+        &config_path,
+        refused.as_bytes(),
+        Some("reject-marker"),
+        Some("watch-armed"),
+        REJECT_HOLD_WINDOW,
+    )
+    .await;
+    assert!(
+        !in_flight.is_finished(),
+        "the request must span the refused window"
+    );
+
+    // Assert
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        refused,
+        "a refused reload must not rewrite the file"
+    );
+    let status = in_flight.await.expect("in-flight request task");
+    assert!(status.is_success(), "the held request completes: {status}");
+    let status = post_reduction_probe(&client, &base_url, "reduce-me").await;
+    assert!(status.is_success(), "the running router serves: {status}");
+
+    // The same candidate without the key reloads, so the refusals above were
+    // the key's doing and the watcher was delivering.
+    let accepted = reduction_config(&up.uri(), true, Some("reject-marker"));
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            accepted.as_bytes(),
+            "reject-marker",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "the file without the retired key must reload"
+    );
+}
