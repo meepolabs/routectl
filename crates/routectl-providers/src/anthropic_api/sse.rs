@@ -136,6 +136,10 @@ pub struct SseState {
     /// (sum of input + cache_creation + cache_read), matching what
     /// OpenAI clients expect on the closing usage frame.
     pub captured_input_usage: Option<CapturedInputUsage>,
+    /// Whether a closing usage already reported a positive cache read. A
+    /// consumer keeps the last count it sees, so a later unpicked zero must
+    /// not follow it.
+    positive_cache_read_reported: bool,
     /// Buffer of opaque events captured while an `OpenBlockKind::Unknown`
     /// block was open. Drained into `ChatChunk.opaque_events` on the
     /// next emitted canonical chunk; flushed onto a synthetic empty
@@ -663,10 +667,21 @@ impl SseState {
                         usage.as_ref().and_then(|u| u.cache_creation_input_tokens),
                         cap.and_then(|c| c.cache_creation_input_tokens),
                     );
-                    let cache_read_input_tokens = pick_input(
-                        usage.as_ref().and_then(|u| u.cache_read_input_tokens),
-                        cap.and_then(|c| c.cache_read_input_tokens),
-                    );
+                    let delta_cache_read = usage.as_ref().and_then(|u| u.cache_read_input_tokens);
+                    let cap_cache_read = cap.and_then(|c| c.cache_read_input_tokens);
+                    let cache_read_input_tokens = pick_input(delta_cache_read, cap_cache_read);
+                    // Only a zero can be left unpicked. It is reported, but
+                    // kept out of the prompt total and the input source: it
+                    // is no evidence of a prompt, nor of a copied opening.
+                    let reported_cache_read = if self.positive_cache_read_reported {
+                        cache_read_input_tokens
+                    } else {
+                        cache_read_input_tokens
+                            .or(delta_cache_read)
+                            .or(cap_cache_read)
+                    };
+                    self.positive_cache_read_reported |=
+                        cache_read_input_tokens.is_some_and(|n| n > 0);
                     // prompt_tokens = raw input + cache fields. Anthropic
                     // spec: input_tokens carries the raw input only; cache
                     // fields are separate. Sum them at the OpenAI seam.
@@ -684,10 +699,7 @@ impl SseState {
                             usage.as_ref().and_then(|u| u.cache_creation_input_tokens),
                             cache_creation_input_tokens,
                         ),
-                        (
-                            usage.as_ref().and_then(|u| u.cache_read_input_tokens),
-                            cache_read_input_tokens,
-                        ),
+                        (delta_cache_read, cache_read_input_tokens),
                     ]
                     .iter()
                     .any(|(reported, picked)| {
@@ -776,7 +788,7 @@ impl SseState {
                         completion_tokens,
                         total_tokens,
                         cache_creation_input_tokens,
-                        cache_read_input_tokens,
+                        cache_read_input_tokens: reported_cache_read,
                         cache_creation,
                         // Server-tool counts arrive on message_delta only
                         // (not message_start), so there is nothing

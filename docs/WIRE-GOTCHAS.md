@@ -793,8 +793,10 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   an input report, and every component it states is authoritative, zero
   included (zero uncached input beside a cache read is a fully cached
   prompt); only a delta with no positive input component has its zeros
-  treated as placeholders. `ExplicitFinal` additionally requires the delta
-  to state `input_tokens` itself (an absent cache field reads as zero); a
+  treated as placeholders. When no positive cache read is kept, a zero read
+  that either event stated is still reported as zero; it changes neither
+  the prompt total nor the source. `ExplicitFinal` additionally requires
+  the delta to state `input_tokens` itself (an absent cache field reads as zero); a
   delta stating only cache components, with nothing positive carried over,
   is `PartialFinal`. Only `ExplicitFinal` and `VendorOpening` anchor
   the context meter, and `ExplicitFinal` from a compatible proxy (a routectl

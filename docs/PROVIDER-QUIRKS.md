@@ -659,8 +659,8 @@ payload_extras = { safetySettings = [
 **usageMetadata token accounting:** the Gemini `usageMetadata` block
 maps to canonical `Usage`:
 
-- `cachedContentTokenCount` -> `cache_read_input_tokens` (surfaced when
-  non-zero)
+- `cachedContentTokenCount` -> `cache_read_input_tokens` (a stated zero is
+  surfaced as zero; a missing field stays absent)
 - `thoughtsTokenCount` -> `reasoning_tokens` (surfaced when non-zero)
 - `cache_creation_input_tokens` is left `None`: routectl reads no
   cache-write count from `usageMetadata`.

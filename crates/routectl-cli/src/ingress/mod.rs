@@ -1176,6 +1176,10 @@ pub trait IngressAdapter: Send + Sync {
 }
 
 #[cfg(test)]
+#[path = "cache_read_presence_render_tests.rs"]
+mod cache_read_presence_render_tests;
+
+#[cfg(test)]
 #[path = "opening_usage_render_tests.rs"]
 mod opening_usage_render_tests;
 

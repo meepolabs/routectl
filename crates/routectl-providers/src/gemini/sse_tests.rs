@@ -296,7 +296,7 @@ fn terminal_event_carries_finish_reason_and_usage() {
         prompt_token_count: 10,
         candidates_token_count: 7,
         total_token_count: 17,
-        cached_content_token_count: 4,
+        cached_content_token_count: Some(4),
         thoughts_token_count: 3,
         ..Default::default()
     };
@@ -549,7 +549,7 @@ fn split_usage_and_finish_reason_carries_forward_count() {
                     prompt_token_count: 11,
                     candidates_token_count: 9,
                     total_token_count: 20,
-                    cached_content_token_count: 3,
+                    cached_content_token_count: Some(3),
                     thoughts_token_count: 2,
                     ..Default::default()
                 }),

@@ -1395,6 +1395,21 @@ async fn each_declared_anthropic_exception_explains_only_its_own_change() {
             true,
         ),
         (
+            "a zero cache read stated only beside placeholder zeros is kept",
+            anthropic_stream_with(
+                anthropic_start(
+                    "msg_1",
+                    Some(json!({"input_tokens": 3, "output_tokens": 0})),
+                ),
+                vec![anthropic_delta(
+                    "end_turn",
+                    Some(json!({"input_tokens": 0, "output_tokens": 1,
+                                "cache_read_input_tokens": 0})),
+                )],
+            ),
+            true,
+        ),
+        (
             "message_start id minted for an empty upstream id",
             anthropic_stream_with(
                 anthropic_start("", Some(json!({"input_tokens": 3, "output_tokens": 0}))),

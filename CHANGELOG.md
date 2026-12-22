@@ -47,6 +47,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   doctor gather ran; a gather that overlapped a newer applied one leaves doctor history unchanged, and that
   read lists its own doctor findings with a null `since_ms` and `recovered_at_ms`. Sequential reads are
   unchanged.
+- **A cache read an upstream reports as zero is now recorded and returned as zero.** Gemini replies, complete
+  and streamed, and Anthropic and Bedrock Invoke streams could drop a stated zero, so it read as "not
+  reported". The usage ledger now stores the zero, and clients can now receive it where the field was missing
+  before: `cache_read_input_tokens: 0` in Anthropic Messages and Chat Completions usage,
+  `input_tokens_details.cached_tokens: 0` in Responses usage. A count the upstream does not report stays
+  absent, a positive count on a stream's first event still wins over placeholder zeros at its close, and
+  prompt totals are unchanged. Rows already in the ledger are not changed.
 - **An attempt deadline is now the `timeout` failure class.** A completion or token count that outlives
   `request_timeout_ms`, or a stream with no content within `stream_first_byte_timeout_ms`, logs and records
   `timeout` instead of `network-error`. A completion's same-target retries after a deadline follow

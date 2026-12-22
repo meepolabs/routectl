@@ -377,8 +377,7 @@ fn usage_delta(meta: &UsageMetadata) -> UsageDelta {
         completion_tokens: Some(meta.candidates_token_count),
         total_tokens: Some(meta.total_token_count),
         reasoning_tokens: (meta.thoughts_token_count > 0).then_some(meta.thoughts_token_count),
-        cache_read_input_tokens: (meta.cached_content_token_count > 0)
-            .then_some(meta.cached_content_token_count),
+        cache_read_input_tokens: meta.cached_content_token_count,
         ..Default::default()
     }
 }

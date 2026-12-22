@@ -509,6 +509,17 @@ mod stream_terminal_observation_tests;
 ))]
 mod carried_excerpt_scrub_tests;
 
+// An absent, a zero and a positive cache-read count on every adapter.
+#[cfg(all(
+    test,
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "openai-responses",
+    feature = "gemini",
+    feature = "bedrock"
+))]
+mod cache_read_presence_tests;
+
 // Each provider's own `provider_kind=` token agrees with the shared table.
 #[cfg(test)]
 mod provider_kind_tests;

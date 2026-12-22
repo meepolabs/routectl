@@ -190,6 +190,9 @@ fn the_opening_carrier_records_whether_the_endpoint_is_the_vendor() {
 
 const RAW_ZERO_OPENER: &str = r#"{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"model":"x","usage":{"input_tokens":0,"output_tokens":1}}}"#;
 
+/// As `RAW_ZERO_OPENER`, with a stated zero cache read.
+const ZERO_READ_OPENER: &str = r#"{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"model":"x","usage":{"input_tokens":0,"output_tokens":1,"cache_read_input_tokens":0}}}"#;
+
 fn close_after(opener: &str, base_url: &str, delta_usage: &str) -> ChatChunk {
     let mut state = stream_state_for("test", base_url);
     state.parse_event("test", opener).expect("start parses");
@@ -235,14 +238,21 @@ fn a_stated_zero_raw_input_beside_a_cache_read_is_explicit_after_a_raw_zero_open
 
 #[test]
 fn a_positive_raw_input_without_cache_fields_is_explicit_when_the_opener_adds_nothing() {
-    let chunk = close_after(
-        RAW_ZERO_OPENER,
-        PROXY,
-        r#"{"input_tokens":40,"output_tokens":9}"#,
-    );
+    for (name, opener, read) in [
+        ("no cache fields", RAW_ZERO_OPENER, None),
+        ("a zero cache read", ZERO_READ_OPENER, Some(0)),
+    ] {
+        let chunk = close_after(opener, PROXY, r#"{"input_tokens":40,"output_tokens":9}"#);
 
-    assert_eq!(chunk.usage.as_ref().and_then(|u| u.prompt_tokens), Some(40));
-    assert_eq!(source(&chunk), Some(UsageInputSource::ExplicitFinal));
+        let usage = chunk.usage.as_ref().expect("usage");
+        assert_eq!(
+            source(&chunk),
+            Some(UsageInputSource::ExplicitFinal),
+            "{name}"
+        );
+        assert_eq!(usage.prompt_tokens, Some(40), "{name}");
+        assert_eq!(usage.cache_read_input_tokens, read, "{name}");
+    }
 }
 
 #[test]
