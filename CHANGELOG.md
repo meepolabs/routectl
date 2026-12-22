@@ -51,6 +51,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   response, fallback and breaker accounting are unchanged. The `retry class policy` rows of
   `config show --effective` and the `/status/config` panel read `source=config` for `timeout` when it inherits
   a `network-error` count.
+- **`routectl usage --detail` no longer prints advisory trim lines.** The `would-trim`,
+  `near-lossless-attribution` and `shadow` lines are gone: they estimated a trim that was never applied to a
+  request. The `k-suppressed sessions` heading now says that each line records a below-break-even skip
+  decision, and no longer reads as if a cache marker would otherwise have been sent or as if skipping it saved
+  money. Every other line, `routectl usage --k-calibration` and the `routectl doctor` would-trim panel are
+  unchanged.
 
 ## [0.10.0] - 2026-12-17
 

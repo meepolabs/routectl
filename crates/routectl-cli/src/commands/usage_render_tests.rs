@@ -82,74 +82,6 @@ fn render_non_detail_header_has_expected_columns() {
     }
 }
 
-/// Insert a row carrying a steady-state would-trim candidate, so the
-/// --detail would-trim opportunity line is testable.
-fn would_trim_row(db: &UsageDb, request_id: &str, would_trim_tokens: i64) {
-    db.conn()
-        .execute(
-            "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
-             requested_model, alias, model, provider, upstream, stream, outcome, \
-             latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             would_trim_tokens) \
-             VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2)",
-            rusqlite::params![request_id, would_trim_tokens],
-        )
-        .expect("insert would-trim row");
-}
-
-#[test]
-fn render_detail_shows_would_trim_opportunity_line() {
-    // Arrange: two rows with would-cut candidates.
-    let (_dir, _path, mut db) = temp_db();
-    would_trim_row(&db, "wt1", 40_000);
-    would_trim_row(&db, "wt2", 20_000);
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act
-    let out = render_report(&report, &zone());
-
-    // Assert: the compact advisory line names the candidate count, the summed
-    // tokens (humanized 60_000 -> "60K"), and flags that it is not applied.
-    assert!(
-        out.contains("would-trim: 2 reqs with a would-cut candidate"),
-        "detail output must surface the would-trim opportunity: {out}"
-    );
-    assert!(out.contains("60K"), "summed candidate tokens: {out}");
-    assert!(out.contains("not applied"), "advisory framing: {out}");
-}
-
-#[test]
-fn render_non_detail_omits_would_trim_line() {
-    // Arrange: a would-cut candidate exists, but the default table must not
-    // surface it (only --detail does).
-    let (_dir, _path, mut db) = temp_db();
-    would_trim_row(&db, "wt1", 40_000);
-    let report = report_all(&mut db, &cost_config(), None, false);
-
-    // Act + Assert
-    let out = render_report(&report, &zone());
-    assert!(
-        !out.contains("would-trim"),
-        "the default (non-detail) table must omit the would-trim line: {out}"
-    );
-}
-
-#[test]
-fn render_detail_omits_would_trim_line_when_no_candidates() {
-    // Arrange: a plain row, no would-cut candidate.
-    let (_dir, _path, mut db) = temp_db();
-    paid_row(&db, "plain", Some(10), Some(20));
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act + Assert: a window with no candidates stays uncluttered.
-    let out = render_report(&report, &zone());
-    assert!(
-        !out.contains("would-trim"),
-        "no candidates -> no would-trim line: {out}"
-    );
-}
-
 #[test]
 fn render_by_provider_uses_provider_key_header() {
     // Arrange
@@ -1569,15 +1501,14 @@ fn would_trim_verdict_counts_one_of_each_shape() {
     //   cold     : break_even=Some(2.0), k_floor=None
     //   met      : break_even=Some(2.0), k_floor=Some(3.0)  (3 >= 2)
     //   unmet    : break_even=Some(5.0), k_floor=Some(2.0)  (2 < 5)
-    let (_dir, _path, mut db) = temp_db();
+    let (_dir, _path, db) = temp_db();
     would_trim_verdict_row(&db, "v-unpriced", 10_000, None, None);
     would_trim_verdict_row(&db, "v-cold", 10_000, Some(2.0), None);
     would_trim_verdict_row(&db, "v-met", 10_000, Some(2.0), Some(3.0));
     would_trim_verdict_row(&db, "v-unmet", 10_000, Some(5.0), Some(2.0));
-    let report = report_all(&mut db, &cost_config(), None, true);
 
     // Act
-    let wt = &report.would_trim;
+    let wt = routectl_usage::would_trim_summary(&db, 0, 2_000).expect("summary");
 
     // Assert: counts partition the 4 candidate rows exactly.
     assert_eq!(wt.candidate_requests, 4);
@@ -1585,141 +1516,6 @@ fn would_trim_verdict_counts_one_of_each_shape() {
     assert_eq!(wt.verdict_unmet, 1, "unmet");
     assert_eq!(wt.verdict_cold, 1, "cold");
     assert_eq!(wt.verdict_unpriced, 1, "unpriced");
-}
-
-#[test]
-fn would_trim_render_verdict_line_present_when_candidates() {
-    // Arrange
-    let (_dir, _path, mut db) = temp_db();
-    would_trim_verdict_row(&db, "vm1", 20_000, Some(2.0), Some(3.0));
-    would_trim_verdict_row(&db, "vm2", 20_000, Some(5.0), Some(2.0));
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act
-    let out = render_report(&report, &zone());
-
-    // Assert: first line survives, verdict line appended.
-    assert!(
-        out.contains("would-trim:"),
-        "first line must be present: {out}"
-    );
-    assert!(
-        out.contains("verdict: met=1 unmet=1 cold=0 unpriced=0"),
-        "verdict line must match counts: {out}"
-    );
-}
-
-#[test]
-fn would_trim_render_no_verdict_line_when_zero_candidates() {
-    // Arrange: no candidates at all.
-    let (_dir, _path, mut db) = temp_db();
-    paid_row(&db, "plain", Some(10), Some(20));
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act + Assert: verdict line must not appear.
-    let out = render_report(&report, &zone());
-    assert!(
-        !out.contains("verdict:"),
-        "no verdict line when no candidates: {out}"
-    );
-}
-
-/// Insert a row carrying the near-lossless attribution columns.
-/// `recorder_version = None` yields a baseline (pre-recorder) row that must
-/// never surface in the near-lossless attribution render block.
-#[allow(clippy::too_many_arguments)]
-fn near_lossless_attribution_row(
-    db: &UsageDb,
-    request_id: &str,
-    recorder_version: Option<i64>,
-    dedup_tokens: i64,
-    supersession_tokens: i64,
-    path_units: i64,
-    path_extractable: i64,
-) {
-    db.conn()
-        .execute(
-            "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
-             requested_model, alias, model, provider, upstream, stream, outcome, \
-             latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             would_trim_recorder_version, would_trim_dedup_tokens, \
-             would_trim_supersession_tokens, would_trim_path_units, \
-             would_trim_path_extractable) \
-             VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                request_id,
-                recorder_version,
-                dedup_tokens,
-                supersession_tokens,
-                path_units,
-                path_extractable
-            ],
-        )
-        .expect("insert near-lossless attribution row");
-}
-
-#[test]
-fn render_detail_shows_near_lossless_attribution_line() {
-    // Arrange: two recorder-marked rows.
-    let (_dir, _path, mut db) = temp_db();
-    near_lossless_attribution_row(&db, "m1", Some(1), 40_000, 10_000, 4, 3);
-    near_lossless_attribution_row(&db, "m2", Some(1), 20_000, 20_000, 2, 2);
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act
-    let out = render_report(&report, &zone());
-
-    // Assert: recorder count, per-heuristic freed-token breakdown (summed and
-    // humanized: 60_000 -> "60K", 30_000 -> "30K"), the extractability rate
-    // (5/6 -> 83%), and the advisory framing.
-    assert!(
-        out.contains("near-lossless-attribution: 2 reqs recorded"),
-        "detail output must surface the near-lossless attribution block: {out}"
-    );
-    assert!(out.contains("dedup=60K"), "summed dedup tokens: {out}");
-    assert!(
-        out.contains("supersession=30K"),
-        "summed supersession tokens: {out}"
-    );
-    assert!(
-        out.contains("path-extractable 83%"),
-        "path-extractability rate divides summed counts: {out}"
-    );
-    assert!(out.contains("not applied"), "advisory framing: {out}");
-}
-
-#[test]
-fn render_non_detail_omits_near_lossless_attribution_line() {
-    // Arrange: a near-lossless recording exists, but the default table must not
-    // surface it (only --detail does).
-    let (_dir, _path, mut db) = temp_db();
-    near_lossless_attribution_row(&db, "m1", Some(1), 40_000, 10_000, 4, 3);
-    let report = report_all(&mut db, &cost_config(), None, false);
-
-    // Act + Assert
-    let out = render_report(&report, &zone());
-    assert!(
-        !out.contains("near-lossless-attribution"),
-        "the default (non-detail) table must omit the near-lossless attribution line: {out}"
-    );
-}
-
-#[test]
-fn render_detail_omits_near_lossless_attribution_line_when_no_recorder_rows() {
-    // Arrange: only a baseline (pre-recorder) row -- would_trim_recorder_version
-    // is NULL, so it must not surface a near-lossless attribution block even
-    // under --detail.
-    let (_dir, _path, mut db) = temp_db();
-    near_lossless_attribution_row(&db, "baseline", None, 0, 0, 0, 0);
-    let report = report_all(&mut db, &cost_config(), None, true);
-
-    // Act + Assert: no recorder rows -> no attribution block.
-    let out = render_report(&report, &zone());
-    assert!(
-        !out.contains("near-lossless-attribution"),
-        "no recorder rows -> no near-lossless attribution line: {out}"
-    );
 }
 
 // --- cache-breakpoint decision render tests ------------------------------

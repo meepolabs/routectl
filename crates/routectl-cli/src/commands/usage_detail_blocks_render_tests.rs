@@ -1,0 +1,189 @@
+// Render-layer tests for the set of `--detail` blocks as a whole: which ones
+// print over a ledger that carries every advisory column, and which recorded
+// values print nowhere. `include!`d into the same `tests` module as its
+// siblings, so `temp_db`, `cost_config`, `zone`, `fixed_now`, ... are in
+// scope. All imports come from the enclosing `usage_tests.rs`; do not add
+// `use` lines here.
+
+/// The advisory trim and shadow columns: recorded, and printed by no
+/// `--detail` block.
+const UNREPORTED_COLUMNS: [&str; 10] = [
+    "would_trim_tokens",
+    "would_trim_break_even_k",
+    "would_trim_k_floor",
+    "would_trim_shadow_misfire",
+    "would_trim_dedup_tokens",
+    "would_trim_supersession_tokens",
+    "would_trim_path_units",
+    "would_trim_path_extractable",
+    "would_trim_recorder_version",
+    "would_trim_context_fraction",
+];
+
+/// Twelve streamed turns, one a second, in the hour before `fixed_now`:
+/// sessions `s-0`/`s-1`/`s-2` on models `m`/`a`/`b`. Every row fills every
+/// advisory column. `s-0` carries the caller's own markers (so its lane is
+/// evaluated by the cache-ignore block), `s-1` an emitted marker and `s-2` the
+/// K skip decision.
+fn seed_dense_detail_ledger(db: &UsageDb) {
+    let base = unix_ms(fixed_now()) - 3_600_000;
+    for i in 0..12_i64 {
+        let lane = i % 3;
+        let decision = match lane {
+            0 => routectl_core::cache_decision::CALLER_SUPPLIED,
+            1 => routectl_core::cache_decision::AUTO_EMITTED,
+            _ => K_SUPPRESSION_TOKEN,
+        };
+        let reduction = if i % 2 == 0 {
+            "applied"
+        } else {
+            "skipped:nothing-to-strip"
+        };
+        db.conn()
+            .execute(
+                "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
+                 requested_model, alias, model, provider, upstream, provider_kind, session_id, \
+                 stream, outcome, latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, \
+                 fallback_count, input_tokens, output_tokens, cache_read, cache_write_tokens, \
+                 operation, probe, cache_front_decision, cache_terminal_decision, \
+                 prefix_epoch_event, reduction_decision, reduction_strings_compressed, \
+                 reduction_strings_skipped, reduction_strings_rejected, reduction_bytes_saved, \
+                 would_trim_tokens, would_trim_break_even_k, would_trim_k_floor, \
+                 would_trim_shadow_misfire, would_trim_dedup_tokens, \
+                 would_trim_supersession_tokens, would_trim_path_units, \
+                 would_trim_path_extractable, would_trim_recorder_version, \
+                 would_trim_context_fraction) \
+                 VALUES (?1, ?1 + 500, ?2, 'anthropic', 'req-model', 'al', ?3, 'paid', \
+                 'up-paid', 'anthropic-api', ?4, 1, 'ok', 500, 100, 0, 0, 1, 0, 5000, 40, 100, \
+                 0, 'inference', 0, ?5, ?5, ?6, ?7, 2, 1, 0, 4000, 30000, 2.0, ?8, ?9, 7000, \
+                 5000, 4, 3, 1, 0.5)",
+                rusqlite::params![
+                    base + i * 1_000,
+                    format!("dense-{i}"),
+                    ["m", "a", "b"][usize::try_from(lane).expect("small index")],
+                    format!("s-{lane}"),
+                    decision,
+                    lane,
+                    reduction,
+                    [1.0, 3.0][usize::try_from(i % 2).expect("small index")],
+                    i % 2,
+                ],
+            )
+            .expect("insert dense detail row");
+    }
+}
+
+fn detail_output(db: &mut UsageDb, window: WindowFlag) -> String {
+    let args = UsageArgs {
+        window,
+        since: None,
+        until: None,
+        by: None,
+        detail: true,
+        db: None,
+        k_calibration: false,
+    };
+    build_output(
+        db,
+        &cost_config(),
+        &no_prices(),
+        &args,
+        &zone(),
+        fixed_now(),
+    )
+    .expect("usage output builds")
+}
+
+/// `out` with each per-process session reference replaced by a fixed word.
+#[cfg(unix)]
+fn with_fixed_session_refs(out: &str) -> String {
+    let mut parts = out.split(" session=");
+    let mut fixed = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        fixed.push_str(" session=REF");
+        fixed.push_str(&part[16..]);
+    }
+    fixed
+}
+
+#[test]
+fn detail_prints_nothing_for_recorded_trim_and_shadow_values() {
+    // Arrange
+    let (_dir, _path, mut db) = temp_db();
+    seed_dense_detail_ledger(&db);
+    for column in UNREPORTED_COLUMNS {
+        let filled: i64 = db
+            .conn()
+            .query_row(&format!("SELECT COUNT({column}) FROM requests"), [], |r| {
+                r.get(0)
+            })
+            .expect("count column");
+        assert_eq!(filled, 12, "the ledger must hold {column} values");
+    }
+
+    // Act: the same ledger with the values, then without them.
+    let with_values = detail_output(&mut db, WindowFlag::None);
+    let cleared = UNREPORTED_COLUMNS.map(|c| format!("{c} = NULL")).join(", ");
+    db.conn()
+        .execute(&format!("UPDATE requests SET {cleared}"), [])
+        .expect("clear columns");
+    let without_values = detail_output(&mut db, WindowFlag::None);
+
+    // Assert
+    assert_eq!(with_values, without_values);
+    for word in ["would-trim", "near-lossless", "shadow", "advisory"] {
+        assert!(!with_values.contains(word), "{word:?} in: {with_values}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn detail_prints_every_other_block_in_order_over_a_dense_ledger() {
+    // Arrange
+    let (_dir, _path, mut db) = temp_db();
+    seed_dense_detail_ledger(&db);
+
+    // Act
+    let out = with_fixed_session_refs(&detail_output(&mut db, WindowFlag::All));
+    let blocks: Vec<&str> = out
+        .lines()
+        .skip_while(|l| !l.starts_with("latency:"))
+        .take_while(|l| !l.starts_with("legend:"))
+        .collect();
+
+    // Assert
+    assert_eq!(
+        blocks,
+        [
+            "latency: TTFT p50 100ms / p90 100ms / p99 100ms (streaming)  |  throughput 100 tok/s  \
+             |  100% streaming",
+            "latency: end-to-end p50 500ms / p90 500ms / p99 500ms (every request)",
+            "reduction: 12 reqs decided  |  applied=6 skipped:nothing-to-strip=6",
+            "  saved 48K bytes (~12K est tokens, bytes/4)  |  strings compressed=24 skipped=12",
+            "  validity: counts observed, not a rate -- a ratio or cost claim needs the service's \
+             usage-channel dropped_full / dropped_closed / write_errors counters flat across the \
+             window",
+            "cache-breakpoints: front 4/12 emitted  |  terminal 4/12 emitted",
+            "  prefix-epoch: 12 classified, stable=4 rewritten=4 reseeded=4",
+            "k-suppressed sessions: 1 (session, provider_kind, model) triples with a recorded \
+             below-break-even skip decision (a marker might not have been sent anyway; no saving \
+             is implied)",
+            "  session=REF kind=anthropic-api model=b reqs=4 first=2026-06-11 13:30:02 \
+             last=2026-06-11 13:30:11",
+            "  scope: the session reference is salted per process -- it groups rows within THIS \
+             report only, and never matches a serve-log session hash or another usage run",
+            "  validity: sessions seen, not a rate -- a ratio or cost claim needs the service's \
+             usage-channel dropped_full / dropped_closed / write_errors counters flat across the \
+             window",
+            "cache hit 2%",
+            "client disconnects: 0 (0 pre-dispatch)",
+            "cancelled: 0",
+            "walk: request-caused failures=0  |  excluded endpoint=0 model=0 target=0 probe-run=0",
+            "cache-ignore: last 6h, 2026-06-11 08:30 .. 2026-06-11 14:30 (fixed window; window \
+             flags and --since do not apply)",
+            "  provider=paid seat=- model=m kind=anthropic-api verdict=clear evidence=0 active=3 \
+             sessions=1",
+        ]
+    );
+    assert!(!out.contains("withheld"), "{out}");
+}

@@ -5071,6 +5071,13 @@ The `--detail` reduction and k-suppressed-session blocks end with a
 the running service's usage-channel `dropped_full`, `dropped_closed`
 and `write_errors` counters flat across the window.
 
+A k-suppressed-session line records that the
+[break-even gate](#break-even-emission-gate-k_gated_emission) decided to
+skip the cache markers for that session, provider kind and model. The gate
+decides before routectl checks whether the target takes a marker, so some
+of these requests might have carried none anyway: the block claims neither
+that a marker would have been sent nor that skipping it saved money.
+
 `--detail` also ends the output with one `cache-ignore:` block, the same
 report the daemon logs and `routectl doctor` shows in its `cache`
 section. Its window is always the last 6 hours ending now: `--today`,
@@ -5095,18 +5102,17 @@ refused with a clear error rather than misread. `--db` overrides the
 
 ### Steady-state would-trim opportunity
 
-Under `--detail`, and in the `routectl doctor` would-trim panel, the
-report surfaces the advisory steady-state would-trim opportunity recorded
-in the usage ledger -- how much cacheable context routectl's trimmer
-flagged as a would-cut candidate WITHOUT applying it. The recording is
-non-mutating (nothing is trimmed from a live request); it measures the
-opportunity so an operator can decide whether to enable trimming. The
-`doctor` panel reads the same figures read-only over all recorded
-history, and its remediation hint points at `prompt-size --steady-state`
-for a per-request inspection.
+The `routectl doctor` would-trim panel surfaces the advisory steady-state
+would-trim opportunity recorded in the usage ledger -- how much cacheable
+context routectl's trimmer flagged as a would-cut candidate WITHOUT
+applying it. The recording is non-mutating (nothing is trimmed from a
+live request); it measures the opportunity so an operator can decide
+whether to enable trimming. The panel reads the figures read-only over
+all recorded history, and its remediation hint points at
+`prompt-size --steady-state` for a per-request inspection.
 
-- **`candidate_requests`** -- count of requests in the window that
-  carried a would-cut candidate.
+- **`candidate_requests`** -- count of recorded requests that carried a
+  would-cut candidate.
 - **`would_trim_tokens`** -- summed candidate freed-token count over
   those `candidate_requests`.
 - **`verdict`** -- how the candidate rows partition by the K-estimator's

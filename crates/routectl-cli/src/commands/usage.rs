@@ -27,12 +27,10 @@ use routectl_router::prices::{PriceSubject, effective_pricing};
 use routectl_router::{AccountIdentities, Config, PriceDimension};
 use routectl_usage::{
     AggRow, BucketSpec, CacheDecisionSummary, CostStatus, EquivalentStatus, GroupDim, KCalibration,
-    NearLosslessAttributionSummary, ObservationTotals, OpenError, QueryError, QueryMetrics,
-    QuerySpec, QuotaSnapshot, Rates, ReductionSummary, RowCost, SUPPRESSED_SESSION_CAP,
-    ShadowMisfireSummary, SuppressedSessions, UsageDb, WouldTrimSummary, cache_decision_summary,
-    estimate_cost_tokens, k_calibration_summary, latest_quota_by_seat,
-    near_lossless_attribution_summary, observation_totals, open_readonly, query, reduction_summary,
-    shadow_misfire_summary, suppressed_sessions, would_trim_summary,
+    ObservationTotals, OpenError, QueryError, QueryMetrics, QuerySpec, QuotaSnapshot, Rates,
+    ReductionSummary, RowCost, SUPPRESSED_SESSION_CAP, SuppressedSessions, UsageDb,
+    cache_decision_summary, estimate_cost_tokens, k_calibration_summary, latest_quota_by_seat,
+    observation_totals, open_readonly, query, reduction_summary, suppressed_sessions,
 };
 
 use crate::commands::pricing::{
@@ -513,16 +511,6 @@ pub struct WindowReport {
     /// windowed (a quota snapshot is a seat's latest known state); empty when
     /// nothing reported.
     pub quota: Vec<QuotaSnapshot>,
-    /// Steady-state would-trim opportunity over the window (advisory; only
-    /// populated and surfaced under `--detail`).
-    pub would_trim: WouldTrimSummary,
-    /// Shadow misfire monitor summary over the window (advisory; only
-    /// populated and surfaced under `--detail`).
-    pub shadow_misfire: ShadowMisfireSummary,
-    /// Near-lossless per-heuristic attribution over the window (advisory;
-    /// only populated and surfaced under `--detail`). Restricted at the
-    /// query layer to `would_trim_recorder_version IS NOT NULL`.
-    pub near_lossless_attribution: NearLosslessAttributionSummary,
     /// Lossless-minifier outcome summary over the window (only populated and
     /// surfaced under `--detail`). Its ratios hold only for windows the usage
     /// channel dropped nothing in -- the rendered block carries that caveat.
@@ -533,8 +521,8 @@ pub struct WindowReport {
     pub cache_decision: CacheDecisionSummary,
     /// The window's K-suppressed `(session, provider_kind, model)` triples,
     /// bounded and newest-first (only populated and surfaced under `--detail`).
-    /// The detection surface for a session wrongly latched off caching, whose
-    /// cost accrues at HTTP 200 with every health signal green.
+    /// The detection surface for a session the break-even gate may have wrongly
+    /// latched off caching, which no health signal shows.
     pub suppressed_sessions: SuppressedSessions,
     /// The window's ledger observation totals: the dispatch walk counts that
     /// the walk line prints, and the gap fields that make them a lower bound.
@@ -990,9 +978,6 @@ pub fn build_window_report(
         groups,
         total,
         quota: configured_quota(config, latest_quota_by_seat(db)?),
-        would_trim: diagnostics.would_trim,
-        shadow_misfire: diagnostics.shadow_misfire,
-        near_lossless_attribution: diagnostics.near_lossless_attribution,
         reduction: diagnostics.reduction,
         cache_decision: diagnostics.cache_decision,
         suppressed_sessions: diagnostics.suppressed_sessions,
@@ -1020,9 +1005,6 @@ fn configured_quota(config: &Config, snapshots: Vec<QuotaSnapshot>) -> Vec<Quota
 /// (and unrendered) without `--detail`.
 #[derive(Default)]
 struct DetailDiagnostics {
-    would_trim: WouldTrimSummary,
-    shadow_misfire: ShadowMisfireSummary,
-    near_lossless_attribution: NearLosslessAttributionSummary,
     reduction: ReductionSummary,
     cache_decision: CacheDecisionSummary,
     suppressed_sessions: SuppressedSessions,
@@ -1032,10 +1014,6 @@ struct DetailDiagnostics {
 fn detail_diagnostics(db: &UsageDb, bounds: WindowBounds) -> Result<DetailDiagnostics, UsageError> {
     let (from_ms, to_ms) = (bounds.from_ms, bounds.to_ms);
     Ok(DetailDiagnostics {
-        would_trim: would_trim_summary(db, from_ms, to_ms)?,
-        shadow_misfire: shadow_misfire_summary(db, from_ms, to_ms)?,
-        // Restricted at the query layer to recorder-version rows.
-        near_lossless_attribution: near_lossless_attribution_summary(db, from_ms, to_ms)?,
         reduction: reduction_summary(db, from_ms, to_ms)?,
         cache_decision: cache_decision_summary(db, from_ms, to_ms)?,
         suppressed_sessions: suppressed_sessions(db, from_ms, to_ms)?,
@@ -1282,8 +1260,6 @@ pub fn render_report(report: &WindowReport, zone: &LocalZone) -> String {
 
     if report.detail {
         out.push_str(&render_latency_summary(report));
-        out.push_str(&render_would_trim(report));
-        out.push_str(&render_shadow_misfire(report));
         out.push_str(&render_reduction(report));
         out.push_str(&render_cache_decisions(report));
         out.push_str(&render_suppressed_sessions(report, zone));
@@ -1320,85 +1296,6 @@ fn percentile_triple(p50: Option<i64>, p90: Option<i64>, p99: Option<i64>) -> St
         ms_cell(p50),
         ms_cell(p90),
         ms_cell(p99)
-    )
-}
-
-/// One-line steady-state would-trim opportunity summary: the count of
-/// requests the trimmer flagged with a would-cut candidate and the summed
-/// candidate tokens over the window. Advisory (non-mutating recording);
-/// emitted only under `--detail`, and only when there is an opportunity, so a
-/// window with no candidates stays uncluttered.
-///
-/// The verdict line is derived at render time from the persisted numeric
-/// columns; it is never a stored token and never touches `reduction_strategy`.
-///
-/// Appends the near-lossless attribution block when the recorder ran in
-/// the window, independent of whether the baseline would-cut candidate line
-/// above it is present -- the two summaries are gated separately because a
-/// window can carry near-lossless recordings with zero baseline candidates (or
-/// vice versa) without either implying the other.
-fn render_would_trim(report: &WindowReport) -> String {
-    let wt = &report.would_trim;
-    let near_lossless = &report.near_lossless_attribution;
-    if wt.candidate_requests == 0 && near_lossless.recorder_requests == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    if wt.candidate_requests > 0 {
-        out.push_str(&format!(
-            "would-trim: {} reqs with a would-cut candidate, {} tokens (advisory; not applied)\n  verdict: met={} unmet={} cold={} unpriced={}\n",
-            wt.candidate_requests,
-            human_count(wt.would_trim_tokens),
-            wt.verdict_met,
-            wt.verdict_unmet,
-            wt.verdict_cold,
-            wt.verdict_unpriced,
-        ));
-    }
-    if near_lossless.recorder_requests > 0 {
-        out.push_str(&render_near_lossless_attribution(near_lossless));
-    }
-    out
-}
-
-/// The near-lossless attribution block: the recorder candidate count, the
-/// per-heuristic freed-token breakdown (dedup vs supersession), and the
-/// path-extractability rate (summed counts divided AFTER summing, never a
-/// per-row average). Advisory (measurement candidates; nothing is cut).
-fn render_near_lossless_attribution(summary: &NearLosslessAttributionSummary) -> String {
-    let path_rate = if summary.path_units > 0 {
-        format!(
-            "{}%",
-            (100.0 * summary.path_extractable as f64 / summary.path_units as f64).round() as i64
-        )
-    } else {
-        "-".to_string()
-    };
-    format!(
-        "near-lossless-attribution: {} reqs recorded (advisory; not applied)\n  dedup={} supersession={} tokens  |  path-extractable {}\n",
-        summary.recorder_requests,
-        human_count(summary.dedup_tokens),
-        human_count(summary.supersession_tokens),
-        path_rate,
-    )
-}
-
-/// One-line shadow misfire monitor advisory: the number of candidate turns
-/// compared and the misfire count. Advisory (recording-only); emitted only
-/// under `--detail`, and only when comparisons have been made.
-fn render_shadow_misfire(report: &WindowReport) -> String {
-    let s = &report.shadow_misfire;
-    if s.compared_turns == 0 {
-        return String::new();
-    }
-    let pct = if s.compared_turns > 0 {
-        (100.0 * s.misfire_turns as f64 / s.compared_turns as f64).round() as i64
-    } else {
-        0
-    };
-    format!(
-        "shadow: {} candidate turns compared, {} misfires ({}%)\n",
-        s.compared_turns, s.misfire_turns, pct,
     )
 }
 
@@ -1509,15 +1406,20 @@ salted per process -- it groups rows within THIS report only, and never matches 
 a serve-log session hash or another usage run\n";
 
 /// The K-suppressed-session finder block: one line per
-/// `(session, provider_kind, model)` triple that had a marker withheld on
-/// economic grounds, newest suppression first, plus the drop-counter validity
+/// `(session, provider_kind, model)` triple with a recorded below-break-even
+/// skip decision, newest suppression first, plus the drop-counter validity
 /// caveat. Emitted only under `--detail`, and only when the window carries at
 /// least one suppression, so an ordinary window stays uncluttered.
 ///
+/// The header claims a decision, not a withheld marker or a saving: the gate
+/// runs before the target's marker support is checked, so a row can name a
+/// target that would have received no marker anyway.
+///
 /// This block exists to make a latched session FINDABLE rather than merely
-/// counted: a wrong suppression keeps paying uncached prices at HTTP 200 with
-/// every availability, latency, and error signal green, so the loss is bounded
-/// only by how fast the session is located and the kill switch thrown.
+/// counted: where a marker would have been sent, a wrong suppression keeps
+/// paying uncached prices at HTTP 200 with every availability, latency, and
+/// error signal green, so the loss is bounded only by how fast the session is
+/// located and the kill switch thrown.
 ///
 /// `session` renders the opaque per-process reference, never the raw
 /// client-supplied session key. It is scoped to THIS report: the reference
@@ -1532,7 +1434,8 @@ fn render_suppressed_sessions(report: &WindowReport, zone: &LocalZone) -> String
     }
     let mut out = format!(
         "k-suppressed sessions: {} (session, provider_kind, model) triples with a \
-         marker withheld below break-even\n",
+         recorded below-break-even skip decision (a marker might not have been sent \
+         anyway; no saving is implied)\n",
         found.rows.len(),
     );
     for row in &found.rows {
@@ -1647,10 +1550,9 @@ const LEGEND: &str = concat!(
     "                tok/s, srv_tools (server-side tool calls),\n",
     "                a latency line (window TTFT p50/p90/p99, throughput, streaming share),\n",
     "                an end-to-end latency line (p50/p90/p99 over every request),\n",
-    "                and a would-trim opportunity line (advisory steady-state-trim candidates; never applied),\n",
     "                a reduction line (lossless-minifier outcomes actually applied; counts, not rates),\n",
     "                and a cache-breakpoint line (per-region injection decisions + prefix-epoch events),\n",
-    "                and a k-suppressed-session finder (triples whose cache marker was withheld below break-even)",
+    "                and a k-suppressed-session finder (triples with a recorded below-break-even skip decision)",
 );
 
 // --- k-calibration report -----------------------------------------------

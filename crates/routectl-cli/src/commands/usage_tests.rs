@@ -1510,6 +1510,7 @@ fn cache_hit_text_renders_every_row_of_the_shared_table() {
 include!("usage_render_tests.rs");
 include!("usage_reduction_render_tests.rs");
 include!("usage_suppressed_render_tests.rs");
+include!("usage_detail_blocks_render_tests.rs");
 include!("usage_era_pricing_tests.rs");
 include!("usage_price_table_tests.rs");
 include!("usage_equivalent_cost_tests.rs");

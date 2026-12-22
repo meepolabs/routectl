@@ -42,7 +42,7 @@ use super::{Panel, StatusState, guard_panel, now_utc_rfc3339};
 /// before the ledger recorded a write total, which leave them NULL. At 7 the
 /// panel dropped its `would_trim` block: no dashboard view rendered it, so the
 /// panel no longer pays for that windowed ledger read. The summary stays
-/// available from `routectl usage --detail` and the doctor `would_trim` panel.
+/// available from the doctor `would_trim` panel.
 /// At 8 the panel dropped its per-seat `quota` list: `/status/accounts` reports
 /// every account's usage windows, so the panel no longer reads the ledger's
 /// latest snapshot per seat.

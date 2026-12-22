@@ -228,7 +228,7 @@ fn render_detail_finder_counts_a_both_marker_suppression_once() {
     // Assert
     assert!(
         block.contains("reqs=1"),
-        "front + terminal suppression is one withheld request: {block}"
+        "front + terminal skip tokens are one skip decision: {block}"
     );
 }
 
