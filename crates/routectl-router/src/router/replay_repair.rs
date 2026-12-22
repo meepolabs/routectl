@@ -178,9 +178,9 @@ fn join_schemes(schemes: &[ReplayScheme]) -> String {
 /// correction factor shrinks a corrected estimate until the window gate admits
 /// requests the static estimate had correctly judged too large.
 ///
-/// THE single stamp entry point, for the first stamp and for every such
-/// mutation, so a new repair class cannot land on this path without going
-/// through it.
+/// The shared stamp entry point, for the first stamp and for the repairs that
+/// re-stamp. Nothing enforces the re-stamp: a payload change after the first
+/// stamp that does not call this leaves the estimate describing the older body.
 pub(super) fn restamp_calibration_estimate(attempt_req: &ChatRequest, meta: &mut DispatchMeta) {
     meta.calib_estimated_tokens = Some(estimate_total_tokens(attempt_req));
 }
