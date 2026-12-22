@@ -2481,11 +2481,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `effective_tests.rs`
 - `src/prices/prices_test_support.rs` -- shared table builders for the price-table
   tests
-- `src/cost_gate.rs` -- PURE break-even cost gate over per-provider-kind
-  `CacheRules` (`cache_rules(kind)`, `None` = unpriced, `UNPRICED_TTL_SECONDS`):
-  `break_even_k` / `evaluate` -> `GateDecision` for a
-  `PrefixReductionCandidate`, and the emission-side `emission_break_even_k`;
-  advisory only, the arithmetic and branches in its `//!` doc
+- `src/cache_rules.rs` -- `cache_rules(kind)` -> `CacheRules`: the fixed cache
+  lifetime and minimum cacheable prefix of `anthropic-api` and `bedrock`,
+  `None` for every other provider kind; read by the CLI's cache-ignore report
 - `src/context_trim.rs` -- advisory steady-state trimmer
   (`propose_steady_state_trim`, near-lossless marks)
 - `src/token_estimate.rs` -- the whole-request token estimates, bytes / 4

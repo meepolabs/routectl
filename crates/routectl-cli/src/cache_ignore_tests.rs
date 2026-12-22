@@ -22,6 +22,8 @@ const STEP_MS: i64 = 1_000;
 /// - `vendor`: anthropic-api on a custom base with no override (not observable).
 /// - `resp`: openai-responses, observable by default.
 /// - `resp_dark`: openai-responses with an explicit non-observable override.
+/// - `chat`: openai-compat, observable by explicit override.
+/// - `gem`: gemini, observable by explicit override.
 fn fixture_config() -> Config {
     toml::from_str(
         "[providers.direct]\n\
@@ -54,7 +56,19 @@ fn fixture_config() -> Config {
          base_url = \"https://chatgpt.com/backend-api/codex\"\n\
          credential = \"env://CACHE_IGNORE_TEST_UNUSED\"\n\
          auth = \"bearer\"\n\
-         cache_capability = { supports_top_level_cache_control = false, cache_hit_observable = false }\n",
+         cache_capability = { supports_top_level_cache_control = false, cache_hit_observable = false }\n\
+         [providers.chat]\n\
+         format = \"openai-chat\"\n\
+         base_url = \"https://chat.example.invalid/v1\"\n\
+         credential = \"env://CACHE_IGNORE_TEST_UNUSED\"\n\
+         auth = \"bearer\"\n\
+         cache_capability = { supports_top_level_cache_control = false, cache_hit_observable = true }\n\
+         [providers.gem]\n\
+         format = \"gemini\"\n\
+         base_url = \"https://gemini.example.invalid/v1beta\"\n\
+         credential = \"env://CACHE_IGNORE_TEST_UNUSED\"\n\
+         auth = \"x-goog-api-key\"\n\
+         cache_capability = { supports_top_level_cache_control = false, cache_hit_observable = true }\n",
     )
     .expect("fixture config parses")
 }
@@ -165,16 +179,18 @@ fn lane_verdicts_follow_config_eligibility_and_the_evidence_counts() {
     seed_lane(&db, "aws_converse", BEDROCK, "m-converse", 4, 0);
     seed_lane(&db, "vendor", ANTHROPIC_API, "m-dark", 4, 0);
     seed_lane(&db, "gone", ANTHROPIC_API, "m-gone", 4, 0);
-    // Tagged with a marker-carrying kind so the query WOULD count it if the
-    // assembler handed it a rule: only the configured kind keeps it out.
+    // Tagged with a marker-carrying kind so the query WOULD count them if the
+    // assembler handed it a rule: only the configured kind keeps them out.
     seed_lane(&db, "resp", ANTHROPIC_API, "m-resp", 4, 0);
+    seed_lane(&db, "chat", ANTHROPIC_API, "m-chat", 4, 0);
+    seed_lane(&db, "gem", ANTHROPIC_API, "m-gem", 4, 0);
 
     // Act
     let report = cache_ignore_report(&mut db, &fixture_config(), NOW_MS, far_deadline());
 
     // Assert
     assert_eq!(report.status, CacheIgnoreStatus::Evaluated);
-    let rows: [(&str, &str, &str, Option<LaneVerdict>); 8] = [
+    let rows: [(&str, &str, &str, Option<LaneVerdict>); 10] = [
         (
             "evidence 3, active 0",
             "direct",
@@ -203,6 +219,8 @@ fn lane_verdicts_follow_config_eligibility_and_the_evidence_counts() {
         ("hit not observable", "vendor", "m-dark", None),
         ("provider absent from config", "gone", "m-gone", None),
         ("openai-responses provider", "resp", "m-resp", None),
+        ("openai-compat provider", "chat", "m-chat", None),
+        ("gemini provider", "gem", "m-gem", None),
     ];
     for (name, provider, model, expected) in rows {
         let got = lane(&report, provider, model).map(|l| l.verdict);
@@ -217,7 +235,7 @@ fn lane_verdicts_follow_config_eligibility_and_the_evidence_counts() {
         report.not_evaluated,
         expected_not_evaluated(),
         "only configured anthropic-api / bedrock providers are listed, each with its \
-         reason; an absent or openai-responses provider never is"
+         reason; an absent provider or one of another kind never is"
     );
     assert_eq!(report.evaluated, ["aws", "direct"]);
     assert!(!report.truncated);

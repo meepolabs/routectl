@@ -43,10 +43,11 @@ for TOML configuration see [CONFIGURATION.md](CONFIGURATION.md).
   provider factory, and model facts: `prices/` (the price-table
   format, its bounded parser, the models.dev converter, and the
   per-field precedence `[models.X.pricing]` > refreshed
-  table > shipped table > unknown) and `cost_gate.rs` (fixed cache
-  rules per provider kind). A model's context window and output
-  ceiling come only from its `[models.X]` entry; there is no model
-  catalog. A `[pools.<name>]` block groups same-kind member
+  table > shipped table > unknown) and `cache_rules.rs` (the
+  fixed cache lifetime and minimum cacheable prefix of the
+  `anthropic-api` and `bedrock` provider kinds). A model's context
+  window and output ceiling come only from its `[models.X]` entry;
+  there is no model catalog. A `[pools.<name>]` block groups same-kind member
   provider entries; the factory compiles one seat per usable member
   (from that member's OWN credential ref) once per pool, and
   `seat_pool.rs` owns the request-time dispatch order plus the

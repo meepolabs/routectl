@@ -3703,13 +3703,9 @@ catalog`. That catalog is gone. What replaced each part:
 - **Context window and output ceiling** come only from `[models.X]
   context_window` and `max_output_tokens`. With no `max_output_tokens`, an
   egress that must send `max_tokens` fills 64000.
-- **Cache rules** (write and read multipliers, TTL, minimum cacheable
-  prefix) are fixed per `[providers.X] format`: `anthropic-messages`,
-  `bedrock-invoke` and `bedrock-converse` write at 1.25x and read at 0.1x
-  with a 5-minute TTL and a 4096-token floor; `openai-chat` caches
-  automatically (1.0x / 0.1x, 5 minutes, 4096 tokens); `openai-responses`
-  caches automatically (0.1x reads, 24 hours, 1024 tokens); `gemini` and
-  `gemini-cloud-code` (under development, not ready to use) have none.
+- **Cache rules** (cache lifetime and minimum cacheable prefix) are fixed
+  at 5 minutes and 4096 tokens for `[providers.X] format`
+  `anthropic-messages`, `bedrock-invoke` and `bedrock-converse`.
 
 Cells in a leftover `catalog_overlay.json` are **not migrated**: they stop
 applying, and the daemon ignores the file at boot and on reload. To keep
