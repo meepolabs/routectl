@@ -752,19 +752,25 @@ mod tests {
     }
 
     #[test]
-    fn store_evicts_the_least_recently_used_session_at_capacity() {
+    fn the_store_holds_4096_sessions_and_the_next_evicts_the_least_recently_used() {
         // Arrange
         let store = PrefixRewriteStore::new();
         let req = req_with(&["a", "b"]);
-        for i in 0..PREFIX_REWRITE_CAPACITY {
+        for i in 0..4096 {
             store.observe(&format!("sess-{i}"), &req);
         }
+        assert_eq!(store.len(), 4096, "nothing is evicted up to the capacity");
 
-        // Act: one session past capacity evicts the oldest.
+        // Act
         store.observe("sess-overflow", &req);
 
         // Assert
-        assert_eq!(store.len(), PREFIX_REWRITE_CAPACITY);
+        assert_eq!(store.len(), 4096);
+        assert_eq!(
+            store.keys_lru_first().first().map(String::as_str),
+            Some("sess-1"),
+            "only the oldest session made room"
+        );
         let evicted = store.observe("sess-0", &req);
         assert_eq!(
             evicted.event, None,

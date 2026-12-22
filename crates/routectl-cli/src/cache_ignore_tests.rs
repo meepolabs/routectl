@@ -291,46 +291,54 @@ fn an_expired_deadline_reports_query_timeout_and_leaves_the_connection_usable() 
     assert_eq!(after.lanes.len(), CACHE_IGNORE_LANE_CAP);
 }
 
-/// Evidence on the `direct` lane for two turns `gap_ms` apart, the second
-/// of `input` prompt tokens.
-fn direct_evidence(gap_ms: i64, input: i64) -> Option<i64> {
+/// Evidence on `provider`'s lane for two turns `gap_ms` apart, the second of
+/// `input` prompt tokens.
+fn lane_evidence(provider: &str, kind: &str, gap_ms: i64, input: i64) -> Option<i64> {
     let (_path, mut db) = fresh_ledger();
     for (i, (ts_start, input)) in [(TURN_BASE_MS, 5000), (TURN_BASE_MS + gap_ms, input)]
         .into_iter()
         .enumerate()
     {
         let turn = Turn {
-            provider: "direct",
-            kind: ANTHROPIC_API,
+            provider,
+            kind,
             model: "m",
             ts_start,
             input,
             cache_read: 0,
         };
-        insert(&db, &format!("direct-{i}"), &turn);
+        insert(&db, &format!("{provider}-{i}"), &turn);
     }
     let report = cache_ignore_report(&mut db, &fixture_config(), NOW_MS, far_deadline());
-    lane(&report, "direct", "m").map(|l| l.evidence_turns)
+    lane(&report, provider, "m").map(|l| l.evidence_turns)
 }
 
-/// The anthropic-api rule is a 300 s lifetime and a 4096-token minimum; the
-/// assembler must hand the query both in the query's units.
+/// The anthropic-api and bedrock rules are both a 300 s lifetime and a
+/// 4096-token minimum; the assembler must hand the query each in the query's
+/// units.
 #[test]
 fn the_rule_built_from_config_bounds_the_lifetime_and_the_minimum() {
-    let rows: [(&str, i64, i64, Option<i64>); 4] = [
+    let rows: [(&str, i64, i64, Option<i64>); 5] = [
+        ("gap one ms under the lifetime", 299_999, 5000, Some(1)),
         ("gap at the lifetime", 300_000, 5000, Some(1)),
         ("gap one ms past the lifetime", 300_001, 5000, None),
         ("prompt at the minimum", STEP_MS, 4096, Some(1)),
         ("prompt one under the minimum", STEP_MS, 4095, None),
     ];
 
-    let red: Vec<_> = rows
+    // The kinds are the literal tokens the ledger stores: a bedrock-invoke
+    // provider persists its family token, `bedrock`.
+    let red: Vec<_> = [("direct", "anthropic-api"), ("aws", "bedrock")]
         .into_iter()
-        .map(|(name, gap_ms, input, expected)| (name, direct_evidence(gap_ms, input), expected))
-        .filter(|(_, got, expected)| got != expected)
+        .flat_map(|lane| rows.map(|row| (lane, row)))
+        .map(|((provider, kind), (name, gap_ms, input, expected))| {
+            let got = lane_evidence(provider, kind, gap_ms, input);
+            (provider, name, got, expected)
+        })
+        .filter(|(_, _, got, expected)| got != expected)
         .collect();
 
-    assert!(red.is_empty(), "(row, got, expected): {red:#?}");
+    assert!(red.is_empty(), "(provider, row, got, expected): {red:#?}");
 }
 
 #[test]

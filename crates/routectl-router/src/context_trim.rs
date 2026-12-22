@@ -2093,6 +2093,18 @@ mod tests {
         );
     }
 
+    // -- fnv1a_hash --------------------------------------------------------
+
+    /// Published FNV-1a 64-bit test vectors.
+    #[test]
+    fn fnv1a_hash_matches_the_published_vectors() {
+        let vectors: [(&[u8], u64); 2] =
+            [(b"", 0xcbf2_9ce4_8422_2325), (b"a", 0xaf63_dc4c_8601_ec8c)];
+        for (input, expected) in vectors {
+            assert_eq!(fnv1a_hash(input), expected, "input: {input:?}");
+        }
+    }
+
     // -- helpers ----------------------------------------------------------
 
     fn part_count(m: &Message) -> usize {

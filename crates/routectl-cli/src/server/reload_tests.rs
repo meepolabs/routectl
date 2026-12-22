@@ -1281,9 +1281,9 @@ fn both_reload_paths_carry_the_prefix_epoch_store_over() {
     );
     assert_eq!(
         reload_src.matches("carry_over_prefix_epochs_from").count(),
-        reload_src.matches("carry_over_k_store_from").count(),
+        reload_src.matches("carry_over_calibration_from").count(),
         "the prefix-epoch carry-over must be wired at exactly the sites the \
-         sibling session-keyed store carries at"
+         calibration store carries at"
     );
 }
 

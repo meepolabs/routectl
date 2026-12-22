@@ -192,36 +192,26 @@ fn a_fresh_store_is_cold_for_a_session_anchored_elsewhere() {
 }
 
 #[test]
-fn capacity_is_bounded_and_evicts_the_least_recent_session() {
+fn the_store_holds_4096_sessions_and_the_next_evicts_the_least_recently_used() {
     // Arrange
     let store = ContextAnchorStore::new();
-    let req = request_with(1);
-    let overflow = 3;
+    let session = |i: usize| AnchorKey::new(&format!("s-{i}"), "m").expect("key within bounds");
+    for i in 0..4096 {
+        settle_turn(&store, session(i), 1, 1);
+    }
+    assert_eq!(store.len(), 4096, "nothing is evicted up to the capacity");
+    assert!(
+        store.get(&session(0)).is_some(),
+        "the oldest session is held, and this read makes it the most recent"
+    );
 
     // Act
-    for i in 0..ANCHOR_CAPACITY + overflow {
-        let key = AnchorKey::new(&format!("s-{i}"), "m").expect("key within bounds");
-        store
-            .reserve_turn(key)
-            .measure(&req, None)
-            .settle(completed(1));
-    }
+    settle_turn(&store, session(4096), 1, 1);
 
     // Assert
-    assert_eq!(store.len(), ANCHOR_CAPACITY);
-    assert!(
-        store
-            .get(&AnchorKey::new("s-0", "m").expect("key within bounds"))
-            .is_none()
-    );
-    assert!(
-        store
-            .get(
-                &AnchorKey::new(&format!("s-{}", ANCHOR_CAPACITY + overflow - 1), "m")
-                    .expect("key within bounds")
-            )
-            .is_some()
-    );
+    assert_eq!(store.len(), 4096);
+    let held = [0, 1, 2, 4096].map(|i| (i, store.get(&session(i)).is_some()));
+    assert_eq!(held, [(0, true), (1, false), (2, true), (4096, true)]);
 }
 
 #[test]
