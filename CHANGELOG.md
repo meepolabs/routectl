@@ -68,7 +68,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   turns. Requests sent upstream are unchanged. The `would_trim_*` columns stay in the usage database and are
   empty on new rows. A config that still has the retired `trim` table is refused as before, and the message now
   says nothing replaces it. For Rust users this is a source break: the ten `would_trim_*` fields of
-  `routectl_router::DispatchMeta` are removed.
+  `routectl_router::DispatchMeta` and `routectl_usage::UsageRecord` are removed, so drop them from any
+  `UsageRecord` literal. `routectl_router` no longer exports `ElisionMark`, `NearLosslessMarks`,
+  `SteadyStateTrimParams`, `SteadyStateTrimPlan`, `ShadowOutcome`, `ShadowStore`,
+  `collect_near_lossless_marks`, `near_lossless_candidate`, `propose_steady_state_trim` or
+  `trimmed_prefix_fingerprint`; nothing replaces them.
 - **`routectl doctor` no longer reports a hypothetical trim (doctor schema 33).** The would-trim block is gone
   from the text output, and `panels.would_trim` is gone from `routectl doctor --json` and `/status/doctor`: it
   estimated a trim that was never applied to a request. The key is absent, not `null`, so a script that reads
