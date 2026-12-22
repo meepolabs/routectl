@@ -94,25 +94,29 @@ fn three_surfaces(db: &mut UsageDb) -> (String, UsagePanel, QueryResult) {
 }
 
 /// The `cache_wr` cell of the report row labelled `label`, located through the
-/// header so a column reorder cannot silently move the assertion.
+/// header so a column reorder cannot silently move the assertion. Columns are
+/// separated by at least two spaces; a cost cell can hold single ones.
 fn report_cache_wr(report: &str, label: &str) -> String {
-    let mut lines = report.lines().skip(1);
-    let header: Vec<&str> = lines
+    let cells = |line: &str| -> Vec<String> {
+        line.split("  ")
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let mut rows = report.lines().skip(1).map(cells);
+    let column = rows
         .next()
         .expect("report header")
-        .split_whitespace()
-        .collect();
-    let column = header
         .iter()
-        .position(|h| *h == "cache_wr")
+        .position(|h| h == "cache_wr")
         .expect("detail header carries cache_wr");
-    let row = lines
-        .find(|l| l.split_whitespace().next() == Some(label))
+    let row = rows
+        .find(|row| row.first().map(String::as_str) == Some(label))
         .unwrap_or_else(|| panic!("report row `{label}` present: {report}"));
-    row.split_whitespace()
-        .nth(column)
-        .unwrap_or_else(|| panic!("row `{label}` has a cache_wr cell: {row}"))
-        .to_string()
+    row.get(column)
+        .unwrap_or_else(|| panic!("row `{label}` has a cache_wr cell: {row:?}"))
+        .clone()
 }
 
 fn panel_group<'a>(panel: &'a UsagePanel, model: &str) -> &'a UsageGroup {

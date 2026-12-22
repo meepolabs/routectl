@@ -295,10 +295,15 @@ fn the_legend_names_every_detail_column() {
 }
 
 #[test]
-fn the_legend_says_what_a_partial_figure_and_an_api_price_figure_are() {
+fn the_legend_says_what_each_amount_is_and_never_calls_one_spend() {
     for phrase in [
-        "partial     = priced subtotal only",
-        "\"~$\"        = At API prices",
+        "partial     = priced subtotal only: some of the row's usage has no price\n",
+        "\"$\"         = estimate at API prices for requests sent with a configured credential;\n",
+        "charges are not recorded",
+        "\"~$\"        = the same estimate for the source named beside it, never added to \"$\":\n",
+        "sub (a managed login, see quota)",
+        "client (the client's own credential, forwarded)",
+        "unknown (the request does not record which)",
         "unknown-lifetime cache writes (written tokens with no reported lifetime) are never priced",
     ] {
         assert!(
@@ -306,10 +311,9 @@ fn the_legend_says_what_a_partial_figure_and_an_api_price_figure_are() {
             "legend omits {phrase:?}:\n{LEGEND}"
         );
     }
-    assert!(
-        !LEGEND.contains("absent when the subscription rows' rates are incomplete"),
-        "a part-priced equivalent is shown, marked partial"
-    );
+    for claim in ["spend", "spent", "paid", "real cost", "cost_usd"] {
+        assert!(!LEGEND.contains(claim), "legend says {claim:?}:\n{LEGEND}");
+    }
 }
 
 #[test]

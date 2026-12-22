@@ -414,7 +414,7 @@ fn a_kindless_subscription_row_on_a_removed_provider_resolves_no_equivalent() {
 // --- rollup + render ----------------------------------------------------
 
 #[test]
-fn a_mixed_group_never_folds_notional_value_into_real_spend() {
+fn a_mixed_group_never_adds_the_login_amount_to_the_configured_one() {
     // Arrange: one alias group spanning a priced API-key row, a resolvable
     // subscription row, and a subscription row whose rates leave it absent.
     let (_dir, _path, mut db) = temp_db();
@@ -481,7 +481,7 @@ fn a_mixed_group_never_folds_notional_value_into_real_spend() {
     .expect("window report");
     let row = find(&report, "shared");
 
-    // Assert: real spend is the priced row alone and the equivalent counts only
+    // Assert: the dollar figure is the priced row alone and the equivalent counts only
     // the row that resolved -- two DISTINCT figures, never each other's value
     // and never their $27.00 sum.
     assert_eq!(row.metrics.cost_usd, Some(EQUIV_BASE_ONLY_USD));
@@ -489,225 +489,207 @@ fn a_mixed_group_never_folds_notional_value_into_real_spend() {
         row.metrics.equivalent_cost_usd,
         Some(EQUIV_BASE_ONLY_USD / 2.0)
     );
-    assert!(row.any_subscription);
     assert_eq!(row.metrics.equivalent_status, EquivalentStatus::Partial);
     assert_eq!(
         cost_cell(row),
         format!(
-            "${EQUIV_BASE_ONLY_USD:.2} partial (+sub ~${:.2} partial)",
+            "${EQUIV_BASE_ONLY_USD:.2} (+sub ~${:.2}) partial",
             EQUIV_BASE_ONLY_USD / 2.0
         )
     );
 }
 
-/// A display row carrying only the cost figures `cost_cell` reads.
-fn cost_row(priced: Option<f64>, any_subscription: bool, equivalent: Option<f64>) -> DisplayRow {
+/// A display row holding `sources`, each with its amount, and one missing
+/// price when `has_gap`. The older cost fields hold figures no case expects,
+/// so a cell that read one would show it.
+fn cost_row(sources: &[(CredentialSource, Option<f64>)], has_gap: bool) -> DisplayRow {
+    let gap = MissingPrice {
+        model: "m".to_string(),
+        dimension: "input".to_string(),
+        config_key: None,
+    };
     DisplayRow {
         label: "g".to_string(),
         metrics: QueryMetrics {
-            cost_usd: priced,
-            equivalent_cost_usd: equivalent,
+            cost_usd: Some(777.0),
+            cost_status: if has_gap {
+                CostStatus::Priced
+            } else {
+                CostStatus::Partial
+            },
+            equivalent_cost_usd: Some(888.0),
+            equivalent_status: if has_gap {
+                EquivalentStatus::Complete
+            } else {
+                EquivalentStatus::Partial
+            },
+            missing_prices: has_gap.then_some(gap).into_iter().collect(),
+            credential_sources: sources
+                .iter()
+                .map(|&(source, estimated_cost_usd)| {
+                    let share = SourceUsage {
+                        requests: 1,
+                        estimated_cost_usd,
+                    };
+                    (source, share)
+                })
+                .collect(),
             ..QueryMetrics::default()
         },
-        any_subscription,
     }
 }
 
-/// [`cost_row`] with the two completeness statuses the query folded.
-fn cost_row_with(
-    priced: Option<f64>,
-    any_subscription: bool,
-    equivalent: Option<f64>,
-    cost_status: CostStatus,
-    equivalent_status: EquivalentStatus,
-) -> DisplayRow {
-    let mut row = cost_row(priced, any_subscription, equivalent);
-    row.metrics.cost_status = cost_status;
-    row.metrics.equivalent_status = equivalent_status;
-    row
-}
-
 #[test]
-fn the_cost_cell_labels_the_equivalent_and_leaves_the_old_strings_untouched() {
-    use CostStatus::{Partial, Priced, Subscription, Unpriced};
-    use EquivalentStatus::{Complete, NoSubscription, Partial as EquivPartial};
-    // Each cost cell shape is exercised straight from a display row, without
-    // a ledger standing between the state and the string it renders.
-    // (name, cost_usd, any_subscription, equivalent, cost_status, equivalent_status, cell)
-    let cases = [
-        // Resolvable subscription value: labelled as the approximation it
-        // is, beside rather than inside the real figure.
+fn the_cost_cell_names_every_source_and_marks_a_row_with_a_missing_price() {
+    use CredentialSource::{
+        ClientProvided as Client, ConfiguredCredential as Configured, ManagedLogin as Login,
+        Unknown,
+    };
+    // (name, sources, a price is missing, cell)
+    type Case<'a> = (
+        &'a str,
+        &'a [(CredentialSource, Option<f64>)],
+        bool,
+        &'a str,
+    );
+    let cases: [Case<'_>; 24] = [
+        ("no source", &[], false, "n/a"),
+        ("configured", &[(Configured, Some(5.0))], false, "$5.00"),
         (
-            "subscription equivalent",
-            None,
+            "configured, gap",
+            &[(Configured, Some(5.0))],
             true,
-            Some(12.34),
-            Subscription,
-            Complete,
-            "n/a (sub ~$12.34)",
-        ),
-        (
-            "priced beside a subscription equivalent",
-            Some(5.0),
-            true,
-            Some(12.34),
-            Priced,
-            Complete,
-            "$5.00 (+sub ~$12.34)",
-        ),
-        // Unresolvable, and the two subscription-free shapes: byte-identical
-        // to what they rendered before the equivalent existed.
-        (
-            "subscription with no equivalent",
-            None,
-            true,
-            None,
-            Subscription,
-            Complete,
-            "n/a (subscription)",
-        ),
-        (
-            "priced beside a subscription with no equivalent",
-            Some(5.0),
-            true,
-            None,
-            Priced,
-            Complete,
-            "$5.00+sub",
-        ),
-        (
-            "priced only",
-            Some(5.0),
-            false,
-            None,
-            Priced,
-            NoSubscription,
-            "$5.00",
-        ),
-        (
-            "unpriced only",
-            None,
-            false,
-            None,
-            Unpriced,
-            NoSubscription,
-            "n/a",
-        ),
-        // A figure that is a subtotal carries the mark; its complete twin
-        // above does not.
-        (
-            "api key: priced plus unpriced is the priced subtotal",
-            Some(5.0),
-            false,
-            None,
-            Partial,
-            NoSubscription,
             "$5.00 partial",
         ),
+        ("configured, no amount", &[(Configured, None)], true, "n/a"),
         (
-            "subscription: equivalent leaves some usage unpriced",
-            None,
+            "configured, sub-dollar",
+            &[(Configured, Some(0.243))],
+            false,
+            "$0.243",
+        ),
+        ("login", &[(Login, Some(12.34))], false, "n/a (sub ~$12.34)"),
+        (
+            "login, gap",
+            &[(Login, Some(12.34))],
             true,
-            Some(12.34),
-            Subscription,
-            EquivPartial,
             "n/a (sub ~$12.34 partial)",
         ),
         (
-            "mixed: both figures subtotals",
-            Some(5.0),
+            "login, no amount",
+            &[(Login, None)],
             true,
-            Some(12.34),
-            Partial,
-            EquivPartial,
-            "$5.00 partial (+sub ~$12.34 partial)",
+            "n/a (subscription)",
         ),
         (
-            "mixed: complete equivalent beside the priced subtotal",
-            Some(5.0),
-            true,
-            Some(12.34),
-            Partial,
-            Complete,
-            "$5.00 partial (+sub ~$12.34)",
-        ),
-        (
-            "mixed: no equivalent beside the priced subtotal",
-            Some(5.0),
-            true,
-            None,
-            Partial,
-            EquivPartial,
-            "$5.00 partial (+sub)",
-        ),
-        (
-            "partial with no priced row has no subtotal to mark",
-            None,
+            "login, sub-dollar",
+            &[(Login, Some(0.005))],
             false,
-            None,
-            Partial,
-            NoSubscription,
-            "n/a",
-        ),
-        // Below a dollar every figure keeps tenths of a cent, as the
-        // dashboard shows it; a dollar and a zero keep cents.
-        (
-            "sub-dollar priced only",
-            Some(0.243),
-            false,
-            None,
-            Priced,
-            NoSubscription,
-            "$0.243",
-        ),
-        (
-            "sub-dollar subscription equivalent",
-            None,
-            true,
-            Some(0.005),
-            Subscription,
-            Complete,
             "n/a (sub ~$0.005)",
         ),
         (
-            "mixed: sub-dollar subtotals on both channels",
-            Some(0.243),
-            true,
-            Some(0.005),
-            Partial,
-            EquivPartial,
-            "$0.243 partial (+sub ~$0.005 partial)",
+            "client",
+            &[(Client, Some(4.0))],
+            false,
+            "n/a (client ~$4.00)",
         ),
         (
-            "one dollar keeps cents",
-            Some(1.0),
+            "client, gap",
+            &[(Client, Some(4.0))],
             true,
-            Some(1.0),
-            Priced,
-            Complete,
-            "$1.00 (+sub ~$1.00)",
+            "n/a (client ~$4.00 partial)",
+        ),
+        ("client, no amount", &[(Client, None)], true, "n/a (client)"),
+        (
+            "unknown",
+            &[(Unknown, Some(8.0))],
+            false,
+            "n/a (unknown ~$8.00)",
         ),
         (
-            "a zero keeps cents",
-            Some(0.0),
+            "unknown, no amount",
+            &[(Unknown, None)],
             true,
-            None,
-            Priced,
-            Complete,
-            "$0.00+sub",
+            "n/a (unknown)",
+        ),
+        (
+            "every source",
+            &[
+                (Configured, Some(5.0)),
+                (Login, Some(12.34)),
+                (Client, Some(4.0)),
+                (Unknown, Some(8.0)),
+            ],
+            false,
+            "$5.00 (+sub ~$12.34, +client ~$4.00, +unknown ~$8.00)",
+        ),
+        (
+            "every source, gap",
+            &[
+                (Configured, Some(5.0)),
+                (Login, Some(12.34)),
+                (Client, Some(4.0)),
+                (Unknown, Some(8.0)),
+            ],
+            true,
+            "$5.00 (+sub ~$12.34, +client ~$4.00, +unknown ~$8.00) partial",
+        ),
+        (
+            "every source, only the configured one with an amount",
+            &[
+                (Configured, Some(5.0)),
+                (Login, None),
+                (Client, None),
+                (Unknown, None),
+            ],
+            true,
+            "$5.00 (+sub, +client, +unknown) partial",
+        ),
+        (
+            "a source with no usage to price beside an amount",
+            &[(Configured, Some(5.0)), (Login, None)],
+            false,
+            "$5.00 (+sub)",
+        ),
+        (
+            "login and client",
+            &[(Login, Some(12.34)), (Client, Some(4.0))],
+            false,
+            "n/a (sub ~$12.34, client ~$4.00)",
+        ),
+        (
+            "login with no amount beside client",
+            &[(Login, None), (Client, Some(4.0))],
+            true,
+            "n/a (sub, client ~$4.00) partial",
+        ),
+        (
+            "configured with no amount beside login",
+            &[(Configured, None), (Login, Some(12.34))],
+            true,
+            "n/a (sub ~$12.34) partial",
+        ),
+        (
+            "configured and login, neither with an amount",
+            &[(Configured, None), (Login, None)],
+            true,
+            "n/a (subscription)",
+        ),
+        (
+            "login and client, neither with an amount",
+            &[(Login, None), (Client, None)],
+            true,
+            "n/a (sub, client)",
+        ),
+        (
+            "a zero amount is shown",
+            &[(Configured, Some(0.0)), (Login, Some(0.0))],
+            false,
+            "$0.00 (+sub ~$0.00)",
         ),
     ];
-    for (name, priced, any_subscription, equivalent, cost_status, equivalent_status, expected) in
-        cases
-    {
-        let row = cost_row_with(
-            priced,
-            any_subscription,
-            equivalent,
-            cost_status,
-            equivalent_status,
-        );
-        assert_eq!(cost_cell(&row), expected, "{name}");
+    for (name, sources, has_gap, expected) in cases {
+        assert_eq!(cost_cell(&cost_row(sources, has_gap)), expected, "{name}");
     }
 }
 
@@ -817,8 +799,8 @@ fn a_non_finite_equivalent_total_degrades_to_absent() {
 
     assert_eq!(overflowed.equivalent_cost_usd, None);
     let row = DisplayRow {
+        label: "g".to_string(),
         metrics: overflowed,
-        ..cost_row(None, true, None)
     };
     assert_eq!(cost_cell(&row), "n/a (subscription)");
     assert!(control.equivalent_cost_usd.is_some());

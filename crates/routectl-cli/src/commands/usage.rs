@@ -3,10 +3,9 @@
 //! Reads the local SQLite usage DB (never writes it) through the same grouped
 //! query `/status/query` serves, pricing each fine row at read time from the
 //! effective per-field prices (`[models.X.pricing]`, then the refreshed and
-//! shipped price tables), and prints an ASCII report. Subscription providers (managed-OAuth,
-//! `credential` starting `oauth://`) carry no per-token dollar cost; their
-//! dollar column reads `n/a (subscription)` and the quota line shows how
-//! much of the account's window was used at its last recorded reading.
+//! shipped price tables), and prints an ASCII report. The cost column names the
+//! credential source recorded with the requests; the quota line shows how much
+//! of an account's window was used at its last recorded reading.
 //!
 //! The clap parsing, the window math, the pricer, and the stdout formatting
 //! are deliberately separate so the correctness-critical pieces (window
@@ -27,11 +26,11 @@ use routectl_core::render_operator_text;
 use routectl_router::prices::{PriceSubject, effective_pricing};
 use routectl_router::{AccountIdentities, Config, PriceDimension};
 use routectl_usage::{
-    AggRow, BucketSpec, CacheDecisionSummary, CostStatus, EquivalentStatus, GroupDim,
-    ObservationTotals, OpenError, QueryError, QueryMetrics, QuerySpec, QuotaSnapshot, Rates,
-    ReductionSummary, RowCost, SUPPRESSED_SESSION_CAP, SuppressedSessions, UsageDb,
-    cache_decision_summary, estimate_cost_tokens, latest_quota_by_seat, observation_totals,
-    open_readonly, query, reduction_summary, suppressed_sessions,
+    AggRow, BucketSpec, CacheDecisionSummary, CredentialSource, GroupDim, ObservationTotals,
+    OpenError, QueryError, QueryMetrics, QuerySpec, QuotaSnapshot, Rates, ReductionSummary,
+    RowCost, SUPPRESSED_SESSION_CAP, SuppressedSessions, UsageDb, cache_decision_summary,
+    estimate_cost_tokens, latest_quota_by_seat, observation_totals, open_readonly, query,
+    reduction_summary, suppressed_sessions,
 };
 
 use crate::commands::doctor::attention::span;
@@ -480,18 +479,12 @@ fn parse_local_date_end(zone: &LocalZone, s: &str) -> Result<i64, UsageError> {
 // --- rollup + cost ------------------------------------------------------
 
 /// One display row: a group's figures exactly as the shared grouped query
-/// folded them, plus whether any of the group's rows were subscription usage
-/// (the `+sub` cost marker), read from the query's `equivalent_status`.
+/// folded them.
 #[derive(Debug, Clone)]
 pub struct DisplayRow {
     pub label: String,
     /// The group's metrics as `/status/query` reports them.
     pub metrics: QueryMetrics,
-    /// True when at least one of the group's rows was priced as subscription
-    /// usage. The query's `cost_status` cannot say this for a `partial` group,
-    /// whose mix may be priced plus unpriced rather than priced plus
-    /// subscription.
-    pub any_subscription: bool,
 }
 
 /// The full report for one window: the display rows, the window total, the
@@ -967,14 +960,12 @@ pub fn build_window_report(
         .groups
         .into_iter()
         .map(|group| DisplayRow {
-            any_subscription: group.metrics.equivalent_status != EquivalentStatus::NoSubscription,
             label: group.label,
             metrics: group.metrics,
         })
         .collect();
     let total = DisplayRow {
         label: "total".to_string(),
-        any_subscription: result.totals.equivalent_status != EquivalentStatus::NoSubscription,
         metrics: result.totals,
     };
 
@@ -1058,63 +1049,68 @@ fn tok_per_s_cell(metrics: &QueryMetrics) -> String {
         .map_or_else(|| "-".to_string(), |v| (v.round() as i64).to_string())
 }
 
-/// Render the cost cell for a display row given its tri-state. A display
-/// group can aggregate BOTH priced API-key rows and subscription rows; the
-/// `+sub` marker flags that the dollar figure omits a subscription portion.
+/// Render the cost cell of a display row from its `credential_sources` alone:
+/// the estimate for requests sent with a configured credential first, then
+/// each other source by its word, its own estimate marked `~$`. The amounts
+/// are never added up, and a source with requests but no amount keeps its
+/// word.
 ///
-/// When the subscription portion resolved an API-equivalent value, that value
-/// is shown as an explicit `~$` approximation ALONGSIDE the real figure, never
-/// summed into it: one cell, two clearly-labelled channels. An unresolvable
-/// subscription portion shows no `~$` figure at all.
-///
-/// A figure that is a subtotal carries [`PARTIAL_MARK`], under the rule the
-/// dashboard applies: the dollar figure whenever `cost_status` is partial,
-/// the `~$` figure whenever `equivalent_status` is.
+/// [`PARTIAL_MARK`] says that an amount shown leaves out usage with no price.
+/// It covers the whole row, so it follows the last amount; a cell with one
+/// source keeps it beside that amount. A cell with no amount has no subtotal
+/// to mark.
 fn cost_cell(row: &DisplayRow) -> String {
-    let m = &row.metrics;
-    let is_subtotal = m.cost_status == CostStatus::Partial;
-    let equivalent = m
-        .equivalent_cost_usd
-        .map(|sub| equivalent_text(sub, m.equivalent_status));
-    match (m.cost_usd, row.any_subscription) {
-        (Some(usd), true) => {
-            let dollars = dollar_text(usd, is_subtotal);
-            match equivalent {
-                Some(sub) => format!("{dollars} (+sub {sub})"),
-                None if is_subtotal => format!("{dollars} (+sub)"),
-                None => format!("{dollars}+sub"),
-            }
+    let sources = &row.metrics.credential_sources;
+    let configured = sources
+        .get(&CredentialSource::ConfiguredCredential)
+        .and_then(|share| share.estimated_cost_usd);
+    let named: Vec<(&str, Option<f64>)> = sources
+        .iter()
+        .filter_map(|(source, share)| Some((source_word(*source)?, share.estimated_cost_usd)))
+        .collect();
+    let has_amount = configured.is_some() || named.iter().any(|(_, usd)| usd.is_some());
+    let mark = if has_amount && !row.metrics.missing_prices.is_empty() {
+        format!(" {PARTIAL_MARK}")
+    } else {
+        String::new()
+    };
+    let head = configured.map_or_else(|| "n/a".to_string(), |usd| format!("${}", money_text(usd)));
+    match named.as_slice() {
+        [] => format!("{head}{mark}"),
+        [(LOGIN_WORD, None)] if configured.is_none() => format!("{head} (subscription)"),
+        [(word, Some(usd))] if sources.len() == 1 => {
+            format!("{head} ({word} ~${}{mark})", money_text(*usd))
         }
-        (Some(usd), false) => dollar_text(usd, is_subtotal),
-        (None, true) => match equivalent {
-            Some(sub) => format!("n/a (sub {sub})"),
-            None => "n/a (subscription)".to_string(),
-        },
-        (None, false) => "n/a".to_string(),
+        _ => {
+            let sign = if configured.is_some() { "+" } else { "" };
+            let parts: Vec<String> = named
+                .iter()
+                .map(|(word, usd)| match usd {
+                    Some(usd) => format!("{sign}{word} ~${}", money_text(*usd)),
+                    None => format!("{sign}{word}"),
+                })
+                .collect();
+            format!("{head} ({}){mark}", parts.join(", "))
+        }
+    }
+}
+
+/// The cost cell's word for a managed login.
+const LOGIN_WORD: &str = "sub";
+
+/// The word that names `source` in the cost cell. A configured credential has
+/// none: its amount leads the cell.
+const fn source_word(source: CredentialSource) -> Option<&'static str> {
+    match source {
+        CredentialSource::ConfiguredCredential => None,
+        CredentialSource::ManagedLogin => Some(LOGIN_WORD),
+        CredentialSource::ClientProvided => Some("client"),
+        CredentialSource::Unknown => Some("unknown"),
     }
 }
 
 /// The word beside a figure that is a subtotal, as the dashboard shows it.
 const PARTIAL_MARK: &str = "partial";
-
-/// A real dollar figure, marked when it is the priced subtotal only.
-fn dollar_text(usd: f64, is_subtotal: bool) -> String {
-    let amount = money_text(usd);
-    if is_subtotal {
-        format!("${amount} {PARTIAL_MARK}")
-    } else {
-        format!("${amount}")
-    }
-}
-
-/// An API-price figure, marked when it leaves out some subscription usage.
-fn equivalent_text(usd: f64, status: EquivalentStatus) -> String {
-    let amount = money_text(usd);
-    match status {
-        EquivalentStatus::Partial => format!("~${amount} {PARTIAL_MARK}"),
-        EquivalentStatus::Complete | EquivalentStatus::NoSubscription => format!("~${amount}"),
-    }
-}
 
 /// A dollar amount, without its `$`, at the dashboard's precision: zero as
 /// `0.00`, cents at a dollar and above, tenths of a cent below it, and an
@@ -1564,13 +1560,14 @@ const LEGEND: &str = concat!(
     "  cache_read  = prompt tokens served from cache (billed volume)\n",
     "  hit%        = token-weighted cache-hit rate: cache_read / cache-inclusive prompt tokens\n",
     "  \"-\"         = metric not reported by that provider\n",
-    "  \"n/a (sub)\" = managed subscription (see quota)\n",
     "  quota       = the last recorded reading for that account name, not a live check: read is its age,\n",
     "                reset is for the window utilization measures, overage_status is not proof of billing\n",
-    "  partial     = priced subtotal only: some of the usage is subscription or has no price\n",
-    "  \"~$\"        = At API prices: what subscription usage would cost on pay-as-you-go API pricing;\n",
-    "                never added to the dollar figure, absent when no subscription row could be priced,\n",
-    "                and marked partial when some could not\n",
+    "  \"$\"         = estimate at API prices for requests sent with a configured credential;\n",
+    "                charges are not recorded, and \"n/a\" in its place means no such estimate\n",
+    "  \"~$\"        = the same estimate for the source named beside it, never added to \"$\":\n",
+    "                sub (a managed login, see quota), client (the client's own credential, forwarded),\n",
+    "                unknown (the request does not record which)\n",
+    "  partial     = priced subtotal only: some of the row's usage has no price\n",
     "  unknown-lifetime cache writes (written tokens with no reported lifetime) are never priced\n",
     "  --detail    = adds cost, ctx_peak/ctx_avg (largest and mean per-request prompt:\n",
     "                fresh input + cache read + cache write, not a flow),\n",

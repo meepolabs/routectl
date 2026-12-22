@@ -482,8 +482,8 @@ fn a_persisted_row_keeps_its_price_when_its_provider_name_is_reused_by_another_k
 #[test]
 fn a_mixed_window_reports_the_priced_subtotal_only() {
     // Three rows in ONE display group: table-priced, subscription, and an
-    // unpriced upstream. The group surfaces all three markers and a subtotal
-    // covering the priced row alone.
+    // unpriced upstream. The group shows both amounts and says that the third
+    // row is left out of them.
     let (_dir, _path, mut db) = temp_db();
     let mut config = table_config("env://ANTH_KEY");
     config.providers.insert(
@@ -538,6 +538,7 @@ fn a_mixed_window_reports_the_priced_subtotal_only() {
 
     assert_eq!(total.metrics.cost_usd, Some(REFRESHED_USD));
     assert_eq!(total.metrics.equivalent_cost_usd, Some(REFRESHED_USD));
-    assert!(total.any_subscription);
     assert_eq!(total.metrics.cost_status, CostStatus::Partial);
+    let usd = money_text(REFRESHED_USD);
+    assert_eq!(cost_cell(total), format!("${usd} (+sub ~${usd}) partial"));
 }

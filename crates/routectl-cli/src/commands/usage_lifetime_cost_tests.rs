@@ -669,7 +669,7 @@ fn the_report_marks_a_subtotal_on_its_group_rows_and_on_the_total_row() {
     let sub_part = ("sub-part", MARK_SUBSCRIPTION, COVERED_SPLIT);
     let sub_full = ("sub-full", MARK_SUBSCRIPTION, FULL_SPLIT);
     // (name, ledger, row label, cost cell)
-    let cases: [(&str, &[MarkRow], &str, &str); 9] = [
+    let cases: [(&str, &[MarkRow], &str, &str); 10] = [
         (
             "api key group: priced subtotal",
             &[key_part, key_full],
@@ -707,16 +707,22 @@ fn the_report_marks_a_subtotal_on_its_group_rows_and_on_the_total_row() {
             "n/a (sub ~$36.74 partial)",
         ),
         (
-            "mixed total: both figures subtotals",
+            "mixed total: both amounts subtotals",
             &[key_part, sub_part],
             "total",
-            "$18.34 partial (+sub ~$18.34 partial)",
+            "$18.34 (+sub ~$18.34) partial",
         ),
         (
-            "mixed total: a complete equivalent beside real spend is still partial spend",
+            "mixed total: a gap in one source marks the row",
+            &[key_part, sub_full],
+            "total",
+            "$18.34 (+sub ~$18.40) partial",
+        ),
+        (
+            "mixed total: fully priced (control)",
             &[key_full, sub_full],
             "total",
-            "$18.40 partial (+sub ~$18.40)",
+            "$18.40 (+sub ~$18.40)",
         ),
         (
             "api key total: complete (control)",

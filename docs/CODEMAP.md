@@ -9591,17 +9591,17 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `/status/query` serves, grouped by `--by` (a `GroupDim`: any token of the
   shared grouping list, model when absent; every report ends with a `total`
   row kept apart from the groups) under a far-off read limit, and renders
-  the query's `QueryMetrics` per `DisplayRow` (plus the `+sub` flag; the
+  the query's `QueryMetrics` per `DisplayRow` (the
   `--detail` TTFT and latency percentiles are the query's own nearest-rank
   p50/p90/p99 fields, labelled through the same
   `QuerySpec::group_label`), so the CLI and the
   endpoint cannot disagree on a figure. Cost bifurcates per fine row through
   `cost_for_row(config, &PriceSnapshot, row)`, the pricing closure shared
   with `/status/query`: a provider whose `[providers.X] credential` starts
-  `oauth://` is subscription (`n/a (subscription)`, no $), an API-key
+  `oauth://` is `RowCost::Subscription`, an API-key
   provider prices its summed tokens via
   `routectl_router::prices::effective_pricing` -> `rates_from_pricing` ->
-  `estimate_cost_tokens` (`$X.XX` or `n/a` when unpriced). The
+  `estimate_cost_tokens`. The
   `PriceSubject` is the row's served model, served provider entry (never a
   pool) and upstream, with the PERSISTED `provider_kind` selecting a
   first-party table provider only when that entry is gone from config; per
@@ -9625,13 +9625,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   total, or reasoning of an unknown structure withholds the whole figure).
   The missing labels (`dimension_label` spellings plus the unknown-lifetime /
   unknown-reasoning labels) are what `RowCost` carries into
-  `QueryMetrics::missing_price_dimensions`. `cost_cell` renders the real and
-  equivalent channels in one cell
-  (`n/a (sub ~$12.34)`, `$5.00 (+sub ~$12.34)`), a subtotal figure carrying
-  `partial` by the dashboard's rule (the dollar figure when `cost_status` is
-  partial, the `~$` figure when `equivalent_status` is), falling back to the
-  equivalent-free strings when no equivalent resolved -- never summed, no new
-  column. Every amount goes through `money_text`, the dashboard's precision
+  `QueryMetrics::missing_price_dimensions`. `cost_cell` renders the
+  query's `credential_sources` in one cell: the configured-credential amount,
+  then `sub` (managed login), `client` and `unknown`, each marked `~$` or left
+  as its bare word when it has no amount
+  (`$5.00 (+sub ~$12.34, +client ~$4.00)`, `n/a (sub ~$12.34)`), never summed;
+  `partial` follows the amounts when `missing_prices` is not empty. Every
+  amount goes through `money_text`, the dashboard's precision
   (`0.00`, cents at a dollar and above, tenths of a cent below, a non-finite
   amount as `-`, an exact tie rounded away from zero like `toFixed`). Every operator- or ledger-sourced string printed to the terminal
   (group labels, seat / quota tokens, suppressed-session kind and model,

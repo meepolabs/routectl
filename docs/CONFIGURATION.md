@@ -4779,54 +4779,59 @@ daemon runs prices the next query with no restart; a copy that fails
 validation keeps the previous table. Every money figure in the column
 uses the dashboard's precision: cents at a dollar and above, tenths of a
 cent below it (`$0.243`), and `$0.00` for a zero, so the CLI and the
-dashboard print the same figure for the same range. The dollar column has
-four states:
+dashboard print the same amount for the same range.
 
-- `$X.XX` -- an API-key provider whose upstream resolved a price for
-  every dimension the row used. A dimension with nonzero usage and no
-  price makes the row `n/a` instead, whether the rates come from a price
-  table (`refreshed`, `shipped` or `derived`) or from a partial
-  `[models.X.pricing]` block: a source that lists an input price but no
-  cache-read price says nothing about cache reads being free. Reasoning is
-  billed by the provider kind
-  **persisted with the row**, never by what the provider is configured as
-  now, so re-kinding a provider in place cannot reprice history.
-- `n/a (subscription)` -- a managed-OAuth provider (its
-  `[providers.X] credential` starts with `oauth://`). Subscription usage
-  has no per-token dollar cost; the **quota line** under the table
-  shows how much of the account's window was used at its last recorded
-  reading.
-- `n/a` -- an API-key provider whose upstream no source prices: no
-  `[models.X.pricing]` and no table row
-  (the tables do not list it, the provider's host is ambiguous, or the
-  provider entry is gone or now of another kind and the kind recorded with
-  the row, if any, has no vendor table of its own);
-  or a priced row that used a dimension with no rate. Never shown as `$0`.
-- `$X.XX partial` -- the priced subtotal only: the group (or the `total`
-  row) also holds requests that are unpriced, subscription, or priced
-  only in part, so the figure leaves their cost out. (The dashboard draws
-  one estimated figure instead: the priced cost plus the `~$` value
-  below, starred when any of it is at API prices, with what has no price
-  named on hover.)
+The cost column shows estimates at API prices. The charges themselves are not
+recorded. The cell splits the estimate by the credential source recorded with
+each request, never by what the config holds now. The source says which
+credential was used, not who paid. The amounts are the `credential_sources` of
+`/status/query`, and the cell never adds them together:
 
-**Subscription-equivalent value.** Where the effective rates cover every
-dimension a subscription row actually used, the cell also reports what
-that usage would have cost at API rates: `n/a (sub ~$12.34)`, or
-`$5.00 (+sub ~$12.34)` in a group that mixes both. The two figures are
-never added together -- the dollar amount is real spend, the `~$` amount
-is current replacement value.
+- `$X.XX`: the estimate for requests sent with a configured credential, such
+  as an API key or a cloud identity. `n/a` in its place means that there is no
+  such estimate: no request in the row used one, or none of them had a price.
+- `sub ~$X.XX`: the same estimate for requests sent with a login routectl
+  manages. The **quota line** under the table shows how much of that account's
+  window was used at its last recorded reading.
+- `client ~$X.XX`: for requests sent with the client's own credential,
+  forwarded.
+- `unknown ~$X.XX`: for requests that do not record which credential was used,
+  as for those recorded by older versions.
 
-The equivalent is **complete or absent**: if any dimension with a nonzero
-count on the row (input, output, separately-billed reasoning, billed cache
-reads, either cache-write bucket) has no price, the cell falls back to the
-plain `n/a (subscription)` / `+sub` string instead of showing a partial
-figure. The one exception is cache writes with no lifetime (below): they
-are never valued, and the rest of the row is, so the `~$` figure is then
-a subtotal and reads `~$X.XX partial`. A known `$0` price counts as a price: that dimension adds nothing
-and the figure stays complete. A model no source prices shows no
-equivalent, never `~$0.00`. A group
-whose subscription rows recorded no tokens at all resolves a measured
-`~$0.00`: nothing was used, so nothing is the honest equivalent.
+| Cell | The row holds |
+|------|---------------|
+| `$5.00` | configured credential only |
+| `n/a (sub ~$12.34)` | managed login only |
+| `$5.00 (+sub ~$12.34, +client ~$4.00, +unknown ~$8.00)` | every source |
+| `n/a (sub ~$12.34, client ~$4.00)` | no estimate for a configured credential |
+| `$5.00 (+sub) partial` | a managed login whose requests had no price |
+| `n/a (subscription)` | a managed login with no amount, and no amount for a configured credential |
+| `n/a (client)` | client's own credential only, with no price |
+| `n/a` | configured credential only, with no price |
+
+`partial` means that some of the row's usage has no price, so the amounts
+leave it out. It covers the whole row and follows the last amount; with one
+source it sits beside that amount, as in `$5.00 partial` and
+`n/a (sub ~$12.34 partial)`. A row where every request had a price has no
+`partial`, however many sources it mixes. (The dashboard draws one estimated
+figure instead, and names what has no price on hover.)
+
+**What has a price.** An amount covers only requests with a price for every
+dimension they used (input, output, separately billed reasoning, cache reads,
+each cache-write lifetime). A dimension with nonzero usage and no price leaves
+its requests out, whether the rates come from a price table (`refreshed`,
+`shipped` or `derived`) or from a partial `[models.X.pricing]` block: a source
+that lists an input price but no cache-read price says nothing about cache
+reads being free. The one exception is cache writes with no lifetime (below).
+Requests have no price at all when there is no `[models.X.pricing]` and no
+table row for them: the tables do not list the upstream, the provider's host
+is ambiguous, or the provider entry is gone or now of another kind and the
+kind recorded with the row, if any, has no vendor table of its own. That is
+never shown as `$0`. A known `$0` price counts as a price: that dimension adds
+nothing. Requests with a price that recorded no tokens read `0.00`. Reasoning
+is billed by the provider kind **persisted with the row**, never by what the
+provider is configured as now, so re-kinding a provider in place cannot
+reprice history.
 
 **Cache writes with no lifetime.** Cache writes are priced per lifetime,
 so written tokens the upstream reported with no lifetime cannot be
@@ -4837,8 +4842,8 @@ the window. When those
 tokens are such a group's only gap, everything else it used is priced
 (input, output, cache reads and the writes whose lifetime was
 reported) and the group still names `cache write (unknown lifetime)`:
-the figure is a priced subtotal, not the group's whole cost; a
-subscription group's `~$` value covers the same priced part. The
+the figure is a priced subtotal, not the group's whole cost, for every
+credential source alike. The
 dashboard's cost figure leaves those tokens out and names their count on
 hover. When any
 other dimension it used has no price, or its lifetime split sums above

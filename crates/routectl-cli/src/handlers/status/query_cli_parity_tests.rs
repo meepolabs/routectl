@@ -16,7 +16,7 @@ use arc_swap::ArcSwap;
 use clap::Parser;
 use routectl_router::prices::PriceBook;
 use routectl_router::{Auth, Config, ModelEntry, PricingConfig, ProviderEntry, Router};
-use routectl_usage::{GroupDim, QueryMetrics, QueryResult, UsageDb, open};
+use routectl_usage::{CredentialSource, GroupDim, QueryMetrics, QueryResult, UsageDb, open};
 use tempfile::TempDir;
 use time::{Date, Month, PrimitiveDateTime, Time};
 
@@ -645,7 +645,7 @@ fn a_part_split_write_group_reads_partial_on_both_sides() {
 }
 
 #[test]
-fn an_unpriced_non_subscription_model_leaves_the_equivalent_unmarked_on_both_sides() {
+fn an_unpriced_model_marks_the_cli_row_and_leaves_the_equivalent_status_alone() {
     // Arrange
     let fx = fixture();
 
@@ -656,7 +656,8 @@ fn an_unpriced_non_subscription_model_leaves_the_equivalent_unmarked_on_both_sid
 
     // Assert: the unseated group mixes the fully priced subscription model
     // with the forwarded one no source prices, and the totals add the
-    // unpriced API-key model; neither gap marks the equivalent.
+    // unpriced API-key model; neither gap marks the equivalent, and each marks
+    // the CLI row.
     let endpoint_unseated = &endpoint
         .groups
         .iter()
@@ -688,13 +689,8 @@ fn an_unpriced_non_subscription_model_leaves_the_equivalent_unmarked_on_both_sid
             "{label}: the {unpriced_model} gap is listed: {:?}",
             endpoint_m.missing_prices
         );
-        let usd = endpoint_m.equivalent_cost_usd.expect("an equivalent");
-        let line = out
-            .lines()
-            .find(|l| l.split_whitespace().next() == Some(label))
-            .unwrap_or_else(|| panic!("rendered `{label}` row in\n{out}"));
-        let shown = format!("~${})", dashboard_money(usd));
-        assert!(line.contains(&shown), "{label}: `{shown}` in {line}");
+        let cell = cost_cell_text(&out, label);
+        assert!(cell.ends_with(") partial"), "{label}: {cell}");
     }
 }
 
@@ -829,59 +825,4 @@ fn dashboard_money(v: f64) -> String {
     }
 }
 
-#[test]
-fn the_cli_shows_each_money_figure_as_the_dashboard_does() {
-    // Arrange
-    let fx = fixture();
-
-    // Act
-    let endpoint = endpoint_result(&fx, "all", "model");
-    let cli = cli_report_with(&fx, "--all", Some(GroupDim::Model), true);
-    let out = render_report(&cli, &zone());
-    let line_for = |label: &str| {
-        out.lines()
-            .find(|l| l.split_whitespace().next() == Some(label))
-            .unwrap_or_else(|| panic!("rendered `{label}` row in\n{out}"))
-    };
-
-    // Assert: every figure the endpoint hands the dashboard appears in the
-    // CLI row as the dashboard would print it.
-    let mut figures = Vec::new();
-    let groups = endpoint
-        .groups
-        .iter()
-        .map(|g| (g.label.as_str(), &g.metrics))
-        .chain([("total", &endpoint.totals)]);
-    for (label, m) in groups {
-        let line = line_for(label);
-        if let Some(usd) = m.cost_usd {
-            let shown = format!("${} ", dashboard_money(usd));
-            assert!(line.contains(&shown), "{label}: `{shown}` in {line}");
-            figures.push(usd);
-        }
-        if let Some(usd) = m.equivalent_cost_usd {
-            let shown = format!("~${})", dashboard_money(usd));
-            assert!(line.contains(&shown), "{label}: `{shown}` in {line}");
-            figures.push(usd);
-        }
-    }
-    let sonnet = endpoint
-        .groups
-        .iter()
-        .find(|g| g.label == "sonnet")
-        .expect("endpoint sonnet group");
-    let equivalent = sonnet.metrics.equivalent_cost_usd.expect("an equivalent");
-    assert!(
-        equivalent < 1.0 && format!("{equivalent:.2}") != dashboard_money(equivalent),
-        "the control: a sub-dollar figure that two decimals would change"
-    );
-    assert!(
-        line_for("sonnet").contains(&format!("n/a (sub ~${})", dashboard_money(equivalent))),
-        "{}",
-        line_for("sonnet")
-    );
-    assert!(
-        figures.len() >= 4,
-        "priced, partial and equivalent figures all checked: {figures:?}"
-    );
-}
+include!("query_cli_source_parity_tests.rs");

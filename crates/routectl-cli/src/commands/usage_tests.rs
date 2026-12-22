@@ -6,7 +6,9 @@
 use super::*;
 use routectl_router::prices::PriceTable;
 use routectl_router::{Config, ModelEntry, PricingConfig, ProviderEntry};
-use routectl_usage::{CostStatus, EquivalentStatus, UsageDb, open};
+use routectl_usage::{
+    CostStatus, CredentialSource, EquivalentStatus, MissingPrice, SourceUsage, UsageDb, open,
+};
 use tempfile::TempDir;
 
 /// No refreshed and no shipped price table, so a figure a test asserts can
@@ -995,7 +997,6 @@ fn subscription_group_renders_na_subscription() {
     )
     .unwrap();
     let row = find(&report, "sub");
-    assert!(row.any_subscription);
     assert_eq!(row.metrics.cost_usd, None);
     assert_eq!(cost_cell(row), "n/a (subscription)");
 }
@@ -1030,16 +1031,14 @@ fn api_key_priced_group_shows_dollars() {
     .unwrap();
     let row = find(&report, "paid");
     assert_eq!(row.metrics.cost_usd, Some(18.0));
-    assert!(!row.any_subscription);
     assert_eq!(cost_cell(row), "$18.00");
 }
 
 #[test]
 fn mixed_priced_and_subscription_group_shows_dollars_plus_sub() {
     // One display group (--by alias) spans BOTH a priced API-key provider and
-    // a subscription (oauth://) provider. The cost cell must surface both: the
-    // priced dollar total AND a `+sub` marker so the subscription portion is
-    // not silently hidden behind the dollar figure.
+    // a login whose usage has no price. The cell must name both, so the login's
+    // usage is not hidden behind the dollar figure.
     let (_dir, _path, mut db) = temp_db();
     // Priced fine-row: 1_000_000 in @ $3 + 1_000_000 out @ $15 = $18.00.
     insert_row(
@@ -1082,9 +1081,7 @@ fn mixed_priced_and_subscription_group_shows_dollars_plus_sub() {
     .unwrap();
     let row = find(&report, "shared");
     assert_eq!(row.metrics.cost_usd, Some(18.0));
-    assert!(row.any_subscription);
-    assert_eq!(row.metrics.cost_status, CostStatus::Partial);
-    assert_eq!(cost_cell(row), "$18.00 partial (+sub)");
+    assert_eq!(cost_cell(row), "$18.00 (+sub) partial");
 }
 
 #[test]
@@ -1117,7 +1114,6 @@ fn api_key_without_pricing_shows_na() {
     .unwrap();
     let row = find(&report, "paid");
     assert_eq!(row.metrics.cost_usd, None);
-    assert!(!row.any_subscription);
     assert_eq!(cost_cell(row), "n/a");
 }
 

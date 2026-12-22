@@ -146,8 +146,8 @@ total     37    0  89.9K   12.6K      265.7K   81%  $0.387 partial
   that has a figure: a `pricing` table on the model in your config, then the table that
   `routectl prices refresh` downloaded, then the table shipped with the release.
 - **An unknown price is shown as unknown, never as zero.** The command prints `n/a`. The dashboard prints
-  `-` and names what it left out when you point at the figure. `partial` on a total means that it leaves the
-  unpriced requests out.
+  `-` and names what it left out when you point at the figure. `partial` means that the row holds usage
+  with no price, and that its amounts leave that usage out.
 
 `routectl doctor` lists the prices in effect, in USD for each million tokens, and which ones are missing:
 
@@ -162,20 +162,24 @@ total     37    0  89.9K   12.6K      265.7K   81%  $0.387 partial
 `local` has no price: for an OpenAI-compatible provider the price tables are matched by the provider's
 address, and an address on your own machine matches none of them.
 
-**A subscription account** is billed by its plan, not by the token. For its requests the cost column shows
-what the same tokens would cost at API prices, marked `~$`. With the two Claude models on a subscription
-account, the same usage reads:
+**The credential source** is recorded with each request, and the cost column keeps an estimate for each one. A
+plain `$` is the estimate at API prices for requests sent with a configured credential, such as an API key;
+charges are not recorded. The other sources are named and marked `~$`: `sub` is a login that routectl manages,
+`client` is the client's own credential, forwarded, and `unknown` is a request that does not record which one
+was used, as in older versions. With the two Claude models on a managed login, the same usage reads:
 
 ```
-model   reqs  err  input  output  cache_read  hit%               cost
-haiku     11    0  10.5K    3905       34.6K   77%  n/a (sub ~$0.036)
-local      8    0  29.6K    2240           -     -                n/a
-sonnet    18    0  49.8K    6405      231.1K   82%  n/a (sub ~$0.351)
-total     37    0  89.9K   12.6K      265.7K   81%  n/a (sub ~$0.387)
+model   reqs  err  input  output  cache_read  hit%                       cost
+haiku     11    0  10.5K    3905       34.6K   77%          n/a (sub ~$0.036)
+local      8    0  29.6K    2240           -     -                        n/a
+sonnet    18    0  49.8K    6405      231.1K   82%          n/a (sub ~$0.351)
+total     37    0  89.9K   12.6K      265.7K   81%  n/a (sub ~$0.387) partial
 ```
 
-`n/a` says that there is no charge for each token. The `~$` figure is a comparison, not a bill, and the
-command never adds it to a real cost. The dashboard shows one estimated figure and puts a `*` after it when
+Here `n/a` says that there is no estimate for a configured credential. The total is `partial` because `local`
+has no price. A row that mixes sources lists each one, as in `$5.00 (+sub ~$12.34, +client ~$4.00)`; the
+command never adds the amounts together, and none of them says who paid.
+The dashboard shows one estimated figure and puts a `*` after it when
 part of it is at API prices; a line reading `* at API prices` under the figures says so.
 
 ## 4. See whether the cache is working

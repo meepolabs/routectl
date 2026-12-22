@@ -98,6 +98,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   used to be the general reset, which can belong to another window. It reads `-` when the matching reset was
   not recorded. `overage=` is renamed `overage_status=`: it is the status the provider sent, not proof of
   billing. A script that reads `overage=` needs the new name.
+- **The cost column of `routectl usage --detail` splits its estimate by credential source.** `$` is the estimate
+  at API prices for requests sent with a configured credential; charges are not recorded. Managed logins
+  (`sub`), the client's own credentials (`client`) and requests that do not record a source (`unknown`) follow
+  with their own `~$` amounts, as in `$5.00 (+sub ~$12.34, +client ~$4.00, +unknown ~$8.00)`. The source is the
+  one recorded with each request, so changing a provider's credential no longer moves past amounts between
+  them. Requests recorded by older versions can read `unknown`. `partial` now appears once, after the amounts,
+  and only when some usage has no price: a row that mixes sources and is fully priced no longer has it.
 - **`routectl usage --detail` no longer prints advisory trim lines.** The `would-trim`,
   `near-lossless-attribution` and `shadow` lines are gone: they estimated a trim that was never applied to a
   request. The `k-suppressed sessions` heading now says that each line records a below-break-even skip
