@@ -43,7 +43,7 @@ use super::conversation_key::{ConversationKeySalt, derive_conversation_key};
 /// `x-client-request-id` are per-request in some emitters (including
 /// routectl's own Responses egress) and per-conversation in others, so
 /// admitting them would mint a fresh key per request and make coverage
-/// look perfect while the estimator can never calibrate;
+/// look perfect while no two turns ever share a session;
 /// `x-codex-turn-state` is per-TURN; `x-parent-session-id` merges subagent
 /// sessions into their parent, a different grouping than a conversation.
 ///

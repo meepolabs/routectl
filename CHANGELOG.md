@@ -77,8 +77,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `openai-compat` and `openai-responses`; the values for `anthropic-api` and `bedrock` are unchanged. No config
   key, request or report changes.
 - **routectl no longer keeps a per-session cache-reuse record.** Nothing used it any more. It is not rebuilt from
-  the usage database at startup, and the log lines `warmed K-estimator session store from usage ledger` and
-  `usage ledger read failed during K-estimator startup warm` are gone. Token-estimate calibration is unchanged.
+  the usage database at startup, and the log lines `warmed K-estimator session store from usage ledger`,
+  `usage ledger read failed during K-estimator startup warm; leaving store cold` and `K-estimator warm rebuild
+  hit the row cap; warm state may be truncated` are gone. Token-estimate calibration is unchanged.
 - **Breaking for Rust users: the per-session cache-reuse estimator is removed.** `routectl_router` no longer exports
   `Confidence`, `EstimateSource`, `K_SESSION_CAPACITY`, `KEstimate`, `KEstimator`, `KQuery`, `KSessionKey`,
   `KSessionStore`, `KSessionWindow`, `LedgerBackedK`, `LedgerReader`, `LedgerSampleRow`, `Sample` or
@@ -87,7 +88,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **routectl no longer records hypothetical trims.** It stopped estimating what trimming a long conversation
   would save, scanning it for repeated or superseded tool results, and comparing trimmed prefixes between
   turns. Requests sent upstream are unchanged. The `would_trim_*` columns stay in the usage database and are
-  empty on new rows. A config that still has the retired `trim` table is refused as before, and the message now
+  empty on new rows. The debug log lines `would_trim_shadow_misfire: trimmed cacheable prefix shifted
+  turn-to-turn` and `near_lossless_candidate priced (log-only, not persisted)` are gone. A config that still has the retired `trim` table is refused as before, and the message now
   says nothing replaces it. For Rust users this is a source break: the ten `would_trim_*` fields of
   `routectl_router::DispatchMeta` and `routectl_usage::UsageRecord` are removed, so drop them from any
   `UsageRecord` literal. `routectl_router` no longer exports `ElisionMark`, `NearLosslessMarks`,
