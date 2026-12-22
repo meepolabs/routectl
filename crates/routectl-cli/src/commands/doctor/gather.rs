@@ -341,9 +341,8 @@ fn learned_fills(config: &Config, learned: &CapabilityMatrixSource) -> LearnedFi
 /// `effective_pricing` against the tables the usage report reads.
 ///
 /// A managed-OAuth provider is classified as a subscription BEFORE any price
-/// decides anything, matching the order the usage report classifies a row in:
-/// a subscription is billed by seat, so its resolved prices are only the
-/// basis of its API-equivalent value, never its bill.
+/// decides anything: a subscription is billed by seat, so its resolved prices
+/// are only the basis of its API-equivalent value, never its bill.
 pub(super) fn derive_pricing_rows(config: &Config, view: &EffectiveView) -> Vec<PricingRow> {
     view.models
         .iter()

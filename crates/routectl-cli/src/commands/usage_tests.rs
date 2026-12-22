@@ -962,6 +962,14 @@ fn cost_config() -> Config {
     config
 }
 
+/// The estimate for a metric set's configured-credential requests.
+fn configured_usd(metrics: &QueryMetrics) -> Option<f64> {
+    metrics
+        .credential_sources
+        .get(&CredentialSource::ConfiguredCredential)?
+        .estimated_cost_usd
+}
+
 fn find<'a>(report: &'a WindowReport, label: &str) -> &'a DisplayRow {
     report
         .rows()

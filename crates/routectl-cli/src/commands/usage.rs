@@ -35,8 +35,7 @@ use routectl_usage::{
 
 use crate::commands::doctor::attention::span;
 use crate::commands::pricing::{
-    PriceSnapshot, default_price_book, dimension_label, is_subscription, rate_covers,
-    rates_from_pricing,
+    PriceSnapshot, default_price_book, dimension_label, rate_covers, rates_from_pricing,
 };
 use crate::commands::text_table::render_table;
 use crate::commands::usage_cache_ignore::{CACHE_IGNORE_READ_BUDGET, cache_ignore_block};
@@ -594,18 +593,17 @@ pub(crate) const UNKNOWN_LIFETIME_LABEL: &str = "cache write (unknown lifetime)"
 /// does not say whether they bill on their own.
 pub(super) const UNKNOWN_REASONING_LABEL: &str = "reasoning";
 
-/// Classify and cost one fine-grained row. Subscription detection runs
-/// first (it overrides pricing); then a priced API-key row prices its
-/// summed tokens; everything else is unpriced.
+/// Estimate one fine-grained row at API prices, under the verdict of the
+/// credential source recorded with it: a configured credential is `Priced`,
+/// `PricedPart` or `Unpriced`, a managed login is `Subscription`, and the
+/// client's own credential or an unknown source is `Estimated`. A row with no
+/// source is `NoUsage`. Current config decides the rates, never the verdict.
 ///
-/// A subscription row carries no dollar cost, but it does carry the
-/// API-EQUIVALENT value of its usage when every dimension it used resolved a
-/// rate -- computed through the SAME rate resolution and token math a priced
-/// row goes through, so the two can never disagree on reasoning structure,
-/// cache-read basis, or persisted-kind keying. That equivalent is
-/// complete-or-absent (see [`uncovered_used_dimensions`]), and so is a priced
-/// row, with one exception: a row whose ONLY gap is cache writes of no
-/// reported lifetime (see [`RowPrice::Covered`]).
+/// Every source goes through the SAME rate resolution and token math, so no
+/// two can disagree on reasoning structure, cache-read basis, or
+/// persisted-kind keying. An amount is complete-or-absent (see
+/// [`uncovered_used_dimensions`]), with one exception: a row whose ONLY gap is
+/// cache writes of no reported lifetime (see [`RowPrice::Covered`]).
 ///
 /// Rates resolve through `routectl_router::prices::effective_pricing` against
 /// `prices`, field by field: `[models.X.pricing]` on the served model, then
@@ -613,26 +611,24 @@ pub(super) const UNKNOWN_REASONING_LABEL: &str = "reasoning";
 /// The subject is the served `[providers]` entry the row recorded (never a
 /// pool), and the row's persisted kind selects a first-party table provider
 /// when that entry is gone or is now of another kind. No price for any field leaves the row
-/// `Unpriced` (or, on the subscription arm, with no equivalent), never `$0`.
+/// with no amount, never `$0`.
 ///
 /// Cache writes price per lifetime, and no rate is ever matched to written
 /// tokens with no reported lifetime. When those tokens are the row's only gap,
-/// everything else it used is priced and the row is `PricedPart` (or a
-/// subscription row carries that covered value as its equivalent), still
-/// naming [`UNKNOWN_LIFETIME_LABEL`]. A lifetime split summing above its total
-/// leaves the row `Unpriced` (or with no equivalent) whatever priced it.
+/// everything else it used is priced and the row carries that covered value,
+/// still naming [`UNKNOWN_LIFETIME_LABEL`]. A lifetime split summing above its
+/// total leaves the row with no amount whatever priced it.
 ///
 /// Reasoning is priced from the row's PERSISTED `provider_kind`, so a provider
 /// whose kind an operator later changed keeps each era priced by what it was.
-/// A row with NO persisted kind and NONZERO reasoning tokens fails CLOSED as
-/// `Unpriced`: both answers (charge or do not charge reasoning) are wrong for
+/// A row with NO persisted kind and NONZERO reasoning tokens fails CLOSED with
+/// no amount: both answers (charge or do not charge reasoning) are wrong for
 /// one of the two possible structures, and guessing from current config is the
 /// defect this avoids. A kindless row with ZERO reasoning tokens still prices,
 /// since its structure cannot affect the result.
 ///
-/// An unpriced row, and a subscription row with no equivalent, name what was
-/// missing: the used dimensions with no rate; every used dimension when no
-/// pricing resolves at all; [`UNKNOWN_LIFETIME_LABEL`] for writes no lifetime
+/// A row with no amount names what was missing: the used dimensions with no
+/// rate; every used dimension when no pricing resolves at all; [`UNKNOWN_LIFETIME_LABEL`] for writes no lifetime
 /// can be matched to; [`UNKNOWN_REASONING_LABEL`] for reasoning of an unknown
 /// structure. A row with no recorded provider names nothing.
 ///
@@ -640,29 +636,28 @@ pub(super) const UNKNOWN_REASONING_LABEL: &str = "reasoning";
 /// query layer's pricing closure must yield -- so the CLI report and the
 /// `/status/query` endpoint price a row through exactly one function.
 pub(crate) fn cost_for_row(config: &Config, prices: &PriceSnapshot, row: &AggRow) -> RowCost {
-    let Some(provider) = row.key.provider.as_deref() else {
-        return RowCost::Unpriced(Vec::new());
+    let Some(source) = row.key.source else {
+        return RowCost::NoUsage;
     };
-    let priced = complete_price(config, prices, row, provider);
-    if is_subscription(config, provider) {
-        // A non-finite product reads as absent rather than propagating into
-        // the equivalent channel's sum, where it would poison every other
-        // row's value.
-        return match priced {
-            RowPrice::Complete(usd) => {
-                RowCost::Subscription(usd.filter(|usd| usd.is_finite()), Vec::new())
-            }
-            RowPrice::Covered(usd, missing) => {
-                RowCost::Subscription(Some(usd).filter(|usd| usd.is_finite()), missing)
-            }
-            RowPrice::Absent(missing) => RowCost::Subscription(None, missing),
-        };
-    }
-    match priced {
-        RowPrice::Complete(Some(usd)) => RowCost::Priced(usd),
-        RowPrice::Complete(None) => RowCost::Unpriced(Vec::new()),
-        RowPrice::Covered(usd, missing) => RowCost::PricedPart(usd, missing),
-        RowPrice::Absent(missing) => RowCost::Unpriced(missing),
+    let price = row.key.provider.as_deref().map_or_else(
+        || RowPrice::Absent(Vec::new()),
+        |provider| complete_price(config, prices, row, provider),
+    );
+    match source {
+        CredentialSource::ConfiguredCredential => match price {
+            RowPrice::Complete(Some(usd)) => RowCost::Priced(usd),
+            RowPrice::Complete(None) => RowCost::Unpriced(Vec::new()),
+            RowPrice::Covered(usd, missing) => RowCost::PricedPart(usd, missing),
+            RowPrice::Absent(missing) => RowCost::Unpriced(missing),
+        },
+        CredentialSource::ManagedLogin => {
+            let (usd, missing) = price.into_amount();
+            RowCost::Subscription(usd, missing)
+        }
+        CredentialSource::ClientProvided | CredentialSource::Unknown => {
+            let (usd, missing) = price.into_amount();
+            RowCost::Estimated(usd, missing)
+        }
     }
 }
 
@@ -681,6 +676,19 @@ enum RowPrice {
     Absent(Vec<String>),
 }
 
+impl RowPrice {
+    /// The row's value and its missing labels. A non-finite value reads as
+    /// absent, so it cannot poison the sum of every other row's.
+    fn into_amount(self) -> (Option<f64>, Vec<String>) {
+        let (usd, missing) = match self {
+            Self::Complete(usd) => (usd, Vec::new()),
+            Self::Covered(usd, missing) => (Some(usd), missing),
+            Self::Absent(missing) => (None, missing),
+        };
+        (usd.filter(|usd| usd.is_finite()), missing)
+    }
+}
+
 /// The dollar value of one row's usage at its resolved rates, or the labels
 /// of everything that kept it from being complete.
 ///
@@ -688,10 +696,9 @@ enum RowPrice {
 /// row with no value. The one exception is a row whose ONLY gap is written
 /// tokens of no reported lifetime and which used some other dimension: it
 /// yields the covered value of the rest (see [`RowPrice::Covered`]). A table gap or a partial `[models.X.pricing]` block is
-/// not a statement that the dimension is free. The rule applies to the
-/// subscription equivalent as much as to a real price: a subscription
-/// operator's workload runs at a high cache-hit rate, so a figure that
-/// silently dropped an unpriced cache dimension would understate the value by
+/// not a statement that the dimension is free. The rule applies to every
+/// credential source alike: a workload can run at a high cache-hit rate, so a
+/// figure that silently dropped an unpriced cache dimension would understate the value by
 /// most of its magnitude -- worse than absent for exactly the workload this
 /// number serves.
 ///
@@ -828,7 +835,7 @@ fn lifetime_split_writes(row: &AggRow) -> (BTreeMap<u32, i64>, LifetimeCoverage)
     (lifetimes.tokens_by_lifetime.clone(), coverage)
 }
 
-/// The token math shared by the real price and the API-equivalent value.
+/// The token math every credential source's estimate shares.
 ///
 /// cache_read is billed PER TURN, so the cost basis is the summed cache-read
 /// volume (`cache_read_billed`), not the peak. The peak / avg are display-only

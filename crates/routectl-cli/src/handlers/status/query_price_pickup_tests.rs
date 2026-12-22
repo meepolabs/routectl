@@ -63,7 +63,8 @@ fn priced_state(dir: &Path, ledger: PathBuf) -> (Arc<StatusState>, Arc<ArcSwap<R
 }
 
 fn total_cost(json: &Value) -> Option<f64> {
-    json["data"]["totals"]["cost_usd"].as_f64()
+    let sources = &json["data"]["totals"]["credential_sources"];
+    sources["configured_credential"]["estimated_cost_usd"].as_f64()
 }
 
 fn assert_cost(json: &Value, expected: f64, what: &str) {

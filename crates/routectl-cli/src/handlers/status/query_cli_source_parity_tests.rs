@@ -137,6 +137,31 @@ const FOUR_SOURCES: [(&str, RowCredential<'static>, i64); 8] = [
     ("unlisted", RowCredential::Client, 1_000_000),
 ];
 
+/// A served request of `model` that used `input` tokens and nothing else.
+const fn source_shape(
+    model: &'static str,
+    credential: RowCredential<'static>,
+    input: i64,
+) -> Shape {
+    Shape {
+        model,
+        alias: "al",
+        provider: "shared",
+        upstream: "up-shared",
+        credential,
+        stream: false,
+        outcome: "ok",
+        error_class: None,
+        latency_ms: 1_000,
+        ttfb_ms: None,
+        input: Some(input),
+        output: Some(0),
+        cache_read: None,
+        cache_write: None,
+        lifetimes: None,
+    }
+}
+
 /// [`FOUR_SOURCES`] under one provider name whose entry now holds
 /// `credential`.
 fn four_source_fixture(credential: &str) -> Fixture {
@@ -144,23 +169,7 @@ fn four_source_fixture(credential: &str) -> Fixture {
     let ledger = dir.path().join("usage.db");
     let db = open(&ledger).expect("open ledger");
     for (i, (model, credential, input)) in FOUR_SOURCES.into_iter().enumerate() {
-        let shape = Shape {
-            model,
-            alias: "al",
-            provider: "shared",
-            upstream: "up-shared",
-            credential,
-            stream: false,
-            outcome: "ok",
-            error_class: None,
-            latency_ms: 1_000,
-            ttfb_ms: None,
-            input: Some(input),
-            output: Some(0),
-            cache_read: None,
-            cache_write: None,
-            lifetimes: None,
-        };
+        let shape = source_shape(model, credential, input);
         insert(&db, &format!("s{i}"), instants()[0], &shape);
     }
     let mut config = Config::default();

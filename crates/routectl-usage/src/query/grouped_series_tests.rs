@@ -490,7 +490,7 @@ fn both_cost_channels_stay_apart_in_every_bucket_and_in_the_totals() {
     )
     .expect("query");
 
-    // Assert: real spend counts only the two priced rows, notional value only
+    // Assert: `cost_usd` counts only the two priced rows, the equivalent only
     // the two subscription ones. Each bucket is priced over its own rows, so
     // it carries its own row's channel and nothing of the other. The buckets
     // are not summed against the totals: a cost is priced over the span it

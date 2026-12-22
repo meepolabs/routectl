@@ -33,10 +33,6 @@ fn summed<'a>(sets: impl Iterator<Item = &'a QueryMetrics>) -> Entries {
     out
 }
 
-fn dollars(entries: &Entries) -> f64 {
-    entries.values().filter_map(|(_, usd)| *usd).sum()
-}
-
 const PER_SOURCE: [(CredentialSource, i64); 4] = [
     (ManagedLogin, 1),
     (ConfiguredCredential, 2),
@@ -96,16 +92,30 @@ fn expected_entries(models: i64, scale: i64) -> Entries {
         .collect()
 }
 
-/// A dollar per input token, reported through one of the four ways a row's
-/// dollars can arrive.
+/// The ways a row's dollars can arrive.
+const CHANNELS: usize = 6;
+
+/// A dollar per input token, reported through one of [`CHANNELS`].
 fn dollars_through(channel: usize, row: &AggRow) -> RowCost {
     let usd = row.input_tokens as f64;
-    match channel % 4 {
+    match channel % CHANNELS {
         0 => RowCost::Priced(usd),
         1 => RowCost::PricedPart(usd, vec![GAP.to_string()]),
         2 => RowCost::Subscription(Some(usd), Vec::new()),
-        _ => RowCost::Subscription(Some(usd), vec![GAP.to_string()]),
+        3 => RowCost::Subscription(Some(usd), vec![GAP.to_string()]),
+        4 => RowCost::Estimated(Some(usd), Vec::new()),
+        _ => RowCost::Estimated(Some(usd), vec![GAP.to_string()]),
     }
+}
+
+/// The dollars of `entries` that arrived through one of `channels`, when each
+/// source's arrived through its own index plus `rotation`.
+fn dollars_in(entries: &Entries, rotation: usize, channels: &[usize]) -> f64 {
+    entries
+        .iter()
+        .filter(|(source, _)| channels.contains(&((**source as usize + rotation) % CHANNELS)))
+        .filter_map(|(_, (_, usd))| *usd)
+        .sum()
 }
 
 #[test]
@@ -116,7 +126,7 @@ fn every_priced_dollar_is_in_its_own_sources_entry_once() {
 
     for (shape, slices, bucket) in read_shapes() {
         for group_by in GroupDim::ALL {
-            for rotation in 0..4 {
+            for rotation in 0..CHANNELS {
                 let at = format!("{shape}, by {}, rotation {rotation}", group_by.as_str());
                 let price = |row: &AggRow| {
                     let source = row.key.source.map_or(0, |source| source as usize);
@@ -145,7 +155,9 @@ fn every_priced_dollar_is_in_its_own_sources_entry_once() {
                 for set in groups().chain(buckets()).chain([&result.totals]) {
                     let priced = set.cost_usd.unwrap_or_default();
                     let valued = set.equivalent_cost_usd.unwrap_or_default();
-                    assert_eq!(dollars(&entries(set)), priced + valued, "{at}");
+                    let entries = entries(set);
+                    assert_eq!(priced, dollars_in(&entries, rotation, &[0, 1]), "{at}");
+                    assert_eq!(valued, dollars_in(&entries, rotation, &[2, 3]), "{at}");
                 }
                 if group_by == GroupDim::Model {
                     let models: Vec<(&str, Entries)> = result
@@ -232,6 +244,24 @@ fn an_amount_is_absent_only_when_nothing_was_priced_or_the_sum_overflowed() {
             client(2, None),
         ),
         (
+            "an estimate with no price",
+            of(vec![RowCost::Estimated(None, gap())]),
+            client(1, None),
+        ),
+        (
+            "a zero estimate",
+            of(vec![RowCost::Estimated(Some(0.0), Vec::new())]),
+            client(1, Some(0.0)),
+        ),
+        (
+            "an overflowed estimate",
+            of(vec![
+                RowCost::Estimated(Some(f64::MAX), Vec::new()),
+                RowCost::Estimated(Some(f64::MAX), Vec::new()),
+            ]),
+            client(2, None),
+        ),
+        (
             "an overflow beside another source",
             [
                 of(vec![RowCost::Priced(f64::MAX), RowCost::Priced(f64::MAX)]),
@@ -245,7 +275,7 @@ fn an_amount_is_absent_only_when_nothing_was_priced_or_the_sum_overflowed() {
         ),
         (
             "no source",
-            vec![(no_source, RowCost::Priced(0.0))],
+            vec![(no_source, RowCost::NoUsage)],
             Entries::new(),
         ),
     ];

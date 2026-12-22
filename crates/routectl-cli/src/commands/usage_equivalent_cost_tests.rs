@@ -163,7 +163,7 @@ fn equiv_verdict(db: &UsageDb, config: &Config) -> RowCost {
 fn a_subscription_equivalent_equals_what_the_same_row_would_cost_priced() {
     // Arrange: the same usage served once with a key and once by a login,
     // each under the config naming that credential. Under complete rates the
-    // equivalent has no licence to differ from the real price by a cent: both
+    // equivalent has no licence to differ from the priced figure by a cent: both
     // go through one cost body.
     let (_key_dir, _key_path, key_db) = temp_db();
     seed_equiv_ledger(&key_db, ServedBy::Key);
@@ -404,11 +404,11 @@ fn a_kindless_subscription_row_on_a_removed_provider_resolves_no_equivalent() {
         .map(|row| cost_for_row(&config, &both_tables(), row))
         .collect();
 
-    // Assert: a removed provider is not a subscription any more, so the kinded
-    // row prices and the kindless one does not.
+    // Assert: both rows recorded a login, so both stay managed-login usage
+    // with the provider gone, and only the kinded one has a value.
     assert_eq!(verdicts.len(), 2);
-    assert!(verdicts.contains(&RowCost::Unpriced(labels(&["input", "output"]))));
-    assert!(verdicts.contains(&RowCost::Priced(REFRESHED_USD)));
+    assert!(verdicts.contains(&RowCost::Subscription(None, labels(&["input", "output"]))));
+    assert!(verdicts.contains(&RowCost::Subscription(Some(REFRESHED_USD), Vec::new())));
 }
 
 // --- rollup + render ----------------------------------------------------

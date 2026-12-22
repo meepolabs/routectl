@@ -304,6 +304,69 @@ fn covered_outcome(
     (verdict, groups.remove(0).metrics)
 }
 
+/// The recorded source alone picks the cost verdict, whatever credential the
+/// provider holds now. The amount and the labels are the same for every
+/// source, and a row with no source has neither.
+#[test]
+fn the_recorded_source_alone_picks_the_cost_verdict() {
+    use CredentialSource::{ClientProvided, ConfiguredCredential, ManagedLogin, Unknown};
+    let gap = || labels(&[UNKNOWN_LIFETIME_LABEL]);
+    let both = || labels(&[UNKNOWN_LIFETIME_LABEL, "input"]);
+    // 3.00 + 15.00 + 0.30 + 7445 x 6.00 / 1M.
+    let full = 18.344_67;
+    // (name, written tokens, input is priced, amount, missing labels)
+    let prices = [
+        ("whole", 7445, true, Some(full), Vec::new()),
+        (
+            "covered part",
+            COVERED_TOTAL,
+            true,
+            Some(COVERED_USD),
+            gap(),
+        ),
+        ("none", COVERED_TOTAL, false, None, both()),
+    ];
+    for (name, total, with_input, usd, missing) in prices {
+        let (_dir, _path, db) = temp_db();
+        insert_covered_row(&db, COVERED_SPLIT, total, ServedBy::Key);
+        let row = routectl_usage::aggregate_with_cache_lifetimes(&db, 0, i64::MAX)
+            .expect("aggregate")
+            .remove(0);
+        let configured = match usd {
+            Some(usd) if missing.is_empty() => RowCost::Priced(usd),
+            Some(usd) => RowCost::PricedPart(usd, missing.clone()),
+            None => RowCost::Unpriced(missing.clone()),
+        };
+        let expected = [
+            (Some(ConfiguredCredential), configured),
+            (
+                Some(ManagedLogin),
+                RowCost::Subscription(usd, missing.clone()),
+            ),
+            (
+                Some(ClientProvided),
+                RowCost::Estimated(usd, missing.clone()),
+            ),
+            (Some(Unknown), RowCost::Estimated(usd, missing.clone())),
+            (None, RowCost::NoUsage),
+        ];
+        for key_ref in ["env://LT_KEY", "oauth://anthropic", "forwarded"] {
+            let config = lifetime_config(key_ref, covered_rates(with_input));
+            for (source, verdict) in &expected {
+                let mut row = row.clone();
+                row.key.source = *source;
+
+                // Act + Assert
+                assert_eq!(
+                    &cost_for_row(&config, &no_prices(), &row),
+                    verdict,
+                    "{name}: {source:?} under {key_ref}"
+                );
+            }
+        }
+    }
+}
+
 fn assert_usd(actual: Option<f64>, expected: f64, name: &str) {
     let usd = actual.unwrap_or_else(|| panic!("{name}: expected {expected}, got none"));
     assert!((usd - expected).abs() < 1e-9, "{name}: {usd} != {expected}");
@@ -373,7 +436,7 @@ fn a_subscription_row_values_its_covered_part_as_the_equivalent() {
     let (verdict, metrics) =
         covered_outcome(&config, COVERED_SPLIT, COVERED_TOTAL, ServedBy::Login);
 
-    // Assert: real spend stays absent; the equivalent is the covered value.
+    // Assert: `cost_usd` stays absent; the equivalent is the covered value.
     let RowCost::Subscription(equivalent, missing) = verdict else {
         panic!("expected a subscription verdict, got {verdict:?}");
     };
@@ -469,8 +532,8 @@ fn covered_bucketed(
     priced_query(&mut db, config, GroupDim::Model, Some(bucket))
 }
 
-/// The cost channel a case reads: the real cost for an API-key row, the
-/// equivalent for a subscription row.
+/// The cost field a case reads: `cost_usd` for an API-key row, the equivalent
+/// for a subscription row.
 fn case_amount(metrics: &routectl_usage::QueryMetrics, subscription: bool) -> Option<f64> {
     if subscription {
         metrics.equivalent_cost_usd

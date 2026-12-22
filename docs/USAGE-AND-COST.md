@@ -164,11 +164,13 @@ total     37    0  89.9K   12.6K      265.7K   81%  $0.387 partial
 `local` has no price: for an OpenAI-compatible provider the price tables are matched by the provider's
 address, and an address on your own machine matches none of them.
 
-**The credential source** is recorded with each request, and the cost column keeps an estimate for each one. A
-plain `$` is the estimate at API prices for requests sent with a configured credential, such as an API key;
-charges are not recorded. The other sources are named and marked `~$`: `sub` is a login that routectl manages,
-`client` is the client's own credential, forwarded, and `unknown` is a request that does not record which one
-was used, as in older versions. With the two Claude models on a managed login, the same usage reads:
+**The credential source** is recorded with each request, and the cost column keeps an estimate for each one.
+A plain `$` is the estimate at API prices for requests sent with a configured credential, such as an API
+key; charges are not recorded. A subscription token pasted into the config counts as a configured credential
+too, so a plain `$` does not mean that you were charged. The other sources are named and marked `~$`: `sub`
+is a login that routectl manages, `client` is the client's own credential, forwarded, and `unknown` is a
+request that does not record which one was used, as in older versions. With the two Claude models on a
+managed login, the same usage reads:
 
 ```
 model   reqs  err  input  output  cache_read  hit%                       cost

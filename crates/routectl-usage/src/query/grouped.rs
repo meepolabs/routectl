@@ -196,46 +196,57 @@ impl GroupDim {
 }
 
 /// The cost verdict for one fine-grained [`AggRow`], as decided by the caller's
-/// pricing closure. The four states are exclusive and drive [`CostStatus`].
+/// pricing closure. The states are exclusive; every one but
+/// [`RowCost::NoUsage`] drives [`CostStatus`].
 ///
 /// The label lists name the dimensions the row used that had no rate, in the
 /// caller's vocabulary; they feed [`QueryMetrics::missing_prices`] and
 /// [`QueryMetrics::missing_price_dimensions`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum RowCost {
-    /// A managed-subscription row: real usage, no per-token dollar cost, plus
-    /// the API-equivalent value of that usage, and the used dimensions with no
-    /// rate. The value is either the whole row's or, when the labels are not
-    /// empty, a covered subtotal of the dimensions that had a rate; a row with
-    /// labels marks its set's [`QueryMetrics::equivalent_status`] partial,
+    /// A row served with a managed login: the API-equivalent value of its
+    /// usage, and the used dimensions with no rate. The value is either the
+    /// whole row's or, when the labels are not empty, a covered subtotal of
+    /// the dimensions that had a rate; a row with labels marks its set's [`QueryMetrics::equivalent_status`] partial,
     /// so a reader never needs to infer completeness from the value being
     /// present. The value feeds [`QueryMetrics::equivalent_cost_usd`] only --
-    /// never `cost_usd`, which stays real spend.
+    /// never `cost_usd`.
     Subscription(Option<f64>, Vec<String>),
-    /// A priced row and its dollar cost.
+    /// A fully priced configured-credential row and its estimate.
     Priced(f64),
-    /// A row priced only in part: the dollar cost of the dimensions that had
-    /// a rate, and the used dimensions that did not. The covered cost feeds
-    /// `cost_usd` like a priced row; the row also counts as unpriced, so its
+    /// A configured-credential row priced only in part: the estimate for the
+    /// dimensions that had a rate, and the used dimensions that did not. The
+    /// covered amount feeds `cost_usd` like a priced row; the row also counts as unpriced, so its
     /// metric set reads [`CostStatus::Partial`].
     PricedPart(f64, Vec<String>),
-    /// A row with no usable price, and the used dimensions that had no rate:
-    /// counts toward usage, contributes no cost.
+    /// A configured-credential row with no usable price, and the used
+    /// dimensions that had no rate: counts toward usage, contributes no cost.
     Unpriced(Vec<String>),
+    /// A row served with the client's own credential, or whose source is
+    /// unknown: its estimate, and the used dimensions with no rate. The
+    /// estimate reaches [`QueryMetrics::credential_sources`] and neither cost
+    /// field, so the row counts as unpriced in [`CostStatus`].
+    Estimated(Option<f64>, Vec<String>),
+    /// A row with no credential source, which used nothing that has a price.
+    /// It changes no amount and no status.
+    NoUsage,
 }
 
 impl RowCost {
     /// The row's dollars, whichever cost field they feed.
     const fn dollars(&self) -> Option<f64> {
         match self {
-            Self::Subscription(usd, _) => *usd,
+            Self::Subscription(usd, _) | Self::Estimated(usd, _) => *usd,
             Self::Priced(usd) | Self::PricedPart(usd, _) => Some(*usd),
-            Self::Unpriced(_) => None,
+            Self::Unpriced(_) | Self::NoUsage => None,
         }
     }
 }
 
-/// How completely a group's cost could be resolved.
+/// How completely `cost_usd` covers a metric set. It describes that field
+/// alone: a set can read `unpriced` and still have estimates in
+/// [`QueryMetrics::credential_sources`]. A [`RowCost::NoUsage`] row is left
+/// out of it.
 ///
 /// The serialized form is the lowercase token [`CostStatus::as_str`] returns;
 /// those four tokens are a wire contract, so the rename and `as_str` must stay
@@ -243,19 +254,21 @@ impl RowCost {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CostStatus {
-    /// Every row was priced; `cost_usd` is the group's full cost.
+    /// Every row used a configured credential and was fully priced; `cost_usd`
+    /// is the estimate for all of them.
     Priced,
-    /// Every row was unpriced; `cost_usd` is absent (never a misleading 0). A
-    /// metric set with no rows at all also reads as unpriced, since nothing was
-    /// priced -- claiming a cost of zero would be a stronger statement than the
-    /// data supports.
+    /// Nothing is in `cost_usd` and no row used a managed login: the rows had
+    /// no price, or were served with the client's own or an unknown credential.
+    /// `cost_usd` is absent (never a misleading 0). A metric set with no rows at
+    /// all also reads as unpriced, since nothing was priced -- claiming a cost
+    /// of zero would be a stronger statement than the data supports.
     #[default]
     Unpriced,
-    /// Every row was a subscription row; `cost_usd` is absent.
+    /// Every row used a managed login; `cost_usd` is absent.
     Subscription,
-    /// The group mixes cost kinds, or holds a row priced only in part;
-    /// `cost_usd` is the PRICED SUBTOTAL only (a part-priced row adds its
-    /// covered cost), and is absent when nothing in the group was priced.
+    /// The set mixes the kinds above, or holds a row priced only in part;
+    /// `cost_usd` is the estimate for the priced configured-credential usage
+    /// only, and is absent when there is none.
     Partial,
 }
 
@@ -271,8 +284,8 @@ impl CostStatus {
     }
 }
 
-/// How completely a metric set's API-equivalent value covers its subscription
-/// rows.
+/// How completely a metric set's API-equivalent value covers its managed-login
+/// rows, the "subscription rows" below.
 ///
 /// The serialized form is the lowercase token [`EquivalentStatus::as_str`]
 /// returns; those three tokens are a wire contract, so the renames and
@@ -408,20 +421,24 @@ pub struct QueryMetrics {
     /// its prompt; a request with no report adds nothing. Absent when that
     /// prompt total is zero.
     pub cache_hit_pct: Option<f64>,
-    /// Dollar cost, per [`CostStatus`]. Absent whenever no priced row
-    /// contributed.
+    /// The estimate at API prices for the requests served with a configured
+    /// credential: always the amount [`Self::credential_sources`] holds for
+    /// that source. It is not real spending and does not say who paid. Usage of
+    /// a managed login, of the client's own credential or of an unknown source
+    /// is never in it. Absent when none of it was priced; see [`CostStatus`].
     pub cost_usd: Option<f64>,
-    /// API-equivalent USD value of this metric set's SUBSCRIPTION rows, at the
+    /// API-equivalent USD value of this metric set's MANAGED-LOGIN rows, at the
     /// rates a priced row would have used. A present value may be a subtotal:
     /// read [`Self::equivalent_status`] for whether it covers every
-    /// subscription row, never the value's presence. Absent when no
-    /// subscription row was valued -- never `0`, and never summed with
-    /// `cost_usd`: this is notional replacement value, not spend.
+    /// managed-login row, never the value's presence. Absent when no
+    /// managed-login row was valued -- never `0`, and never summed with
+    /// `cost_usd`. Always the amount [`Self::credential_sources`] holds for
+    /// managed logins.
     pub equivalent_cost_usd: Option<f64>,
-    /// How completely `equivalent_cost_usd` covers the set's subscription
+    /// How completely `equivalent_cost_usd` covers the set's managed-login
     /// rows.
     pub equivalent_status: EquivalentStatus,
-    /// How completely the cost could be resolved.
+    /// How completely `cost_usd` covers the set.
     pub cost_status: CostStatus,
     /// The dimensions this metric set's rows used that had no rate, sorted
     /// and deduplicated: the reason a cost or an API-equivalent value is
@@ -437,8 +454,8 @@ pub struct QueryMetrics {
     pub cache_write_unknown_tokens: i64,
     /// Requests and estimated dollars per credential source, with an entry
     /// only for a source the set holds a row of. The amounts add up to every
-    /// priced dollar of the set once, whether it is in `cost_usd` or in
-    /// `equivalent_cost_usd`, so neither is ever added to them. A row with no
+    /// priced dollar of the set once. `cost_usd` and `equivalent_cost_usd`
+    /// repeat two of them, so neither is ever added to them. A row with no
     /// source is in no entry.
     pub credential_sources: BTreeMap<CredentialSource, SourceUsage>,
 }
@@ -810,8 +827,8 @@ struct GroupAcc {
     priced_usd: f64,
     any_priced: bool,
     /// Summed API-equivalent value of the subscription rows that resolved one.
-    /// Kept strictly apart from `priced_usd` so a notional dollar can never
-    /// reach the real-spend channel.
+    /// Kept strictly apart from `priced_usd`, so a managed login's dollar can
+    /// never reach `cost_usd`.
     equivalent_usd: f64,
     any_equivalent: bool,
     /// A subscription row named a dimension with no rate, so the summed
@@ -956,10 +973,11 @@ impl GroupAcc {
                 self.any_unpriced = true;
                 self.add_missing(&agg.key, missing);
             }
-            RowCost::Unpriced(missing) => {
+            RowCost::Unpriced(missing) | RowCost::Estimated(_, missing) => {
                 self.any_unpriced = true;
                 self.add_missing(&agg.key, missing);
             }
+            RowCost::NoUsage => {}
         }
     }
 

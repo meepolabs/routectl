@@ -79,6 +79,21 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `* at API prices` mark, as managed logins already did. Usage recorded by older versions can gain the mark. An
   opened Traffic row lists the dollars under "Cost by credential", with `-` for a credential whose requests have
   no price; a row served by configured credentials alone has no list.
+- **`cost_usd` in `/status/query` is now the estimate for requests served with a configured credential.** On every
+  group, the totals and every series bucket it equals
+  `credential_sources.configured_credential.estimated_cost_usd`. It is an estimate at API prices, not real
+  spending, and does not say who paid. It used to follow the provider's current config, so switching, renaming
+  or removing a provider moved past usage in or out of it, and usage of a client's own credential counted in
+  it. Usage of managed logins, of a client's own credential and of an unknown source is now never in it. Usage
+  that older versions recorded without a credential source, past subscription use included, reads as `unknown`:
+  it leaves this field and stays in the sum of `credential_sources` and in the dashboard's figure. A
+  subscription token pasted into the config is recorded like an API key, so it counts as a configured
+  credential. `cost_status` describes `cost_usd` alone: a set of client-provided requests can read `unpriced`
+  and still have an estimate in `credential_sources`. `equivalent_cost_usd` also follows the recorded
+  credential now, and still covers managed logins only. A request with no attempt and no usage no longer adds a
+  `$0` or makes a set `partial`. A script that wants the whole estimate should add up `credential_sources`. A
+  past estimate can still change when a provider name is pointed at another endpoint of the same kind; see
+  [Model prices](docs/CONFIGURATION.md#model-prices-modelsxpricing). Part of `/status/query` schema 7.
 - **Concurrent status reads no longer reverse the needs-attention list.** When two `/status` or
   `/status/attention` reads observe the daemon in one order and finish in the other, the older observation no
   longer rewrites the remembered history: an item is not marked recovered before it was first seen, and its

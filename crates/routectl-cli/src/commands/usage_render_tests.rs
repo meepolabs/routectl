@@ -453,7 +453,7 @@ fn cost_prices_summed_cache_read_not_peak() {
 
     // Act
     let total = find(&report, "total");
-    let cost = total.metrics.cost_usd.expect("priced cost present");
+    let cost = configured_usd(&total.metrics).expect("priced cost present");
 
     // Assert: cost is the SUM-based figure (268000 * rate / 1e6), strictly
     // greater than the peak-based figure (91000 * rate / 1e6). This MUST fail

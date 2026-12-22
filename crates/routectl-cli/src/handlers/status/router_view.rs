@@ -291,8 +291,8 @@ impl StatusRouterView {
     }
 
     /// Whether each configured account bills as a managed-OAuth
-    /// subscription, by the one predicate every cost surface uses, applied to
-    /// the entry the account is reported under.
+    /// subscription now, by the predicate the doctor pricing section uses,
+    /// applied to the entry the account is reported under.
     pub fn account_subscriptions(&self) -> BTreeMap<String, bool> {
         self.account_identities()
             .iter()

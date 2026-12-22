@@ -202,17 +202,17 @@ fn mixed_era_total_matches_the_hand_computed_oracle() {
     // Assert: the era-correct sum, and explicitly NEITHER single-kind figure a
     // current-config lookup would produce.
     assert_eq!(
-        row.metrics.cost_usd,
+        configured_usd(&row.metrics),
         Some(EXPECTED_ERA_CORRECT_USD),
         "each era must price by its own persisted kind"
     );
     assert_ne!(
-        row.metrics.cost_usd,
+        configured_usd(&row.metrics),
         Some(BOTH_ERAS_AS_GEMINI_USD),
         "pricing the subsumed era as gemini double-charges its reasoning"
     );
     assert_ne!(
-        row.metrics.cost_usd,
+        configured_usd(&row.metrics),
         Some(BOTH_ERAS_AS_SUBSUMED_USD),
         "pricing the gemini era as subsumed drops its disjoint reasoning"
     );
@@ -232,12 +232,12 @@ fn historical_totals_do_not_move_when_the_provider_kind_is_reconfigured() {
     // Assert: both agree with the oracle, so re-kinding a provider cannot
     // retroactively reprice history.
     assert_eq!(
-        find(&as_gemini, SHIFT_PROVIDER).metrics.cost_usd,
+        configured_usd(&find(&as_gemini, SHIFT_PROVIDER).metrics),
         Some(EXPECTED_ERA_CORRECT_USD),
         "config kind gemini"
     );
     assert_eq!(
-        find(&as_subsumed, SHIFT_PROVIDER).metrics.cost_usd,
+        configured_usd(&find(&as_subsumed, SHIFT_PROVIDER).metrics),
         Some(EXPECTED_ERA_CORRECT_USD),
         "config kind openai-compat"
     );
@@ -289,7 +289,8 @@ fn unknown_persisted_kind_with_reasoning_tokens_is_unpriced_not_guessed() {
         "an unknown-kind reasoning row must report as unpriced"
     );
     assert_eq!(
-        row.metrics.cost_usd, None,
+        configured_usd(&row.metrics),
+        None,
         "no cost may be asserted for a row whose reasoning structure is unknown"
     );
 }
@@ -314,7 +315,7 @@ fn unknown_persisted_kind_without_reasoning_tokens_still_prices() {
     let row = find(&report, SHIFT_PROVIDER);
 
     // input $3.00 + output $15.00, reasoning absent.
-    assert_eq!(row.metrics.cost_usd, Some(18.00));
+    assert_eq!(configured_usd(&row.metrics), Some(18.00));
     assert_eq!(row.metrics.cost_status, CostStatus::Priced);
 }
 
@@ -336,7 +337,7 @@ fn a_reported_zero_reasoning_count_on_an_unknown_kind_still_prices() {
     let report = era_report(&mut db, &config_shift_now_gemini());
     let row = find(&report, SHIFT_PROVIDER);
 
-    assert_eq!(row.metrics.cost_usd, Some(18.00));
+    assert_eq!(configured_usd(&row.metrics), Some(18.00));
     assert_eq!(row.metrics.cost_status, CostStatus::Priced);
 }
 
@@ -427,7 +428,8 @@ fn an_unrecognized_non_null_kind_with_reasoning_tokens_is_unpriced_not_subsumed(
         "an unrecognized kind carrying reasoning tokens must report as unpriced"
     );
     assert_eq!(
-        row.metrics.cost_usd, None,
+        configured_usd(&row.metrics),
+        None,
         "no cost may be asserted for an unrecognized reasoning structure"
     );
 }

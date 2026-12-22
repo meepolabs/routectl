@@ -121,24 +121,35 @@ fn summed_sources(sets: &[&Value]) -> Value {
         .into()
 }
 
+/// Assert that each cost field is its own source's estimate, null with no
+/// entry, on every set.
+fn assert_cost_fields_match_sources(sets: &[&Value], at: &str) {
+    for set in sets {
+        let estimate = |source: &str| &set["credential_sources"][source]["estimated_cost_usd"];
+        assert_eq!(&set["cost_usd"], estimate("configured_credential"), "{at}");
+        assert_eq!(
+            &set["equivalent_cost_usd"],
+            estimate("managed_login"),
+            "{at}"
+        );
+    }
+}
+
 fn source_entry(requests: i64, usd: Option<f64>) -> Value {
     serde_json::json!({"requests": requests, "estimated_cost_usd": usd})
 }
 
 #[tokio::test]
 async fn one_provider_name_reports_each_sources_dollars_on_every_metric_set() {
-    // Arrange: the current credential decides which cost field a row's dollars
-    // reach, so the same rows are read under both.
+    // Arrange: the same rows are read under each credential the provider could
+    // hold now.
     let expected = serde_json::json!({
         "managed_login": source_entry(4, Some(4.0)),
         "configured_credential": source_entry(4, Some(8.0)),
         "client_provided": source_entry(4, Some(16.0)),
         "unknown": source_entry(4, Some(32.0)),
     });
-    for (credential, cost_field) in [
-        ("env://ROUTECTL_QUERY_KEY_TEST", "cost_usd"),
-        ("oauth://anthropic#work", "equivalent_cost_usd"),
-    ] {
+    for credential in ["env://ROUTECTL_QUERY_KEY_TEST", "oauth://anthropic#work"] {
         for group_by in ["provider", "model", "alias", "seat"] {
             let dir = TempDir::new().unwrap();
             let path = dir.path().join("usage.db");
@@ -154,15 +165,19 @@ async fn one_provider_name_reports_each_sources_dollars_on_every_metric_set() {
             assert_eq!(json["schema_version"], 7, "{json}");
             let data = &json["data"];
             let at = format!("{credential} by {group_by}: {json}");
-            assert_eq!(data["totals"][cost_field], 60.0, "{at}");
+            assert_eq!(data["totals"]["cost_usd"], 8.0, "{at}");
+            assert_eq!(data["totals"]["equivalent_cost_usd"], 4.0, "{at}");
             assert_eq!(data["totals"]["requests"], 17, "{at}");
             assert_eq!(data["totals"]["credential_sources"], expected, "{at}");
             let groups = data["groups"].as_array().expect("groups");
             let sets: Vec<&Value> = groups.iter().map(|group| &group["metrics"]).collect();
             assert_eq!(summed_sources(&sets), expected, "{at}");
+            assert_cost_fields_match_sources(&sets, &at);
+            assert_cost_fields_match_sources(&[&data["totals"]], &at);
             let buckets = data["series"]["buckets"].as_array().expect("buckets");
             let sets: Vec<&Value> = buckets.iter().map(|bucket| &bucket["metrics"]).collect();
             assert_eq!(summed_sources(&sets), expected, "{at}");
+            assert_cost_fields_match_sources(&sets, &at);
             let idle = sets
                 .iter()
                 .find(|set| set["requests"] == 0)
@@ -196,5 +211,11 @@ async fn a_bad_lifetime_split_withholds_only_its_own_sources_dollars() {
         &json["data"]["totals"],
     ] {
         assert_eq!(metrics["credential_sources"], expected, "{json}");
+        assert_eq!(metrics["cost_usd"], 8.0, "{json}");
+        assert_eq!(
+            metrics["missing_price_dimensions"],
+            serde_json::json!(["cache write (unknown lifetime)"]),
+            "{json}"
+        );
     }
 }

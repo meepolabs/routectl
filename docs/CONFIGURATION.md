@@ -3345,7 +3345,7 @@ columns (`input_tokens`, `output_tokens`, `reasoning_tokens`,
 consumes no tokens. `session_id` stays NULL too: unlike an inference
 row, a count row never records the client's session id. These rows are left out of every inference reader
 (the `routectl usage` aggregates and cost, `/status/usage` totals and
-groups), so counting traffic never inflates request totals or spend;
+groups), so counting traffic never inflates request totals or cost;
 the per-window observation totals include them. A body that fails to
 parse writes no row.
 
@@ -4795,7 +4795,7 @@ credential was used, not who paid. The amounts are the `credential_sources` of
 `/status/query`, and the cell never adds them together:
 
 - `$X.XX`: the estimate for requests sent with a configured credential, such
-  as an API key or a cloud identity. `n/a` in its place means that there is no
+  as an API key, a cloud identity or a pasted subscription token. `n/a` in its place means that there is no
   such estimate: no request in the row used one, or none of them had a price.
 - `sub ~$X.XX`: the same estimate for requests sent with a login routectl
   manages. The **quota line** under the table shows how much of that account's
@@ -5367,13 +5367,44 @@ touching the ledger. A client that disconnects mid-read stops its read, so the
 next query does not wait out the abandoned one. The other `/status` panels do
 not share this limit and keep answering while a query reads.
 
-Every metric set (groups, totals, and each series bucket) carries both cost
-channels side by side: `cost_usd` is real spend under `cost_status`, and
-`equivalent_cost_usd` is the API-equivalent value of the set's subscription
-rows under `equivalent_status`. Both are `null` rather than `0` when nothing
-contributed, and neither is ever folded into the other.
+Every metric set (groups, totals, and each series bucket) carries two cost
+fields side by side, each with its own status. Both are estimates at API
+prices, both follow the credential recorded with each request, and neither is
+ever folded into the other. Both are `null` rather than `0` when nothing
+contributed.
 
-`equivalent_status` is one of three tokens. `none` means the set holds no
+`cost_usd` is the estimate for requests served with a configured credential:
+an API key, a cloud identity, or a subscription token pasted into the config,
+which is recorded like a key. It is not real spending and does not say who
+paid. It never includes usage of a managed login, of the client's own
+credential, or of an unknown source. On every metric set it equals
+`credential_sources.configured_credential.estimated_cost_usd` (below), and is
+`null` when that entry is absent. Before schema 7 it followed the provider's
+current config instead, so changing a provider's credential moved its past
+usage in or out. Usage that older versions recorded without a credential
+source, past subscription use included, reads as `unknown`: it is not in this
+field, and it stays in the sum of `credential_sources`. Changing a provider's
+credential, or renaming or removing the provider, moves no past request in or
+out of `cost_usd`. Its amount can still change with the prices, or when the
+name comes to mean another endpoint of the same kind: see the limits under
+[Model prices](#model-prices-modelsxpricing).
+
+`cost_status` describes `cost_usd` alone, over the requests that have a
+credential source:
+
+- `priced`: every request used a configured credential and had a price for
+  everything it used.
+- `subscription`: every request used a managed login. `cost_usd` is `null`.
+- `partial`: the set mixes requests that belong in `cost_usd` with others, or
+  has some with no price or a price for only part of their usage. `cost_usd`
+  leaves those out, and can be `null`.
+- `unpriced`: nothing is in `cost_usd`, and no request used a managed login.
+  This does not mean that there is no estimate: a set of client-provided
+  requests alone reads `unpriced` and has its estimate in
+  `credential_sources`.
+
+`equivalent_cost_usd` is the same estimate for the set's subscription
+requests, the ones served with a managed login. `equivalent_status` is one of three tokens. `none` means the set holds no
 subscription requests. `complete` means every subscription request was
 valued at a price for every dimension it used, so `equivalent_cost_usd` is
 the whole value. `partial` means at least one subscription request used a
@@ -5394,7 +5425,7 @@ with, as recorded with the request and never read from the current config:
 
 - `managed_login`: a login routectl manages.
 - `configured_credential`: a credential from the provider's config, such as an
-  API key or a cloud identity.
+  API key, a cloud identity or a pasted subscription token.
 - `client_provided`: the client's own credential, forwarded.
 - `unknown`: the request does not record enough to tell, as for requests
   recorded by older versions.
@@ -5402,8 +5433,8 @@ with, as recorded with the request and never read from the current config:
 Each entry is `{requests, estimated_cost_usd}`. The source says which
 credential was used, not who paid. The amounts of a set add up to every dollar
 priced for it, each counted once, so their sum is the set's whole estimate.
-Never add `cost_usd` or `equivalent_cost_usd` to it: those hold the same
-dollars. `estimated_cost_usd` is `null`, never `0`, when nothing of that source
+Never add `cost_usd` or `equivalent_cost_usd` to it: those repeat two of its
+amounts. `estimated_cost_usd` is `null`, never `0`, when nothing of that source
 was priced or the sum is too large to represent; a price of zero is `0`. It
 leaves out usage with no price, which `missing_prices` names. An entry is
 present only when the set has a request of that source, and the object is `{}`
@@ -5469,8 +5500,8 @@ reported a cache read or a server-tool map, a reported zero included) and
 `client_disconnect_pre_dispatch` (client hangups before a model was served).
 
 Every metric set also carries `missing_price_dimensions`, a sorted list of
-the dimensions its requests used that had no price: the reason `cost_usd`
-or `equivalent_cost_usd` is absent or covers only part of the set. It is
+the dimensions its requests used that had no price, whichever credential
+served them: the reason an estimate is absent or leaves usage out. It is
 `[]` when every used dimension was priced. The names are the ones
 `routectl doctor` uses: `input`, `output`, `cache read` and
 `cache write <duration>` (for example `cache write 30m`). Reasoning tokens

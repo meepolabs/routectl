@@ -440,7 +440,7 @@ fn a_resolved_subscription_equivalent_never_reaches_the_priced_channel() {
     )
     .expect("query");
 
-    // Assert: the equivalent lands in its own field; real spend stays absent
+    // Assert: the equivalent lands in its own field; `cost_usd` stays absent
     // and the status vocabulary is untouched by the payload.
     let m = &group(&result, "m1").metrics;
     assert_eq!(m.cost_status, CostStatus::Subscription);
@@ -547,7 +547,7 @@ fn an_overflowed_priced_sum_degrades_without_touching_the_equivalent_channel() {
 }
 
 #[test]
-fn a_mixed_group_keeps_real_spend_and_notional_value_in_separate_fields() {
+fn a_mixed_group_keeps_cost_and_equivalent_in_separate_fields() {
     // Arrange: one priced API row, one subscription row whose equivalent
     // resolved, one subscription row whose equivalent did not.
     let (_dir, mut db) = open_db();

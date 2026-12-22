@@ -891,7 +891,7 @@ fn exit_catalog_removed() -> ! {
 /// `usage` uses it too: it reads history and must render it even when the
 /// config carries a semantic error the validators would reject -- a report
 /// that refuses to run because some unrelated provider block is invalid
-/// tells the operator nothing about their spend.
+/// tells the operator nothing about their usage.
 fn load_config_unvalidated(
     explicit: Option<&std::path::Path>,
 ) -> Result<routectl_router::Config, Box<dyn std::error::Error>> {

@@ -272,7 +272,7 @@ fn reasons_other_than_a_missing_rate_name_their_own_labels() {
 
 #[test]
 fn a_row_with_no_provider_names_nothing() {
-    // Arrange: a pre-dispatch row records no provider.
+    // Arrange: a row with usage and no provider, so its source is unknown.
     let (_dir, _path, db) = temp_db();
     db.conn()
         .execute(
@@ -290,5 +290,5 @@ fn a_row_with_no_provider_names_nothing() {
     let verdict = cost_for_row(&Config::default(), &no_prices(), &rows[0]);
 
     // Assert
-    assert_eq!(verdict, RowCost::Unpriced(Vec::new()));
+    assert_eq!(verdict, RowCost::Estimated(None, Vec::new()));
 }

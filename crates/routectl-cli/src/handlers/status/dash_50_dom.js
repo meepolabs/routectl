@@ -874,7 +874,7 @@
     return p.v + p.u;
   }
 
-  // A dollar amount at a precision that cannot hide a real cost: cents at a
+  // A dollar amount at a precision that never rounds a small one away: cents at a
   // dollar and above, tenths of a cent below it. An amount that is not a
   // number is unknown, and reads as absent, never as a zero.
   function money(v) {

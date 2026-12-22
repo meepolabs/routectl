@@ -91,9 +91,9 @@ fn seed_filter_rows(path: &Path) {
                  requested_model, alias, model, provider, upstream, stream, outcome, \
                  latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
                  input_tokens, output_tokens, resolved_class, cache_write_tokens, \
-                 cache_write_lifetimes) \
+                 cache_write_lifetimes, operation) \
                  VALUES (?1, ?1, ?2, 'anthropic', ?3, 'a', ?4, ?5, 'u', 0, ?6, \
-                 ?7, 0, 0, 1, 0, 100, 20, ?8, ?9, ?10)",
+                 ?7, 0, 0, 1, 0, 100, 20, ?8, ?9, ?10, 'inference')",
                 rusqlite::params![
                     now,
                     row.request_id,
