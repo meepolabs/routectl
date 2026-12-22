@@ -104,7 +104,10 @@ use super::{Panel, StatusState, now_utc_rfc3339, run_blocking_panel};
 ///
 /// At 7 `fallback_served` counts only requests that succeeded at a later chain
 /// position; it used to count every request recorded there, whatever its
-/// outcome.
+/// outcome. `cache_hit_pct` is decided per request: its base is the prompt of
+/// the requests that reported a cache read. It used to be decided per set of
+/// requests sharing a model, provider, upstream, alias, provider kind and seat,
+/// so one report brought in the prompt of every request in the set.
 pub const SCHEMA_VERSION: u32 = 7;
 
 /// The one method this route answers. Not expressible as an axum

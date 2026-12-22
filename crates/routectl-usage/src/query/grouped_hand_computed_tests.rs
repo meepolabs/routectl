@@ -112,9 +112,9 @@ fn hand_computed_fixture_matches_every_derived_metric() {
     // reported nothing. (1000 + 3000 + 2600) / 3 = 2200; peak = 3000.
     assert_eq!(m.ctx_avg, Some(2200));
     assert_eq!(m.ctx_peak, Some(3000));
-    // cache-hit: only u2's fine row (r3, r4) reports a cache read. Its prompt
-    // total = 2000 input + 500 read + 100 write = 2600, so the share is
-    // 500/2600; u1's fine row reports none and stays out of both sides.
+    // cache-hit: only r3 reports a cache read. Its prompt = 2000 input + 500
+    // read + 100 write = 2600, so the share is 500/2600; the other requests
+    // report none and stay out of both sides.
     assert_close(m.cache_hit_pct, 500.0 / 2600.0 * 100.0);
     // cost: u1's fine row summed 4000 input tokens -> $4.00; u2 is unpriced, so
     // the group is partial and reports the priced subtotal only.

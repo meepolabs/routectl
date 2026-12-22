@@ -4836,9 +4836,10 @@ with no per-lifetime split, and the split on the opening event covers
 only the writes made before the tool ran, so the row records that split
 and leaves the rest of the total with an unknown lifetime.
 
-A footer reports the window's cache-hit-rate
-(`cache_read / (cache_read + input)`) and error count, then one `walk:`
-line with the window's dispatch walk counts summed over its request rows:
+A footer reports the window's cache-hit rate, `cache_read / (cache_read +
+input)` over the requests that reported a cache read, then the client
+disconnects and the cancelled requests, then one `walk:` line with the
+window's dispatch walk counts summed over its request rows:
 `request-caused failures` (failed attempts the request itself caused) and
 the targets passed over by an `excluded endpoint`, `model`, `target` or
 `probe-run` exclusion. A row recorded before usage schema 20 adds 0. When
@@ -5363,13 +5364,10 @@ requests can make the set `partial`: a missing price on any other request
 The groups and `totals` are priced over the whole window, and are the same
 whether or not a `bucket` series was requested. Each series bucket is priced
 and derived over its own requests alone. The counts of the buckets (requests,
-tokens, errors) sum to `totals`, but their costs and cache-hit shares need
-not. A cache write with no recorded lifetime is never priced, so the window
-holds only the priced part of its requests' cost and reads `partial`, while
-a bucket that holds none of that write prices the same requests' share in
-full; and a set of requests sharing the keys listed
-under `cache_hit_pct` below counts toward a bucket's hit share only when it
-reported cache reads in that bucket.
+tokens, errors) sum to `totals`, but their costs need not. A cache write with
+no recorded lifetime is never priced, so the window holds only the priced
+part of its requests' cost and reads `partial`, while a bucket that holds
+none of that write prices the same requests' share in full.
 
 Every metric set also carries `cache_write_tokens`, the cache-write tokens
 of every lifetime summed over both ledger eras, and `cache_write_present`,
@@ -5407,11 +5405,13 @@ tokens. `ctx_avg` and `ctx_peak` are the mean and the largest per-request
 prompt: fresh input plus cache read plus cache write, over requests that
 reported any of the three. `cache_hit_pct` is the share of prompt tokens
 served from cache, weighted by tokens, the same rule as the `routectl usage`
-hit rate. It is decided per group of requests that share a model, provider,
-upstream, alias, provider kind and seat: when at least one request in such a
-group reported cache reads, every prompt token of the whole group counts,
-including requests that reported none; a group with no cache-reporting
-request is left out. Each set
+hit rate. It is decided per request: a request that reported a cache read
+counts with its whole prompt (fresh input plus cache read plus cache write),
+a reported zero included, and a request that reported none is left out of
+both sides. It is null when no request reported one, or when those that did
+have no prompt tokens. Before schema 7 it was decided per group of requests
+that share a model, provider, upstream, alias, provider kind and seat, and
+one report brought in the prompt of the whole group. Each set
 also counts `cache_read_present` and `server_tool_present` (requests that
 reported a cache read or a server-tool map, a reported zero included) and
 `client_disconnect_pre_dispatch` (client hangups before a model was served).

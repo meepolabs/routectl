@@ -114,10 +114,9 @@ fn hand_computed_series_matches_the_edge_buckets_metrics_and_costs() {
     // the MAX of the same population.
     assert_eq!(first.ttft_avg_ms, Some(300));
     assert_eq!(first.ttft_max_ms, Some(400));
-    // b1 and b2 share one fine row, and b1 reports a cache read, so the whole
-    // fine row counts: 500 read over 1000 + 3000 input + 500 read + 100
-    // write_5m = 4600.
-    assert_close(first.cache_hit_pct, 500.0 / 4600.0 * 100.0);
+    // Only b1 reports a cache read, so only its prompt is the base: 1000 input
+    // + 500 read + 100 write_5m = 1600.
+    assert_close(first.cache_hit_pct, 500.0 / 1600.0 * 100.0);
     // Cost: b1 and b2 share the
     // (model, provider, upstream, alias, provider_kind, bucket) grain, so they
     // price as ONE fine row of 1000 + 3000 = 4000 input tokens
@@ -159,13 +158,13 @@ fn hand_computed_series_matches_the_edge_buckets_metrics_and_costs() {
 
     // The window totals fold the same three fine rows: 4 requests, ttft
     // (200 + 400 + 100) / 3 = 233 (integer), cache-hit (500 + 300) read over
-    // 4600 + 2500 prompt, and $4.00 + $2.00 = $6.00 priced beside one
+    // 1600 + 2500 prompt, and $4.00 + $2.00 = $6.00 priced beside one
     // unpriced row.
     let t = &result.totals;
     assert_eq!(t.requests, 4);
     assert_eq!(t.ttft_avg_ms, Some(233));
     assert_eq!(t.ttft_max_ms, Some(400));
-    assert_close(t.cache_hit_pct, 800.0 / 7100.0 * 100.0);
+    assert_close(t.cache_hit_pct, 800.0 / 4100.0 * 100.0);
     assert_eq!(t.cost_status, CostStatus::Partial);
     assert_close(t.cost_usd, 6.0);
 }

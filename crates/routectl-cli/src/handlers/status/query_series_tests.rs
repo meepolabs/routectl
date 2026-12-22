@@ -69,6 +69,73 @@ fn a_bucket_token_returns_a_series_at_the_resolved_width() {
     assert_eq!(json["data"]["totals"]["requests"], 2);
 }
 
+#[test]
+fn the_response_shares_cache_hits_over_the_requests_that_reported_a_read() {
+    // Arrange: 500 tokens with no cache report, 100 with a reported zero and
+    // 300 beside 600 read, each in its own bucket. The same day is read as one
+    // slice; an all-time window over three weeks of rows is read as several.
+    const HOUR_MS: i64 = 3_600_000;
+    let hit_alone = 600.0 * 100.0 / 900.0;
+    let utc = crate::local_time::LocalZone::utc();
+    let now = fixed_now();
+    let now_ms = crate::local_time::unix_ms(now);
+    for (window, bucket, step_ms) in [("today", "hour", HOUR_MS), ("all", "day", 240 * HOUR_MS)] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("usage.db");
+        seed_ledger(&path, &[now_ms - 2 * step_ms, now_ms - step_ms, now_ms]);
+        let db = open(&path).expect("open ledger");
+        for (id, input, read) in [
+            ("r0", 500, None),
+            ("r1", 100, Some(0)),
+            ("r2", 300, Some(600)),
+        ] {
+            db.conn()
+                .execute(
+                    "UPDATE requests SET input_tokens = ?2, cache_read = ?3 WHERE request_id = ?1",
+                    rusqlite::params![id, input, read],
+                )
+                .expect("set the row's prompt");
+        }
+        let body = format!(r#"{{"window":"{window}","group_by":"model","bucket":"{bucket}"}}"#);
+        let (spec, unit) = spec_from_body(body.as_bytes(), &utc, now).expect("in vocabulary");
+        let pricer = state_with_ledger(path.clone()).pricer().pin();
+
+        // Act
+        let panel = build_panel(
+            &path,
+            spec,
+            unit,
+            &pricer,
+            crate::handlers::status::utc_rfc3339(now_ms),
+            &utc,
+            now,
+            &ReadLimit::from(far_deadline()),
+        );
+        let json = serde_json::to_value(&panel).expect("the panel renders");
+
+        // Assert
+        assert!(json["unavailable"].is_null(), "{window}: {json}");
+        let group = &group_by_label(&json, "m")["metrics"];
+        for metrics in [group, &json["data"]["totals"]] {
+            assert_eq!(metrics["requests"], 3, "{window}");
+            assert_eq!(metrics["cache_hit_pct"], 60.0, "{window}");
+        }
+        let shares: Vec<&Value> = json["data"]["series"]["buckets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| &b["metrics"])
+            .filter(|m| m["requests"] == 1)
+            .map(|m| &m["cache_hit_pct"])
+            .collect();
+        assert_eq!(
+            shares,
+            [&Value::Null, &json!(0.0), &json!(hit_alone)],
+            "{window}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_trailing_window_series_anchors_its_grid_at_the_window_start() {

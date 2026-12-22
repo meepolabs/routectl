@@ -380,7 +380,8 @@ pub struct QueryMetrics {
     pub ctx_peak: Option<i64>,
     /// Share of prompt tokens served from cache, percent, token-weighted:
     /// summed cache reads over summed input + cache read + cache write, both
-    /// taken over the fine rows that report cache reads. Absent when that
+    /// taken over the requests that reported a cache read. A reported zero adds
+    /// its prompt; a request with no report adds nothing. Absent when that
     /// prompt total is zero.
     pub cache_hit_pct: Option<f64>,
     /// Dollar cost, per [`CostStatus`]. Absent whenever no priced row
@@ -463,10 +464,8 @@ pub struct QueryResult {
     ///
     /// A bucket's figures are priced and derived over that bucket's rows
     /// alone. The additive counts of the buckets sum to the totals, but the
-    /// costs and the cache-hit share need not: a fine row unpriced over the
-    /// window (a cache write of unknown lifetime) can be priced in the buckets
-    /// that hold none of it, and a row counts toward the hit share in a bucket
-    /// only when it reported cache reads there.
+    /// costs need not: a fine row unpriced over the window (a cache write of
+    /// unknown lifetime) can be priced in the buckets that hold none of it.
     pub series: Option<QuerySeries>,
 }
 
@@ -597,9 +596,9 @@ type Folded = (BTreeMap<String, GroupAcc>, BTreeMap<i64, GroupAcc>);
 ///
 /// A bucket is priced from its own fine rows. The groups are priced from the
 /// same fine rows merged across their buckets first, so a group's figures are
-/// the whole window's whether or not a series was requested: a row's price and
-/// its cache-hit eligibility depend on what it holds over the span it is
-/// priced over, not on the sum of its slices.
+/// the whole window's whether or not a series was requested: a row's price
+/// depends on what it holds over the span it is priced over, not on the sum of
+/// its slices.
 ///
 /// A row whose bucket index falls outside the grid is refused before it
 /// reaches EITHER accumulator: [`densify`] emits only `0..count`, so counting
@@ -766,8 +765,7 @@ struct GroupAcc {
     ctx_count: i64,
     gen_output_tokens: i64,
     gen_window_ms: i64,
-    cache_hit_num: i64,
-    cache_hit_den: i64,
+    cache_hit_base: i64,
     priced_usd: f64,
     any_priced: bool,
     /// Summed API-equivalent value of the subscription rows that resolved one.
@@ -845,12 +843,7 @@ impl GroupAcc {
         self.ctx_count += fine.ctx_count;
         self.gen_output_tokens += agg.gen_output_tokens;
         self.gen_window_ms += agg.gen_window_ms;
-        // The CLI footer's rule: a fine row counts toward the hit share only
-        // when it reports cache reads, and then with its whole prompt.
-        if agg.cache_read_present > 0 {
-            self.cache_hit_num += agg.cache_read_billed;
-            self.cache_hit_den += agg.input_tokens + agg.cache_read_billed + agg.cache_write_tokens;
-        }
+        self.cache_hit_base += fine.cache_hit_base;
         match cost {
             RowCost::Subscription(equivalent, missing) => {
                 self.any_subscription = true;
@@ -934,8 +927,7 @@ impl GroupAcc {
         self.ctx_count += other.ctx_count;
         self.gen_output_tokens += other.gen_output_tokens;
         self.gen_window_ms += other.gen_window_ms;
-        self.cache_hit_num += other.cache_hit_num;
-        self.cache_hit_den += other.cache_hit_den;
+        self.cache_hit_base += other.cache_hit_base;
         self.priced_usd += other.priced_usd;
         self.any_priced |= other.any_priced;
         self.equivalent_usd += other.equivalent_usd;
@@ -993,7 +985,7 @@ impl GroupAcc {
             throughput_tok_s: ratio(self.gen_output_tokens as f64 * 1000.0, self.gen_window_ms),
             ctx_avg: mean_i64(self.ctx_sum, self.ctx_count),
             ctx_peak: self.ctx_max,
-            cache_hit_pct: ratio(self.cache_hit_num as f64 * 100.0, self.cache_hit_den),
+            cache_hit_pct: ratio(self.cache_read_billed as f64 * 100.0, self.cache_hit_base),
             cost_usd,
             equivalent_cost_usd,
             equivalent_status,

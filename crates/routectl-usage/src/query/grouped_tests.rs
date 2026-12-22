@@ -722,3 +722,4 @@ include!("grouped_models_tests.rs");
 include!("grouped_unpriced_tests.rs");
 include!("grouped_priced_part_tests.rs");
 include!("grouped_outcome_figures_tests.rs");
+include!("grouped_cache_share_tests.rs");

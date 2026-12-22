@@ -1193,7 +1193,8 @@ fn hit_pct_cell(cache_hit_pct: Option<f64>) -> String {
 /// Displayed `input`: all prompt tokens NOT served from cache, i.e. fresh
 /// input plus the cache-write total of both ledger eras. Applied uniformly to
 /// every provider (a row reporting no write adds 0). With
-/// `cache_read_billed`, this reconciles with the `cache_hit_pct` denominator.
+/// `cache_read_billed` it is the whole prompt of every request, while the
+/// `cache_hit_pct` denominator holds only those that reported a cache read.
 /// NOT the cost basis -- cost prices the disjoint stored buckets separately.
 const fn display_input(metrics: &QueryMetrics) -> i64 {
     metrics.input_tokens + metrics.cache_write_tokens

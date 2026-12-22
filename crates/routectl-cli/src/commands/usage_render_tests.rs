@@ -485,8 +485,8 @@ fn detail_ctx_columns_show_the_whole_per_request_prompt() {
     // ctx_peak = 97_000 -> "97K"; ctx_avg = 186_000 / 2 = 93_000 -> "93K".
     // The cached-read size alone would read 91K and 89.5K.
     let (_dir, _path, mut db) = temp_db();
-    insert_prompt_row(&db, "p1", "up-paid", 1_000, Some(88_000), None);
-    insert_prompt_row(&db, "p2", "up-paid", 2_000, Some(91_000), Some(4_000));
+    insert_prompt_row(&db, "p1", "m", "up-paid", 1_000, Some(88_000), None);
+    insert_prompt_row(&db, "p2", "m", "up-paid", 2_000, Some(91_000), Some(4_000));
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Model), true);
 
     // Act
@@ -615,14 +615,9 @@ fn render_footer_cache_hit_rate_is_token_weighted_over_reporting_rows() {
     // input 100. num = 900 + 0 = 900; den = (100+900) + (100+0) = 1100;
     // 900/1100 = 0.81818 -> "82%".
     let (_dir, _path, mut db) = temp_db();
-    // Group A "ga": a stream row carries the cache_read billed volume (900); a
-    // paid row carries the fresh input (100). Both share (model, provider,
-    // upstream, alias) so they roll into one aggregate group.
-    insert_stream_row(&db, "ga_s", 1000, "ga", 100, 600, Some(5), None, Some(900));
-    paid_model_row(&db, "ga_i", "ga", "ok", 100, 0);
-    // Group B "gb": cache_read reported as 0 (present), input 100.
-    insert_stream_row(&db, "gb_s", 1100, "gb", 100, 600, Some(5), None, Some(0));
-    paid_model_row(&db, "gb_i", "gb", "ok", 100, 0);
+    insert_prompt_row(&db, "ga", "ga", "up-paid", 100, Some(900), None);
+    // Group B's cache_read is reported as 0 (present).
+    insert_prompt_row(&db, "gb", "gb", "up-paid", 100, Some(0), None);
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Model), false);
 
     // Act
@@ -688,21 +683,8 @@ fn per_group_cache_hit_matches_footer_in_mixed_provider_group() {
     // ALL rows in the group: 900/(600+900) = 60.0%, showing a diluted per-group
     // rate beside the footer's correct one in the same report.
     let (_dir, _path, mut db) = temp_db();
-    // Reporting aggregate (model "rep"): a stream row carries the billed
-    // cache-read volume (900); a paid row carries the fresh input (100). Both
-    // share (provider "paid", upstream "up-paid", alias "al").
-    insert_stream_row(
-        &db,
-        "rep_s",
-        1000,
-        "rep",
-        100,
-        600,
-        Some(5),
-        None,
-        Some(900),
-    );
-    paid_model_row(&db, "rep_i", "rep", "ok", 100, 0);
+    // Reporting aggregate (model "rep"): cache_read 900, input 100.
+    insert_prompt_row(&db, "rep", "rep", "up-paid", 100, Some(900), None);
     // Non-reporting aggregate (model "norep"): input 500, NULL cache_read.
     paid_model_row(&db, "norep_i", "norep", "ok", 500, 0);
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Alias), false);
@@ -754,15 +736,14 @@ fn non_reporting_only_group_renders_no_data_marker() {
 #[test]
 fn render_footer_not_equal_to_old_peak_based_value() {
     // Arrange: a regression guard for the footer-formula rewrite. The OLD footer
-    // was a per-group mean of peak/(peak+input). For ONE group with two stream
-    // rows (cache_read snapshots 100 then 900) plus input 100, the old value used
+    // was a per-group mean of peak/(peak+input). For ONE group with two rows
+    // (cache_read 100 then 900), the first with input 100, the old value used
     // the PEAK (900): 900/(900+100) = 0.90 -> "90%". The NEW token-weighted
     // value sums the billed cache-read flow (100+900=1000): 1000/(100+1000) =
     // 0.90909 -> "91%". These differ, proving the footer no longer uses peak.
     let (_dir, _path, mut db) = temp_db();
-    insert_stream_row(&db, "pk1", 1000, "pk", 100, 600, Some(5), None, Some(100));
-    insert_stream_row(&db, "pk2", 1100, "pk", 100, 600, Some(5), None, Some(900));
-    paid_model_row(&db, "pk_i", "pk", "ok", 100, 0);
+    insert_prompt_row(&db, "pk1", "pk", "up-paid", 100, Some(100), None);
+    insert_prompt_row(&db, "pk2", "pk", "up-paid", 0, Some(900), None);
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Model), false);
 
     // Act
@@ -892,8 +873,8 @@ fn render_footer_client_disconnect_excluded_from_error_column() {
 
 #[test]
 fn render_hit_pct_column_is_token_weighted_over_billed_not_peak() {
-    // Arrange: one model group with two stream rows carrying a CLIMBING cache_read
-    // snapshot (100 then 900) plus a paid row with fresh input 100. The hit%
+    // Arrange: one model group with two rows carrying a CLIMBING cache_read
+    // snapshot (100 then 900), the first with fresh input 100. The hit%
     // column is token-weighted over the BILLED (summed) cache-read volume:
     //   billed = 100 + 900 = 1000; input = 100; cache_write = 0
     //   hit% = 1000 / (100 + 1000) = 0.90909 -> "91%"
@@ -901,9 +882,8 @@ fn render_hit_pct_column_is_token_weighted_over_billed_not_peak() {
     // (900 / (100 + 900)). The group's own per-row cell must show the billed
     // figure, proving SUM not peak.
     let (_dir, _path, mut db) = temp_db();
-    insert_stream_row(&db, "hp1", 1000, "hp", 100, 600, Some(5), None, Some(100));
-    insert_stream_row(&db, "hp2", 1100, "hp", 100, 600, Some(5), None, Some(900));
-    paid_model_row(&db, "hp_i", "hp", "ok", 100, 0);
+    insert_prompt_row(&db, "hp1", "hp", "up-paid", 100, Some(100), None);
+    insert_prompt_row(&db, "hp2", "hp", "up-paid", 0, Some(900), None);
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Model), false);
 
     // Act
@@ -964,18 +944,7 @@ fn render_total_row_hit_pct_mirrors_footer_in_mixed_window() {
     // non-reporting input: 900 / (100 + 900 + 1000) = 900/2000 = 45%. The
     // total must read 90%, never 45%.
     let (_dir, _path, mut db) = temp_db();
-    insert_stream_row(
-        &db,
-        "rep_s",
-        1000,
-        "rep",
-        100,
-        600,
-        Some(5),
-        None,
-        Some(900),
-    );
-    paid_model_row(&db, "rep_i", "rep", "ok", 100, 0);
+    insert_prompt_row(&db, "rep", "rep", "up-paid", 100, Some(900), None);
     paid_model_row(&db, "norep_i", "norep", "ok", 1000, 0);
     let report = report_all(&mut db, &cost_config(), Some(GroupDim::Model), false);
 

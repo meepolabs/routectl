@@ -533,6 +533,7 @@ fn merge_fine(into: &mut FineRow, from: FineRow) {
         ctx_sum,
         ctx_count,
         fallback_served,
+        cache_hit_base,
     } = from;
     merge_agg(&mut into.agg, agg);
     into.ttfb_max = max_opt(into.ttfb_max, ttfb_max);
@@ -544,6 +545,7 @@ fn merge_fine(into: &mut FineRow, from: FineRow) {
     into.ctx_sum += ctx_sum;
     into.ctx_count += ctx_count;
     into.fallback_served += fallback_served;
+    into.cache_hit_base += cache_hit_base;
 }
 
 /// The [`AggRow`] half of [`merge_fine`]. The mean is re-derived after the

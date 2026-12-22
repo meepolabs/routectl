@@ -17,6 +17,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   including those that failed, were cancelled or whose client left. They now count a request only when a
   later entry answered it successfully. The share is still of all requests, and reads `-` when there are
   none. The `/status/query` `schema_version` is now 7.
+- **The cache-hit rate counts only the requests that reported a cache read.** `hit%` and the `cache hit` line in
+  `routectl usage`, `cache_hit_pct` in `/status/query` and the dashboard's Cache hit figures used to take in
+  the prompt of every request that shared a model, provider, upstream, alias, provider kind and seat with one
+  that reported a read. Each request now decides for itself: one with no report is left out, and one that
+  reported zero adds its prompt. The rate can read higher than before where some replies carry no cache
+  figure. Part of `/status/query` schema 7.
 - **Capability displays say how strong each learned fact is and what it does.** The Models pane and the
   `routectl doctor` grid read a learned capability by its evidence: `Suspected (1 observation)` and
   `Possibly ignored` (each with a visible note that routing is unaffected), `Refused` and `Verified`; a beta

@@ -174,9 +174,10 @@ macro_rules! ctx_reported {
 }
 
 /// The `/status/query` SELECT clause: [`AGG_SQL`]'s base columns at the SAME
-/// fine grain, plus the nine expressions the derived display metrics need.
-/// Throughput and the cache-hit share need no extra column: both are ratios of
-/// base-column sums the fold already holds.
+/// fine grain, plus the ten expressions the derived display metrics need.
+/// Throughput needs no extra column: it is a ratio of base-column sums the fold
+/// already holds. The cache-hit share needs its base summed here, because only
+/// a single row can say whether its prompt belongs to it.
 ///
 /// A macro rather than a `const` for the same reason [`agg_base_columns`] is:
 /// both [`QUERY_AGG_SQL`] and [`SERIES_AGG_SQL`] assemble it with `concat!` at
@@ -218,7 +219,10 @@ macro_rules! query_agg_select {
             ctx_reported!(),
             " THEN 1 ELSE 0 END), 0)                            AS ctx_count,
     COALESCE(SUM(CASE WHEN outcome = 'ok' AND fallback_count > 0
-        THEN 1 ELSE 0 END), 0)                          AS fallback_served"
+        THEN 1 ELSE 0 END), 0)                          AS fallback_served,
+    COALESCE(SUM(CASE WHEN cache_read IS NOT NULL THEN ",
+            ctx_total!(),
+            " END), 0)                                          AS cache_hit_base"
         )
     };
 }
@@ -304,6 +308,10 @@ pub(super) struct FineRow {
     /// positions. The position does not say that an earlier target was dialed
     /// or failed: a target passed over without a dial moves it too.
     pub fallback_served: i64,
+    /// Summed whole prompt (fresh input + cache read + cache write) of the rows
+    /// that reported a cache read, a reported zero included: the cache-hit
+    /// share's denominator.
+    pub cache_hit_base: i64,
 }
 
 /// Windowed aggregate grouped by
@@ -332,7 +340,7 @@ pub(super) fn aggregate_in(
 }
 
 /// Build a [`FineRow`] from a [`QUERY_AGG_SQL`] result row: the base columns
-/// through the shared mapper, then the nine extra columns by ordinal.
+/// through the shared mapper, then the ten extra columns by ordinal.
 pub(super) fn map_fine_row(row: &Row) -> rusqlite::Result<FineRow> {
     Ok(FineRow {
         agg: map_agg_row(row)?,
@@ -345,6 +353,7 @@ pub(super) fn map_fine_row(row: &Row) -> rusqlite::Result<FineRow> {
         ctx_sum: row.get(39)?,
         ctx_count: row.get(40)?,
         fallback_served: row.get(41)?,
+        cache_hit_base: row.get(42)?,
     })
 }
 
@@ -354,7 +363,7 @@ pub(super) fn map_fine_row(row: &Row) -> rusqlite::Result<FineRow> {
 /// index is read here.
 pub(super) fn map_fine_row_bucketed(row: &Row) -> rusqlite::Result<(FineRow, i64)> {
     let fine = map_fine_row(row)?;
-    let bucket = row.get(42)?;
+    let bucket = row.get(43)?;
     Ok((fine, bucket))
 }
 

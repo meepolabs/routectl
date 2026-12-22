@@ -181,11 +181,13 @@ part of it is at API prices; a line reading `* at API prices` under the figures 
 ## 4. See whether the cache is working
 
 `hit%`, and the `cache hit` line under the table, is the share of prompt tokens that the provider reported as
-read from its cache: `cache_read` divided by `cache_read` plus `input`.
+read from its cache: `cache_read` divided by `cache_read` plus `input`, over the requests that reported a cache
+read.
 
 - A `-` means that the provider reported no cache figures for those requests. That is not the same as `0%`.
   Such requests are left out of the rate, so the `total` row above reads 81%, the rate of the two models
-  that report cache figures.
+  that report cache figures. The same holds inside one row: a request with no cache figure does not lower the
+  rate, and a request that reported zero does.
 - To find where the rate is low, group by alias or by account.
 - On the dashboard, Now shows Cache hit and Cache traffic for the range, and Traffic has the Cache read,
   Cache write and Cache hit columns for each row.
