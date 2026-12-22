@@ -3528,64 +3528,6 @@ The report has three sections:
 A misconfigured alias surfaces the same clean config-validation error
 `routectl test` produces.
 
-### Cache-break economics projection (advisory)
-
-When you pass `--hypothetical-d` (or `--steady-state`), the report gains
-a fourth section: an ADVISORY projection of whether breaking a warm
-prompt-cache to apply a proposed prefix cut would be net-positive. It is
-offline-only and never mutates a request, resolves a secret, or touches
-the network -- it is advice, computed from fixed cache rules per
-`[providers.X] format` (the same rules the would-trim advisory and the
-K-gate read): `anthropic-messages`, `bedrock-invoke` and `bedrock-converse`
-write at 1.25x and read at 0.1x with a 5-minute TTL and a 4096-token floor;
-`openai-chat` caches automatically (1.0x / 0.1x, 5 minutes, 4096 tokens);
-`openai-responses` caches automatically (0.1x reads, 24 hours, 1024
-tokens); `gemini` and `gemini-cloud-code` (under development, not ready to
-use) have no rules. The model and any per-model
-prices play no part.
-
-```sh
-# Just the break-even threshold K* for a 50k-token cut:
-routectl prompt-size --alias heavy --request ./fixture.json \
-  --hypothetical-d 50000
-
-# Price the REAL steady-state trim candidate instead of a hypothetical cut:
-routectl prompt-size --alias heavy --request ./fixture.json --steady-state
-
-# Plus a keep/break verdict at an assumed reuse count:
-routectl prompt-size --alias heavy --request ./fixture.json \
-  --hypothetical-d 50000 --hypothetical-k 60
-```
-
-- `--hypothetical-d <TOKENS>` -- the size of the proposed cache-prefix
-  cut. Supplying this flag is what turns ON the projection; omit it and
-  the report is byte-for-byte the three-section output above.
-- `--steady-state` -- price the REAL deterministic steady-state trim
-  candidate routectl's advisory trimmer would propose for this request
-  (front-anchored old-tool-content elision), instead of a hypothetical
-  cut. Turns ON the projection section and leads with the trimmer's
-  would-trim yes/no decision before the priced candidate. Mutually
-  exclusive with `--hypothetical-d`.
-- `--hypothetical-k <COUNT>` -- an assumed future-reuse count. When
-  given, the report also prints a KEEP / BREAK verdict (with the
-  ledger strategy token). When omitted, only the break-even K* threshold
-  is printed.
-- `--c-after <TOKENS>` -- cached tokens at/after the edit point that must
-  re-write. Defaults to C (the oldest-first conservative case).
-
-C (the total cacheable prefix tokens) is taken from the report's TOTAL
-approx-token count; the command does not distinguish a separate
-cacheable-prefix slice, so the whole prompt-token footprint is the
-conservative C. The projection prints the resolved provider kind and
-model, the `cache rules:` line it priced with (write and read
-multipliers, TTL, prefix floor, and `(auto-cached)` for a provider that
-caches on its own), the break-even K*, and the verdict when
-`--hypothetical-k` is supplied. A target with no rules (a
-[`gemini`](#gemini-gemini-gemini-cloud-code) provider, or an alias that
-does not resolve offline) prints `cache rules: unpriced
-(no cache rules for this target)`, `break-even K*: n/a (insufficient
-data)` and a `KEEP (insufficient data)` verdict.
-
 ## Model prices (`[models.X.pricing]`)
 
 Usage cost and the API-equivalent value of subscription traffic are
@@ -3766,8 +3708,12 @@ catalog`. That catalog is gone. What replaced each part:
   context_window` and `max_output_tokens`. With no `max_output_tokens`, an
   egress that must send `max_tokens` fills 64000.
 - **Cache rules** (write and read multipliers, TTL, minimum cacheable
-  prefix) are fixed per `[providers.X] format`; see the
-  [cache-break economics projection](#cache-break-economics-projection-advisory).
+  prefix) are fixed per `[providers.X] format`: `anthropic-messages`,
+  `bedrock-invoke` and `bedrock-converse` write at 1.25x and read at 0.1x
+  with a 5-minute TTL and a 4096-token floor; `openai-chat` caches
+  automatically (1.0x / 0.1x, 5 minutes, 4096 tokens); `openai-responses`
+  caches automatically (0.1x reads, 24 hours, 1024 tokens); `gemini` and
+  `gemini-cloud-code` (under development, not ready to use) have none.
 
 Cells in a leftover `catalog_overlay.json` are **not migrated**: they stop
 applying, and the daemon ignores the file at boot and on reload. To keep

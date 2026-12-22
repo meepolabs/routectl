@@ -19,11 +19,7 @@ use routectl_core::context_reduction::{ReductionOutcome, apply_json_minify};
 use routectl_core::{
     ChatRequest, Error, RefusalReason, Result, leading_system_turn_count, scan_volatile,
 };
-use routectl_router::{
-    CacheRules, Config, GateDecision, KeepReason, PrefixReductionCandidate, SteadyStateTrimParams,
-    alias_steps, break_even_k, cache_rules, collect_config_validation, evaluate,
-    propose_steady_state_trim, resolve_alias_value,
-};
+use routectl_router::{Config, alias_steps, collect_config_validation, resolve_alias_value};
 
 /// Rough bytes-to-tokens divisor. Matches `context_reduction.rs`'s
 /// `BYTES_PER_TOKEN_ESTIMATE`: four bytes per token is the conventional
@@ -90,9 +86,8 @@ impl TierSize {
 }
 
 /// The full offline report. Pure data: built by `build_report`, rendered by
-/// `print_report`. `Eq` is intentionally not derived: the optional
-/// `economics` projection carries `f64` break-even / verdict values.
-#[derive(Debug, Clone, PartialEq)]
+/// `print_report`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub system: TierSize,
     pub tools: TierSize,
@@ -105,56 +100,6 @@ pub struct Report {
     /// drives whether the description promises an applied reduction or reports
     /// the savings as conditional on enabling the feature.
     pub reduction_enabled: bool,
-    /// OPTIONAL cache-break economics projection. `Some` only when the operator
-    /// supplied `--hypothetical-d`; `None` keeps the report's legacy output
-    /// byte-for-byte unchanged (backward compatibility).
-    pub economics: Option<EconomicsProjection>,
-}
-
-/// Optional CLI arguments that turn on the cache-break economics projection.
-#[derive(Debug, Clone, Copy)]
-pub struct ProjectionArgs {
-    pub hypothetical_d: Option<u64>,
-    pub hypothetical_k: Option<f64>,
-    pub c_after: Option<u64>,
-    /// When set, compute the REAL steady-state-trim candidate for the request
-    /// (via `propose_steady_state_trim`) and price IT, instead of pricing an
-    /// operator-supplied `--hypothetical-d`. Mutually exclusive with
-    /// `--hypothetical-d` (the parser rejects supplying both).
-    pub steady_state: bool,
-}
-
-/// The advisory cache-break economics projection: the resolved provider
-/// kind's cache rules, the break-even reuse threshold K*, and (when a `--hypothetical-k`
-/// was supplied) a keep/break verdict. Pure data: built by
-/// `build_economics`, rendered by `print_economics`. Never mutates a request,
-/// resolves a secret, or touches the network.
-#[derive(Debug, Clone, PartialEq)]
-pub struct EconomicsProjection {
-    /// Resolved provider-kind discriminant (e.g. `anthropic-api`), or `None`
-    /// when the alias could not be resolved to a target offline.
-    pub provider_kind: Option<String>,
-    /// Resolved upstream model id, or `None` when unresolved offline.
-    pub model: Option<String>,
-    /// The resolved provider kind's cache rules, or `None` when the alias
-    /// did not resolve offline or the kind has no rules (Gemini): the
-    /// projection is then unpriced.
-    pub rules: Option<CacheRules>,
-    /// Break-even reuse count K*: the minimum future prefix reuses at which
-    /// breaking the cache turns net-positive. `None` when `d == 0` or the
-    /// projection is unpriced (no live decision is meaningful).
-    pub break_even_k: Option<f64>,
-    /// The candidate cut handed to the gate.
-    pub candidate: PrefixReductionCandidate,
-    /// The keep/break verdict at `--hypothetical-k`, present only when that
-    /// flag was supplied.
-    pub verdict: Option<GateDecision>,
-    /// For the `--steady-state` projection: whether the deterministic trimmer
-    /// produced a real cut for this request (`Some(true)`), declined because no
-    /// safe trigger-clearing cut exists (`Some(false)`), or this is the
-    /// `--hypothetical-d` path where the steady-state trimmer was not run
-    /// (`None`).
-    pub steady_state_would_trim: Option<bool>,
 }
 
 /// Compute the offline report from a parsed request and the resolved target's
@@ -196,92 +141,6 @@ pub fn build_report(
         auto_emit,
         reduction,
         reduction_enabled,
-        economics: None,
-    }
-}
-
-/// Build the advisory cache-break economics projection for a resolved target.
-///
-/// `C` (total cacheable prefix tokens) is taken from the report's TOTAL
-/// approx-token count: the command does not distinguish a separate stable /
-/// cacheable-prefix token count (its tiers are SYSTEM / TOOLS / MESSAGES, not a
-/// frozen-prefix slice), so the whole prompt-token footprint is the
-/// conservative `C`. `C_after` defaults to `C` (the oldest-first conservative
-/// case) unless the operator overrides it. `D` is the proposed cut.
-///
-/// `target` is `Some((provider_kind, model))` when the alias resolved offline,
-/// or `None` (the projection is then unpriced and the verdict reads
-/// "insufficient data").
-fn build_economics(
-    report_total_tokens: usize,
-    target: Option<(&'static str, String)>,
-    args: &ProjectionArgs,
-) -> EconomicsProjection {
-    let d = args.hypothetical_d.unwrap_or(0);
-    let c = report_total_tokens as u64;
-    let c_after = args.c_after.unwrap_or(c);
-    let candidate = PrefixReductionCandidate::new(d, c_after, c);
-    price_candidate(candidate, target, args, None)
-}
-
-/// Build the advisory economics projection for the REAL steady-state-trim
-/// candidate of `req`, instead of an operator-supplied `--hypothetical-d`.
-///
-/// Runs the deterministic trimmer on `SteadyStateTrimParams::default()`, the
-/// params `Router::record_would_trim` uses on the live dispatch path. When it
-/// produces a cut, the cut's own `(d, c_after, c)`
-/// candidate is priced and `steady_state_would_trim` is `Some(true)`. When
-/// the trimmer declines (request too short / below trigger / no safe
-/// elidable span), the projection reports `Some(false)` and a zero candidate
-/// that the gate reads as "nothing to remove" -- a KEEP. The operator's
-/// `--hypothetical-k` still applies.
-fn build_steady_state_economics(
-    req: &ChatRequest,
-    target: Option<(&'static str, String)>,
-    args: &ProjectionArgs,
-) -> EconomicsProjection {
-    let params = SteadyStateTrimParams::default();
-    if let Some(plan) = propose_steady_state_trim(req, &params) {
-        price_candidate(plan.candidate, target, args, Some(true))
-    } else {
-        let zero = PrefixReductionCandidate::new(0, 0, 0);
-        price_candidate(zero, target, args, Some(false))
-    }
-}
-
-/// Shared pricing core: look up the target provider kind's cache rules,
-/// compute the break-even K* and (when `--hypothetical-k` was given) the
-/// keep/break verdict, and assemble the projection. `would_trim` flags
-/// whether this came from the steady-state trimmer (`Some`) or the
-/// hypothetical-d path (`None`).
-fn price_candidate(
-    candidate: PrefixReductionCandidate,
-    target: Option<(&'static str, String)>,
-    args: &ProjectionArgs,
-    would_trim: Option<bool>,
-) -> EconomicsProjection {
-    let (provider_kind, model) = match &target {
-        Some((kind, model)) => (Some((*kind).to_string()), Some(model.clone())),
-        None => (None, None),
-    };
-    let rules = target.as_ref().and_then(|(kind, _)| cache_rules(kind));
-
-    let break_even = rules.and_then(|r| break_even_k(&r, &candidate));
-    let verdict = args.hypothetical_k.map(|k| match rules {
-        Some(r) => evaluate(&r, &candidate, k),
-        None => GateDecision::Keep {
-            reason: KeepReason::InsufficientData,
-        },
-    });
-
-    EconomicsProjection {
-        provider_kind,
-        model,
-        rules,
-        break_even_k: break_even,
-        candidate,
-        verdict,
-        steady_state_would_trim: would_trim,
     }
 }
 
@@ -367,19 +226,6 @@ fn resolve_supports_top_level(config: &Config, alias: &str) -> Option<bool> {
     Some(provider.cache_capability().supports_top_level_cache_control)
 }
 
-/// Resolve `--alias` to its target `(provider_kind, upstream_model)` using the
-/// SAME config-only precedence as `resolve_supports_top_level` -- no live
-/// secret resolution, no provider build, no network. `provider_kind` is the
-/// stable `kind_str()` discriminant the cache-economics projection prices
-/// by; `model` is the resolved upstream id. Returns `None` when any hop
-/// cannot be resolved offline.
-fn resolve_target(config: &Config, alias: &str) -> Option<(&'static str, String)> {
-    let nickname = first_nickname(config, alias)?;
-    let model = config.models.get(&nickname)?;
-    let provider = config.providers.get(&model.provider)?;
-    Some((provider.kind_str(), model.upstream.clone()))
-}
-
 /// First model nickname a wire name dispatches to, by the router's own
 /// config-only resolver. `None` when nothing resolves or the chain exceeds
 /// the recursion cap.
@@ -392,12 +238,7 @@ fn first_nickname(config: &Config, alias: &str) -> Option<String> {
         .next()
 }
 
-pub fn run(
-    config: Config,
-    alias: &str,
-    request_path: &Path,
-    projection: ProjectionArgs,
-) -> Result<()> {
+pub fn run(config: Config, alias: &str, request_path: &Path) -> Result<()> {
     // Same cheap config-validation guards `routectl test` and the serve
     // path run, through the shared ordered suite, so a misconfigured
     // alias / override surfaces a clean error rather than a confusing
@@ -427,33 +268,12 @@ pub fn run(
     })?;
 
     let supports_top_level = resolve_supports_top_level(&config, alias);
-    let mut report = build_report(
+    let report = build_report(
         &req,
         supports_top_level,
         config.cache.auto_emit_top_level_breakpoint,
         config.reduction.enabled,
     );
-
-    // The economics projection is opt-in. Two mutually-exclusive entry points:
-    //   --steady-state   -> price the REAL deterministic trim candidate.
-    //   --hypothetical-d -> price an operator-supplied hypothetical cut.
-    // Without either, the report renders exactly as before.
-    if projection.steady_state {
-        let target = resolve_target(&config, alias);
-        report.economics = Some(build_steady_state_economics(&req, target, &projection));
-    } else if projection.hypothetical_d.is_some() {
-        let target = resolve_target(&config, alias);
-        report.economics = Some(build_economics(
-            report.total.approx_tokens,
-            target,
-            &projection,
-        ));
-    } else if projection.c_after.is_some() || projection.hypothetical_k.is_some() {
-        eprintln!(
-            "warning: --c-after / --hypothetical-k have no effect without \
-             --hypothetical-d or --steady-state"
-        );
-    }
 
     print_report(alias, &report);
     Ok(())
@@ -488,103 +308,7 @@ fn render_report(alias: &str, report: &Report) -> String {
         "{}",
         describe_reduction(&report.reduction, report.reduction_enabled)
     );
-
-    if let Some(economics) = &report.economics {
-        out.push_str(&render_economics(economics));
-    }
     out
-}
-
-/// Render the advisory cache-break economics projection to a String. Only
-/// appended when the operator supplied `--hypothetical-d`, so the legacy
-/// output stays unchanged for the no-flag invocation.
-fn render_economics(economics: &EconomicsProjection) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::new();
-    let _ = writeln!(out, "--- cache-break economics (advisory) ---");
-    let provider_kind = economics.provider_kind.as_deref().unwrap_or("(unresolved)");
-    let model = economics.model.as_deref().unwrap_or("(unresolved)");
-    let _ = writeln!(out, "target: {provider_kind} / {model}");
-    // For the steady-state path, lead with the deterministic trimmer's
-    // would-trim decision before the candidate it priced.
-    if let Some(would_trim) = economics.steady_state_would_trim {
-        let _ = writeln!(
-            out,
-            "steady-state trim: would-trim {}",
-            if would_trim { "yes" } else { "no" }
-        );
-    }
-    let _ = writeln!(out, "cache rules: {}", describe_rules(economics.rules));
-    let _ = writeln!(
-        out,
-        "candidate: D={} tokens  C_after={} tokens  C={} tokens",
-        economics.candidate.d, economics.candidate.c_after, economics.candidate.c
-    );
-
-    match economics.break_even_k {
-        Some(k_star) => {
-            let _ = writeln!(out, "break-even K* = {k_star:.2} future reuses");
-        }
-        None if economics.rules.is_none() => {
-            let _ = writeln!(out, "break-even K*: n/a (insufficient data)");
-        }
-        None => {
-            let _ = writeln!(out, "break-even K*: n/a (nothing to remove)");
-        }
-    }
-
-    if let Some(verdict) = &economics.verdict {
-        let _ = writeln!(out, "verdict: {}", describe_verdict(verdict));
-    }
-    out
-}
-
-/// Operator-facing summary of the cache rules the projection priced with,
-/// or `unpriced` when the target did not resolve or its kind has none.
-fn describe_rules(rules: Option<CacheRules>) -> String {
-    match rules {
-        Some(r) => format!(
-            "write {}x  read {}x  ttl {}s  min prefix {} tokens{}",
-            r.wm,
-            r.rm,
-            r.ttl_seconds,
-            r.min_prefix_tokens,
-            if r.auto_cacher { "  (auto-cached)" } else { "" }
-        ),
-        None => "unpriced (no cache rules for this target)".to_string(),
-    }
-}
-
-/// Map a `GateDecision` to a readable verdict line that includes the stable
-/// ledger strategy token.
-fn describe_verdict(decision: &GateDecision) -> String {
-    let strategy = decision.strategy_str();
-    match decision {
-        GateDecision::Keep { reason } => {
-            format!("KEEP ({}) [{strategy}]", describe_keep_reason(reason))
-        }
-        GateDecision::Break { delta_tokens } => {
-            format!("BREAK (cut {delta_tokens} tokens) [{strategy}]")
-        }
-        GateDecision::FreeBreak {
-            delta_tokens,
-            reason,
-        } => format!("FREE-BREAK (cut {delta_tokens} tokens; {reason}) [{strategy}]"),
-        // `GateDecision` is `#[non_exhaustive]`; keep self-describing.
-        _ => format!("{decision:?} [{strategy}]"),
-    }
-}
-
-/// Human-readable text for a `KeepReason`.
-const fn describe_keep_reason(reason: &KeepReason) -> &'static str {
-    match reason {
-        KeepReason::NetNegative => "net-negative at this reuse count",
-        KeepReason::BelowMinPrefix => "remaining prefix below cacheable floor",
-        KeepReason::InsufficientData => "insufficient data",
-        KeepReason::NoCandidate => "nothing to remove",
-        // `KeepReason` is `#[non_exhaustive]`; keep self-describing.
-        _ => "keep",
-    }
 }
 
 fn write_tier(out: &mut String, label: &str, size: TierSize) {
@@ -628,7 +352,6 @@ fn describe_reduction(outcome: &ReductionOutcome, enabled: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use routectl_router::CURRENT_CONFIG_VERSION;
 
     use routectl_core::SystemContent;
     use routectl_core::cache_control::CacheControl;
@@ -972,15 +695,9 @@ fast = "sonnet"
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("request.json");
         std::fs::write(&path, "{\"model\": 7}").expect("write fixture");
-        let projection = ProjectionArgs {
-            hypothetical_d: None,
-            hypothetical_k: None,
-            c_after: None,
-            steady_state: false,
-        };
 
-        let err = run(capability_config(), "fast", &path, projection)
-            .expect_err("the fixture is not a ChatRequest");
+        let err =
+            run(capability_config(), "fast", &path).expect_err("the fixture is not a ChatRequest");
 
         assert!(err.to_string().contains("not a valid ChatRequest"), "{err}");
         assert_eq!(err.refusal_reason(), Some(RefusalReason::Unparseable));
@@ -1066,556 +783,33 @@ fast = "sonnet"
         );
     }
 
-    // -- cache-break economics projection -----------------------------
-
-    /// A config resolving alias `heavy` -> model `opus` -> an anthropic-api
-    /// provider, `mystery` -> model `mystery_model` -> an openai-compat
-    /// provider, and `flash` -> model `gem_model` -> a gemini provider (a kind
-    /// with no cache rules).
-    fn economics_config() -> Config {
-        toml::from_str(&economics_config_toml()).expect("test config should deserialize")
-    }
-
     #[test]
-    fn build_economics_prices_anthropic_target_from_its_kind_rules() {
-        // Arrange: `heavy` resolves to anthropic-api. Use the cost-gate doc's
-        // scenario (D=50k, C=C_after=200k) so the wiring must reproduce the
-        // gate's own K* for the anthropic-api rules.
-        let config = economics_config();
-        let target = resolve_target(&config, "heavy");
+    fn render_report_prints_the_size_auto_emit_and_reduction_sections() {
+        let tier = TierSize::from_bytes;
+        let report = Report {
+            system: tier(40),
+            tools: tier(0),
+            messages: tier(103),
+            total: tier(143),
+            auto_emit: AutoEmitProjection::WouldInject,
+            reduction: ReductionOutcome::NoMutableTail,
+            reduction_enabled: true,
+        };
+
+        let rendered = render_report("heavy", &report);
+
         assert_eq!(
-            target,
-            Some(("anthropic-api", "claude-opus-4-8".to_string()))
+            rendered,
+            "[prompt-size: alias `heavy`]\n\
+             --- size breakdown (approx tokens = bytes / 4, rough estimate, not billing) ---\n\
+             SYSTEM    40 bytes  (~10 tokens)\n\
+             TOOLS     0 bytes  (~0 tokens)\n\
+             MESSAGES  103 bytes  (~25 tokens)\n\
+             TOTAL     143 bytes  (~35 tokens)\n\
+             --- auto-emit ---\n\
+             would inject 1 top-level ephemeral_5m breakpoint\n\
+             --- reduction ---\n\
+             no mutable tail (frozen prefix or no messages) -- nothing to reduce\n"
         );
-        let args = ProjectionArgs {
-            hypothetical_d: Some(50_000),
-            hypothetical_k: None,
-            c_after: Some(200_000),
-            steady_state: false,
-        };
-
-        // Act: C is the report's total approx tokens; pass 200_000 directly.
-        let economics = build_economics(200_000, target, &args);
-
-        // Assert: the projection carries the anthropic-api rules, and its K*
-        // is the gate's own computation for them: (200000 * 1.25) /
-        // (50000 * 0.1) == 50.
-        let rules = cache_rules("anthropic-api").expect("anthropic-api has rules");
-        assert_eq!(economics.rules, Some(rules));
-        let candidate = PrefixReductionCandidate::new(50_000, 200_000, 200_000);
-        let expected = break_even_k(&rules, &candidate).expect("d > 0");
-        assert_eq!(economics.break_even_k, Some(expected));
-        assert!((economics.break_even_k.unwrap() - 50.0).abs() < 1e-4);
-        assert_eq!(economics.provider_kind.as_deref(), Some("anthropic-api"));
-    }
-
-    #[test]
-    fn build_economics_verdict_breaks_above_break_even_k() {
-        // Arrange: same anthropic-api target, K* == 50; assume k just above it.
-        let config = economics_config();
-        let target = resolve_target(&config, "heavy");
-        let args = ProjectionArgs {
-            hypothetical_d: Some(50_000),
-            hypothetical_k: Some(50.0001),
-            c_after: Some(200_000),
-            steady_state: false,
-        };
-
-        // Act
-        let economics = build_economics(200_000, target, &args);
-
-        // Assert: a BREAK verdict carrying the cut token count + ledger token.
-        let verdict = economics.verdict.expect("k was supplied");
-        assert_eq!(
-            verdict,
-            GateDecision::Break {
-                delta_tokens: 50_000
-            }
-        );
-        let rendered = describe_verdict(&verdict);
-        assert!(rendered.contains("BREAK"), "rendered: {rendered}");
-        assert!(rendered.contains("cost_gate:break"), "rendered: {rendered}");
-    }
-
-    #[test]
-    fn build_economics_prices_any_model_of_a_kind_with_rules() {
-        // Arrange: `mystery` resolves to openai-compat with a model no table
-        // knows; pricing reads the provider kind alone, so it still prices.
-        let config = economics_config();
-        let target = resolve_target(&config, "mystery");
-        assert_eq!(
-            target,
-            Some(("openai-compat", "totally-unknown-model-xyz".to_string()))
-        );
-        let args = ProjectionArgs {
-            hypothetical_d: Some(50_000),
-            hypothetical_k: Some(1_000_000.0),
-            c_after: Some(200_000),
-            steady_state: false,
-        };
-
-        // Act
-        let economics = build_economics(200_000, target, &args);
-
-        // Assert: the openai-compat rules price it (an auto-cacher: the
-        // one-time cost is C_after * (1 - rm), so K* == 180000 / 5000 == 36);
-        // a huge hypothetical k BREAKs.
-        assert_eq!(economics.rules, cache_rules("openai-compat"));
-        assert!((economics.break_even_k.expect("priced") - 36.0).abs() < 1e-4);
-        let verdict = economics.verdict.expect("k was supplied");
-        assert_eq!(
-            verdict,
-            GateDecision::Break {
-                delta_tokens: 50_000
-            }
-        );
-    }
-
-    #[test]
-    fn build_economics_no_target_prices_as_sentinel_keep_insufficient_data() {
-        // Arrange: an alias that resolves to no target offline (None).
-        let config = economics_config();
-        let target = resolve_target(&config, "no-such-alias-and-no-default");
-        assert_eq!(target, None);
-        let args = ProjectionArgs {
-            hypothetical_d: Some(10_000),
-            hypothetical_k: Some(999.0),
-            c_after: None,
-            steady_state: false,
-        };
-
-        // Act: C defaults from the report total; C_after defaults to C.
-        let economics = build_economics(80_000, target, &args);
-
-        // Assert: unpriced -- no rules, no K*, KEEP/insufficient.
-        assert_eq!(economics.rules, None);
-        assert_eq!(economics.provider_kind, None);
-        assert_eq!(economics.break_even_k, None);
-        assert_eq!(economics.candidate.c, 80_000);
-        assert_eq!(economics.candidate.c_after, 80_000, "c_after defaults to C");
-        assert_eq!(
-            economics.verdict,
-            Some(GateDecision::Keep {
-                reason: KeepReason::InsufficientData
-            })
-        );
-    }
-
-    #[test]
-    fn build_economics_gemini_target_is_unpriced_keep_insufficient_data() {
-        // Arrange: `flash` resolves to a gemini provider, a kind with no
-        // cache rules.
-        let config = economics_config();
-        let target = resolve_target(&config, "flash");
-        assert_eq!(target, Some(("gemini", "gemini-2.5-flash".to_string())));
-        let args = ProjectionArgs {
-            hypothetical_d: Some(50_000),
-            hypothetical_k: Some(1_000_000.0),
-            c_after: Some(200_000),
-            steady_state: false,
-        };
-
-        // Act
-        let economics = build_economics(200_000, target, &args);
-
-        // Assert: the target resolved, yet nothing prices it.
-        assert_eq!(economics.provider_kind.as_deref(), Some("gemini"));
-        assert_eq!(economics.rules, None);
-        assert_eq!(economics.break_even_k, None);
-        assert_eq!(
-            economics.verdict,
-            Some(GateDecision::Keep {
-                reason: KeepReason::InsufficientData
-            })
-        );
-    }
-
-    #[test]
-    fn render_economics_shows_the_rules_and_break_even_or_the_unpriced_path() {
-        let config = economics_config();
-        let args = ProjectionArgs {
-            hypothetical_d: Some(50_000),
-            hypothetical_k: None,
-            c_after: Some(200_000),
-            steady_state: false,
-        };
-        let rows: &[(&str, &str, &[&str])] = &[
-            (
-                "anthropic-api prices from its kind's rules",
-                "heavy",
-                &[
-                    "target: anthropic-api / claude-opus-4-8\n",
-                    "cache rules: write 1.25x  read 0.1x  ttl 300s  min prefix 4096 tokens\n",
-                    "break-even K* = 50.00 future reuses",
-                ],
-            ),
-            (
-                "openai-compat flags the auto-cacher",
-                "mystery",
-                &[
-                    "cache rules: write 1x  read 0.1x  ttl 300s  min prefix 4096 tokens  (auto-cached)\n",
-                    "break-even K* = 36.00 future reuses",
-                ],
-            ),
-            (
-                "gemini has no rules and prints the unpriced path",
-                "flash",
-                &[
-                    "target: gemini / gemini-2.5-flash\n",
-                    "cache rules: unpriced (no cache rules for this target)\n",
-                    "break-even K*: n/a (insufficient data)",
-                ],
-            ),
-        ];
-
-        for (name, alias, expected) in rows {
-            let economics = build_economics(200_000, resolve_target(&config, alias), &args);
-            let rendered = render_economics(&economics);
-            for line in *expected {
-                assert!(
-                    rendered.contains(line),
-                    "{name}: missing {line:?} in:\n{rendered}"
-                );
-            }
-            assert!(
-                !rendered.contains("tier"),
-                "{name}: no TTL tier in:\n{rendered}"
-            );
-        }
-    }
-
-    #[test]
-    fn build_report_leaves_economics_none_for_backward_compatible_output() {
-        // The no-flag invocation path: build_report never populates economics,
-        // so the rendered report is identical to before this feature.
-        let req = ChatRequest {
-            model: "claude-opus-4-8".into(),
-            system: Some(SystemContent::Text("You are helpful.".into())),
-            messages: vec![user_text("hi")].into(),
-            ..Default::default()
-        };
-
-        let report = build_report(&req, Some(true), true, true);
-
-        assert_eq!(report.economics, None);
-    }
-
-    #[test]
-    fn run_level_guard_renders_no_economics_section_without_hypothetical_d() {
-        // Arrange: mirror the run-level path for a priced target but with NO
-        // --hypothetical-d. This exercises the same guard `run` applies before
-        // rendering (the build_report-level test only covers build_report).
-        let req = ChatRequest {
-            model: "claude-opus-4-8".into(),
-            system: Some(SystemContent::Text("You are helpful.".into())),
-            messages: vec![user_text("hi")].into(),
-            ..Default::default()
-        };
-        let projection = ProjectionArgs {
-            hypothetical_d: None,
-            hypothetical_k: None,
-            c_after: None,
-            steady_state: false,
-        };
-        let mut report = build_report(&req, Some(true), true, true);
-
-        // Act: the same run-level guard -- economics stays None without -d.
-        if projection.hypothetical_d.is_some() {
-            report.economics = Some(build_economics(
-                report.total.approx_tokens,
-                Some(("anthropic-api", "claude-opus-4-8".to_string())),
-                &projection,
-            ));
-        }
-        let out = render_report("heavy", &report);
-
-        // Assert: the legacy sections render, but nothing from the economics
-        // projection leaks into the output.
-        assert!(
-            out.contains("size breakdown"),
-            "expected legacy report: {out}"
-        );
-        assert!(
-            !out.contains("cache-break economics"),
-            "economics header must be absent: {out}"
-        );
-        assert!(!out.contains("break-even"), "no break-even line: {out}");
-        assert!(!out.contains("verdict"), "no verdict line: {out}");
-    }
-
-    #[test]
-    fn build_economics_finite_k_but_below_min_prefix_keeps_below_floor() {
-        // Arrange: an anthropic-api target (min_prefix 4096). A small
-        // candidate (d=900, c=1500) leaves remaining 600 < 4096
-        // -- a finite K* still exists, but the cut is permanently unreachable.
-        let config = economics_config();
-        let target = resolve_target(&config, "heavy");
-        assert_eq!(
-            target,
-            Some(("anthropic-api", "claude-opus-4-8".to_string()))
-        );
-        let args = ProjectionArgs {
-            hypothetical_d: Some(900),
-            hypothetical_k: Some(1_000_000.0),
-            c_after: Some(1_500),
-            steady_state: false,
-        };
-
-        // Act
-        let economics = build_economics(1_500, target, &args);
-
-        // Assert: finite K* (the math is well-defined) AND a hard KEEP below
-        // the cacheable floor even at a wildly favorable k.
-        assert!(
-            economics.break_even_k.is_some(),
-            "a finite K* should still be computed: {:?}",
-            economics.break_even_k
-        );
-        let verdict = economics.verdict.expect("k was supplied");
-        assert_eq!(
-            verdict,
-            GateDecision::Keep {
-                reason: KeepReason::BelowMinPrefix
-            }
-        );
-        // The rendered output shows the K* number AND the floor reason.
-        let k_star = economics.break_even_k.expect("finite K*");
-        let rendered_k = format!("{k_star:.2}");
-        assert!(
-            !rendered_k.is_empty(),
-            "K* should render to a number: {rendered_k}"
-        );
-        let rendered_verdict = describe_verdict(&verdict);
-        assert!(
-            rendered_verdict.contains("below cacheable floor"),
-            "verdict should cite the floor: {rendered_verdict}"
-        );
-    }
-
-    #[test]
-    fn build_economics_keep_net_negative_renders_net_negative_verdict() {
-        // Arrange: anthropic-api target, K* == 50 (D=50k, C_after=200k).
-        // A hypothetical k just BELOW the threshold is net-negative to break.
-        let config = economics_config();
-        let target = resolve_target(&config, "heavy");
-        let args = ProjectionArgs {
-            hypothetical_d: Some(50_000),
-            hypothetical_k: Some(49.9999),
-            c_after: Some(200_000),
-            steady_state: false,
-        };
-
-        // Act
-        let economics = build_economics(200_000, target, &args);
-
-        // Assert: a KEEP/NetNegative verdict whose rendered text conveys the
-        // net-negative reason.
-        let verdict = economics.verdict.expect("k was supplied");
-        assert_eq!(
-            verdict,
-            GateDecision::Keep {
-                reason: KeepReason::NetNegative
-            }
-        );
-        let rendered = describe_verdict(&verdict);
-        assert!(
-            rendered.contains("net-negative"),
-            "verdict should convey net-negative: {rendered}"
-        );
-    }
-
-    // -- steady-state trim projection ---------------------------------
-
-    /// A bulky tool_result message carrying a large JSON-string payload, using
-    /// the same canonical `KnownContentPart::ToolResult` shape the shared
-    /// `test_utils` builders use.
-    fn bulky_tool_result(payload: &str) -> Message {
-        tool_result_msg(json!(payload), None)
-    }
-
-    /// An assistant tool_use turn carrying a large JSON-string input, the
-    /// canonical `KnownContentPart::ToolUse` shape.
-    fn bulky_tool_use(payload: &str) -> Message {
-        Message {
-            refusal: None,
-            role: Role::Assistant,
-            content: MessageContent::Parts(vec![ContentPart::Known(KnownContentPart::ToolUse {
-                id: "toolu_1".into(),
-                name: "search".into(),
-                input: json!(payload),
-                cache_control: None,
-                extras: serde_json::Map::new(),
-            })]),
-            reasoning: None,
-            reasoning_details: vec![],
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-            extras: serde_json::Map::new(),
-        }
-    }
-
-    /// Build a long tool-heavy request that clears the steady-state trigger:
-    /// head + many bulky tool turns + a small recent tail. The second head
-    /// message carries tool payload, so a shorter head changes the cut.
-    fn long_tool_heavy_request() -> ChatRequest {
-        let payload = "z".repeat(48_000); // ~12k tokens each at 4 bytes/token
-        let mut messages = vec![user_text("head one"), bulky_tool_use(&"y".repeat(4_000))];
-        for _ in 0..6 {
-            messages.push(bulky_tool_use(&payload));
-            messages.push(bulky_tool_result(&payload));
-        }
-        for i in 0..6 {
-            messages.push(user_text(&format!("recent {i}")));
-        }
-        ChatRequest {
-            model: "claude-opus-4-8".into(),
-            messages: messages.into(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn build_steady_state_economics_renders_real_candidate_for_long_request() {
-        // Arrange: an anthropic-api target and a long
-        // tool-heavy request the deterministic trimmer can cut.
-        let config = economics_config();
-        let target = resolve_target(&config, "heavy");
-        let req = long_tool_heavy_request();
-        let args = ProjectionArgs {
-            hypothetical_d: None,
-            hypothetical_k: Some(1_000.0),
-            c_after: None,
-            steady_state: true,
-        };
-
-        let expected = propose_steady_state_trim(&req, &SteadyStateTrimParams::default())
-            .expect("the default params trim this request");
-
-        // Act
-        let economics = build_steady_state_economics(&req, target, &args);
-
-        // Assert: the cut priced is the one the default params propose, a
-        // live K* exists, and the rendered projection surfaces the would-trim
-        // line + the candidate.
-        assert_eq!(economics.steady_state_would_trim, Some(true));
-        assert_eq!(economics.candidate, expected.candidate);
-        assert!(
-            economics.candidate.d > 0,
-            "real candidate should free tokens"
-        );
-        assert!(economics.rules.is_some());
-        assert!(economics.break_even_k.is_some());
-        let rendered = render_economics(&economics);
-        assert!(
-            rendered.contains("steady-state trim: would-trim yes"),
-            "rendered: {rendered}"
-        );
-        assert!(
-            rendered.contains(&format!("D={}", economics.candidate.d)),
-            "rendered: {rendered}"
-        );
-    }
-
-    #[test]
-    fn build_steady_state_economics_reports_no_trim_for_short_request() {
-        // Arrange: a tiny request well below the trigger -- the trimmer declines.
-        let config = economics_config();
-        let target = resolve_target(&config, "heavy");
-        let req = ChatRequest {
-            model: "claude-opus-4-8".into(),
-            messages: vec![user_text("hi"), user_text("there")].into(),
-            ..Default::default()
-        };
-        let args = ProjectionArgs {
-            hypothetical_d: None,
-            hypothetical_k: Some(1_000.0),
-            c_after: None,
-            steady_state: true,
-        };
-
-        // Act
-        let economics = build_steady_state_economics(&req, target, &args);
-
-        // Assert: would-trim no, a zero candidate, and a KEEP verdict.
-        assert_eq!(economics.steady_state_would_trim, Some(false));
-        assert_eq!(economics.candidate.d, 0);
-        assert_eq!(
-            economics.verdict,
-            Some(GateDecision::Keep {
-                reason: KeepReason::NoCandidate
-            })
-        );
-        let rendered = render_economics(&economics);
-        assert!(
-            rendered.contains("steady-state trim: would-trim no"),
-            "rendered: {rendered}"
-        );
-    }
-
-    #[test]
-    fn hypothetical_d_path_leaves_steady_state_field_none() {
-        // The --hypothetical-d path must not set the steady-state would-trim
-        // field, so its rendered output is unchanged (no would-trim line).
-        let config = economics_config();
-        let target = resolve_target(&config, "heavy");
-        let args = ProjectionArgs {
-            hypothetical_d: Some(50_000),
-            hypothetical_k: None,
-            c_after: Some(200_000),
-            steady_state: false,
-        };
-
-        let economics = build_economics(200_000, target, &args);
-
-        assert_eq!(economics.steady_state_would_trim, None);
-        let rendered = render_economics(&economics);
-        assert!(
-            !rendered.contains("steady-state trim:"),
-            "hypothetical-d output must not show a steady-state line: {rendered}"
-        );
-    }
-
-    /// The TOML text `economics_config()` parses.
-    fn economics_config_toml() -> String {
-        format!(
-            r#"
-version = {CURRENT_CONFIG_VERSION}
-[providers.anthro]
-format = "anthropic-messages"
-base_url = "https://api.anthropic.com"
-credential = "env://PROMPT_SIZE_TEST_KEY"
-auth = "x-api-key"
-
-[providers.compat]
-format = "openai-chat"
-base_url = "https://api.example.invalid/v1"
-credential = "env://PROMPT_SIZE_TEST_KEY"
-auth = "bearer"
-
-[models.opus]
-provider = "anthro"
-upstream = "claude-opus-4-8"
-
-[providers.gem]
-format = "gemini"
-base_url = "https://generativelanguage.googleapis.com/v1beta"
-credential = "env://PROMPT_SIZE_TEST_KEY"
-auth = "x-goog-api-key"
-
-[models.mystery_model]
-provider = "compat"
-upstream = "totally-unknown-model-xyz"
-
-[models.gem_model]
-provider = "gem"
-upstream = "gemini-2.5-flash"
-
-[aliases]
-heavy = "opus"
-mystery = "mystery_model"
-flash = "gem_model"
-"#
-        )
     }
 }
