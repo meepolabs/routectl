@@ -91,7 +91,6 @@ pub(super) fn ctx(
         orphan_secrets: Vec::new(),
         orphan_seats: Vec::new(),
         probe_results: Vec::new(),
-        would_trim: None,
         cache_ignore: empty_cache_report(),
         now_unix: 1_000,
         binary_version: "test",
@@ -831,8 +830,8 @@ fn unknown_oauth_provider_remediation_matches_the_served_seat_fix() {
 }
 
 #[test]
-fn schema_version_is_thirty_two() {
-    assert_eq!(SCHEMA_VERSION, 32);
+fn schema_version_is_thirty_three() {
+    assert_eq!(SCHEMA_VERSION, 33);
 
     let context = ctx(
         config_with_overrides(),
@@ -841,7 +840,7 @@ fn schema_version_is_thirty_two() {
         Vec::new(),
     );
     let report = build_report(&context);
-    assert_eq!(report.schema_version, 32);
+    assert_eq!(report.schema_version, 33);
 
     // JSON mode carries the structured capability matrix panel; the
     // superseded override / prior / learned finding text is gone.
@@ -923,17 +922,6 @@ fn json_report_carries_schema_version_findings_and_panels() {
     assert!(obj.contains_key("schema_version"));
     assert!(obj["findings"].is_array());
     assert!(obj.contains_key("panels"));
-}
-
-fn a_panel() -> WouldTrimPanel {
-    WouldTrimPanel {
-        candidate_requests: 5,
-        would_trim_tokens: 42_000,
-        verdict_met: 2,
-        verdict_unmet: 1,
-        verdict_cold: 1,
-        verdict_unpriced: 1,
-    }
 }
 
 /// The probe section is one finding per configured provider, each mapped
@@ -1058,63 +1046,6 @@ fn probe_section_keeps_exit_deterministic_across_ordering() {
     );
 }
 
-/// A computed would-trim panel is wired into `panels.would_trim` and
-/// rendered in the human battery.
-#[test]
-fn would_trim_panel_populates_report_and_human_render() {
-    let mut context = ctx(
-        Config::default(),
-        Some(&current_version_stamp()),
-        Vec::new(),
-        Vec::new(),
-    );
-    context.would_trim = Some(a_panel());
-    let report = build_report(&context);
-    assert_eq!(report.panels.would_trim, Some(a_panel()));
-    let text = render_human(&report).join("\n");
-    assert!(
-        text.contains("would-trim"),
-        "human battery must render the panel: {text}"
-    );
-    assert!(text.contains("5 reqs"), "panel counts must appear: {text}");
-}
-
-/// A no-data window yields `panels.would_trim = None` and the human battery
-/// omits the would-trim block entirely.
-#[test]
-fn no_data_would_trim_is_none_and_omitted_from_human_render() {
-    let context = ctx(
-        Config::default(),
-        Some(&current_version_stamp()),
-        Vec::new(),
-        Vec::new(),
-    );
-    let report = build_report(&context);
-    assert_eq!(report.panels.would_trim, None);
-    let text = render_human(&report).join("\n");
-    assert!(
-        !text.contains("would-trim"),
-        "no panel -> no would-trim block: {text}"
-    );
-}
-
-/// The would-trim panel appears under `panels.would_trim` in `--json`.
-#[test]
-fn would_trim_panel_serializes_under_panels_in_json() {
-    let mut context = ctx(
-        Config::default(),
-        Some(&current_version_stamp()),
-        Vec::new(),
-        Vec::new(),
-    );
-    context.would_trim = Some(a_panel());
-    let report = build_report(&context);
-    let value: serde_json::Value = serde_json::to_value(&report).expect("serialize doctor report");
-    let panel = &value["panels"]["would_trim"];
-    assert_eq!(panel["candidate_requests"], serde_json::json!(5));
-    assert_eq!(panel["would_trim_tokens"], serde_json::json!(42_000));
-}
-
 /// Narrow `path` to `mode`: the credential and secret loaders refuse a
 /// group- or world-readable file on unix. Elsewhere there is no mode to set.
 #[cfg(unix)]
@@ -1225,7 +1156,7 @@ async fn refused_version_config_is_not_stamped_and_reports_fail() {
         std::fs::write(&config_path, original).unwrap();
 
         // Act
-        let context = gather_context(&config_path, &[], &crate::local_time::LocalZone::utc()).await;
+        let context = gather_context(&config_path, &[]).await;
         let report = build_report(&context);
 
         // Assert
@@ -1264,7 +1195,7 @@ async fn present_but_unparseable_config_yields_fail_end_to_end() {
     )
     .unwrap();
 
-    let context = gather_context(&config_path, &[], &crate::local_time::LocalZone::utc()).await;
+    let context = gather_context(&config_path, &[]).await;
     let report = build_report(&context);
 
     let f = find(&report.findings, "version", "config schema");
@@ -2685,13 +2616,8 @@ fn full_run_reports_an_orphan_seat_without_touching_the_store() {
                 set_mode(&creds_path, 0o600);
 
                 let before = snapshot_dir(home);
-                let context = gather_context_no_network(
-                    &config_path,
-                    GatherSources::Disk,
-                    &[],
-                    &crate::local_time::LocalZone::utc(),
-                )
-                .await;
+                let context =
+                    gather_context_no_network(&config_path, GatherSources::Disk, &[]).await;
                 let report = build_report_no_network(&context);
                 let after = snapshot_dir(home);
 
@@ -2754,8 +2680,7 @@ fn full_run_leaves_secret_dir_byte_identical() {
                 set_mode(&orphan, 0o600);
 
                 let before = snapshot_dir(home);
-                let context =
-                    gather_context(&config_path, &[], &crate::local_time::LocalZone::utc()).await;
+                let context = gather_context(&config_path, &[]).await;
                 let report = build_report(&context);
                 let after = snapshot_dir(home);
 
@@ -2882,7 +2807,6 @@ fn rendered_report_leaks_neither_a_config_secret_nor_a_store_path() {
         orphan_secrets: Vec::new(),
         orphan_seats: Vec::new(),
         probe_results: Vec::new(),
-        would_trim: None,
         cache_ignore: empty_cache_report(),
         now_unix: 1_000,
         binary_version: "test",
@@ -3024,13 +2948,7 @@ async fn gather_context_no_network_yields_no_probe_results() {
     std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
     set_mode(&creds_path, 0o600);
 
-    let context = gather_context_no_network(
-        &config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let context = gather_context_no_network(&config_path, GatherSources::Disk, &[]).await;
     assert!(
         context.probe_results.is_empty(),
         "the no-network gather must not populate probe results"
@@ -3069,7 +2987,7 @@ fn build_report_no_network_matches_network_minus_probe() {
     let network = build_report(&context);
     let no_net = build_report_no_network(&context);
 
-    assert_eq!(no_net.schema_version, 32);
+    assert_eq!(no_net.schema_version, 33);
     assert!(
         no_net.findings.iter().all(|f| f.section != "probe"),
         "no-network report must have no probe rows"
@@ -3107,14 +3025,8 @@ async fn network_and_no_network_gather_agree_outside_probe() {
     std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
     set_mode(&creds_path, 0o600);
 
-    let network = gather_context(&config_path, &[], &crate::local_time::LocalZone::utc()).await;
-    let no_network = gather_context_no_network(
-        &config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let network = gather_context(&config_path, &[]).await;
+    let no_network = gather_context_no_network(&config_path, GatherSources::Disk, &[]).await;
 
     // Both contexts fed through the no-network builder must agree: the
     // shared gather body produced the same non-probe inputs on both paths.

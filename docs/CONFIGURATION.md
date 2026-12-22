@@ -3355,7 +3355,7 @@ parse writes no row.
 
 **Walk counts on the status surface.** The `observation` block on
 `/status/usage` (usage panel schema 8, for the requested window) and on
-`/status/doctor` (doctor schema 32, for today) sums five walk counts over
+`/status/doctor` (doctor schema 33, for today) sums five walk counts over
 every `requests` row in the window, token-count rows included:
 `request_caused_failures` (failed attempts the request itself caused,
 scoped to the endpoint or the model) and `excluded_endpoint`,
@@ -5100,32 +5100,6 @@ error. A database written by a newer routectl than the running binary is
 refused with a clear error rather than misread. `--db` overrides the
 `[usage] db_path` for one invocation.
 
-### Steady-state would-trim opportunity
-
-The `routectl doctor` would-trim panel surfaces the advisory steady-state
-would-trim opportunity recorded in the usage ledger -- how much cacheable
-context routectl's trimmer flagged as a would-cut candidate WITHOUT
-applying it. The recording is non-mutating (nothing is trimmed from a
-live request); it measures the opportunity so an operator can decide
-whether to enable trimming. The panel reads the figures read-only over
-all recorded history, and its remediation hint points at
-`prompt-size --steady-state` for a per-request inspection.
-
-- **`candidate_requests`** -- count of recorded requests that carried a
-  would-cut candidate.
-- **`would_trim_tokens`** -- summed candidate freed-token count over
-  those `candidate_requests`.
-- **`verdict`** -- how the candidate rows partition by the K-estimator's
-  confidence call:
-  - `met` -- priced and calibrated, and the reuse floor cleared the
-    break-even threshold: a real cut would have been authorized.
-  - `unmet` -- priced and calibrated, but the floor fell short of
-    break-even: not enough predicted reuse to justify the cut.
-  - `cold` -- priced but not yet calibrated (no floor stamped): too few
-    samples for a confidence call.
-  - `unpriced` -- no verified pricing row, so the break-even threshold
-    could not be computed.
-
 ### Context meter opening accuracy (`--opening-accuracy`)
 
 `routectl usage --opening-accuracy` reports how close the Anthropic context
@@ -5367,7 +5341,6 @@ off the payload) and `findings` cut to one entry:
     }
   ],
   "panels": {
-    "would_trim": null,
     "capability_matrix": {
       "availability": { "state": "unavailable", "code": "no_data" },
       "source": "ledger_replay",
@@ -5400,9 +5373,7 @@ off the payload) and `findings` cut to one entry:
 `status` is one of `"Pass"`, `"Warn"`, `"Fail"`. `remediation` is a fix
 string on every WARN and FAIL. On a PASS it is usually `null`, but an
 informational PASS can carry one too (`leftover catalog files` and
-`unobservable providers` do). `would_trim` is `null` when there is no usage
-data to summarize (its fields are documented under
-[Steady-state would-trim opportunity](#steady-state-would-trim-opportunity)).
+`unobservable providers` do).
 `capability_matrix` is always an object, never `null`. When it has nothing
 to show, its `availability.state` is `unavailable` and `availability.code`
 says why: `config_unavailable` when the config could not be loaded,
@@ -5416,7 +5387,9 @@ with the window in hours, the lanes evaluated, how many of them read
 `lanes_evaluated`, and `truncated` when the window held more lanes than were
 evaluated; or `"unavailable"` with the same `code` the check names
 (`no_data` here, with no usage data). It joined schema 32 without a version
-change.
+change. Schema 33 removed `panels.would_trim`, an estimate of a trim routectl
+never applied: the key is absent, not `null`, so a script that reads it must
+stop expecting it.
 
 #### The needs-attention block and the `attention` member
 
@@ -5755,7 +5728,7 @@ The battery sections, in render order:
 | Resolved tuning (`tuning`) | One PASS row per `[providers.X]` entry (pool members included), named `provider <id>`, then one per `[models.X]` entry that sets its own `stream_first_byte_timeout_ms`, named `model <nickname>` (one row per seat, named `model <nickname>#<member>`, for a model on a pool). The detail lists only the cells among `circuit_failures`, `circuit_cooldown_ms`, `rpm_limit`, `request_timeout_ms` and `stream_first_byte_timeout_ms` that the target's own `model`, `provider` or `pool` tier sets, as `key=value (source)` (`relay: circuit_cooldown_ms=30000 (provider)`); a breaker turned off renders `off`, an unlimited RPM `none`. A target that sets none reads `no tuning of its own`. A `[retry]` global or a shipped default applies to every target alike and is not listed; `config show --effective` prints every cell with its tier. Read from the config alone. Never WARNs or FAILs, so it can never move the exit code. |
 | Cache markers (`cache`) | Read-only from the usage ledger's last 6 hours, on the CLI and on the daemon's `/status/doctor` alike. A lane is a provider, seat and model on an `anthropic-api` or `bedrock` provider whose cache hits are observable. One WARN `lane <provider>[#<seat>] <model>` per lane where at least 3 turns carried the caller's own cache markers and none read or wrote any cache: "markers sent, no cache activity". That says only what the ledger shows; routectl does not claim the upstream ignored the markers. Then one PASS `cache markers` summary counting the lanes evaluated (the same counts are `panels.cache_markers` in `--json`), or `unavailable: <class>` (`no_data`, `query_timeout`, `db_unavailable`, or an open class) when the ledger could not answer, one PASS `unobservable providers` naming each `anthropic-api` or `bedrock` provider whose cache hits are not observable (an `anthropic-messages` provider on a `base_url` other than `api.anthropic.com` with no `cache_capability` override, for example), and one PASS `converse providers` naming each `bedrock-converse` provider; the lanes of both are not evaluated. A remediation that sets `cache_capability` names both of its keys and keeps `supports_top_level_cache_control` at its current value (doctor prints it; `false` for an `anthropic-messages` provider on another host with no override). The daemon's read gives up after 250 ms, the CLI's after 2 s. Never FAILs, so it can never move the exit code. |
 
-Two structured panels render after the sections:
+One structured panel renders after the sections:
 
 - **`panels.capability_matrix`** -- the learned-capability truth matrix:
   learned lanes by capability keys, one resolved display cell each. A lane
@@ -5905,10 +5878,6 @@ Two structured panels render after the sections:
   (see [Background usage poll](#background-usage-poll)).
   Reading the panel spends no rate-limit token and claims no half-open
   probe slot.
-- **`panels.would_trim`** -- the steady-state would-trim opportunity,
-  read-only over all recorded history. Its fields are documented under
-  [Steady-state would-trim opportunity](#steady-state-would-trim-opportunity)
-  and its remediation hint points at `prompt-size --steady-state`.
 
 The ordered section list is the command's single extension point
 (`SECTIONS` in `crates/routectl-cli/src/commands/doctor/mod.rs`); the

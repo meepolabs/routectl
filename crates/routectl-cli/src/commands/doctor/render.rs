@@ -2,7 +2,7 @@
 
 use routectl_router::{DoctorReport, Finding, Status};
 
-use crate::commands::doctor_panels::{render_capability_matrix_panel_for, render_would_trim_panel};
+use crate::commands::doctor_panels::render_capability_matrix_panel_for;
 
 use super::daemon_attention;
 use super::sections::{POOLS_SECTION, reports_learning_off};
@@ -46,12 +46,6 @@ fn render_with_block(report: &DoctorReport, block: Vec<String>) -> Vec<String> {
     if let Some(panel) = &report.panels.capability_matrix {
         let is_learning_off = reports_learning_off(&report.findings);
         for line in render_capability_matrix_panel_for(panel, is_learning_off).lines() {
-            out.push(line.to_string());
-        }
-        out.push(String::new());
-    }
-    if let Some(panel) = &report.panels.would_trim {
-        for line in render_would_trim_panel(panel).lines() {
             out.push(line.to_string());
         }
         out.push(String::new());

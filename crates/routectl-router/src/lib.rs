@@ -143,7 +143,7 @@ pub use cost_gate::{
 pub use doctor::{
     CacheMarkersPanel, CapabilityMatrixPanel, DoctorPanels, DoctorReport, Finding,
     MatrixAvailability, MatrixCell, MatrixLane, MatrixNicknameAction, MatrixReplaySummary,
-    MatrixSource, MatrixWarm, ProbeOutcome, Status, WouldTrimPanel, overall_exit,
+    MatrixSource, MatrixWarm, ProbeOutcome, Status, overall_exit,
 };
 #[cfg(feature = "bedrock")]
 pub use factory::validate_aws_regions;

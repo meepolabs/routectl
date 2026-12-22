@@ -165,13 +165,7 @@ async fn build_panel_data_emits_the_field_verdict_snapshot_log() {
     .unwrap();
     let state = state_with_config(Some(config_path.clone()));
     let view = state.router.view();
-    let ctx = gather_context_no_network(
-        &config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let ctx = gather_context_no_network(&config_path, GatherSources::Disk, &[]).await;
     let report = build_report_no_network(&ctx);
 
     let events = routectl_testkit::capture_events(|| {
@@ -200,7 +194,7 @@ async fn build_panel_data_emits_the_field_verdict_snapshot_log() {
 #[test]
 fn no_config_path_yields_unavailable_panel() {
     let panel = Panel::<DoctorPanel>::unavailable(DOCTOR_SCHEMA_VERSION, codes::NO_CONFIG_PATH);
-    assert_eq!(panel.schema_version, 32);
+    assert_eq!(panel.schema_version, 33);
     assert_eq!(panel.unavailable.as_deref(), Some("no_config_path"));
     assert!(panel.data.is_none());
 }
@@ -270,14 +264,14 @@ async fn handler_returns_report_with_no_probe_section() {
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let json: Value = serde_json::from_slice(&bytes).unwrap();
 
-    assert_eq!(json["schema_version"], 32);
+    assert_eq!(json["schema_version"], 33);
     assert!(json["unavailable"].is_null());
     let as_of = json["as_of"].as_str().expect("as_of present");
     assert!(
         time::OffsetDateTime::parse(as_of, &time::format_description::well_known::Rfc3339).is_ok()
     );
 
-    assert_eq!(json["data"]["report"]["schema_version"], 32);
+    assert_eq!(json["data"]["report"]["schema_version"], 33);
     let findings = json["data"]["report"]["findings"].as_array().unwrap();
     assert!(
         !findings.is_empty(),
@@ -544,6 +538,104 @@ async fn doctor_panel_carries_todays_observation_and_marks_a_gap_incomplete() {
     assert!(json["data"]["observation"].is_null());
 }
 
+/// A usage handle nothing reads from.
+fn idle_usage() -> routectl_usage::UsageHandle {
+    routectl_usage::handle_over_channel_with(
+        tokio::sync::mpsc::channel::<routectl_usage::WriterMessage>(1).0,
+        Arc::new(routectl_usage::UsageCounters::default()),
+    )
+}
+
+/// The served report's panels are the capability matrix and the cache-marker
+/// counts and nothing else, over a ledger that still holds advisory trim
+/// values as over an empty, absent or unopenable one.
+///
+/// Mutation check: put a `would_trim` key back on `DoctorPanels` -> red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_served_panels_are_the_same_two_whatever_the_ledger_holds() {
+    for (ledger, cache_state) in [
+        ("old trim values", "evaluated"),
+        ("empty", "evaluated"),
+        ("absent", "unavailable"),
+        ("unopenable", "unavailable"),
+    ] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("usage.db");
+        match ledger {
+            "old trim values" => {
+                let db = routectl_usage::open(&db_path).expect("open ledger");
+                let rows = db
+                    .conn()
+                    .execute(
+                        "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
+                         requested_model, alias, stream, outcome, latency_ms, tool_count, \
+                         msg_count, attempt_count, fallback_count, would_trim_tokens, \
+                         would_trim_break_even_k, would_trim_k_floor) \
+                         VALUES (1, 1, 'r', 'openai', 'm', 'a', 0, 'ok', 0, 0, 0, 1, 0, \
+                         40000, 2.0, 3.0)",
+                        [],
+                    )
+                    .expect("seed trim row");
+                assert_eq!(rows, 1);
+            }
+            "empty" => drop(routectl_usage::open(&db_path).expect("open ledger")),
+            "unopenable" => std::fs::create_dir(&db_path).unwrap(),
+            _ => assert!(!db_path.exists()),
+        }
+
+        // Act
+        let json = doctor_json(&doctor_state_over(idle_usage(), dir.path(), db_path)).await;
+
+        // Assert
+        let panels = json["data"]["report"]["panels"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{ledger}: no panels: {json}"));
+        assert_eq!(
+            panels.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["cache_markers", "capability_matrix"],
+            "{ledger}"
+        );
+        assert_eq!(panels["cache_markers"]["state"], cache_state, "{ledger}");
+        assert!(!json.to_string().contains("trim"), "{ledger}: {json}");
+    }
+}
+
+/// A `/status/doctor` request over a ledger that cannot be opened logs the
+/// omission by its code, and no log line or payload names the ledger's path.
+///
+/// Mutation check: log the open error's Display in `read_observation` -> red.
+#[test]
+fn an_unopenable_ledger_is_logged_by_code_and_never_by_path() {
+    // Arrange: a directory at the path fails with the variant whose Display
+    // embeds the path.
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("usage-as-a-dir");
+    std::fs::create_dir(&db_path).unwrap();
+    let path = db_path.to_string_lossy().into_owned();
+    let state = doctor_state_over(idle_usage(), dir.path(), db_path);
+
+    // Act
+    let (json, events) = routectl_testkit::block_on_with_capture(doctor_json(&state));
+
+    // Assert
+    let omission = events
+        .iter()
+        .find(|e| e.message.contains("usage db unavailable"))
+        .expect("the omission is logged");
+    assert_eq!(omission.field("reason"), Some(codes::DB_UNAVAILABLE));
+    for event in &events {
+        assert!(
+            !event.message.contains(&path)
+                && event.fields.iter().all(|(_, value)| !value.contains(&path)),
+            "a log line names the ledger: {} {:?}",
+            event.message,
+            event.fields
+        );
+    }
+    assert!(!json.to_string().contains(&path), "{json}");
+}
+
 /// The `/status/doctor` payload carries the lossy field-repair count per
 /// learned lane, read from the live router on every build.
 ///
@@ -696,16 +788,9 @@ async fn a_served_gather_reads_the_resident_registry_not_the_ledger() {
             absent_ledger.clone(),
         ))),
         &[],
-        &crate::local_time::LocalZone::utc(),
     )
     .await;
-    let disk = gather_context_no_network(
-        &config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let disk = gather_context_no_network(&config_path, GatherSources::Disk, &[]).await;
 
     assert!(
         !absent_ledger.exists(),
@@ -1076,7 +1161,7 @@ async fn handler_lists_the_old_folders_the_state_carries() {
 }
 
 /// The served `/status/doctor` report carries the `cache` section read from
-/// the ledger the daemon's accepted config names, at schema 32: one Warn for
+/// the ledger the daemon's accepted config names, at schema 33: one Warn for
 /// a lane whose caller markers drew no cache activity.
 ///
 /// Mutation check: drop the `cache` row from `NO_NETWORK_SECTIONS` -> red here.
@@ -1125,8 +1210,8 @@ async fn the_served_doctor_json_carries_the_cache_section() {
     let json = doctor_json(&state).await;
 
     // Assert
-    assert_eq!(json["schema_version"], 32);
-    assert_eq!(json["data"]["report"]["schema_version"], 32);
+    assert_eq!(json["schema_version"], 33);
+    assert_eq!(json["data"]["report"]["schema_version"], 33);
     let findings = json["data"]["report"]["findings"].as_array().unwrap();
     let cache: Vec<&Value> = findings
         .iter()

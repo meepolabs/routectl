@@ -55,8 +55,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `near-lossless-attribution` and `shadow` lines are gone: they estimated a trim that was never applied to a
   request. The `k-suppressed sessions` heading now says that each line records a below-break-even skip
   decision, and no longer reads as if a cache marker would otherwise have been sent or as if skipping it saved
-  money. Every other line, `routectl usage --k-calibration` and the `routectl doctor` would-trim panel are
-  unchanged.
+  money. Every other line and `routectl usage --k-calibration` are unchanged.
+- **`routectl doctor` no longer reports a hypothetical trim (doctor schema 33).** The would-trim block is gone
+  from the text output, and `panels.would_trim` is gone from `routectl doctor --json` and `/status/doctor`: it
+  estimated a trim that was never applied to a request. The key is absent, not `null`, so a script that reads
+  `panels.would_trim` must stop expecting it, and one that checks `schema_version` must accept 33. Every other
+  finding and panel, `panels.cache_markers` included, is unchanged. For Rust users this is a source break:
+  `routectl_router::WouldTrimPanel` and the field `DoctorPanels::would_trim` are removed, so drop the field from
+  any `DoctorPanels` literal.
 
 ## [0.10.0] - 2026-12-17
 

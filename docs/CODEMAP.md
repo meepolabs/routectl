@@ -1986,7 +1986,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `compute_activation`, `diff` as `diff_activation`,
   `provider_kind_for_oauth_id`), the pool build / eligibility types
   (`PoolPlaceholder`, `PoolReport`, `PoolEligibility`), and the `doctor` report
-  types (`Status`, `Finding`, `WouldTrimPanel`, `DoctorPanels`,
+  types (`Status`, `Finding`, `DoctorPanels`,
   `DoctorReport`, `ProbeOutcome`, `overall_exit`); also the typed learn-write
   inputs `LearnKey` / `NegativeEvidence` with the lapse rule
   `negative_lapsed`, the provider-or-pool resolver `resolve_model_provider` /
@@ -2052,9 +2052,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (orchestration + rendering stay CLI-side): `Status` (fixed
   `Pass`/`Warn`/`Fail` triad), `Finding`
   (`section`/`name`/`status`/`detail`/`remediation` -- messages are
-  operator-facing, never a token/path/env value), `WouldTrimPanel` +
-  `DoctorPanels` (extensible `Option`-field panel bag; router-local mirror of
-  the usage crate's would-trim summary since router does not depend on usage),
+  operator-facing, never a token/path/env value), `DoctorPanels` (extensible
+  `Option`-field panel bag),
   `CacheMarkersPanel` (the cache section's `cache markers` lane counts,
   tagged `state`: `Evaluated { window_hours, lanes_evaluated, ignoring,
   clear, insufficient, truncated }` or `Unavailable { code }`, carried as
@@ -7153,9 +7152,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   AGGREGATE_RESERVE_MS`, the aggregate's whole budgeted stretch (the sum of
   its terms, which a panel with its own deadline would join), and
   `MODELS_PANEL_ALLOWANCE_MS = 100`, the models panel's named share of the
-  reserve beside the doctor panel's two ledger reads (the cache-ignore report
-  and the would-trim panel, each under `SERVED_CACHE_READ_BUDGET`, at most half
-  the reserve together) (`the_models_share_leaves_room_inside_the_aggregate_reserve` holds the two
+  reserve beside the doctor panel's cache-ignore ledger read (under
+  `SERVED_CACHE_READ_BUDGET`, at most half the reserve) (`the_models_share_leaves_room_inside_the_aggregate_reserve` holds the two
   shares under the reserve; `the_documented_aggregate_sum_matches_its_terms`
   holds the documented sum line to `AGGREGATE_BUDGET_MS`). The MODULE doc
   block carries the coupled timing numbers once -- these, `STATUS_MAX_INFLIGHT`,
@@ -8695,9 +8693,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `attentionAllClear` says the needs-attention list is active, and a report
   with no check at all says so rather than
   claiming health. Below the checks: a capability-writes card (the three
-  counters, never summed). The other structured panels (the capability
-  matrix, the steady-state trim panel) ride the payload for the CLI and draw
-  nothing here; what each lane has learned is the Models view's subject
+  counters, never summed). The other structured panel (the capability
+  matrix) rides the payload for the CLI and draws nothing here; what each lane has learned is the Models view's subject
 - `src/handlers/status/dash_80_views.js` -- dashboard SCRIPT part 17 of 18:
   `VIEWS`, the one view registry (`{id, label, sources, badge?, span, build}`,
   array order = tab order): Now (needs attention, then the Overview provider
@@ -9957,7 +9954,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `derive_knob_rows(config, view, matrix)` maps each cell's
   `fill` to a `KnobRow`, lowered by the learned ceilings `LearnedFills`
   resolves from the same capability matrix source the panel shows.
-  `gather_context_no_network(config_path, sources, legacy_dirs, zone)` is the SINGLE shared
+  `gather_context_no_network(config_path, sources, legacy_dirs)` is the SINGLE shared
   gather body; `sources` (`served.rs`) picks the config / learned / price
   layers: `Disk` -> `disk_layers` (`server::parse_config_only`, the default
   price book pinned once, plus the read-only ledger replay: `rebuild_capabilities_with_values`, each
@@ -9965,10 +9962,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `into_entry`; pinned by the `#[path]`-included `gather_value_tests.rs`),
   `Served` -> the daemon's accepted state; then the raw-bytes read for
   the validation findings, then on both paths auth, secret checks, orphan
-  scan, would-trim panel, `gather_leftover_catalog_files` over the config
+  scan, `gather_leftover_catalog_files` over the config
   folder, and `gather_legacy_folder` per old folder, where a folder holding the config in use reads as `Absent`; the
   version preflight that never stamps the file is applied in `sections.rs`
-  from `accepted_config_version`); `gather_context(config_path, legacy_dirs, zone)` =
+  from `accepted_config_version`); `gather_context(config_path, legacy_dirs)` =
   that body PLUS one `gather_probe_results` `probe_all` pass (the only
   `CompositeStore` dial), so the two entry points cannot drift; the
   `gather_context_at` / `gather_context_no_network_at` variants take the
@@ -10077,10 +10074,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `cache_ignore::read_cache_ignore_report`): the `CacheIgnoreReport` over the
   ledger's last window, read under `DISK_CACHE_READ_BUDGET` (2000 ms) from the
   config's ledger on disk, or on the served path from the daemon's boot ledger
-  under `SERVED_CACHE_READ_BUDGET` (250 ms per read; the served panel runs two
-  bounded ledger reads, this one and the would-trim panel, together asserted at
-  compile time to take at most half of `status_gate::AGGREGATE_RESERVE_MS`).
-  `read_budget(&GatherSources)` is the per-read budget the gather hands both. One Warn per
+  under `SERVED_CACHE_READ_BUDGET` (250 ms, asserted at compile time to
+  take at most half of `status_gate::AGGREGATE_RESERVE_MS`).
+  `read_budget(&GatherSources)` picks between the two. One Warn per
   `ignoring` lane ("markers sent, no cache activity", remediation naming the
   `cache_capability` table), one Pass `cache markers` summary or
   `unavailable: <class>`, one Pass per not-evaluated reason
@@ -10100,28 +10096,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   walks `SECTIONS` in render order (per-section
   battery via `render_section`/`section_title`/`status_label`, then the
   capability matrix panel block (rendered learning-off aware via
-  `sections::reports_learning_off`) and the would-trim panel block, then a
+  `sections::reports_learning_off`), then a
   `summary: PASS n WARN n FAIL n` line via `render_summary`)
 - `src/commands/text_table.rs` -- `render_table`, the shared plain-text
   aligner (column 0 left, the rest right, two-space gutter, trailing spaces
   trimmed) used by `doctor_panels.rs`'s capability matrix grid and the
   `routectl usage` report
-- `src/commands/doctor_panels.rs` -- doctor's read-only would-trim opportunity
-  panel, kept apart from the aggregator so the compute/map/render seam is
-  unit-testable against a temp DB. `compute_would_trim_panel(config, zone, now,
-  budget) -> Option<WouldTrimPanel>` opens the usage DB via
-  `open_readonly_fastfail` and summarizes the all-time window, the open and
-  query together bounded by `budget` through a `DeadlineGuard` (best-effort: a
-  missing/unmigrated DB, a read past the budget, or any read failure -> `None`, never fails the surrounding diagnostic; a present DB
-  with zero candidates -> a `Some` all-zero panel); `now` is injected for
-  deterministic windowing. `panel_from_summary` maps the usage-crate summary
-  field-for-field onto the router-side `WouldTrimPanel`;
-  `render_would_trim_panel` renders the human block (an all-zero panel -> a
-  single "no opportunity" advisory line; otherwise counts +
-  `met/unmet/cold/unpriced` verdict split + a `prompt-size --steady-state`
-  inspect hint). A test pins that `docs/CONFIGURATION.md` keeps the
-  `--steady-state` flag and every `would_trim_*`/verdict field documented
-  (`include_str!` also makes a moved docs file a compile error). Also
+- `src/commands/doctor_panels.rs` -- human render of doctor's capability matrix:
   `render_capability_matrix_panel_for(panel, is_learning_off)` renders the
   `CapabilityMatrixPanel` as a lane-by-capability grid: a distinct honest state line for the learned
   availability tri-state (Available / Empty / Unavailable(code)) worded for

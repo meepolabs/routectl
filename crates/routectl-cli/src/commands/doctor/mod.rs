@@ -102,7 +102,7 @@ use routectl_router::prices::{PriceSource, PriceSources};
 use routectl_router::{
     BetaSeedScope, Config, DoctorPanels, DoctorReport, FillCeiling, Finding, LearnedRegistryEntry,
     MatrixReplaySummary, MatrixWarm, PriceDimension, PriceTableDates, PricingConfig,
-    SeedClearMarker, Status, TuningRow, WouldTrimPanel, overall_exit,
+    SeedClearMarker, Status, TuningRow, overall_exit,
 };
 
 use self::cache_section::section_cache;
@@ -328,7 +328,10 @@ pub(crate) use self::served::{
 /// `[models.X.pricing]` block, never `the matching [registry] row`.
 ///
 /// v32, no bump: `panels.cache_markers` (the `cache markers` counts) joined.
-pub(crate) const SCHEMA_VERSION: u32 = 32;
+///
+/// v32 -> v33: `panels.would_trim` leaves the report, and its block leaves the
+/// human output. Doctor no longer reads the ledger's advisory trim columns.
+pub(crate) const SCHEMA_VERSION: u32 = 33;
 
 /// A section-producer: pure mapping of the read-only [`DoctorContext`] to a
 /// section's findings.
@@ -424,9 +427,6 @@ pub(crate) struct DoctorContext {
     /// maps each via the shared `probe_finding` seam so it never drifts from
     /// the standalone `provider probe` classification.
     probe_results: Vec<(String, ProbeOutcome)>,
-    /// The steady-state would-trim opportunity panel, computed read-only from
-    /// the usage DB. `None` when there is no DB / no migrated schema to read.
-    would_trim: Option<WouldTrimPanel>,
     /// The cache-ignore report over the ledger's last window, read on its own
     /// connection under the source's read budget. Unavailable, never absent,
     /// when the ledger could not answer.
@@ -685,9 +685,8 @@ async fn run_within(
     json: bool,
     timeout: Duration,
 ) -> serde_json::Result<RunOutput> {
-    let zone = crate::local_time::LocalZone::load();
     let (ctx, attention) = tokio::join!(
-        gather_context(config_path, legacy_dirs, &zone),
+        gather_context(config_path, legacy_dirs),
         read_daemon_attention(config_path, timeout),
     );
     let report = build_report(&ctx);
@@ -747,7 +746,6 @@ fn build_report_over(ctx: &DoctorContext, sections: &[(&str, SectionFn)]) -> Doc
         schema_version: SCHEMA_VERSION,
         findings,
         panels: DoctorPanels {
-            would_trim: ctx.would_trim,
             capability_matrix: Some(matrix::build_capability_matrix_panel(ctx)),
             cache_markers: Some(cache_section::cache_markers_panel(&ctx.cache_ignore)),
         },

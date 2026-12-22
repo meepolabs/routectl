@@ -5,9 +5,8 @@
 //! The config is the generation the daemon accepted, the learned layer is the
 //! daemon's resident registry, and the boot warm's report says how that
 //! registry was filled. The shared gather body still reads the usage ledger
-//! read-only, on both sources: the all-time would-trim summary and the
-//! cache-ignore window, the latter from the daemon's boot ledger under
-//! [`ServedInputs`]' cache read budget.
+//! read-only, on both sources, for the cache-ignore window: here from the
+//! daemon's boot ledger under [`ServedInputs`]' cache read budget.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -290,7 +289,7 @@ impl ServedInputs {
         self.cache_read_budget
     }
 
-    /// Replace the per-read ledger budget.
+    /// Replace the ledger read budget.
     #[cfg(test)]
     #[must_use]
     pub fn with_cache_read_budget(self, cache_read_budget: Duration) -> Self {

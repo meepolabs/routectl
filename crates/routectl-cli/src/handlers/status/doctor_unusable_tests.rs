@@ -177,13 +177,7 @@ async fn the_served_doctor_names_each_unusable_seat_and_the_offline_doctor_names
     let served = served_findings(router(&text, true), config_path.clone()).await;
     let after_ms = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
     let offline = build_report_no_network(
-        &gather_context_no_network(
-            &config_path,
-            GatherSources::Disk,
-            &[],
-            &crate::local_time::LocalZone::utc(),
-        )
-        .await,
+        &gather_context_no_network(&config_path, GatherSources::Disk, &[]).await,
     );
     let offline: Vec<Value> = offline
         .findings

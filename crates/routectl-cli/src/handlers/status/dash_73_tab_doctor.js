@@ -51,9 +51,8 @@
   // validated below before any part is built.
   //
   // Of the report's structured panels only the cache-marker counts render
-  // here, as the numbers of their own passed check: the steady-state trim
-  // panel is not a check with a verdict, and what each lane has learned is
-  // the Models view's subject. Below the checks sit the daemon's live
+  // here, as the numbers of their own passed check: what each lane has
+  // learned is the Models view's subject. Below the checks sit the daemon's live
   // capability-write failure counters, which say whether what it learns can
   // survive a restart.
   function buildDoctor(rec) {

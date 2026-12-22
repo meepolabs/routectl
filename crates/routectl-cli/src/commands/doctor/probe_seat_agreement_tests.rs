@@ -16,7 +16,6 @@ use super::tests::ctx;
 use super::{Config, DoctorContext};
 use crate::commands::probe::fixture::{Seat, seed_seats};
 use crate::commands::probe::{PROBE_DEADLINE, login_hint_for, probe_finding, probe_stores_at};
-use crate::local_time::LocalZone;
 
 /// What a surface says about one entry's own seat.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -280,8 +279,7 @@ async fn verdicts_for(row: &Row, config_path: &Path, credentials: Option<&Path>)
     let probe = probe_stores_at(&config, credentials, PROBE_DEADLINE)
         .await
         .expect("the composite store opens");
-    let doctor: DoctorContext =
-        gather_context_at(config_path, &[], &LocalZone::utc(), credentials).await;
+    let doctor: DoctorContext = gather_context_at(config_path, &[], credentials).await;
     let (_, doctor_outcome) = doctor
         .probe_results
         .iter()

@@ -145,7 +145,7 @@ struct Baseline {
 }
 
 async fn daemon_less(config_path: &Path) -> Baseline {
-    let ctx = gather_context(config_path, &[], &crate::local_time::LocalZone::load()).await;
+    let ctx = gather_context(config_path, &[]).await;
     let report = build_report(&ctx);
     let value = serde_json::to_value(&report).expect("report serializes");
     Baseline {
@@ -489,7 +489,7 @@ fn json_adds_attention_beside_an_unchanged_report() {
                         ["attention", "findings", "panels", "schema_version"],
                         "{name}"
                     );
-                    assert_eq!(value["schema_version"], json!(32), "{name}");
+                    assert_eq!(value["schema_version"], json!(33), "{name}");
                     assert_eq!(value["findings"], baseline.findings, "{name}");
                     assert_eq!(value["panels"], baseline.panels, "{name}");
                     assert_eq!(exit, baseline.exit, "{name}");

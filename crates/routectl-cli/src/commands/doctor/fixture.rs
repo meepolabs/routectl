@@ -67,7 +67,6 @@ pub fn offline_report(inputs: OfflineInputs) -> DoctorReport {
         orphan_secrets: Vec::new(),
         orphan_seats: Vec::new(),
         probe_results: Vec::new(),
-        would_trim: None,
         cache_ignore: inputs.cache_ignore,
         now_unix,
         login_config: None,

@@ -36,25 +36,6 @@ pub struct Finding {
     pub remediation: Option<String>,
 }
 
-/// Steady-state would-trim opportunity panel. Router-local mirror of the
-/// usage crate's `WouldTrimSummary` (router does not depend on usage): the
-/// CLI copies the fields across when it assembles the report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct WouldTrimPanel {
-    /// Requests eligible for trimming.
-    pub candidate_requests: i64,
-    /// Tokens that would be trimmed.
-    pub would_trim_tokens: i64,
-    /// Candidates whose break-even verdict was met.
-    pub verdict_met: i64,
-    /// Candidates whose break-even verdict was unmet.
-    pub verdict_unmet: i64,
-    /// Candidates with a cold cache.
-    pub verdict_cold: i64,
-    /// Candidates that could not be priced.
-    pub verdict_unpriced: i64,
-}
-
 /// The `cache markers` summary as numbers: the lane counts behind the cache
 /// section's Pass sentence, built from the same fold so the two cannot
 /// disagree. `Evaluated` holds the window, the lane count and one count per
@@ -91,8 +72,6 @@ pub enum CacheMarkersPanel {
 /// panels land here additively as `Option` fields.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct DoctorPanels {
-    /// The steady-state would-trim panel, when computed.
-    pub would_trim: Option<WouldTrimPanel>,
     /// The learned-capability truth matrix panel, when computed.
     pub capability_matrix: Option<CapabilityMatrixPanel>,
     /// The cache-marker lane counts, when the cache section was gathered.
@@ -423,14 +402,6 @@ mod tests {
                 remediation: Some("run routectl init".into()),
             }],
             panels: DoctorPanels {
-                would_trim: Some(WouldTrimPanel {
-                    candidate_requests: 3,
-                    would_trim_tokens: 60_000,
-                    verdict_met: 1,
-                    verdict_unmet: 1,
-                    verdict_cold: 1,
-                    verdict_unpriced: 0,
-                }),
                 capability_matrix: None,
                 cache_markers: None,
             },
@@ -451,8 +422,8 @@ mod tests {
             serde_json::json!("run routectl init")
         );
         assert_eq!(
-            obj["panels"]["would_trim"]["would_trim_tokens"],
-            serde_json::json!(60_000)
+            obj["panels"],
+            serde_json::json!({ "capability_matrix": null, "cache_markers": null })
         );
     }
 

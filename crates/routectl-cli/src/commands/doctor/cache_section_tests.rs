@@ -117,24 +117,13 @@ fn served_inputs(config_path: &Path, boot_db_path: &Path) -> ServedInputs {
 }
 
 async fn served_cache_findings(inputs: ServedInputs, config_path: &Path) -> Vec<Finding> {
-    let ctx = gather_context_no_network(
-        config_path,
-        GatherSources::Served(Box::new(inputs)),
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let ctx =
+        gather_context_no_network(config_path, GatherSources::Served(Box::new(inputs)), &[]).await;
     cache_findings(&build_report_no_network(&ctx).findings)
 }
 
 async fn disk_report(config_path: &Path) -> routectl_router::DoctorReport {
-    let ctx = gather_context_no_network(
-        config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
+    let ctx = gather_context_no_network(config_path, GatherSources::Disk, &[]).await;
     build_report(&ctx)
 }
 
@@ -386,6 +375,24 @@ async fn a_missing_ledger_is_one_pass_unavailable_no_data() {
     );
 }
 
+/// A budget no read over these small fixtures comes near.
+const AMPLE_BUDGET: Duration = Duration::from_secs(30);
+
+async fn served_report_with_budget(fx: &Fixture, budget: Option<Duration>) -> DoctorReport {
+    let inputs = served_inputs(&fx.config_path, &fx.db_path);
+    let inputs = match budget {
+        Some(budget) => inputs.with_cache_read_budget(budget),
+        None => inputs,
+    };
+    let ctx = gather_context_no_network(
+        &fx.config_path,
+        GatherSources::Served(Box::new(inputs)),
+        &[],
+    )
+    .await;
+    build_report_no_network(&ctx)
+}
+
 /// A served read past its deadline sheds to `unavailable: query_timeout`,
 /// and the rest of the report still builds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -400,17 +407,10 @@ async fn a_served_read_past_its_deadline_reports_query_timeout() {
     for lane in 0..500 {
         seed_ignoring_lane(&fx.db_path, "direct", &format!("m-{lane}"), 8);
     }
-    let inputs = served_inputs(&fx.config_path, &fx.db_path).with_cache_read_budget(Duration::ZERO);
 
     // Act
-    let ctx = gather_context_no_network(
-        &fx.config_path,
-        GatherSources::Served(Box::new(inputs)),
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
-    let report = build_report_no_network(&ctx);
+    let report = served_report_with_budget(&fx, Some(Duration::ZERO)).await;
+    let ample = served_report_with_budget(&fx, Some(AMPLE_BUDGET)).await;
 
     // Assert
     let cache = cache_findings(&report.findings);
@@ -419,68 +419,11 @@ async fn a_served_read_past_its_deadline_reports_query_timeout() {
         format!("unavailable: {UNAVAILABLE_QUERY_TIMEOUT}")
     );
     assert!(
-        report.findings.iter().any(|f| f.section == "tuning"),
-        "the other sections still render: {:#?}",
-        report.findings
+        named(&cache_findings(&ample.findings), "cache markers")
+            .detail
+            .contains("evaluated over the last 6 h"),
+        "control: the same ledger answers inside an ample budget"
     );
-}
-
-/// Seed `count` would-trim candidates an hour before now, in one
-/// transaction.
-fn seed_would_trim_candidates(db_path: &Path, count: i64) {
-    let db = routectl_usage::open(db_path).expect("open ledger");
-    let base = crate::local_time::unix_ms(time::OffsetDateTime::now_utc()) - 3_600_000;
-    db.conn().execute_batch("BEGIN").expect("begin");
-    for i in 0..count {
-        db.conn()
-            .execute(
-                "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
-                 requested_model, alias, stream, outcome, latency_ms, tool_count, \
-                 msg_count, attempt_count, fallback_count, would_trim_tokens) \
-                 VALUES (?1, ?1, ?2, 'openai', 'm', 'a', 0, 'ok', 0, 0, 0, 1, 0, 10)",
-                rusqlite::params![base + i, format!("trim-{i}")],
-            )
-            .expect("insert candidate");
-    }
-    db.conn().execute_batch("COMMIT").expect("commit");
-}
-
-const WOULD_TRIM_CANDIDATES: i64 = 5_000;
-
-async fn served_report_with_budget(fx: &Fixture, budget: Option<Duration>) -> DoctorReport {
-    let inputs = served_inputs(&fx.config_path, &fx.db_path);
-    let inputs = match budget {
-        Some(budget) => inputs.with_cache_read_budget(budget),
-        None => inputs,
-    };
-    let ctx = gather_context_no_network(
-        &fx.config_path,
-        GatherSources::Served(Box::new(inputs)),
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
-    build_report_no_network(&ctx)
-}
-
-/// A served would-trim read past its deadline omits the panel, and the rest
-/// of the report still builds.
-///
-/// Mutation check: run the would-trim query on the bare connection instead
-/// of under its `DeadlineGuard` -> red here.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
-async fn a_served_would_trim_read_past_its_deadline_omits_the_panel() {
-    // Arrange: enough candidates that the query runs past one progress
-    // callback.
-    let fx = fixture();
-    seed_would_trim_candidates(&fx.db_path, WOULD_TRIM_CANDIDATES);
-
-    // Act
-    let report = served_report_with_budget(&fx, Some(Duration::ZERO)).await;
-
-    // Assert
-    assert_eq!(report.panels.would_trim, None);
     assert!(
         report.findings.iter().any(|f| f.section == "tuning"),
         "the other sections still render: {:#?}",
@@ -488,20 +431,123 @@ async fn a_served_would_trim_read_past_its_deadline_omits_the_panel() {
     );
 }
 
-/// The default served budget reads the same ledger's would-trim panel.
+/// Put a ledger at `db_path` that the read-only open refuses as `class`.
+fn seed_unopenable_ledger(class: &str, db_path: &Path) {
+    if class == "open" {
+        std::fs::create_dir(db_path).expect("a directory where the ledger should be");
+        return;
+    }
+    seed_ignoring_lane(db_path, "direct", "m-ignored", 4);
+    let raw = rusqlite::Connection::open(db_path).expect("raw open");
+    match class {
+        "version_too_old" => raw
+            .execute_batch("PRAGMA user_version = 1")
+            .expect("roll the version back"),
+        "not_wal" => {
+            let mode: String = raw
+                .pragma_update_and_check(None, "journal_mode", "DELETE", |r| r.get(0))
+                .expect("leave WAL");
+            assert_eq!(mode, "delete", "premise: the ledger left WAL");
+        }
+        other => panic!("no fixture for class {other}"),
+    }
+}
+
+/// A ledger the served gather cannot open reads as its class token and
+/// nothing else: the rest of the report builds, and the report never names
+/// the ledger's path.
+///
+/// Mutation check: return `"open"` for `VersionTooOld` in `open_error_class`
+/// -> red on that row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn a_served_would_trim_read_inside_the_default_budget_fills_the_panel() {
-    // Arrange
+async fn a_ledger_that_cannot_be_opened_is_its_class_and_never_its_path() {
+    for class in ["open", "version_too_old", "not_wal"] {
+        // Arrange
+        let fx = fixture();
+        seed_unopenable_ledger(class, &fx.db_path);
+
+        // Act
+        let report = served_report_with_budget(&fx, None).await;
+
+        // Assert
+        assert_eq!(
+            named(&cache_findings(&report.findings), "cache markers").detail,
+            format!("unavailable: {class}")
+        );
+        assert!(
+            report.findings.iter().any(|f| f.section == "tuning"),
+            "{class}: the other sections still render: {:#?}",
+            report.findings
+        );
+        let json = serde_json::to_string(&report).expect("the report serializes");
+        assert!(
+            !json.contains(&*fx.db_path.to_string_lossy()),
+            "{class}: {json}"
+        );
+    }
+}
+
+fn busy_timeout(db: &routectl_usage::UsageDb) -> Duration {
+    let ms: i64 = db
+        .conn()
+        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+        .expect("read busy_timeout");
+    Duration::from_millis(u64::try_from(ms).expect("non-negative busy_timeout"))
+}
+
+/// A locked ledger sheds after the fast-fail busy timeout, well before the
+/// longer one the offline viewers wait, and reads again once released.
+///
+/// Mutation check: open with `open_readonly` in `read_cache_ignore_report`
+/// -> red on the bound.
+#[test]
+#[serial_test::serial]
+fn a_locked_ledger_sheds_before_the_viewer_busy_timeout() {
+    // Arrange: `locking_mode = EXCLUSIVE` holds the file lock, which in WAL
+    // mode an ordinary write transaction would not.
     let fx = fixture();
-    seed_would_trim_candidates(&fx.db_path, WOULD_TRIM_CANDIDATES);
+    seed_ignoring_lane(&fx.db_path, "direct", "m-ignored", 4);
+    let fast = busy_timeout(&routectl_usage::open_readonly_fastfail(&fx.db_path).expect("open"));
+    let bound = busy_timeout(&routectl_usage::open_readonly(&fx.db_path).expect("open")) / 2;
+    assert!(fast < bound, "premise: {fast:?} sheds inside {bound:?}");
+    let config = crate::server::parse_config_only(&fx.config_path).expect("fixture config parses");
+    let holder = rusqlite::Connection::open(&fx.db_path).expect("open lock holder");
+    holder
+        .pragma_update(None, "locking_mode", "EXCLUSIVE")
+        .expect("exclusive locking mode");
+    holder
+        .execute_batch("BEGIN EXCLUSIVE; SELECT COUNT(*) FROM requests;")
+        .expect("take the exclusive lock");
+    let now_ms = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
+    let db_path = fx.db_path.clone();
+    let read = move || super::gather_cache_ignore(&db_path, &config, AMPLE_BUDGET, now_ms);
 
     // Act
-    let report = served_report_with_budget(&fx, None).await;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let locked_read = read.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(locked_read());
+    });
+    let locked = rx
+        .recv_timeout(bound)
+        .unwrap_or_else(|_| panic!("the read did not shed within {bound:?}"));
+    drop(holder);
+    let released = read();
 
     // Assert
-    let panel = report.panels.would_trim.expect("would-trim panel");
-    assert_eq!(panel.candidate_requests, WOULD_TRIM_CANDIDATES);
+    assert!(
+        matches!(
+            locked.status,
+            crate::cache_ignore::CacheIgnoreStatus::Unavailable(_)
+        ),
+        "a locked ledger cannot answer"
+    );
+    assert_eq!(
+        released.status,
+        crate::cache_ignore::CacheIgnoreStatus::Evaluated
+    );
+    assert_eq!(released.lanes.len(), 1);
 }
 
 /// The CLI gather reads under the unchanged disk budget, and a served gather

@@ -21,7 +21,6 @@ use crate::commands::rerun::{
     NO_EXACT_CONFIG_PATH, NO_EXACT_LOGIN_COMMAND, NO_EXACT_LOGIN_COMMAND_CONFIG_UNLOADED,
     NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT, NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT,
 };
-use crate::local_time::LocalZone;
 use crate::server::capability_rebuild::{WarmOutcome, WarmReport};
 
 const NAMED_SEAT: &str = "anthropic#wo\u{200b}rk";
@@ -98,7 +97,7 @@ fn served(config_path: &Path) -> GatherSources {
 }
 
 async fn findings(config_path: &Path, sources: GatherSources) -> Vec<Finding> {
-    let ctx = gather_context_no_network(config_path, sources, &[], &LocalZone::utc()).await;
+    let ctx = gather_context_no_network(config_path, sources, &[]).await;
     build_report_no_network(&ctx).findings
 }
 

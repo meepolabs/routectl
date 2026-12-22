@@ -14,14 +14,13 @@
 //! ([`GatherSources::Served`]): the config the running router accepted and
 //! its resident learned registry, read through the read-only facade. A poll
 //! parses no config file and replays no capability ledger. It does read the
-//! usage ledger read-only, three times, each on its own fast-fail connection:
-//! the all-time would-trim summary and the cache-ignore window inside the
-//! shared gather (the latter under the gather's served cache read budget), and
-//! today's observation block here ([`read_observation`]). That I/O and the rest
-//! (the raw config bytes for the validation findings, the credential-store
-//! probe, the leftover catalog file check) runs inside the `spawn_blocking`
-//! builder [`guard_panel`] wraps it in, driven to completion with a runtime
-//! handle.
+//! usage ledger read-only, twice, each on its own fast-fail connection: the
+//! cache-ignore window inside the shared gather, under the gather's served
+//! cache read budget, and today's observation block here
+//! ([`read_observation`]). That I/O and the rest (the raw config bytes for the
+//! validation findings, the credential-store probe, the leftover catalog file
+//! check) runs inside the `spawn_blocking` builder [`guard_panel`] wraps it in,
+//! driven to completion with a runtime handle.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -74,7 +73,8 @@ use crate::config_folder::LegacyConfigDir;
 /// `catalog overlay` findings and gains the `leftover catalog files` finding.
 /// At 30 the panel's `observation` block gains the five walk counts.
 /// At 31 the embedded report gains its `cache` section. At 32 the embedded
-/// report's `pricing` rows drop the `registry` source and notes.
+/// report's `pricing` rows drop the `registry` source and notes. At 33 it drops
+/// `panels.would_trim`.
 pub const DOCTOR_SCHEMA_VERSION: u32 = SCHEMA_VERSION;
 
 /// The no-network doctor report plus the circuit-derived reachability summary,
@@ -257,7 +257,7 @@ impl PinnedGather {
 
     /// Run the gather and build the report. Blocking: call it on a blocking
     /// worker.
-    fn report(self, zone: &LocalZone) -> DoctorReport {
+    fn report(self) -> DoctorReport {
         #[cfg(test)]
         self.gathers
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -267,7 +267,6 @@ impl PinnedGather {
             &self.config_path,
             GatherSources::Served(Box::new(self.served)),
             &self.legacy_dirs,
-            zone,
         ));
         build_report_no_network(&ctx)
     }
@@ -303,7 +302,7 @@ pub(super) async fn report_fail_findings(
         DOCTOR_SCHEMA_VERSION,
         codes::DOCTOR_UNAVAILABLE,
         move || {
-            let report = gather.report(&LocalZone::load());
+            let report = gather.report();
             #[cfg(test)]
             holds.in_gather();
             let ended = attention.doctor_gather_ended(began);
@@ -357,9 +356,8 @@ async fn build_from_path(
         DOCTOR_SCHEMA_VERSION,
         codes::DOCTOR_UNAVAILABLE,
         move || {
-            let zone = LocalZone::load();
-            let today = window_bounds(&zone, WindowFlag::Today, now);
-            let report = gather.report(&zone);
+            let today = window_bounds(&LocalZone::load(), WindowFlag::Today, now);
+            let report = gather.report();
             #[cfg(test)]
             holds.in_gather();
             let ended = began.map(|began| attention.doctor_gather_ended(began));

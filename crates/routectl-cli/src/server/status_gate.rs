@@ -124,10 +124,9 @@
 //! that line to [`AGGREGATE_BUDGET_MS`], so a term added to the const and not
 //! to this line, or the reverse, fails it.
 //!
-//! Inside the reserve, two panels hold named shares: the doctor panel's two
-//! ledger reads (the cache-ignore report and the would-trim panel, each under
-//! `SERVED_CACHE_READ_BUDGET`, together held to at most half of the reserve by
-//! the const assertion beside it) and the models panel
+//! Inside the reserve, two panels hold named shares: the doctor panel's
+//! cache-ignore ledger read (under `SERVED_CACHE_READ_BUDGET`, held to at most
+//! half of the reserve by the const assertion beside it) and the models panel
 //! ([`MODELS_PANEL_ALLOWANCE_MS`]). The rest is the room the panels with no
 //! share and the response write draw on, so the two shares must leave some:
 //!
@@ -229,10 +228,9 @@ pub const USAGE_BUDGET_MS: u64 = 2500;
 
 /// Room the `/status` aggregate holds, milliseconds, for the health, config,
 /// doctor, accounts, attention and models panels and the response write. None
-/// of them carries a deadline of its own except the doctor panel's two ledger
-/// reads, the cache-ignore report and the whole-ledger would-trim panel, each
-/// bounded by `SERVED_CACHE_READ_BUDGET` and together asserted to take at most
-/// half of this reserve; the attention panel reads the doctor panel's report
+/// of them carries a deadline of its own except the doctor panel's cache-ignore
+/// ledger read, bounded by `SERVED_CACHE_READ_BUDGET` and asserted to take at
+/// most half of this reserve; the attention panel reads the doctor panel's report
 /// rather than gathering one. It bounds nothing at runtime: it is the one term
 /// of [`AGGREGATE_BUDGET_MS`].
 pub const AGGREGATE_RESERVE_MS: u64 = 1000;

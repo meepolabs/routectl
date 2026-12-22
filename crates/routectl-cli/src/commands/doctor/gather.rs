@@ -16,7 +16,6 @@ use routectl_router::{
     ReplayTombstone, StateKey, derive_effective_view, rebuild_capabilities_with_values,
 };
 
-use crate::commands::doctor_panels::compute_would_trim_panel;
 use crate::commands::parse_error_redaction::redact_config_load_error;
 use crate::commands::pricing::{
     CacheWriteSpellingConflict, PriceSnapshot, cache_write_spelling_conflicts, default_price_book,
@@ -25,7 +24,6 @@ use crate::commands::pricing::{
 use crate::commands::probe::{PROBE_DEADLINE, oauth_entry_outcome, own_seat_probe, probe_all};
 use crate::commands::rerun::chosen_config_path;
 use crate::config_folder::LegacyConfigDir;
-use crate::local_time::LocalZone;
 use crate::server::CompositeStore;
 use crate::server::ledger_reader::{
     BoundaryOutcome, LedgerCapabilityReader, SliceReader, classify_boundary,
@@ -46,10 +44,9 @@ use super::{
 pub(super) async fn gather_context(
     config_path: &Path,
     legacy_dirs: &[LegacyConfigDir],
-    zone: &LocalZone,
 ) -> DoctorContext {
     let credentials = credentials_default_path().ok();
-    gather_context_at(config_path, legacy_dirs, zone, credentials.as_deref()).await
+    gather_context_at(config_path, legacy_dirs, credentials.as_deref()).await
 }
 
 /// [`gather_context`] with the oauth credential store read from
@@ -58,17 +55,11 @@ pub(super) async fn gather_context(
 pub(super) async fn gather_context_at(
     config_path: &Path,
     legacy_dirs: &[LegacyConfigDir],
-    zone: &LocalZone,
     credentials: Option<&Path>,
 ) -> DoctorContext {
-    let ctx = gather_context_no_network_at(
-        config_path,
-        GatherSources::Disk,
-        legacy_dirs,
-        zone,
-        credentials,
-    )
-    .await;
+    let ctx =
+        gather_context_no_network_at(config_path, GatherSources::Disk, legacy_dirs, credentials)
+            .await;
     let probe_results = gather_probe_results(&ctx.config, ctx.seat_snapshot(), ctx.now_unix).await;
     DoctorContext {
         probe_results,
@@ -81,7 +72,7 @@ pub(super) async fn gather_context_at(
 /// [`gather_probe_results`] (the only caller of `CompositeStore`/`probe_all`)
 /// is never reached. Everything else -- the config layer, auth via
 /// `probe_local` (no network, no refresh), secret presence checks, the orphan
-/// scan, the would-trim panel and the cache-ignore report -- is retained.
+/// scan and the cache-ignore report -- is retained.
 ///
 /// `sources` decides where the config and learned layer come from:
 /// [`GatherSources::Disk`] loads them through [`disk_layers`];
@@ -94,24 +85,13 @@ pub(super) async fn gather_context_at(
 /// `legacy_dirs` are the old config folders to list, usually
 /// [`crate::config_folder::legacy_config_dirs_from_env`]; the gather itself
 /// reads no environment variable for them.
-///
-/// `zone` is the caller's one zone load for this command or request; the
-/// would-trim panel resolves its local window in it.
 pub async fn gather_context_no_network(
     config_path: &Path,
     sources: GatherSources,
     legacy_dirs: &[LegacyConfigDir],
-    zone: &LocalZone,
 ) -> DoctorContext {
     let credentials = credentials_default_path().ok();
-    gather_context_no_network_at(
-        config_path,
-        sources,
-        legacy_dirs,
-        zone,
-        credentials.as_deref(),
-    )
-    .await
+    gather_context_no_network_at(config_path, sources, legacy_dirs, credentials.as_deref()).await
 }
 
 /// [`gather_context_no_network`] with the oauth credential store read from
@@ -121,7 +101,6 @@ async fn gather_context_no_network_at(
     config_path: &Path,
     sources: GatherSources,
     legacy_dirs: &[LegacyConfigDir],
-    zone: &LocalZone,
     credentials: Option<&Path>,
 ) -> DoctorContext {
     let raw_config = std::fs::read_to_string(config_path).ok();
@@ -159,7 +138,6 @@ async fn gather_context_no_network_at(
     let orphan_secrets = gather_orphan_secrets(&config);
     let orphan_seats = gather_orphan_seats(&config, &seats);
     let now = time::OffsetDateTime::now_utc();
-    let would_trim = compute_would_trim_panel(&config, zone, now, ledger_read_budget);
     let cache_ignore = gather_cache_ignore(
         &usage_db_path,
         &config,
@@ -187,7 +165,6 @@ async fn gather_context_no_network_at(
         orphan_secrets,
         orphan_seats,
         probe_results: Vec::new(),
-        would_trim,
         cache_ignore,
         now_unix,
         login_config: chosen_config_path(config_path).map(Path::to_path_buf),

@@ -10,8 +10,7 @@ use routectl_router::router::RouteTargetStatus;
 use routectl_router::{
     CacheMarkersPanel, CapabilityMatrixPanel, Config, DoctorPanels, DoctorReport, Finding,
     MatrixAvailability, MatrixCell, MatrixLane, MatrixNicknameAction, MatrixReplaySummary,
-    MatrixSource, MatrixWarm, Router, Status, WouldTrimPanel,
-    seed_distinct_fidelity_counters_for_tests,
+    MatrixSource, MatrixWarm, Router, Status, seed_distinct_fidelity_counters_for_tests,
 };
 use serde_json::Value;
 
@@ -27,9 +26,9 @@ pub fn populated_doctor() -> Value {
 }
 
 /// A report holding a finding of each severity, with and without a
-/// remediation, a would-trim panel and a capability matrix with a mixed
-/// cell, beside reachability of every token, nonzero counters and an
-/// incomplete observation block.
+/// remediation, and a capability matrix with a mixed cell, beside
+/// reachability of every token, nonzero counters and an incomplete
+/// observation block.
 pub fn populated_doctor_panel() -> Panel<DoctorPanel> {
     let router = fixture_router();
     seed_distinct_fidelity_counters_for_tests(&router);
@@ -118,14 +117,6 @@ fn report() -> DoctorReport {
             finding("version", "binary version", Status::Pass, None),
         ],
         panels: DoctorPanels {
-            would_trim: Some(WouldTrimPanel {
-                candidate_requests: 12,
-                would_trim_tokens: 48_000,
-                verdict_met: 5,
-                verdict_unmet: 4,
-                verdict_cold: 2,
-                verdict_unpriced: 1,
-            }),
             capability_matrix: Some(matrix()),
             cache_markers: Some(CacheMarkersPanel::Evaluated {
                 window_hours: 6,
