@@ -407,6 +407,9 @@ pub(super) fn query_error_code(err: &QueryError) -> &'static str {
         // The bucket grid is resolved caller-side, so an unusable one is a bug
         // rather than operator input.
         QueryError::InvalidBucket => codes::DB_UNAVAILABLE,
+        // Two statements of one read disagreed on the grain: a bug, answered
+        // without a payload because the figures would be wrong.
+        QueryError::UnmatchedLifetimes => codes::DB_UNAVAILABLE,
     }
 }
 
@@ -696,6 +699,10 @@ mod tests {
             query_error_code(&QueryError::InvalidBucket),
             codes::DB_UNAVAILABLE
         );
+        assert_eq!(
+            query_error_code(&QueryError::UnmatchedLifetimes),
+            codes::DB_UNAVAILABLE
+        );
         let locked = rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_LOCKED),
             None,
@@ -736,6 +743,7 @@ mod tests {
                     alias: "a".into(),
                     provider_kind: Some("anthropic-api".into()),
                     seat: None,
+                    source: None,
                 },
                 requests: 3,
                 ok: 2,
@@ -774,6 +782,7 @@ mod tests {
                     alias: "a".into(),
                     provider_kind: Some("anthropic-api".into()),
                     seat: None,
+                    source: None,
                 },
                 "http-5xx".into(),
                 1,

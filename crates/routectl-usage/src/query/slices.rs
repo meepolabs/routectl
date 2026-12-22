@@ -451,6 +451,7 @@ pub(super) fn merge(slices: Vec<SliceRows>, limit: &ReadLimit) -> Result<MergedR
             &a.alias,
             &a.provider_kind,
             &a.seat,
+            a.source,
             a_bucket,
         )
             .cmp(&(
@@ -460,6 +461,7 @@ pub(super) fn merge(slices: Vec<SliceRows>, limit: &ReadLimit) -> Result<MergedR
                 &b.alias,
                 &b.provider_kind,
                 &b.seat,
+                b.source,
                 b_bucket,
             ))
     });

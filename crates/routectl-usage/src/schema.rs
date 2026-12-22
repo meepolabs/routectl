@@ -390,10 +390,11 @@ pub const CREATE_CACHE_WRITE_TS_START_INDEX: &str = concat!(
 
 /// Covering index for the windowed aggregate reads (v22): `ts_start` first for
 /// the window range, then every `requests` column the aggregate statements
-/// read, so a window is answered from the index alone without visiting the
-/// wide table rows. A statement that reads one more column silently falls
-/// back to a table lookup per row, so the column set is welded to the
-/// statements by a test.
+/// read apart from the credential evidence. A statement that decides no
+/// credential source is answered from the index alone, without visiting the
+/// wide table rows; one that does visits each row in its window. Reading one
+/// more column silently falls back to a table lookup per row, so the column
+/// set is welded to the statements by a test.
 pub const CREATE_AGG_COVERING_INDEX: &str = "\
 CREATE INDEX IF NOT EXISTS idx_requests_agg ON requests (
     ts_start, operation,
@@ -403,7 +404,8 @@ CREATE INDEX IF NOT EXISTS idx_requests_agg ON requests (
     cache_write_5m, cache_write_1h, cache_write_tokens, server_tool_use
 )";
 
-/// Partial covering index over the error rows (v22) for the error-class read.
+/// Partial index over the error rows (v22) for the error-class reads. It
+/// covers the one that decides no credential source.
 /// SQLite uses a partial index only when the query's WHERE implies the
 /// index's, so the predicate is the class statement's error predicate
 /// verbatim.

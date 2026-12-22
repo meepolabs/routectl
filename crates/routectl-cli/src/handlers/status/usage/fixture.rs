@@ -62,6 +62,7 @@ fn key(
         alias: alias.to_string(),
         provider_kind: provider.map(|_| "anthropic-api".to_string()),
         seat: None,
+        source: None,
     }
 }
 

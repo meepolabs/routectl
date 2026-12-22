@@ -27,6 +27,7 @@ const USAGE_PRODUCTION_FILES: &[&str] = &[
     "query/cache_lifetimes.rs",
     "query/calibration.rs",
     "query/capability.rs",
+    "query/credential_source.rs",
     "query/deadline.rs",
     "query/grouped.rs",
     "query/mod.rs",

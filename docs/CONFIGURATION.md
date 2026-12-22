@@ -4832,7 +4832,8 @@ whose subscription rows recorded no tokens at all resolves a measured
 so written tokens the upstream reported with no lifetime cannot be
 priced, and routectl never guesses one: no rate of any lifetime is ever
 applied to them. Cost is resolved per group of rows sharing a model,
-provider, upstream, alias and provider kind in the window. When those
+provider, upstream, alias, provider kind, seat and credential source in
+the window. When those
 tokens are such a group's only gap, everything else it used is priced
 (input, output, cache reads and the writes whose lifetime was
 reported) and the group still names `cache write (unknown lifetime)`:

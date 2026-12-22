@@ -212,13 +212,12 @@ fn a_widened_grid_still_covers_the_window_and_reprices_it_whole() {
     assert_eq!(widened.groups, narrow.groups);
 }
 
-/// The bucketed statement must search its window through the covering
-/// aggregate index alone rather than degrading to a full table scan or a
-/// per-row table lookup -- the series grain widens the GROUP BY, and a scan
-/// under that would put the shell's large-series day-over-100k-row cost check
-/// past its query budget.
+/// The bucketed statement must search its window by `ts_start` rather than
+/// scan the table: the series grain widens the GROUP BY, and a scan under that
+/// would put a day out of a long ledger past the query budget. It visits each
+/// row in the window, because no index holds the credential evidence.
 #[test]
-fn the_series_statement_searches_the_covering_aggregate_index() {
+fn the_series_statement_searches_its_window_by_start_time() {
     // Arrange
     let (_dir, db) = open_db();
     seed_bulk(&db, 64);
@@ -248,8 +247,8 @@ fn the_series_statement_searches_the_covering_aggregate_index() {
     // Assert
     assert!(
         plan.iter()
-            .any(|d| d.contains("SEARCH r USING COVERING INDEX idx_requests_agg ")),
-        "the series query must search idx_requests_agg alone; plan was {plan:?}"
+            .any(|d| d.starts_with("SEARCH r ") && d.ends_with("(ts_start>? AND ts_start<?)")),
+        "the series query must search its window by ts_start; plan was {plan:?}"
     );
 }
 

@@ -24,7 +24,9 @@ use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Vis
 use crate::cache_writes::{LEGACY_1H_SECONDS, LEGACY_5M_SECONDS};
 use crate::db::UsageDb;
 
-use super::aggregate::{GROUP_KEY_COLUMNS, ReadWindow, read_group_key};
+use super::aggregate::{
+    BucketedFineRow, GROUP_KEY_COLUMNS, ReadWindow, read_fine_rows, read_group_key,
+};
 use super::deadline::ReadLimit;
 use super::{AggRow, GroupKey, QueryError};
 
@@ -72,8 +74,9 @@ macro_rules! write_total_rows {
 macro_rules! cache_lifetimes_sql {
     ($bucket:literal) => {
         concat!(
-            "SELECT COALESCE(model, requested_model), provider, upstream, alias,
-        provider_kind, seat, ",
+            "SELECT ",
+            fine_key!(credential_source_expr!()),
+            ", ",
             $bucket,
             ", cache_write_tokens, cache_write_lifetimes
     FROM requests
@@ -307,12 +310,32 @@ pub(super) fn merge_lifetimes(into: &mut CacheWriteLifetimes, from: CacheWriteLi
     into.invalid_split |= invalid_split;
 }
 
-/// Attach each row's per-lifetime writes, taking them out of `lifetimes` and
+/// Attach every row's per-lifetime writes (see [`attach`]).
+///
+/// Every lifetime entry was read under the same predicate and key as the rows,
+/// so one left over means the two statements disagree; it is an error because
+/// a row whose writes went missing is otherwise priced as if it had none.
+pub(super) fn attach_all(
+    rows: &mut [BucketedFineRow],
+    mut lifetimes: LifetimesByRow,
+    limit: &ReadLimit,
+) -> Result<(), QueryError> {
+    for (row, bucket) in rows {
+        limit.check()?;
+        attach(&mut row.agg, *bucket, &mut lifetimes);
+    }
+    if !lifetimes.is_empty() {
+        return Err(QueryError::UnmatchedLifetimes);
+    }
+    Ok(())
+}
+
+/// Attach one row's per-lifetime writes, taking them out of `lifetimes` and
 /// merging the row's own legacy column sums in as the 300 s and 3600 s
 /// lifetimes. A legacy column adds its lifetime only when some ledger row in
 /// the group reported it, a reported zero included. A row with no reported
 /// write gets an empty set.
-pub(super) fn attach(row: &mut AggRow, bucket: i64, lifetimes: &mut LifetimesByRow) {
+fn attach(row: &mut AggRow, bucket: i64, lifetimes: &mut LifetimesByRow) {
     let mut found = lifetimes
         .remove(&(row.key.clone(), bucket))
         .unwrap_or_default();
@@ -326,14 +349,14 @@ pub(super) fn attach(row: &mut AggRow, bucket: i64, lifetimes: &mut LifetimesByR
 }
 
 /// [`super::aggregate`] with each row's per-lifetime cache writes attached, for
-/// a caller that prices the rows. Both statements read one snapshot.
+/// a caller that prices the rows, so its rows are also split by credential
+/// source. Both statements read one snapshot.
 pub fn aggregate_with_cache_lifetimes(
     db: &UsageDb,
     from_ms: i64,
     to_ms: i64,
 ) -> Result<Vec<AggRow>, QueryError> {
     let tx = db.conn().unchecked_transaction()?;
-    let mut rows = super::aggregate::aggregate_in(&tx, from_ms, to_ms)?;
     let window = ReadWindow {
         from_ms,
         to_ms,
@@ -343,14 +366,14 @@ pub fn aggregate_with_cache_lifetimes(
         watermark: i64::MAX,
         anchor_ms: from_ms,
     };
-    let mut lifetimes = read_lifetimes(&tx, &window, None, &ReadLimit::unbounded())?;
+    let limit = ReadLimit::unbounded();
+    let mut rows = read_fine_rows(&tx, &window, None, &limit)?;
+    let lifetimes = read_lifetimes(&tx, &window, None, &limit)?;
     // A read-only transaction has nothing to commit; finishing releases the
     // snapshot.
     tx.finish()?;
-    for row in &mut rows {
-        attach(row, 0, &mut lifetimes);
-    }
-    Ok(rows)
+    attach_all(&mut rows, lifetimes, &limit)?;
+    Ok(rows.into_iter().map(|(row, _)| row.agg).collect())
 }
 
 #[cfg(test)]

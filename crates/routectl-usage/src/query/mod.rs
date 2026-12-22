@@ -83,6 +83,24 @@ macro_rules! cache_write_total_expr {
     };
 }
 
+/// The fine grain every keyed statement of this module reads at, in
+/// [`GroupKey`] field order. One text is both the leading SELECT columns and
+/// the GROUP BY terms: SQLite answers a column that is selected but not grouped
+/// with the value of an arbitrary row, and raises no error.
+///
+/// `$source` is `credential_source_expr!()` for a read whose rows are priced or
+/// matched to priced rows, and `"NULL"` for a read that never reports a source
+/// and so must not leave its covering index to decide one.
+macro_rules! fine_key {
+    ($source:expr) => {
+        concat!(
+            "COALESCE(model, requested_model), provider, upstream, alias,
+    provider_kind, seat, ",
+            $source
+        )
+    };
+}
+
 const _: () = assert!(
     const_str_eq(
         count_tokens_operation!(),
@@ -105,6 +123,9 @@ const fn const_str_eq(a: &str, b: &str) -> bool {
     }
     true
 }
+
+#[macro_use]
+mod credential_source;
 
 mod aggregate;
 mod cache_decision;
@@ -136,6 +157,7 @@ pub use calibration::{CalibrationSampleRow, read_calibration_samples_since};
 pub use capability::{
     CapabilityEventRow, TombstoneRow, latest_tombstone, read_capability_events_after,
 };
+pub use credential_source::CredentialSource;
 pub use deadline::{CancelFlag, DeadlineGuard, ReadLimit};
 pub use grouped::{
     BucketSpec, CostStatus, EquivalentStatus, GroupDim, MissingPrice, QueryGroup, QueryMetrics,
@@ -164,6 +186,12 @@ pub enum QueryError {
     /// dividing by zero in SQL or densifying an unbounded vector.
     #[error("usage query received an unusable bucket grid")]
     InvalidBucket,
+
+    /// Cache writes were read for a group the aggregate did not return, so the
+    /// two statements split the ledger differently. Answering anyway would
+    /// price those writes at nothing.
+    #[error("usage query read cache writes that belong to no aggregate row")]
+    UnmatchedLifetimes,
 }
 
 /// Separate a fired-deadline interrupt from every other SQLite failure, so a
@@ -217,12 +245,17 @@ pub struct GroupKey {
     /// credentials. One provider can serve under several seats, so this is
     /// never derived from `provider`.
     pub seat: Option<String>,
+    /// Where the credential the row was served with came from, decided from
+    /// the row's own evidence. `None` for rows with neither an attempt nor
+    /// usage to price, and always on [`aggregate`] and [`errors_by_class`],
+    /// which do not decide it.
+    pub source: Option<CredentialSource>,
 }
 
 /// One aggregate row at the finest cost-relevant granularity:
-/// `(model, provider, upstream, alias, provider_kind, seat)`, where `model` coalesces
-/// to `requested_model` so pre-dispatch aborts (NULL `model`) attribute to the
-/// route the caller asked for rather than a NULL bucket, and `provider_kind` is
+/// `(model, provider, upstream, alias, provider_kind, seat, source)`, where
+/// `model` coalesces to `requested_model` so pre-dispatch aborts (NULL `model`)
+/// attribute to the route the caller asked for rather than a NULL bucket, and `provider_kind` is
 /// the kind persisted with the row so each era of a re-kinded provider prices
 /// under what it actually was. Token FLOW dims
 /// (`input_tokens`, `output_tokens`, `cache_write_*`) are summed with
@@ -249,8 +282,8 @@ pub struct GroupKey {
 /// cancelled_total` per group.
 #[derive(Debug, Clone)]
 pub struct AggRow {
-    /// The group's `(model, provider, upstream, alias, provider_kind, seat)`
-    /// key.
+    /// The group's `(model, provider, upstream, alias, provider_kind, seat,
+    /// source)` key.
     pub key: GroupKey,
     /// Total requests in the group.
     pub requests: i64,
@@ -345,7 +378,8 @@ use crate::db::UsageDb;
 #[cfg(test)]
 pub use aggregate::{
     AGG_SQL, ERROR_ROWS_PREDICATE, ERRORS_BY_CLASS_BUCKETED_SQL, ERRORS_BY_CLASS_SQL,
-    LATEST_QUOTA_BY_SEAT_SQL, QUERY_AGG_SQL, QUOTA_ROWS_PREDICATE, SERIES_AGG_SQL,
+    LATEST_QUOTA_BY_SEAT_SQL, PANEL_ERRORS_BY_CLASS_SQL, QUERY_AGG_SQL, QUOTA_ROWS_PREDICATE,
+    SERIES_AGG_SQL,
 };
 
 #[cfg(test)]

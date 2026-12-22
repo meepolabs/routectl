@@ -348,7 +348,9 @@ fn lane_report(
 const fn query_error_class(err: &QueryError) -> &'static str {
     match err {
         QueryError::Interrupted => UNAVAILABLE_QUERY_TIMEOUT,
-        QueryError::Sqlite(_) | QueryError::InvalidBucket => UNAVAILABLE_DB,
+        QueryError::Sqlite(_) | QueryError::InvalidBucket | QueryError::UnmatchedLifetimes => {
+            UNAVAILABLE_DB
+        }
     }
 }
 

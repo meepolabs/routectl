@@ -187,40 +187,24 @@ fn errors_by_class_searches_the_error_rows_index() {
         );
     }
 
-    for (name, sql) in [
-        ("unbucketed", ERRORS_BY_CLASS_SQL),
-        ("bucketed", ERRORS_BY_CLASS_BUCKETED_SQL),
-    ] {
-        let mut stmt = db
-            .conn()
-            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-            .expect("prepare explain");
-        let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![
-            Box::new(0_i64),
-            Box::new(1000_i64),
-            Box::new(None::<String>),
-            Box::new(None::<String>),
-            Box::new(i64::MAX),
-            Box::new(None::<String>),
-        ];
-        if stmt.parameter_count() == 8 {
-            binds.push(Box::new(100_i64));
-            binds.push(Box::new(0_i64));
-        }
-        let plan: Vec<String> = stmt
-            .query_map(rusqlite::params_from_iter(binds.iter()), |row| {
-                row.get::<_, String>(3)
-            })
-            .expect("query explain")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("collect explain");
+    let none = None::<&str>;
+    let plan: Vec<String> = db
+        .conn()
+        .prepare(&format!("EXPLAIN QUERY PLAN {PANEL_ERRORS_BY_CLASS_SQL}"))
+        .expect("prepare explain")
+        .query_map(
+            rusqlite::params![0_i64, 1000_i64, none, none, i64::MAX, none],
+            |row| row.get::<_, String>(3),
+        )
+        .expect("query explain")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect explain");
 
-        assert!(
-            plan.iter()
-                .any(|d| d.contains("SEARCH requests USING COVERING INDEX idx_requests_errors ")),
-            "{name} breakdown query must search idx_requests_errors alone; plan was {plan:?}"
-        );
-    }
+    assert!(
+        plan.iter()
+            .any(|d| d.contains("SEARCH requests USING COVERING INDEX idx_requests_errors ")),
+        "the breakdown query must search idx_requests_errors alone; plan was {plan:?}"
+    );
 }
 
 #[test]

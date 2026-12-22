@@ -43,6 +43,7 @@ fn group_dim_label_reads_its_own_key_column() {
         alias: "al".into(),
         provider_kind: Some("anthropic-api".into()),
         seat: Some("pa#one".into()),
+        source: None,
     };
     let cases = [
         (GroupDim::Model, "m1"),

@@ -2,10 +2,10 @@
 //!
 //! The read (see the `slices` module) returns the window's rows at the finest
 //! cost-relevant grain (`model, provider, upstream, alias, provider_kind,
-//! seat` -- the kind is part of the grain because reasoning pricing depends on
-//! the structure the row was written under, not on current config, and the
-//! seat so a seat grouping reads the persisted column), with each fine row's
-//! cache-write lifetimes and error classes beside it; the fold in this module
+//! seat, source` -- the kind is part of the grain because reasoning pricing
+//! depends on the structure the row was written under, not on current config,
+//! the seat so a seat grouping reads the persisted column, and the credential
+//! source so no priced row mixes two), with each fine row's cache-write lifetimes and error classes beside it; the fold in this module
 //! prices each fine row through a caller-supplied closure BEFORE the upstream dimension is
 //! discarded, rolls the priced fine rows up to the requested coarse dimension,
 //! and derives the display metrics. Totals are folded from the SAME per-group
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::UsageDb;
 
 use super::aggregate::ClassesByRow;
-use super::cache_lifetimes::attach;
+use super::cache_lifetimes::attach_all;
 use super::deadline::{DeadlineGuard, ReadLimit};
 use super::slices::{MergedRead, ReadPlan, WindowRows, read_merged};
 use super::timings::{Percentiles, TimingRanks};
@@ -613,21 +613,21 @@ fn fold(
     limit: &ReadLimit,
 ) -> Result<Folded, QueryError> {
     let MergedRead {
-        rows,
-        mut lifetimes,
+        mut rows,
+        lifetimes,
         mut classes,
         timings: _,
     } = read;
+    attach_all(&mut rows, lifetimes, limit)?;
     let mut window = WindowRows::default();
     let mut buckets: BTreeMap<i64, GroupAcc> = BTreeMap::new();
-    for (mut fine, bucket_ix) in rows {
+    for (fine, bucket_ix) in rows {
         limit.check()?;
         if let Some(bucket) = spec.bucket
             && (bucket_ix < 0 || bucket_ix >= bucket.count as i64)
         {
             return Err(QueryError::InvalidBucket);
         }
-        attach(&mut fine.agg, bucket_ix, &mut lifetimes);
         let row_classes = take_classes(&fine.agg.key, bucket_ix, &mut classes);
         if spec.bucket.is_some() {
             let cost = price(&fine.agg);

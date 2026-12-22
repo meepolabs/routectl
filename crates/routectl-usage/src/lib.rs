@@ -59,9 +59,9 @@ pub use handle::{UsageCounters, UsageHandle};
 pub use migrate::MigrateError;
 pub use query::{
     AggRow, BucketSpec, CacheDecisionSummary, CacheWriteLifetimes, CalibrationSampleRow,
-    CancelFlag, CapabilityEventRow, CostStatus, DeadlineGuard, EquivalentStatus, GroupDim,
-    GroupKey, MissingPrice, QueryError, QueryGroup, QueryMetrics, QueryResult, QuerySeries,
-    QuerySpec, QueryTotals, QuotaSnapshot, ReadLimit, ReductionSummary, RowCost,
+    CancelFlag, CapabilityEventRow, CostStatus, CredentialSource, DeadlineGuard, EquivalentStatus,
+    GroupDim, GroupKey, MissingPrice, QueryError, QueryGroup, QueryMetrics, QueryResult,
+    QuerySeries, QuerySpec, QueryTotals, QuotaSnapshot, ReadLimit, ReductionSummary, RowCost,
     SUPPRESSED_SESSION_CAP, SeriesBucket, StreamExtraRow, SuppressedSessionRow, SuppressedSessions,
     TombstoneRow, UNATTRIBUTED, aggregate, aggregate_with_cache_lifetimes, cache_decision_summary,
     earliest_ts_start, errors_by_class, for_each_stream_extra, latest_quota_by_seat,

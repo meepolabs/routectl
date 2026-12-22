@@ -6246,6 +6246,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `read_error_classes`, the lifetime read and the timings read share, each checking the
   `ReadLimit` per row; `error_rows!` is the one error predicate behind
   `AggRow::errors`, the class read and the v22 error-rows index
+- `src/query/credential_source.rs` -- `CredentialSource` (`managed_login`,
+  `configured_credential`, `client_provided`, `unknown`) and
+  `credential_source_expr!`, the one SQL expression that decides it per row
+  from recorded evidence (attempts, provider, seat, the forwarded marker in
+  `extra`, `operation`), never from current config; NULL for a row with no
+  attempt or provider and no priceable usage. `fine_key!` (`query/mod.rs`)
+  puts it in the key of the grouped aggregate, lifetime and error-class
+  statements, and a constant NULL in the two `/status/usage` statements
 - `src/query/grouped.rs` -- the grouped, priced, limit-bounded aggregate:
   exports `query(db, &QuerySpec, price, limit)` (`limit` a `ReadLimit` or a
   bare deadline `Instant`) plus `QuerySpec`,

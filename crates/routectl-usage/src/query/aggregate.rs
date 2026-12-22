@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use rusqlite::{Connection, Row, ToSql, Transaction};
+use rusqlite::{Row, ToSql, Transaction};
 use serde_json::Value;
 
 use crate::db::UsageDb;
@@ -79,10 +79,11 @@ macro_rules! error_rows {
 pub const ERROR_ROWS_PREDICATE: &str = error_rows!();
 
 macro_rules! agg_base_columns {
-    () => {
+    ($source:expr) => {
         concat!(
-            "    COALESCE(model, requested_model) AS model, provider, upstream, alias,
-    provider_kind, seat,
+            "    ",
+            fine_key!($source),
+            ",
     COUNT(*)                                            AS requests,
     SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END)     AS ok,
     SUM(CASE WHEN ",
@@ -133,24 +134,25 @@ macro_rules! agg_base_columns {
     };
 }
 
-/// The fine grain both aggregate statements group at. Shared so the two can
-/// never drift apart.
+/// The GROUP BY of every aggregate statement: exactly the key its base columns
+/// select under the same `$source`.
 macro_rules! agg_group_by {
-    () => {
-        "GROUP BY COALESCE(model, requested_model), provider, upstream, alias,
-         provider_kind, seat"
+    ($source:expr) => {
+        concat!("GROUP BY ", fine_key!($source))
     };
 }
 
+/// The aggregate of the readers that never report a credential source: its
+/// source is constant, which keeps it on the covering index alone.
 pub const AGG_SQL: &str = concat!(
     "SELECT\n",
-    agg_base_columns!(),
+    agg_base_columns!("NULL"),
     "\nFROM requests AS r
 WHERE ts_start >= ?1 AND ts_start < ?2
   AND ",
     inference_rows!(),
     "\n",
-    agg_group_by!()
+    agg_group_by!("NULL")
 );
 
 /// One row's context size: fresh input plus cache read plus the cache-write
@@ -179,8 +181,8 @@ macro_rules! ctx_reported {
     };
 }
 
-/// The `/status/query` SELECT clause: [`AGG_SQL`]'s base columns at the SAME
-/// fine grain, plus the ten expressions the derived display metrics need.
+/// The `/status/query` SELECT clause: [`AGG_SQL`]'s base columns, split by
+/// credential source, plus the ten expressions the derived display metrics need.
 /// Throughput needs no extra column: it is a ratio of base-column sums the fold
 /// already holds. The cache-hit share needs its base summed here, because only
 /// a single row can say whether its prompt belongs to it.
@@ -198,7 +200,7 @@ macro_rules! query_agg_select {
     () => {
         concat!(
             "SELECT\n",
-            agg_base_columns!(),
+            agg_base_columns!(credential_source_expr!()),
             ",
     MAX(CASE WHEN ",
             ttft_eligible!(),
@@ -253,12 +255,13 @@ WHERE ",
 /// panel binds exactly two params and maps exactly the base columns, so adding
 /// the filter placeholders and the extra columns there would change every
 /// existing caller's call shape for no benefit. The base column list and the
-/// GROUP BY are shared verbatim through macros, so the fine grain and the
-/// `map_agg_row` ordinals stay identical by construction.
+/// GROUP BY are shared through macros, so the `map_agg_row` ordinals stay
+/// identical by construction; the two differ in the key's credential source,
+/// which only this statement decides.
 pub const QUERY_AGG_SQL: &str = concat!(
     query_agg_select!(),
     query_agg_from_where!(),
-    agg_group_by!()
+    agg_group_by!(credential_source_expr!())
 );
 
 /// [`QUERY_AGG_SQL`]'s statement at the SAME fine grain, plus a bucket index as
@@ -276,7 +279,7 @@ pub const SERIES_AGG_SQL: &str = concat!(
     query_agg_select!(),
     ",\n    (ts_start - ?8) / ?7                                AS bucket",
     query_agg_from_where!(),
-    agg_group_by!(),
+    agg_group_by!(credential_source_expr!()),
     ", bucket"
 );
 
@@ -321,24 +324,16 @@ pub(super) struct FineRow {
 }
 
 /// Windowed aggregate grouped by
-/// `(model, provider, upstream, alias, provider_kind, seat)`. Rows outside
-/// `[from_ms, to_ms)` are excluded. The caller prices each row from its
-/// PERSISTED `provider_kind` and then rolls the partitions up for display.
+/// `(model, provider, upstream, alias, provider_kind, seat)`; every key's
+/// `source` is `None`. Rows outside `[from_ms, to_ms)` are excluded. The caller
+/// prices each row from its PERSISTED `provider_kind` and then rolls the
+/// partitions up for display.
 ///
 /// Reads no per-lifetime cache-write split: every row's
 /// `cache_write_lifetimes` is `None`. A caller that prices cache writes reads
 /// [`aggregate_with_cache_lifetimes`](super::aggregate_with_cache_lifetimes).
 pub fn aggregate(db: &UsageDb, from_ms: i64, to_ms: i64) -> Result<Vec<AggRow>, QueryError> {
-    aggregate_in(db.conn(), from_ms, to_ms)
-}
-
-/// [`aggregate`] on a caller-held connection or transaction.
-pub(super) fn aggregate_in(
-    conn: &Connection,
-    from_ms: i64,
-    to_ms: i64,
-) -> Result<Vec<AggRow>, QueryError> {
-    let mut stmt = conn.prepare(AGG_SQL)?;
+    let mut stmt = db.conn().prepare(AGG_SQL)?;
     let rows = stmt
         .query_map([from_ms, to_ms], map_agg_row)?
         .collect::<Result<Vec<_>, _>>()?;
@@ -350,16 +345,16 @@ pub(super) fn aggregate_in(
 pub(super) fn map_fine_row(row: &Row) -> rusqlite::Result<FineRow> {
     Ok(FineRow {
         agg: map_agg_row(row)?,
-        ttfb_max: row.get(33)?,
-        ttft_sum: row.get(34)?,
-        ttft_count: row.get(35)?,
-        latency_sum: row.get(36)?,
-        latency_max: row.get(37)?,
-        ctx_max: row.get(38)?,
-        ctx_sum: row.get(39)?,
-        ctx_count: row.get(40)?,
-        fallback_served: row.get(41)?,
-        cache_hit_base: row.get(42)?,
+        ttfb_max: row.get(34)?,
+        ttft_sum: row.get(35)?,
+        ttft_count: row.get(36)?,
+        latency_sum: row.get(37)?,
+        latency_max: row.get(38)?,
+        ctx_max: row.get(39)?,
+        ctx_sum: row.get(40)?,
+        ctx_count: row.get(41)?,
+        fallback_served: row.get(42)?,
+        cache_hit_base: row.get(43)?,
     })
 }
 
@@ -369,7 +364,7 @@ pub(super) fn map_fine_row(row: &Row) -> rusqlite::Result<FineRow> {
 /// index is read here.
 pub(super) fn map_fine_row_bucketed(row: &Row) -> rusqlite::Result<(FineRow, i64)> {
     let fine = map_fine_row(row)?;
-    let bucket = row.get(43)?;
+    let bucket = row.get(44)?;
     Ok((fine, bucket))
 }
 
@@ -408,8 +403,8 @@ pub(super) fn earliest_ts_start_below(
 }
 
 /// How many leading columns every grain-keyed statement spends on its
-/// [`GroupKey`]: `model, provider, upstream, alias, provider_kind, seat`.
-pub(super) const GROUP_KEY_COLUMNS: usize = 6;
+/// [`GroupKey`]: the columns of `fine_key!`.
+pub(super) const GROUP_KEY_COLUMNS: usize = 7;
 
 /// Read the [`GroupKey`] from the first [`GROUP_KEY_COLUMNS`] columns of a
 /// grain-keyed result row. Every statement whose rows are matched by key reads
@@ -422,6 +417,7 @@ pub(super) fn read_group_key(row: &Row) -> rusqlite::Result<GroupKey> {
         alias: row.get(3)?,
         provider_kind: row.get(4)?,
         seat: row.get(5)?,
+        source: row.get(6)?,
     })
 }
 
@@ -429,33 +425,33 @@ pub(super) fn read_group_key(row: &Row) -> rusqlite::Result<GroupKey> {
 fn map_agg_row(row: &Row) -> rusqlite::Result<AggRow> {
     Ok(AggRow {
         key: read_group_key(row)?,
-        requests: row.get(6)?,
-        ok: row.get(7)?,
-        errors: row.get(8)?,
-        input_tokens: row.get(9)?,
-        output_tokens: row.get(10)?,
-        reasoning_tokens: row.get(11)?,
-        cache_read_peak: row.get(12)?,
-        cache_read_avg: row.get(13)?,
-        cache_read_billed: row.get(14)?,
-        cache_write_5m: row.get(15)?,
-        cache_write_1h: row.get(16)?,
-        server_tool_calls: row.get(17)?,
-        sum_ttfb_ms: row.get(18)?,
-        ttfb_count: row.get(19)?,
-        gen_window_ms: row.get(20)?,
-        gen_output_tokens: row.get(21)?,
-        reasoning_present: row.get(22)?,
-        cache_read_present: row.get(23)?,
-        cache_write_5m_present: row.get(24)?,
-        cache_write_1h_present: row.get(25)?,
-        server_tool_present: row.get(26)?,
-        stream_count: row.get(27)?,
-        client_disconnect_total: row.get(28)?,
-        client_disconnect_pre_dispatch: row.get(29)?,
-        cancelled_total: row.get(30)?,
-        cache_write_tokens: row.get(31)?,
-        cache_write_present: row.get(32)?,
+        requests: row.get(7)?,
+        ok: row.get(8)?,
+        errors: row.get(9)?,
+        input_tokens: row.get(10)?,
+        output_tokens: row.get(11)?,
+        reasoning_tokens: row.get(12)?,
+        cache_read_peak: row.get(13)?,
+        cache_read_avg: row.get(14)?,
+        cache_read_billed: row.get(15)?,
+        cache_write_5m: row.get(16)?,
+        cache_write_1h: row.get(17)?,
+        server_tool_calls: row.get(18)?,
+        sum_ttfb_ms: row.get(19)?,
+        ttfb_count: row.get(20)?,
+        gen_window_ms: row.get(21)?,
+        gen_output_tokens: row.get(22)?,
+        reasoning_present: row.get(23)?,
+        cache_read_present: row.get(24)?,
+        cache_write_5m_present: row.get(25)?,
+        cache_write_1h_present: row.get(26)?,
+        server_tool_present: row.get(27)?,
+        stream_count: row.get(28)?,
+        client_disconnect_total: row.get(29)?,
+        client_disconnect_pre_dispatch: row.get(30)?,
+        cancelled_total: row.get(31)?,
+        cache_write_tokens: row.get(32)?,
+        cache_write_present: row.get(33)?,
         cache_write_lifetimes: None,
     })
 }
@@ -472,15 +468,17 @@ fn map_agg_row(row: &Row) -> rusqlite::Result<AggRow> {
 /// counts as `unclassified`; a token written by a newer binary passes through
 /// verbatim as its own class.
 ///
-/// `$bucket` is the bucket expression and `$group_bucket` the GROUP BY suffix
-/// that splits by it; the unbucketed form selects a constant and adds nothing,
-/// since a constant GROUP BY term would read as a column ordinal.
+/// `$source` is the key's credential source (see `fine_key!`), `$bucket` the
+/// bucket expression and `$group_bucket` the GROUP BY suffix that splits by
+/// it; the unbucketed form selects a constant and adds nothing, since a
+/// constant GROUP BY term would read as a column ordinal.
 macro_rules! errors_by_class_sql {
-    ($bucket:literal, $group_bucket:literal) => {
+    ($source:expr, $bucket:literal, $group_bucket:literal) => {
         concat!(
             "SELECT
-    COALESCE(model, requested_model) AS model, provider, upstream, alias,
-    provider_kind, seat, ",
+    ",
+            fine_key!($source),
+            ", ",
             $bucket,
             " AS bucket,
     COALESCE(resolved_class, 'unclassified')            AS class,
@@ -492,8 +490,8 @@ WHERE ",
   AND ",
             error_rows!(),
             "
-GROUP BY COALESCE(model, requested_model), provider, upstream, alias,
-         provider_kind, seat",
+GROUP BY ",
+            fine_key!($source),
             $group_bucket,
             ", COALESCE(resolved_class, 'unclassified')"
         )
@@ -501,12 +499,20 @@ GROUP BY COALESCE(model, requested_model), provider, upstream, alias,
 }
 
 /// [`errors_by_class_sql`] over the whole window: every row in bucket 0.
-pub const ERRORS_BY_CLASS_SQL: &str = errors_by_class_sql!("0", "");
+pub const ERRORS_BY_CLASS_SQL: &str = errors_by_class_sql!(credential_source_expr!(), "0", "");
+
+/// [`ERRORS_BY_CLASS_SQL`] at the grain of [`AGG_SQL`], whose rows it is
+/// matched to: its source is constant, which keeps it on the covering error
+/// index alone.
+pub const PANEL_ERRORS_BY_CLASS_SQL: &str = errors_by_class_sql!("NULL", "0", "");
 
 /// [`ERRORS_BY_CLASS_SQL`] split further by the bucket index the series
 /// aggregate groups on (`?7` is the bucket width, `?8` its anchor).
-pub const ERRORS_BY_CLASS_BUCKETED_SQL: &str =
-    errors_by_class_sql!("(ts_start - ?8) / ?7", ", bucket");
+pub const ERRORS_BY_CLASS_BUCKETED_SQL: &str = errors_by_class_sql!(
+    credential_source_expr!(),
+    "(ts_start - ?8) / ?7",
+    ", bucket"
+);
 
 /// The window, filters and watermark a statement of the grouped read binds:
 /// the aggregate and both side reads (error classes, cache-write lifetimes)
@@ -638,6 +644,8 @@ pub(super) fn read_error_classes(
 /// upstream error classifies as `network-error`, and that is the class it
 /// counts under here.
 ///
+/// Keys match [`aggregate`]'s: every key's `source` is `None`.
+///
 /// Returns one `(group key, class, count)` triple per `(group, class)` pair;
 /// the caller merges these into a per-group `class -> count` map (`GroupKey`
 /// derives `Hash` for that merge). By construction the counts sum to
@@ -657,7 +665,7 @@ pub fn errors_by_class(
         watermark: i64::MAX,
         anchor_ms: from_ms,
     };
-    let mut stmt = db.conn().prepare(ERRORS_BY_CLASS_SQL)?;
+    let mut stmt = db.conn().prepare(PANEL_ERRORS_BY_CLASS_SQL)?;
     let rows = stmt
         .query_map(window.params(), |row| {
             Ok((
