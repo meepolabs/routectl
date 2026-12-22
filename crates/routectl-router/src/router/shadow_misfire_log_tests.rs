@@ -165,7 +165,7 @@ fn shadow_misfire_debug_hashes_session_key_instead_of_logging_it_raw() {
     assert_ne!(
         misfire.field("session_key_hash"),
         Some(
-            crate::context_trim::fnv1a_hash(RAW_SESSION_KEY.as_bytes())
+            crate::fingerprint::fnv1a_hash(RAW_SESSION_KEY.as_bytes())
                 .to_string()
                 .as_str()
         ),

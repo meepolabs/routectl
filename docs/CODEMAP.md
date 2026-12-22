@@ -2494,6 +2494,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `estimate_meter_tokens` (client display wrapper over the same bytes), and
   `estimate_request` -> `RequestEstimate { total, meter }`, both from one
   serialization. Goldens in `token_estimate_tests.rs`
+- `src/fingerprint.rs` -- `fnv1a_hash`, the unsalted FNV-1a 64-bit hash behind
+  the prefix-epoch and trimmed-prefix fingerprints; never for log correlation
+  (`src/log_hash.rs`)
 - `src/calibration/mod.rs` -- learned per-lane correction of the router's token
   estimate; re-exports `Factor` + `CalibrationStore` / `LaneKey` / `cohort_of`
   and the warm-rebuild seam (`CalibrationLedgerReader` /
@@ -4612,7 +4615,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/prefix_rewrite.rs` -- the pure prefix-rewrite detector:
   `fingerprint_prefix` (FNV-1a over system + tools + `messages[0..len-1]`,
   newest turn EXCLUDED because it grows every turn by construction, cache
-  markers left out, reusing `context_trim::fnv1a_hash`) plus `PrefixRewriteStore`, a bounded
+  markers left out, reusing `fingerprint::fnv1a_hash`) plus `PrefixRewriteStore`, a bounded
   4096-session LRU behind a `parking_lot::Mutex` keyed by the inbound session
   key ALONE (not the K-estimator triple -- a fallback hop must not mint a
   phantom epoch) storing `(prefix_len, fingerprint, epoch, compactions)`.
@@ -4965,7 +4968,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   run so an operator can group lines, unpredictable across runs so a logged
   hash of a guessable input (a client keying its session by email or
   username) is not dictionary-invertible. Deliberately NOT
-  `context_trim::fnv1a_hash`, which must stay cross-process stable because it
+  `fingerprint::fnv1a_hash`, which must stay cross-process stable because it
   fingerprints a trimmed prefix; nothing may persist or cross-restart compare
   a value from here
 - `src/learned_capability_admission.rs` -- the learning admission lifetime:

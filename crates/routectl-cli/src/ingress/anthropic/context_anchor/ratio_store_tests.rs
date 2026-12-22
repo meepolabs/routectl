@@ -345,6 +345,7 @@ fn the_pair_map_is_bounded_at_the_anchor_capacity() {
     }
 
     assert_eq!(store.pair_ratio_count(), ANCHOR_CAPACITY);
+    assert_eq!(store.pair_ratio_count(), 4096);
     assert_eq!(snapshot(&store, "s-0").pair_permille, None);
     assert_eq!(
         snapshot(&store, &format!("s-{}", ANCHOR_CAPACITY + 2)).pair_permille,

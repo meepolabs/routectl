@@ -50,6 +50,7 @@ pub(crate) mod field_canary;
 pub(crate) mod field_capability;
 pub(crate) mod field_verdict;
 pub(crate) mod field_verdict_value;
+pub(crate) mod fingerprint;
 pub(crate) mod glob;
 pub(crate) mod k_estimator;
 #[cfg(test)]

@@ -51,12 +51,13 @@ use routectl_core::{
 use serde_json::Value;
 
 use super::{DispatchMeta, Router};
-use crate::context_trim::fnv1a_hash;
+use crate::fingerprint::fnv1a_hash;
 
-/// Bound on the number of distinct sessions tracked at once. Matches the
-/// K-estimator / shadow bound so a session alive there also has an epoch
-/// entry here.
-const PREFIX_REWRITE_CAPACITY: usize = crate::k_estimator::K_SESSION_CAPACITY;
+/// Bound on the number of distinct inbound session keys holding a baseline at
+/// once. The client chooses the key, so this cap is what keeps the map from
+/// growing with every new one. Past it the least recently seen session is
+/// dropped, and its next turn is a first sight with no classification.
+const PREFIX_REWRITE_CAPACITY: usize = 4096;
 
 /// Classification of one observed turn against the stored baseline.
 ///

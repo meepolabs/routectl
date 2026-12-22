@@ -1,7 +1,7 @@
 //! Per-process salted hash for correlating a caller-controlled value
 //! across log lines without ever logging the value itself.
 //!
-//! Distinct from `context_trim::fnv1a_hash`, which must stay stable ACROSS
+//! Distinct from `fingerprint::fnv1a_hash`, which must stay stable ACROSS
 //! processes because it fingerprints a trimmed prefix that is compared
 //! turn-to-turn. A log-correlation hash needs the opposite property.
 //!
@@ -77,7 +77,7 @@ mod tests {
         let value = "sess-dictionary-candidate";
         assert_ne!(
             salted_log_hash(value),
-            crate::context_trim::fnv1a_hash(value.as_bytes()),
+            crate::fingerprint::fnv1a_hash(value.as_bytes()),
         );
     }
 }
