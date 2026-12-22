@@ -17,11 +17,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Captures every dispatched request; can fail the first `fail_first`
 /// attempts with a retryable 503 to drive multi-attempt idempotence.
-struct CapturingProvider {
-    id: String,
-    captured: Arc<ParkingMutex<Vec<ChatRequest>>>,
-    fail_first: usize,
-    seen: AtomicUsize,
+pub(super) struct CapturingProvider {
+    pub(super) id: String,
+    pub(super) captured: Arc<ParkingMutex<Vec<ChatRequest>>>,
+    pub(super) fail_first: usize,
+    pub(super) seen: AtomicUsize,
+}
+
+impl CapturingProvider {
+    fn admit(&self, req: ChatRequest) -> Result<()> {
+        self.captured.lock().push(req);
+        let n = self.seen.fetch_add(1, Ordering::SeqCst);
+        if n < self.fail_first {
+            return Err(Error::upstream(&self.id, 503, "transient"));
+        }
+        Ok(())
+    }
 }
 
 fn ok_response(model: String) -> ChatResponse {
@@ -66,15 +77,11 @@ impl Provider for CapturingProvider {
     }
     async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
         let model = req.model.clone();
-        self.captured.lock().push(req);
-        let n = self.seen.fetch_add(1, Ordering::SeqCst);
-        if n < self.fail_first {
-            return Err(Error::upstream(&self.id, 503, "transient"));
-        }
+        self.admit(req)?;
         Ok(ok_response(model))
     }
     async fn stream(&self, req: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
-        self.captured.lock().push(req);
+        self.admit(req)?;
         let s = futures::stream::once(async move {
             Ok(ChatChunk {
                 id: "c0".into(),
@@ -101,7 +108,7 @@ impl Provider for CapturingProvider {
 /// and one resolved model that dispatches to a CapturingProvider.
 /// `global_enabled` / `provider_override` exercise the kill-switches;
 /// `fail_first` drives multi-attempt idempotence.
-fn rig(
+pub(super) fn rig(
     entry: ProviderEntry,
     global_enabled: bool,
     fail_first: usize,
@@ -136,7 +143,7 @@ fn rig(
     (router, captured)
 }
 
-fn anthropic_entry() -> ProviderEntry {
+pub(super) fn anthropic_entry() -> ProviderEntry {
     ProviderEntry::anthropic_api("literal:k")
 }
 
@@ -1082,7 +1089,7 @@ fn strategy_str_maps_every_variant_to_stable_token() {
 
 /// A request whose system is a two-block `Blocks` array, so the front
 /// anchor resolves to `LastSystemBlock { block_index: 1 }`.
-fn blocks_system_req() -> ChatRequest {
+pub(super) fn blocks_system_req() -> ChatRequest {
     let mut req = base_req();
     req.system = Some(SystemContent::Blocks(vec![
         SystemBlock {
@@ -1124,7 +1131,7 @@ fn tools_only_req() -> ChatRequest {
 
 /// The front marker on `req`, if any: the resolved system block's or the
 /// custom tool's `cache_control`.
-fn front_marker(req: &ChatRequest) -> Option<CacheControl> {
+pub(super) fn front_marker(req: &ChatRequest) -> Option<CacheControl> {
     if let Some(SystemContent::Blocks(blocks)) = req.system.as_ref()
         && let Some(cc) = blocks.iter().rev().find_map(|b| b.cache_control.clone())
     {

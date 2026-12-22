@@ -627,6 +627,8 @@ impl Router {
         // one estimate this function already needs, so an unconditional
         // stamp costs no extra serialization of the request.
         meta.calib_estimated_tokens = Some(estimated_tokens);
+        #[cfg(test)]
+        tally_calibration_stamp();
         if estimated_tokens <= params.trigger_tokens {
             return;
         }
@@ -1014,6 +1016,26 @@ fn emit_class_decision(obs: &ClassDecisionObs<'_>) {
             "router failure class decision",
         );
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static CALIBRATION_STAMPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one pre-dispatch calibration stamp on this thread. Stamping a target
+/// again on a retry writes the value it already holds, so only a count can
+/// show it.
+#[cfg(test)]
+pub(super) fn tally_calibration_stamp() {
+    CALIBRATION_STAMPS.with(|stamps| stamps.set(stamps.get() + 1));
+}
+
+/// Read this thread's stamp count and reset it. Thread-local, so the dispatch
+/// under test needs a current-thread runtime.
+#[cfg(test)]
+pub(super) fn take_calibration_stamps() -> u32 {
+    CALIBRATION_STAMPS.with(std::cell::Cell::take)
 }
 
 #[cfg(test)]

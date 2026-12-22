@@ -164,7 +164,7 @@ fn rig_default_reduction(entry: ProviderEntry) -> (Router, Arc<ParkingMutex<Vec<
 }
 
 /// Anthropic entry with `reduction_enabled = Some(false)` (provider opt-out).
-fn anthropic_entry_reduction_off() -> ProviderEntry {
+pub(super) fn anthropic_entry_reduction_off() -> ProviderEntry {
     {
         let mut entry = ProviderEntry::anthropic_api("literal:k");
         entry.reduction_enabled = Some(false);
@@ -175,7 +175,7 @@ fn anthropic_entry_reduction_off() -> ProviderEntry {
 /// A request whose last message carries a tool_result whose content is a
 /// pretty (whitespace-laden) JSON STRING, answering the tool_use turn
 /// before it.
-fn req_with_pretty_tool_result() -> ChatRequest {
+pub(super) fn req_with_pretty_tool_result() -> ChatRequest {
     let pretty = "{\n  \"rows\": [1, 2, 3]\n}";
     ChatRequest {
         model: "m".into(),
@@ -240,7 +240,7 @@ fn req_with_plain_tool_result() -> ChatRequest {
 }
 
 /// Read the tool_result content string out of the result message's parts.
-fn first_tool_result_content(req: &ChatRequest) -> &serde_json::Value {
+pub(super) fn first_tool_result_content(req: &ChatRequest) -> &serde_json::Value {
     let MessageContent::Parts(parts) = &req.messages[1].content else {
         panic!("expected parts");
     };
