@@ -63,6 +63,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `--hypothetical-k` and `--c-after` are gone with the cache-break economics section they printed; passing any
   of them is now an unknown-argument error, so drop them from scripts. The size breakdown, auto-emit and
   reduction sections are unchanged.
+- **Breaking: `[cache] k_gated_emission` is retired.** A config that still carries it, set to `true` or `false`,
+  is refused at startup, on reload and by the config commands until you delete the line by hand; routectl does
+  not edit the file. Check your config before you update, because the daemon does not start with the key
+  present. If it was `true`, automatic cache markers it skipped on sessions with little measured reuse are now
+  sent. Every other config sends the same requests as before. Usage rows that recorded
+  `auto_skipped:k_below_break_even` stay readable in `routectl usage --detail`, and no new ones are written. The
+  reload log line no longer carries `k_gated_emission_before` and `k_gated_emission_after`. For Rust users,
+  `routectl_router::CacheConfig::k_gated_emission` is removed.
 - **routectl no longer records hypothetical trims.** It stopped estimating what trimming a long conversation
   would save, scanning it for repeated or superseded tool results, and comparing trimmed prefixes between
   turns. Requests sent upstream are unchanged. The `would_trim_*` columns stay in the usage database and are
