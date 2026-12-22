@@ -408,6 +408,72 @@ fn a_removed_provider_prices_a_first_party_upstream_by_its_persisted_kind() {
 }
 
 #[test]
+fn a_persisted_row_keeps_its_price_when_its_provider_name_is_reused_by_another_kind() {
+    // One stored row per case, read back under a config whose entry of the
+    // same name has another kind. The table prices the upstream at $18.00
+    // under `anthropic` and $90.00 under the listed gateway's host.
+    let doc = serde_json::json!({
+        "schema_version": 1,
+        "generated_at": "2026-11-01",
+        "providers": [
+            { "id": "anthropic", "models": refreshed_rows() },
+            { "id": "gateway", "api_host": "https://gateway.example/v1",
+              "models": [{ "id": TABLE_UPSTREAM, "input": 15.0, "output": 75.0 }] },
+        ],
+    });
+    let table = routectl_router::prices::parse_and_validate(&serde_json::to_vec(&doc).unwrap())
+        .expect("fixture table parses");
+    let prices = PriceSnapshot::from_tables(Some(std::sync::Arc::new(table)), None);
+    let anthropic = || ProviderEntry::anthropic_api("env://ANTH_KEY");
+    let gateway = |base_url| ProviderEntry::openai_compat(base_url, "env://GATEWAY_KEY");
+    let listed = "https://gateway.example/v1";
+    let unlisted = "https://unlisted.example/v1";
+    let unpriced = || RowCost::Unpriced(labels(&["input", "output"]));
+    let rows = [
+        (
+            "anthropic row, name now a listed gateway",
+            "anthropic-api",
+            anthropic(),
+            RowCost::Priced(REFRESHED_USD),
+            gateway(listed),
+            RowCost::Priced(REFRESHED_USD),
+        ),
+        (
+            "anthropic row, name now an unlisted gateway",
+            "anthropic-api",
+            anthropic(),
+            RowCost::Priced(REFRESHED_USD),
+            gateway(unlisted),
+            RowCost::Priced(REFRESHED_USD),
+        ),
+        (
+            "gateway row, name now an anthropic entry",
+            "openai-compat",
+            gateway(listed),
+            RowCost::Priced(90.0),
+            anthropic(),
+            unpriced(),
+        ),
+    ];
+    for (name, kind, served_by, before, reused_by, after) in rows {
+        let (_dir, db) = seeded(TABLE_UPSTREAM, Some(kind));
+        let mut config = table_config("env://ANTH_KEY");
+
+        config
+            .providers
+            .insert(TABLE_PROVIDER.to_string(), served_by);
+        let original = table_verdict(&db, &config, &prices);
+        config
+            .providers
+            .insert(TABLE_PROVIDER.to_string(), reused_by);
+        let reused = table_verdict(&db, &config, &prices);
+
+        assert_eq!(original, before, "{name}: before the reuse");
+        assert_eq!(reused, after, "{name}: after the reuse");
+    }
+}
+
+#[test]
 fn a_mixed_window_reports_the_priced_subtotal_only() {
     // Three rows in ONE display group: table-priced, subscription, and an
     // unpriced upstream. The group surfaces all three markers and a subtotal

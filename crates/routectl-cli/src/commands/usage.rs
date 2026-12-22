@@ -619,7 +619,7 @@ pub(super) const UNKNOWN_REASONING_LABEL: &str = "reasoning";
 /// the refreshed and shipped tables.
 /// The subject is the served `[providers]` entry the row recorded (never a
 /// pool), and the row's persisted kind selects a first-party table provider
-/// when that entry no longer exists. No price for any field leaves the row
+/// when that entry is gone or is now of another kind. No price for any field leaves the row
 /// `Unpriced` (or, on the subscription arm, with no equivalent), never `$0`.
 ///
 /// Cache writes price per lifetime, and no rate is ever matched to written

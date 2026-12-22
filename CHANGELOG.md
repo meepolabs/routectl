@@ -149,6 +149,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
   finding and panel, `panels.cache_markers` included, is unchanged. For Rust users this is a source break:
   `routectl_router::WouldTrimPanel` and the field `DoctorPanels::would_trim` are removed, so drop the field from
   any `DoctorPanels` literal.
+- **Past usage is no longer priced through a provider of another kind that took over its provider's name.**
+  Cost estimates in `routectl usage`, `/status/query` and the dashboard read the price table through the current
+  provider entry only while its kind matches the kind recorded with the request. Otherwise the request is
+  priced as if its provider had been removed: Anthropic, OpenAI Responses, Gemini and Bedrock usage keeps its
+  vendor's table price, and OpenAI-compatible usage has none. A request with no recorded kind is priced as
+  before. Pointing a name at another endpoint of the same kind, or changing its `cloud`, can still change past
+  estimates, because the usage database records neither. See
+  [Model prices](docs/CONFIGURATION.md#model-prices-modelsxpricing).
 
 ## [0.10.0] - 2026-12-17
 

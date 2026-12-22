@@ -3564,11 +3564,23 @@ matches. With no origin match, `anthropic-api`, `openai-responses`,
 `gemini` and `bedrock` fall back to the vendor's own table provider
 (`gemini` is under development, not ready to use), and an `openai-chat`
 entry on exactly `https://api.openai.com` prices from the `openai` one.
-A usage row whose provider entry was since renamed or removed prices a
-first-party upstream (Anthropic, OpenAI, Google, Bedrock) through the
-provider kind recorded with the row. The row records no `cloud`, so a
-removed `cloud` entry of another format never prices from
-`amazon-bedrock`: its Bedrock-form ids stay unknown.
+A usage row takes its table price through the provider entry of its
+recorded name only while that entry is of the provider kind recorded with
+the row (a row with no recorded kind uses whichever entry has the name).
+Once the entry was renamed or removed, or its name belongs to an entry of
+another kind, the row prices a first-party upstream (Anthropic, OpenAI,
+Google, Bedrock) through its recorded kind. An `openai-compat` row then
+has no table price, and never takes another vendor's.
+
+The row records neither the base URL nor the `cloud` it was served
+through, which leaves two limits:
+
+- Pointing a provider name at another endpoint of the same kind, or adding
+  or removing its `cloud`, can still change the estimate for its past
+  usage, because the current entry chooses the table provider.
+- A `cloud` entry of another format that was removed, or whose name
+  changed kind, never prices from `amazon-bedrock`: its Bedrock-form ids
+  stay unknown.
 
 ```toml
 [models.sonnet]
@@ -4787,7 +4799,8 @@ four states:
 - `n/a` -- an API-key provider whose upstream no source prices: no
   `[models.X.pricing]` and no table row
   (the tables do not list it, the provider's host is ambiguous, or the
-  provider entry is gone and the row carries no persisted provider kind);
+  provider entry is gone or now of another kind and the kind recorded with
+  the row, if any, has no vendor table of its own);
   or a priced row that used a dimension with no rate. Never shown as `$0`.
 - `$X.XX partial` -- the priced subtotal only: the group (or the `total`
   row) also holds requests that are unpriced, subscription, or priced

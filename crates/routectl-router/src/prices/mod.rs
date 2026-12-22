@@ -89,9 +89,10 @@
 //!    exactly `https://api.openai.com` -> `openai`.
 //! 4. The exact upstream id inside the selected provider. A miss is unknown.
 //!
-//! A usage row whose provider entry is gone carries only its kind, so it
-//! selects by steps 3 and 4 with no base URL: a removed cloud target of a
-//! non-bedrock kind never selects `amazon-bedrock`, whatever its model id.
+//! A usage row whose provider entry is gone, or is now of another kind than
+//! the row recorded, carries only its kind, so it selects by steps 3 and 4
+//! with no base URL: a cloud target of a non-bedrock kind then never selects
+//! `amazon-bedrock`, whatever its model id.
 //!
 //! A pool target uses its first member that names a provider entry, the same
 //! member the config's provider-kind resolution reads.
@@ -208,7 +209,7 @@ impl PriceTable {
     /// Prices for `upstream` on a target of provider `kind` (a
     /// `[providers]` `kind` string) egressing to `base_url`, selected as the
     /// module docs describe, with no config lookup. This is the path for a
-    /// usage row whose provider entry no longer exists in the config; pass
+    /// usage row whose provider entry is gone or now of another kind; pass
     /// `None` for `base_url` when none was recorded, which leaves only the
     /// first-party fallback.
     pub(crate) fn price_for_target(
