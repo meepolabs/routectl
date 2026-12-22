@@ -14,7 +14,8 @@ use crate::cache_ignore::{
 };
 use crate::commands::pricing::PriceSnapshot;
 use crate::commands::usage::{
-    UsageArgs, WindowFlag, build_output, build_window_report, render_report, window_bounds,
+    ReportWindow, UsageArgs, WindowFlag, build_output, build_window_report, render_report,
+    window_bounds,
 };
 use crate::test_usage_dir::usage_dir;
 
@@ -154,8 +155,11 @@ fn without_detail_the_output_is_the_window_blocks_and_legend_alone() {
                 &mut db,
                 &config,
                 &PriceSnapshot::default(),
-                (*title).to_owned(),
-                bounds,
+                ReportWindow {
+                    title: (*title).to_owned(),
+                    bounds,
+                    now_ms: crate::local_time::unix_ms(fixed_now()),
+                },
                 None,
                 false,
             )

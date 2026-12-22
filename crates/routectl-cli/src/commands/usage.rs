@@ -5,8 +5,8 @@
 //! effective per-field prices (`[models.X.pricing]`, then the refreshed and
 //! shipped price tables), and prints an ASCII report. Subscription providers (managed-OAuth,
 //! `credential` starting `oauth://`) carry no per-token dollar cost; their
-//! dollar column reads `n/a (subscription)` and the quota line is the real
-//! spend signal.
+//! dollar column reads `n/a (subscription)` and the quota line shows how
+//! much of the account's window was used at its last recorded reading.
 //!
 //! The clap parsing, the window math, the pricer, and the stdout formatting
 //! are deliberately separate so the correctness-critical pieces (window
@@ -22,6 +22,7 @@ use time::{Date, Duration as TimeDuration, OffsetDateTime, PrimitiveDateTime, Ti
 
 use crate::local_time::{self, CivilInstant, LocalZone, unix_ms};
 
+use routectl_core::provider_kind::config::{ANTHROPIC_API, OPENAI_RESPONSES};
 use routectl_core::render_operator_text;
 use routectl_router::prices::{PriceSubject, effective_pricing};
 use routectl_router::{AccountIdentities, Config, PriceDimension};
@@ -33,6 +34,7 @@ use routectl_usage::{
     open_readonly, query, reduction_summary, suppressed_sessions,
 };
 
+use crate::commands::doctor::attention::span;
 use crate::commands::pricing::{
     PriceSnapshot, default_price_book, dimension_label, is_subscription, rate_covers,
     rates_from_pricing,
@@ -493,11 +495,13 @@ pub struct DisplayRow {
 }
 
 /// The full report for one window: the display rows, the window total, the
-/// latest quota snapshot per seat (subscription spend signal), and the
-/// `--detail` diagnostics.
+/// latest quota snapshot per seat, and the `--detail` diagnostics.
 #[derive(Debug, Clone)]
 pub struct WindowReport {
     pub title: String,
+    /// When the report was made, epoch-ms: what the quota readings' ages are
+    /// measured from.
+    pub now_ms: i64,
     pub by_header: &'static str,
     pub detail: bool,
     /// One row per group, in label order.
@@ -916,6 +920,14 @@ fn uncovered_used_dimensions(resolved: &RowRates, row: &AggRow) -> Vec<String> {
 /// read reaches.
 const REPORT_READ_HORIZON: Duration = Duration::from_hours(24);
 
+/// The window one report covers, and when it is made.
+#[derive(Debug, Clone)]
+pub struct ReportWindow {
+    pub title: String,
+    pub bounds: WindowBounds,
+    pub now_ms: i64,
+}
+
 /// Build the full window report: the shared grouped query over the window,
 /// grouped by `by` (model when absent) and priced row by row through
 /// `cost_for_row` -- the same query and pricer `/status/query` runs -- plus
@@ -924,11 +936,15 @@ pub fn build_window_report(
     db: &mut UsageDb,
     config: &Config,
     prices: &PriceSnapshot,
-    title: String,
-    bounds: WindowBounds,
+    window: ReportWindow,
     by: Option<GroupDim>,
     detail: bool,
 ) -> Result<WindowReport, UsageError> {
+    let ReportWindow {
+        title,
+        bounds,
+        now_ms,
+    } = window;
     let dim = by.unwrap_or(GroupDim::Model);
     let spec = QuerySpec {
         from_ms: bounds.from_ms,
@@ -970,6 +986,7 @@ pub fn build_window_report(
 
     Ok(WindowReport {
         title,
+        now_ms,
         by_header: dim.as_str(),
         detail,
         groups,
@@ -1263,7 +1280,7 @@ pub fn render_report(report: &WindowReport, zone: &LocalZone) -> String {
         out.push_str(&render_suppressed_sessions(report, zone));
     }
     for q in &report.quota {
-        out.push_str(&render_quota(q, zone));
+        out.push_str(&render_quota(q, zone, report.now_ms));
     }
     out.push_str(&render_footer(report));
     out
@@ -1456,8 +1473,8 @@ fn render_suppressed_sessions(report: &WindowReport, zone: &LocalZone) -> String
 /// One quota line for one seat. An absent `status` renders as `unknown`
 /// (codex sends no status token); the other unreported fields -- `seat`
 /// (pre-seat history, forwarded client credentials), `utilization`,
-/// `overage`, `reset` -- render as `-`.
-fn render_quota(q: &QuotaSnapshot, zone: &LocalZone) -> String {
+/// `overage_status`, `reset` -- render as `-`.
+fn render_quota(q: &QuotaSnapshot, zone: &LocalZone, now_ms: i64) -> String {
     let seat = q.seat.as_deref().map_or("-".into(), render_operator_text);
     let status = q
         .status
@@ -1470,10 +1487,27 @@ fn render_quota(q: &QuotaSnapshot, zone: &LocalZone) -> String {
         .overage_status
         .as_deref()
         .map_or("-".into(), render_operator_text);
-    let reset = q
-        .reset
-        .map_or_else(|| "-".to_string(), |epoch_s| format_reset(zone, epoch_s));
-    format!("quota[{seat}]: status={status} utilization={util} overage={overage} reset={reset}\n")
+    let reset = matching_reset(q, zone).unwrap_or_else(|| "-".to_string());
+    let age = span(now_ms.saturating_sub(q.ts_start));
+    format!(
+        "quota[{seat}]: status={status} utilization={util} overage_status={overage} \
+         reset={reset} read={age} ago\n"
+    )
+}
+
+/// The reset of the window `utilization` measures. Anthropic's `reset` column
+/// is the general reset, which can belong to another window, so an unusable
+/// 5h reset is never replaced by it.
+fn matching_reset(q: &QuotaSnapshot, zone: &LocalZone) -> Option<String> {
+    match q.provider_kind.as_deref()? {
+        ANTHROPIC_API => {
+            let raw = q.extras.as_ref()?.get("5h-reset")?.as_str()?;
+            let epoch_s = raw.parse::<i64>().ok().filter(|secs| *secs > 0)?;
+            local_time::local_text(zone, epoch_s, local_time::TextLayout::Minutes)
+        }
+        OPENAI_RESPONSES => q.reset.map(|epoch_s| format_reset(zone, epoch_s)),
+        _ => None,
+    }
 }
 
 /// Format a quota-reset epoch (seconds) as a local timestamp. Quota
@@ -1531,6 +1565,8 @@ const LEGEND: &str = concat!(
     "  hit%        = token-weighted cache-hit rate: cache_read / cache-inclusive prompt tokens\n",
     "  \"-\"         = metric not reported by that provider\n",
     "  \"n/a (sub)\" = managed subscription (see quota)\n",
+    "  quota       = the last recorded reading for that account name, not a live check: read is its age,\n",
+    "                reset is for the window utilization measures, overage_status is not proof of billing\n",
     "  partial     = priced subtotal only: some of the usage is subscription or has no price\n",
     "  \"~$\"        = At API prices: what subscription usage would cost on pay-as-you-go API pricing;\n",
     "                never added to the dollar figure, absent when no subscription row could be priced,\n",
@@ -1684,7 +1720,12 @@ pub(crate) fn build_window_reports(
     windows
         .into_iter()
         .map(|(title, bounds)| {
-            build_window_report(db, config, prices, title, bounds, args.by, args.detail)
+            let window = ReportWindow {
+                title,
+                bounds,
+                now_ms: unix_ms(now),
+            };
+            build_window_report(db, config, prices, window, args.by, args.detail)
         })
         .collect()
 }

@@ -80,6 +80,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   response, fallback and breaker accounting are unchanged. The `retry class policy` rows of
   `config show --effective` and the `/status/config` panel read `source=config` for `timeout` when it inherits
   a `network-error` count.
+- **The `routectl usage` quota line says how old its reading is and when that window resets.** The line now ends
+  in `read=<age> ago`, because it shows the last recorded reading for an account name and is not a live
+  check. For Anthropic accounts `reset=` is now the reset of the 5-hour window that `utilization=` measures; it
+  used to be the general reset, which can belong to another window. It reads `-` when the matching reset was
+  not recorded. `overage=` is renamed `overage_status=`: it is the status the provider sent, not proof of
+  billing. A script that reads `overage=` needs the new name.
 - **`routectl usage --detail` no longer prints advisory trim lines.** The `would-trim`,
   `near-lossless-attribution` and `shadow` lines are gone: they estimated a trim that was never applied to a
   request. The `k-suppressed sessions` heading now says that each line records a below-break-even skip

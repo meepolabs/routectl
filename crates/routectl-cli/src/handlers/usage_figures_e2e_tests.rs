@@ -1,13 +1,13 @@
 //! Usage figures from the request to the reader: requests through
 //! `ingress_handle` against a loopback upstream, written by the usage writer
-//! and read back through the grouped query.
+//! and read back through the grouped query and the `routectl usage` renderer.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use axum::body::{Bytes, to_bytes};
-use routectl_router::{Config, ProviderRuntimePolicy};
+use routectl_router::{Config, ProviderEntry, ProviderRuntimePolicy};
 use routectl_usage::{
     CHANNEL_CAPACITY, GroupDim, QuerySpec, RowCost, UsageDb, UsageHandle, UsageWriter,
     open_readonly,
@@ -17,8 +17,11 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::ingress_handle;
-use super::opening_rig::{build, compat_provider, config, session_headers};
+use super::opening_rig::{build, compat_provider, config, oauth_seat, session_headers};
+use crate::commands::pricing::PriceSnapshot;
+use crate::commands::usage::{UsageArgs, WindowFlag, build_output};
 use crate::ingress::openai::OpenAiIngress;
+use crate::local_time::LocalZone;
 use crate::server::AppState;
 use crate::server::request_id::RequestId;
 
@@ -347,6 +350,195 @@ async fn only_a_success_past_the_first_position_counts_as_served_by_fallback() {
                 fallback_served,
             },
             "{name}"
+        );
+    }
+}
+
+/// 2027-01-15 08:00, 09:00 and 10:00 UTC.
+const GENERAL_RESET: &str = "1800000000";
+const FIVE_HOUR_RESET: &str = "1800003600";
+const SEVEN_DAY_RESET: &str = "1800007200";
+
+const FRESH: time::Duration = time::Duration::seconds(30);
+const LONG_PAST: time::Duration = time::Duration::days(300);
+
+/// One request through `entry`, whose upstream answers `body` with `headers`:
+/// the quota lines `routectl usage` prints from that ledger at each age of the
+/// reading. With `login`, the row is given that seat and the report is read
+/// under that entry: a managed login whose host is fixed cannot be pointed at
+/// a loopback upstream.
+async fn quota_lines_at(
+    ages: &[time::Duration],
+    entry: impl Fn(&str) -> ProviderEntry + Send,
+    login: Option<(&str, ProviderEntry)>,
+    body: ResponseTemplate,
+    headers: &[(&str, &str)],
+) -> Vec<Vec<String>> {
+    let upstream = MockServer::start().await;
+    let answer = headers.iter().fold(body, |template, (name, value)| {
+        template.insert_header(*name, *value)
+    });
+    Mock::given(method("POST"))
+        .respond_with(answer)
+        .mount(&upstream)
+        .await;
+    let base = upstream.uri();
+    let configured = |entry| {
+        config(
+            vec![("login", entry)],
+            &[("m", "login", "upstream")],
+            &[("a", &["m"])],
+        )
+    };
+    let rig = Rig::new(configured(entry(&base))).await;
+    rig.send(PROBE).await;
+    let mut db = rig.ledger(1).await;
+    let (outcome, ts_start): (String, i64) = db
+        .conn()
+        .query_row("SELECT outcome, ts_start FROM requests", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .expect("the row");
+    assert_eq!(outcome, "ok");
+    let reported = match login {
+        None => entry(&base),
+        Some((seat, entry)) => {
+            routectl_usage::open(rig.dir.path().join("usage.db"))
+                .expect("open ledger to write")
+                .conn()
+                .execute("UPDATE requests SET seat = ?1", [seat])
+                .expect("set the seat");
+            entry
+        }
+    };
+    let config = configured(reported);
+    let read_at = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ts_start) * 1_000_000)
+        .expect("request time");
+    ages.iter()
+        .map(|age| quota_lines(&mut db, &config, read_at + *age))
+        .collect()
+}
+
+fn quota_lines(db: &mut UsageDb, config: &Config, now: time::OffsetDateTime) -> Vec<String> {
+    let args = UsageArgs {
+        window: WindowFlag::All,
+        since: None,
+        until: None,
+        by: None,
+        detail: false,
+        db: None,
+    };
+    build_output(
+        db,
+        config,
+        &PriceSnapshot::default(),
+        &args,
+        &LocalZone::utc(),
+        now,
+    )
+    .expect("usage output")
+    .lines()
+    .filter(|l| l.starts_with("quota["))
+    .map(str::to_string)
+    .collect()
+}
+
+/// The five-hour percentage prints beside the five-hour reset, never the
+/// general or seven-day one, and an answer without the five-hour reset prints
+/// none.
+#[tokio::test]
+async fn a_unified_quota_line_pairs_the_five_hour_use_with_its_own_reset() {
+    let common = [
+        ("anthropic-ratelimit-unified-status", "allowed"),
+        (
+            "anthropic-ratelimit-unified-representative-claim",
+            "seven_day",
+        ),
+        ("anthropic-ratelimit-unified-overage-status", "rejected"),
+        ("anthropic-ratelimit-unified-reset", GENERAL_RESET),
+        ("anthropic-ratelimit-unified-5h-utilization", "0.64"),
+        ("anthropic-ratelimit-unified-7d-utilization", "0.47"),
+        ("anthropic-ratelimit-unified-7d-reset", SEVEN_DAY_RESET),
+    ];
+    let own = ("anthropic-ratelimit-unified-5h-reset", FIVE_HOUR_RESET);
+    for (own_reset, printed) in [(Some(own), "2027-01-15 09:00"), (None, "-")] {
+        // Arrange
+        let body = ResponseTemplate::new(200).set_body_json(json!({
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "upstream",
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn", "stop_sequence": null,
+            "usage": {"input_tokens": 3, "output_tokens": 1}}));
+        let headers: Vec<_> = common.into_iter().chain(own_reset).collect();
+
+        // Act
+        let lines = quota_lines_at(
+            &[FRESH, LONG_PAST],
+            |base| oauth_seat(base, "/seat", "one"),
+            None,
+            body,
+            &headers,
+        )
+        .await;
+
+        // Assert
+        let line = |age: &str| {
+            vec![format!(
+                "quota[pool-seat#one]: status=allowed utilization=64% overage_status=rejected \
+                 reset={printed} read={age} ago"
+            )]
+        };
+        assert_eq!(lines, [line("under 1 min"), line("300 days")]);
+    }
+}
+
+/// The slot-named family pairs the primary percentage with the primary reset.
+/// The primary slot's length varies by plan, so the line names no length and
+/// reads the same for a five-hour primary and a weekly one.
+#[tokio::test]
+async fn a_slot_quota_line_pairs_the_primary_use_with_the_primary_reset() {
+    for primary_minutes in ["300", "10080"] {
+        // Arrange
+        let completed = json!({"type": "response.completed", "response": {
+            "id": "resp_1", "object": "response", "status": "completed", "model": "upstream",
+            "output": [{"type": "message", "id": "msg_1", "role": "assistant",
+                        "content": [{"type": "output_text", "text": "ok"}]}],
+            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}});
+        let body = ResponseTemplate::new(200)
+            .set_body_raw(format!("data: {completed}\n\n"), "text/event-stream");
+        let headers = [
+            ("x-codex-active-limit", "premium"),
+            ("x-codex-primary-used-percent", "16"),
+            ("x-codex-primary-window-minutes", primary_minutes),
+            ("x-codex-primary-reset-at", FIVE_HOUR_RESET),
+            ("x-codex-secondary-used-percent", "80"),
+            ("x-codex-secondary-window-minutes", "10080"),
+            ("x-codex-secondary-reset-at", SEVEN_DAY_RESET),
+        ];
+
+        // Act
+        let lines = quota_lines_at(
+            &[FRESH],
+            |base| {
+                ProviderEntry::openai_responses(crate::test_secret::file_ref("k"))
+                    .with_base_url(base)
+            },
+            Some((
+                "codex#one",
+                ProviderEntry::openai_responses("oauth://codex#one"),
+            )),
+            body,
+            &headers,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(
+            lines,
+            [[
+                "quota[codex#one]: status=unknown utilization=16% overage_status=- \
+               reset=2027-01-15 09:00 read=under 1 min ago"
+            ]],
+            "{primary_minutes}"
         );
     }
 }

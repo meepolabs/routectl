@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{Connection, Row, ToSql, Transaction};
+use serde_json::Value;
 
 use crate::db::UsageDb;
 
@@ -15,8 +16,8 @@ use super::{AggRow, GroupKey, QueryError};
 /// The `quota_*` columns are SHARED across vendors, so `provider_kind` is the
 /// discriminator a consumer MUST read to interpret them: `utilization` is a
 /// fraction of a PER-PROVIDER window (Anthropic's rolling 5h vs codex's
-/// weekly), and a codex row populates `claim` / `utilization` / `reset` only,
-/// leaving `status` and both overage fields `None`.
+/// primary window, whose length varies), and a codex row leaves `status` and
+/// both overage fields `None`.
 #[derive(Debug, Clone)]
 pub struct QuotaSnapshot {
     /// Credential identity this snapshot belongs to (`seat_key(provider,
@@ -39,8 +40,13 @@ pub struct QuotaSnapshot {
     /// Overage-quota utilization ratio. `None` when absent.
     pub overage_utilization: Option<f64>,
     /// Quota reset time, epoch-SECONDS UTC (stored verbatim as the upstream
-    /// reports it). `None` when absent.
+    /// reports it). `None` when absent. A codex row's is the reset of the
+    /// window `utilization` measures; an Anthropic row's is the general reset,
+    /// and the 5h window's own is `5h-reset` in `extras`.
     pub reset: Option<i64>,
+    /// The vendor's remaining quota fields: header suffix to raw string value.
+    /// `None` when absent or not readable as JSON.
+    pub extras: Option<Value>,
 }
 
 /// The group-key + base aggregate columns, shared VERBATIM by [`AGG_SQL`] and
@@ -708,7 +714,7 @@ buckets(seat) AS (
 )
 SELECT latest.seat, latest.provider_kind, latest.ts_start, latest.quota_claim,
        latest.quota_status, latest.quota_overage_status, latest.quota_utilization,
-       latest.quota_overage_utilization, latest.quota_reset
+       latest.quota_overage_utilization, latest.quota_reset, latest.quota_extras
 FROM buckets
 JOIN requests AS latest ON latest.rowid = (
     SELECT newest.rowid FROM requests AS newest
@@ -749,6 +755,11 @@ pub fn latest_quota_by_seat(db: &UsageDb) -> Result<Vec<QuotaSnapshot>, QueryErr
                 utilization: row.get(6)?,
                 overage_utilization: row.get(7)?,
                 reset: row.get(8)?,
+                extras: row
+                    .get_ref(9)?
+                    .as_str()
+                    .ok()
+                    .and_then(|text| serde_json::from_str(text).ok()),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

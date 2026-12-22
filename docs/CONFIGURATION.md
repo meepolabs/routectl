@@ -4781,8 +4781,9 @@ four states:
   now, so re-kinding a provider in place cannot reprice history.
 - `n/a (subscription)` -- a managed-OAuth provider (its
   `[providers.X] credential` starts with `oauth://`). Subscription usage
-  has no per-token dollar cost; the **quota line** under the table is the
-  real spend signal.
+  has no per-token dollar cost; the **quota line** under the table
+  shows how much of the account's window was used at its last recorded
+  reading.
 - `n/a` -- an API-key provider whose upstream no source prices: no
   `[models.X.pricing]` and no table row
   (the tables do not list it, the provider's host is ambiguous, or the
@@ -6344,10 +6345,21 @@ always present; times are epoch ms and durations ms.
 Every count resets on restart. The panel carries no token, credential
 reference, response body or header, and no vendor account id.
 
-The quota lines under the `routectl usage` table follow the same configured
-rule: a seat appears only while the config names it, and a row with no seat
-recorded is not shown. A retired seat's ledger rows stay and still count in
-the traffic and cost figures. `/status/usage` carries no per-seat quota list
+Each quota line under the `routectl usage` table is the last reading the
+ledger holds for that account name, not a live check:
+`quota[anthropic#work]: status=allowed utilization=64% overage_status=rejected reset=2027-01-15 09:00 read=3 h ago`.
+`read` is the reading's age, counted from the start of the request that
+carried it. The ledger does not record a new login under the same name, so an
+old reading may predate the current one. `reset` belongs to the same window as
+`utilization`: Anthropic's 5-hour window, or a Codex account's primary window,
+whose length varies. It reads `-` when that reset was not recorded, even if
+another window's was. `overage_status` is the status the provider sent, not
+proof that anything was billed.
+
+The quota lines follow the same configured rule: a seat appears only while
+the config names it, and a row with no seat recorded is not shown. A retired
+seat's ledger rows stay and still count in the traffic and cost figures.
+`/status/usage` carries no per-seat quota list
 (it was removed at usage schema 8); read each account's usage windows from
 this panel.
 

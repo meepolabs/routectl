@@ -447,11 +447,13 @@ fn a_mixed_window_reports_the_priced_subtotal_only() {
         &mut db,
         &config,
         &both_tables(),
-        "t".into(),
-        window_bounds(
-            &crate::local_time::LocalZone::utc(),
-            WindowFlag::All,
-            fixed_now(),
+        report_window(
+            "t",
+            window_bounds(
+                &crate::local_time::LocalZone::utc(),
+                WindowFlag::All,
+                fixed_now(),
+            ),
         ),
         Some(GroupDim::Alias),
         false,

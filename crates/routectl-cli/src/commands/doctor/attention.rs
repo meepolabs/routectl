@@ -777,7 +777,7 @@ const fn unusable_words(cause: UnusableCause) -> &'static str {
 }
 
 /// A coarse length of time: under a minute, whole minutes, hours or days.
-fn span(ms: i64) -> String {
+pub fn span(ms: i64) -> String {
     match ms {
         ..MS_PER_MIN => "under 1 min".to_string(),
         MS_PER_MIN..MS_PER_HOUR => format!("{} min", ms / MS_PER_MIN),

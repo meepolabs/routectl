@@ -434,11 +434,13 @@ fn a_mixed_group_never_folds_notional_value_into_real_spend() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        window_bounds(
-            &crate::local_time::LocalZone::utc(),
-            WindowFlag::All,
-            fixed_now(),
+        report_window(
+            "t",
+            window_bounds(
+                &crate::local_time::LocalZone::utc(),
+                WindowFlag::All,
+                fixed_now(),
+            ),
         ),
         Some(GroupDim::Alias),
         false,

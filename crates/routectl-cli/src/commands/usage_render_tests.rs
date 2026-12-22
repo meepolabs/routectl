@@ -24,7 +24,15 @@ fn report_all(
     detail: bool,
 ) -> WindowReport {
     let bounds = window_bounds(&zone(), WindowFlag::All, fixed_now());
-    build_window_report(db, config, &no_prices(), "t".into(), bounds, by, detail).unwrap()
+    build_window_report(
+        db,
+        config,
+        &no_prices(),
+        report_window("t", bounds),
+        by,
+        detail,
+    )
+    .unwrap()
 }
 
 /// A `paid` row with an explicit model and outcome, for grouping/error tests.
@@ -1101,7 +1109,7 @@ fn render_report_includes_quota_line() {
     );
     assert!(quota_line.contains("status=allowed"));
     assert!(quota_line.contains("utilization=22%"));
-    assert!(quota_line.contains("overage=none"));
+    assert!(quota_line.contains("overage_status=none"));
     assert!(quota_line.contains("reset="));
 }
 
@@ -1161,7 +1169,7 @@ fn render_report_includes_one_quota_line_per_seat() {
         .expect("codex seat line");
     assert!(codex.contains("status=unknown"), "{codex}");
     assert!(codex.contains("utilization=16%"), "{codex}");
-    assert!(codex.contains("overage=-"), "{codex}");
+    assert!(codex.contains("overage_status=-"), "{codex}");
 }
 
 /// A seat logged out of and removed from the config, and a row with no
@@ -1594,8 +1602,7 @@ fn walk_report(db: &mut UsageDb) -> WindowReport {
         db,
         &cost_config(),
         &no_prices(),
-        "t".into(),
-        WALK_WINDOW,
+        report_window("t", WALK_WINDOW),
         None,
         false,
     )

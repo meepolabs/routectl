@@ -103,8 +103,7 @@ fn trailing_windows_select_rows_and_print_their_own_title() {
             &mut db,
             &config,
             &no_prices(),
-            title.into(),
-            bounds,
+            report_window(title, bounds),
             None,
             false,
         )

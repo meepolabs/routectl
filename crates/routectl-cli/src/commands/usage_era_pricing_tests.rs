@@ -154,11 +154,13 @@ fn era_report(db: &mut UsageDb, config: &Config) -> WindowReport {
         db,
         config,
         &no_prices(),
-        "t".into(),
-        window_bounds(
-            &crate::local_time::LocalZone::utc(),
-            WindowFlag::All,
-            fixed_now(),
+        report_window(
+            "t",
+            window_bounds(
+                &crate::local_time::LocalZone::utc(),
+                WindowFlag::All,
+                fixed_now(),
+            ),
         ),
         Some(GroupDim::Provider),
         false,
@@ -372,11 +374,13 @@ fn ttft_samples_from_both_eras_land_in_one_display_group() {
         &mut db,
         &config_shift_now_gemini(),
         &no_prices(),
-        "t".into(),
-        window_bounds(
-            &crate::local_time::LocalZone::utc(),
-            WindowFlag::All,
-            fixed_now(),
+        report_window(
+            "t",
+            window_bounds(
+                &crate::local_time::LocalZone::utc(),
+                WindowFlag::All,
+                fixed_now(),
+            ),
         ),
         Some(GroupDim::Provider),
         true,

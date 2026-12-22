@@ -47,8 +47,7 @@ fn query_cache_hit_share_equals_the_report_footer_rule() {
         &mut db,
         &cost_config(),
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         None,
         false,
     )

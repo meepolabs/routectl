@@ -62,6 +62,15 @@ fn fixed_now() -> OffsetDateTime {
     zone().resolve(civil(2026, 6, 11, 14, 30)).latest().unwrap()
 }
 
+/// `bounds` titled `title`, reported at [`fixed_now`].
+fn report_window(title: &str, bounds: WindowBounds) -> ReportWindow {
+    ReportWindow {
+        title: title.to_string(),
+        bounds,
+        now_ms: unix_ms(fixed_now()),
+    }
+}
+
 fn day_start_ms(y: i32, m: u8, d: u8) -> i64 {
     unix_ms(zone().resolve(civil(y, m, d, 0, 0)).latest().unwrap())
 }
@@ -945,8 +954,7 @@ fn subscription_group_renders_na_subscription() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         Some(GroupDim::Provider),
         false,
     )
@@ -980,8 +988,7 @@ fn api_key_priced_group_shows_dollars() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         Some(GroupDim::Provider),
         false,
     )
@@ -1033,8 +1040,7 @@ fn mixed_priced_and_subscription_group_shows_dollars_plus_sub() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         Some(GroupDim::Alias),
         false,
     )
@@ -1069,8 +1075,7 @@ fn api_key_without_pricing_shows_na() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         Some(GroupDim::Provider),
         false,
     )
@@ -1131,8 +1136,7 @@ fn by_provider_rolls_up_and_totals_match() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         Some(GroupDim::Provider),
         false,
     )
@@ -1148,8 +1152,7 @@ fn by_provider_rolls_up_and_totals_match() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         None,
         false,
     )
@@ -1200,8 +1203,7 @@ fn footer_cache_hit_rate_and_errors() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         None,
         false,
     )
@@ -1223,8 +1225,7 @@ fn footer_cache_hit_rate_none_when_no_tokens() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         None,
         false,
     )
@@ -1301,8 +1302,7 @@ fn detail_rows_carry_the_query_ttft_and_latency_percentiles() {
         &mut db,
         &config,
         &no_prices(),
-        "t".into(),
-        bounds,
+        report_window("t", bounds),
         None,
         true,
     )
@@ -1455,6 +1455,7 @@ fn cache_hit_text_renders_every_row_of_the_shared_table() {
 }
 
 include!("usage_render_tests.rs");
+include!("usage_quota_line_tests.rs");
 include!("usage_reduction_render_tests.rs");
 include!("usage_suppressed_render_tests.rs");
 include!("usage_detail_blocks_render_tests.rs");

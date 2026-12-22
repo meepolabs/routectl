@@ -600,8 +600,7 @@ fn rendered_mark_report(models: &[MarkRow]) -> String {
         &mut db,
         &mark_config(),
         &no_prices(),
-        "t".into(),
-        window_bounds(&zone(), WindowFlag::All, fixed_now()),
+        report_window("t", window_bounds(&zone(), WindowFlag::All, fixed_now())),
         Some(GroupDim::Model),
         true,
     )
