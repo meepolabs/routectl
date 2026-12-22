@@ -2488,11 +2488,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `PrefixReductionCandidate`, and the emission-side `emission_break_even_k`;
   advisory only, the arithmetic and branches in its `//!` doc
 - `src/context_trim.rs` -- advisory steady-state trimmer
-  (`propose_steady_state_trim`, near-lossless marks) plus the whole-request
-  token estimates: `estimate_total_tokens` (persisted floor) and
+  (`propose_steady_state_trim`, near-lossless marks)
+- `src/token_estimate.rs` -- the whole-request token estimates, bytes / 4
+  (`BYTES_PER_TOKEN_ESTIMATE`): `estimate_total_tokens` (persisted floor),
   `estimate_meter_tokens` (client display wrapper over the same bytes), and
   `estimate_request` -> `RequestEstimate { total, meter }`, both from one
-  serialization
+  serialization. Goldens in `token_estimate_tests.rs`
 - `src/calibration/mod.rs` -- learned per-lane correction of the router's token
   estimate; re-exports `Factor` + `CalibrationStore` / `LaneKey` / `cohort_of`
   and the warm-rebuild seam (`CalibrationLedgerReader` /
@@ -4811,7 +4812,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `filter_chain_by_window` skips a target whose configured
   window (read via `ResolvedModel::context_window_tokens`, the accessor
   `/v1/models` discovery shares) clearly cannot hold
-  `context_trim::estimate_total_tokens`
+  `token_estimate::estimate_total_tokens`
   AS CORRECTED by the target's own learned per-lane factor (`calibration`, via
   `opening_lookup`'s shared `lane_calibration_factor`; the
   corrected figure is a LOCAL here and deliberately not a shared helper the

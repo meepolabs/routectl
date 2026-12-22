@@ -192,7 +192,7 @@ fn two_nicknames_on_one_upstream_share_one_lane() {
     // Arrange: a direct and a passthrough entry, both anthropic-api, each
     // serving the same upstream under its own nickname.
     let req = request("pt-opus-5-5");
-    let raw = crate::context_trim::estimate_total_tokens(&req);
+    let raw = crate::token_estimate::estimate_total_tokens(&req);
     let mut config = config_with(&[
         ("anthropic-direct", own_anthropic()),
         ("passthrough", own_anthropic()),
@@ -273,7 +273,7 @@ fn a_forwarded_target_resolves_the_requested_model_at_every_site() {
     // forwarded target whose configured upstream differs from it.
     let requested = "client-model-x";
     let req = request(requested);
-    let raw = crate::context_trim::estimate_total_tokens(&req);
+    let raw = crate::token_estimate::estimate_total_tokens(&req);
     let mut config = config_with(&[("fwd", forwarded_anthropic()), ("own", own_anthropic())]);
     config.window_gate.enabled = true;
     config

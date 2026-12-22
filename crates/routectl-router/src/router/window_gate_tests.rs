@@ -86,7 +86,7 @@ fn oversized_request() -> ChatRequest {
 
 /// Estimated input tokens for `req`, the figure the gate compares.
 fn estimated_tokens(req: &ChatRequest) -> u64 {
-    crate::context_trim::estimate_total_tokens(req)
+    crate::token_estimate::estimate_total_tokens(req)
 }
 
 /// A window the estimate CLEARLY exceeds: half the estimate.

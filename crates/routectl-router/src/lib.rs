@@ -72,6 +72,7 @@ pub(crate) mod seat_pool;
 pub(crate) mod state_key;
 #[cfg(test)]
 pub(crate) mod test_secret;
+pub(crate) mod token_estimate;
 pub mod wire_check_env;
 pub mod wire_check_state;
 
@@ -130,9 +131,8 @@ pub use config_path::{PathError, PathShape, validate_config_path};
 pub use config_write::{ConfigCreateError, write_config_new};
 pub use config_write::{ConfigWriteError, EditOutcome, EditResult, edit_config_toml};
 pub use context_trim::{
-    BYTES_PER_TOKEN_ESTIMATE, ElisionMark, NearLosslessMarks, RequestEstimate,
-    SteadyStateTrimParams, SteadyStateTrimPlan, collect_near_lossless_marks, estimate_meter_tokens,
-    estimate_request, estimate_total_tokens, near_lossless_candidate, propose_steady_state_trim,
+    ElisionMark, NearLosslessMarks, SteadyStateTrimParams, SteadyStateTrimPlan,
+    collect_near_lossless_marks, near_lossless_candidate, propose_steady_state_trim,
     trimmed_prefix_fingerprint,
 };
 pub use cost_gate::{
@@ -215,3 +215,7 @@ pub use router::{
     TEST_REWRITE_PATH,
 };
 pub use state_key::StateKey;
+pub use token_estimate::{
+    BYTES_PER_TOKEN_ESTIMATE, RequestEstimate, estimate_meter_tokens, estimate_request,
+    estimate_total_tokens,
+};

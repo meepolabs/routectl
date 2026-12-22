@@ -1949,7 +1949,7 @@ async fn the_calibration_estimate_is_restamped_from_the_repaired_body() {
         .meta
         .calib_estimated_tokens
         .expect("every dispatched attempt stamps an estimate");
-    let repaired = crate::context_trim::estimate_total_tokens(&seen.attempt(1));
+    let repaired = crate::token_estimate::estimate_total_tokens(&seen.attempt(1));
     assert_eq!(
         stamped, repaired,
         "the stamped estimate must describe the REPAIRED payload -- the one the upstream will \

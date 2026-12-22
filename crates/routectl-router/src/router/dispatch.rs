@@ -18,12 +18,13 @@ use routectl_core::{
 
 use crate::config::{ResolvedTuning, RetryPolicy};
 use crate::context_trim::{
-    SteadyStateTrimParams, collect_near_lossless_marks, estimate_total_tokens,
-    near_lossless_candidate, propose_steady_state_trim, trimmed_prefix_fingerprint,
+    SteadyStateTrimParams, collect_near_lossless_marks, near_lossless_candidate,
+    propose_steady_state_trim, trimmed_prefix_fingerprint,
 };
 use crate::cost_gate::{
     CacheRules, UNPRICED_TTL_SECONDS, break_even_k, cache_rules, emission_break_even_k,
 };
+use crate::token_estimate::estimate_total_tokens;
 
 use super::attempt_opening::AttemptOpening;
 use super::cache_plan::AutoCacheRequestPlan;

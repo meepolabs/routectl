@@ -30,8 +30,8 @@ use routectl_core::{
 use serde_json::json;
 
 use crate::config::Config;
-use crate::context_trim::estimate_total_tokens;
 use crate::resolved::ResolvedModel;
+use crate::token_estimate::estimate_total_tokens;
 
 /// The pinned replay-rejection body, byte-exact (mirrors
 /// `replay_repair_tests`). The fixture corpus is gitignored and never ships,

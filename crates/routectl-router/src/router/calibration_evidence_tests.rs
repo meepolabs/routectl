@@ -18,7 +18,7 @@ use super::context_reduction_dispatch_tests::{
 };
 use super::*;
 use crate::config::ProviderEntry;
-use crate::context_trim::estimate_total_tokens;
+use crate::token_estimate::estimate_total_tokens;
 use parking_lot::Mutex;
 use routectl_core::schema::{Message, MessageContent, Role};
 use routectl_core::{CacheControl, ContentPart, KnownContentPart};
@@ -68,7 +68,7 @@ fn calibration_estimate_is_stamped_below_the_trim_trigger() {
     assert_eq!(meta.would_trim_tokens, None);
     assert_eq!(
         meta.calib_estimated_tokens,
-        Some(crate::context_trim::estimate_total_tokens(&req)),
+        Some(crate::token_estimate::estimate_total_tokens(&req)),
         "the calibration estimate must survive the trim-trigger early return",
     );
 }
@@ -104,11 +104,11 @@ fn calibration_estimate_is_the_last_dispatched_attempts_estimate() {
     // reported usage will be the paired actual -- not the first attempt's.
     assert_eq!(
         meta.calib_estimated_tokens,
-        Some(crate::context_trim::estimate_total_tokens(&second)),
+        Some(crate::token_estimate::estimate_total_tokens(&second)),
     );
     assert_ne!(
         meta.calib_estimated_tokens,
-        Some(crate::context_trim::estimate_total_tokens(&first)),
+        Some(crate::token_estimate::estimate_total_tokens(&first)),
         "sanity: the two payloads must estimate differently",
     );
 }

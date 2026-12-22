@@ -41,8 +41,8 @@ use routectl_core::{
     sanitize_for_log, scheme_of,
 };
 
-use crate::context_trim::estimate_total_tokens;
 use crate::learned_replay::{ReplayLearnKey, ReplayProbeGuard};
+use crate::token_estimate::estimate_total_tokens;
 
 use super::class_observe::upstream_facts;
 use super::edit_declare::{declare_replay_strip, replay_strip_ids};

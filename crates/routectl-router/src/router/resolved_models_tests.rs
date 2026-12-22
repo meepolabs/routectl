@@ -1393,7 +1393,7 @@ fn a_zero_window_degrades_to_unknown_on_discovery_and_keeps_the_gate_target() {
     // every request is nominally "too large" for.
     let req = oversized_request();
     let comfortably_large =
-        u32::try_from(crate::context_trim::estimate_total_tokens(&req) * 8).expect("fits u32");
+        u32::try_from(crate::token_estimate::estimate_total_tokens(&req) * 8).expect("fits u32");
     let router = router_with_window(
         &[("zero", Some(0)), ("large", Some(comfortably_large))],
         &[],
@@ -1560,7 +1560,7 @@ fn context_window_for_suppresses_a_first_target_whose_oauth_credential_is_unconf
 fn the_gate_and_discovery_read_the_same_configured_window() {
     let req = oversized_request();
     let configured =
-        u32::try_from(crate::context_trim::estimate_total_tokens(&req) / 2).expect("fits u32");
+        u32::try_from(crate::token_estimate::estimate_total_tokens(&req) / 2).expect("fits u32");
     let router = router_with_window(&[("shrunk", Some(configured)), ("unconfirmed", None)], &[]);
 
     assert_eq!(
