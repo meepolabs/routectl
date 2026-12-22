@@ -164,10 +164,10 @@ fn coarse_grouping_maxes_across_fine_rows_without_averaging_averages() {
 }
 
 #[test]
-fn fallback_served_counts_rows_that_needed_a_fallback_and_sums_to_totals() {
-    // Arrange: two models over three upstreams. Two rows needed a fallback --
-    // one of them three attempts deep, which must still count as ONE served
-    // request -- and two were served first try.
+fn fallback_served_counts_rows_not_positions_and_sums_to_totals() {
+    // Arrange: two models over three upstreams. Two rows were served at a
+    // later chain position -- one of them the fourth, which must still count
+    // as ONE request -- and two at the first.
     let (_dir, mut db) = open_db();
     for (id, model, upstream, fallback_count) in [
         ("a", "m1", "u1", 1),
@@ -190,7 +190,7 @@ fn fallback_served_counts_rows_that_needed_a_fallback_and_sums_to_totals() {
     // Act
     let result = query(&mut db, &spec(GroupDim::Model), unpriced, no_deadline()).expect("query");
 
-    // Assert: a count of rows, not a sum of fallback attempts, folded per group
+    // Assert: a count of rows, not a sum of positions, folded per group
     // and reconciling at totals.
     assert_eq!(group(&result, "m1").metrics.fallback_served, 2);
     assert_eq!(group(&result, "m2").metrics.fallback_served, 0);

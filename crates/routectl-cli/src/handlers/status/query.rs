@@ -101,7 +101,11 @@ use super::{Panel, StatusState, now_utc_rfc3339, run_blocking_panel};
 /// filter, and the top-level `earliest_ms`. Added within 6: on every `alias`
 /// group `steps`, `off_chain` and `not_dispatched`, its requests split over
 /// the chain its label resolves to.
-pub const SCHEMA_VERSION: u32 = 6;
+///
+/// At 7 `fallback_served` counts only requests that succeeded at a later chain
+/// position; it used to count every request recorded there, whatever its
+/// outcome.
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// The one method this route answers. Not expressible as an axum
 /// `MethodFilter`, hence the manual guard.

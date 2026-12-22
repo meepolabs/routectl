@@ -201,8 +201,8 @@ total              1    0      9       7           -     -
 
 **The dashboard** is at `http://127.0.0.1:8787/`.
 
-- The Now tab has a figure named "Served by fallback": the share of requests that went past the first
-  entry of their chain. In the test run it read `100%`, with `1 of 1 req` under it.
+- The Now tab has a figure named "Served by fallback": the share of requests answered by a later entry
+  of their chain. In the test run it read `100%`, with `1 of 1 req` under it.
 - On the Traffic tab, under "Group by", choose "Alias" and open the `default` row with the button at its
   left. Under "Alias chain" there is one line per entry, with the requests it answered. In the test run,
   "Step 1" was `sonnet` with `0 req`, and "Step 2" was `sonnet-bedrock` with `1 req`.

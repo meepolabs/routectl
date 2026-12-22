@@ -128,13 +128,13 @@ fn hand_computed_series_matches_the_edge_buckets_metrics_and_costs() {
     // (1000 + 600) / 2 = 800.
     assert_eq!(first.latency_avg_ms, Some(800));
 
-    // LAST bucket -- b3 (priced, streaming ok) beside b4 (unpriced, failed,
-    // fallback-served), two DISTINCT fine rows in one bucket.
+    // LAST bucket -- b3 (priced, streaming ok) beside b4 (unpriced, failed
+    // at a later chain position), two DISTINCT fine rows in one bucket.
     let last = &s.buckets[4].metrics;
     assert_eq!(last.requests, 2);
     assert_eq!(last.ok, 1);
     assert_eq!(last.errors, 1);
-    assert_eq!(last.fallback_served, 1);
+    assert_eq!(last.fallback_served, 0);
     // b4 stamped no ttfb, so only b3 is ttft-eligible: 100 / 1 = 100.
     assert_eq!(last.ttft_avg_ms, Some(100));
     assert_eq!(last.ttft_max_ms, Some(100));

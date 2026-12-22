@@ -338,7 +338,8 @@ pub struct QueryMetrics {
     pub client_disconnect_pre_dispatch: i64,
     /// Count of rows whose terminal outcome was `cancelled`.
     pub cancelled_total: i64,
-    /// Count of requests served only after a fallback (`fallback_count > 0`).
+    /// Count of requests that succeeded at a later chain position
+    /// (`outcome = 'ok'` and `fallback_count > 0`).
     pub fallback_served: i64,
     /// `errors` split by failure class: class token -> count, summing exactly
     /// to `errors`. An error row with no recorded class counts as

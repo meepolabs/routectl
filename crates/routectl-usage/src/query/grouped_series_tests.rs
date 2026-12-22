@@ -353,7 +353,7 @@ fn additive_cases() -> [AdditiveCase; 2] {
                 5,    // stream_count
                 1,    // client_disconnect_total
                 0,    // cancelled_total
-                4,    // fallback_served
+                2,    // fallback_served: r1 r2
                 1618, // cache_write_tokens: 495 + 1123 over the legacy tiers
                 6,    // cache_write_present
                 6,    // cache_read_present
@@ -381,7 +381,7 @@ fn additive_cases() -> [AdditiveCase; 2] {
                 4,    // stream_count: a1 a3 a4 b2
                 3,    // client_disconnect_total: a4 p1 p2
                 1,    // cancelled_total: b2
-                2,    // fallback_served: a1 b3
+                1,    // fallback_served: a1
                 680,  // cache_write_tokens: 500 + (40 + 60) + 0 + 80
                 4,    // cache_write_present: a1 a2 a3 b3, a3's zero included
                 4,    // cache_read_present: a1 a2 a4 b2, a1's zero included

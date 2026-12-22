@@ -217,7 +217,7 @@ macro_rules! query_agg_select {
     COALESCE(SUM(CASE WHEN ",
             ctx_reported!(),
             " THEN 1 ELSE 0 END), 0)                            AS ctx_count,
-    COALESCE(SUM(CASE WHEN fallback_count > 0
+    COALESCE(SUM(CASE WHEN outcome = 'ok' AND fallback_count > 0
         THEN 1 ELSE 0 END), 0)                          AS fallback_served"
         )
     };
@@ -299,9 +299,10 @@ pub(super) struct FineRow {
     /// Count of rows that reported any context dimension (the `ctx_sum`
     /// divisor).
     pub ctx_count: i64,
-    /// Rows served only after a fallback (`fallback_count > 0`). Additive, not
-    /// a ratio: `fallback_count` is NOT NULL in the schema, so this is a plain
-    /// count of rows where the router had to try more than its first choice.
+    /// Rows that succeeded at a later chain position (`outcome = 'ok'` and
+    /// `fallback_count > 0`). A count of rows, not a ratio or a sum of
+    /// positions. The position does not say that an earlier target was dialed
+    /// or failed: a target passed over without a dial moves it too.
     pub fallback_served: i64,
 }
 

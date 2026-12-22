@@ -600,9 +600,11 @@
 
   function fallbackTile(t, series, gap) {
     var req = num0(t.requests), served = num0(t.fallback_served);
-    var pct = req > 0 ? Math.round(served / req * 100) : 0;
+    var share = req > 0
+      ? figure(String(Math.round(served / req * 100)), '%', null)
+      : figure('-', null, null);
     return kpiTile('Served by fallback',
-      figure(String(pct), '%', null),
+      share,
       subNote(served === 0 ? '' : humanCount(served) + ' of ' + humanCount(req) + ' req', false),
       sparkArea(bucketSamples(series, function (m) { return m.fallback_served; }), gap));
   }

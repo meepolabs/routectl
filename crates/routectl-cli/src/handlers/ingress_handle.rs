@@ -1889,6 +1889,10 @@ mod opening_ratio_e2e_tests;
 mod placement_ledger_e2e_tests;
 
 #[cfg(test)]
+#[path = "usage_figures_e2e_tests.rs"]
+mod usage_figures_e2e_tests;
+
+#[cfg(test)]
 #[path = "conversation_key_arrival_e2e_tests.rs"]
 mod conversation_key_arrival_e2e_tests;
 

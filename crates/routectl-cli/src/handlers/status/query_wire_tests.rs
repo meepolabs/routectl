@@ -208,7 +208,7 @@ fn wire_shape_pins_every_metric_token() {
         "cache_write_unknown_tokens": 26,
     });
     let expected = serde_json::json!({
-        "schema_version": 6,
+        "schema_version": 7,
         "as_of": "2026-08-02T00:00:00Z",
         "unavailable": null,
         "data": {
@@ -542,7 +542,7 @@ fn bucketed_wire_shape_pins_the_series_tokens() {
         "cache_write_unknown_tokens": 26,
     });
     let expected = serde_json::json!({
-        "schema_version": 6,
+        "schema_version": 7,
         "as_of": "2026-08-02T00:00:00Z",
         "unavailable": null,
         "data": {
@@ -776,7 +776,7 @@ async fn missing_prices_carry_their_config_key_on_groups_totals_and_buckets() {
 
     // Assert
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json["schema_version"], 6, "{json}");
+    assert_eq!(json["schema_version"], 7, "{json}");
     let key_30m = Value::from("models.lifetime-model.pricing.cache_write_per_mtok.30m");
     let entry =
         |model: &str, dimension: &str, key: Value| (model.to_string(), dimension.to_string(), key);

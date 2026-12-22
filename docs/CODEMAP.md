@@ -7724,8 +7724,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   provenance tokens `override`/`learned`, signal-tier
   tokens) plus the `unavailable` reason codes
   (`no_data`/`schema_mismatch`/`db_busy`/`db_unavailable`/`config_unavailable`/`doctor_unavailable`/`no_config_path`/`query_timeout`)
-- `src/handlers/status/query.rs` -- `QUERY /status/query` (schema_version 6;
-  at 6 every metric set carries the six nearest-rank percentiles
+- `src/handlers/status/query.rs` -- `QUERY /status/query` (schema_version 7;
+  at 7 `fallback_served` counts only requests that succeeded at a later chain
+  position; carried from 6, every metric set carries the six nearest-rank percentiles
   `ttft_p50/p90/p99_ms` and `latency_p50/p90/p99_ms`, `missing_prices` and
   `cache_write_unknown_tokens`, and each `alias` group `steps` / `off_chain` /
   `not_dispatched`; every metric set also carries `equivalent_status`
@@ -7741,7 +7742,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   alias/provider/model filters -- or over `MAX_BODY_BYTES` (8 KiB), or still arriving
   at the `BODY_READ_TIMEOUT` (1s) read deadline that stops a stalled send from
   parking a concurrency permit; all refused with the FIXED envelope
-  `{"schema_version":6,"error":{"code":"invalid_query",...}}` that never echoes
+  `{"schema_version":7,"error":{"code":"invalid_query",...}}` that never echoes
   serde text or body bytes and never opens the ledger), and 200 for everything
   else including every data-source failure. Runs `routectl_usage::query` under
   `run_blocking_panel` (blocking worker + `catch_unwind`, per-request

@@ -859,6 +859,27 @@ mod tests {
         );
     }
 
+    /// The fallback tile's share is of all requests in the window, and a
+    /// window with none has no share: it reads `-`, never `0%`.
+    ///
+    /// Mutation check: draw `figure('0', '%', null)` for no requests -> red.
+    #[test]
+    fn the_fallback_tile_has_no_share_without_requests() {
+        let tile = compact(&function_body("fallbackTile"));
+
+        assert!(
+            tile.contains("varreq=num0(t.requests),served=num0(t.fallback_served);"),
+            "{tile}"
+        );
+        assert!(
+            tile.contains(
+                "req>0?figure(string(math.round(served/req*100)),'%',null)\
+                 :figure('-',null,null)"
+            ),
+            "{tile}"
+        );
+    }
+
     /// The string entries of a `var <name> = [ ... ]` array literal in the
     /// dashboard script.
     fn string_array(name: &str) -> Vec<String> {

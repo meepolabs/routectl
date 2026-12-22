@@ -12,6 +12,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **"Served by fallback" counts only requests that succeeded.** The figure on the dashboard's Now tab, and
+  `fallback_served` in `/status/query`, used to count every request recorded at a later entry of its chain,
+  including those that failed, were cancelled or whose client left. They now count a request only when a
+  later entry answered it successfully. The share is still of all requests, and reads `-` when there are
+  none. The `/status/query` `schema_version` is now 7.
 - **Capability displays say how strong each learned fact is and what it does.** The Models pane and the
   `routectl doctor` grid read a learned capability by its evidence: `Suspected (1 observation)` and
   `Possibly ignored` (each with a visible note that routing is unaffected), `Refused` and `Verified`; a beta
