@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use routectl_router::prices::PriceBook;
 use routectl_router::{Config, Router};
-use routectl_usage::{GroupDim, QuerySpec, ReadLimit, open};
+use routectl_usage::{GroupDim, Operation, QuerySpec, ReadLimit, open};
 use serde_json::Value;
 
 use super::super::panel_fixtures::{FIXTURE_NOW_MS, at_epoch_ms, fixture_config};
@@ -123,8 +123,48 @@ fn read_and_name(
     name_panel_groups(panel, group_by, &identities, &pricer)
 }
 
+/// What a ledger row records about the credential that served it, as the
+/// usage writer stamps it.
+#[derive(Clone, Copy)]
+pub enum RowCredential<'a> {
+    /// A managed login, named by its seat.
+    Login(&'a str),
+    /// The entry's own configured key.
+    Key,
+    /// The client's own credential, forwarded.
+    Client,
+    /// A row written before the ledger recorded a seat or an operation, so
+    /// nothing in it says which credential served it.
+    Unrecorded,
+}
+
+impl<'a> RowCredential<'a> {
+    pub const fn seat(self) -> Option<&'a str> {
+        match self {
+            Self::Login(seat) => Some(seat),
+            Self::Key | Self::Client | Self::Unrecorded => None,
+        }
+    }
+
+    pub const fn operation(self) -> Option<&'static str> {
+        match self {
+            Self::Unrecorded => None,
+            Self::Login(_) | Self::Key | Self::Client => Some(Operation::Inference.as_str()),
+        }
+    }
+
+    pub const fn extra(self) -> Option<&'static str> {
+        match self {
+            Self::Client => Some(r#"{"credential_source":"forwarded"}"#),
+            Self::Login(_) | Self::Key | Self::Unrecorded => None,
+        }
+    }
+}
+
 /// One seeded ledger row: `(request id, hours before the fixture instant,
-/// alias, model, provider, seat, outcome, failure class)`.
+/// alias, model, provider, seat, outcome, failure class)`. A row on a login
+/// entry names its seat; one with a provider and no seat was served with that
+/// entry's key.
 pub type Seed<'a> = (
     &'a str,
     i64,
@@ -249,9 +289,10 @@ pub fn seed_ledger(path: &Path, seeds: &[Seed<'_>], now_ms: i64) {
                  outcome, resolved_class, latency_ms, ttfb_ms, tool_count, msg_count, \
                  attempt_count, fallback_count, input_tokens, output_tokens, \
                  reasoning_tokens, cache_read, cache_write_tokens, cache_write_lifetimes, \
-                 server_tool_use, seat) \
+                 server_tool_use, seat, operation) \
                  VALUES (?1, ?1 + 2000, ?2, 'anthropic', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
-                 ?11, 2000, ?12, 1, 4, 1, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                 ?11, 2000, ?12, 1, 4, 1, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, \
+                 'inference')",
                 rusqlite::params![
                     ts,
                     id,
@@ -290,7 +331,7 @@ pub struct LedgerRow<'a> {
     pub upstream: &'a str,
     pub provider: &'a str,
     pub kind: &'a str,
-    pub seat: Option<&'a str>,
+    pub credential: RowCredential<'a>,
     pub outcome: &'a str,
     pub class: Option<&'a str>,
     /// `(input, output, cache read, 5-minute cache write)` tokens.
@@ -314,9 +355,10 @@ pub fn seed_rows(path: &Path, rows: &[LedgerRow<'_>]) {
                  outcome, resolved_class, latency_ms, ttfb_ms, tool_count, msg_count, \
                  attempt_count, fallback_count, input_tokens, output_tokens, cache_read, \
                  cache_write_tokens, cache_write_lifetimes, seat, session_id, \
-                 cache_front_decision, prefix_epoch_event) \
+                 cache_front_decision, prefix_epoch_event, operation, extra) \
                  VALUES (?1, ?1 + ?11, ?2, 'anthropic', ?3, ?3, ?3, ?4, ?5, ?6, 1, ?7, ?8, \
-                 ?11, ?12, 1, 4, 1, 0, ?13, ?14, ?15, ?16, ?17, ?9, ?10, ?18, ?19)",
+                 ?11, ?12, 1, 4, 1, 0, ?13, ?14, ?15, ?16, ?17, ?9, ?10, ?18, ?19, \
+                 ?20, ?21)",
                 rusqlite::params![
                     row.ts_ms,
                     row.id,
@@ -326,7 +368,7 @@ pub fn seed_rows(path: &Path, rows: &[LedgerRow<'_>]) {
                     row.kind,
                     row.outcome,
                     row.class,
-                    row.seat,
+                    row.credential.seat(),
                     row.session,
                     row.latency_ms,
                     row.ttfb_ms,
@@ -338,6 +380,8 @@ pub fn seed_rows(path: &Path, rows: &[LedgerRow<'_>]) {
                     row.session
                         .map(|_| routectl_core::cache_decision::CALLER_SUPPLIED),
                     row.session.map(|_| routectl_usage::PREFIX_EPOCH_STABLE),
+                    row.credential.operation(),
+                    row.credential.extra(),
                 ],
             )
             .expect("seed a fixture row");

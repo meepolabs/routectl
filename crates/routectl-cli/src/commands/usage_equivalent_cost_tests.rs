@@ -90,6 +90,7 @@ fn insert_equiv_row(
     cache_read: Option<i64>,
     cache_write_5m: Option<i64>,
     cache_write_1h: Option<i64>,
+    served_by: ServedBy,
 ) {
     db.conn()
         .execute(
@@ -97,9 +98,10 @@ fn insert_equiv_row(
              requested_model, alias, model, provider, upstream, provider_kind, \
              stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
              fallback_count, input_tokens, output_tokens, cache_read, \
-             cache_write_5m, cache_write_1h) \
+             cache_write_5m, cache_write_1h, operation, seat) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', 'al', 'm', ?3, ?4, \
-             'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 500000, 500000, ?5, ?6, ?7)",
+             'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 500000, 500000, ?5, ?6, ?7, \
+             'inference', ?8)",
             rusqlite::params![
                 ts_start,
                 request_id,
@@ -108,13 +110,15 @@ fn insert_equiv_row(
                 cache_read,
                 cache_write_5m,
                 cache_write_1h,
+                served_by.seat(),
             ],
         )
         .expect("insert equivalence row");
 }
 
-/// Seed the two-row cache-active ledger the oracle above is computed from.
-fn seed_equiv_ledger(db: &UsageDb) {
+/// Seed the two-row cache-active ledger the oracle above is computed from,
+/// both rows served with the `served_by` credential.
+fn seed_equiv_ledger(db: &UsageDb, served_by: ServedBy) {
     insert_equiv_row(
         db,
         "e1",
@@ -122,6 +126,7 @@ fn seed_equiv_ledger(db: &UsageDb) {
         Some(1_000_000),
         Some(500_000),
         Some(500_000),
+        served_by,
     );
     insert_equiv_row(
         db,
@@ -130,6 +135,7 @@ fn seed_equiv_ledger(db: &UsageDb) {
         Some(1_000_000),
         Some(500_000),
         Some(500_000),
+        served_by,
     );
 }
 
@@ -155,15 +161,18 @@ fn equiv_verdict(db: &UsageDb, config: &Config) -> RowCost {
 
 #[test]
 fn a_subscription_equivalent_equals_what_the_same_row_would_cost_priced() {
-    // Arrange: ONE ledger, two configs differing only in the credential the
-    // provider carries. Under complete rates the equivalent has no licence to
-    // differ from the real price by a cent -- both go through one cost body.
-    let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    // Arrange: the same usage served once with a key and once by a login,
+    // each under the config naming that credential. Under complete rates the
+    // equivalent has no licence to differ from the real price by a cent: both
+    // go through one cost body.
+    let (_key_dir, _key_path, key_db) = temp_db();
+    seed_equiv_ledger(&key_db, ServedBy::Key);
+    let (_login_dir, _login_path, login_db) = temp_db();
+    seed_equiv_ledger(&login_db, ServedBy::Login);
 
     // Act
-    let priced = equiv_verdict(&db, &equiv_config_api_key(complete_rates()));
-    let subscription = equiv_verdict(&db, &equiv_config_subscription(complete_rates()));
+    let priced = equiv_verdict(&key_db, &equiv_config_api_key(complete_rates()));
+    let subscription = equiv_verdict(&login_db, &equiv_config_subscription(complete_rates()));
 
     // Assert
     assert_eq!(priced, RowCost::Priced(EQUIV_COMPLETE_USD));
@@ -186,7 +195,7 @@ fn an_operator_model_price_is_the_equivalence_basis_for_a_subscription_row() {
     // declared API price, so it is exactly what their subscription usage is
     // valued at.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let halved = PricingConfig {
         input_per_mtok: Some(1.5),
         ..complete_rates()
@@ -209,7 +218,7 @@ fn a_cache_active_row_without_a_cache_read_rate_reads_absent_not_base_only() {
     // base dimensions but not cache reads -- the shape a table row with no
     // cache prices has.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let no_cache_read = PricingConfig {
         cache_read_per_mtok: None,
         ..complete_rates()
@@ -242,7 +251,7 @@ fn each_cache_write_bucket_alone_can_withhold_the_equivalent() {
     // its own must be enough -- a check that only covered the 5m bucket would
     // pass a 1h-only gap through.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
 
     for (pricing, missing) in [
         (
@@ -273,7 +282,7 @@ fn a_known_zero_rate_on_a_used_dimension_keeps_the_equivalent() {
     // complete and that dimension contributes nothing. Presence decides
     // completeness, never the sign of the rate.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let free_cache_reads = PricingConfig {
         cache_read_per_mtok: Some(0.0),
         ..complete_rates()
@@ -295,7 +304,7 @@ fn a_negative_rate_on_a_used_dimension_withholds_the_equivalent() {
     // one in `[models.X.pricing]` and the tables drop one; this pins the rule
     // for any path that still carries one.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let credited_cache_reads = PricingConfig {
         cache_read_per_mtok: Some(-0.30),
         ..complete_rates()
@@ -315,8 +324,8 @@ fn a_dimension_the_row_never_used_needs_no_rate() {
     // only. Requiring a cache rate here would withhold the equivalent from
     // every uncached row for no reason.
     let (_dir, _path, db) = temp_db();
-    insert_equiv_row(&db, "e1", 1_000, None, None, None);
-    insert_equiv_row(&db, "e2", 2_000, Some(0), Some(0), Some(0));
+    insert_equiv_row(&db, "e1", 1_000, None, None, None, ServedBy::Login);
+    insert_equiv_row(&db, "e2", 2_000, Some(0), Some(0), Some(0), ServedBy::Login);
     let base_only = PricingConfig {
         input_per_mtok: Some(3.0),
         output_per_mtok: Some(15.0),
@@ -338,16 +347,18 @@ fn a_used_unpriced_dimension_withholds_the_figure_on_both_arms() {
     // The same rate gap withholds the priced figure and the equivalent alike:
     // a missing rate is never counted as zero, so neither arm reports the
     // base-only subtotal.
-    let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    let (_key_dir, _key_path, key_db) = temp_db();
+    seed_equiv_ledger(&key_db, ServedBy::Key);
+    let (_login_dir, _login_path, login_db) = temp_db();
+    seed_equiv_ledger(&login_db, ServedBy::Login);
     let no_cache_rates = PricingConfig {
         input_per_mtok: Some(3.0),
         output_per_mtok: Some(15.0),
         ..Default::default()
     };
 
-    let priced = equiv_verdict(&db, &equiv_config_api_key(no_cache_rates.clone()));
-    let subscription = equiv_verdict(&db, &equiv_config_subscription(no_cache_rates));
+    let priced = equiv_verdict(&key_db, &equiv_config_api_key(no_cache_rates.clone()));
+    let subscription = equiv_verdict(&login_db, &equiv_config_subscription(no_cache_rates));
 
     let missing = labels(&["cache read", "cache write 1h", "cache write 5m"]);
     assert_eq!(priced, RowCost::Unpriced(missing.clone()));
@@ -362,7 +373,15 @@ fn a_kindless_subscription_row_on_a_removed_provider_resolves_no_equivalent() {
     // provider. The kinded sibling is the positive control proving the table
     // path resolves for this fixture.
     let (_dir, _path, db) = temp_db();
-    insert_table_row(&db, "kindless", TABLE_PROVIDER, TABLE_UPSTREAM, None, None);
+    insert_table_row(
+        &db,
+        "kindless",
+        TABLE_PROVIDER,
+        TABLE_UPSTREAM,
+        None,
+        None,
+        ServedBy::Login,
+    );
     insert_table_row(
         &db,
         "kinded",
@@ -370,6 +389,7 @@ fn a_kindless_subscription_row_on_a_removed_provider_resolves_no_equivalent() {
         TABLE_UPSTREAM,
         Some("anthropic-api"),
         None,
+        ServedBy::Login,
     );
     let mut config = Config::default();
     config.providers.insert(
@@ -411,20 +431,33 @@ fn a_mixed_group_never_folds_notional_value_into_real_spend() {
     // is loaded, so no rate resolves for it at all. The subscription row
     // carries HALF the priced row's tokens, so the two channels hold distinct
     // figures -- a cell that copied one channel into the other would show up.
-    for (provider, upstream, request_id, tokens) in [
-        (EQUIV_PROVIDER, EQUIV_UPSTREAM, "priced", 1_000_000),
-        ("sub-ok", EQUIV_UPSTREAM, "sub-ok", 500_000),
-        ("sub-dark", "up-nowhere", "sub-dark", 1_000_000),
+    for (provider, upstream, request_id, tokens, served_by) in [
+        (
+            EQUIV_PROVIDER,
+            EQUIV_UPSTREAM,
+            "priced",
+            1_000_000,
+            ServedBy::Key,
+        ),
+        ("sub-ok", EQUIV_UPSTREAM, "sub-ok", 500_000, ServedBy::Login),
+        (
+            "sub-dark",
+            "up-nowhere",
+            "sub-dark",
+            1_000_000,
+            ServedBy::Login,
+        ),
     ] {
         db.conn()
             .execute(
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, upstream, provider_kind, \
                  stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
-                 fallback_count, input_tokens, output_tokens) \
+                 fallback_count, input_tokens, output_tokens, operation, seat) \
                  VALUES (1000, 1000, ?1, 'openai', 'req-model', 'shared', 'm', ?2, ?3, \
-                 'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, ?4, ?4)",
-                rusqlite::params![request_id, provider, upstream, tokens],
+                 'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, ?4, ?4, \
+                 'inference', ?5)",
+                rusqlite::params![request_id, provider, upstream, tokens, served_by.seat()],
             )
             .expect("insert mixed row");
     }
@@ -728,7 +761,7 @@ fn a_per_row_equivalent_that_overflows_reads_absent() {
     // An unfiltered infinity would reach the accumulator, where it poisons
     // every other subscription row's value in the same group.
     let (_dir, _path, db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let overflowing = PricingConfig {
         input_per_mtok: Some(f64::MAX),
         ..complete_rates()
@@ -756,7 +789,7 @@ fn a_non_finite_equivalent_total_degrades_to_absent() {
     // only from a future pricing bug -- which the shared fold must absorb
     // rather than hand the cost cell an "inf".
     let (_dir, _path, mut db) = temp_db();
-    seed_equiv_ledger(&db);
+    seed_equiv_ledger(&db, ServedBy::Login);
     let spec = routectl_usage::QuerySpec {
         from_ms: 0,
         to_ms: i64::MAX,

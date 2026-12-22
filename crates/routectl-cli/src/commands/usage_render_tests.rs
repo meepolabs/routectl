@@ -381,9 +381,9 @@ fn render_detail_latency_summary_uses_window_total_not_alias_named_total() {
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, upstream, stream, outcome, \
                  latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, \
-                 fallback_count, output_tokens) \
+                 fallback_count, output_tokens, operation) \
                  VALUES (1000, 1000, ?1, 'openai', 'req-model', ?2, 'm', 'paid', \
-                 'up-paid', 1, 'ok', ?3, ?4, 0, 0, 1, 0, 1)",
+                 'up-paid', 1, 'ok', ?3, ?4, 0, 0, 1, 0, 1, 'inference')",
                 rusqlite::params![id, alias, ttfb + 1000, ttfb],
             )
             .expect("insert stream alias row");
@@ -530,7 +530,7 @@ fn detail_ctx_columns_read_dash_when_no_request_reported_a_prompt() {
 fn by_seat_groups_by_the_recorded_seat_under_a_seat_header() {
     // Arrange: one model on the API-key entry `paid`, three seat values (one
     // NULL), so only a seat grouping splits the rows; the unseated row is the
-    // entry's own account.
+    // entry's own account. The seated rows are from when `paid` named a login.
     let (_dir, _path, mut db) = temp_db();
     for (id, seat) in [
         ("s1", Some("work")),
@@ -776,9 +776,10 @@ fn client_disconnect_row(db: &UsageDb, request_id: &str, model: Option<&str>) {
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
-             latency_ms, tool_count, msg_count, attempt_count, fallback_count) \
+             latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
+             operation) \
              VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', ?2, ?2, ?2, 0, \
-             'client_disconnect', 5, 0, 0, 0, 0)",
+             'client_disconnect', 5, 0, 0, 0, 0, 'inference')",
             rusqlite::params![request_id, model],
         )
         .expect("insert client_disconnect row");
@@ -810,9 +811,10 @@ fn outcome_row(db: &UsageDb, request_id: &str, outcome: &str) {
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
-             latency_ms, tool_count, msg_count, attempt_count, fallback_count) \
+             latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
+             operation) \
              VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'm', 'm', 0, \
-             ?2, 5, 0, 0, 0, 0)",
+             ?2, 5, 0, 0, 0, 0, 'inference')",
             rusqlite::params![request_id, outcome],
         )
         .expect("insert outcome row");
@@ -1035,7 +1037,9 @@ fn insert_quota_row(
 
 /// Insert a quota-bearing row with an explicit `seat` and individually
 /// nullable quota columns, so the per-seat render loop and a vendor that
-/// reports utilization without a status token are both exercisable.
+/// reports utilization without a status token are both exercisable. The entry
+/// is a login, so a row with no `seat` is from before the ledger recorded a
+/// seat or an operation, and records neither.
 #[allow(clippy::too_many_arguments)]
 fn insert_seat_quota_row(
     db: &UsageDb,
@@ -1053,9 +1057,9 @@ fn insert_seat_quota_row(
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
              input_tokens, output_tokens, seat, quota_status, quota_utilization, \
-             quota_overage_status, quota_reset) \
+             quota_overage_status, quota_reset, operation) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', 'al', 'm', 'sub', 'up-sub', 0, 'ok', \
-             10, 0, 0, 1, 0, 100, 50, ?3, ?4, ?5, ?6, ?7)",
+             10, 0, 0, 1, 0, 100, 50, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 ts_start,
                 request_id,
@@ -1064,6 +1068,7 @@ fn insert_seat_quota_row(
                 quota_utilization,
                 quota_overage_status,
                 quota_reset_s,
+                seat.map(|_| "inference"),
             ],
         )
         .expect("insert quota row");
@@ -1317,9 +1322,9 @@ fn by_model_null_model_attributes_to_requested_model() {
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, output_tokens) \
+             input_tokens, output_tokens, operation) \
              VALUES (1000, 1000, 'nm1', 'openai', 'gpt-asked', 'al', NULL, NULL, \
-             NULL, 0, 'client_disconnect', 5, 0, 0, 0, 0, 8, 9)",
+             NULL, 0, 'client_disconnect', 5, 0, 0, 0, 0, 8, 9, 'inference')",
             [],
         )
         .expect("insert null-model row");
@@ -1353,9 +1358,9 @@ fn insert_cache_write_row(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, output_tokens, cache_write_5m, cache_write_1h) \
+             input_tokens, output_tokens, cache_write_5m, cache_write_1h, operation) \
              VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, 10, ?3, ?4)",
+             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, 10, ?3, ?4, 'inference')",
             rusqlite::params![request_id, input, cache_write_5m, cache_write_1h],
         )
         .expect("insert cache-write row");
@@ -1425,9 +1430,10 @@ fn current_era_write_total_feeds_displayed_input_and_hit_rate() {
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, output_tokens, cache_read, cache_write_tokens) \
+             input_tokens, output_tokens, cache_read, cache_write_tokens, operation) \
              VALUES (1000, 1000, 'cur1', 'anthropic', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, 100, 10, 300, 100)",
+             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, 100, 10, 300, 100, \
+             'inference')",
             [],
         )
         .expect("insert current-era row");
@@ -1450,7 +1456,8 @@ fn current_era_write_total_feeds_displayed_input_and_hit_rate() {
 // --- cache-breakpoint decision render tests ------------------------------
 
 /// Insert a row carrying the v16 cache-decision columns. All three are
-/// `Option` so the NULL (pre-v16) shape is exercisable.
+/// `Option` so the NULL (pre-v16) shape is exercisable; a row with none of
+/// them predates the operation column too, so it records no operation.
 fn cache_decision_row(
     db: &UsageDb,
     request_id: &str,
@@ -1458,15 +1465,23 @@ fn cache_decision_row(
     terminal: Option<&str>,
     epoch: Option<i64>,
 ) {
+    let decided = front.is_some() || terminal.is_some() || epoch.is_some();
     db.conn()
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             cache_front_decision, cache_terminal_decision, prefix_epoch_event) \
+             cache_front_decision, cache_terminal_decision, prefix_epoch_event, \
+             operation) \
              VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, ?3, ?4)",
-            rusqlite::params![request_id, front, terminal, epoch],
+             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                request_id,
+                front,
+                terminal,
+                epoch,
+                decided.then_some("inference"),
+            ],
         )
         .expect("insert cache-decision row");
 }
@@ -1573,9 +1588,9 @@ fn walk_row(db: &UsageDb, request_id: &str, ts_start: i64, walk: [i64; 5]) {
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
              request_caused_failures, excluded_endpoint, excluded_model, \
-             excluded_target, excluded_probe_run) \
+             excluded_target, excluded_probe_run, operation) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', 'al', 'm', 'paid', \
-             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?3, ?4, ?5, ?6, ?7)",
+             'up-paid', 0, 'ok', 5, 0, 0, 1, 0, ?3, ?4, ?5, ?6, ?7, 'inference')",
             rusqlite::params![
                 ts_start, request_id, walk[0], walk[1], walk[2], walk[3], walk[4],
             ],

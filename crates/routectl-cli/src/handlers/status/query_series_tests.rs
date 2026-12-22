@@ -399,9 +399,9 @@ fn seed_deep_ledger(path: &Path, rows: usize, days: i64) -> (i64, i64) {
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, upstream, stream, outcome, \
                  latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, fallback_count, \
-                 input_tokens, output_tokens) \
+                 input_tokens, output_tokens, operation) \
                  VALUES (?1, ?1, ?2, 'openai', ?3, ?4, ?3, 'p', 'u', 1, 'ok', \
-                 50, 10, 0, 0, 1, 0, 100, 20)",
+                 50, 10, 0, 0, 1, 0, 100, 20, 'inference')",
             )
             .expect("prepare seed");
         for i in 0..rows {

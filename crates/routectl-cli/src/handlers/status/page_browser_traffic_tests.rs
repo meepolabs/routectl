@@ -170,7 +170,7 @@ const NESTED_SEEDS: [crate::handlers::status::query::fixture::Seed<'static>; 8] 
         "top",
         Some("codex-mini"),
         Some("codex"),
-        None,
+        Some("codex"),
         "ok",
         None,
     ),
@@ -524,12 +524,14 @@ fn glob_alias_config() -> routectl_router::Config {
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_a_glob_alias_step_explains_its_star() {
     let seeds: Vec<crate::handlers::status::query::fixture::Seed<'_>> = [
-        ("wide-1", "sonnet", "anthropic"),
-        ("wide-2", "glm", "compat"),
-        ("wide-3", "codex-mini", "codex"),
+        ("wide-1", "sonnet", "anthropic", None),
+        ("wide-2", "glm", "compat", None),
+        ("wide-3", "codex-mini", "codex", Some("codex")),
     ]
     .into_iter()
-    .map(|(id, model, provider)| (id, 1, "wide", Some(model), Some(provider), None, "ok", None))
+    .map(|(id, model, provider, seat)| {
+        (id, 1, "wide", Some(model), Some(provider), seat, "ok", None)
+    })
     .collect();
     let answer = served_answer(
         glob_alias_config(),
@@ -710,12 +712,14 @@ fn long_glob_answer() -> Value {
         chain(&["claude-sonnet-long-family*", "mid", "codex-mini"]),
     );
     let seeds: Vec<crate::handlers::status::query::fixture::Seed<'_>> = [
-        ("wide-1", "sonnet", "anthropic"),
-        ("wide-2", "glm", "compat"),
-        ("wide-3", "codex-mini", "codex"),
+        ("wide-1", "sonnet", "anthropic", None),
+        ("wide-2", "glm", "compat", None),
+        ("wide-3", "codex-mini", "codex", Some("codex")),
     ]
     .into_iter()
-    .map(|(id, model, provider)| (id, 1, "wide", Some(model), Some(provider), None, "ok", None))
+    .map(|(id, model, provider, seat)| {
+        (id, 1, "wide", Some(model), Some(provider), seat, "ok", None)
+    })
     .collect();
     served_answer(
         config,

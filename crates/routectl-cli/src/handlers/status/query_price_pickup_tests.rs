@@ -122,9 +122,10 @@ fn seed_write_row(path: &Path, alias: &str, total: Option<i64>, split: Option<&s
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, output_tokens, cache_write_tokens, cache_write_lifetimes) \
+             input_tokens, output_tokens, cache_write_tokens, cache_write_lifetimes, \
+             operation) \
              VALUES (?1, ?1, ?2, 'anthropic', 'm', ?3, 'm', 'p', 'u', 0, 'ok', \
-             50, 0, 0, 1, 0, 100, 20, ?4, ?5)",
+             50, 0, 0, 1, 0, 100, 20, ?4, ?5, 'inference')",
             rusqlite::params![
                 crate::local_time::unix_ms(time::OffsetDateTime::now_utc()),
                 format!("r-{alias}"),

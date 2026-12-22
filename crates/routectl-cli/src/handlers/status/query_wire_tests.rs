@@ -698,9 +698,9 @@ fn seed_keyed_ledger(path: &Path, ts: i64, rows: &[KeyedRow<'_>]) {
                  requested_model, alias, model, provider, upstream, provider_kind, \
                  stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
                  fallback_count, input_tokens, output_tokens, reasoning_tokens, \
-                 cache_write_tokens, cache_write_lifetimes) \
+                 cache_write_tokens, cache_write_lifetimes, operation) \
                  VALUES (?1, ?1, ?2, 'anthropic', ?3, 'al', ?3, ?4, ?5, ?6, 0, 'ok', 10, \
-                 0, 0, 1, 0, 1000, 1000, ?7, ?8, ?9)",
+                 0, 0, 1, 0, 1000, 1000, ?7, ?8, ?9, 'inference')",
                 rusqlite::params![
                     ts,
                     id,

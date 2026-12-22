@@ -40,7 +40,7 @@ fn priced_query(
 fn a_subscription_row_with_an_unpriced_30m_write_names_it_and_has_no_equivalent() {
     // Arrange: the 30m write is used and has no rate; the 5m rate exists.
     let (_dir, _path, mut db) = temp_db();
-    insert_lifetime_row(&db, &SPLIT_30M);
+    insert_lifetime_row(&db, &SPLIT_30M, ServedBy::Login);
     let config = lifetime_config("oauth://anthropic", lifetime_rates(false));
 
     // Act
@@ -69,7 +69,7 @@ fn a_subscription_row_with_an_unpriced_30m_write_names_it_and_has_no_equivalent(
 fn a_complete_subscription_equivalent_never_reaches_cost_usd() {
     // Arrange: the same subscription row with the 30m write priced.
     let (_dir, _path, mut db) = temp_db();
-    insert_lifetime_row(&db, &SPLIT_30M);
+    insert_lifetime_row(&db, &SPLIT_30M, ServedBy::Login);
     let config = lifetime_config("oauth://anthropic", lifetime_rates(true));
 
     // Act
@@ -85,7 +85,7 @@ fn a_complete_subscription_equivalent_never_reaches_cost_usd() {
 fn the_same_row_on_an_api_key_is_unpriced_naming_the_30m_write() {
     // Arrange
     let (_dir, _path, mut db) = temp_db();
-    insert_lifetime_row(&db, &SPLIT_30M);
+    insert_lifetime_row(&db, &SPLIT_30M, ServedBy::Key);
     let config = lifetime_config("env://LT_KEY", lifetime_rates(false));
 
     // Act
@@ -104,7 +104,7 @@ fn the_same_row_on_an_api_key_is_unpriced_naming_the_30m_write() {
 fn an_unpriced_30m_write_names_its_model_on_the_group_and_the_totals() {
     // Arrange: grouped by alias, so the pair's model is not the group label.
     let (_dir, _path, mut db) = temp_db();
-    insert_lifetime_row(&db, &SPLIT_30M);
+    insert_lifetime_row(&db, &SPLIT_30M, ServedBy::Key);
     let config = lifetime_config("env://LT_KEY", lifetime_rates(false));
 
     // Act
@@ -130,15 +130,16 @@ fn an_unpriced_30m_write_names_its_model_on_the_group_and_the_totals() {
 /// Two models on one API-key provider: `lifetime-model` writes at 30m (no
 /// rate) in the first bucket, `other-model` is fully priced in the second.
 fn seed_priced_and_unpriced_models(db: &UsageDb) {
-    insert_lifetime_row(db, &SPLIT_30M);
+    insert_lifetime_row(db, &SPLIT_30M, ServedBy::Key);
     db.conn()
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, provider_kind, \
              stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
-             fallback_count, input_tokens, output_tokens) \
+             fallback_count, input_tokens, output_tokens, operation) \
              VALUES (6000, 6000, 'priced', 'anthropic', 'req-model', 'al', 'other-model', \
-             ?1, ?2, 'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 1000000, 1000000)",
+             ?1, ?2, 'anthropic-api', 0, 'ok', 10, 0, 0, 1, 0, 1000000, 1000000, \
+             'inference')",
             rusqlite::params![LIFETIME_PROVIDER, LIFETIME_UPSTREAM],
         )
         .expect("insert priced row");
@@ -278,9 +279,9 @@ fn a_row_with_no_provider_names_nothing() {
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, stream, outcome, latency_ms, tool_count, \
-             msg_count, attempt_count, fallback_count, input_tokens) \
+             msg_count, attempt_count, fallback_count, input_tokens, operation) \
              VALUES (1000, 1000, 'p', 'anthropic', 'req-model', 'al', 0, \
-             'upstream_error', 10, 0, 0, 1, 0, 500)",
+             'upstream_error', 10, 0, 0, 1, 0, 500, 'inference')",
             [],
         )
         .expect("insert pre-dispatch row");

@@ -21,6 +21,24 @@ const FIXTURE_MODELS: &[&str] = &[
     "rep", "zero", "m1", "mix-paid",
 ];
 
+/// The credential a fixture row was served with. The usage writer stamps an
+/// operation on every row and a seat only on one a managed login served.
+#[derive(Clone, Copy)]
+enum ServedBy {
+    Key,
+    Login,
+}
+
+impl ServedBy {
+    /// The seat recorded for the `oauth://anthropic` login, `None` for a key.
+    const fn seat(self) -> Option<&'static str> {
+        match self {
+            Self::Key => None,
+            Self::Login => Some("anthropic"),
+        }
+    }
+}
+
 /// Price `upstream` served by `provider` at `pricing` under each nickname
 /// in `nicknames`: a `[models.X.pricing]` block applies only to rows whose
 /// recorded model names that entry.
@@ -831,6 +849,8 @@ fn since_date_spellings_are_pinned() {
 
 // --- DB-backed rollup + cost tests ---
 
+/// Insert one served row. `sub` is the login entry of [`cost_config`]; every
+/// other provider is served with a key.
 #[allow(clippy::too_many_arguments)]
 fn insert_row(
     db: &UsageDb,
@@ -845,17 +865,31 @@ fn insert_row(
     output: Option<i64>,
     latency_ms: i64,
 ) {
+    let served_by = if provider == "sub" {
+        ServedBy::Login
+    } else {
+        ServedBy::Key
+    };
     db.conn()
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, output_tokens) \
+             input_tokens, output_tokens, operation, seat) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', ?3, ?4, ?5, ?6, 0, ?7, \
-             ?8, 0, 0, 1, 0, ?9, ?10)",
+             ?8, 0, 0, 1, 0, ?9, ?10, 'inference', ?11)",
             rusqlite::params![
-                ts_start, request_id, alias, model, provider, upstream, outcome, latency_ms, input,
+                ts_start,
+                request_id,
+                alias,
+                model,
+                provider,
+                upstream,
+                outcome,
+                latency_ms,
+                input,
                 output,
+                served_by.seat(),
             ],
         )
         .expect("insert row");
@@ -882,9 +916,10 @@ fn insert_stream_row(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, \
-             fallback_count, output_tokens, reasoning_tokens, cache_read) \
+             fallback_count, output_tokens, reasoning_tokens, cache_read, \
+             operation) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', 'al', ?3, 'paid', 'up-paid', \
-             1, 'ok', ?4, ?5, 0, 0, 1, 0, ?6, ?7, ?8)",
+             1, 'ok', ?4, ?5, 0, 0, 1, 0, ?6, ?7, ?8, 'inference')",
             rusqlite::params![
                 ts_start, request_id, model, latency_ms, ttfb_ms, output, reasoning, cache_read,
             ],

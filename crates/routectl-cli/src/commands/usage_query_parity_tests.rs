@@ -19,9 +19,9 @@ fn insert_prompt_row(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, stream, outcome, \
              latency_ms, tool_count, msg_count, attempt_count, fallback_count, \
-             input_tokens, cache_read, cache_write_tokens) \
+             input_tokens, cache_read, cache_write_tokens, operation) \
              VALUES (1000, 1000, ?1, 'openai', 'req-model', 'al', ?2, 'paid', ?3, 0, \
-             'ok', 5, 0, 0, 1, 0, ?4, ?5, ?6)",
+             'ok', 5, 0, 0, 1, 0, ?4, ?5, ?6, 'inference')",
             rusqlite::params![request_id, model, upstream, input, cache_read, cache_write],
         )
         .expect("insert prompt row");

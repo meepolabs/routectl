@@ -20,7 +20,7 @@ use super::super::Panel;
 use super::super::doctor::DoctorPanel;
 use super::super::models::ModelsPanel;
 use super::super::models::fixture::{ModelsState, learned_entry, models_panel_over};
-use super::super::query::fixture::LedgerRow;
+use super::super::query::fixture::{LedgerRow, RowCredential};
 use super::super::router_view::AccountCredential;
 use super::{CaseState, UPSTREAM, closed, target};
 use crate::commands::doctor::fixture::{OfflineInputs, offline_report};
@@ -509,6 +509,11 @@ pub(super) fn ledger_rows(now_ms: i64) -> Vec<LedgerRow<'static>> {
         SERVED_MODELS.iter().zip(TRAFFIC.iter()).enumerate()
     {
         let (upstream, kind) = upstream_and_kind(model, entry);
+        let credential = match seat {
+            Some(seat) => RowCredential::Login(seat),
+            None if entry == RELAY_ENTRY => RowCredential::Client,
+            None => RowCredential::Key,
+        };
         let session = match model {
             "haiku" => Some("session-haiku"),
             "opus" => Some("session-opus"),
@@ -534,7 +539,7 @@ pub(super) fn ledger_rows(now_ms: i64) -> Vec<LedgerRow<'static>> {
                 upstream,
                 provider: entry,
                 kind,
-                seat,
+                credential,
                 outcome,
                 class,
                 tokens: (

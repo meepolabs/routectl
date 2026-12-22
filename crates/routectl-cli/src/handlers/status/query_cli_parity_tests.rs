@@ -20,6 +20,7 @@ use routectl_usage::{GroupDim, QueryMetrics, QueryResult, UsageDb, open};
 use tempfile::TempDir;
 use time::{Date, Month, PrimitiveDateTime, Time};
 
+use super::fixture::RowCredential;
 use super::*;
 use crate::commands::pricing::PriceSnapshot;
 use crate::commands::usage::{
@@ -102,7 +103,7 @@ struct Shape {
     alias: &'static str,
     provider: &'static str,
     upstream: &'static str,
-    seat: Option<&'static str>,
+    credential: RowCredential<'static>,
     stream: bool,
     outcome: &'static str,
     error_class: Option<&'static str>,
@@ -119,16 +120,19 @@ struct Shape {
 /// API-key provider, one on a subscription seat pool, one on a provider no
 /// source prices; two named seats and a NULL seat; a NULL-seat row on the
 /// priced API-key entry (its own account) and one on a forwarded entry (no
-/// account); a classified and an unclassified error; a 30-minute cache
-/// write the priced model has no rate for; and a write total only part of
-/// which reports a lifetime, on a model that prices that lifetime.
+/// account). The subscription rows are from before the ledger recorded a seat
+/// or an operation; the seated rows on the API-key entries are from when each
+/// entry named a login. Also a classified and an unclassified error; a
+/// 30-minute cache write the priced model has no rate for; and a write total
+/// only part of which reports a lifetime, on a model that prices that
+/// lifetime.
 const SHAPES: [Shape; 9] = [
     Shape {
         model: "opus",
         alias: "fast",
         provider: "paid",
         upstream: "up-opus",
-        seat: Some("work"),
+        credential: RowCredential::Login("work"),
         stream: true,
         outcome: "ok",
         error_class: None,
@@ -145,7 +149,7 @@ const SHAPES: [Shape; 9] = [
         alias: "fast",
         provider: "paid",
         upstream: "up-opus",
-        seat: Some("home"),
+        credential: RowCredential::Login("home"),
         stream: false,
         outcome: "upstream_error",
         error_class: Some("http-5xx"),
@@ -162,7 +166,7 @@ const SHAPES: [Shape; 9] = [
         alias: "slow",
         provider: "paid",
         upstream: "up-opus",
-        seat: Some("work"),
+        credential: RowCredential::Login("work"),
         stream: true,
         outcome: "ok",
         error_class: None,
@@ -179,7 +183,7 @@ const SHAPES: [Shape; 9] = [
         alias: "slow",
         provider: "sub",
         upstream: "up-sonnet",
-        seat: None,
+        credential: RowCredential::Unrecorded,
         stream: true,
         outcome: "ok",
         error_class: None,
@@ -196,7 +200,7 @@ const SHAPES: [Shape; 9] = [
         alias: "fast",
         provider: "sub",
         upstream: "up-sonnet",
-        seat: None,
+        credential: RowCredential::Unrecorded,
         stream: false,
         outcome: "timeout",
         error_class: None,
@@ -213,7 +217,7 @@ const SHAPES: [Shape; 9] = [
         alias: "fast",
         provider: "paid",
         upstream: "up-opus",
-        seat: None,
+        credential: RowCredential::Key,
         stream: true,
         outcome: "ok",
         error_class: None,
@@ -230,7 +234,7 @@ const SHAPES: [Shape; 9] = [
         alias: "cheap",
         provider: "relay",
         upstream: "up-relayed",
-        seat: None,
+        credential: RowCredential::Client,
         stream: true,
         outcome: "ok",
         error_class: None,
@@ -247,7 +251,7 @@ const SHAPES: [Shape; 9] = [
         alias: "cheap",
         provider: "other",
         upstream: "up-haiku",
-        seat: Some("home"),
+        credential: RowCredential::Login("home"),
         stream: false,
         outcome: "ok",
         error_class: None,
@@ -264,7 +268,7 @@ const SHAPES: [Shape; 9] = [
         alias: "fast",
         provider: "paid",
         upstream: "up-split",
-        seat: Some("work"),
+        credential: RowCredential::Login("work"),
         stream: false,
         outcome: "ok",
         error_class: None,
@@ -285,9 +289,10 @@ fn insert(db: &UsageDb, request_id: &str, ts: i64, shape: &Shape) {
              requested_model, alias, model, provider, upstream, provider_kind, seat, \
              stream, outcome, resolved_class, latency_ms, ttfb_ms, tool_count, msg_count, \
              attempt_count, fallback_count, input_tokens, output_tokens, cache_read, \
-             cache_write_tokens, cache_write_lifetimes) \
+             cache_write_tokens, cache_write_lifetimes, operation, extra) \
              VALUES (?1, ?1, ?2, 'anthropic', ?3, ?4, ?3, ?5, ?6, 'anthropic-api', ?7, \
-             ?8, ?9, ?10, ?11, ?12, 0, 0, 1, 0, ?13, ?14, ?15, ?16, ?17)",
+             ?8, ?9, ?10, ?11, ?12, 0, 0, 1, 0, ?13, ?14, ?15, ?16, ?17, \
+             ?18, ?19)",
             rusqlite::params![
                 ts,
                 request_id,
@@ -295,7 +300,7 @@ fn insert(db: &UsageDb, request_id: &str, ts: i64, shape: &Shape) {
                 shape.alias,
                 shape.provider,
                 shape.upstream,
-                shape.seat,
+                shape.credential.seat(),
                 shape.stream,
                 shape.outcome,
                 shape.error_class,
@@ -306,6 +311,8 @@ fn insert(db: &UsageDb, request_id: &str, ts: i64, shape: &Shape) {
                 shape.cache_read,
                 shape.cache_write,
                 shape.lifetimes,
+                shape.credential.operation(),
+                shape.credential.extra(),
             ],
         )
         .expect("insert parity row");

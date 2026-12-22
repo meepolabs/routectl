@@ -1,3 +1,4 @@
+use super::fixture::RowCredential;
 use super::*;
 
 use super::super::Availability;
@@ -329,15 +330,21 @@ fn each_group_by_token_maps_to_its_dimension() {
 
 #[tokio::test]
 async fn group_by_seat_rolls_rows_up_by_their_recorded_seat() {
-    // Arrange: two rows under one seat, one under another, and one with no
-    // recorded seat, all sharing one model so only a seat grouping splits them.
+    // Arrange: two rows under one seat, one under another, and one from
+    // before seats were recorded, all sharing one model so only a seat grouping
+    // splits them.
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("usage.db");
     let now = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
     seed_seated_ledger(
         &path,
         now,
-        &[Some("work"), Some("work"), Some("home"), None],
+        &[
+            RowCredential::Login("work"),
+            RowCredential::Login("work"),
+            RowCredential::Login("home"),
+            RowCredential::Unrecorded,
+        ],
     );
 
     // Act
@@ -417,7 +424,7 @@ fn group_by_label<'a>(json: &'a Value, label: &str) -> &'a Value {
 /// gives it: a configured labeled login carries all three fields (under the
 /// smaller of the two entries naming it), an unlabeled login a null label, a
 /// ledger seat the config no longer names its account and two nulls, and
-/// `(unattributed)` three nulls.
+/// `(unattributed)`, here a row from before seats were recorded, three nulls.
 #[tokio::test]
 async fn seat_groups_carry_the_account_identity_of_the_served_config() {
     // Arrange
@@ -428,10 +435,10 @@ async fn seat_groups_carry_the_account_identity_of_the_served_config() {
         &path,
         now,
         &[
-            Some("anthropic#work"),
-            Some("codex"),
-            Some("anthropic#gone"),
-            None,
+            RowCredential::Login("anthropic#work"),
+            RowCredential::Login("codex"),
+            RowCredential::Login("anthropic#gone"),
+            RowCredential::Unrecorded,
         ],
     );
     let state = state_over_router(path, work_and_codex_router());
@@ -480,11 +487,20 @@ async fn seat_groups_carry_the_account_identity_of_the_served_config() {
 #[tokio::test]
 async fn an_unseated_row_on_an_api_key_entry_groups_under_its_account() {
     // Arrange: every seeded row is served by entry `p`, configured here with
-    // an `env://` key beside the `anthropic#work` login.
+    // an `env://` key beside the `anthropic#work` login. The seated row is
+    // from when `p` named that login.
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("usage.db");
     let now = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
-    seed_seated_ledger(&path, now, &[Some("anthropic#work"), None, None]);
+    seed_seated_ledger(
+        &path,
+        now,
+        &[
+            RowCredential::Login("anthropic#work"),
+            RowCredential::Key,
+            RowCredential::Key,
+        ],
+    );
     let router = router_of(&[
         (
             "a-model",
@@ -555,7 +571,11 @@ async fn each_grouping_carries_exactly_its_group_keys() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("usage.db");
         let now = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
-        seed_seated_ledger(&path, now, &[Some("anthropic#work"), None]);
+        seed_seated_ledger(
+            &path,
+            now,
+            &[RowCredential::Login("anthropic#work"), RowCredential::Key],
+        );
         let state = state_over_router(path, work_and_codex_router());
 
         // Act
@@ -623,20 +643,25 @@ fn model_and_provider_payloads_serialize_as_the_grouped_result() {
     }
 }
 
-/// Seed one `ok` row at `ts` per entry of `seats`, each recording that seat
-/// (or none), all under one model/alias/provider.
-fn seed_seated_ledger(path: &Path, ts: i64, seats: &[Option<&str>]) {
+/// Seed one `ok` row at `ts` per entry of `credentials`, each recording that
+/// credential, all under one model/alias/provider.
+fn seed_seated_ledger(path: &Path, ts: i64, credentials: &[RowCredential<'_>]) {
     let db = open(path).expect("open ledger");
-    for (i, seat) in seats.iter().enumerate() {
+    for (i, credential) in credentials.iter().enumerate() {
         db.conn()
             .execute(
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, upstream, stream, outcome, \
                  latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, fallback_count, \
-                 input_tokens, output_tokens, seat) \
+                 input_tokens, output_tokens, seat, operation) \
                  VALUES (?1, ?1, ?2, 'openai', 'm', 'a', 'm', 'p', 'u', 1, 'ok', \
-                 50, 10, 0, 0, 1, 0, 100, 20, ?3)",
-                rusqlite::params![ts, format!("r{i}"), seat],
+                 50, 10, 0, 0, 1, 0, 100, 20, ?3, ?4)",
+                rusqlite::params![
+                    ts,
+                    format!("r{i}"),
+                    credential.seat(),
+                    credential.operation(),
+                ],
             )
             .expect("seed row");
     }

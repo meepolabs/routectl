@@ -74,9 +74,10 @@ fn insert_era_row(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
              requested_model, alias, model, provider, upstream, provider_kind, \
              stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
-             fallback_count, input_tokens, output_tokens, reasoning_tokens) \
+             fallback_count, input_tokens, output_tokens, reasoning_tokens, \
+             operation) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', 'al', 'm', ?3, ?4, ?5, \
-             0, 'ok', 10, 0, 0, 1, 0, ?6, ?7, ?8)",
+             0, 'ok', 10, 0, 0, 1, 0, ?6, ?7, ?8, 'inference')",
             rusqlite::params![
                 ts_start,
                 request_id,
@@ -355,9 +356,9 @@ fn ttft_samples_from_both_eras_land_in_one_display_group() {
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, upstream, provider_kind, \
                  stream, outcome, latency_ms, ttfb_ms, tool_count, msg_count, \
-                 attempt_count, fallback_count) \
+                 attempt_count, fallback_count, operation) \
                  VALUES (?1, ?1, ?2, 'openai', 'req-model', 'al', 'm', ?3, ?4, ?5, \
-                 1, 'ok', 500, ?6, 0, 0, 1, 0)",
+                 1, 'ok', 500, ?6, 0, 0, 1, 0, 'inference')",
                 rusqlite::params![
                     1_000 + i64::from(ttfb),
                     id,
