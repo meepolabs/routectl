@@ -39,7 +39,7 @@ fn traffic_scenario(
 
 /// The route's own answer to `body` over a ledger seeded with `seeds`,
 /// priced and named against `config`, serialized as the page receives it.
-fn served_answer(
+pub(super) fn served_answer(
     config: routectl_router::Config,
     seeds: &[crate::handlers::status::query::fixture::Seed<'_>],
     body: &Value,
@@ -1505,7 +1505,8 @@ fn page_browser_traffic_a_no_price_line_names_its_pricing_table_once() {
     );
 }
 
-/// An error rate is a plain figure at every share of a group's requests:
+/// An error rate is a plain figure at every share of a group's successes and
+/// failures:
 /// no state class and neither the degraded nor the broken color, from one
 /// error in a thousand to every request failing; a zero is faint. Positive
 /// control: the degraded and broken colors differ from the text color, so
@@ -1516,7 +1517,7 @@ fn page_browser_traffic_a_no_price_line_names_its_pricing_table_once() {
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_error_rate_is_a_plain_figure_at_every_share() {
-    let rate = |errors: i64| json!({"requests": 1000, "errors": errors});
+    let rate = |errors: i64| json!({"requests": 1000, "ok": 1000 - errors, "errors": errors});
     let cases: [(&str, i64, &str); 6] = [
         ("model-01", 0, "0%"),
         ("model-02", 1, "0.1%"),
@@ -1538,6 +1539,242 @@ fn page_browser_traffic_error_rate_is_a_plain_figure_at_every_share() {
         assert_eq!(r["rate_class"], json!([]), "`{label}`: {r:#}");
         assert_ne!(r["rate_color"], colors["neg"], "`{label}`: {r:#}");
         assert_ne!(r["rate_color"], colors["warn"], "`{label}`: {r:#}");
+    }
+}
+
+/// One group of the outcomes ledger: its label, whether its requests reached
+/// a model (one that did not is listed under the name it asked for) and how
+/// many ended each way.
+struct OutcomeGroup {
+    label: &'static str,
+    has_model: bool,
+    ok: usize,
+    errors: usize,
+    disconnected: usize,
+    cancelled: usize,
+    rate: &'static str,
+}
+
+impl OutcomeGroup {
+    fn requests(&self) -> usize {
+        self.ok + self.errors + self.disconnected + self.cancelled
+    }
+}
+
+/// `busy` is `steady` with cancellations and disconnects added. The last two
+/// groups hold no success and no failure; the last one's requests all left
+/// before a model was picked, so both of its disconnect counts are set.
+const OUTCOME_GROUPS: [OutcomeGroup; 6] = [
+    OutcomeGroup {
+        label: "clean",
+        has_model: true,
+        ok: 8,
+        errors: 0,
+        disconnected: 0,
+        cancelled: 0,
+        rate: "0%",
+    },
+    OutcomeGroup {
+        label: "steady",
+        has_model: true,
+        ok: 9,
+        errors: 1,
+        disconnected: 0,
+        cancelled: 0,
+        rate: "10.0%",
+    },
+    OutcomeGroup {
+        label: "busy",
+        has_model: true,
+        ok: 9,
+        errors: 1,
+        disconnected: 11,
+        cancelled: 10,
+        rate: "10.0%",
+    },
+    OutcomeGroup {
+        label: "failing",
+        has_model: true,
+        ok: 1,
+        errors: 3,
+        disconnected: 0,
+        cancelled: 1,
+        rate: "75.0%",
+    },
+    OutcomeGroup {
+        label: "withdrawn",
+        has_model: true,
+        ok: 0,
+        errors: 0,
+        disconnected: 0,
+        cancelled: 3,
+        rate: "-",
+    },
+    OutcomeGroup {
+        label: "abandoned",
+        has_model: false,
+        ok: 0,
+        errors: 0,
+        disconnected: 2,
+        cancelled: 0,
+        rate: "-",
+    },
+];
+
+/// Hours each group's rows are spread over: long enough that the all-time
+/// read is cut into slices.
+const OUTCOME_SPREAD_HOURS: usize = 28 * 24;
+
+/// The shortest span the query reads in slices.
+const SLICED_SPAN_MS: i64 = 7 * 86_400_000;
+
+/// The all-time answer by model over a ledger holding `OUTCOME_GROUPS`.
+fn outcomes_answer() -> Value {
+    let rows: Vec<(String, i64, &OutcomeGroup, &str)> = OUTCOME_GROUPS
+        .iter()
+        .flat_map(|g| {
+            let outcomes = [
+                ("ok", g.ok),
+                ("upstream_error", g.errors),
+                ("client_disconnect", g.disconnected),
+                ("cancelled", g.cancelled),
+            ];
+            outcomes
+                .into_iter()
+                .flat_map(|(outcome, n)| std::iter::repeat_n(outcome, n))
+                .enumerate()
+                .map(move |(i, outcome)| {
+                    let hours_ago = 1 + i * OUTCOME_SPREAD_HOURS / g.requests();
+                    let id = format!("{}-{i}", g.label);
+                    (id, i64::try_from(hours_ago).expect("hours"), g, outcome)
+                })
+        })
+        .collect();
+    let seeds: Vec<crate::handlers::status::query::fixture::Seed<'_>> = rows
+        .iter()
+        .map(|(id, hours_ago, g, outcome)| {
+            (
+                id.as_str(),
+                *hours_ago,
+                g.label,
+                g.has_model.then_some(g.label),
+                g.has_model.then_some("anthropic"),
+                None,
+                *outcome,
+                (*outcome == "upstream_error").then_some("rate-limited"),
+            )
+        })
+        .collect();
+    served_answer(
+        crate::handlers::status::panel_fixtures::fixture_config(),
+        &seeds,
+        &json!({"window": "all", "group_by": "model"}),
+    )
+}
+
+/// The error rate is failures over successes plus failures: cancellations and
+/// disconnects added to a group leave its rate where it was, and a group of
+/// nothing else has no rate (a faint `-`), while Requests counts every
+/// arrival. The opened row lists each non-zero count on its own line under
+/// "Ended early", a request that left before a model was picked counted once,
+/// and has no such block when both are zero. The column's hint says what the
+/// rate leaves out. Read through the route from a ledger long enough to be
+/// read in slices.
+///
+/// Mutation checks: errorRate dividing by `m.requests` -> red (`busy` reads
+/// 3.2%); endedEarlyBlock left out of trafficRow -> red; its disconnect line
+/// adding `client_disconnect_pre_dispatch` -> red (4 for 2); the column's
+/// title dropped -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_error_rate_leaves_out_requests_that_ended_early() {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    let answer = outcomes_answer();
+    let earliest = answer["data"]["earliest_ms"].as_i64().expect("an instant");
+    assert!(
+        FIXTURE_NOW_MS - earliest > SLICED_SPAN_MS,
+        "positive control: the read is sliced"
+    );
+    let early = &group(&answer, "abandoned")["metrics"];
+    assert_eq!(
+        early["client_disconnect_pre_dispatch"], early["client_disconnect_total"],
+        "positive control: every disconnect here came before a model: {early:#}"
+    );
+    let labels: Vec<&str> = OUTCOME_GROUPS.iter().map(|g| g.label).collect();
+
+    let out = observe("traffic?range=all", answer, &labels);
+
+    for g in &OUTCOME_GROUPS {
+        let label = g.label;
+        let r = row(&out, label);
+        assert_eq!(r["rate"], g.rate, "`{label}`: {r:#}");
+        assert_eq!(
+            r["rate_faint"],
+            matches!(g.rate, "-" | "0%"),
+            "`{label}`: {r:#}"
+        );
+        assert_eq!(r["requests"], g.requests().to_string(), "`{label}`: {r:#}");
+        let want: Vec<(String, String)> = [
+            ("Client disconnected", g.disconnected),
+            ("Cancelled", g.cancelled),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(name, n)| (name.to_owned(), n.to_string()))
+        .collect();
+        let ended = &out["details"][id_key(label)]["ended"];
+        if want.is_empty() {
+            assert_eq!(*ended, Value::Null, "`{label}`: {ended:#}");
+        } else {
+            assert_eq!(ended["head"], "Ended early", "`{label}`: {ended:#}");
+            assert_eq!(tally_rows(ended), want, "`{label}`: {ended:#}");
+        }
+    }
+    let hint = out["titles"]
+        .as_array()
+        .expect("titles")
+        .iter()
+        .find(|t| t[0] == "Error rate")
+        .unwrap_or_else(|| panic!("an `Error rate` column in {out:#}"))[1]
+        .as_str()
+        .unwrap_or_else(|| panic!("the `Error rate` column has a hint: {out:#}"));
+    assert!(
+        hint.contains("disconnects and cancellations are left out"),
+        "{hint}"
+    );
+}
+
+/// Sorted by error rate, a group with no rate comes last ascending and
+/// descending alike, never among the zero rates.
+///
+/// Mutation check: errorRate returning 0 with no success and no failure ->
+/// red (the two groups sort first ascending).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_group_with_no_error_rate_sorts_last_both_ways() {
+    let answer = outcomes_answer();
+    let unrated = ["abandoned", "withdrawn"];
+
+    for (dir, rated) in [
+        ("asc", ["clean", "busy", "steady", "failing"]),
+        ("desc", ["failing", "busy", "steady", "clean"]),
+    ] {
+        let hash: &'static str = Box::leak(
+            format!("traffic?range=all&sort=traffic-groups.errors.{dir}").into_boxed_str(),
+        );
+        let out = observe(hash, answer.clone(), &[]);
+        assert_eq!(
+            out["sorted_headers"],
+            json!(["Error rate"]),
+            "{dir}: {out:#}"
+        );
+        let drawn: Vec<&str> = out["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| r["label"].as_str().expect("a label"))
+            .collect();
+        assert_eq!(drawn, [&rated[..], &unrated[..]].concat(), "{dir}");
     }
 }
 

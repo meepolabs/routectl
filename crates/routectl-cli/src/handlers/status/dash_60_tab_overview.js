@@ -577,11 +577,16 @@
   }
 
   function requestsTile(t, reqSpark, gap) {
-    var errs = num0(t.errors);
     return kpiTile('Requests',
       magSpan(t.requests),
-      subNote(errs === 0 ? 'no errors' : humanCount(errs) + ' errors', errs > 0),
+      subNote(requestsNote(t), num0(t.errors) > 0),
       sparkline(reqSpark, gap));
+  }
+
+  function requestsNote(t) {
+    var errs = num0(t.errors);
+    if (errs > 0) { return humanCount(errs) + phrase(errs, ' error', ' errors'); }
+    return num0(t.ok) > 0 ? 'no errors' : 'all cancelled or disconnected';
   }
 
   // Time to first token at p50 over streamed successes, each bucket's own p50

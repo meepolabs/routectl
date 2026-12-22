@@ -171,6 +171,7 @@
         };
       }),
       errors: tallyBlock(detail, '.traffic-errors'),
+      ended: tallyBlock(detail, '.traffic-ended'),
       chain: blockLines(detail, '.traffic-chain'),
       prices: blockLines(detail, '.traffic-prices')
     };
@@ -460,10 +461,12 @@
     return {
       tokens: tokenCells(cells),
       label: rowLabel(tr),
+      requests: cells[0].textContent,
       rate: rate ? rate.textContent : cells[1].textContent,
       rate_class: rate ? Array.prototype.filter.call(rate.classList, function (c) {
         return c !== 'mag-zero' && c !== 'changed';
       }) : [],
+      rate_faint: !!rate && rate.classList.contains('mag-zero'),
       rate_color: rate ? getComputedStyle(rate).color : null,
       cost: costFigureSeen(cost.querySelector('.cost-fig')),
       cost_cell: d.shownText(cost)

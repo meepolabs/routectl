@@ -38,6 +38,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   Models capability cells with `label`, `ceiling` and `ceiling_usable` on `/status/health` learned rows, and
   `learning_enabled` on `/status/models`. Existing tokens and the doctor, models and health schema versions
   are unchanged.
+- **The dashboard's error rate leaves out cancelled and disconnected requests.** Traffic's Error rate is now
+  errors divided by successes plus errors, where it used to divide by every request, so cancellations and
+  client disconnects no longer lower it. A group with neither a success nor an error reads `-` instead of
+  `0%` and sorts last. An opened row lists the two counts under "Ended early", and Requests still counts
+  every request. On the Now tab, the line under Requests says "no errors" only when something succeeded.
 - **Concurrent status reads no longer reverse the needs-attention list.** When two `/status` or
   `/status/attention` reads observe the daemon in one order and finish in the other, the older observation no
   longer rewrites the remembered history: an item is not marked recovered before it was first seen, and its

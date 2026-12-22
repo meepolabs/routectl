@@ -444,3 +444,51 @@
     });
   });
 })(window.routectlDriver);
+
+// ---- scenario: the line under the Requests tile ---------------------------
+//
+// The n-th series answer is the n-th entry of `window.routectlRequestAnswers`
+// (the last repeats), each as the server built it.
+(function (d) {
+  'use strict';
+
+  function requestsTile() {
+    var tiles = document.querySelectorAll('#body-now .kpi');
+    for (var i = 0; i < tiles.length; i++) {
+      if (d.shownText(tiles[i].querySelector('.kpi-label')) === 'Requests') { return tiles[i]; }
+    }
+    return null;
+  }
+
+  function requestsSeen() {
+    var tile = requestsTile();
+    var sub = tile.querySelector('.kpi-sub');
+    return {
+      value: tile.querySelector('.kpi-value').textContent,
+      sub: sub.textContent,
+      failing: !!sub.querySelector('.neg')
+    };
+  }
+
+  d.scenario('tiles-requests-line', function () {
+    var answers = window.routectlRequestAnswers;
+    var served = 0;
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status/query') { return text; }
+      var panel = JSON.parse(text);
+      if (!panel.data || !panel.data.series) { return text; }
+      var answer = answers[Math.min(served, answers.length - 1)];
+      served += 1;
+      return JSON.stringify(answer);
+    });
+    var out = [];
+    var step = d.waitUntil('the Requests tile', requestsTile).then(function () {
+      out.push(requestsSeen());
+    });
+    answers.slice(1).forEach(function () {
+      step = step.then(function () { return d.waitFor('/status/query', 1); })
+        .then(function () { out.push(requestsSeen()); });
+    });
+    return step.then(function () { return out; });
+  });
+})(window.routectlDriver);

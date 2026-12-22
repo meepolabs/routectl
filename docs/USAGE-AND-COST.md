@@ -31,7 +31,7 @@ there.
 |---|---|
 | Now | What needs attention. One card for each provider with its cost, its requests and its share of all requests; click a card to limit the figures under it to that provider. Then the figures for the range: Requests, Time to first token, Served by fallback, Busiest hour or day, Tokens, Cache traffic, Cache hit and Est. cost. |
 | Accounts | Every account, by pool: whether its login or key can be used, how much of each usage limit a subscription account has used and when the limit resets, and the requests and cost in the range. |
-| Traffic | One table for the range, grouped by Model, Alias, Provider or Seat. A seat is an account; the config and the commands call it that. The columns are Requests, Error rate, Input, Output, Cache read, Cache write, Cost and Cache hit. Click a row to see more, such as which model an alias sent its requests to and which prices are missing. |
+| Traffic | One table for the range, grouped by Model, Alias, Provider or Seat. A seat is an account; the config and the commands call it that. The columns are Requests, Error rate, Input, Output, Cache read, Cache write, Cost and Cache hit. Error rate is errors divided by successes plus errors; it reads `-` when there were neither. Requests whose client disconnected or that were cancelled count in Requests but not in Error rate. Click a row to see more, such as how many requests disconnected or were cancelled, which model an alias sent its requests to and which prices are missing. |
 | Models | Each provider model in your config, with its state and what routectl has learned that it accepts or refuses. |
 | Config | The config in effect: the file it was loaded from, the routectl version that is running, the aliases, the models with their prices, the providers and the retry rules. |
 | Doctor | The findings of the doctor report: what needs fixing first, then the checks that passed, by kind. |
@@ -56,7 +56,8 @@ total     37    0  89.9K   12.6K      265.7K   81%
 cache hit 81%
 ```
 
-A few more lines and a legend for the columns follow. `reqs` counts requests and `err` the ones that failed.
+A few more lines and a legend for the columns follow. `reqs` counts requests and `err` the ones that failed;
+requests that were cancelled or whose client disconnected are in `reqs` only, and are counted under the table.
 `input` counts the prompt tokens that were not read from the cache, including the ones written to it, and
 `cache_read` counts the ones read from it. The dashboard's Input column leaves the written tokens out and
 shows them under Cache write, so it is smaller for the same range.

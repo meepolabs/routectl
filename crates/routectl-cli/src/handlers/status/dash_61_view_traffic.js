@@ -19,6 +19,8 @@
   // group's latency can sit under its time to first token.
   var LATENCY_POPULATION = 'over every request, failures included';
 
+  var ERROR_RATE_METHOD = 'errors over successes plus errors; disconnects and cancellations are left out';
+
   // What was served in the selected range: the scope strip and the grouping
   // picker, then one sortable table with a row per group.
   function buildTraffic() {
@@ -109,7 +111,7 @@
     var tbl = mkTable('traffic-groups', 'Traffic ' + GROUP_BY_TITLES[selectedGroupBy].toLowerCase(), [
       sortBy(K('Group'), 'group', function (g) { return g.label; }),
       sortBy(N('Requests'), 'requests', function (g) { return num0(g.metrics.requests); }),
-      sortBy(N('Error rate'), 'errors', function (g) { return errorRate(g.metrics); }),
+      sortBy(titled(N('Error rate'), ERROR_RATE_METHOD), 'errors', function (g) { return errorRate(g.metrics); }),
       sortBy(N('Input'), 'input', function (g) { return num0(g.metrics.input_tokens); }),
       sortBy(N('Output'), 'output', function (g) { return num0(g.metrics.output_tokens); }),
       sortBy(N('Cache read'), 'cacheread', function (g) { return cacheReadTokens(g.metrics); }),
@@ -140,7 +142,8 @@
       cacheHitFigure(m.cache_hit_pct)
     ], {
       pairs: trafficPairs(m),
-      blocks: [errorClassBlock(m), aliasChainBlock(g), missingPriceBlock(trafficMissingPrices(m))]
+      blocks: [errorClassBlock(m), endedEarlyBlock(m), aliasChainBlock(g),
+        missingPriceBlock(trafficMissingPrices(m))]
     });
   }
 
@@ -157,9 +160,12 @@
 
   // ---- traffic: row figures --------------------------------------------
 
+  // The share of failures among the requests that succeeded or failed; null
+  // when there were neither, which is not a rate of zero.
   function errorRate(m) {
-    var req = num0(m.requests);
-    return req > 0 ? num0(m.errors) / req * 100 : null;
+    var errors = num0(m.errors);
+    var settled = num0(m.ok) + errors;
+    return settled > 0 ? errors / settled * 100 : null;
   }
 
   // One decimal, so a rate under one percent still reads as a rate; a rate
@@ -227,6 +233,22 @@
         countCell(humanCount(classes[k]))));
     });
     return { label: 'Errors', node: tally, cls: 'traffic-errors' };
+  }
+
+  // The requests the error rate leaves out, one row per kind with any; null
+  // when there were none. Disconnects before a model was picked are already
+  // part of the disconnect count.
+  function endedEarlyBlock(m) {
+    var kinds = [
+      ['Client disconnected', num0(m.client_disconnect_total)],
+      ['Cancelled', num0(m.cancelled_total)]
+    ].filter(function (kind) { return kind[1] > 0; });
+    if (!kinds.length) { return null; }
+    var tally = tallyList();
+    kinds.forEach(function (kind) {
+      tally.appendChild(tallyRow(kind[0], countCell(humanCount(kind[1]))));
+    });
+    return { label: 'Ended early', node: tally, cls: 'traffic-ended' };
   }
 
   // Rows of a name and its value, the names in one column and the values

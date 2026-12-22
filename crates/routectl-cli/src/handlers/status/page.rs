@@ -880,6 +880,55 @@ mod tests {
         );
     }
 
+    /// The error rate divides by successes plus failures, never by every
+    /// request, and has no value when there were neither.
+    ///
+    /// Mutation check: divide by `num0(m.requests)` -> red.
+    #[test]
+    fn the_error_rate_is_over_successes_and_failures() {
+        let rate = compact(&function_body("errorRate"));
+
+        for needle in ["m.ok", "m.errors", ":null"] {
+            assert!(rate.contains(needle), "`{needle}`: {rate}");
+        }
+        assert!(!rate.contains("m.requests"), "{rate}");
+    }
+
+    /// What the error rate leaves out is shown beside it, from the two counts
+    /// that do not overlap: the pre-dispatch count is part of the disconnect
+    /// count, so it is not read.
+    ///
+    /// Mutation check: drop `cancelled_total` from `QUERY_METRICS` -> red.
+    #[test]
+    fn the_opened_row_reads_both_ended_early_counts() {
+        let metrics = string_array("QUERY_METRICS");
+        let block = function_body("endedEarlyBlock");
+
+        for count in ["client_disconnect_total", "cancelled_total"] {
+            assert!(metrics.contains(&count.to_string()), "{count}: {metrics:?}");
+            assert!(block.contains(&format!("m.{count}")), "{count}: {block}");
+        }
+        assert!(!block.contains("pre_dispatch"), "{block}");
+        assert!(
+            function_body("trafficRow").contains("endedEarlyBlock(m)"),
+            "the opened row draws the block"
+        );
+    }
+
+    /// "no errors" is said only after a success; a window with neither a
+    /// success nor a failure names what its requests were.
+    ///
+    /// Mutation check: drop the `t.ok` test -> red.
+    #[test]
+    fn the_requests_tile_says_no_errors_only_after_a_success() {
+        let note = compact(&function_body("requestsNote"));
+
+        assert!(
+            note.contains("num0(t.ok)>0?'noerrors':'allcancelledordisconnected'"),
+            "{note}"
+        );
+    }
+
     /// The string entries of a `var <name> = [ ... ]` array literal in the
     /// dashboard script.
     fn string_array(name: &str) -> Vec<String> {

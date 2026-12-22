@@ -690,3 +690,76 @@ fn page_browser_tiles_eight_tiles_fill_whole_rows() {
 fn page_browser_tiles_the_busiest_day_reads_as_day_and_month() {
     assert_eq!(run_one("tiles-busiest-day"), "4 Mar");
 }
+
+/// The bucketed answer the Now tiles read, over a ledger whose requests ended
+/// as `outcomes` says.
+fn outcomes_series(outcomes: &[&str]) -> Value {
+    let ids: Vec<String> = (0..outcomes.len()).map(|i| format!("req-{i}")).collect();
+    let seeds: Vec<crate::handlers::status::query::fixture::Seed<'_>> = ids
+        .iter()
+        .zip(outcomes)
+        .map(|(id, outcome)| {
+            (
+                id.as_str(),
+                1,
+                "fast",
+                Some("sonnet"),
+                Some("anthropic"),
+                None,
+                *outcome,
+                (*outcome == "upstream_error").then_some("rate-limited"),
+            )
+        })
+        .collect();
+    super::browser_traffic::served_answer(
+        crate::handlers::status::panel_fixtures::fixture_config(),
+        &seeds,
+        &json!({"window": "today", "group_by": "provider", "bucket": "hour"}),
+    )
+}
+
+/// The Requests tile counts every arrival, and the line under it counts the
+/// failures. It says "no errors" only when something succeeded: a window
+/// whose requests were all cancelled or disconnected says that instead, and
+/// not in the failure color.
+///
+/// Mutation checks: requestsNote testing `t.requests` for `t.ok` -> red (the
+/// last window reads "no errors"); drop `phrase` -> red ("1 errors").
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_requests_say_no_errors_only_after_a_success() {
+    let cases: [(&[&str], &str, bool); 4] = [
+        (&["ok", "upstream_error", "cancelled"], "1 error", true),
+        (&["upstream_error", "upstream_error"], "2 errors", true),
+        (
+            &["ok", "cancelled", "client_disconnect"],
+            "no errors",
+            false,
+        ),
+        (
+            &["cancelled", "client_disconnect"],
+            "all cancelled or disconnected",
+            false,
+        ),
+    ];
+    let answers: Vec<Value> = cases.iter().map(|c| outcomes_series(c.0)).collect();
+    let set = format!("window.routectlRequestAnswers = {};", json!(answers));
+    let snippets: &'static [&'static str] =
+        Box::leak(vec![&*Box::leak(set.into_boxed_str()), TILES_DRIVER].into_boxed_slice());
+
+    let out = browser::run_scenario(&browser::Scenario {
+        name: "tiles-requests-line",
+        hash: "now",
+        snippets,
+        budget_ms: TILES_BUDGET_MS,
+    })
+    .result;
+
+    let rounds = out.as_array().expect("one observation per window");
+    assert_eq!(rounds.len(), cases.len(), "{out:#}");
+    for ((outcomes, line, failing), seen) in cases.iter().zip(rounds) {
+        assert_eq!(seen["value"], outcomes.len().to_string(), "{outcomes:?}");
+        assert_eq!(seen["sub"], *line, "{outcomes:?}: {seen:#}");
+        assert_eq!(seen["failing"], *failing, "{outcomes:?}: {seen:#}");
+    }
+}
