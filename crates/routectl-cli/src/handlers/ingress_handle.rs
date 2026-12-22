@@ -528,9 +528,9 @@ async fn complete_response<A: IngressAdapter>(
     let mut capture = UsageCapture::for_request(draft, usage, adapter.id().to_string(), &mut req);
     crate::ingress::openai_responses::tools::note_collisions_on_observation(&req);
     // Extract the canonical live session key BEFORE dispatch moves `req`
-    // into the router. POST-response K-sample recording (below) keys on
-    // this same value the usage ledger's `session_id` column was seeded
-    // from (`build_usage_draft`) -- one derivation, read twice.
+    // into the router. POST-response calibration recording (below)
+    // groups by this same value the usage ledger's `session_id` column was
+    // seeded from (`build_usage_draft`) -- one derivation, read twice.
     let session_key = req.routectl_internal.inbound_session_key.clone();
     let render_ctx = RenderContext::of(&req);
     let mut dispatched = router.complete_with_options(req, opts).await;
@@ -568,7 +568,7 @@ async fn complete_response<A: IngressAdapter>(
                 Ok(body) => {
                     // Upstream delivered AND we serialized it: this is the
                     // only path where the client receives 200 + body. The
-                    // row (and the live K / calibration samples sharing its
+                    // row (and the live calibration sample sharing its
                     // `ok` boundary) is written by the body once it is sent,
                     // after the response-leg compare, so the row counts what
                     // that compare found; a body dropped unsent writes it as
@@ -631,7 +631,7 @@ async fn stream_response<A: IngressAdapter + 'static>(
     crate::ingress::openai_responses::tools::note_collisions_on_observation(&req);
     // Extract the canonical live session key BEFORE dispatch moves `req`
     // into the router; it rides into the render task for POST-response
-    // K-sample recording at natural end-of-stream.
+    // calibration recording at natural end-of-stream.
     let session_key = req.routectl_internal.inbound_session_key.clone();
     // Build the stream-state seed from `req` BEFORE dispatch moves it:
     // the display input-token estimate (for a non-zero
@@ -660,8 +660,8 @@ async fn stream_response<A: IngressAdapter + 'static>(
     // for the returned future's life, so an `Arc` clone is MOVED into the
     // async block to make the future `'static` -- required because the
     // grace-expiry branch moves it into the spawned warm render task. The
-    // original `router` Arc stays available for the render task's K-sample
-    // recording.
+    // original `router` Arc stays available for the render task's
+    // calibration recording.
     let router_for_dispatch = Arc::clone(&router);
     let fut: DispatchFut =
         Box::pin(async move { router_for_dispatch.stream_with_options(req, opts).await });
@@ -1174,14 +1174,12 @@ async fn drive_stream<A: IngressAdapter>(
         capture.mark_stream_http_committed();
     }
     // Natural EOS reached. Compare the delivered stream first, so the row
-    // counts what that compare found. Then record the observed cache-reuse
-    // into the per-session K-estimator store BEFORE finalizing --
-    // best-effort, never affects the bytes already sent. Then finalize the
-    // row as a clean completion; the egress trace-summary fires from inside
-    // `finalize`.
+    // counts what that compare found. Then record the live calibration
+    // sample BEFORE finalizing -- best-effort, never affects the bytes
+    // already sent. Then finalize the row as a clean completion; the egress
+    // trace-summary fires from inside `finalize`.
     client_check.finish(StreamExit::Ended);
     let samples = router.live_samples();
-    capture.record_k_sample(&samples, session_key.as_deref());
     capture.record_calibration_sample(&samples, session_key.as_deref());
     // Only this natural, fully delivered end may anchor the next turn;
     // every earlier return drops the pending turn unpublished.

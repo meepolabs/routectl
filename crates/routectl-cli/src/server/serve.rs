@@ -29,7 +29,7 @@ use super::reload_shutdown::await_reload_tasks;
 use super::router_build::{build_router_from_config, log_advisory_warnings};
 use super::{
     AppState, CompositeStore, calibration_rebuild, capability_rebuild, check_bind_safety,
-    k_rebuild, request_id, status_gate,
+    request_id, status_gate,
 };
 
 /// Bind a TCP listener, then serve. Exposes the bound address for tests.
@@ -363,17 +363,7 @@ async fn serve_inner(
         )));
     }
 
-    // One-shot warm of the K-estimator session store from the usage
-    // ledger, on the owned `router` BEFORE it is wrapped in the ArcSwap.
-    // Best-effort: a DB that cannot be brought to the current schema or read
-    // skips the warm and leaves the store cold. Runs the migrating open
-    // itself, ahead of the writer, for the reason its sibling warm below
-    // does. Runs ONLY here at the initial bootstrap -- NOT on a hot-reload,
-    // where `carry_over_k_store_from` preserves the live store (re-warming
-    // there would clobber fresher live samples with older ledger history).
-    k_rebuild::warm_k_store_from_ledger(&config.usage.db_path, &router.k_session_store);
-
-    // One-shot warm of the per-lane token-estimate correction from the same
+    // One-shot warm of the per-lane token-estimate correction from the usage
     // ledger, on the owned `router` BEFORE it is wrapped in the ArcSwap and
     // bootstrap-only -- NOT on hot-reload, where `carry_over_calibration_from`
     // preserves the live store (re-warming there would clobber fresher live

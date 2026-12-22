@@ -388,8 +388,8 @@ fn rebuild_log_notes_the_row_cap_truncation_once_at_debug() {
 
 /// The evidence columns exist only after the newest migration, and a
 /// read-only open rejects an older schema outright -- so a warm that merely
-/// hoped the migration had already run would read nothing at all. Driving a
-/// row through the REAL writer proves the migrating open the warm performs
+/// hoped the migration had already run would read nothing at all. Driving
+/// rows through the REAL writer proves the migrating open the warm performs
 /// leaves a database the writer then attaches to without re-migrating.
 #[tokio::test]
 async fn the_warm_migrates_before_reading_and_the_writer_still_attaches() {
@@ -403,19 +403,30 @@ async fn the_warm_migrates_before_reading_and_the_writer_still_attaches() {
     assert_eq!(cold.lanes_calibrated, 0, "an empty ledger warms no lane");
 
     // Act: start the real writer against the SAME file the warm just
-    // migrated, push one row through it, then warm again as a fresh boot
-    // would.
+    // migrated, push one lane's evidence through it, then warm again as a
+    // fresh boot would.
     let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    for i in 0..9 {
+        handle.try_send(routectl_usage::UsageRecord {
+            ts_start: now_ms(),
+            ts_end: now_ms(),
+            request_id: format!("written-{i}"),
+            upstream: Some(WIRE_ID.to_string()),
+            provider_kind: Some(PROVIDER_KIND.to_string()),
+            session_id: Some(format!("caller-{}", i % 3)),
+            outcome: routectl_usage::Outcome::Ok,
+            calib_estimated_tokens: Some(10_000),
+            calib_prompt_tokens: Some(12_000),
+            ..Default::default()
+        });
+    }
     drop(handle);
     drain_usage_writer_strict(writer).await;
-    let db = open(&path).expect("reopen after writer");
-    seed_balanced_lane(&db, WIRE_ID, 12_000);
-    drop(db);
     let restarted = router_with_one_lane(&tmp).await;
     let summary = warm_calibration_from_ledger(&path, &restarted);
 
-    // Assert: the post-writer read found the evidence columns, so the schema
-    // survived both opens.
+    // Assert: the writer persisted into the warm-migrated ledger, and the
+    // second warm read its rows back.
     assert_eq!(summary.accepted, 9);
     assert_eq!(summary.lanes_calibrated, 1);
 }

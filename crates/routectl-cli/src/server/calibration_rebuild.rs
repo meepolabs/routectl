@@ -15,10 +15,10 @@
 //! store across a reload, so re-running the rebuild there would clobber
 //! fresher live samples with older ledger history.
 //!
-//! Like its sibling warms it runs the migrating open itself before its first
-//! query -- the evidence columns exist only after the newest migration, and a
-//! read-only open of a not-yet-migrated file is rejected outright on its schema
-//! version. See the sibling `warm_open` module for why the writer's own open
+//! The warm runs the migrating open itself before its first query -- the
+//! evidence columns exist only after the newest migration, and a read-only
+//! open of a not-yet-migrated file is rejected outright on its schema version.
+//! See the sibling `warm_open` module for why the writer's own open
 //! cannot be relied on for that.
 
 use std::path::{Path, PathBuf};

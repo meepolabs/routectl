@@ -34,7 +34,7 @@ use crate::handlers::request_finished_log::emit_request_finished;
 /// row is born; identity + shape columns come straight off `req`.
 ///
 /// `session_id` reads `req.routectl_internal.inbound_session_key` --
-/// the SAME canonical value the K-estimator keys on (see
+/// the SAME canonical value live calibration groups by (see
 /// `complete_response` / `stream_response`'s `session_key` extraction) --
 /// rather than a separately-derived header-only value. A single source
 /// means a metadata-derived (header-absent) session id persists on the
@@ -173,7 +173,7 @@ pub(crate) fn epoch_ms_now() -> i64 {
 /// Convert an epoch-millis timestamp (as stored on `UsageRecord::ts_start`)
 /// back into a `SystemTime`, clamping a theoretical negative value to the
 /// epoch. The inverse of `epoch_ms_now`; used to hand the request start
-/// time to the K-estimator store so live samples age on the same clock the
+/// time to the calibration store so live samples age on the same clock the
 /// ledger rebuild reads.
 fn ms_to_system_time(ms: i64) -> SystemTime {
     UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64)
@@ -485,11 +485,11 @@ impl UsageCapture {
     /// `meta.served_upstream` already carries the client's requested model
     /// (not `target.upstream`) when `served_forwarded_credential` is set --
     /// `DispatchMeta::mark_target` resolves that; this method just copies
-    /// the column. `served_model` (the K-triple nickname dimension) is
-    /// untouched on both lanes. A forwarded row additionally gets the
+    /// the column. `served_model` (the served nickname) is untouched on both
+    /// lanes. A forwarded row additionally gets the
     /// `credential_source=forwarded` disambiguation: reused into the
     /// existing `extra` JSON column (no schema migration) and echoed as a
-    /// tracing field for live-log grep, so a K/pricing query keyed on
+    /// tracing field for live-log grep, so a pricing query keyed on
     /// `served_model` is never perturbed by forwarded rows while both a
     /// DB consumer and an operator tailing logs can still tell them apart
     /// from own-credential rows. An own-credential row leaves `extra`
@@ -1210,48 +1210,15 @@ impl UsageCapture {
         self.stamp_extra("stream_stage", stage.as_str());
     }
 
-    /// Record one live cache-reuse observation into the router's per-session
-    /// K-estimator store, from the columns already stamped on this capture's
-    /// draft (`provider_kind` / `model` via `observe_meta`, `cache_read` via
-    /// `observe_response` / `observe_chunk`).
-    ///
-    /// Best-effort and POST-response: call it after the served target and
-    /// the response usage are observed, around `finalize`. It must never
-    /// change the response or fail the request.
-    ///
-    /// `session_key` is the request's `inbound_session_key`, extracted
-    /// BEFORE dispatch (the request is moved into the router) and threaded
-    /// in here. A keyless request, or one with no served target (a
-    /// pre-dispatch failure leaving `provider_kind` / `model` unset), is
-    /// skipped: there is no triple to accumulate against. The served
-    /// `provider_kind` / `model` are the SAME values a later K query will
-    /// key on, so they must come from the dispatch meta, not the request.
-    pub(crate) fn record_k_sample(
-        &self,
-        samples: &routectl_router::LiveSampleSink,
-        session_key: Option<&str>,
-    ) {
-        let (Some(provider_kind), Some(model)) = (
-            self.record.provider_kind.as_deref(),
-            self.record.model.as_deref(),
-        ) else {
-            return;
-        };
-        let cache_read = self.record.cache_read.unwrap_or(0);
-        let ts = ms_to_system_time(self.record.ts_start);
-        samples.record_k_sample(session_key, provider_kind, model, cache_read, ts);
-    }
-
     /// Record one live token-estimate observation into the router's per-lane
     /// calibration store, from the same values the ledger's own calibration
     /// pair is built from: the estimate stamped at the attempt site
     /// (`observe_meta`) and the upstream's cache-inclusive prompt total
     /// (`observe_response` / `observe_chunk`).
     ///
-    /// Best-effort and POST-response, same placement as
-    /// [`UsageCapture::record_k_sample`]: call it once the served target and
-    /// the response usage are observed. It must never change the response or
-    /// fail the request.
+    /// Best-effort and POST-response, around `finalize`: call it once the
+    /// served target and the response usage are observed. It must never change
+    /// the response or fail the request.
     ///
     /// The lane is `(provider_kind, upstream)`: `self.record.upstream` is
     /// `DispatchMeta::served_upstream`, the wire id the request was sent with,

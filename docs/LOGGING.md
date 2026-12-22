@@ -2734,7 +2734,7 @@ per-verdict fields (`replayed_verified`, `replayed_negative`,
 (`loaded_rows == row_cap`), a one-shot WARN precedes it on the same target:
 `capability warm rebuild hit the row cap; warm state may be truncated` (see the
 [catalog](#warn-and-error-catalog) for why this one stays WARN while the
-K-estimator and calibration warm caps are DEBUG).
+calibration warm cap is DEBUG).
 
 The skip tallies are deliberately separate, because they answer different
 questions and only their combination distinguishes an empty verdict
@@ -2889,8 +2889,8 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | Level | Target | Message prefix | Why actionable / operator action |
 |---|---|---|---|
 | WARN | `routectl_cli::server::auth` | `listener auth rejected` | A client sent no token or a wrong one: fix that client's key. Repeated rejections from unknown sources mean the listener is exposed. |
-| WARN | `routectl_cli::server::{calibration_rebuild,k_rebuild,ledger_reader,capability_rebuild}` | `usage ledger read failed during ... startup warm`, `usage ledger not readable during capability startup warm`, `capability event ... read failed after the boundary read` | The usage DB could not be read at boot, so the store starts cold or empty: check the DB file's permissions and integrity (`failure_class` / `reason`). |
-| WARN | `routectl_cli::server::capability_rebuild` | `capability warm rebuild hit the row cap; warm state may be truncated` (once per boot) | The boot replay read only the newest 5000 capability-ledger rows past the replay boundary. Older verdicts were not replayed, and a lost learned NEGATIVE is re-learned only by failing real requests again. Action: shorten the usage `retention_days` (it prunes the capability ledger too) or accept the truncated replay. This differs from the K-estimator and calibration warm caps, which are DEBUG: those stores keep only a short recent window anyway, so a cap there only shortens the warm window and drops nothing an operator would act on. |
+| WARN | `routectl_cli::server::{calibration_rebuild,ledger_reader,capability_rebuild}` | `usage ledger read failed during ... startup warm`, `usage ledger not readable during capability startup warm`, `capability event ... read failed after the boundary read` | The usage DB could not be read at boot, so the store starts cold or empty: check the DB file's permissions and integrity (`failure_class` / `reason`). |
+| WARN | `routectl_cli::server::capability_rebuild` | `capability warm rebuild hit the row cap; warm state may be truncated` (once per boot) | The boot replay read only the newest 5000 capability-ledger rows past the replay boundary. Older verdicts were not replayed, and a lost learned NEGATIVE is re-learned only by failing real requests again. Action: shorten the usage `retention_days` (it prunes the capability ledger too) or accept the truncated replay. This differs from the calibration warm cap, which is DEBUG: that store keeps only a short recent window anyway, so a cap there only shortens the warm window and drops nothing an operator would act on. |
 | ERROR | `routectl_cli::server::capability_rebuild` | `capability event slice unreadable after the boundary read`, `capability boot boundary NOT committed`, `capability boot tombstone NOT committed` | A boot-time ledger write or read failed: verdicts learned this session may not survive a restart, or the registry starts empty. Check usage DB writes and disk space. |
 | WARN | `routectl_cli::server::cc_pin_drift` | `client self-reports a Claude Code version this build does not mint` (once per version); `Claude Code version dedup set reached its cap` (once) | The outbound fingerprint no longer matches the client: upgrade routectl. A full dedup set means many distinct versions; check for odd user agents. |
 | WARN | `routectl_cli::server::config_load` | `config reload failed; keeping previous config`, `config file is group/world-readable and carries secrets` | Fix config.toml per the redacted error (`routectl config check`); `chmod 600` the config file. |
@@ -3045,6 +3045,8 @@ identified. None of them needs action on this version.
 | WARN | `routectl_router::catalog_overlay` | `catalog overlay cell has a below-sentinel write multiplier` | An overlay cell on `selector` had a low write multiplier. `catalog_overlay.json` is no longer read. |
 | DEBUG | `routectl_router::router::dispatch` | `would_trim_shadow_misfire: trimmed cacheable prefix shifted turn-to-turn` | The part of a long conversation a trim would have kept differed from the previous turn's. `session_key_hash` was a per-process salted hash of the session key. The request was sent unchanged. |
 | DEBUG | `routectl_router::router::dispatch` | `near_lossless_candidate priced (log-only, not persisted)` | A long request held repeated or superseded tool content, priced as if it had been dropped. The request was sent unchanged. |
+| WARN | `routectl_cli::server::k_rebuild` | `usage ledger read failed during K-estimator startup warm; leaving store cold` | The usage DB could not be read at startup, so the in-memory record of each session's cache reuse started empty. routectl no longer keeps that record. |
+| INFO / DEBUG | `routectl_cli::server::k_rebuild` | `warmed K-estimator session store from usage ledger` (INFO); `K-estimator warm rebuild hit the row cap; warm state may be truncated` (DEBUG) | At startup the record of each session's cache reuse was refilled from the usage DB; the DEBUG line meant only the newest 5000 rows were read. |
 
 ## Visibility moved to DEBUG
 
@@ -3098,7 +3100,7 @@ Gemini, which several rows name, is under development, not ready to use.
 | Gemini schema-keyword lowering and redacted-thinking drop; openai-compat non-text reasoning-detail drop | Gemini: their drop classes. openai-compat: `routectl_providers::openai_compat=debug`. |
 | Feature-naming rejection with no matching template (`feature_naming_unmatched`) | `rc_feature_naming_unmatched_total` on the metrics snapshot. |
 | Per-row capability warm-rebuild skips (`rebuild_skip`) | The `skipped_*` tallies on the INFO `warmed learned-capability registry from usage ledger` line; `routectl_router::capability_rebuild=debug` for the per-row reasons. |
-| K-estimator and calibration warm row-cap notes | `loaded_rows` / `rows_loaded` equal to `row_cap` on their INFO warm lines. |
+| Calibration warm row-cap note | `rows_loaded` equal to `row_cap` on its INFO warm line. |
 | Read-only polling access lines (`/health`, `/status`, the declared `/status/*` routes) | `routectl_cli::server::request_id=debug`. Unchanged snapshots from those polls are folded by the field-verdict gate (on change plus an hourly heartbeat). |
 | Per-request cache breadcrumb (`cache=READ/PROMPT (PCT%)`) | `cache_read` and `input_tokens` on the INFO `request finished` line; `routectl_cli::handlers::usage_capture=debug` for the line. The auto-cache thrash WARN is unchanged. |
 | Capability tail demotion with a supported alternative left (`route_away`, `capability negative de-prioritized this target to the tail`) | `routectl_router::router::feature_filter=debug`. The tail-only arm (the request survives only on the demoted target) stays WARN. |

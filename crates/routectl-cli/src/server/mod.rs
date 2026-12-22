@@ -24,7 +24,6 @@ pub mod cc_pin_drift;
 mod config_load;
 pub mod confirmation_advance;
 pub mod file_watch;
-pub mod k_rebuild;
 pub mod ledger_reader;
 mod metrics_driver;
 mod probe_clear_ack;

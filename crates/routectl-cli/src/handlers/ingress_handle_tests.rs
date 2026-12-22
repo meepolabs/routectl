@@ -1468,7 +1468,7 @@ async fn render_checked_stream_task_anthropic_emits_chunk_then_terminal_error_ev
         AnthropicIngress,
         capture,
         tx,
-        k_test_router(),
+        bare_router(),
         StreamTurn::unmetered(None, StreamRequestContext::default()),
         response_check,
     )))
@@ -1594,7 +1594,7 @@ async fn drive_stream_cancels_immediately_on_client_disconnect() {
             AnthropicIngress,
             capture,
             tx,
-            k_test_router(),
+            bare_router(),
             StreamTurn::unmetered(None, StreamRequestContext::default()),
             response_check,
         ));
@@ -1676,7 +1676,7 @@ async fn drive_stream_preserves_partial_usage_on_client_disconnect() {
         AnthropicIngress,
         capture,
         tx,
-        k_test_router(),
+        bare_router(),
         StreamTurn::unmetered(None, StreamRequestContext::default()),
         response_check,
     ));
@@ -1726,7 +1726,7 @@ async fn render_checked_stream_task_openai_emits_chunk_then_error_chunk_then_don
         OpenAiIngress,
         capture,
         tx,
-        k_test_router(),
+        bare_router(),
         StreamTurn::unmetered(None, StreamRequestContext::default()),
         response_check,
     )
@@ -1834,7 +1834,7 @@ async fn render_checked_stream_task_natural_eos_emits_render_eos_not_error() {
         OpenAiIngress,
         capture,
         tx,
-        k_test_router(),
+        bare_router(),
         StreamTurn::unmetered(None, StreamRequestContext::default()),
         response_check,
     )
@@ -1959,7 +1959,7 @@ async fn render_checked_stream_task_anthropic_render_chunk_failure_emits_termina
         adapter,
         capture,
         tx,
-        k_test_router(),
+        bare_router(),
         StreamTurn::unmetered(None, StreamRequestContext::default()),
         response_check,
     )
@@ -2196,110 +2196,6 @@ async fn a_render_failure_leaves_no_live_calibration_evidence() {
     assert_eq!(rows[0].outcome, "upstream_error");
 }
 
-/// LIVE and REPLAYED K evidence must admit the same set of requests. The
-/// startup rebuild replays `outcome = 'ok'` ledger rows ONLY, and a render
-/// failure after a good upstream response finalizes `upstream_error` -- so if
-/// the live path recorded a K sample for such a request, the in-memory K state
-/// and the state a restart rebuilds from the ledger would disagree about the
-/// same session's reuse, and the cache-marker gate the estimator feeds would
-/// flip on restart with no signal attached to it.
-///
-/// Asserting on the persisted row alone would pass against a live-side leak,
-/// so the assertion is on the router's own K store.
-#[tokio::test]
-async fn a_render_failure_leaves_no_live_k_sample() {
-    use crate::ingress::openai::OpenAiIngress;
-    use std::sync::Arc;
-
-    // Arrange: a reachable upstream and a session-keyed request, so the only
-    // reason no sample may land is the render failure.
-    let upstream = calibration_upstream().await;
-    let router = Arc::new(calibration_recording_router(&upstream.uri()).await);
-    assert!(
-        router.k_session_store.is_empty(),
-        "a freshly built router holds no K evidence",
-    );
-    let mut req = sample_request("a", false);
-    req.routectl_internal.inbound_session_key = Some("sess-k-render-fail".into());
-
-    // Act: the real non-streaming handler path, with an adapter that fails to
-    // serialize the response the upstream delivered.
-    let rig = CaptureRig::new().await;
-    let draft = build_usage_draft(
-        "openai",
-        &req,
-        "req-k-render-fail".to_string(),
-        routectl_usage::Harness::Other,
-    );
-    let resp = complete_response(
-        Arc::clone(&router),
-        req,
-        Default::default(),
-        RenderResponseFailsAdapter {
-            inner: OpenAiIngress,
-        },
-        ErrorEnvelopeShape::OpenAi,
-        rig.handle.clone().expect("rig handle present"),
-        std::sync::Arc::new(crate::server::confirmation_advance::ConfirmationTracker::new()),
-        draft,
-    )
-    .await;
-
-    // Assert: the client got an error, the row is not `ok` (so the rebuild
-    // will not replay it), and NO sample was recorded live either.
-    assert_ne!(resp.status(), StatusCode::OK);
-    assert!(
-        router.k_session_store.is_empty(),
-        "a request the startup replay refuses must leave no live K sample",
-    );
-    let rows = rig.flush_and_read().await;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].outcome, "upstream_error");
-}
-
-/// A clean completion over the same rig DOES record a K sample, so the test
-/// above pins the render boundary rather than a recording path that never
-/// fires at all (a keyless request, or a rig whose upstream reports no
-/// `cache_read`, would leave the store empty for an unrelated reason).
-#[tokio::test]
-async fn a_clean_completion_records_a_live_k_sample() {
-    use crate::ingress::openai::OpenAiIngress;
-    use std::sync::Arc;
-
-    let upstream = calibration_upstream().await;
-    let router = Arc::new(calibration_recording_router(&upstream.uri()).await);
-    let rig = CaptureRig::new().await;
-    let mut req = sample_request("a", false);
-    req.routectl_internal.inbound_session_key = Some("sess-k-render-ok".into());
-    let draft = build_usage_draft(
-        "openai",
-        &req,
-        "req-k-render-ok".to_string(),
-        routectl_usage::Harness::Other,
-    );
-
-    let resp = complete_response(
-        Arc::clone(&router),
-        req,
-        Default::default(),
-        OpenAiIngress,
-        ErrorEnvelopeShape::OpenAi,
-        rig.handle.clone().expect("rig handle present"),
-        std::sync::Arc::new(crate::server::confirmation_advance::ConfirmationTracker::new()),
-        draft,
-    )
-    .await;
-
-    assert_eq!(resp.status(), StatusCode::OK);
-    to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .expect("the client takes the body");
-    assert!(
-        !router.k_session_store.is_empty(),
-        "a served response must record its K sample",
-    );
-}
-
 /// A clean completion over the same rig DOES record, so the test above pins
 /// the render boundary rather than a recording path that never fires at all.
 #[tokio::test]
@@ -2506,7 +2402,7 @@ async fn capture_stream_natural_eos_emits_single_ok_row() {
         OpenAiIngress,
         capture,
         tx,
-        k_test_router(),
+        bare_router(),
         StreamTurn::unmetered(None, StreamRequestContext::default()),
         response_check,
     )
@@ -2554,7 +2450,7 @@ async fn capture_stream_mid_stream_error_emits_upstream_error_row() {
         OpenAiIngress,
         capture,
         tx,
-        k_test_router(),
+        bare_router(),
         StreamTurn::unmetered(None, StreamRequestContext::default()),
         response_check,
     )
@@ -2801,166 +2697,6 @@ async fn an_all_parked_request_is_never_dialed_and_still_writes_one_row() {
     );
 }
 
-/// Live K-sample recording through the capture guard: a completed dispatch
-/// whose served target is known lands one sample in the router's per-session
-/// K store when the request carried a session key, and lands NONE when it
-/// did not. Drives the same `observe_meta` -> `record_k_sample` sequence the
-/// handler runs, against a real router-built `DispatchMeta`.
-#[tokio::test]
-async fn record_k_sample_lands_keyed_sample_and_skips_keyless() {
-    use routectl_router::{
-        AliasValue, Config, KSessionKey, ModelEntry, ProviderEntry, RetryPolicy,
-    };
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    // Arrange: a single-entry chain pointed at an unreachable upstream.
-    // The dispatch fails, but the chain walk still stamps the served
-    // provider_kind / model onto the meta -- enough for a recording.
-    let closing = ClosingUpstream::start().await;
-    let mut providers = BTreeMap::new();
-    providers.insert(
-        "p".to_string(),
-        ProviderEntry::openai_compat(closing.base(), crate::test_secret::file_ref("k")),
-    );
-    let mut models = BTreeMap::new();
-    models.insert("m".to_string(), ModelEntry::new("p", "gpt-4o"));
-    let mut aliases = BTreeMap::new();
-    aliases.insert("a".to_string(), AliasValue::Single("m".to_string()));
-    let mut retry = RetryPolicy::default();
-    retry.max_attempts = 1;
-    let config = Arc::new(Config {
-        providers,
-        aliases,
-        models,
-        retry,
-        ..Default::default()
-    });
-    let router = Arc::new(build_test_router(config).await);
-
-    // Act (keyed): run a dispatch, stamp the meta onto a capture, then
-    // record with a session key.
-    let rig = CaptureRig::new().await;
-    let req = sample_request("a", false);
-    let mut capture = rig.capture("openai", &req, "req-k");
-    let dispatched = router.complete_with_options(req, Default::default()).await;
-    assert_eq!(
-        closing.accepted(),
-        1,
-        "positive control: the upstream was reached"
-    );
-    capture.observe_meta(&dispatched.meta, 0, 0);
-    let provider_kind = dispatched
-        .meta
-        .served_provider_kind
-        .clone()
-        .expect("served provider_kind is stamped on the failing meta");
-    let model = dispatched
-        .meta
-        .served_model
-        .clone()
-        .expect("served model is stamped on the failing meta");
-    capture.record_k_sample(&router.live_samples(), Some("sess-live"));
-
-    // Assert: exactly one sample under the served triple.
-    let window = router
-        .k_session_store
-        .get(&KSessionKey {
-            session_key: "sess-live".into(),
-            provider_kind,
-            model,
-        })
-        .expect("keyed request recorded a sample");
-    assert_eq!(window.len(), 1);
-
-    // Act (keyless): a fresh capture over a fresh router records nothing.
-    let router2 = Arc::new(build_test_router(Arc::clone(&router.config)).await);
-    let req2 = sample_request("a", false);
-    let mut capture2 = rig.capture("openai", &req2, "req-k-none");
-    let dispatched2 = router2
-        .complete_with_options(req2, Default::default())
-        .await;
-    capture2.observe_meta(&dispatched2.meta, 0, 0);
-    capture2.record_k_sample(&router2.live_samples(), None);
-
-    // Assert: a keyless request leaves the store empty.
-    assert!(
-        router2.k_session_store.is_empty(),
-        "a keyless request must not be recorded",
-    );
-}
-
-/// Regression pin: the K-sample write is UNCONDITIONAL on a successful keyed
-/// dispatch and must NOT depend on request size. Gating the write on size
-/// would leave the per-session store empty for all normal-sized requests and
-/// silently disarm every consumer of K.
-///
-/// Drives the real non-streaming handler (`complete_response`) end-to-end
-/// against a mock upstream, then asserts BOTH halves together from one row:
-/// the request really was small (its estimate is under the trigger) AND the
-/// served triple still holds exactly one sample.
-#[tokio::test]
-async fn sub_trigger_keyed_dispatch_still_lands_a_k_sample() {
-    use crate::ingress::openai::OpenAiIngress;
-    use routectl_router::KSessionKey;
-    use std::sync::Arc;
-
-    // Arrange: an ordinary tiny request well below the size
-    // threshold, carrying a session key, so a size-gated K write would skip it.
-    let upstream = calibration_upstream().await;
-    let router = Arc::new(calibration_recording_router(&upstream.uri()).await);
-    let trigger_tokens: u64 = 100_000;
-    let rig = CaptureRig::new().await;
-    let mut req = sample_request("a", false);
-    req.routectl_internal.inbound_session_key = Some("sess-sub-trigger".to_string());
-    let draft = build_usage_draft(
-        "openai",
-        &req,
-        "req-k-sub-trigger".to_string(),
-        routectl_usage::Harness::Other,
-    );
-
-    // Act: the production non-streaming path.
-    let resp = complete_response(
-        Arc::clone(&router),
-        req,
-        Default::default(),
-        OpenAiIngress,
-        ErrorEnvelopeShape::OpenAi,
-        rig.handle.clone().expect("rig handle present"),
-        std::sync::Arc::new(crate::server::confirmation_advance::ConfirmationTracker::new()),
-        draft,
-    )
-    .await;
-
-    // Assert: a delivered 200 recorded one sample under the served triple.
-    assert_eq!(resp.status(), StatusCode::OK);
-    to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .expect("the client takes the body");
-    let window = router
-        .k_session_store
-        .get(&KSessionKey {
-            session_key: "sess-sub-trigger".into(),
-            provider_kind: "openai-compat".into(),
-            model: "m".into(),
-        })
-        .expect("a sub-trigger keyed dispatch must still record a K sample");
-    assert_eq!(window.len(), 1, "exactly one sample per dispatch");
-
-    // Assert: the request genuinely sat below the trigger, so the pin above
-    // cannot pass by accident on an over-trigger fixture.
-    let rows = rig.flush_and_read().await;
-    assert_eq!(rows.len(), 1);
-    let estimate = rows[0]
-        .calib_estimated_tokens
-        .expect("the pre-dispatch estimate is stamped for every attempt");
-    assert!(
-        u64::try_from(estimate).expect("estimate is non-negative") <= trigger_tokens,
-        "fixture must stay below the size threshold: {estimate} vs {trigger_tokens}",
-    );
-}
-
 /// Calibration evidence does not depend on prompt size: an ordinary small
 /// request persists its estimate and records one sample in its lane.
 #[tokio::test]
@@ -3027,10 +2763,10 @@ async fn build_test_router(
 }
 
 /// A bare `Arc<Router>` for the `render_checked_stream_task` tests that only need a
-/// recording target for the POST-EOS K-sample call. The default config has
+/// recording target for the POST-EOS calibration call. The default config has
 /// no routes, but recording never dispatches -- it only takes a lock on the
-/// session store -- so an empty router is sufficient.
-fn k_test_router() -> std::sync::Arc<routectl_router::Router> {
+/// calibration store -- so an empty router is sufficient.
+fn bare_router() -> std::sync::Arc<routectl_router::Router> {
     use std::sync::Arc;
     Arc::new(routectl_router::Router::new(Arc::new(
         routectl_router::Config::default(),
@@ -3147,10 +2883,10 @@ async fn unsampled_response_check() -> Option<ResponseCheck> {
 
 /// Build an `Arc<Router>` over a one-entry chain (unreachable upstream) and a
 /// `DispatchMeta` whose served `provider_kind` / `model` are stamped, so a
-/// stream capture seeded via `observe_meta(&meta)` has the triple a K-sample
-/// recording keys on. The dispatch fails (the upstream is unreachable) but the
-/// chain walk still stamps the served identity onto the meta.
-async fn k_recording_router_and_meta() -> (
+/// stream capture seeded via `observe_meta(&meta)` has the lane and the estimate
+/// a calibration sample needs. The dispatch fails (the upstream is unreachable)
+/// but the chain walk still stamps both onto the meta.
+async fn recording_router_and_meta() -> (
     std::sync::Arc<routectl_router::Router>,
     routectl_router::DispatchMeta,
 ) {
@@ -3188,97 +2924,58 @@ async fn k_recording_router_and_meta() -> (
     (router, dispatched.meta)
 }
 
-/// End-to-end K-sample recording through `render_checked_stream_task`: a natural-EOS
-/// stream carrying a session key lands EXACTLY ONE sample in the router's
-/// per-session store, and a mid-stream-error stream lands ZERO (the error
-/// path returns before the post-EOS recording). Drives the real streaming
-/// helper with a seeded capture so the served triple is present.
+/// End-to-end calibration recording through `render_checked_stream_task`: a
+/// natural-EOS stream lands EXACTLY ONE sample in the served lane, and a
+/// mid-stream-error stream lands ZERO (the error path returns before the
+/// post-EOS recording). Both streams report the same prompt total first, so
+/// the error stream's missing sample is a refusal, not missing evidence.
 #[tokio::test]
-async fn render_checked_stream_task_records_one_k_sample_on_eos_and_none_on_error() {
-    use crate::ingress::openai::OpenAiIngress;
-    use routectl_router::KSessionKey;
+async fn render_checked_stream_task_records_one_calibration_sample_on_eos_and_none_on_error() {
+    let served_lane = ("openai-compat".to_string(), "gpt-4o".to_string(), 1);
+    let cut_short = || Error::upstream("p", 503, "Service Unavailable");
+    for (name, end, expected) in [
+        ("eos", None, vec![served_lane]),
+        ("error", Some(cut_short()), Vec::new()),
+    ] {
+        // Arrange
+        let (router, mut meta) = recording_router_and_meta().await;
+        let rig = CaptureRig::new().await;
+        let mut capture = rig.capture("openai", &sample_request("a", true), name);
+        capture.observe_meta(&meta, 0, 0);
+        let mut chunk = streaming_text_chunk("hi");
+        chunk.usage = Some(routectl_core::UsageDelta {
+            prompt_tokens: Some(4_000),
+            completion_tokens: Some(5),
+            total_tokens: Some(4_005),
+            ..Default::default()
+        });
+        let frames: Vec<_> = std::iter::once(Ok(chunk)).chain(end.map(Err)).collect();
+        let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
 
-    // Arrange (EOS): a router + a meta with the served triple stamped.
-    let (router, mut meta) = k_recording_router_and_meta().await;
-    let provider_kind = meta
-        .served_provider_kind
-        .clone()
-        .expect("served provider_kind stamped on meta");
-    let model = meta
-        .served_model
-        .clone()
-        .expect("served model stamped on meta");
+        // Act
+        let response_check = meta.response_check.take();
+        render_checked_stream_task(
+            Box::pin(futures::stream::iter(frames)),
+            crate::ingress::openai::OpenAiIngress,
+            capture,
+            tx,
+            Arc::clone(&router),
+            StreamTurn::unmetered(Some("sess".to_string()), StreamRequestContext::default()),
+            response_check,
+        )
+        .await;
+        let _ = drain(rx).await;
 
-    let rig = CaptureRig::new().await;
-    let mut capture = rig.capture("openai", &sample_request("a", true), "req-k-eos");
-    capture.observe_meta(&meta, 0, 0);
-
-    let upstream: futures::stream::BoxStream<'static, routectl_core::Result<_>> =
-        Box::pin(futures::stream::iter(vec![Ok(streaming_text_chunk("hi"))]));
-    let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
-
-    // Act (EOS): drive the stream to natural completion with a session key.
-    let response_check = meta.response_check.take();
-    render_checked_stream_task(
-        upstream,
-        OpenAiIngress,
-        capture,
-        tx,
-        Arc::clone(&router),
-        StreamTurn::unmetered(Some("sess".to_string()), StreamRequestContext::default()),
-        response_check,
-    )
-    .await;
-    let _ = drain(rx).await;
-
-    // Assert: exactly one sample under the served triple.
-    let window = router
-        .k_session_store
-        .get(&KSessionKey {
-            session_key: "sess".into(),
-            provider_kind: provider_kind.clone(),
-            model: model.clone(),
-        })
-        .expect("natural-EOS stream recorded a sample");
-    assert_eq!(
-        window.len(),
-        1,
-        "natural EOS must record exactly one sample"
-    );
-
-    // Arrange (mid-stream error): a fresh router so the store starts empty.
-    let (router_err, mut meta_err) = k_recording_router_and_meta().await;
-    let rig_err = CaptureRig::new().await;
-    let mut capture_err = rig_err.capture("openai", &sample_request("a", true), "req-k-err");
-    capture_err.observe_meta(&meta_err, 0, 0);
-
-    let upstream_err: futures::stream::BoxStream<'static, routectl_core::Result<_>> =
-        Box::pin(futures::stream::iter(vec![
-            Ok(streaming_text_chunk("hi")),
-            Err(Error::upstream("p", 503, "Service Unavailable")),
-        ]));
-    let (tx_err, rx_err) = tokio::sync::mpsc::channel::<SseEvent>(64);
-
-    // Act (error): drive the stream to a mid-stream upstream error.
-    let response_check = meta_err.response_check.take();
-    render_checked_stream_task(
-        upstream_err,
-        OpenAiIngress,
-        capture_err,
-        tx_err,
-        Arc::clone(&router_err),
-        StreamTurn::unmetered(Some("sess".to_string()), StreamRequestContext::default()),
-        response_check,
-    )
-    .await;
-    let _ = drain(rx_err).await;
-
-    // Assert: the error path returns before the post-EOS recording, so the
-    // store stays empty.
-    assert!(
-        router_err.k_session_store.is_empty(),
-        "a mid-stream-error stream must not record a K sample",
-    );
+        // Assert
+        assert_eq!(
+            router.calibration_sample_counts_for_tests(),
+            expected,
+            "{name}"
+        );
+        let rows = rig.flush_and_read().await;
+        assert_eq!(rows.len(), 1, "{name}");
+        assert_eq!(rows[0].input_tokens, Some(4_000), "{name}: usage observed");
+    }
 }
 
 // ============ stream_response inversion: grace-gated commit (b') =======
@@ -3350,7 +3047,7 @@ async fn stream_gate_fast_ok_renders_message_start_with_estimate_no_early_frame(
 
     // Arrange: dispatch ready immediately (inside grace) with one content
     // chunk; stream_ctx carries a non-zero estimate.
-    let (router, meta) = k_recording_router_and_meta().await;
+    let (router, meta) = recording_router_and_meta().await;
     let stream: futures::stream::BoxStream<'static, routectl_core::Result<_>> = Box::pin(
         futures::stream::iter(vec![Ok(streaming_text_chunk("hello"))]),
     );
@@ -3414,7 +3111,7 @@ async fn stream_gate_fast_err_returns_http_status_not_in_stream_frame() {
 
     // Arrange: dispatch ready immediately (inside grace) with a 529 chain
     // exhaustion.
-    let (router, meta) = k_recording_router_and_meta().await;
+    let (router, meta) = recording_router_and_meta().await;
     let fut = ready_dispatch(meta, Err(Error::upstream("p", 529, "overloaded")));
     let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-fast-err");
@@ -3471,7 +3168,7 @@ async fn warm_render_first_byte_is_message_start_with_estimate_no_duplicate() {
 
     // Arrange: warm-hold path. Once the dispatch resolves Ok, one content
     // chunk arrives.
-    let (router, meta) = k_recording_router_and_meta().await;
+    let (router, meta) = recording_router_and_meta().await;
     let stream: futures::stream::BoxStream<'static, routectl_core::Result<_>> = Box::pin(
         futures::stream::iter(vec![Ok(streaming_text_chunk("hello"))]),
     );
@@ -3589,7 +3286,7 @@ struct WarmErrRow {
 }
 
 async fn warm_err_rows() -> [WarmErrRow; 2] {
-    let (upstream_router, upstream_meta) = k_recording_router_and_meta().await;
+    let (upstream_router, upstream_meta) = recording_router_and_meta().await;
     let (gated_router, gated_meta, gated_err) = gate_blocked_router_and_meta().await;
     [
         WarmErrRow {
@@ -3756,7 +3453,7 @@ async fn warm_render_cancels_pending_dispatch_on_client_disconnect_before_conten
     let fut: DispatchFut = Box::pin(DropTrackingPendingDispatch {
         dropped: Arc::clone(&dropped),
     });
-    let router = k_test_router();
+    let router = bare_router();
     let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-warm-disco");
     let stream_ctx = StreamRequestContext {
@@ -3824,7 +3521,7 @@ async fn stream_gate_grace_expiry_commits_sse_response() {
     use crate::ingress::anthropic::AnthropicIngress;
 
     // Arrange: a dispatch that never resolves; an empty router (no I/O).
-    let router = k_test_router();
+    let router = bare_router();
     let fut = pending_dispatch();
     let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-grace");
@@ -3871,7 +3568,7 @@ async fn warm_render_ok_then_mid_stream_error_marks_mid_stream_stage() {
 
     // Arrange: warm-hold, dispatch resolves Ok with a stream that renders one
     // chunk then dies mid-stream.
-    let (router, meta) = k_recording_router_and_meta().await;
+    let (router, meta) = recording_router_and_meta().await;
     let stream: futures::stream::BoxStream<'static, routectl_core::Result<_>> =
         Box::pin(futures::stream::iter(vec![
             Ok(streaming_text_chunk("partial")),
@@ -3954,7 +3651,7 @@ async fn warm_render_post_content_anthropic_error_is_terminal_with_preserved_typ
 
     // Arrange: warm-hold, dispatch Ok, one content chunk then the decoded
     // in-stream error (post-first-chunk -> terminal, not retryable).
-    let (router, meta) = k_recording_router_and_meta().await;
+    let (router, meta) = recording_router_and_meta().await;
     let stream: futures::stream::BoxStream<'static, routectl_core::Result<_>> =
         Box::pin(futures::stream::iter(vec![
             Ok(streaming_text_chunk("partial")),
@@ -4040,7 +3737,7 @@ async fn warm_render_client_disconnect_before_flush_drops_to_client_disconnect()
 
     // Arrange: a dispatch that would resolve fine, but the receiver is
     // dropped before the render task gets a chance to send anything.
-    let (router, meta) = k_recording_router_and_meta().await;
+    let (router, meta) = recording_router_and_meta().await;
     let stream: futures::stream::BoxStream<'static, routectl_core::Result<_>> = Box::pin(
         futures::stream::iter(vec![Ok(streaming_text_chunk("hello"))]),
     );
@@ -4108,7 +3805,7 @@ async fn warm_render_openai_dialect_commits_with_no_leading_early_frame() {
 
     // Arrange (commit check): a dispatch that never resolves, forcing grace
     // expiry and the warm-hold commit path, with the OpenAI dialect.
-    let router = k_test_router();
+    let router = bare_router();
     let fut = pending_dispatch();
     let rig = CaptureRig::new().await;
     let capture = rig.capture("openai", &sample_request("m", true), "req-warm-openai");
@@ -4147,7 +3844,7 @@ async fn warm_render_openai_dialect_commits_with_no_leading_early_frame() {
     // directly with a resolvable dispatch so the mpsc channel can be drained
     // to completion -- a `pending_dispatch`'s body never reaches EOS, so this
     // part cannot be checked at the HTTP body level.
-    let (router2, meta2) = k_recording_router_and_meta().await;
+    let (router2, meta2) = recording_router_and_meta().await;
     let stream: futures::stream::BoxStream<'static, routectl_core::Result<_>> = Box::pin(
         futures::stream::iter(vec![Ok(streaming_text_chunk("hello"))]),
     );
@@ -5035,7 +4732,7 @@ async fn ingress_handle_rejects_forwarded_token_missing_end_to_end() {
     // seam-marked, bearer-less request. The header MUST carry the state's
     // own nonce -- a bare/wrong value would downgrade to seam-absent and
     // never reach the rejection this test proves.
-    let router = k_test_router();
+    let router = bare_router();
     let swap = Arc::new(arc_swap::ArcSwap::from(router));
     let state = AppState::for_test(swap);
     let headers = admission_headers(Some(&state.mitm_seam_nonce), None, Some("sess-e2e"));
@@ -5071,7 +4768,7 @@ async fn ingress_handle_rejects_forwarded_token_missing_end_to_end() {
 async fn ingress_handle_admits_a_spoofed_seam_header_end_to_end() {
     use crate::ingress::anthropic::AnthropicIngress;
 
-    let router = k_test_router();
+    let router = bare_router();
     let swap = Arc::new(arc_swap::ArcSwap::from(router));
     let state = AppState::for_test(swap);
     let mut headers = admission_headers(None, None, None);
@@ -5465,7 +5162,7 @@ mod pre_change_ingress_contract {
     const REJECT_BODY_LIMIT: usize = 1024;
 
     fn test_state() -> Arc<AppState> {
-        let swap = Arc::new(arc_swap::ArcSwap::from(super::k_test_router()));
+        let swap = Arc::new(arc_swap::ArcSwap::from(super::bare_router()));
         AppState::for_test(swap)
     }
 
@@ -5758,7 +5455,7 @@ mod cc_pin_drift_observation {
     const OTHER_DRIFTED_VERSION: &str = "99.9.8";
 
     fn state() -> Arc<AppState> {
-        let swap = Arc::new(arc_swap::ArcSwap::from(super::k_test_router()));
+        let swap = Arc::new(arc_swap::ArcSwap::from(super::bare_router()));
         AppState::for_test(swap)
     }
 
@@ -5908,7 +5605,7 @@ mod cc_pin_drift_observation {
         )
         .await;
 
-        state.router.store(super::k_test_router());
+        state.router.store(super::bare_router());
 
         assert!(
             !state.cc_pin_drift.observe_version(Some(DRIFTED_VERSION)),
@@ -6112,7 +5809,7 @@ async fn a_client_leaving_during_a_send_compares_before_its_row() {
             TwoEventsPerFrame,
             capture,
             tx,
-            k_test_router(),
+            bare_router(),
             StreamTurn::unmetered(None, StreamRequestContext::default()),
             check,
         ));

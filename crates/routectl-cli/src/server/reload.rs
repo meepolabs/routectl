@@ -613,7 +613,6 @@ async fn rebuild_router_for_seat_change(
     // build up; a freshly-added seat starts with fresh state.
     new_router.carry_over_runtime_state_from(&router_swap.load_full());
     new_router.carry_over_sticky_from(&router_swap.load_full());
-    new_router.carry_over_k_store_from(&router_swap.load_full());
     new_router.carry_over_prefix_epochs_from(&router_swap.load_full());
     new_router.carry_over_calibration_from(&router_swap.load_full());
     new_router.carry_over_quota_from(&router_swap.load_full());
@@ -682,7 +681,6 @@ pub(super) async fn handle_config_reload(
     let previous_router = router_swap.load_full();
     new_router.carry_over_runtime_state_from(&previous_router);
     new_router.carry_over_sticky_from(&previous_router);
-    new_router.carry_over_k_store_from(&previous_router);
     new_router.carry_over_prefix_epochs_from(&previous_router);
     new_router.carry_over_calibration_from(&previous_router);
     new_router.carry_over_quota_from(&previous_router);

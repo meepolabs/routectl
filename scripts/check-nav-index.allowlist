@@ -11,7 +11,6 @@ crates/routectl-cli/src/commands/parse_error_redaction.rs
 crates/routectl-cli/src/commands/rc.rs
 crates/routectl-cli/src/handlers/pure_proxy_admission.rs
 crates/routectl-cli/src/handlers/status/query_test_support.rs
-crates/routectl-cli/src/server/k_rebuild.rs
 crates/routectl-cli/src/server/tests.rs
 crates/routectl-cli/src/test_secret.rs
 crates/routectl-cli/tests/capability_purge_e2e.rs

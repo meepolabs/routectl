@@ -652,7 +652,7 @@ fn cache_hit_pct_zero_prompt_guards_divide() {
 //
 // `DispatchMeta` is `#[non_exhaustive]`, so it cannot be struct-literal
 // constructed from outside `routectl-router` -- only the router builds one
-// (see `ingress_handle_tests.rs`'s `k_recording_router_and_meta`, the same
+// (see `ingress_handle_tests.rs`'s `recording_router_and_meta`, the same
 // pattern reused here). `any_dispatch_meta` gets a REAL router-built meta
 // from a one-entry chain over an unreachable upstream: `mark_target` runs
 // BEFORE the upstream is ever touched, so the dispatch fails but the meta
@@ -1264,7 +1264,7 @@ fn minimal_request() -> routectl_core::ChatRequest {
 // `build_usage_draft` no longer takes a separately-derived `session_id`
 // parameter; it reads `req.routectl_internal.inbound_session_key` --
 // the SAME canonical value the Anthropic ingress resolves (header THEN
-// `metadata.session_id` fallback) and the K-estimator keys on. These
+// `metadata.session_id` fallback) and live calibration groups by. These
 // tests drive the real ingress parse so the request carries a genuine
 // `inbound_session_key`, then assert the draft's `session_id` column
 // matches it exactly.

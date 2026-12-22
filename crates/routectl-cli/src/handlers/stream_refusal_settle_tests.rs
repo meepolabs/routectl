@@ -35,8 +35,8 @@ const PROVIDER: &str = "p";
 const NICKNAME: &str = "m";
 const LANE_KEY: &str = "p#upstream";
 const REFUSAL: &str = "I can't help with that.";
-/// The client session every turn names, so the K and calibration samples
-/// that a turn records under its session are taken.
+/// The client session every turn names, so its calibration sample is
+/// recorded under that session.
 const SESSION: &str = "refusal-parity-session";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,26 +379,6 @@ fn request_rows(ledger: &Path) -> Vec<Vec<Option<String>>> {
     .expect("rows")
 }
 
-/// The K samples the turn recorded, as `(session, kind, model, reuse)`;
-/// timestamps differ between runs and are left out.
-fn k_samples(router: &Router) -> Vec<(String, String, String, Vec<bool>)> {
-    let mut samples: Vec<_> = router
-        .k_session_store
-        .export_entries()
-        .into_iter()
-        .map(|(key, window)| {
-            (
-                key.session_key,
-                key.provider_kind,
-                key.model,
-                window.iter().map(|s| s.observed_reuse).collect(),
-            )
-        })
-        .collect();
-    samples.sort();
-    samples
-}
-
 /// What one streamed turn left behind.
 struct Turn {
     client_body: String,
@@ -407,8 +387,8 @@ struct Turn {
     restarted: Vec<(String, String, Verdict)>,
     /// The accounted columns of the persisted request row.
     request: Vec<Vec<Option<String>>>,
-    k_samples: Vec<(String, String, String, Vec<bool>)>,
-    calibration_lanes: Vec<(String, String)>,
+    /// Samples per calibration lane, as `(kind, upstream, samples)`.
+    calibration_samples: Vec<(String, String, usize)>,
 }
 
 /// One streamed turn through the daemon, the writer shut down, the ledger
@@ -464,9 +444,8 @@ async fn turn(lane: Lane, reply: Reply) -> Turn {
     wait_drained(&handle).await;
     let published = swap.load_full();
     let live = resident(&published);
-    let k_samples = k_samples(&published);
-    let mut calibration_lanes = published.calibration_lanes();
-    calibration_lanes.sort();
+    let mut calibration_samples = published.calibration_sample_counts_for_tests();
+    calibration_samples.sort();
     drop(published);
     drop(handle);
     drop(swap);
@@ -491,8 +470,7 @@ async fn turn(lane: Lane, reply: Reply) -> Turn {
         persisted,
         restarted: resident(&restarted),
         request,
-        k_samples,
-        calibration_lanes,
+        calibration_samples,
     }
 }
 
@@ -647,9 +625,9 @@ async fn refused_stream_never_persists_a_verified_row_across_restart() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The twins match on the selected request fields and `extra`, K samples
-/// without timestamps, and calibration lane identities. Only the clean
-/// turn persists a verified cache row.
+/// The twins match on the selected request fields and `extra`, and
+/// the samples each calibration lane holds. Only the clean turn persists a
+/// verified cache row.
 #[tokio::test]
 async fn a_refused_turn_differs_from_its_clean_twin_only_in_capability_evidence() {
     let twins = [
@@ -668,18 +646,13 @@ async fn a_refused_turn_differs_from_its_clean_twin_only_in_capability_evidence(
         assert_eq!(refused.request.len(), 1, "{name}: one request row");
         assert_eq!(refused.request, clean.request, "{name}: request row");
         assert!(
-            !clean.k_samples.is_empty(),
-            "{name}: premise: the session records a K sample"
-        );
-        assert_eq!(refused.k_samples, clean.k_samples, "{name}: K samples");
-        assert!(
-            !clean.calibration_lanes.is_empty(),
+            !clean.calibration_samples.is_empty(),
             "{name}: premise: the turn records a calibration sample; request row {:?}",
             clean.request
         );
         assert_eq!(
-            refused.calibration_lanes, clean.calibration_lanes,
-            "{name}: calibration lanes"
+            refused.calibration_samples, clean.calibration_samples,
+            "{name}: calibration samples"
         );
         assert_eq!(clean.persisted, vec![verified_cache_row()], "{name}");
         assert_eq!(refused.persisted, Vec::new(), "{name}");

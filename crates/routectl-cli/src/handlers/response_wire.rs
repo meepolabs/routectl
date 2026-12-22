@@ -50,9 +50,9 @@ pub(super) struct PendingRow {
 }
 
 impl PendingRow {
-    /// `capture`'s row, whose live K and calibration samples go to
+    /// `capture`'s row, whose live calibration sample goes to
     /// `samples` under `session_key` once the body is handed off. Holding
-    /// the stores rather than the Router lets a slow client's body outlive
+    /// the store rather than the Router lets a slow client's body outlive
     /// a hot reload without keeping the replaced Router alive.
     pub(super) const fn new(
         capture: UsageCapture,
@@ -66,20 +66,19 @@ impl PendingRow {
         }
     }
 
-    /// Record the live samples, then write the row as `ok`.
+    /// Record the live sample, then write the row as `ok`.
     ///
-    /// The samples share the row's `ok` boundary: the startup replay admits
+    /// The sample shares the row's `ok` boundary: the startup replay admits
     /// `ok` rows only, so a sample recorded for any other outcome would make
-    /// the in-memory stores route one way now and another after a restart.
+    /// the in-memory store route one way now and another after a restart.
     fn deliver(mut self) {
         let session_key = self.session_key.as_deref();
-        self.capture.record_k_sample(&self.samples, session_key);
         self.capture
             .record_calibration_sample(&self.samples, session_key);
         self.capture.finalize(Outcome::Ok);
     }
 
-    /// Write the row as `client_disconnect`, with no samples: the body was
+    /// Write the row as `client_disconnect`, with no sample: the body was
     /// dropped before hyper took it, so the client left.
     fn abandon(mut self) {
         self.capture.finalize(Outcome::ClientDisconnect);

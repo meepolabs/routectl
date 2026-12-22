@@ -54,7 +54,7 @@ use routectl_usage::{
 
 /// Upper bound on the number of ledger rows a single rebuild reads. A plain
 /// compile-time cap (never derived from runtime input), matching the
-/// K-estimator warm precedent. A full result is treated as possibly truncated
+/// calibration warm's cap. A full result is treated as possibly truncated
 /// and warned by the warm caller.
 pub(crate) const REBUILD_ROW_LIMIT: usize = 5000;
 

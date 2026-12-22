@@ -1,5 +1,5 @@
-//! The migrating open every ledger-reading bootstrap warm performs before its
-//! first query.
+//! The migrating open the calibration bootstrap warm performs before its first
+//! query.
 //!
 //! # Why a warm migrates for itself
 //!
@@ -10,14 +10,13 @@
 //! its own spawned thread, so a warm sequenced after the writer starts would
 //! only trade a certain silent miss for a race.
 //!
-//! Most warms that read the ledger therefore run the migrating open
-//! THEMSELVES, synchronously, before their first query, and are wired at
-//! bootstrap BEFORE the writer starts. The migration ladder is guarded and
-//! idempotent, so the writer's own later open finds nothing left to do; and
-//! because nothing else holds the DB at that point in bootstrap, the
-//! migration contends with no one.
+//! The calibration warm therefore runs the migrating open ITSELF,
+//! synchronously, before its first query, and is wired at bootstrap BEFORE the
+//! writer starts. The migration ladder is guarded and idempotent, so the
+//! writer's own later open finds nothing left to do; and because nothing else
+//! holds the DB at that point in bootstrap, the migration contends with no one.
 //!
-//! The capability warm is the one exception: it must run AFTER
+//! The capability warm does not: it must run AFTER
 //! `build_usage_writer` (it needs the writer's `UsageHandle` to enqueue its
 //! fail-closed tombstone), and by then the writer may still be migrating the
 //! same file on its own spawned thread -- opening a second read-write

@@ -1,7 +1,7 @@
 //! The usage row is written after the response-leg compare, so the row's
 //! `wire_losses` holds what that compare found and equals the global loss
-//! counter's delta. Complete bodies write their row (and the live K and
-//! calibration samples) only once sent; a body dropped unsent writes one
+//! counter's delta. Complete bodies write their row (and the live
+//! calibration sample) only once sent; a body dropped unsent writes one
 //! `client_disconnect` row and no sample. Every stream exit compares before
 //! its row. Each test reads the persisted row back from the database, and
 //! the order probe pins the compare ahead of the row even where the compare
@@ -226,25 +226,13 @@ async fn a_clean_stream_persists_the_losses_its_response_compare_found() {
     }
 }
 
-/// The K windows' total sample count and the calibration lanes holding
-/// evidence.
-fn live_samples(router: &Router) -> (usize, usize) {
-    let k: usize = router
-        .k_session_store
-        .export_entries()
-        .iter()
-        .map(|(_, window)| window.len())
-        .sum();
-    (k, router.calibration_lanes().len())
-}
-
 #[tokio::test]
-async fn a_complete_body_fully_read_writes_one_ok_row_and_one_k_and_calibration_sample() {
+async fn a_complete_body_fully_read_writes_one_ok_row_and_one_calibration_sample() {
     let server = upstream(Dialect::Chat, false, None).await;
     let swap = swap_over(Dialect::Chat, &server.uri()).await;
     let ledger = Ledger::started().await;
     let resp = respond(Dialect::Chat, ledger.state(&swap), false, Render::AsShipped).await;
-    let before = live_samples(&swap.load());
+    let before = swap.load().calibration_sample_counts_for_tests();
 
     order_probe::start();
     to_bytes(resp.into_body(), usize::MAX)
@@ -252,12 +240,11 @@ async fn a_complete_body_fully_read_writes_one_ok_row_and_one_k_and_calibration_
         .expect("the client takes the body");
     let steps = order_probe::take();
 
+    assert_eq!(before, [], "nothing is recorded before the body is sent");
     assert_eq!(
-        before,
-        (0, 0),
-        "nothing is recorded before the body is sent"
+        swap.load().calibration_sample_counts_for_tests(),
+        [("openai-compat".to_string(), "upstream".to_string(), 1)]
     );
-    assert_eq!(live_samples(&swap.load()), (1, 1));
     assert_eq!(steps, handed_off_then_ok());
     assert_eq!(ledger.rows().await, ok_with_losses(0));
 }
@@ -277,7 +264,7 @@ async fn a_complete_body_dropped_unread_writes_one_disconnect_row_and_no_sample(
     drop(resp);
     let steps = order_probe::take();
 
-    assert_eq!(live_samples(&swap.load()), (0, 0));
+    assert_eq!(swap.load().calibration_sample_counts_for_tests(), []);
     assert_eq!(
         steps,
         [
