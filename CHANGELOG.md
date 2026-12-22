@@ -99,6 +99,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `shadow_misfire_summary`, `near_lossless_attribution_summary`, `k_calibration_summary` or
   `read_reuse_samples_since`, or their result types `WouldTrimSummary`, `ShadowMisfireSummary`,
   `NearLosslessAttributionSummary`, `KCalibration` and `ReuseSampleRow`.
+- **Old trim estimates are cleared from the usage database.** The first start of this release begins emptying the
+  eleven `would_trim_*` columns, once per database, in small background steps between usage writes. You do not
+  have to do anything. No other value changes and no request row is removed. Each step briefly needs some free
+  disk space. You can stop routectl normally at any time, and the next start continues; with constant traffic the
+  clear waits for a pause. While it runs, a forced kill is somewhat more likely to lose usage that was not
+  written yet. This is not a secure erase: old bytes can stay in the file, and existing backups keep the values.
+  If you go back to v0.10.0 after the clear has finished, estimates it adds stay after you upgrade again. See
+  [Removed trim measurements](docs/CONFIGURATION.md#removed-trim-measurements).
 - **`routectl doctor` no longer reports a hypothetical trim (doctor schema 33).** The would-trim block is gone
   from the text output, and `panels.would_trim` is gone from `routectl doctor --json` and `/status/doctor`: it
   estimated a trim that was never applied to a request. The key is absent, not `null`, so a script that reads
