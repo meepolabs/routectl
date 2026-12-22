@@ -86,19 +86,19 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `rebuild_into`. The `Router::k_session_store` field, `Router::carry_over_k_store_from`,
   `Router::record_k_sample` and `LiveSampleSink::record_k_sample` are gone too. Nothing replaces them.
 - **routectl no longer records hypothetical trims.** It stopped estimating what trimming a long conversation
-  would save, scanning it for repeated or superseded tool results, and comparing trimmed prefixes between
-  turns. Requests sent upstream are unchanged. The `would_trim_*` columns stay in the usage database and are
-  empty on new rows. The debug log lines `would_trim_shadow_misfire: trimmed cacheable prefix shifted
-  turn-to-turn` and `near_lossless_candidate priced (log-only, not persisted)` are gone. A config that still has the retired `trim` table is refused as before, and the message now
-  says nothing replaces it. For Rust users this is a source break: the ten `would_trim_*` fields of
-  `routectl_router::DispatchMeta` and `routectl_usage::UsageRecord` are removed, so drop them from any
-  `UsageRecord` literal. `routectl_router` no longer exports `ElisionMark`, `NearLosslessMarks`,
-  `SteadyStateTrimParams`, `SteadyStateTrimPlan`, `ShadowOutcome`, `ShadowStore`,
-  `collect_near_lossless_marks`, `near_lossless_candidate`, `propose_steady_state_trim` or
-  `trimmed_prefix_fingerprint`; nothing replaces them. `routectl_usage` no longer exports `would_trim_summary`,
-  `shadow_misfire_summary`, `near_lossless_attribution_summary`, `k_calibration_summary` or
-  `read_reuse_samples_since`, or their result types `WouldTrimSummary`, `ShadowMisfireSummary`,
-  `NearLosslessAttributionSummary`, `KCalibration` and `ReuseSampleRow`.
+  would save, scanning it for repeated or superseded tool results, and comparing trimmed prefixes between turns.
+  Requests sent upstream are unchanged. The `would_trim_*` columns stay in the usage database and are empty on
+  new rows. The debug log lines `would_trim_shadow_misfire: trimmed cacheable prefix shifted turn-to-turn` and
+  `near_lossless_candidate priced (log-only, not persisted)` are gone. A config that still has the retired
+  `trim` table is refused as before, and the message now says nothing replaces it. For Rust users this is a
+  source break: the ten `would_trim_*` fields of `routectl_router::DispatchMeta` and
+  `routectl_usage::UsageRecord` are removed, so drop them from any `UsageRecord` literal. `routectl_router` no
+  longer exports `ElisionMark`, `NearLosslessMarks`, `SteadyStateTrimParams`, `SteadyStateTrimPlan`,
+  `ShadowOutcome`, `ShadowStore`, `collect_near_lossless_marks`, `near_lossless_candidate`,
+  `propose_steady_state_trim` or `trimmed_prefix_fingerprint`; nothing replaces them. `routectl_usage` no longer
+  exports `would_trim_summary`, `shadow_misfire_summary`, `near_lossless_attribution_summary`,
+  `k_calibration_summary` or `read_reuse_samples_since`, or their result types `WouldTrimSummary`,
+  `ShadowMisfireSummary`, `NearLosslessAttributionSummary`, `KCalibration` and `ReuseSampleRow`.
 - **Old trim estimates are cleared from the usage database.** The first start of this release begins emptying the
   eleven `would_trim_*` columns, once per database, in small background steps between usage writes. You do not
   have to do anything. No other value changes and no request row is removed. Each step briefly needs some free
