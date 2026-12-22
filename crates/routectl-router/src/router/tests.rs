@@ -1935,59 +1935,6 @@ fn carry_over_k_store_from_makes_a_swap_window_sample_visible() {
     );
 }
 
-/// The `would_trim_k_floor_for_meta` truth table, one assertion per row.
-/// The verdict (met / unmet / cold / unpriced) is derived downstream from
-/// the numeric advisory columns; here we only pin the recorded Option.
-#[test]
-fn would_trim_k_floor_for_meta_truth_table() {
-    use crate::k_estimator::{Confidence, EstimateSource, KEstimate};
-
-    fn estimate(k_floor: f64, confidence: Confidence) -> KEstimate {
-        KEstimate {
-            k_floor,
-            k_point: k_floor,
-            k_ceiling: k_floor,
-            samples: 16,
-            confidence,
-            source: EstimateSource::LiveLedger,
-        }
-    }
-
-    // Row 1: Some(K*), Calibrated, k_floor >= K* -> Some(k_floor).
-    assert_eq!(
-        would_trim_k_floor_for_meta(Some(50.0), &estimate(60.0, Confidence::Calibrated)),
-        Some(60.0),
-    );
-
-    // Row 2: Some(K*), Calibrated, k_floor < K* -> Some(k_floor)
-    // (both met and unmet record the floor; the comparison is derived).
-    assert_eq!(
-        would_trim_k_floor_for_meta(Some(50.0), &estimate(40.0, Confidence::Calibrated)),
-        Some(40.0),
-    );
-
-    // Row 3a: Some(K*), Low -> None.
-    assert_eq!(
-        would_trim_k_floor_for_meta(Some(50.0), &estimate(99.0, Confidence::Low)),
-        None,
-    );
-
-    // Row 3b: Some(K*), Cold -> None.
-    assert_eq!(
-        would_trim_k_floor_for_meta(Some(50.0), &estimate(0.0, Confidence::Cold)),
-        None,
-    );
-
-    // Row 4: None (unverified pricing), any confidence -> None.
-    for conf in [Confidence::Calibrated, Confidence::Low, Confidence::Cold] {
-        assert_eq!(
-            would_trim_k_floor_for_meta(None, &estimate(99.0, conf)),
-            None,
-            "conf={conf:?}",
-        );
-    }
-}
-
 #[test]
 fn carry_over_metrics_from_shares_storage_across_a_rebuild() {
     // Arrange: bump a counter on the outgoing Router directly through its

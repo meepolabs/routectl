@@ -56,7 +56,6 @@ overlays merge, what's reserved.
   ([break-even emission gate](#break-even-emission-gate-k_gated_emission))
 - [Context reduction (`[reduction]`)](#context-reduction-reduction)
   ([kill switch + recovery](#kill-switch-reduction-enabled-is-the-live-off-switch))
-- [Steady-state advisory trim](#steady-state-advisory-trim)
 - [Model prices (`[models.X.pricing]`)](#model-prices-modelsxpricing)
 - [Refreshing the price table (`routectl prices refresh`)](#refreshing-the-price-table-routectl-prices-refresh)
 - [Retired: `routectl catalog`](#retired-routectl-catalog)
@@ -641,7 +640,7 @@ development, not ready to use.
 | `seat_quota` | pace placement always applies on sticky-least-loaded pools |
 | `server.allow_disable_fallbacks` | the x-routectl-disable-fallbacks header is always honored |
 | `server.strict_translation` | lossy seams forward and count |
-| `trim` | the advisory trim uses fixed defaults |
+| `trim` | nothing replaces it: the advisory trim is removed |
 | `usage.enabled` | usage recording is always on |
 | `wire_check` | sampling is fixed: first 8 per lane and version, then 1 in 100; 24 h status window; set ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN in the environment to change the 1-in-100 rate |
 
@@ -2657,7 +2656,7 @@ gate's comparison, and the Anthropic context meter's `calibrated` opening
 tier (the estimate a streamed turn's first `message_start` shows when no
 better source applies). It never changes the bytes sent upstream, never
 changes the estimate figure persisted to the usage ledger, and never
-feeds the advisory trim or the reduction path. Above 1.0 it means the
+feeds the reduction path. Above 1.0 it means the
 estimator under-counts this lane, so the corrected figure is larger and
 the gate is more willing to skip a small-window target; below 1.0 it
 means the estimator over-counts, so the gate is more willing to admit a
@@ -4798,52 +4797,6 @@ Run these in order; stop as soon as the transition log confirms the flip.
    the message names first. If a config that `routectl config check`
    accepts still fails to reload, restart the daemon; a cold start runs the
    same loader with no prior state to carry over.
-
-#### Independence from advisory trim
-
-The lossless minifier's switch and the advisory trimmer's controls are
-SEPARATE mechanisms and never share a switch:
-
-- `[reduction] enabled` is the **global master switch for the lossless
-  minifier**, and each `[providers.X] reduction_enabled` is a per-provider
-  override of that one transform.
-- The advisory trimmer's live-cut switch, when trimming gains one, is a
-  NEW key, distinct from `[reduction] enabled` and from every
-  per-provider `reduction_enabled`.
-
-This is deliberate. Killing a risky lossy cut must not silently kill the
-safe lossless minifier, and all four on/off combinations stay legal:
-
-| `[reduction]` lossless | lossy trim cut | Meaning |
-|---|---|---|
-| on | on | Both transforms active. |
-| on | off | Minify only; trimming stays advisory (observations still recorded). |
-| off | on | Lossy cut without the minifier. |
-| off | off | Neither transform mutates a request. |
-
-Two consequences follow directly, and neither may be traded away:
-
-- A provider's lossless opt-out (`reduction_enabled = false`) must NOT
-  disable lossy trimming for that provider.
-- Disabling lossy mutation must NOT suppress advisory trim observations --
-  the would-trim recorder is a measurement surface, independent of whether
-  anything acts on it.
-
-## Steady-state advisory trim
-
-routectl carries a deterministic, front-anchored steady-state context
-trimmer that is **advisory only** in this release: it computes what a
-cache-coherent prefix cut WOULD look like for a long-running
-conversation, but never mutates a dispatched request. Its proposal is a
-pure function of four fixed defaults; no config key tunes them, and an
-always-on advisory recorder that never mutates has no "off" state:
-
-| Default | Value | Meaning |
-|---|---|---|
-| trigger | 100000 tokens | estimated total at or below which no trim is proposed |
-| minimum cut | 20000 tokens | the elided span must free at least this much |
-| head kept | 2 messages | leading messages never elided |
-| tail kept | 6 messages | trailing messages never elided |
 
 ## Reading usage (`routectl usage`)
 

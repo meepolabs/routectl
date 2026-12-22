@@ -1023,10 +1023,9 @@ impl Router {
     }
 
     /// Shape one target's attempt as a message dispatch: context reduction,
-    /// auto-cache placement and its observability, the calibration estimate
-    /// of the shaped body, and the would-trim advisory. Runs once per chain
-    /// entry, outside the attempt loop, so every retry on the target reuses
-    /// identical bytes.
+    /// auto-cache placement and its observability, and the calibration
+    /// estimate of the shaped body. Runs once per chain entry, outside the
+    /// attempt loop, so every retry on the target reuses identical bytes.
     fn shape_message_attempt(
         &self,
         target: &DispatchTarget,
@@ -1099,18 +1098,6 @@ impl Router {
         restamp_calibration_estimate(attempt_req, meta);
         #[cfg(test)]
         super::dispatch::tally_calibration_stamp();
-
-        // Steady-state would-trim advisory: NON-MUTATING. Reads the
-        // dispatched clone, prices the would-cut candidate, and records it
-        // onto `meta`. Never touches `attempt_req` (no `apply_trim_plan`),
-        // so what is sent upstream is byte-identical with or without this.
-        self.record_would_trim(
-            attempt_req,
-            target.provider_kind,
-            target.nickname.as_deref().unwrap_or(model),
-            target.model.context_window_tokens(),
-            meta,
-        );
     }
 }
 

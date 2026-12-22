@@ -1,7 +1,6 @@
 //! The token-counting surface of the shared dispatch walk
-//! ([`Router::run_walk`]): no reducer, no cache, independent of the
-//! would-trim seam. [`CountAdapter`] supplies what a count does differently
-//! at the walk's seams.
+//! ([`Router::run_walk`]): no reducer, no cache. [`CountAdapter`] supplies
+//! what a count does differently at the walk's seams.
 //!
 //! # Learning on this walk
 //!

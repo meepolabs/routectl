@@ -1072,8 +1072,8 @@ the signal that a field verdict is live.
   [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream)); it
   appears wherever a session key appears and is never logged either, and
   neither is the opening text it comes from. The header-vs-body conflict warning carries
-  only the boolean fact of a mismatch, and the shadow-misfire event
-  (DEBUG) carries a hash rather than the value.
+  only the boolean fact of a mismatch, and `cache_prefix_rewritten_in_epoch`
+  carries a hash rather than the value.
   ACKNOWLEDGED EXCEPTION: the inbound session headers themselves
   (`x-session-id`, `session_id`, `session-id`, `agent-session-id`,
   `x-task-id`) do appear verbatim in the direction-1 ingress header
@@ -3050,6 +3050,8 @@ identified. None of them needs action on this version.
 | WARN | `routectl_router::catalog_import_state` | `catalog_import_state.json is corrupt, unreadable, or from a newer routectl build` | A catalog import's shrink guard fell back to the built-in baseline. routectl no longer imports a catalog. |
 | WARN | `routectl_router::catalog_import_state` | `failed to persist catalog_import_state.json ...` | `catalog_import_state.json` could not be written. |
 | WARN | `routectl_router::catalog_overlay` | `catalog overlay cell has a below-sentinel write multiplier` | An overlay cell on `selector` had a low write multiplier. `catalog_overlay.json` is no longer read. |
+| DEBUG | `routectl_router::router::dispatch` | `would_trim_shadow_misfire: trimmed cacheable prefix shifted turn-to-turn` | The part of a long conversation a trim would have kept differed from the previous turn's. `session_key_hash` was a per-process salted hash of the session key. The request was sent unchanged. |
+| DEBUG | `routectl_router::router::dispatch` | `near_lossless_candidate priced (log-only, not persisted)` | A long request held repeated or superseded tool content, priced as if it had been dropped. The request was sent unchanged. |
 
 ## Visibility moved to DEBUG
 
@@ -3101,7 +3103,6 @@ Gemini, which several rows name, is under development, not ready to use.
 | `thinking` withheld because the anthropic-api context-management emulation found no cached thinking for the history's tool calls (cold start, TTL eviction, or an entry over the size cap): the turn runs without thinking | The `context_management_thinking_withheld` drop class, counted once per request on the `anthropic` lane; `context_management: cache miss for tool_use ids` at DEBUG on `routectl_providers::anthropic_api`. The removal is declared as a `context_management_emulation` Remove of `/thinking`. A cache hit counts nothing. The emulated `context_management` key is declared removed only when every edit in it is `clear_thinking_20251015`; any other edit type is still removed with the key, and the wire check reports it. |
 | A Responses client's `reasoning` sub-keys other than `effort` (`context`, `mode`, an unknown sub-key, or a `summary` with no active thinking to summarize) reaching anthropic-api, Bedrock Mantle Anthropic, Bedrock Invoke or Bedrock Converse, which have no slot for them. A `summary` of `auto`, `concise` or `detailed` ships as `thinking.display = "summarized"` beside active thinking and is not a loss; Anthropic has one summary setting, so the three values arrive alike | The `reasoning_controls_unrepresentable` drop class, counted once per request on each lane however many sub-keys are lost (Bedrock Mantle Anthropic counts on `anthropic`); `Responses reasoning controls dropped` at DEBUG on the lane's module. The remainder is declared as a `managed_extras_strip` Remove of `/reasoning` whether or not it counts. The router's `reasoning context/mode dropped` WARN still fires once per request for `context` or `mode`. |
 | Gemini schema-keyword lowering and redacted-thinking drop; openai-compat non-text reasoning-detail drop | Gemini: their drop classes. openai-compat: `routectl_providers::openai_compat=debug`. |
-| Would-trim shadow-misfire event (`would_trim_shadow_misfire: ...`) | The usage ledger's `would_trim_shadow_misfire` column; `routectl_router::router::dispatch=debug` for the line with its session-key hash. |
 | Feature-naming rejection with no matching template (`feature_naming_unmatched`) | `rc_feature_naming_unmatched_total` on the metrics snapshot. |
 | Per-row capability warm-rebuild skips (`rebuild_skip`) | The `skipped_*` tallies on the INFO `warmed learned-capability registry from usage ledger` line; `routectl_router::capability_rebuild=debug` for the per-row reasons. |
 | K-estimator and calibration warm row-cap notes | `loaded_rows` / `rows_loaded` equal to `row_cap` on their INFO warm lines. |

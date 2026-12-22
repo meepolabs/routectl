@@ -81,10 +81,6 @@ const OPENAI_RESPONSES_RULES: CacheRules = CacheRules {
     auto_cacher: true,
 };
 
-/// The TTL window to measure reuse over when a provider kind has no
-/// [`CacheRules`]: the shortest window any kind uses.
-pub const UNPRICED_TTL_SECONDS: u32 = 300;
-
 /// The cache rules for a `[providers.X] kind`, or `None` when the kind has
 /// none (Gemini, or a kind this build does not know), which every caller
 /// treats as unpriced.

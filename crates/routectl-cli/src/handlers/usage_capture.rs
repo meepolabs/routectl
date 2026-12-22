@@ -540,16 +540,6 @@ impl UsageCapture {
             self.stamp_extra_value("placement", placement.to_value());
         }
         self.cache_strategy = meta.cache_strategy;
-        self.record.would_trim_tokens = meta.would_trim_tokens;
-        self.record.would_trim_break_even_k = meta.would_trim_break_even_k;
-        self.record.would_trim_k_floor = meta.would_trim_k_floor;
-        self.record.would_trim_shadow_misfire = meta.would_trim_shadow_misfire;
-        self.record.would_trim_dedup_tokens = meta.would_trim_dedup_tokens;
-        self.record.would_trim_supersession_tokens = meta.would_trim_supersession_tokens;
-        self.record.would_trim_path_units = meta.would_trim_path_units;
-        self.record.would_trim_path_extractable = meta.would_trim_path_extractable;
-        self.record.would_trim_recorder_version = meta.would_trim_recorder_version;
-        self.record.would_trim_context_fraction = meta.would_trim_context_fraction;
         self.record.calib_estimated_tokens = meta.calib_estimated_tokens;
         // Counts and the decision token only -- the counters carry no
         // payload bytes, so nothing from a request body reaches the ledger.

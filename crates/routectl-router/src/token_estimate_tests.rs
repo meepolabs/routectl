@@ -5,8 +5,8 @@
 //! Each golden case pins BOTH the exact serialized request bytes and the
 //! resulting floor, so a serialization drift and an arithmetic drift fail
 //! separately. The literals are the values the floor produced before the
-//! display wrapper existed; they key persisted `calib_estimated_tokens` and
-//! `would_trim_*` evidence and must not move.
+//! display wrapper existed; they key persisted `calib_estimated_tokens`
+//! evidence and must not move.
 
 use std::sync::Arc;
 

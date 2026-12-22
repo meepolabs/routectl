@@ -310,7 +310,7 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
         path: &["trim"],
         refused_value: None,
-        replacement: "the advisory trim uses fixed defaults",
+        replacement: "nothing replaces it: the advisory trim is removed",
     },
     RetiredKey {
         path: &["usage", "enabled"],

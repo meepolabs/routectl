@@ -276,12 +276,6 @@ pub struct Router {
     /// carry-over is in the process of discarding, and every `estimate(...)`
     /// call would read an empty map.
     k_estimator: Arc<dyn crate::k_estimator::KEstimator>,
-    /// In-process session-keyed last-fingerprint store for the shadow misfire
-    /// monitor. Keyed by the same (session, provider_kind, model) triple as
-    /// `k_session_store`. Not carried over on a hot-reload: the monitor
-    /// treats the first turn after a reload as `FirstSeen`, which is the
-    /// safe default (no false misfire on a fresh fingerprint after a reload).
-    shadow_store: Arc<crate::k_estimator::ShadowStore>,
     /// In-process prefix-epoch store for the prefix-rewrite detector, keyed by
     /// the inbound session key ALONE (see `prefix_rewrite`): the question is
     /// whether the CLIENT rewrote its own bytes, which does not vary by
@@ -513,7 +507,7 @@ pub struct Router {
     /// fixed set of high-precision kinds, so <= a dozen entries -- no eviction
     /// needed) and deliberately per-process rather than per-session: a
     /// per-session set grows with sessions and would need the bounded-store
-    /// machinery `shadow_store` carries, which is disproportionate for a
+    /// machinery `prefix_epoch_store` carries, which is disproportionate for a
     /// warn-only diagnostic. Reset on a Router rebuild (re-warns once after a
     /// hot-reload), which is benign.
     volatile_prefix_warned: Mutex<HashSet<(PrefixComponent, VolatileKind)>>,
@@ -1383,34 +1377,6 @@ pub struct DispatchMeta {
     /// from this raw count). Same aggregation and `Some(0)` / `None`
     /// semantics as `reduction_strings_compressed`.
     pub reduction_bytes_saved: Option<u64>,
-    /// Non-mutating steady-state would-trim advisory: the freed-token count
-    /// `d` of the trimmer's would-cut candidate for the dispatched request.
-    /// `None` when the steady-state trimmer proposed no cut (or no target was
-    /// dispatched). The live request is NEVER mutated -- this is recording
-    /// only (see `Router::record_would_trim`).
-    pub would_trim_tokens: Option<u64>,
-    /// Non-mutating steady-state would-trim advisory: the break-even reuse
-    /// count K* the cost gate priced for the would-cut candidate. `None` when
-    /// the trimmer proposed no cut, OR the target's provider kind has no
-    /// cache rules (the freed-token count is still recorded, but no K* --
-    /// nothing to price against), OR the rules yield no finite break-even.
-    /// Recording only.
-    pub would_trim_break_even_k: Option<f64>,
-    /// Non-mutating steady-state would-trim advisory: the lower confidence
-    /// bound `k_floor` of the per-session K estimate, recorded ONLY when the
-    /// K estimator returned a `Calibrated` confidence (the only bound the
-    /// cost gate may consult to authorize a future cut). `None` for a
-    /// `Cold` / `Low` estimate (insufficient history), for a provider kind
-    /// with no cache rules (no `break_even_k` to compare against), and
-    /// when no would-cut candidate was proposed. Recording only.
-    pub would_trim_k_floor: Option<f64>,
-    /// Non-mutating shadow misfire monitor: `Some(0)` when the trimmed
-    /// cacheable prefix hash matched the prior turn for this session triple
-    /// (Stable), `Some(1)` when it differed (Misfire -- the real cut would
-    /// have broken the upstream cache), `None` for a `FirstSeen` observation,
-    /// when no session key was present, or when no would-cut candidate was
-    /// proposed. Recording only -- the dispatched bytes are NEVER mutated.
-    pub would_trim_shadow_misfire: Option<i64>,
     /// Non-mutating prefix-rewrite detector classification for this client
     /// request: `Some(0)` when the client's canonical prefix was unchanged or
     /// grew by pure append (Stable), `Some(1)` when the old region's bytes
@@ -1423,44 +1389,6 @@ pub struct DispatchMeta {
     /// once per client request above the chain loop so it adds no per-target
     /// state.
     pub prefix_epoch_event: Option<i64>,
-    /// Non-mutating near-lossless attribution: freed tokens attributed to
-    /// the dedup heuristic over the near-lossless scan window. `Some(0)` is
-    /// a measured zero (the pass ran, found no exact-byte duplicates);
-    /// `None` means the pass did not run (below the estimated-token
-    /// trigger). Independent of whether the shipped size-baseline plan
-    /// (`would_trim_tokens`) proposed a cut. Recording only.
-    pub would_trim_dedup_tokens: Option<u64>,
-    /// Non-mutating near-lossless attribution: freed tokens attributed to
-    /// the supersession heuristic over the near-lossless scan window.
-    /// `Some(0)` is a measured zero; `None` means the pass did not run
-    /// (below the estimated-token trigger). See `would_trim_dedup_tokens`.
-    /// Recording only.
-    pub would_trim_supersession_tokens: Option<u64>,
-    /// Non-mutating path-extractability count-pair: the denominator (total
-    /// path units considered). Paired with `would_trim_path_extractable` so
-    /// the extractability rate is reconstructable offline via SUM/SUM
-    /// rather than pre-averaged per row. `None` when the near-lossless pass
-    /// did not run (below trigger). Recording only.
-    pub would_trim_path_units: Option<u64>,
-    /// Non-mutating path-extractability count-pair: the numerator (path
-    /// units that were extractable). See `would_trim_path_units`. `None`
-    /// when the near-lossless pass did not run (below trigger). Recording
-    /// only.
-    pub would_trim_path_extractable: Option<u64>,
-    /// Recorder-version marker: `None` on rows written before the recorder
-    /// existed and on rows where the near-lossless pass did not run (below
-    /// the estimated-token trigger); stamped with
-    /// `NEAR_LOSSLESS_RECORDER_VERSION` by the near-lossless recorder
-    /// (`Router::record_would_trim`) on every trigger-clearing row,
-    /// regardless of whether the pass found any marks. Lets reporting
-    /// filter to non-NULL rows so aggregates never mix unstamped baseline
-    /// against recorded semantics.
-    pub would_trim_recorder_version: Option<i64>,
-    /// Non-mutating context-fraction advisory: `estimate_total_tokens /
-    /// max_context_tokens` from the resolved pricing row. `None` when the
-    /// near-lossless pass did not run (below trigger) OR the resolved
-    /// row's context window is unknown (fail-closed). Recording only.
-    pub would_trim_context_fraction: Option<f64>,
     /// Token-estimate calibration evidence: routectl's own byte-heuristic
     /// token estimate of the payload actually dispatched to the served
     /// target. Stamped for EVERY dispatched attempt, unconditionally -- no
@@ -1776,17 +1704,7 @@ impl DispatchMeta {
             reduction_strings_skipped: None,
             reduction_strings_rejected: None,
             reduction_bytes_saved: None,
-            would_trim_tokens: None,
-            would_trim_break_even_k: None,
-            would_trim_k_floor: None,
-            would_trim_shadow_misfire: None,
             prefix_epoch_event: None,
-            would_trim_dedup_tokens: None,
-            would_trim_supersession_tokens: None,
-            would_trim_path_units: None,
-            would_trim_path_extractable: None,
-            would_trim_recorder_version: None,
-            would_trim_context_fraction: None,
             calib_estimated_tokens: None,
             learned_capabilities: Vec::new(),
             capability_observations: Vec::new(),
@@ -2086,7 +2004,6 @@ impl Router {
         let k_estimator: Arc<dyn crate::k_estimator::KEstimator> = Arc::new(
             crate::k_estimator::LedgerBackedK::new(k_session_store.clone()),
         );
-        let shadow_store = Arc::new(crate::k_estimator::ShadowStore::default());
         let prefix_epoch_store = Arc::new(prefix_rewrite::PrefixRewriteStore::new());
         let calibration_store = Arc::new(crate::calibration::CalibrationStore::default());
         let quota_store = Arc::new(crate::quota::store::QuotaStore::default());
@@ -2125,7 +2042,6 @@ impl Router {
             sticky_pins: Default::default(),
             k_session_store,
             k_estimator,
-            shadow_store,
             prefix_epoch_store,
             calibration_store,
             quota_store,
@@ -3405,8 +3321,6 @@ impl LiveSampleSink {
 use chain::into_one_dispatch_target;
 #[cfg(test)]
 use class_observe::DispatchSurface;
-#[cfg(test)]
-use dispatch::would_trim_k_floor_for_meta;
 #[cfg(test)]
 use futures::stream::StreamExt;
 #[cfg(test)]

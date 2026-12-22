@@ -72,7 +72,7 @@ impl DispatchSurface {
 
     /// Whether each attempt is shaped as a message dispatch: the pairing
     /// refusal, the model-rename declaration, the prefix-epoch observation,
-    /// context reduction, auto-cache placement, the would-trim advisory, the
+    /// context reduction, auto-cache placement, the calibration estimate, the
     /// translation report and the reasoning-drop warning. A count projects
     /// the request onto a count body and takes none of them.
     pub(super) const fn shapes_message(self) -> bool {

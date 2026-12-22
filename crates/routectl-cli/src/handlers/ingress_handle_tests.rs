@@ -157,12 +157,8 @@ struct PersistedRow {
     /// (`pre_content_dispatch`) from a mid-stream cut (`mid_stream`).
     stream_stage: Option<String>,
     /// `calib_estimated_tokens`: routectl's own pre-dispatch estimate,
-    /// stamped for every attempt regardless of request size. Lets a test
-    /// read back the size the trim trigger was compared against.
+    /// stamped for every attempt regardless of request size.
     calib_estimated_tokens: Option<i64>,
-    /// `would_trim_tokens`: `None` whenever the trim advisory declined,
-    /// which a below-trigger request always does.
-    would_trim_tokens: Option<i64>,
     /// `error_class` column: the error-variant family token, `None` on success.
     error_class: Option<String>,
 }
@@ -173,7 +169,7 @@ fn read_rows(db: &routectl_usage::UsageDb) -> Vec<PersistedRow> {
         .prepare(
             "SELECT request_id, outcome, ttfb_ms, input_tokens, output_tokens, \
              attempt_count, fallback_count, provider, alias, http_status, extra, \
-             calib_estimated_tokens, would_trim_tokens, error_class FROM requests \
+             calib_estimated_tokens, error_class FROM requests \
              ORDER BY rowid",
         )
         .expect("prepare select");
@@ -201,8 +197,7 @@ fn read_rows(db: &routectl_usage::UsageDb) -> Vec<PersistedRow> {
             http_status: r.get(9)?,
             stream_stage,
             calib_estimated_tokens: r.get(11)?,
-            would_trim_tokens: r.get(12)?,
-            error_class: r.get(13)?,
+            error_class: r.get(12)?,
         })
     })
     .expect("query rows")
@@ -2896,18 +2891,13 @@ async fn record_k_sample_lands_keyed_sample_and_skips_keyless() {
 }
 
 /// Regression pin: the K-sample write is UNCONDITIONAL on a successful keyed
-/// dispatch and must NOT inherit the trim trigger. `record_would_trim`
-/// early-returns for a request at or below the trim trigger, so every
-/// `would_trim_*` advisory stays `None` on ordinary traffic -- but the K
-/// estimator's evidence comes from the post-response write path, which is
-/// deliberately outside that gate. Sliding the write behind the trigger would
-/// leave the per-session store empty for all normal-sized requests and
+/// dispatch and must NOT depend on request size. Gating the write on size
+/// would leave the per-session store empty for all normal-sized requests and
 /// silently disarm every consumer of K.
 ///
 /// Drives the real non-streaming handler (`complete_response`) end-to-end
 /// against a mock upstream, then asserts BOTH halves together from one row:
-/// the request really was sub-trigger (`would_trim_tokens` NULL while the
-/// estimate is far under the trigger) AND the served triple still holds
+/// the request really was small (its estimate is under the trigger) AND the served triple still holds
 /// exactly one sample.
 #[tokio::test]
 async fn sub_trigger_keyed_dispatch_still_lands_a_k_sample() {
@@ -2968,10 +2958,6 @@ async fn sub_trigger_keyed_dispatch_still_lands_a_k_sample() {
     assert!(
         u64::try_from(estimate).expect("estimate is non-negative") <= trigger_tokens,
         "fixture must stay below the trim trigger: {estimate} vs {trigger_tokens}",
-    );
-    assert_eq!(
-        rows[0].would_trim_tokens, None,
-        "a sub-trigger request records no trim advisory",
     );
 }
 

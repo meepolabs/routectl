@@ -10467,6 +10467,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `message_delta`) reach the usage ledger's `reasoning_tokens` column through
   a real server and mock anthropic-api upstream; a non-thinking response
   records none
+- `tests/long_tool_request_ledger_e2e.rs` -- a long tool-heavy conversation
+  through a real server and mock anthropic-api upstream (complete, stream,
+  fallback): every message arrives whole, the row's ten trim columns are NULL,
+  and the calibration, reduction, cache-decision and prefix-epoch columns hold
 - `tests/served_provider_wire_absence.rs` -- no ingress puts
   `routectl_provider` on the client body, while the ledger row still records
   the served provider

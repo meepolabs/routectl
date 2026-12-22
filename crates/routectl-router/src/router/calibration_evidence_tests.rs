@@ -1,12 +1,8 @@
 //! The token-estimate calibration numerator is stamped for EVERY dispatched
-//! attempt, not only the ones the trim advisories select for.
-//!
-//! The trim advisories decline a request below `trigger_tokens`, leaving every
-//! `would_trim_*` field `None`. The calibration estimate must land regardless:
-//! gating the evidence on request size would train a per-lane correction
-//! factor exclusively on large requests, which is exactly the population bias
-//! that makes a learned factor untrustworthy on the ordinary traffic it would
-//! then be applied to.
+//! attempt, whatever its size: gating the evidence on request size would train
+//! a per-lane correction factor on large requests only, a bias that makes a
+//! learned factor untrustworthy on the ordinary traffic it would then be
+//! applied to.
 //!
 //! The dispatch-level tests below hold the stamp to the request the provider
 //! was handed, so they pin what is stamped and not which function stamps it.
@@ -26,7 +22,7 @@ use std::sync::atomic::AtomicUsize;
 
 const UPSTREAM: &str = "claude-opus-4-8";
 
-/// A one-turn request far below any plausible trim trigger.
+/// A one-turn request holding two characters of text.
 fn tiny_req() -> ChatRequest {
     ChatRequest {
         model: UPSTREAM.into(),
@@ -48,7 +44,7 @@ fn tiny_req() -> ChatRequest {
 
 #[tokio::test]
 async fn calibration_estimate_is_stamped_below_the_trim_trigger() {
-    // Arrange: a request so small that every would-trim advisory declines.
+    // Arrange
     let (router, captured) = rig(anthropic_entry(), true, 0);
 
     // Act
@@ -59,18 +55,16 @@ async fn calibration_estimate_is_stamped_below_the_trim_trigger() {
     )
     .await;
 
-    // Assert: the trim advisories all declined while the calibration estimate
-    // still landed, carrying exactly the estimator's value for the dispatched
-    // payload.
-    assert_eq!(
-        meta.would_trim_recorder_version, None,
-        "sanity: this request is below the trim trigger",
+    // Assert
+    let received = estimate_total_tokens(&captured.lock()[0]);
+    assert!(
+        received < 100_000,
+        "sanity: the fixture must be a small request, estimates at {received}",
     );
-    assert_eq!(meta.would_trim_tokens, None);
     assert_eq!(
         meta.calib_estimated_tokens,
-        Some(estimate_total_tokens(&captured.lock()[0])),
-        "the calibration estimate must land where the trim advisories decline",
+        Some(received),
+        "the calibration estimate must land on a small request",
     );
 }
 

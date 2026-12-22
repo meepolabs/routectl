@@ -90,15 +90,6 @@ Present in the config and the commands, under development, not
 ready to use. Each needs validation against its live upstream
 before it is offered.
 
-### Token reduction, active phase
-
-The observation layer shipped in v0.10.0 (advisory dedup/
-supersession analysis + cache-hit estimator). The
-remaining planned phase is the live request-mutating cut, designed
-as adaptive self-gating (dormant where trimming is uneconomical,
-active where a workload earns it). Structural/size heuristics and
-estimator warm-start follow behind it.
-
 ## Deferred (might do, might never)
 
 - Cost- and latency-aware routing: explored and closed as an
