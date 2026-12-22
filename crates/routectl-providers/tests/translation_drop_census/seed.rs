@@ -53,7 +53,6 @@ pub const SEED_TOKEN: &str = "SEED-VERDICT:";
 /// atom, which the census derives and checks against this list.
 pub const UNNAMED_TEST_FILES: &[(&str, &str)] = &[
     (PROVIDERS, "alloc_probe.rs"),
-    (ROUTER, "alloc_probe.rs"),
     (ROUTER, "config/tests.rs"),
     (ROUTER, "probe_scheduler/test_support.rs"),
     (ROUTER, "router/tests.rs"),
