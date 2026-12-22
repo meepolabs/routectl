@@ -2905,11 +2905,11 @@ async fn sub_trigger_keyed_dispatch_still_lands_a_k_sample() {
     use routectl_router::KSessionKey;
     use std::sync::Arc;
 
-    // Arrange: an ordinary tiny request carrying a session key, so the trim
-    // trigger declines while the K write path stays eligible.
+    // Arrange: an ordinary tiny request well below the size
+    // threshold, carrying a session key, so a size-gated K write would skip it.
     let upstream = calibration_upstream().await;
     let router = Arc::new(calibration_recording_router(&upstream.uri()).await);
-    let trigger_tokens = routectl_router::SteadyStateTrimParams::default().trigger_tokens;
+    let trigger_tokens: u64 = 100_000;
     let rig = CaptureRig::new().await;
     let mut req = sample_request("a", false);
     req.routectl_internal.inbound_session_key = Some("sess-sub-trigger".to_string());
@@ -2957,7 +2957,7 @@ async fn sub_trigger_keyed_dispatch_still_lands_a_k_sample() {
         .expect("the pre-dispatch estimate is stamped for every attempt");
     assert!(
         u64::try_from(estimate).expect("estimate is non-negative") <= trigger_tokens,
-        "fixture must stay below the trim trigger: {estimate} vs {trigger_tokens}",
+        "fixture must stay below the size threshold: {estimate} vs {trigger_tokens}",
     );
 }
 

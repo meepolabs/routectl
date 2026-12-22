@@ -34,8 +34,8 @@ use super::{Confidence, EstimateSource, KEstimate, KEstimator, KQuery};
 
 /// One-sided normal quantile for the Wilson bound. `~1.645` is the ~95%
 /// one-sided level. HARNESS-TUNABLE: this is the single dial the calibration
-/// harness turns to trade authorized cuts against the coverage safety gate;
-/// raising it widens the interval (fewer, safer cuts), lowering it narrows it.
+/// harness turns to trade a higher floor against coverage; raising it widens
+/// the interval (a lower floor), lowering it narrows it.
 const Z_WILSON: f64 = 1.645;
 
 /// Upper clamp on the per-turn continuation probability fed to `E[K]`. A
@@ -46,8 +46,8 @@ const Z_WILSON: f64 = 1.645;
 const P_CLAMP: f64 = 0.99;
 
 /// Minimum number of observed TRIALS (samples) before an estimate is
-/// `Calibrated` (the floor may then gate a cut). Below this the estimate
-/// stays advisory-only and the floor is forced to 0.
+/// `Calibrated` (its floor may then be acted on). Below this the floor
+/// is forced to 0.
 ///
 /// PROVISIONAL: carried at 8 from v1's `CALIBRATED_MIN_RUNS`, to be re-picked
 /// from the first per-turn calibration run against real ledger data. 8
@@ -137,9 +137,9 @@ const fn cold_default() -> KEstimate {
 ///   [`expected_k`] is monotone non-decreasing, `k_floor <= k_point <=
 ///   k_ceiling` always holds.
 /// - `successes == 0` collapses `p_lcb` to 0, so the floor is 0 (fail-closed
-///   KEEP: an all-miss window never authorizes a cut).
+///   KEEP: an all-miss window promises no reuse).
 /// - `n < CALIBRATED_MIN_TRIALS` -> `Low`, and `k_floor` is force-clamped to
-///   0 (a thin sample must never gate a cut). `n >= CALIBRATED_MIN_TRIALS` ->
+///   0 (a thin sample is never acted on). `n >= CALIBRATED_MIN_TRIALS` ->
 ///   `Calibrated`.
 fn hazard_estimate(successes: u32, n: u32) -> (f64, f64, f64, Confidence) {
     if n == 0 {
@@ -435,7 +435,7 @@ mod tests {
         let out = est.estimate(&query(Some("s1"), Duration::from_mins(5)));
 
         // Assert: Low, and the floor is force-clamped to 0 even though every
-        // observed turn reused (a thin sample must never authorize a cut).
+        // observed turn reused (a thin sample is never acted on).
         assert_eq!(out.confidence, Confidence::Low);
         assert_eq!(out.k_floor, 0.0, "thin-sample floor must clamp to 0");
         assert!(out.k_point > 0.0, "point should reflect the observed reuse");
@@ -582,7 +582,7 @@ mod tests {
         let out = est.estimate(&query_at(Some("s1"), ttl_5m(), now));
 
         // Assert: Low, not Calibrated, and the floor is force-clamped to 0 --
-        // a thin post-filter window authorizes no cut and gates nothing.
+        // a thin post-filter window is never acted on.
         assert_eq!(
             out.confidence,
             Confidence::Low,

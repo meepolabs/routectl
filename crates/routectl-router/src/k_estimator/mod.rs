@@ -1,25 +1,21 @@
-//! Per-session cache-reuse tracker for the cost gate's advisory output.
+//! Per-session cache-reuse tracker.
 //!
 //! Exposes a `KEstimator` trait that, given a (session, provider_kind, model)
 //! triple, returns a confidence-bracketed estimate of how many times a
-//! freshly-written cache prefix will be re-read before it ages out. The
-//! advisory steady-state trimmer consults this to price its would-cut
-//! candidates: a low-confidence cold estimate must stay advisory-only, while
-//! a calibrated estimate can in the future gate a live trim.
+//! freshly-written cache prefix will be re-read before it ages out. Only
+//! a calibrated estimate is evidence to act on; a cold or thinly sampled one
+//! is not.
 //!
-//! This module ships the contract (trait, types, session-keyed store) plus
-//! its carry-over discipline. A default implementation that reads the live
-//! usage ledger, and the dispatch helper that consults it, land in additive
-//! follow-up work; until then nothing in the router calls into here.
+//! This module holds the contract (trait and types). `store` keeps the
+//! session-keyed samples, `default_impl` estimates from them, and `rebuild`
+//! refills them from ledger rows.
 
 pub mod default_impl;
 pub mod rebuild;
-pub mod shadow;
 pub mod store;
 
 pub use default_impl::LedgerBackedK;
 pub use rebuild::{LedgerReader, LedgerSampleRow, rebuild_into};
-pub use shadow::{ShadowOutcome, ShadowStore};
 pub use store::{K_SESSION_CAPACITY, KSessionKey, KSessionStore, KSessionWindow, Sample};
 
 use std::time::{Duration, SystemTime};
@@ -47,7 +43,7 @@ pub struct KQuery<'a> {
     /// Served model nickname -- the operator-facing label, not the upstream
     /// wire id.
     pub model: &'a str,
-    /// Configured TTL of the cache prefix the trimmer is pricing. Also bounds
+    /// Configured TTL of the cache prefix being priced. Also bounds
     /// the age of the samples an estimate may count: evidence older than
     /// `now - ttl` predates the cache period being priced and is discarded.
     pub ttl: Duration,
@@ -59,31 +55,24 @@ pub struct KQuery<'a> {
 /// provider_kind, model) triple.
 ///
 /// Three bounds rather than a bare point estimate: the floor is the only
-/// bound the cost gate may consult to actually CUT a prefix (a misfire
-/// there is irreversible cold-miss), the point estimate is for advisory
-/// display, and the ceiling reserves headroom for an upcoming
-/// misfire-envelope check.
+/// bound a caller may act on; the point estimate and the ceiling are
+/// informational.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct KEstimate {
-    /// Lower confidence bound. The cost gate may consult ONLY this bound
-    /// when deciding whether to actually cut a prefix; the point and
-    /// ceiling are advisory-only.
+    /// Lower confidence bound, the only bound a caller may act on.
     pub k_floor: f64,
-    /// Best point estimate. Display only -- never gates a cut.
+    /// Best point estimate. Informational only.
     pub k_point: f64,
-    /// Upper confidence bound. Reserved for the misfire envelope check
-    /// that lands with the live-cut wiring; advisory-only until then.
+    /// Upper confidence bound. Informational only.
     pub k_ceiling: f64,
     /// Number of live samples that fed the estimate. Zero for a cold
     /// default.
     pub samples: u32,
-    /// Confidence class. The cost gate refuses to cut on anything below
-    /// `Calibrated`.
+    /// Confidence class. Only `Calibrated` may be acted on.
     pub confidence: Confidence,
-    /// Provenance: where the numbers came from. Surfaced in advisory
-    /// columns so an operator reading the ledger can tell a learned
-    /// estimate from a cold default at a glance.
+    /// Provenance: where the numbers came from, telling a learned
+    /// estimate from a cold default.
     pub source: EstimateSource,
 }
 
@@ -98,11 +87,10 @@ pub enum Confidence {
     /// No samples observed for this triple. The floor is a hard 0; the
     /// point and ceiling fall back to a conservative default.
     Cold,
-    /// Some samples, but below the calibration threshold. Advisory display
-    /// only; the cost gate must not cut.
+    /// Some samples, but below the calibration threshold. Must not be
+    /// acted on.
     Low,
-    /// Enough samples to set a defensible floor. The cost gate may consult
-    /// the floor to authorize a cut.
+    /// Enough samples to set a defensible floor that a caller may act on.
     Calibrated,
 }
 

@@ -1,10 +1,8 @@
 //! Session-keyed prefix-epoch store for the prefix-rewrite detector.
 //!
-//! Mirrors the `ShadowStore` shape (bounded LRU map behind a
-//! `parking_lot::Mutex`) but is its OWN type with its own entry: the shadow
-//! monitor tracks one fingerprint of the TRIMMED cacheable front, this store
-//! tracks `(prefix_len, fingerprint)` of the RAW canonical prefix plus an
-//! epoch and a compaction count.
+//! A bounded LRU map behind a `parking_lot::Mutex`. Each entry holds
+//! `(prefix_len, fingerprint)` of the raw canonical prefix plus an epoch and
+//! a compaction count.
 //!
 //! Keyed by the inbound session key ALONE, not the
 //! (session, provider_kind, model) triple: the question is whether the CLIENT
@@ -14,8 +12,7 @@
 //! The observed object is the raw canonical prefix -- system + tools +
 //! `messages[0..len-1]` -- fingerprinted FNV-1a before any strip, reduction,
 //! or injection. Excluding the newest turn is mandatory: it grows on every
-//! turn by construction, so including it would report a rewrite every time
-//! (same reason `context_trim::trimmed_prefix_fingerprint` excludes the tail).
+//! turn by construction, so including it would report a rewrite every time.
 //! Cache markers (`cache_control` on tools, system blocks, content parts and
 //! the blocks inside a tool result) are left out of the fingerprint: a client
 //! moving its breakpoint between turns has not rewritten its history.
@@ -61,8 +58,7 @@ const PREFIX_REWRITE_CAPACITY: usize = 4096;
 
 /// Classification of one observed turn against the stored baseline.
 ///
-/// The discriminant values are the wire contract for the usage column and
-/// mirror the `would_trim_shadow_misfire` advisory encoding.
+/// The discriminant values are the wire contract for the usage column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EpochEvent {
     /// The prefix is unchanged, or grew by pure append with the old region

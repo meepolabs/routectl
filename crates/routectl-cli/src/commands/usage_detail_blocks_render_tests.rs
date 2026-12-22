@@ -5,8 +5,8 @@
 // scope. All imports come from the enclosing `usage_tests.rs`; do not add
 // `use` lines here.
 
-/// The advisory trim and shadow columns: recorded, and printed by no
-/// `--detail` block.
+/// The advisory trim and shadow columns: filled by earlier releases, and
+/// printed by no `--detail` block.
 const UNREPORTED_COLUMNS: [&str; 10] = [
     "would_trim_tokens",
     "would_trim_break_even_k",

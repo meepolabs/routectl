@@ -39,7 +39,6 @@ pub(crate) mod config_error;
 pub(crate) mod config_locate;
 pub(crate) mod config_path;
 pub(crate) mod config_write;
-pub(crate) mod context_trim;
 #[cfg(test)]
 pub(crate) mod cookie_jar_test_support;
 pub(crate) mod cost_gate;
@@ -131,11 +130,6 @@ pub use config_locate::locate_dotted_path;
 pub use config_path::{PathError, PathShape, validate_config_path};
 pub use config_write::{ConfigCreateError, write_config_new};
 pub use config_write::{ConfigWriteError, EditOutcome, EditResult, edit_config_toml};
-pub use context_trim::{
-    ElisionMark, NearLosslessMarks, SteadyStateTrimParams, SteadyStateTrimPlan,
-    collect_near_lossless_marks, near_lossless_candidate, propose_steady_state_trim,
-    trimmed_prefix_fingerprint,
-};
 pub use cost_gate::{
     CacheRules, GateDecision, KeepReason, PrefixReductionCandidate, break_even_k, cache_rules,
     evaluate,
@@ -166,7 +160,7 @@ pub use glob::{AliasPattern, PrefixIndex};
 pub use k_estimator::{
     Confidence, EstimateSource, K_SESSION_CAPACITY, KEstimate, KEstimator, KQuery, KSessionKey,
     KSessionStore, KSessionWindow, LedgerBackedK, LedgerReader, LedgerSampleRow, Sample,
-    ShadowOutcome, ShadowStore, rebuild_into,
+    rebuild_into,
 };
 pub use learned_capability::{
     BoundaryCut, BoundaryReceipt, BoundarySettlement, GenerationOutcome, LearnKey,

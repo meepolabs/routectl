@@ -68,7 +68,7 @@ const fn meter_tokens_from_bytes(bytes: u64) -> u64 {
 
 /// Serialized JSON byte length of any serializable value. A serialize failure
 /// (not expected for canonical types) contributes 0 rather than panicking.
-pub fn serialized_len<T: serde::Serialize>(value: &T) -> u64 {
+fn serialized_len<T: serde::Serialize>(value: &T) -> u64 {
     serde_json::to_string(value).map_or(0, |s| s.len() as u64)
 }
 
