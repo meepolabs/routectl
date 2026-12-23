@@ -24,6 +24,20 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **The usage database moves to schema 24, and its upgrade is safer.** Schema 24 changes only an index, so that
+  one index serves the usage reports split by credential source; no column, row or answer changes.
+  - Stop every other routectl that uses the database before the first start. While another process has it
+    open, the new one waits up to 60 seconds and then does not upgrade. The other process keeps recording.
+  - The first start answers no request until the upgrade has ended. We saw up to about 80 seconds with 3
+    million requests on a fast computer; a slow disk takes longer.
+  - routectl copies the database first and checks for room: 1.5 times its size, plus 17 MB, beside it. We saw
+    the copy and the upgrade use about 1.3 times its size.
+  - If the upgrade is refused or fails, routectl keeps serving but records no usage until a later start
+    succeeds. One ERROR line names the cause and what to do. Each start tries once.
+  - Failed attempts no longer remove older copies. Copies are cleaned up only after an upgrade has finished,
+    and a new copy never replaces an existing one.
+  - Version 0.10.0 cannot open the upgraded database. To go back, restore the copy made before the upgrade;
+    usage recorded since then is lost. See "Restoring the usage database" in `docs/CONFIGURATION.md`.
 - **"Served by fallback" counts only requests that succeeded.** The figure on the dashboard's Now tab, and
   `fallback_served` in `/status/query`, used to count every request recorded at a later entry of its chain,
   including those that failed, were cancelled or whose client left. They now count a request only when a

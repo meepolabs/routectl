@@ -2891,6 +2891,7 @@ name = "routectl-usage"
 version = "0.10.0"
 dependencies = [
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -2899,6 +2900,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-test",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

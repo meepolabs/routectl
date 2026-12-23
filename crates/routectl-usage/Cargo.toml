@@ -37,6 +37,14 @@ tokio = { workspace = true, features = ["sync"] }
 rusqlite = { version = "0.41", features = ["backup", "bundled", "fallible_uint", "hooks"] }
 time.workspace = true
 
+# The free room on the ledger's disk, which the standard library does not
+# report. Both versions were already resolved in the dependency graph.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 tempfile = "3"
 # Tests drive `try_send` from an async context and need a runtime; the

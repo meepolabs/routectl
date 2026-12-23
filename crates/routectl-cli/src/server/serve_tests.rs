@@ -1232,7 +1232,7 @@ fn sample_usage_record(request_id: &str) -> routectl_usage::UsageRecord {
 }
 
 /// The capability warm needs the writer's `UsageHandle` to enqueue its
-/// fail-closed boot tombstone, so `build_usage_writer` must run strictly
+/// fail-closed boot tombstone, so `start_usage_writer` must run strictly
 /// before `warm_capability_registry_from_ledger` in the boot sequence. This
 /// pins that ordering structurally against the source text -- a reorder that
 /// moved the warm ahead of the writer would compile (the warm only borrows
@@ -1241,21 +1241,21 @@ fn sample_usage_record(request_id: &str) -> routectl_usage::UsageRecord {
 fn the_usage_writer_starts_before_the_capability_warm() {
     let src = include_str!("serve.rs");
     let writer_at = src
-        .find("build_usage_writer(&config)")
-        .expect("build_usage_writer call present");
+        .find("start_usage_writer(&config")
+        .expect("start_usage_writer call present");
     let warm_at = src
         .find("warm_capability_registry_from_ledger(")
         .expect("warm_capability_registry_from_ledger call present");
     assert!(
         writer_at < warm_at,
-        "build_usage_writer must run before warm_capability_registry_from_ledger"
+        "start_usage_writer must run before warm_capability_registry_from_ledger"
     );
 }
 
-/// The calibration warm migrates the ledger itself, so it must finish before
-/// the usage writer opens the same file on its own thread. The two orders
-/// differ only in a race between those opens, which no assertion on a booted
-/// daemon can settle, so this pins the call order in the source text.
+/// The calibration warm must finish before the usage writer starts its one-time
+/// steps and prunes on the same file. The two orders differ only in a race,
+/// which no assertion on a booted daemon can settle, so this pins the call order
+/// in the source text.
 #[test]
 fn the_calibration_warm_runs_before_the_usage_writer_starts() {
     let src = without_comments(include_str!("serve.rs"));
@@ -1263,11 +1263,11 @@ fn the_calibration_warm_runs_before_the_usage_writer_starts() {
         .find("warm_calibration_from_ledger(")
         .expect("warm_calibration_from_ledger call present");
     let writer_at = src
-        .find("build_usage_writer(&config)")
-        .expect("build_usage_writer call present");
+        .find("start_usage_writer(&config")
+        .expect("start_usage_writer call present");
     assert!(
         warm_at < writer_at,
-        "warm_calibration_from_ledger must run before build_usage_writer"
+        "warm_calibration_from_ledger must run before start_usage_writer"
     );
 }
 

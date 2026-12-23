@@ -430,9 +430,11 @@ async fn the_v0_10_0_insert_lands_every_value_on_a_cleared_ledger_and_an_upgrade
     let inserted = conn
         .execute(V0_10_0_INSERT_SQL, rusqlite::params_from_iter(&values))
         .expect("the v0.10.0 insert succeeds");
+    drop(conn);
     let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
     drop(handle);
     writer.shutdown();
+    let conn = Connection::open(&path).expect("reopen");
 
     // Assert: every value is still there, the would_trim ones included.
     assert_eq!(inserted, 1);

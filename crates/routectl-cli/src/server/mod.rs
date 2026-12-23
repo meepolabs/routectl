@@ -40,7 +40,6 @@ pub mod secrets;
 mod serve;
 pub mod status_gate;
 pub(crate) mod usage_poll;
-mod warm_open;
 
 pub(crate) use config_load::parse_config_only;
 pub use config_load::{LoadedConfig, load_effective_config, load_effective_config_unvalidated};

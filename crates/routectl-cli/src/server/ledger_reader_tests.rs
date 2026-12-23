@@ -305,6 +305,20 @@ fn open_error_class_is_path_free_for_every_variant() {
             dir: "/secret/dir".into(),
             source: std::io::Error::other("x"),
         }),
+        open_error_class(&OpenError::InUse {
+            path: "/secret/usage.db".into(),
+            waited: std::time::Duration::ZERO,
+        }),
+        open_error_class(&OpenError::NoRoomForCopy {
+            dir: "/secret/dir".into(),
+            needed: 1,
+            available: None,
+        }),
+        open_error_class(&OpenError::NoRoomForBuild {
+            dir: "/secret/dir".into(),
+            needed: 1,
+            available: None,
+        }),
     ];
     for token in cases {
         assert!(

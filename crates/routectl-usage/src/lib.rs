@@ -16,6 +16,7 @@ mod capability_batch;
 mod capability_event;
 mod cost;
 mod db;
+mod free_room;
 mod handle;
 mod ledger_gap;
 #[cfg(test)]
@@ -30,6 +31,7 @@ mod query;
 mod record;
 mod retention;
 mod speculative_clear;
+mod upgrade;
 mod writer;
 
 // The acknowledged single capability-event write. `CapabilityEventReceipt` is
@@ -79,6 +81,7 @@ pub use record::{
     PREFIX_EPOCH_STABLE, ParseHarnessError, ParseOperationError, ParseOutcomeError, UsageRecord,
 };
 pub use schema::SCHEMA_VERSION;
+pub use upgrade::UPGRADE_WAIT;
 pub use writer::CapabilityEventWrite;
 #[doc(hidden)]
 pub use writer::WriterMessage;

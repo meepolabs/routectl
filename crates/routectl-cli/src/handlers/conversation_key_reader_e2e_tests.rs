@@ -227,8 +227,10 @@ async fn a_rebuild_restores_the_cohorts_the_live_store_recorded() {
         let rebuilt = usage_echo_router();
 
         // Act
-        let summary =
-            crate::server::calibration_rebuild::warm_calibration_from_ledger(&rig.ledger, &rebuilt);
+        let summary = crate::server::calibration_rebuild::warm_calibration_from_ledger(
+            &routectl_usage::open(&rig.ledger),
+            &rebuilt,
+        );
 
         // Assert
         assert_eq!(summary.accepted, 9, "control: salted={salted}");

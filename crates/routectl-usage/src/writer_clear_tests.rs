@@ -194,7 +194,7 @@ fn an_injected_full_disk_warns_once_and_the_same_writer_recovers() {
     // Arrange: only the marker needs a page the file cannot have.
     let ledger = ledgers::current();
     let counters = Arc::new(UsageCounters::default());
-    let mut state = WriterState::open(ledger.path.clone(), &counters);
+    let mut state = WriterState::over(crate::db::open(&ledger.path), &counters);
     let conn = state.conn.as_ref().expect("connection");
     leave_no_page_for_the_marker(conn);
     let before = kept(conn);
@@ -235,7 +235,7 @@ fn a_connection_in_the_way_is_no_failure_and_the_writer_keeps_recording() {
     // Arrange: a reader whose snapshot holds the log, with rows on both sides.
     let ledger = ledgers::current();
     let counters = Arc::new(UsageCounters::default());
-    let mut state = WriterState::open(ledger.path.clone(), &counters);
+    let mut state = WriterState::over(crate::db::open(&ledger.path), &counters);
     state.persist(&usage_row("before-1"), &counters);
     let reader = separate_reader(&ledger.path);
     reader
@@ -274,7 +274,10 @@ fn a_connection_in_the_way_is_no_failure_and_the_writer_keeps_recording() {
 fn a_clear_logs_its_count_once() {
     // Arrange
     let ledger = ledgers::current();
-    let mut state = WriterState::open(ledger.path.clone(), &Arc::new(UsageCounters::default()));
+    let mut state = WriterState::over(
+        crate::db::open(&ledger.path),
+        &Arc::new(UsageCounters::default()),
+    );
 
     // Act
     run_to_its_end(&mut state);
@@ -317,7 +320,12 @@ fn a_stop_with_rows_waiting_records_them_all_and_runs_no_unit() {
     drop(sender);
 
     // Act
-    run_writer(ledger.path.clone(), 0, receiver, Arc::clone(&counters));
+    run_writer(
+        crate::db::open(&ledger.path),
+        0,
+        receiver,
+        Arc::clone(&counters),
+    );
 
     // Assert
     assert_eq!(recorded(&ledger.path, "waiting-"), 50);
@@ -379,7 +387,7 @@ const PER_TURN: usize = 5;
 
 fn start_parked(ledger: &Ledger, mut receiver: mpsc::Receiver<WriterMessage>) -> Parked {
     let counters = Arc::new(UsageCounters::default());
-    let mut state = WriterState::open(ledger.path.clone(), &counters);
+    let mut state = WriterState::over(crate::db::open(&ledger.path), &counters);
     let (at_row, parked) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let ran = Ran::default();
@@ -481,7 +489,7 @@ fn a_connection_the_clear_could_not_restore_is_no_longer_used() {
     // Arrange
     let ledger = ledgers::current();
     let counters = Arc::new(UsageCounters::default());
-    let mut state = WriterState::open(ledger.path.clone(), &counters);
+    let mut state = WriterState::over(crate::db::open(&ledger.path), &counters);
     let pending = state.pending_clear().expect("pending");
     let conn = state.conn.as_mut().expect("connection");
     conn.execute_batch("BEGIN").expect("begin");
@@ -511,7 +519,7 @@ fn a_stop_while_a_failed_unit_cleans_up_still_records_every_queued_row() {
     // closes the queue as a stop would, and is refused, so the clean-up follows.
     let ledger = ledgers::current();
     let counters = Arc::new(UsageCounters::default());
-    let mut state = WriterState::open(ledger.path.clone(), &counters);
+    let mut state = WriterState::over(crate::db::open(&ledger.path), &counters);
     state.persist(&usage_row("before-1"), &counters);
     let reader = separate_reader(&ledger.path);
     reader

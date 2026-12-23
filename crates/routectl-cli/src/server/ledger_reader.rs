@@ -105,6 +105,9 @@ pub(crate) const fn open_error_class(err: &OpenError) -> &'static str {
         OpenError::NotWal { .. } => "not_wal",
         OpenError::NoData { .. } => "expected",
         OpenError::CopyAside { .. } => "copy_aside",
+        OpenError::InUse { .. } => "in_use",
+        OpenError::NoRoomForCopy { .. } => "no_room_for_copy",
+        OpenError::NoRoomForBuild { .. } => "no_room_for_build",
     }
 }
 

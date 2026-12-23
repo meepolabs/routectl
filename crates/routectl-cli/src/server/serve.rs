@@ -15,7 +15,8 @@ use routectl_auth::{MemoryStore, SecretRef, SecretRefProblem, SecretStore};
 use routectl_core::{Error, Result};
 use routectl_router::{ActivationState, Config};
 use routectl_usage::{
-    CHANNEL_CAPACITY, QueueAtDeadline, ShutdownOutcome, UsageHandle, UsageWriter,
+    CHANNEL_CAPACITY, OpenError, QueueAtDeadline, ShutdownOutcome, UsageDb, UsageHandle,
+    UsageWriter,
 };
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -363,24 +364,32 @@ async fn serve_inner(
         )));
     }
 
+    // The one writable open of this start, which also upgrades the schema. It can
+    // wait a minute for another process and then copy and rebuild for longer, so
+    // it runs once and its outcome, a failure included, is final until the next
+    // start. Nothing below opens the ledger for writing again.
+    let opened_ledger = {
+        let db_path = config.usage.db_path.clone();
+        tokio::task::spawn_blocking(move || routectl_usage::open(db_path))
+            .await
+            .map_err(|e| Error::Internal(format!("usage db open task failed: {e}")))?
+    };
+
     // One-shot warm of the per-lane token-estimate correction from the usage
     // ledger, on the owned `router` BEFORE it is wrapped in the ArcSwap and
     // bootstrap-only -- NOT on hot-reload, where `carry_over_calibration_from`
     // preserves the live store (re-warming there would clobber fresher live
-    // samples with older evidence). Runs the migrating open itself, because
-    // the evidence columns exist only after the newest migration and a
-    // read-only open rejects an older schema outright; ordering this before
-    // the writer means the migration contends with nothing.
-    calibration_rebuild::warm_calibration_from_ledger(&config.usage.db_path, &router);
+    // samples with older evidence).
+    calibration_rebuild::warm_calibration_from_ledger(&opened_ledger, &router);
 
     // Start the usage writer BEFORE the capability warm and before building
-    // AppState. The writer opens the DB once here and owns it for the
-    // daemon's lifetime; the returned `UsageHandle` is what the boot
+    // AppState. The writer owns the opened DB for the daemon's lifetime, or
+    // reports why it did not open; the returned `UsageHandle` is what the boot
     // capability warm enqueues its fail-closed tombstone through, then it
     // goes onto AppState (outside the ArcSwap, so a Router hot-swap never
     // disturbs it) while the owning `UsageWriter` stays in this scope as the
     // shutdown handle.
-    let (usage_handle, usage_writer) = build_usage_writer(&config);
+    let (usage_handle, usage_writer) = start_usage_writer(&config, opened_ledger);
 
     // One-shot warm of the learned-capability registry from the usage ledger,
     // on the owned `router` BEFORE it is wrapped in the ArcSwap and
@@ -765,15 +774,19 @@ fn mitm_listener_config(
     )
 }
 
-/// Construct the usage writer from `config.usage`. Construction never
-/// hard-fails (a DB open error degrades the writer to a no-op drain loop
-/// internally).
+/// Start the usage writer over the outcome of this start's ledger open.
+/// Never hard-fails: after a failed open the writer is a no-op drain loop.
+fn start_usage_writer(
+    config: &Config,
+    opened: std::result::Result<UsageDb, OpenError>,
+) -> (UsageHandle, UsageWriter) {
+    UsageWriter::start_opened(opened, CHANNEL_CAPACITY, config.usage.retention_days)
+}
+
+/// A writer over a ledger opened here, for tests that boot no daemon.
+#[cfg(test)]
 pub(super) fn build_usage_writer(config: &Config) -> (UsageHandle, UsageWriter) {
-    UsageWriter::start(
-        config.usage.db_path.clone(),
-        CHANNEL_CAPACITY,
-        config.usage.retention_days,
-    )
+    start_usage_writer(config, routectl_usage::open(&config.usage.db_path))
 }
 
 /// How long shutdown waits for in-flight purge settlements.

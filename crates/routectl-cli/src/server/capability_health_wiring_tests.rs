@@ -381,7 +381,7 @@ fn the_boot_installs_the_health_read_only_after_the_usage_writer_exists() {
     // it.
     let src = include_str!("serve.rs");
     let writer_at = src
-        .find("build_usage_writer(&config)")
+        .find("start_usage_writer(&config")
         .expect("the boot must start the usage writer");
     let install_at = src
         .find("install_capability_health(")

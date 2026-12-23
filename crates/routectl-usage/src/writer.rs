@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 
 use crate::cache_writes::cache_write_columns;
 use crate::capability_event::{CapabilityEvent, insert_capability_event};
-use crate::db::{self, UsageDb};
+use crate::db::{self, OpenError, UsageDb};
 use crate::handle::{UsageCounters, UsageHandle};
 use crate::ledger_gap::GapTracker;
 use crate::record::UsageRecord;
@@ -230,7 +230,7 @@ impl UsageWriter {
         let join = std::thread::Builder::new()
             .name("routectl-usage-writer".to_string())
             .spawn(move || {
-                run_writer(db_path, retention_days, rx, thread_counters);
+                run_writer(db::open(&db_path), retention_days, rx, thread_counters);
                 let _ = done_tx.send(());
             })
             .expect("a test fixture must be able to spawn the writer thread");
@@ -255,6 +255,27 @@ impl UsageWriter {
     /// returns the `Clone` [`UsageHandle`] for callers plus this shutdown
     /// handle.
     pub fn start(db_path: PathBuf, capacity: usize, retention_days: u32) -> (UsageHandle, Self) {
+        Self::spawn(move || db::open(&db_path), capacity, retention_days)
+    }
+
+    /// Start the writer subsystem over an open that already ran.
+    ///
+    /// Like [`Self::start`], except that a failed open is final: the writer
+    /// reports it and drops records, and never opens the ledger itself.
+    pub fn start_opened(
+        opened: Result<UsageDb, OpenError>,
+        capacity: usize,
+        retention_days: u32,
+    ) -> (UsageHandle, Self) {
+        Self::spawn(move || opened, capacity, retention_days)
+    }
+
+    /// Spawn the consumer thread; `open` runs on it.
+    fn spawn(
+        open: impl FnOnce() -> Result<UsageDb, OpenError> + Send + 'static,
+        capacity: usize,
+        retention_days: u32,
+    ) -> (UsageHandle, Self) {
         let counters = Arc::new(UsageCounters::default());
         let (tx, rx) = mpsc::channel::<WriterMessage>(capacity.max(1));
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -263,7 +284,7 @@ impl UsageWriter {
         let spawn_result = std::thread::Builder::new()
             .name("routectl-usage-writer".to_string())
             .spawn(move || {
-                run_writer(db_path, retention_days, rx, thread_counters);
+                run_writer(open(), retention_days, rx, thread_counters);
                 let _ = done_tx.send(());
             });
 
@@ -496,16 +517,16 @@ fn report_prune(
     }
 }
 
-/// Consumer-thread entry point: open the DB (or degrade), prune once, then
+/// Consumer-thread entry point: take the opened DB (or degrade), prune once, then
 /// handle messages until all senders are gone. The one-time clear, while it is
 /// pending, runs between messages; see [`drain`].
 fn run_writer(
-    db_path: PathBuf,
+    opened: Result<UsageDb, OpenError>,
     retention_days: u32,
     mut rx: mpsc::Receiver<WriterMessage>,
     counters: Arc<UsageCounters>,
 ) {
-    let mut state = WriterState::open(db_path, &counters);
+    let mut state = WriterState::over(opened, &counters);
     state.prune_once(retention_days, &counters);
     let clear = state.pending_clear();
     drain(&mut state, clear, &mut rx, &counters);
@@ -794,11 +815,11 @@ fn receive_until(
 }
 
 impl WriterState {
-    /// Open the DB, degrading to a no-connection drain loop on failure.
+    /// Take the opened DB, degrading to a no-connection drain loop on failure.
     /// A failed open is logged once and counted; the thread keeps running
     /// so callers are never affected.
-    fn open(db_path: PathBuf, counters: &Arc<UsageCounters>) -> Self {
-        match db::open(&db_path) {
+    fn over(opened: Result<UsageDb, OpenError>, counters: &Arc<UsageCounters>) -> Self {
+        match opened {
             Ok(db) => {
                 let conn = UsageDb::into_conn(db);
                 purge_legacy_capability_rows(&conn);

@@ -4,6 +4,7 @@
 
 use crate::server::test_support::drain_usage_writer_strict;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use routectl_auth::{MemoryStore, SecretStore};
@@ -155,7 +156,7 @@ async fn a_restart_recovers_the_factor_the_previous_process_had_learned() {
     let router = router_with_one_lane(&tmp).await;
 
     // Act
-    let summary = warm_calibration_from_ledger(&path, &router);
+    let summary = warm_calibration_from_ledger(&open(&path), &router);
 
     // Assert: every seeded row was admitted and the lane came back
     // calibrated. The exact factor the same evidence reduces to is pinned in
@@ -186,7 +187,7 @@ async fn the_warm_admits_rows_by_served_upstream_whatever_nickname_recorded_them
     let router = router_with_one_lane(&tmp).await;
 
     // Act
-    let summary = warm_calibration_from_ledger(&path, &router);
+    let summary = warm_calibration_from_ledger(&open(&path), &router);
 
     // Assert
     assert_eq!(summary.rows_loaded, 18);
@@ -250,7 +251,7 @@ async fn rebuild_rejects_exactly_what_live_admission_rejects() {
     let router = router_with_one_lane(&tmp).await;
 
     // Act
-    let summary = warm_calibration_from_ledger(&path, &router);
+    let summary = warm_calibration_from_ledger(&open(&path), &router);
 
     // Assert: all twelve rows are in the ledger, and only the nine
     // admissible ones are handed to the store at all -- the three the live
@@ -267,7 +268,7 @@ async fn rebuild_rejects_exactly_what_live_admission_rejects() {
 
 #[tokio::test]
 async fn an_unreadable_ledger_leaves_every_lane_uncorrected() {
-    // Arrange: a non-DB file at the path. The migrating open fails on it, so
+    // Arrange: a non-DB file at the path. The open fails on it, so
     // the rebuild never runs a query.
     let (_dir, path) = temp_db_path();
     std::fs::write(&path, b"this is not a sqlite database").expect("write junk");
@@ -275,7 +276,7 @@ async fn an_unreadable_ledger_leaves_every_lane_uncorrected() {
     let router = router_with_one_lane(&tmp).await;
 
     // Act
-    let summary = warm_calibration_from_ledger(&path, &router);
+    let summary = warm_calibration_from_ledger(&open(&path), &router);
 
     // Assert: not one row read, so not one factor produced -- a partial read
     // must never become a correction.
@@ -284,7 +285,7 @@ async fn an_unreadable_ledger_leaves_every_lane_uncorrected() {
 
 #[tokio::test]
 async fn an_absent_ledger_warms_nothing_and_does_not_warn() {
-    // A missing DB is the cold start, not a failure: the migrating open
+    // A missing DB is the cold start, not a failure: the open
     // creates it empty and the query finds no rows.
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("absent.db");
@@ -293,7 +294,7 @@ async fn an_absent_ledger_warms_nothing_and_does_not_warn() {
 
     let mut summary = CalibrationRebuildSummary::default();
     let events = routectl_testkit::capture_events(|| {
-        summary = warm_calibration_from_ledger(&path, &router);
+        summary = warm_calibration_from_ledger(&open(&path), &router);
     });
 
     assert_eq!(summary.rows_loaded, 0);
@@ -332,7 +333,7 @@ async fn evidence_older_than_the_age_bound_does_not_come_back_calibrated() {
     let router = router_with_one_lane(&tmp).await;
 
     // Act
-    let summary = warm_calibration_from_ledger(&path, &router);
+    let summary = warm_calibration_from_ledger(&open(&path), &router);
 
     // Assert: the read window itself excludes evidence the reducer could not
     // have used, so the lane comes back uncorrected.
@@ -386,26 +387,22 @@ fn rebuild_log_notes_the_row_cap_truncation_once_at_debug() {
     assert_eq!(info.field("row_cap"), Some("5000"));
 }
 
-/// The evidence columns exist only after the newest migration, and a
-/// read-only open rejects an older schema outright -- so a warm that merely
-/// hoped the migration had already run would read nothing at all. Driving
-/// rows through the REAL writer proves the migrating open the warm performs
-/// leaves a database the writer then attaches to without re-migrating.
+/// One open serves a whole start: the warm reads through its outcome, and the
+/// writer then records over the same connection.
 #[tokio::test]
-async fn the_warm_migrates_before_reading_and_the_writer_still_attaches() {
-    // Arrange: an absent ledger, warmed FIRST (bootstrap order) so the warm
-    // itself performs the migrating open.
+async fn the_warm_and_the_writer_share_the_open_of_one_start() {
+    // Arrange: an absent ledger, opened and warmed in bootstrap order.
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("usage.db");
     let tmp = TempDir::new().expect("tempdir");
     let router = router_with_one_lane(&tmp).await;
-    let cold = warm_calibration_from_ledger(&path, &router);
+    let opened = open(&path);
+    let cold = warm_calibration_from_ledger(&opened, &router);
     assert_eq!(cold.lanes_calibrated, 0, "an empty ledger warms no lane");
 
-    // Act: start the real writer against the SAME file the warm just
-    // migrated, push one lane's evidence through it, then warm again as a
+    // Act: push one lane's evidence through the writer, then warm again as a
     // fresh boot would.
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = UsageWriter::start_opened(opened, CHANNEL_CAPACITY, 0);
     for i in 0..9 {
         handle.try_send(routectl_usage::UsageRecord {
             ts_start: now_ms(),
@@ -423,10 +420,9 @@ async fn the_warm_migrates_before_reading_and_the_writer_still_attaches() {
     drop(handle);
     drain_usage_writer_strict(writer).await;
     let restarted = router_with_one_lane(&tmp).await;
-    let summary = warm_calibration_from_ledger(&path, &restarted);
+    let summary = warm_calibration_from_ledger(&open(&path), &restarted);
 
-    // Assert: the writer persisted into the warm-migrated ledger, and the
-    // second warm read its rows back.
+    // Assert: the second warm read back what the writer persisted.
     assert_eq!(summary.accepted, 9);
     assert_eq!(summary.lanes_calibrated, 1);
 }
@@ -466,11 +462,10 @@ fn copies_before_migration(dir: &Path, previous: i64) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The first start after an upgrade: this warm alone brings the ledger to
-/// the current schema, keeps a copy of the old one, and still learns from
-/// the evidence recorded before the upgrade.
+/// The first start after an upgrade still learns from the evidence recorded
+/// before it, and keeps one copy of the old ledger.
 #[tokio::test]
-async fn the_warm_alone_upgrades_an_older_ledger_and_learns_from_its_evidence() {
+async fn the_warm_after_an_upgrade_learns_from_the_older_evidence() {
     // Arrange
     let previous = routectl_usage::SCHEMA_VERSION - 1;
     let (dir, path) = temp_db_path();
@@ -486,7 +481,7 @@ async fn the_warm_alone_upgrades_an_older_ledger_and_learns_from_its_evidence() 
     let router = router_with_one_lane(&tmp).await;
 
     // Act
-    let summary = warm_calibration_from_ledger(&path, &router);
+    let summary = warm_calibration_from_ledger(&open(&path), &router);
 
     // Assert
     assert_eq!(summary.lanes_calibrated, 1);

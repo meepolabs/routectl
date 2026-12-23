@@ -17,6 +17,7 @@ const USAGE_PRODUCTION_FILES: &[&str] = &[
     "capability_event.rs",
     "cost.rs",
     "db.rs",
+    "free_room.rs",
     "handle.rs",
     "ledger_gap.rs",
     "lib.rs",
@@ -41,6 +42,7 @@ const USAGE_PRODUCTION_FILES: &[&str] = &[
     "retention.rs",
     "schema.rs",
     "speculative_clear.rs",
+    "upgrade.rs",
     "writer.rs",
 ];
 

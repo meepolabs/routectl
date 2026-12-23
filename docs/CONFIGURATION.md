@@ -5047,24 +5047,50 @@ If `[usage] db_path` names another file, the copies carry that file's
 name, for example `ledger.sqlite.pre-v22-20261208T101500Z.bak`.
 
 routectl logs the copy's path in one INFO line, `copied usage db aside
-before upgrading it`. It keeps two copies of each database: the one it
-just made and the newest one before it. It removes older ones. A new
-database, or one already at the current version, gets no copy. The copy is
-as large as the database.
+before upgrading it`. The copy is as large as the database. A new database,
+or one already at the current version, gets no copy.
 
-If the copy cannot be made, for example because the disk is full, routectl
-does not upgrade the database. The file stays as it was, the proxy keeps
-serving requests, and usage is not recorded until the next start. The
-daemon logs `usage db open failed -- running degraded (records will be
-dropped)` at ERROR, with an error that names the directory and the cause.
-For a full disk it reads like this:
+Older copies are removed only after an upgrade has finished. routectl then
+keeps two copies of each database: the one it just made and the newest one
+before it. An attempt that fails, or is stopped, removes no finished copy, and
+the next attempt always makes a new one, so failed attempts can leave several.
+If routectl is stopped after the last step and before the removal, one copy too
+many stays until the next upgrade.
 
-```text
-usage db not upgraded: no room to copy it aside in /home/user/.config/routectl (database or disk is full); free disk space and restart
-```
+**Stop every other routectl first.** The upgrade needs the database to itself.
+While another process has it open, even idle, routectl waits up to 60 seconds,
+which is longer than a routectl that is stopping can take. The other process
+is not disturbed and keeps recording. If it still has the database open after
+that, the upgrade does not run. During the upgrade no other process can read
+or write the database.
 
-Free space, or fix the cause, then restart routectl. It tries the copy
-again on each start.
+**The first start takes longer.** routectl answers no request until the upgrade
+has ended. The upgrade to schema 24 took up to about 80 seconds in our runs with
+3 million requests (a 5.2 GB database) on a fast computer. Expect more on a slow
+disk.
+
+**It needs free disk space.** In the same runs the copy and the upgrade together
+used about 1.3 times the size of the database. routectl starts only when 1.5
+times that size, plus 17 MB, is free in the database's directory. If it cannot
+find out how much is free, it goes on; a copy that does not fit still stops the
+upgrade safely. SQLite also writes temporary files in the system's temporary
+folder, which routectl does not check first.
+
+When the upgrade does not run or does not finish, the proxy keeps serving
+requests, and usage is not recorded until a later start succeeds. The database
+stays as it was, or at the last step that finished. The daemon logs `usage db
+open failed -- running degraded (records will be dropped)` once at ERROR, with
+an error that names the cause and what to do. routectl tries once at each start.
+
+| The error contains | What to do |
+|---|---|
+| `another process still had <path> open` | Stop the other routectl, then restart this one. |
+| `no room to copy it aside in <directory>` | Free the amount the error names, then restart. |
+| `no room to build it in <directory> or in the system's temporary folder` | Free space in both, then restart. The error names the amount for the directory. |
+| `copying it aside in <directory> failed` or `usage db migration failed` | Fix the cause the error names, then restart. |
+
+To make room, you can move older `.pre-v<N>-<time>.bak` copies to another disk.
+Keep the newest one.
 
 To go back to the release you upgraded from, restore its copy. The steps
 use `usage.db`; if `[usage] db_path` names another file, use that file's
@@ -5102,8 +5128,8 @@ rm -f usage.db-wal usage.db-shm
 # install and start the previous binary
 ```
 
-Usage recorded after the upgrade is not in the copy. Starting the newer
-release again upgrades the restored file and copies it first.
+Usage recorded after the upgrade is not in the copy, so going back loses it.
+Starting the newer release again upgrades the restored file and copies it first.
 
 An older release that finds a database newer than it supports refuses to
 open it with `usage db schema version <found> is newer than supported

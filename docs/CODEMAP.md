@@ -6455,8 +6455,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   their row types `CapabilityEventRow` (rowid + all columns as `Option` per
   the nullable-by-DDL schema) and `TombstoneRow`; holds a private
   tombstone-verdict literal mirroring `capability_event.rs`
-- `src/writer.rs` -- `UsageWriter`, the single writer thread: opens the DB at
-  boot (no-op drain on failure), drains the opaque `WriterMessage` channel into
+- `src/writer.rs` -- `UsageWriter`, the single writer thread: opens the DB (`start`)
+  or takes an open that already ran (`start_opened`), a no-op drain after a
+  failed one, drains the opaque `WriterMessage` channel into
   `requests` / `capability_events` / `account_readings`, records `ledger_gaps`,
   and `shutdown` -> `ShutdownOutcome` (`TimedOut { queue: QueueAtDeadline }` is
   `Empty`, `Abandoned(n)` with n = queued writer messages plus the one in hand, or
@@ -6475,16 +6476,22 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   canonical JSON keyed by decimal seconds in numeric order; a split above the
   total is stored as reported); the writer binds only its output
 - `src/db.rs` -- `UsageDb`, `open`, `open_readonly`, `open_readonly_fastfail`,
-  `OpenError`: usage-DB connection open (writer and read-only). Before a
-  schema step on an existing ledger (1 <= version < current), `open` copies
-  it aside with the SQLite backup API to
-  `<file>.pre-v<N>-<YYYYMMDDTHHMMSSZ>.bak` (written as `.partial`, verified,
-  renamed; `COPIES_KEPT` = 2 kept, the new copy always and otherwise the
-  newest by the name's stamp);
-  a failed copy is `OpenError::CopyAside` and no step runs. A symlinked
+  `OpenError`: usage-DB connection open (writer and read-only), and the copy
+  made before a schema step: `copy_aside` writes
+  `<file>.pre-v<N>-<YYYYMMDDTHHMMSSZ>.bak` with the SQLite backup API (as
+  `.partial`, verified, renamed to a name nothing has); `prune_copies` keeps
+  `COPIES_KEPT` = 2, the new copy always and otherwise the newest by the name's
+  stamp. A symlinked
   ledger is resolved to its target for the copy and the path
   `OpenError::VersionTooNew` names. Also `restore_steps`, the restore text
   both `VersionTooNew` errors carry
+- `src/upgrade.rs` -- `open_with`, the writable open behind `open`: when a
+  schema step is due on an existing ledger it takes SQLite's exclusive lock
+  (waiting up to `UPGRADE_WAIT`), reads the version again, checks the room,
+  copies, runs the ladder, prunes, and closes that connection to give the lock
+  up. `Attempt` / `Stage` are the points its tests act at
+- `src/free_room.rs` -- `free_room(dir)`, the bytes this user can still write
+  there (`statvfs`, or `GetDiskFreeSpaceExW` on Windows), `None` when unknown
 - `src/schema.rs` -- the ledger DDL (`requests`, `capability_learn_events`,
   `capability_events`, `ledger_gaps`, `meta`) and `SCHEMA_VERSION` (23); each
   version's columns are commented in the DDL itself. The v23
@@ -6609,7 +6616,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   bounded-drain shutdown
   (`serve_with_bounded_drain` + `drain_deadline_watcher` + `DRAIN_DEADLINE`),
   MITM front-proxy spawn (`start_mitm_proxy`), and the usage-writer lifecycle
-  (`build_usage_writer` / `drain_usage_writer`; `log_usage_drain_outcome` maps the
+  (`start_usage_writer` over the start's one `routectl_usage::open` /
+  `drain_usage_writer`; `log_usage_drain_outcome` maps the
   outcome to the stop line: INFO for an empty queue, WARN with `abandoned` for
   abandoned messages, WARN "may be lost" when the count is unknown). Boot resolves the bound
   address and the listener tokens, then applies BOTH security refuses (the
@@ -6618,34 +6626,21 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   never opens, migrates, or writes the usage ledger. Only then, on the owned
   router before the `ArcSwap`, boot runs the
   calibration-lane warm (`calibration_rebuild`), and -- after
-  `build_usage_writer`, so the fail-closed boot tombstone has a `UsageHandle` to
+  `start_usage_writer`, so the fail-closed boot tombstone has a `UsageHandle` to
   enqueue through -- the learned-capability warm (`capability_rebuild` -- see
   its module doc for the writer-ordering exception). Router construction is
   delegated to `router_build`. Boot seeds the initial activation inventory and
   spawns the reload pipeline (both owned by the `reload` submodule). A
   forwarded (pure-proxy) egress is an explicit `[providers.X]` entry with
   `credential = "forwarded"` -- no zero-config synthetic-egress injection
-- `src/server/warm_open.rs` -- `migrate_before_warm(db_path, warm,
-  consequence)`, the migrating open the calibration warm
-  (`calibration_rebuild`) performs synchronously before its first query; the
-  capability warm runs after the writer starts and never migrates. The read-only
-  open a warm's query needs rejects any
-  schema version other than this binary's, so a warm sequenced after the usage
-  writer would read ZERO rows off a not-yet-migrated file -- and zero rows is
-  indistinguishable from an empty ledger, so the loss reads as health. Running
-  the guarded, idempotent ladder here leaves the writer's own later open nothing
-  to do, and nothing else holds the DB at that point in bootstrap. A failure
-  skips the warm at `debug` (the writer reports it at `error` from the surface
-  that owns the ledger's health) and never fails boot. Tests in the
-  `#[path]`-included `warm_open_tests.rs`
 - `src/server/calibration_rebuild.rs` -- bridges the leaf usage ledger to the
   router's `CalibrationLedgerReader` seam and runs the boot warm of the
   per-lane token-estimate correction. `warm_calibration_from_ledger` (called
   from `serve` on the owned router before the `ArcSwap`, bootstrap-only --
   never on hot-reload, where `carry_over_calibration_from` preserves the live
-  store) runs the shared `warm_open::migrate_before_warm` open before its first
-  query: the evidence columns exist only after the newest migration and the
-  read-only open rejects an older schema outright. Read failures return
+  store) takes the outcome of the start's one writable open and skips the warm
+  when it failed: the read-only open its query uses rejects any other schema
+  version. Read failures return
   EMPTY, never partial -- a factor reduced from a half-read slice is one the
   full evidence never supported -- and the tally is logged in one info line
   (carrying `row_cap`) with a `debug` when the row cap truncated the read
@@ -10191,6 +10186,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   holds `would_trim_*` values and again once they are cleared, each with and
   without a capability boundary to restate: serves, records every row, warms
   calibration, logs no WARN or ERROR, and drains on SIGTERM
+- `tests/usage_upgrade_start_e2e.rs` -- real-binary starts on a ledger whose
+  schema step fails: one attempt and one ERROR line per start, still serving
 - `tests/count_tokens_operator_extra_revert.rs` -- real-binary token-count
   revert: boots a hermetic child daemon whose anthropic-api provider declares
   an operator payload extra, against a wiremock upstream that refuses it, and

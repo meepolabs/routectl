@@ -20,6 +20,24 @@ const fn no_prepare(_dst: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Runs on the copy's connection before the backup starts.
+type PrepareCopy = fn(&Connection) -> rusqlite::Result<()>;
+
+/// `open` with the copy's clock pinned and a hook on the copy.
+fn open_at(path: &Path, now: SystemTime, prepare: PrepareCopy) -> Result<UsageDb, OpenError> {
+    open_with(
+        path,
+        &Attempt {
+            now,
+            reached: &|stage, conn| match stage {
+                Stage::CopyOpened => prepare(conn),
+                _ => Ok(()),
+            },
+            ..Attempt::default()
+        },
+    )
+}
+
 /// A per-row step that prepares a ledger path or its directory.
 type Seed = dyn Fn(&Path);
 
@@ -339,7 +357,7 @@ fn copy_failure_refuses_and_changes_nothing() {
             "no room",
             &no_room,
             fill_destination,
-            ["no room", "free disk space and restart"],
+            ["no room", "is free, then restart"],
         ),
         (
             "partial path is a directory",
@@ -372,15 +390,20 @@ fn copy_failure_refuses_and_changes_nothing() {
         let err = result
             .err()
             .unwrap_or_else(|| panic!("{name}: open must fail"));
-        assert!(
-            matches!(err, OpenError::CopyAside { .. }),
+        assert_eq!(
+            matches!(err, OpenError::NoRoomForCopy { .. }),
+            name == "no room",
             "{name}: {err:?}"
         );
         let message = err.to_string();
         let dir_text = dir.path().display().to_string();
-        for phrase in [dir_text.as_str(), "not upgraded"]
-            .into_iter()
-            .chain(phrases)
+        for phrase in [
+            dir_text.as_str(),
+            "not upgraded",
+            "usage is not being recorded",
+        ]
+        .into_iter()
+        .chain(phrases)
         {
             assert!(message.contains(phrase), "{name}: {phrase:?} in {message}");
         }
@@ -507,14 +530,20 @@ fn restore_spans_restart() {
 
 #[test]
 fn restoring_beside_the_newer_wal_reads_the_newer_schema() {
-    // Arrange: keep the upgraded connection open so its WAL holds the
-    // schema step, and save that WAL before the close checkpoints it.
+    // Arrange: grow the upgraded file, which rewrites the page that holds the
+    // version, and save the WAL before the close checkpoints it.
     let (dir, path) = temp_db_path();
     previous_ledger(&path);
     let db = open(&path).expect("upgrade");
+    db.conn()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('bulk', hex(zeroblob(20000)))",
+            [],
+        )
+        .expect("grow");
     let wal = sidecar_path(&path, "-wal");
     let saved_wal = std::fs::read(&wal).expect("read wal");
-    assert!(!saved_wal.is_empty(), "premise: the WAL holds the step");
+    assert!(!saved_wal.is_empty(), "premise: the WAL holds the version");
     drop(db);
     let copies = bak_names(dir.path());
 
@@ -888,3 +917,9 @@ fn restore_text_names_an_absolute_directory_for_a_relative_ledger_path() {
 
 #[path = "db_restore_text_tests.rs"]
 mod restore_text;
+
+#[path = "db_upgrade_tests.rs"]
+mod upgrade;
+
+#[path = "db_upgrade_process_tests.rs"]
+mod process;
