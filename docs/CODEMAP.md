@@ -10848,18 +10848,23 @@ new section or a second doc.
 - `wire_watch/report.py` -- turns a run dir into a dated `report-<stamp>/`
   holding `report.md` (run identity, cell time limit, image, harness pins,
   baseline, changes, new findings, lane verdict, harness x lane table, wire
-  shape not verified, standing findings, model sources, use per lane), `cells.jsonl` and a byte copy of `run.json`,
+  shape not verified, standing findings, findings set apart, findings kept
+  from stopped or refused sessions, model sources, use per lane),
+  `cells.jsonl` and a byte copy of `run.json`,
   published only after a scrub check (`--report-dir`, `--key-dir`,
   `--root`, `--baseline`)
 - `wire_watch/classify.py` -- `classify`: one final outcome per cell from
   `run.json` and the cell's evidence, keeping a rejection finding's
-  provenance, the refusal reason, `driver_rc`, the shown-only `rig_rc` and
-  the FINDING markers
+  provenance, the refusal reason, `driver_rc`, the shown-only `rig_rc`, the
+  FINDING markers and, apart, what a stopped, refused or wrong-format
+  session found (`Uncounted`); `completed` / `covers`: the one coverage rule
+  (PASS or FINDING, driver exit 0)
 - `wire_watch/cells_record.py` -- `records` / `text` / `load`: writer and
   strict loader of `cells.jsonl`, the per-cell record kept with every
   report (schema `routectl-wire-watch-cells/1`)
 - `wire_watch/compare.py` -- `diff_inputs` / `compare_cells` /
-  `finding_keys`: the inputs diff and per-cell comparison of two runs
+  `finding_keys`: the inputs diff and per-cell comparison of two runs, each
+  newly broken cell labelled against the baseline (`Change`)
 - `wire_watch/set_apart.py` -- `classifier`: the findings `report.md` shows
   apart instead of as new keys (tool rows the cloak's rename and sort move on
   lanes whose config sorts tools, and an overflow row beside detailed rows of
@@ -10871,7 +10876,8 @@ new section or a second doc.
   `harness_lane_rows`: the per-lane verdict over the full planned matrix
   and the harness x lane rows
 - `wire_watch/decide_md.py` -- renders the lane verdict, the harness x lane
-  table, the changes, the new and standing findings, and the wire shape not
+  table, the changes, the new and standing findings, the findings kept from
+  stopped or refused sessions (`uncounted_section`), and the wire shape not
   verified (`rig_refused_section`) sections of `report.md`
 - `wire_watch/legs.py` -- `landing_leaf` / `legs_captured`: a cell's fixture
   directory name and which of the four wire legs that landed fixture holds
@@ -10903,12 +10909,18 @@ new section or a second doc.
   names
 - `wire_watch/tests/test_classify_facts.py` -- unit tests of the facts
   `classify.py` keeps beside an outcome (provenance, driver exit, markers)
+- `wire_watch/tests/test_completion.py` -- tests of coverage by completed
+  session through the lane verdict, the comparison and the rendered report,
+  the baseline labels, and findings kept from stopped or refused sessions
 - `wire_watch/tests/inputs_fixture.py` -- a schema 2 `RunInputs` for tests
   that do not test the inputs, plus a copier of the committed files
   `matrix.run_inputs` reads into a throwaway repo root
 - `wire_watch/tests/held_clock_run.py` -- launcher that runs `run.py`'s
   `main` with the wall clock held and the monotonic clock advanced per cell
   spawn, both set by `WIRE_WATCH_TEST_*` environment variables
+- `wire_watch/tests/ledger_write_run.py` -- launcher that runs `run.py`'s
+  `main` with one `run.json` write held back, or added by a run the lock
+  refused, both set by `WIRE_WATCH_TEST_*` environment variables
 - `wire_watch/tests/test_compiled_clients.py` -- unit tests of
   `compiled_clients.py` over the committed tree and planted trees
 - `wire_watch/tests/test_harness_pins.py` -- unit tests of `harness_pins.py`,
