@@ -22,8 +22,10 @@ with no row). The cell id is part of the key, so a finding already present
 in one baseline cell cannot hide the same finding newly present in
 another. A finding's count is never part of it. `compare_cells` lists:
   newly broken  a current cell carrying a key no baseline record has, or
-                a cell covered (PASS or FINDING) in the baseline that is
-                now FAILED, TIMEOUT, CAP_REACHED, INTERRUPTED or INCOMPLETE
+                a cell covered in the baseline that ran now and is not
+                covered: FAILED, TIMEOUT, CAP_REACHED, INTERRUPTED,
+                INCOMPLETE, or a FINDING whose session did not complete,
+                even when that finding is standing
   newly fixed   a baseline FINDING or FAILED cell that is now PASS
   new, gone     cell ids in only the current or only the baseline run
   not run now   the count of baseline-covered cells now NOT_RUN
@@ -34,16 +36,32 @@ another. A finding's count is never part of it. `compare_cells` lists:
                 never a key, so never new, standing or newly broken; a
                 cell whose every other key is standing, or that has none,
                 reads as carrying no new key
+Covered is classify.covers on both sides: PASS or FINDING with a recorded
+driver exit of 0. A cell covered in neither run is not lost coverage.
+
 A cell whose (lane, nickname) is in `baseline_less` is compared as if the
 baseline did not hold it: every key is new, and it is never newly fixed
 and never counted as lost coverage. With no baseline every key is new,
 only key-carrying cells are newly broken, and no cell is new or gone.
 
+Every newly broken cell carries one Change, which holds for each of its new
+items too:
+  REGRESSION     the baseline covered the cell: its session completed
+                 without the new finding, or completed where this one did
+                 not
+  FIRST_COVERAGE the baseline ran but did not cover the cell (or did not
+                 hold it), and this run covers it
+  NOT_COVERED    neither run covers it
+  NO_BASELINE    no baseline run, or a model in `baseline_less`
+A baseline that did not cover a cell never makes a REGRESSION, whatever
+its driver's exit: the record of a refused session keeps none of its
+findings, so it cannot show that a finding was absent.
+
 Every new item, and every cell broken by lost coverage, names one closed
 source: a finding's own record source; `routectl refused locally
-(<reason>)` for a local-refusal marker; `harness failed` for FAILED(driver)
-and FAILED(ingress); `rig` for TIMEOUT, CAP_REACHED, INTERRUPTED and
-INCOMPLETE; otherwise `unknown`.
+(<reason>)` for a local-refusal marker; `harness failed` for FAILED(driver),
+FAILED(ingress) and a FINDING whose session did not complete; `rig` for
+TIMEOUT, CAP_REACHED, INTERRUPTED and INCOMPLETE; otherwise `unknown`.
 
 The inputs must be schema 2 (harness, compiled clients and models
 recorded) and hold each (lane, nickname) once; the cells must hold each id
@@ -64,8 +82,13 @@ Public API
   Item                         one raw finding or marker under a key, with
                                its source
   CellKeys                     one current cell's new and standing keys
+  Change                       a newly broken cell's label against the
+                               baseline
   BrokenCell, FixedCell        one newly broken / newly fixed cell
   CellsDiff                    the cells half
+  items(cell, findings, markers, label=None)
+                               the sorted Items of one cell's findings and
+                               markers
   finding_keys(record)         frozenset of FindingKey
   normalized_path(path)        path with all-digit segments as `N`
   cell_model(cell_id)          (lane, nickname) of a matrix cell id
@@ -79,11 +102,12 @@ Public API
 
 from __future__ import annotations
 
+import enum
 from dataclasses import dataclass
 from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
 from cells_record import FindingRecord, Record
-from classify import MARKER_LOCAL_REFUSAL
+from classify import COVERING, MARKER_LOCAL_REFUSAL, covers
 from harness_summary import HARNESS_LABELS, PRESENTED_CLIENTS
 from ledger import CONNECTION_MODES, CompiledClients, HarnessPins, ModelRow, Outcome, RunInputs
 
@@ -197,12 +221,16 @@ SOURCE_RIG = "rig"
 SOURCE_UNKNOWN = "unknown"
 INDEX_SEGMENT = "N"
 
-COVERED = frozenset({Outcome.PASS, Outcome.FINDING})
-BROKEN_NOW = frozenset({Outcome.FAILED, Outcome.TIMEOUT, Outcome.CAP_REACHED, Outcome.INTERRUPTED,
-                        Outcome.INCOMPLETE})
 FIXABLE = frozenset({Outcome.FINDING, Outcome.FAILED})
 RIG_OUTCOMES = frozenset({Outcome.TIMEOUT, Outcome.CAP_REACHED, Outcome.INTERRUPTED, Outcome.INCOMPLETE})
 HARNESS_REASONS = frozenset({"driver", "ingress"})
+
+
+class Change(str, enum.Enum):
+    REGRESSION = "regression"
+    FIRST_COVERAGE = "first coverage"
+    NOT_COVERED = "not covered in the baseline or now"
+    NO_BASELINE = "no baseline to compare with"
 
 
 @dataclass(frozen=True)
@@ -254,7 +282,7 @@ class CellKeys:
 class BrokenCell:
     """was is the baseline outcome, None when the cell has no baseline.
     lost_coverage is the cell's source when it was covered in the baseline
-    and now is not (outcome in BROKEN_NOW), else None."""
+    and ran now without being covered, else None."""
 
     cell: str
     outcome: Outcome
@@ -262,6 +290,7 @@ class BrokenCell:
     was: Optional[Outcome]
     new: Tuple[Item, ...]
     lost_coverage: Optional[str]
+    change: Change
 
 
 @dataclass(frozen=True)
@@ -313,9 +342,15 @@ def _marker_item(cell: str, marker: str) -> Item:
                 source=marker_source(marker))
 
 
+def _covered(record: Record) -> bool:
+    return covers(record.outcome, record.driver_rc)
+
+
 def cell_source(record: Record) -> str:
     """The source of a cell that is broken by its outcome, not a finding."""
     if record.outcome is Outcome.FAILED and record.reason in HARNESS_REASONS:
+        return SOURCE_HARNESS
+    if record.outcome in COVERING and not _covered(record):
         return SOURCE_HARNESS
     if record.outcome in RIG_OUTCOMES:
         return SOURCE_RIG
@@ -328,10 +363,16 @@ def _item_order(item: Item) -> Tuple[object, ...]:
             k.path is None, k.path or "", "" if f is None or f.path is None else f.path, item.source)
 
 
+def items(cell: str, findings: Sequence[FindingRecord], markers: Sequence[str],
+          label: Optional[Callable[[FindingRecord], Optional[str]]] = None) -> Tuple[Item, ...]:
+    out = [_finding_item(cell, f, None if label is None else label(f)) for f in findings]
+    out += [_marker_item(cell, m) for m in markers]
+    return tuple(sorted(out, key=_item_order))
+
+
 def _items(record: Record, apart: Optional[Apart] = None) -> Tuple[Item, ...]:
-    items = [_finding_item(record.id, f, None if apart is None else apart(record, f)) for f in record.findings]
-    items += [_marker_item(record.id, m) for m in record.markers]
-    return tuple(sorted(items, key=_item_order))
+    label = None if apart is None else lambda f: apart(record, f)
+    return items(record.id, record.findings, record.markers, label)
 
 
 def finding_keys(record: Record) -> FrozenSet[FindingKey]:
@@ -347,6 +388,10 @@ def _by_id(records: Sequence[Record], side: str) -> Dict[str, Record]:
     return out
 
 
+def _has_no_baseline(cell: str, baseline: Optional[Mapping[str, Record]], baseline_less: FrozenSet[ModelKey]) -> bool:
+    return baseline is None or (bool(baseline_less) and cell_model(cell) in baseline_less)
+
+
 def _baselines(
     current: Sequence[Record], baseline: Optional[Mapping[str, Record]], baseline_less: FrozenSet[ModelKey],
 ) -> Dict[str, Record]:
@@ -356,7 +401,7 @@ def _baselines(
         return {}
     return {
         r.id: baseline[r.id] for r in current
-        if r.id in baseline and not (baseline_less and cell_model(r.id) in baseline_less)
+        if r.id in baseline and not _has_no_baseline(r.id, baseline, baseline_less)
     }
 
 
@@ -368,21 +413,31 @@ def _known_keys(matched: Mapping[str, Record]) -> FrozenSet[FindingKey]:
 
 
 def _cell_keys(record: Record, known: FrozenSet[FindingKey], apart: Optional[Apart]) -> CellKeys:
-    items = _items(record, apart)
-    keyed = [i for i in items if i.apart is None]
+    every = _items(record, apart)
+    keyed = [i for i in every if i.apart is None]
     return CellKeys(cell=record.id, outcome=record.outcome,
                     new=tuple(i for i in keyed if i.key not in known),
                     standing=tuple(i for i in keyed if i.key in known),
-                    apart=tuple(i for i in items if i.apart is not None))
+                    apart=tuple(i for i in every if i.apart is not None))
 
 
-def _broken(record: Record, was: Optional[Record], keys: CellKeys) -> Optional[BrokenCell]:
-    lost = was is not None and was.outcome in COVERED and record.outcome in BROKEN_NOW
+def _change(record: Record, was: Optional[Record], no_baseline: bool) -> Change:
+    if no_baseline:
+        return Change.NO_BASELINE
+    if was is not None and _covered(was):
+        return Change.REGRESSION
+    return Change.FIRST_COVERAGE if _covered(record) else Change.NOT_COVERED
+
+
+def _broken(record: Record, was: Optional[Record], keys: CellKeys, no_baseline: bool) -> Optional[BrokenCell]:
+    lost = (was is not None and _covered(was) and not _covered(record)
+            and record.outcome is not Outcome.NOT_RUN)
     if not keys.new and not lost:
         return None
     return BrokenCell(cell=record.id, outcome=record.outcome, reason=record.reason,
                       was=None if was is None else was.outcome, new=keys.new,
-                      lost_coverage=cell_source(record) if lost else None)
+                      lost_coverage=cell_source(record) if lost else None,
+                      change=_change(record, was, no_baseline))
 
 
 def _fixed(record: Record, was: Optional[Record]) -> Optional[FixedCell]:
@@ -405,11 +460,12 @@ def compare_cells(
     known = _known_keys(matched)
     keyed: List[CellKeys] = [_cell_keys(r, known, apart) for r in current]
     return CellsDiff(
-        newly_broken=_present(_broken(r, matched.get(r.id), k) for r, k in zip(current, keyed)),
+        newly_broken=_present(_broken(r, matched.get(r.id), k, _has_no_baseline(r.id, then, baseline_less))
+                              for r, k in zip(current, keyed)),
         newly_fixed=_present(_fixed(r, matched.get(r.id)) for r in current),
         cells_new=() if then is None else tuple(r.id for r in current if r.id not in then),
         cells_gone=() if baseline is None else tuple(r.id for r in baseline if r.id not in now),
         not_run_now=sum(1 for r in current
-                        if r.outcome is Outcome.NOT_RUN and r.id in matched and matched[r.id].outcome in COVERED),
+                        if r.outcome is Outcome.NOT_RUN and r.id in matched and _covered(matched[r.id])),
         cells=tuple(k for k in keyed if k.new or k.standing or k.apart),
     )

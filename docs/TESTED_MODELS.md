@@ -25,14 +25,16 @@ API format it speaks.
 
 Each row below is one harness on one provider route, over every cell the run planned for it.
 
-- **clean**: every planned cell ran to the end, and none showed a problem that was not already known. A
+- **clean**: every planned cell is covered, and none showed a problem that was not already known. A
   known problem is one an earlier run found and the project accepted as described; clean does not mean no
   findings.
-- **partial**: some planned cells did not run to the end, so the row is not fully covered.
-- **new-findings**: every planned cell ran, and at least one showed a new problem.
-- **not-tested**: no cell ran.
+- **partial**: some planned cells are covered and some are not.
+- **new-findings**: every planned cell is covered, and at least one showed a new problem.
+- **not-tested**: no planned cell is covered.
 
-"Covered" counts the cells that ran to the end out of those planned. A harness is TESTED when it ran in the
+"Covered" counts, out of the cells planned, those whose result is PASS or FINDING and whose harness exited
+successfully at the end of the session. A session that failed is not covered, even when it showed a problem.
+A successful exit does not prove that every reply was complete. A harness is TESTED when it ran in the
 release run at a named version, as the [support policy](SUPPORT.md) defines it; the verdicts say how much of
 each provider route the run covered for it, and why a row fell short is listed below the table.
 

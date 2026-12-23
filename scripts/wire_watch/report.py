@@ -22,6 +22,8 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   versions, commit and date (lane_verdict); the
                   standing findings; the findings set apart
                   (set_apart: kept in the cell's outcome, never new);
+                  the findings kept from stopped or refused sessions
+                  (classify uncounted: shown, never coverage or new);
                   the per-lane model sources table and "models refreshed:
                   N of M lanes" (sources_summary); the use per lane
                   (lane_use; paid lanes from the root's paid_lanes.tsv
@@ -64,8 +66,9 @@ models.tsv on disk, the planned matrix expands (lane_verdict.denominator
 over the on-disk cells.tsv, models.tsv, lane configs and cases), run.json
 records no run_stop (shown as the reason), and no cell is INCOMPLETE,
 TIMEOUT, CAP_REACHED, INTERRUPTED or non-terminal. FAILED and NOT_RUN
-cells (NOT_RUN(token-budget) included) do not make a run incomplete; they
-leave their row uncovered in the lane verdict, which is never run health:
+cells (NOT_RUN(token-budget) included) do not make a run incomplete, and
+neither does a FINDING whose driver failed; they leave their row uncovered
+in the lane verdict (classify.covers), which is never run health:
 a COMPLETE run can hold a not-tested lane. When the planned matrix does
 not expand the verdict section says so and shows no lane.
 
@@ -549,6 +552,10 @@ def _detail(result: CellResult) -> Md:
                          lit(" - "), esc(error.excerpt, EXCERPT_CAP)))
     if result.detail:
         parts.append(esc(result.detail))
+    if result.outcome is Outcome.FINDING and not classify.completed(result.driver_rc):
+        exit_code = lit("no driver exit recorded") if result.driver_rc is None else cat(
+            lit("driver exit "), num(result.driver_rc))
+        parts.append(cat(exit_code, lit(", so the session did not complete and the cell is not covered")))
     if result.outcome is Outcome.FAILED and result.reason == "ingress":
         traced = join([esc(t) for t in result.ingress_kinds]) if result.ingress_kinds else lit("none")
         parts.append(cat(lit("traced ingress: "), traced))
@@ -579,6 +586,7 @@ def render(complete: bool, why: Sequence[Md], generated: str, run: Run, cmp: Com
                                             None if led is None else led.identity, generated)
     lines += decide_md.standing_findings_section(cmp.cells, results, inputs)
     lines += decide_md.set_apart_section(cmp.cells, results, inputs)
+    lines += decide_md.uncounted_section(results, inputs)
     lines += sources_table(inputs)
     if led is not None:
         lines += use_table(lane_use.use_by_lane(led), led.token_budgets, run.paid)
@@ -594,7 +602,11 @@ def container_texts(results: Sequence[CellResult]) -> List[str]:
     texts: List[str] = []
     for r in results:
         texts += [r.reason or "", r.detail or "", *r.ingress_kinds]
-        texts += [f.path or "" for f in r.findings] + [f.lane for f in r.findings]
+        findings = r.findings
+        if r.uncounted is not None:
+            findings += r.uncounted.findings
+            texts += [r.uncounted.unreadable or "", r.uncounted.detail or ""]
+        texts += [f.path or "" for f in findings] + [f.lane for f in findings]
         if r.refused_by is not None:
             texts += [r.refused_by.provider_kind, r.refused_by.excerpt]
     return [t for t in texts if t]

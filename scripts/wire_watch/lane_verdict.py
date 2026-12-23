@@ -8,9 +8,12 @@ them by exact cell id. A planned cell with no result in run.json counts as
 apart as outside the planned matrix and never counts as coverage, so a
 drifted case or lane config cannot make a lane look tested.
 
-A row is covered only by a PASS or FINDING result. FAILED, NOT_RUN
-(token-budget included), TIMEOUT, CAP_REACHED, INTERRUPTED, INCOMPLETE and
-absent never cover. States, first match wins:
+A row is covered only by a PASS or FINDING result whose session completed,
+a recorded driver exit of 0 (classify.covers). A FINDING whose driver
+failed or left no exit, FAILED, NOT_RUN (token-budget included), TIMEOUT,
+CAP_REACHED, INTERRUPTED, INCOMPLETE and absent never cover. The outcome
+and new-finding counts are raw: they count a FINDING that does not cover.
+States, first match wins:
   not-tested    no row covered
   partial       some row covered, some not
   new-findings  every row covered, at least one carries a new finding key
@@ -37,7 +40,7 @@ Public API
   harness_lane_rows(planned, results, has_new_key)
                                          (HarnessLaneRow, ...)
   LaneState, LaneVerdict, Verdicts, HarnessLaneRow, DenominatorUnavailable,
-  UnmappedDriver, COVERING, ABSENT, FAMILIES
+  UnmappedDriver, ABSENT, FAMILIES
 """
 
 from __future__ import annotations
@@ -54,10 +57,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import matrix  # noqa: E402
-from classify import CellResult  # noqa: E402
+from classify import CellResult, covers  # noqa: E402
 from ledger import CellSpec, Outcome  # noqa: E402
 
-COVERING = frozenset({Outcome.PASS, Outcome.FINDING})
 ABSENT = "absent"
 DRIVER_SUFFIX = ".sh"
 # (family, pattern its driver stem fully matches), in table order.
@@ -165,7 +167,7 @@ def _lane_verdict(lane: str, ids: Sequence[str], by_id: Mapping[str, CellResult]
     absent = len(ids) - len(mine)
     if absent:
         outcomes.append((ABSENT, absent))
-    covered = sum(1 for r in mine if r.outcome in COVERING)
+    covered = sum(1 for r in mine if covers(r.outcome, r.driver_rc))
     new = sum(1 for r in mine if r.outcome is Outcome.FINDING and has_new_key(r))
     return LaneVerdict(lane, _state(covered, len(ids), new), covered, len(ids), tuple(outcomes), new)
 

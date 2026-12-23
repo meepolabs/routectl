@@ -14,8 +14,7 @@ Order, first that applies:
   4. Evidence the reader refuses                   INCOMPLETE(<reason>)
   5. A health row this module cannot read          INCOMPLETE(snapshot-shape)
      A last fidelity line without both counters    INCOMPLETE(artifact-missing)
-  6. An upstream refusal (refusal_rules.tsv)       its NOT_RUN / FAILED, and
-                                                   no finding rows
+  6. An upstream refusal (refusal_rules.tsv)       its NOT_RUN / FAILED
   7. Traced ingress lacks the expected one         FAILED(ingress)
   8. Retained loss findings a (lane, path_class) counter does not cover:
      no positive counter, or a counter below them (the rows disagree)
@@ -43,6 +42,12 @@ Order, first that applies:
      end clean                                     INCOMPLETE(wire-check)
  12. Otherwise                                     PASS
 
+Completion is separate from the outcome. A session completed only when its
+recorded driver exit is 0 (`completed`), and a cell covers its row only when
+it ended PASS or FINDING and its session completed (`covers`). A FINDING
+whose driver failed keeps its outcome and findings and covers nothing. A
+driver exit of 0 does not show that every reply was complete.
+
 Step 11 is why an empty finding set is never read as clean: a cell whose
 daemon checked nothing proves nothing.
 
@@ -68,12 +73,22 @@ What a result keeps besides its outcome:
               in rc_wire_loss_total before it counts the check, with the
               same stamp, so they stand as loss rows (steps 8-9); a loss
               check with no loss counted is never PASS (steps 10-11)
+  uncounted   what the evidence of a cell ended by steps 2-3 (once its
+              runner started), 6 or 7 holds: its findings and markers, or
+              why they cannot be read. Kept apart from `findings` and
+              `markers`, so it reaches report.md only: never cells.jsonl,
+              a comparison key, a new-finding count or coverage. None on
+              every other cell
 A provenance or refusal reason outside its replica is a row this module
 cannot read (step 5).
 
 Public API
-  Finding, CellResult, Context    frozen dataclasses
+  Finding, Uncounted, CellResult, Context
+                                  frozen dataclasses
   classify(entry, cell_dir, ctx)  CellResult
+  completed(driver_rc)            whether a session completed
+  covers(outcome, driver_rc)      whether a cell covers its row; the one
+                                  definition of coverage
   is_wire_path(path)              whether a path has the daemon's pointer shape
   LEGS, LEG_UNKNOWN, PATH_CLASSES, REJECTION_CLASS, PARSER_UNLOCALIZED, VERDICTS_LEARNED
   PROVENANCES, REFUSAL_REASONS, MARKER_*
@@ -170,6 +185,19 @@ class Finding:
 
 
 @dataclass(frozen=True)
+class Uncounted:
+    findings: Tuple[Finding, ...] = ()
+    markers: Tuple[str, ...] = ()
+    # Why the evidence cannot be read; None when it was.
+    unreadable: Optional[str] = None
+    # Container-sourced, like CellResult.detail.
+    detail: Optional[str] = None
+    # The exit this evidence records. On a stopped cell CellResult.driver_rc
+    # stays None, so the exit is shown and never read as completion.
+    driver_rc: Optional[int] = None
+
+
+@dataclass(frozen=True)
 class CellResult:
     entry: Entry
     outcome: Outcome
@@ -186,6 +214,18 @@ class CellResult:
     rig_rc: Optional[int] = None
     rig_skipped: str = ""
     markers: Tuple[str, ...] = ()
+    uncounted: Optional[Uncounted] = None
+
+
+COVERING = frozenset({Outcome.PASS, Outcome.FINDING})
+
+
+def completed(driver_rc: Optional[int]) -> bool:
+    return driver_rc == 0
+
+
+def covers(outcome: Outcome, driver_rc: Optional[int]) -> bool:
+    return outcome in COVERING and completed(driver_rc)
 
 
 def _no_expiry(_key_dir: str, _name: str) -> Optional[datetime]:
@@ -211,6 +251,15 @@ def is_wire_path(path: str) -> bool:
 
 class _Shape(Exception):
     """A health row this module cannot read."""
+
+
+class _Unreadable(Exception):
+    """Evidence whose findings cannot be trusted; carries reason and detail."""
+
+    def __init__(self, reason: str, detail: Optional[str]) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.detail = detail
 
 
 def _str_field(row: object, key: str) -> str:
@@ -382,10 +431,6 @@ def _markers(rows: _Rows, counters: Mapping[str, int]) -> Tuple[str, ...]:
     return tuple(sorted(causes))
 
 
-def _has_finding(rows: _Rows, markers: Sequence[str]) -> bool:
-    return bool(rows.findings or rows.losses or markers)
-
-
 def _retained_losses(rows: _Rows) -> int:
     return sum(1 for f in rows.findings if f.path_class != REJECTION_CLASS)
 
@@ -404,38 +449,75 @@ def _check_summary(checks: Sequence[Tuple[str, int]]) -> str:
     return ", ".join(f"{outcome} {count}" for outcome, count in checks)
 
 
+def _usable_rows(ev: CellEvidence) -> _Rows:
+    try:
+        rows = _rows(ev)
+    except _Shape as shape:
+        raise _Unreadable(IncompleteReason.SNAPSHOT_SHAPE.value, f"health.json {shape}") from None
+    if PARSER_UNLOCALIZED not in ev.fidelity_counters or VERDICTS_LEARNED not in ev.fidelity_counters:
+        raise _Unreadable(IncompleteReason.ARTIFACT_MISSING.value, "fidelity.log counters")
+    return rows
+
+
+def _all_findings(rows: _Rows) -> Tuple[Tuple[Finding, ...], Optional[str]]:
+    """The retained findings plus the overflow ones, and the overflow's
+    summary when there is one."""
+    try:
+        overflow = _overflow(rows)
+    except _Shape as shape:
+        raise _Unreadable(IncompleteReason.SNAPSHOT_SHAPE.value, f"health.json {shape}") from None
+    if overflow is None:
+        raise _Unreadable(FINDINGS_TRUNCATED, _loss_summary(rows))
+    return rows.findings + overflow, _overflow_summary(rows) if overflow else None
+
+
+def _uncounted(ev: CellEvidence) -> Uncounted:
+    try:
+        rows = _usable_rows(ev)
+        findings, detail = _all_findings(rows)
+    except _Unreadable as bad:
+        return Uncounted(unreadable=bad.reason, detail=bad.detail, driver_rc=ev.driver_rc)
+    return Uncounted(findings=findings, markers=_markers(rows, ev.fidelity_counters), detail=detail,
+                     driver_rc=ev.driver_rc)
+
+
+def _incomplete_detail(read: Incomplete) -> Optional[str]:
+    return " ".join(p for p in (read.artifact, read.detail) if p) or None
+
+
+def _stopped_uncounted(cell_dir: str) -> Uncounted:
+    read = evidence.read_cell(cell_dir)
+    if isinstance(read, Incomplete):
+        return Uncounted(unreadable=read.reason.value, detail=_incomplete_detail(read))
+    return _uncounted(read)
+
+
 def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Context) -> CellResult:
     counters = ev.fidelity_counters
     base = replace(base, counters=tuple(sorted(counters.items())), ingress_kinds=ev.ingress_kinds,
                    driver_rc=ev.driver_rc, rig_rc=ev.rig_rc, rig_skipped=ev.rig_skipped)
     try:
-        rows = _rows(ev)
-    except _Shape as shape:
-        return replace(base, reason=IncompleteReason.SNAPSHOT_SHAPE.value, detail=f"health.json {shape}")
-    if PARSER_UNLOCALIZED not in counters or VERDICTS_LEARNED not in counters:
-        return replace(base, reason=IncompleteReason.ARTIFACT_MISSING.value, detail="fidelity.log counters")
+        rows = _usable_rows(ev)
+    except _Unreadable as bad:
+        return replace(base, reason=bad.reason, detail=bad.detail)
     entry = base.entry
     bedrock = entry.spec.lane in ctx.bedrock_lanes
     hit = refusal.first_match(ctx.rules, entry.spec.lane, bedrock, ev.upstream_errors,
                               _key_expired(entry, cell_dir, ctx))
     if hit is not None:
         rule, error = hit
-        return replace(base, outcome=rule.outcome, reason=rule.reason, refused_by=error)
+        return replace(base, outcome=rule.outcome, reason=rule.reason, refused_by=error,
+                       uncounted=_uncounted(ev))
     if entry.spec.expected_ingress not in ev.ingress_kinds:
-        return replace(base, outcome=Outcome.FAILED, reason="ingress")
+        return replace(base, outcome=Outcome.FAILED, reason="ingress", uncounted=_uncounted(ev))
     try:
-        overflow = _overflow(rows)
-    except _Shape as shape:
-        return replace(base, reason=IncompleteReason.SNAPSHOT_SHAPE.value, detail=f"health.json {shape}")
-    if overflow is None:
-        return replace(base, reason=FINDINGS_TRUNCATED, detail=_loss_summary(rows))
+        findings, detail = _all_findings(rows)
+    except _Unreadable as bad:
+        return replace(base, reason=bad.reason, detail=bad.detail)
     markers = _markers(rows, counters)
-    if overflow:
-        return replace(base, outcome=Outcome.FINDING, findings=rows.findings + overflow,
-                       detail=_overflow_summary(rows), markers=markers)
-    if _has_finding(rows, markers):
-        return replace(base, outcome=Outcome.FINDING, findings=rows.findings, markers=markers)
-    if ev.driver_rc != 0:
+    if findings or markers:
+        return replace(base, outcome=Outcome.FINDING, findings=findings, detail=detail, markers=markers)
+    if not completed(ev.driver_rc):
         return replace(base, outcome=Outcome.FAILED, reason="driver")
     clean_runs = sum(count for outcome, count in rows.checks if outcome == CHECK_CLEAN)
     if clean_runs == 0 or any(outcome != CHECK_CLEAN for outcome, _ in rows.checks):
@@ -446,10 +528,11 @@ def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Conte
 def classify(entry: Entry, cell_dir: str, ctx: Context) -> CellResult:
     fixed = _ledger_outcome(entry)
     if fixed is not None:
+        if ledger.bound_stopped(entry) and ledger.ran(entry):
+            return replace(fixed, uncounted=_stopped_uncounted(cell_dir))
         return fixed
     base = CellResult(entry, Outcome.INCOMPLETE, legs=legs_captured(cell_dir, entry.spec))
     read = evidence.read_cell(cell_dir)
     if isinstance(read, Incomplete):
-        detail = " ".join(p for p in (read.artifact, read.detail) if p) or None
-        return replace(base, reason=read.reason.value, detail=detail)
+        return replace(base, reason=read.reason.value, detail=_incomplete_detail(read))
     return _from_evidence(base, cell_dir, read, ctx)

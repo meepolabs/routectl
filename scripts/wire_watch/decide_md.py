@@ -26,8 +26,9 @@ The comparison sections render compare.py output and decide nothing:
                         NOT_COMPARED.
   `## New findings`     one row per new finding: each new raw finding or
                         marker of a newly broken cell, and each cell that
-                        lost coverage. Taken from CellsDiff.newly_broken
-                        only, so a standing key never reaches it.
+                        lost coverage, with its compare.Change against the
+                        baseline. Taken from CellsDiff.newly_broken only,
+                        so a standing key never reaches it.
   `## Standing findings`
                         one row per standing item (CellsDiff.cells
                         standing), the keys the baseline already held.
@@ -37,6 +38,12 @@ The comparison sections render compare.py output and decide nothing:
                         findings (their count) and one per overflow beside
                         detailed rows, each with the cell's detail (`<n>
                         of <m> losses detailed ...`).
+  `## Findings kept from stopped or refused sessions`
+                        classify's uncounted findings: one row per finding
+                        or marker of a session that was stopped, refused
+                        upstream or in the wrong client format, and one
+                        row per such cell whose evidence cannot be read.
+                        From the results, never from a comparison.
 A row shows cell, lane, harness family with its pin, model (nickname, and
 the recorded upstream when inputs list it), case, outcome, wire lane /
 leg / path_class / raw path (or the marker), source and what the client
@@ -50,7 +57,8 @@ Public API
                                    the planned matrix was unavailable
   rig_refused_section(results)     `## Wire shape not verified`: per lane,
                                    PASS or FINDING cells and how many of
-                                   them carry a non-zero rig_rc
+                                   them carry a non-zero rig_rc; a count by
+                                   outcome, not coverage
   rig_refused_by_lane(results)     those counts
   harness_lane_section(rows, inputs, identity, generated)
                                    `## Tested harness x lane`; rows None, or
@@ -64,6 +72,7 @@ Public API
                                    results: the current run's CellResults,
                                    one per cell id the diff names, else
                                    ValueError; inputs: the current run's
+  uncounted_section(results, inputs)
   UNAVAILABLE, HARNESS_UNAVAILABLE, RIG_REFUSED_HEADING, DATE_RE, NONE_LISTED, NOT_COMPARED,
   NO_EXIT, EXCERPT_CAP, SOURCES, MODEL_ID_RE
 """
@@ -73,6 +82,7 @@ from __future__ import annotations
 import os
 import sys
 import re
+from dataclasses import replace
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -80,10 +90,10 @@ sys.path.insert(0, HERE)
 
 import compare  # noqa: E402
 import set_apart  # noqa: E402
-from cells_record import SOURCE_LOSS, SOURCE_REJECTED  # noqa: E402
-from classify import MARKER_LOCAL_REFUSAL, PROVENANCES, REFUSAL_REASONS, CellResult  # noqa: E402
-from compare import BrokenCell, CellsDiff, InputsDiff, Item, ModelChange, VersionChange  # noqa: E402
-from lane_verdict import COVERING, HarnessLaneRow, LaneVerdict, Verdicts, family  # noqa: E402
+from cells_record import SOURCE_LOSS, SOURCE_REJECTED, finding_records  # noqa: E402
+from classify import MARKER_LOCAL_REFUSAL, PROVENANCES, REFUSAL_REASONS, CellResult, Uncounted  # noqa: E402
+from compare import BrokenCell, CellsDiff, Change, InputsDiff, Item, ModelChange, VersionChange  # noqa: E402
+from lane_verdict import HarnessLaneRow, LaneVerdict, Verdicts, family  # noqa: E402
 from ledger import (COMMIT_RE, VERSION_RE, CompiledClients, HarnessPins, ModelRow, Outcome,  # noqa: E402
                     RunIdentity, RunInputs)
 from mdtext import Md, cat, code, esc, join, lit, num  # noqa: E402
@@ -93,6 +103,8 @@ HARNESS_UNAVAILABLE = ("Unavailable: the planned matrix or the run's recorded ha
                        "identity are missing, so no harness has a row")
 VERDICT_HEADINGS = ("Lane", "Verdict", "Covered", "Outcomes", "New findings")
 RIG_REFUSED_HEADING = "Wire shape not verified"
+# The outcomes the shape counts are taken over: not a coverage rule.
+SHAPE_OUTCOMES = frozenset({Outcome.PASS, Outcome.FINDING})
 RIG_REFUSED_HEADINGS = ("Lane", "PASS or FINDING", "Rig refused the fixture", "Shape not applicable")
 HARNESS_HEADINGS = ("Harness", "Version", "Presented client", "Lane", "Verdict", "Covered", "Commit", "Date")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -124,7 +136,11 @@ def lane_verdict_section(verdicts: Optional[Verdicts]) -> List[Md]:
     if verdicts is None:
         return lines + [lit(UNAVAILABLE), lit("")]
     lines += [
-        lit("Rows are every cell the on-disk matrix plans for the lane; only PASS or FINDING covers a row"),
+        lit("Rows are every cell the on-disk matrix plans for the lane; a row is covered only by a PASS or "
+            "FINDING cell whose session completed (driver exit 0)"),
+        lit("Outcomes and new findings count every cell, so a FINDING whose session did not complete is "
+            "counted there and not under Covered"),
+        lit("A driver exit of 0 does not show that every reply was complete"),
         lit("clean: every row covered, no new finding; new-findings: every row covered, some finding new; "
             "partial: some rows covered; not-tested: none"),
         lit("Run health (COMPLETE / INCOMPLETE) is separate from these verdicts"),
@@ -145,7 +161,7 @@ def rig_refused_by_lane(results: Sequence[CellResult]) -> Dict[str, Tuple[int, i
     for r in results:
         lane = r.entry.spec.lane
         passed, refused, skipped = counts.get(lane, (0, 0, 0))
-        if r.outcome in COVERING:
+        if r.outcome in SHAPE_OUTCOMES:
             passed += 1
             refused += int(r.rig_rc is not None and r.rig_rc != 0)
             skipped += int(bool(r.rig_skipped))
@@ -160,7 +176,8 @@ def rig_refused_section(results: Sequence[CellResult]) -> List[Md]:
                  "not verified"),
              lit("Shape not applicable counts cells whose case claims a pattern their dialect or "
                  "client cannot put on the wire, so the rig did not check them"),
-             lit("Shown only: these cells are not failures, and no outcome, verdict or cells.jsonl "
+             lit("Shown only: a refused or skipped shape check is not a failed session, these counts "
+                 "are by outcome and say nothing about coverage, and no outcome, verdict or cells.jsonl "
                  "record changes"),
              lit(""), _row([lit(h) for h in RIG_REFUSED_HEADINGS]),
              _row([lit("---")] * len(RIG_REFUSED_HEADINGS))]
@@ -228,6 +245,20 @@ SOURCES: FrozenSet[str] = frozenset(
 )
 FINDING_HEADINGS = ("Cell", "Lane", "Harness", "Model", "Case", "Outcome", "Wire lane / leg / class / path",
                     "Source", "Client saw")
+NEW_FINDING_HEADINGS = FINDING_HEADINGS + ("Against the baseline",)
+CHANGE_LEGEND = (
+    "Against the baseline: regression, the baseline session completed without this finding, or completed where "
+    "this one did not; first coverage, the baseline did not cover the cell and this run does; otherwise the row "
+    "says why it is neither"
+)
+UNCOUNTED_HEADING = "Findings kept from stopped or refused sessions"
+UNCOUNTED_HEADINGS = FINDING_HEADINGS + ("Detail",)
+UNCOUNTED_INTRO = (
+    "From sessions that timed out, were interrupted, hit a size cap, were refused by a recognized upstream "
+    "refusal or arrived in the wrong client format. Shown only: never coverage, never a new or standing "
+    "finding, never in cells.jsonl. A started session of these kinds that is not listed left readable evidence with no "
+    "finding, which does not make it clean. INCOMPLETE cells are not part of this section"
+)
 SET_APART_HEADINGS = ("Cell", "Lane", "Harness", "Model", "Case", "Set apart as", "Findings", "Cell detail")
 SET_APART_INTRO = (
     "Findings kept in their cell's outcome but never counted new: `tool sort` is a request-leg loss inside one "
@@ -260,12 +291,14 @@ def _model_id(text: str) -> Md:
 
 
 def _broken_line(b: BrokenCell) -> Md:
-    was = lit("no baseline") if b.was is None else lit(b.was.value)
+    absent = "no baseline" if b.change is Change.NO_BASELINE else "not in the baseline"
+    was = lit(absent if b.was is None else b.was.value)
     parts = [cat(esc(b.cell), lit(": "), was, lit(" -> "), _outcome(b.outcome, b.reason))]
     if b.new:
         parts.append(cat(num(len(b.new)), lit(" new")))
     if b.lost_coverage is not None:
         parts.append(cat(lit("lost coverage, source "), _source(b.lost_coverage)))
+    parts.append(lit(b.change.value))
     return join(parts, lit("; "))
 
 
@@ -305,7 +338,7 @@ def _input_lists(diff: Optional[InputsDiff]) -> List[Md]:
 
 def changes_section(inputs_diff: Optional[InputsDiff], cells: CellsDiff) -> List[Md]:
     compared = inputs_diff is not None
-    lines = [lit("## Changes"), lit("")]
+    lines = [lit("## Changes"), lit(""), lit(CHANGE_LEGEND), lit("")]
     lines += _list("Newly broken cells", _bullets([_broken_line(b) for b in cells.newly_broken]))
     if compared:
         fixed = [cat(esc(f.cell), lit(": "), _outcome(f.was, f.was_reason), lit(" -> PASS"))
@@ -362,11 +395,12 @@ def _what(item: Optional[Item]) -> Md:
     return join([esc(f.lane), esc(f.leg), esc(f.path_class), path], lit(" / "))
 
 
-def _finding_row(result: CellResult, item: Optional[Item], source: str, inputs: Optional[RunInputs]) -> Md:
+def _finding_cells(result: CellResult, what: Md, source: Md, inputs: Optional[RunInputs]) -> List[Md]:
+    """The FINDING_HEADINGS columns of one row."""
     spec = result.entry.spec
-    return _row([esc(spec.id), esc(spec.lane), _harness(spec.driver, None if inputs is None else inputs.harness),
-                 _model(result, inputs), esc(spec.case), _outcome(result.outcome, result.reason), _what(item),
-                 _source(source), _client_saw(result)])
+    return [esc(spec.id), esc(spec.lane), _harness(spec.driver, None if inputs is None else inputs.harness),
+            _model(result, inputs), esc(spec.case), _outcome(result.outcome, result.reason), what,
+            source, _client_saw(result)]
 
 
 def _by_id(results: Sequence[CellResult]) -> Dict[str, CellResult]:
@@ -379,11 +413,11 @@ def _result(by_id: Dict[str, CellResult], cell: str) -> CellResult:
     return by_id[cell]
 
 
-def _table(heading: str, intro: str, rows: List[Md]) -> List[Md]:
+def _table(heading: str, intro: str, headings: Sequence[str], rows: List[Md]) -> List[Md]:
     lines = [lit("## " + heading), lit(""), lit(intro), lit("")]
     if not rows:
         return lines + [lit(NONE_LISTED), lit("")]
-    lines += [_row([lit(h) for h in FINDING_HEADINGS]), _row([lit("---")] * len(FINDING_HEADINGS))]
+    lines += [_row([lit(h) for h in headings]), _row([lit("---")] * len(headings))]
     return lines + rows + [lit("")]
 
 
@@ -392,20 +426,37 @@ def new_findings_section(cells: CellsDiff, results: Sequence[CellResult],
     by_id = _by_id(results)
     rows: List[Md] = []
     for b in cells.newly_broken:
-        result = _result(by_id, b.cell)
+        result, change = _result(by_id, b.cell), lit(b.change.value)
+        shown: List[Tuple[Optional[Item], str]] = [(item, item.source) for item in b.new]
         if b.lost_coverage is not None:
-            rows.append(_finding_row(result, None, b.lost_coverage, inputs))
-        rows += [_finding_row(result, item, item.source, inputs) for item in b.new]
-    return _table("New findings", "Findings no baseline cell holds, and cells covered in the baseline that are "
-                  "not covered now", rows)
+            shown.insert(0, (None, b.lost_coverage))
+        rows += [_row(_finding_cells(result, _what(item), _source(source), inputs) + [change])
+                 for item, source in shown]
+    return _table("New findings", "Findings no baseline cell holds, and cells covered in the baseline that ran "
+                  "now and are not covered", NEW_FINDING_HEADINGS, rows)
 
 
 def standing_findings_section(cells: CellsDiff, results: Sequence[CellResult],
                               inputs: Optional[RunInputs]) -> List[Md]:
     by_id = _by_id(results)
-    rows = [_finding_row(_result(by_id, k.cell), item, item.source, inputs)
+    rows = [_row(_finding_cells(_result(by_id, k.cell), _what(item), _source(item.source), inputs))
             for k in cells.cells for item in k.standing]
-    return _table("Standing findings", "Findings the same baseline cell already held", rows)
+    return _table("Standing findings", "Findings the same baseline cell already held", FINDING_HEADINGS, rows)
+
+
+def _uncounted_rows(result: CellResult, kept: Uncounted, inputs: Optional[RunInputs]) -> List[Md]:
+    detail = esc(kept.detail) if kept.detail else lit(NONE_SHOWN)
+    result = replace(result, driver_rc=kept.driver_rc)
+    if kept.unreadable is not None:
+        what = cat(lit("evidence cannot be read: "), esc(kept.unreadable))
+        return [_row(_finding_cells(result, what, lit(NONE_SHOWN), inputs) + [detail])]
+    shown = compare.items(result.entry.spec.id, finding_records(kept.findings), kept.markers)
+    return [_row(_finding_cells(result, _what(item), _source(item.source), inputs) + [detail]) for item in shown]
+
+
+def uncounted_section(results: Sequence[CellResult], inputs: Optional[RunInputs]) -> List[Md]:
+    rows = [row for r in results if r.uncounted is not None for row in _uncounted_rows(r, r.uncounted, inputs)]
+    return _table(UNCOUNTED_HEADING, UNCOUNTED_INTRO, UNCOUNTED_HEADINGS, rows)
 
 
 def _apart_row(result: CellResult, label: str, what: Md, inputs: Optional[RunInputs]) -> Md:

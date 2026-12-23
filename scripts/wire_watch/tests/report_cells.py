@@ -121,7 +121,11 @@ class CellPlan:
     errors: Tuple[str, ...] = ()
     learned: int = 0
     unlocalized: int = 0
-    driver_rc: int = 0
+    # None = no --driver-rc, so client_result.json records null.
+    driver_rc: Optional[int] = 0
+    # Evidence for a cell whose state is not EXITED: a stopped cell whose
+    # writer still ran.
+    stopped_evidence: bool = False
     # None = no --rig-rc, so client_result.json records null.
     rig_rc: Optional[int] = 1
     # Non-empty = `--rig-skipped`, as capture_driver.sh passes it when the
@@ -181,10 +185,12 @@ def write_evidence(cell_dir: str, plan: CellPlan) -> None:
     argv = [
         sys.executable, "-I", WRITER, "finalize", "--dir", ev, "--trace", trace,
         "--snapshot", f"health={plan.health_status}", "--snapshot", "usage=ok",
-        "--exit", str(plan.rc if plan.rc is not None else 0), "--driver-rc", str(plan.driver_rc),
+        "--exit", str(plan.rc if plan.rc is not None else 0),
         "--lane", plan.lane, "--case", plan.case, "--expected-ingress", plan.ingress,
         "--connection-mode", plan.connection_mode, "--turns", "1", "--daemon-stop", "clean",
     ]
+    if plan.driver_rc is not None:
+        argv += ["--driver-rc", str(plan.driver_rc)]
     if plan.rig_rc is not None:
         argv += ["--rig-rc", str(plan.rig_rc)]
     if plan.rig_skipped:
@@ -257,7 +263,8 @@ def build_run(
         led = _advance(led, plan)
         cell_dir = os.path.join(run_dir, "cells", plan.cell_id)
         os.makedirs(cell_dir)
-        if plan.state is CellState.EXITED and (plan.health is not None or plan.health_status != "ok" or plan.errors):
+        has_evidence = plan.state is CellState.EXITED or plan.stopped_evidence
+        if has_evidence and (plan.health is not None or plan.health_status != "ok" or plan.errors):
             write_evidence(cell_dir, plan)
         write_legs(cell_dir, plan)
         if plan.runner_log is not None:

@@ -550,8 +550,9 @@ reads `Baseline: none (every finding is new)`; with one it reads
 
 `report.md` leads with `## Changes`: newly broken cells (a finding key
 the baseline cell lacks, or covered in the baseline and now `FAILED`,
-`TIMEOUT`, `CAP_REACHED`, `INTERRUPTED` or `INCOMPLETE`), newly fixed
-cells (a baseline `FINDING` or `FAILED` now `PASS`), cells new and gone,
+`TIMEOUT`, `CAP_REACHED`, `INTERRUPTED`, `INCOMPLETE` or a `FINDING` whose
+session did not complete, even when the finding itself is standing), newly
+fixed cells (a baseline `FINDING` or `FAILED` now `PASS`), cells new and gone,
 the count of covered cells now `NOT_RUN`, models new, gone and changed,
 and harness and compiled-client versions changed. A harness pin change
 never splits a cell; a model whose upstream changed under the same
@@ -561,7 +562,18 @@ path with array indexes as `N`) plus the row-less FINDING markers, so a
 finding standing in one cell never hides the same finding new in
 another. `## New findings` then has one row per new finding, with the
 cell, lane, harness and version, model, case, outcome, the finding, its
-source and what the client saw. `## Standing findings` (findings the same
+source, what the client saw and how it stands against the baseline. Each
+newly broken cell and each of its rows carries one label:
+
+- `regression`: the baseline covered the cell, so its session completed
+  without the new finding, or completed where this one did not.
+- `first coverage`: the baseline did not cover the cell, or did not hold
+  it, and this run covers it.
+- `not covered in the baseline or now`: neither.
+- `no baseline to compare with`: no `--baseline`, or a model whose
+  upstream changed.
+
+`## Standing findings` (findings the same
 baseline cell held) sits below the verdict tables, never mixed in. No
 block or pass is computed: whether a new finding matters is the
 operator's call.
@@ -593,6 +605,15 @@ key. Two classes (`set_apart.py`):
   overflow on a class with no retained row stays a new finding. A cell
   that starts overflowing on a class it already reports does not read
   newly broken on the overflow alone.
+
+`## Findings kept from stopped or refused sessions` comes next. A cell
+that started and then timed out, was interrupted or hit a size cap, one an
+upstream refusal decided, and a `FAILED(ingress)` one keep the findings and
+markers their evidence holds, one row each with the cell's outcome. When a
+stopped cell's evidence cannot be read the row says so and why, so the
+section never implies there was nothing. These findings change no outcome,
+reason or run status, and never reach `cells.jsonl`, a comparison, a
+new-finding count or coverage. `INCOMPLETE` cells are not part of it.
 
 `report.py` reads the run `run.py` left in `<dir>` (`run.json` and
 `cells/<cell-id>/`) and publishes `<dir>/report-<UTC stamp>/` with
@@ -639,7 +660,7 @@ the runner's exit code:
 |---|---|
 | `NOT_RUN(reason)`, `TIMEOUT`, `CAP_REACHED`, `INTERRUPTED` | the ledger already says so (an `EXITED` cell whose detail is a stop, `ledger.STOP_DETAILS`, reads as that stop) |
 | `INCOMPLETE(reason)` | the cell never finished, or its evidence is missing, truncated, at an unknown schema, or holds a row the report cannot read; or it retains loss findings for a (lane, path_class) whose loss counter is absent, zero or below them, so the rows disagree (`findings-truncated`); or the daemon counted no clean wire check, or a check did not end clean |
-| `NOT_RUN(model-access)`, `FAILED(credential)`, `FAILED(permission)` | an upstream refusal matched `refusal_rules.tsv` (below); its wire rows are not reported |
+| `NOT_RUN(model-access)`, `FAILED(credential)`, `FAILED(permission)` | an upstream refusal matched `refusal_rules.tsv` (below); its wire rows are shown apart, never counted |
 | `FAILED(ingress)` | the traced ingress dialect is not the one the row expects |
 | `FINDING` | any loss row or finding, unrepaired rejection, local refusal (its `reason` one of the daemon's `RefusalReason` tokens), learned negative, nonzero `rc_parser_unlocalized_total` or nonzero `rc_field_verdicts_learned_total`; when every (lane, path_class) with retained loss findings has a counter at or above them and at least one counter runs past its retained findings (the daemon's 128-entry finding ring per kind dropped the oldest, or the status window hid them), the cell's findings add one row per short (lane, path_class) at leg `unknown` with no path, counting the difference, and its detail reads `<retained> of <counted> losses detailed (finding ring or status window)` |
 | `FAILED(driver)` | the driver exited nonzero with nothing else to report |
@@ -648,7 +669,10 @@ the runner's exit code:
 Besides the outcome, each result keeps the driver's and the capture
 rig's exits from `client_result.json` (absent on a cell the ledger decided
 or whose evidence was refused); the rig's exit is shown only, below the
-lane verdict, and never decides an outcome. An unrepaired-rejection finding keeps the daemon's
+lane verdict, and never decides an outcome. A session completed only when
+its recorded driver exit is 0; a `FINDING` whose driver failed keeps its
+outcome and findings, does not cover its row, and says so in the Cells
+table. An exit of 0 does not show that every reply was complete. An unrepaired-rejection finding keeps the daemon's
 provenance label (`client_unchanged`, `client_changed`, `routectl_added`,
 `unlocalized`, `n_a`): whether the rejected path came from the client or
 from routectl. A `FINDING` lists its causes that have no finding row as
@@ -705,7 +729,10 @@ every reason. The lane verdict table has one row per `cells.tsv` lane. Its
 rows are every cell `matrix.expand` plans for that lane from the on-disk
 `cells.tsv`, `models.tsv`, lane configs and cases, matched to `run.json`
 by exact cell id; a planned cell missing from `run.json` counts as
-`absent`. Only a `PASS` or `FINDING` cell covers its row: `FAILED`,
+`absent`. Only a `PASS` or `FINDING` cell whose session completed (a
+recorded driver exit of 0) covers its row, the one rule
+(`classify.covers`) the comparison uses too: a `FINDING` with any other
+exit or none, `FAILED`,
 `NOT_RUN` (token-budget and held included), `TIMEOUT`, `CAP_REACHED`,
 `INTERRUPTED`, `INCOMPLETE` and absent never do, and one lane passing never
 covers another lane of the same harness. A lane reads `not-tested` (no row
@@ -714,7 +741,8 @@ finding new) or `clean` (every row, no new finding). A `FINDING` row is
 new unless every key it carries is standing in the baseline, so with no
 baseline every finding is new and no lane reads better than
 `new-findings`. Each row shows covered N of M, the count
-per outcome and the new-finding count. A `run.json` cell outside the
+per outcome and the new-finding count; those two are raw, so a `FINDING`
+that does not cover its row still shows there. A `run.json` cell outside the
 planned matrix (a drifted case or lane config) is listed under the table
 and never counts as coverage. The verdict is not run health: a `COMPLETE`
 run can hold a `not-tested` lane. When the planned matrix cannot be
@@ -723,13 +751,13 @@ expanded the section says so with no rows and the run is `INCOMPLETE`.
 Below the verdict, "Wire shape not verified" shows, per lane, how many
 cells ended `PASS` or `FINDING` and how many of those carry a non-zero
 `rig_rc` in `client_result.json`: the capture rig refused the fixture
-the cell produced (capture exit 5), so the session ran and its outcome
-stands, but the case's shape on the wire was not checked. These cells
-are not failures and still cover their rows; the count is shown only and
-changes no outcome, verdict, status or `cells.jsonl` byte. A `FAILED`
-or other uncovered cell is never counted as refused, nor is a cell whose
+the cell produced (capture exit 5), so its outcome stands, but the
+case's shape on the wire was not checked. A refused or skipped shape check
+is not a failed session. The counts are by outcome and say nothing about
+coverage; they are shown only and change no outcome, verdict, status or
+`cells.jsonl` byte. A cell with any other outcome is never counted as refused, nor is a cell whose
 `rig_rc` is null (the rig never ran). A fourth column, "Shape not
-applicable", counts the covered cells whose `client_result.json` carries a
+applicable", counts the `PASS` or `FINDING` cells whose `client_result.json` carries a
 `rig_skipped` reason: the case claims a pattern that the cell's dialect or
 driver cannot put on the wire (`scripts/drivers/lib/pattern_applicability.tsv`),
 so the rig did not check it. Those are neither refused nor verified. A
@@ -815,7 +843,8 @@ kept beside it. Then one line per ledger cell, in ledger order:
   `INCOMPLETE` an evidence reason, `findings-truncated`, `not-terminal`,
   `bound-stopped` or `wire-check`.
 - `driver_rc`: the driver's exit from the cell's evidence, or null when
-  the ledger decided the cell or its evidence was refused.
+  the ledger decided the cell or its evidence was refused. Completion and
+  coverage are derived from it, on kept baselines too; no field states them.
 - `findings`: one object per distinct finding, sorted; the count is not
   kept. `path_class` is a loss class (`missing`, `moved`, `changed`,
   `added`, `translation_unconsumed`) or `unrepaired`; leg `unknown` with a

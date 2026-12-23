@@ -30,7 +30,9 @@ Format (ASCII, one JSON object per line, every line ending in "\\n"):
                  INCOMPLETE an evidence.IncompleteReason, classify's
                  FINDINGS_TRUNCATED, `not-terminal`, `bound-stopped` or
                  `wire-check`
-      driver_rc  the driver's exit from the cell's evidence, or null
+      driver_rc  the driver's exit from the cell's evidence, or null; a
+                 reader derives completion and coverage from it
+                 (classify.covers), and no field states them
       markers    classify's FINDING causes that carry no finding row:
                  `local-refusal:<reason>` (classify.REFUSAL_REASONS),
                  `learned-negative`, `parser-unlocalized`,
@@ -53,6 +55,9 @@ Format (ASCII, one JSON object per line, every line ending in "\\n"):
       of the two; classify reads a FINDING only from a finding row, a loss
       counter, which always leaves a row, or a marker) and empty on every
       other outcome: a comparison trusts every key a baseline record holds.
+      Findings kept from a stopped or refused session
+      (classify.CellResult.uncounted) are shown in report.md and never
+      written here.
 
 Keys are sorted on every line; a finding's count is not kept (a comparison
 keys on presence). Raw strings are JSON-escaped, never Markdown-escaped: a
@@ -76,6 +81,7 @@ Public API
                                  frozen dataclasses
   RULES_TSV                      the refusal table whose reasons a record may carry
   reasons()                      {Outcome: the reasons it may carry, None for none}
+  finding_records(findings)      distinct FindingRecords, sorted
   records(results)               one Record per classify.CellResult
   text(header, records)          the file's text; refuses what load would
   load(text)                     Cells, or CellsRecordError
@@ -208,7 +214,7 @@ def _finding_order(f: FindingRecord) -> Tuple[str, str, str, bool, str, str]:
     return (f.lane, f.leg, f.path_class, f.path is None, f.path or "", f.source)
 
 
-def _finding_records(findings: Iterable[Finding]) -> Tuple[FindingRecord, ...]:
+def finding_records(findings: Iterable[Finding]) -> Tuple[FindingRecord, ...]:
     distinct = {
         FindingRecord(f.lane, f.leg, f.path_class, f.path, finding_source(f.path_class, f.provenance))
         for f in findings
@@ -219,7 +225,7 @@ def _finding_records(findings: Iterable[Finding]) -> Tuple[FindingRecord, ...]:
 def records(results: Sequence[CellResult]) -> Tuple[Record, ...]:
     return tuple(
         Record(id=r.entry.spec.id, outcome=r.outcome, reason=r.reason, driver_rc=r.driver_rc,
-               findings=_finding_records(r.findings), markers=tuple(r.markers))
+               findings=finding_records(r.findings), markers=tuple(r.markers))
         for r in results
     )
 
