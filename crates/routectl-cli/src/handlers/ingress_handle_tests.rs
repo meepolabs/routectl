@@ -946,7 +946,7 @@ fn sanitize_upstream_for_client_prefers_top_level_error_message() {
     let body = UpstreamBody::new(
         "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad field\"}}",
     );
-    let out = sanitize_upstream_for_client(400, body.parsed());
+    let out = sanitize_upstream_for_client(400, body.parsed(), None);
 
     // Assert
     assert!(out.contains("400"), "status present: {out:?}");
@@ -960,6 +960,7 @@ fn sanitize_upstream_for_client_falls_back_to_error_type() {
     let out = sanitize_upstream_for_client(
         503,
         UpstreamBody::new("{\"error\":{\"type\":\"overloaded_error\"}}").parsed(),
+        None,
     );
 
     // Assert
@@ -973,6 +974,7 @@ fn sanitize_upstream_for_client_status_only_for_non_json() {
     let out = sanitize_upstream_for_client(
         502,
         UpstreamBody::new("raw gateway page with host names").parsed(),
+        None,
     );
 
     // Assert
@@ -990,6 +992,7 @@ fn sanitize_upstream_for_client_status_only_for_json_without_error_object() {
     let out = sanitize_upstream_for_client(
         500,
         UpstreamBody::new("{\"detail\":\"tenant-7 internal trace\"}").parsed(),
+        None,
     );
 
     // Assert
@@ -1010,7 +1013,7 @@ fn sanitize_upstream_for_client_bounds_oversized_nested_message() {
     let long_message = "leak_".repeat(4_000); // ~20 KB, well past any cap
     let nested = serde_json::json!({ "error": { "message": long_message } }).to_string();
 
-    let out = sanitize_upstream_for_client(400, UpstreamBody::new(nested).parsed());
+    let out = sanitize_upstream_for_client(400, UpstreamBody::new(nested).parsed(), None);
 
     assert!(out.contains("400"), "status present: {out:?}");
     assert!(
@@ -1324,7 +1327,7 @@ fn sanitize_stream_error_surfaces_top_level_error_message_like_non_stream() {
     // path, only the leading kind tag differs.
     assert_eq!(
         safe,
-        sanitize_upstream_for_client(400, UpstreamBody::new(body).parsed())
+        sanitize_upstream_for_client(400, UpstreamBody::new(body).parsed(), None)
             .replace("upstream error", "upstream stream error"),
         "stream detail matches the non-stream extractor output"
     );

@@ -430,7 +430,7 @@ fn is_portable(format: Option<&str>, lane: ReplayScheme) -> bool {
 /// debug-render the `Error`. The rebuilt `Upstream` keeps the status, the
 /// already-structured classifier tokens, the upstream request id, the typed
 /// reason and the scope row every downstream consumer reads, dropping ONLY
-/// the body and its parse.
+/// the body, its parse and any client detail.
 pub(super) fn replay_rejection_body_free(
     err: &Error,
     class: &FailureClass,

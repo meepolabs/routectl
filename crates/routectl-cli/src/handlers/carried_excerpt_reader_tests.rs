@@ -102,6 +102,21 @@ fn rows() -> Vec<Row> {
             want: reading("ContextWindow", None, false, "upstream error (HTTP 400)"),
         },
         Row {
+            name: "compat flat rejection with the numeric status",
+            lane: Lane::Compat,
+            status: 400,
+            body: flat_json(r#""code":400,"type":"Bad Request""#, context_phrase),
+            want: reading(
+                "BadRequest",
+                None,
+                false,
+                &format!(
+                    "upstream error (HTTP 400): {}",
+                    padded(context_phrase).replace(KEY, "[redacted]")
+                ),
+            ),
+        },
+        Row {
             name: "compat plain unsupported parameter",
             lane: Lane::Compat,
             status: 400,

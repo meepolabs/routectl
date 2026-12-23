@@ -1213,9 +1213,9 @@ fn stamp_opening(capture: &mut UsageCapture, meter: Option<&OpeningMeter>) {
 /// PARSED and length-bounded through the same `upstream_error_detail`
 /// extractor the non-streaming path uses -- the exact client-safe
 /// string `map_error` already returns, never a sibling key or the raw
-/// dump. Falls back to a status-only summary when the body carries no
-/// such message. Operators reading routectl logs still see the
-/// sanitized detail and error class on the same path's ERROR line; the
+/// dump, or the message of a flat rejection the lane recognized. Falls back
+/// to a status-only summary when the error carries neither. Operators
+/// reading routectl logs still see the sanitized detail and error class on the same path's ERROR line; the
 /// full raw upstream body is available at DEBUG via
 /// `debug_upstream_error_body` on the egress side.
 ///
@@ -1224,10 +1224,12 @@ fn stamp_opening(capture: &mut UsageCapture, meter: Option<&OpeningMeter>) {
 /// caller-actionable validation detail and is appropriate to surface.
 fn sanitize_stream_error_for_client(e: &Error) -> String {
     let message = match e {
-        Error::Upstream { status, .. } => match upstream_error_detail(e.parsed_body()) {
-            Some(detail) => format!("upstream stream error (HTTP {status}): {detail}"),
-            None => format!("upstream stream error (HTTP {status})"),
-        },
+        Error::Upstream { status, .. } => {
+            match upstream_error_detail(e.parsed_body(), e.client_detail()) {
+                Some(detail) => format!("upstream stream error (HTTP {status}): {detail}"),
+                None => format!("upstream stream error (HTTP {status})"),
+            }
+        }
         Error::LocalRefusal { detail, .. } => {
             local_refusal_message(detail, "upstream stream error")
         }
@@ -1394,7 +1396,7 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
                 upstream_type = ?upstream_type,
                 "upstream error sanitized in HTTP response"
             );
-            sanitize_upstream_for_client(*status, e.parsed_body())
+            sanitize_upstream_for_client(*status, e.parsed_body(), e.client_detail())
         }
         // Normalization failures embed the internal provider config id
         // and raw serialization/translation detail in their Display
@@ -1568,17 +1570,21 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
 /// Build a client-safe message for an `Error::Upstream`. STRIPS the
 /// internal provider config section name and the raw upstream response
 /// body. When the body parsed as JSON with a top-level `error.message`
-/// (or, failing that, `error.type`), surface that short upstream-authored
-/// classifier alongside the HTTP status; otherwise surface the status
-/// alone.
+/// (or, failing that, `error.type`), or the lane recognized a flat rejection
+/// (`client_detail`), surface that short upstream-authored text alongside the
+/// HTTP status; otherwise surface the status alone.
 ///
 /// Counterpart to `sanitize_stream_error_for_client` on the streaming
 /// path: both refuse to forward the provider name or the raw body. The
 /// non-streaming path can afford the upstream's own top-level
 /// `error.message` because the egress already parsed it from the wire,
 /// but never a sibling key or the raw dump.
-fn sanitize_upstream_for_client(status: u16, parsed: Option<&ParsedErrorBody>) -> String {
-    if let Some(detail) = upstream_error_detail(parsed) {
+fn sanitize_upstream_for_client(
+    status: u16,
+    parsed: Option<&ParsedErrorBody>,
+    client_detail: Option<&str>,
+) -> String {
+    if let Some(detail) = upstream_error_detail(parsed, client_detail) {
         format!("upstream error (HTTP {status}): {detail}")
     } else {
         format!("upstream error (HTTP {status})")
@@ -1586,8 +1592,10 @@ fn sanitize_upstream_for_client(status: u16, parsed: Option<&ParsedErrorBody>) -
 }
 
 /// Read the upstream's own top-level `error.message` (preferred) or
-/// `error.type` from the error's carried body parse. Returns `None` when
-/// there is no parse (non-JSON, unparseable, or over
+/// `error.type` from the error's carried body parse, else the raw
+/// `client_detail` the lane recognized ([`Error::client_detail`]). With no
+/// `client_detail`, returns `None` when there is no parse (non-JSON,
+/// unparseable, or over
 /// [`routectl_core::MAX_ERROR_BODY_BYTES`] -- an over-cap body is never
 /// parsed, so nothing in it reaches the client) or the parse has no
 /// top-level `error` object carrying one of those string fields, so the
@@ -1599,10 +1607,12 @@ fn sanitize_upstream_for_client(status: u16, parsed: Option<&ParsedErrorBody>) -
 /// ([`MAX_UPSTREAM_DETAIL_CHARS`]), since a non-AWS nested
 /// `{"error":{"message":...}}` envelope (a reverse proxy or custom endpoint)
 /// could otherwise reflect credential-shaped or oversized text verbatim.
-fn upstream_error_detail(parsed: Option<&ParsedErrorBody>) -> Option<String> {
-    let parsed = parsed?;
-    let detail = parsed.error_message().or_else(|| parsed.error_type())?;
-    Some(client_upstream_detail(detail))
+fn upstream_error_detail(
+    parsed: Option<&ParsedErrorBody>,
+    client_detail: Option<&str>,
+) -> Option<String> {
+    let nested = parsed.and_then(|p| p.error_message().or_else(|| p.error_type()));
+    Some(client_upstream_detail(nested.or(client_detail)?))
 }
 
 /// Read the upstream's own top-level `error.param` from the error's

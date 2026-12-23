@@ -1172,7 +1172,9 @@ fn map_openai_compat_upstream_error(provider_id: &str, read: UpstreamErrorRead) 
         read.aws_carried(client_msg)
     };
     let retry_after = read.retry_after();
+    let client_detail = read.flat_rejection_message();
     read.into_error(provider_id, carried, retry_after)
+        .with_client_detail(client_detail)
 }
 
 /// Detect a top-level `{"error":{...}}` envelope returned inside a
@@ -2221,6 +2223,10 @@ mod helper_tests {
 #[cfg(test)]
 #[path = "parse_once_tests.rs"]
 mod parse_once_tests;
+
+#[cfg(test)]
+#[path = "flat_rejection_tests.rs"]
+mod flat_rejection_tests;
 
 #[cfg(test)]
 #[path = "wire_tap_tests.rs"]

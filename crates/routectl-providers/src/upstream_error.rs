@@ -414,6 +414,18 @@ fn any_string_leaf_names_principal(value: &Value) -> bool {
     }
 }
 
+/// The flat rejection NVIDIA NIM answers, read strictly: an unknown key or a
+/// repeated key fails the parse.
+#[cfg(feature = "openai-compat")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictFlatRejection {
+    code: u16,
+    message: String,
+    #[serde(rename = "type")]
+    _kind: String,
+}
+
 /// Which text the built error carries as its body.
 pub enum CarriedBody {
     /// The upstream body as read, with its parse.
@@ -791,6 +803,28 @@ impl UpstreamErrorRead {
         } else {
             CarriedBody::Replacement(client_message)
         }
+    }
+
+    /// The raw `message` of a body that is exactly the flat rejection
+    /// `{"code":<status>,"message":"..","type":".."}`, for
+    /// [`Error::with_client_detail`]. `None` for a 403 or an AWS-backed seat,
+    /// whose flat bodies have their own handling, and for any other shape.
+    /// The carried parse keeps the last of a repeated key, so a strict read
+    /// of the same in-cap text must agree with it.
+    #[cfg(feature = "openai-compat")]
+    pub fn flat_rejection_message(&self) -> Option<String> {
+        if self.hit_cap || self.aws_backed || self.status == 403 {
+            return None;
+        }
+        let members = self.parsed()?.value().as_object()?;
+        let code = members.get("code")?.as_u64()?;
+        let message = members.get("message")?.as_str()?;
+        members.get("type")?.as_str()?;
+        if members.len() != 3 || code != u64::from(self.status) || message.trim().is_empty() {
+            return None;
+        }
+        let strict = serde_json::from_str::<StrictFlatRejection>(self.text()).ok()?;
+        (strict.code == self.status && strict.message == message).then_some(strict.message)
     }
 
     /// Client message for a body without a native envelope, treated as a

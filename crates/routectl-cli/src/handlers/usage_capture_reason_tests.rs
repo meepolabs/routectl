@@ -160,3 +160,18 @@ fn a_capability_refusal_persists_gate_blocked_with_its_class_and_lanes() {
         })
     );
 }
+
+#[test]
+fn a_client_detail_never_enters_the_usage_row() {
+    let sentinel = "SENTINEL_CLIENT_DETAIL";
+    let err = Error::upstream("p", 400, "refused").with_client_detail(Some(sentinel.to_string()));
+    assert_eq!(err.client_detail(), Some(sentinel));
+    let (mut cap, _writer) = capture();
+    cap.record.provider_kind = Some("openai-compat".to_string());
+
+    cap.observe_error(&err);
+
+    assert_eq!(cap.record.http_status, Some(400), "the error was observed");
+    let row = format!("{:?}", cap.record);
+    assert!(!row.contains(sentinel), "{row}");
+}

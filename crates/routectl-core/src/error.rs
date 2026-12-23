@@ -20,8 +20,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 // `Error` is returned pervasively as `Result<_, Error>`, so its size is the
 // success slot's size too. The two upstream classifier strings are
 // `Box<str>` (16 bytes) rather than `String` (24), and the request id,
-// parsed body, typed reason and scope row share one boxed `UpstreamExtras`, to keep the enum below
-// clippy's `result_large_err` threshold (it fires AT 128 bytes) without a
+// parsed body, typed reason, scope row and client detail share one boxed
+// `UpstreamExtras`, to keep the enum below clippy's `result_large_err` threshold (it fires AT 128 bytes) without a
 // lint suppression.
 const _: () = assert!(std::mem::size_of::<Error>() <= 128);
 
@@ -79,9 +79,10 @@ pub enum Error {
         /// NOT surfaced in the Display string.
         upstream_code: Option<Box<str>>,
         /// The upstream correlation id, the parsed body, the typed
-        /// [`UpstreamReason`] and the recognized [`ScopeRow`]; read them
-        /// through [`Error::upstream_request_id`], [`Error::parsed_body`],
-        /// [`Error::upstream_reason`] and [`Error::scope_row`]. NOT surfaced
+        /// [`UpstreamReason`], the recognized [`ScopeRow`] and the client
+        /// detail; read them through [`Error::upstream_request_id`],
+        /// [`Error::parsed_body`], [`Error::upstream_reason`],
+        /// [`Error::scope_row`] and [`Error::client_detail`]. NOT surfaced
         /// in the Display string.
         extras: UpstreamExtras,
     },
@@ -354,12 +355,12 @@ impl fmt::Debug for Error {
 }
 
 /// Boxed tail of [`Error::Upstream`]: the upstream correlation id, the
-/// parsed body, the typed reason and the scope row, one pointer wide,
-/// allocated only when any of them is present.
+/// parsed body, the typed reason, the scope row and the client detail, one
+/// pointer wide, allocated only when any of them is present.
 /// Built only by the `Error::upstream*` constructors -- it has no public
 /// constructor, so no struct literal outside this crate can build the variant
 /// -- and a carried parse therefore always describes the variant's `body`.
-/// Its `Debug` prints the request id only, never the parse.
+/// Its `Debug` prints the request id only, never the parse or client detail.
 pub struct UpstreamExtras(Option<Box<UpstreamExtrasInner>>);
 
 struct UpstreamExtrasInner {
@@ -367,6 +368,7 @@ struct UpstreamExtrasInner {
     parsed: Option<ParsedErrorBody>,
     reason: Option<UpstreamReason>,
     scope_row: Option<ScopeRow>,
+    client_detail: Option<Box<str>>,
     attempt_deadline: bool,
 }
 
@@ -375,6 +377,7 @@ type ExtrasParts = (
     Option<ParsedErrorBody>,
     Option<UpstreamReason>,
     Option<ScopeRow>,
+    Option<Box<str>>,
     bool,
 );
 
@@ -384,12 +387,14 @@ impl UpstreamExtras {
         parsed: Option<ParsedErrorBody>,
         reason: Option<UpstreamReason>,
         scope_row: Option<ScopeRow>,
+        client_detail: Option<Box<str>>,
         attempt_deadline: bool,
     ) -> Self {
         if request_id.is_none()
             && parsed.is_none()
             && reason.is_none()
             && scope_row.is_none()
+            && client_detail.is_none()
             && !attempt_deadline
         {
             return Self(None);
@@ -399,6 +404,7 @@ impl UpstreamExtras {
             parsed,
             reason,
             scope_row,
+            client_detail,
             attempt_deadline,
         })))
     }
@@ -410,9 +416,10 @@ impl UpstreamExtras {
                 inner.parsed,
                 inner.reason,
                 inner.scope_row,
+                inner.client_detail,
                 inner.attempt_deadline,
             ),
-            None => (None, None, None, None, false),
+            None => (None, None, None, None, None, false),
         }
     }
 
@@ -438,6 +445,11 @@ impl UpstreamExtras {
     /// The recognized scope row; see [`Error::scope_row`].
     pub fn scope_row(&self) -> Option<ScopeRow> {
         self.0.as_ref()?.scope_row
+    }
+
+    /// The unscrubbed client detail; see [`Error::client_detail`].
+    pub fn client_detail(&self) -> Option<&str> {
+        self.0.as_ref()?.client_detail.as_deref()
     }
 }
 
@@ -583,7 +595,7 @@ impl Error {
             retry_after,
             upstream_type: upstream_type.map(Into::into),
             upstream_code: upstream_code.map(Into::into),
-            extras: UpstreamExtras::new(None, parsed_body, None, None, false),
+            extras: UpstreamExtras::new(None, parsed_body, None, None, None, false),
         }
     }
 
@@ -597,8 +609,8 @@ impl Error {
     pub fn attempt_deadline(provider: impl Into<String>, body: impl Into<String>) -> Self {
         let mut err = Self::upstream(provider, 0, body);
         if let Self::Upstream { extras, .. } = &mut err {
-            let (request_id, parsed, reason, scope_row, _) = extras.take_parts();
-            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, true);
+            let (request_id, parsed, reason, scope_row, detail, _) = extras.take_parts();
+            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, detail, true);
         }
         err
     }
@@ -623,8 +635,15 @@ impl Error {
     #[must_use]
     pub fn with_upstream_request_id(mut self, id: Option<String>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (_, parsed, reason, scope_row, deadline) = extras.take_parts();
-            *extras = UpstreamExtras::new(id.map(Into::into), parsed, reason, scope_row, deadline);
+            let (_, parsed, reason, scope_row, detail, deadline) = extras.take_parts();
+            *extras = UpstreamExtras::new(
+                id.map(Into::into),
+                parsed,
+                reason,
+                scope_row,
+                detail,
+                deadline,
+            );
         }
         self
     }
@@ -635,8 +654,8 @@ impl Error {
     #[must_use]
     pub fn with_upstream_reason(mut self, reason: Option<UpstreamReason>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (request_id, parsed, _, scope_row, deadline) = extras.take_parts();
-            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, deadline);
+            let (request_id, parsed, _, scope_row, detail, deadline) = extras.take_parts();
+            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, detail, deadline);
         }
         self
     }
@@ -648,10 +667,34 @@ impl Error {
     #[must_use]
     pub fn with_scope_row(mut self, scope_row: Option<ScopeRow>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (request_id, parsed, reason, _, deadline) = extras.take_parts();
-            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, deadline);
+            let (request_id, parsed, reason, _, detail, deadline) = extras.take_parts();
+            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, detail, deadline);
         }
         self
+    }
+
+    /// Attach the upstream's own rejection text for the client message,
+    /// recognized by a lane in a body with no `error` object, returning the
+    /// updated error. A no-op on any other variant.
+    #[must_use]
+    pub fn with_client_detail(mut self, detail: Option<String>) -> Self {
+        if let Self::Upstream { extras, .. } = &mut self {
+            let (request_id, parsed, reason, scope_row, _, deadline) = extras.take_parts();
+            let detail = detail.map(Into::into);
+            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, detail, deadline);
+        }
+        self
+    }
+
+    /// The text attached by [`Error::with_client_detail`], raw and untrusted:
+    /// scrub, filter and bound it before it reaches a client. For the client
+    /// message only, never evidence for classifying or learning from the
+    /// failure, and absent from Display and Debug.
+    pub fn client_detail(&self) -> Option<&str> {
+        match self {
+            Self::Upstream { extras, .. } => extras.client_detail(),
+            _ => None,
+        }
     }
 
     /// The recognized upstream pattern attached by [`Error::with_scope_row`].

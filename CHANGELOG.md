@@ -226,6 +226,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
   estimates, because the usage database records neither. See
   [Model prices](docs/CONFIGURATION.md#model-prices-modelsxpricing).
 
+### Fixed
+
+- **NVIDIA NIM's reason for refusing a request reaches the client.** NIM answers some requests with a flat body,
+  `{"code": 400, "message": "...", "type": "..."}`, and the client used to read only `upstream error (HTTP 400)`.
+  On an OpenAI-compatible provider the message now follows, in whole replies and in streams, with the same
+  redaction and length limit as any other provider message. Only that exact shape counts, with a `code` equal
+  to the HTTP status; other bodies without an `error` object, and every 403, read as before. For Rust users,
+  `routectl_core::Error` gains `with_client_detail` and `client_detail`.
+
 ## [0.10.0] - 2026-12-17
 
 **Any AI tool. Any model you pay for. One local gateway that keeps them working.**

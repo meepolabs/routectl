@@ -325,6 +325,29 @@ fn upstream_debug_and_display_never_render_the_parse() {
     }
 }
 
+#[test]
+fn client_detail_survives_every_later_attachment_and_never_renders() {
+    let sentinel = "SENTINEL_CLIENT_DETAIL";
+    let plain = Error::upstream("prov", 400, "refused")
+        .with_upstream_request_id(Some("req-9".to_string()))
+        .with_upstream_reason(Some(UpstreamReason::CredentialExpired))
+        .with_scope_row(Some(ScopeRow::AnthropicBareRateLimit));
+
+    let err = Error::upstream("prov", 400, "refused")
+        .with_client_detail(Some(sentinel.to_string()))
+        .with_upstream_request_id(Some("req-9".to_string()))
+        .with_upstream_reason(Some(UpstreamReason::CredentialExpired))
+        .with_scope_row(Some(ScopeRow::AnthropicBareRateLimit));
+
+    assert_eq!(err.client_detail(), Some(sentinel));
+    assert_eq!(format!("{err:?}"), format!("{plain:?}"));
+    assert_eq!(err.to_string(), plain.to_string());
+    let Error::Upstream { extras, .. } = &err else {
+        panic!("expected Error::Upstream");
+    };
+    assert!(!format!("{extras:?}").contains(sentinel));
+}
+
 /// Non-`Upstream` variants keep the derived Debug shape (tuple form).
 #[test]
 fn non_upstream_variant_debug_unchanged() {
