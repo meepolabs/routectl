@@ -20,14 +20,16 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIRE_WATCH = os.path.dirname(HERE)
 REPO = os.path.abspath(os.path.join(WIRE_WATCH, "..", ".."))
 RUN_PY = os.path.join(WIRE_WATCH, "run.py")
 HELD_CLOCK_RUN = os.path.join(HERE, "held_clock_run.py")
+LEDGER_WRITE_RUN = os.path.join(HERE, "ledger_write_run.py")
 RUN_CAPTURE = os.path.join(REPO, "scripts", "container", "run_capture.sh")
 sys.path.insert(0, WIRE_WATCH)
 
@@ -338,14 +340,15 @@ class Rig:
         )
 
     def start(
-        self, only: List[str], *flags: str, report: Optional[str] = None, own_group: bool = False
+        self, only: List[str], *flags: str, report: Optional[str] = None, own_group: bool = False,
+        extra_env: Optional[Dict[str, str]] = None, program: str = RUN_PY,
     ) -> "subprocess.Popen[bytes]":
         # Output to a file, not a pipe: a cell left running by a failed
         # assertion would hold a pipe open and hang the test.
         with open(os.path.join(self.root, "started.log"), "a", encoding="utf-8") as out:
             return subprocess.Popen(
-                self.argv(only, *flags, report=report), env=self.env(), stdout=out, stderr=out,
-                start_new_session=own_group,
+                self.argv(only, *flags, report=report, program=program), env=self.env(extra_env), stdout=out,
+                stderr=out, start_new_session=own_group,
             )
 
     def docker_file(self, name: str) -> List[str]:
@@ -931,31 +934,70 @@ class IngressTests(RunTestCase):
         self.assertEqual([states[c].state for c in cells], [CellState.EXITED] * 3)
 
 
+# Four cells at concurrency 2, once the owner has recorded both launches.
+OWNER_SETTLED = [CellState.RUNNING] * 2 + [CellState.PENDING] * 2
+
+
 class LockAndSignalTests(RunTestCase):
+    @contextmanager
+    def owner(
+        self, cells: List[str], extra_env: Optional[Dict[str, str]] = None, program: str = RUN_PY
+    ) -> "Iterator[subprocess.Popen[bytes]]":
+        """A run holding the report dir with two cells that do not end by themselves."""
+        self.rig.behave({}, default={"sleep": 300, "orphan": True})
+        proc = self.rig.start(cells, "--concurrency", "2", extra_env=extra_env, program=program)
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def cell_states(self, cells: List[str]) -> List[CellState]:
+        states = self.states()
+        return [states[c].state for c in cells]
+
+    def settled(self, cells: List[str]) -> bool:
+        """Whether the owner has nothing left to write until a cell ends. A
+        cell's start record can come before or after its RUNNING write, so
+        neither stands for the other."""
+        return len(self.rig.records("start")) == 2 and self.cell_states(cells) == OWNER_SETTLED
+
+    def report_files(self) -> Dict[str, bytes]:
+        found = {}
+        for directory, _, names in os.walk(self.rig.report):
+            for name in names:
+                path = os.path.join(directory, name)
+                with open(path, "rb") as handle:
+                    found[os.path.relpath(path, self.rig.report)] = handle.read()
+        return found
+
+    def assert_second_run_changes_nothing(
+        self, cells: List[str], extra_env: Optional[Dict[str, str]] = None, program: str = RUN_PY
+    ) -> None:
+        """Only for an owner that is settled or held: any change is then the second run's."""
+        before = self.report_files()
+
+        second = self.rig.run(cells, extra_env=extra_env, program=program)
+
+        self.assertEqual(second.returncode, run.EXIT_LOCKED, second.stderr)
+        after = self.report_files()
+        changed = sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))
+        self.assertEqual(changed, [], "the refused run changed the report dir")
+
     def test_second_run_is_refused_and_sigint_interrupts_cleanly(self) -> None:
         cells = ids_matching(SEAT_PAIRING)[:4]
-        self.rig.behave({}, default={"sleep": 300, "orphan": True})
-        first = self.rig.start(cells, "--concurrency", "2")
-        try:
-            self.rig.wait_for(lambda: len(self.rig.records("start")) == 2)
-            run_json = os.path.join(self.rig.report, "run.json")
-            with open(run_json, "rb") as handle:
-                before = handle.read()
+        with self.owner(cells) as first:
+            self.rig.wait_for(lambda: self.settled(cells))
+            self.assertEqual(self.cell_states(cells), OWNER_SETTLED)
 
-            second = self.rig.run(cells)
+            self.assert_second_run_changes_nothing(cells)
 
-            self.assertEqual(second.returncode, run.EXIT_LOCKED, second.stderr)
-            with open(run_json, "rb") as handle:
-                self.assertEqual(handle.read(), before)
             orphans = [r["orphan"] for r in self.rig.records("start").values()]
             self.assertTrue(all(alive(p) for p in orphans), "the cells were not running before the signal")
 
             first.send_signal(signal.SIGINT)
             first.wait(timeout=60)
-        finally:
-            if first.poll() is None:
-                first.kill()
-                first.wait()
 
         self.assertEqual(first.returncode, 130)
         states = self.states()
@@ -971,6 +1013,35 @@ class LockAndSignalTests(RunTestCase):
         for pid in orphans + [r["pid"] for r in self.rig.records("start").values()]:
             with self.subTest(pid=pid):
                 self.assertFalse(alive(pid))
+
+    def test_two_started_cells_are_not_settled_until_the_owner_records_both(self) -> None:
+        cells = ids_matching(SEAT_PAIRING)[:4]
+        hold = os.path.join(self.rig.root, "hold")
+        os.mkdir(hold)
+        with self.owner(cells, extra_env={"WIRE_WATCH_TEST_HOLD_DIR": hold}, program=LEDGER_WRITE_RUN):
+            self.rig.wait_for(
+                lambda: os.path.exists(os.path.join(hold, "held")) and len(self.rig.records("start")) == 2
+            )
+            self.assertEqual(self.cell_states(cells), [CellState.RUNNING] + [CellState.PENDING] * 3)
+            self.assertFalse(self.settled(cells))
+            self.assert_second_run_changes_nothing(cells)
+
+            with open(os.path.join(hold, "release"), "x", encoding="utf-8"):
+                pass
+            self.rig.wait_for(lambda: self.settled(cells))
+            self.assert_second_run_changes_nothing(cells)
+
+    def test_the_no_change_check_catches_a_refused_run_that_writes(self) -> None:
+        cells = ids_matching(SEAT_PAIRING)[:4]
+        with self.owner(cells):
+            self.rig.wait_for(lambda: self.settled(cells))
+
+            with self.assertRaisesRegex(AssertionError, r"'run\.json'[\s\S]*the refused run changed the report dir"):
+                self.assert_second_run_changes_nothing(
+                    cells, extra_env={"WIRE_WATCH_TEST_WRITE_WHEN_LOCKED": "1"}, program=LEDGER_WRITE_RUN
+                )
+
+            self.assertEqual(self.cell_states(cells), [CellState.RUNNING] * 3 + [CellState.PENDING])
 
     def test_each_terminating_signal_interrupts_and_removes_every_running_container(self) -> None:
         rows = [
