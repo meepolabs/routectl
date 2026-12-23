@@ -217,6 +217,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
   finding and panel, `panels.cache_markers` included, is unchanged. For Rust users this is a source break:
   `routectl_router::WouldTrimPanel` and the field `DoctorPanels::would_trim` are removed, so drop the field from
   any `DoctorPanels` literal.
+- **A `store` override on an API-key Responses provider no longer takes effect.** Every request to an
+  `openai-responses` provider is now sent with `store: false`. Before, `store = true` in the `payload_extras` of
+  a provider or model using an API key, or `store` from a Chat Completions or Anthropic Messages client, was
+  sent as written. A config with the key still loads there and the value is ignored, with a `debug` log line on
+  each such request, so you can delete it. If you fetch responses from the provider by id, that stops working
+  for requests sent through routectl. Those requests now also ask for `reasoning.encrypted_content`, unless an
+  `include` array is set; that array is sent as before. ChatGPT logins and Bedrock Mantle already worked this
+  way. `store` is a request parameter, not a promise about what a provider keeps. See
+  [payload_extras merge](docs/CONFIGURATION.md#payload_extras-merge).
 - **Past usage is no longer priced through a provider of another kind that took over its provider's name.**
   Cost estimates in `routectl usage`, `/status/query` and the dashboard read the price table through the current
   provider entry only while its kind matches the kind recorded with the request. Otherwise the request is

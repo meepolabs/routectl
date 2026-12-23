@@ -115,7 +115,7 @@ impl FidelityLane {
 
 /// The Responses egress reads every answer as a stream, so the upstream
 /// answers with one: created, the output text, completed.
-fn responses_stream() -> String {
+pub(super) fn responses_stream() -> String {
     let done = json!({
         "id": "resp_1", "object": "response", "created_at": 1_700_000_000_i64,
         "status": "completed", "model": UPSTREAM,

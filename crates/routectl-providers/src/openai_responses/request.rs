@@ -7,9 +7,8 @@
 //! `input`, `tools.rs` -> `tools`/`tool_choice`, `extras.rs` ->
 //! `reasoning` + the 8-key provider_extras allowlist.
 //!
-//! `store` defaults to `false` here; the `extras` module flips it for
-//! non-ChatgptOauth auth_kinds when the operator opts in via
-//! `provider_extras["store"]`. `parallel_tool_calls` forwards a Responses
+//! `store` is `false` on every request; no `provider_extras["store"]` value
+//! changes it. `parallel_tool_calls` forwards a Responses
 //! client's own boolean and otherwise defaults to `true`, matching codex's
 //! `ResponsesApiRequest` default.
 
@@ -115,8 +114,6 @@ pub fn translate_with_row(
         tool_choice,
         parallel_tool_calls: resolve_parallel_tool_calls(req).value,
         reasoning: None,
-        // Every lane starts at store=false; extras.rs honors a
-        // provider_extras["store"] override only on lanes that allow it.
         store: false,
         stream: false,
         include: Vec::new(),
@@ -175,9 +172,8 @@ pub fn translate_with_row(
     // Runs after merge_provider_extras so a `verbosity` sibling lifted into
     // provider_extras["text"] survives and the format merges alongside it.
     extras::apply_response_format(&mut request, req, tap);
-    // Runs last: the encrypted-reasoning include depends on the final
-    // `store` value (which merge_provider_extras may have flipped) and
-    // on whether the operator pinned `include` explicitly.
+    // Runs after merge_provider_extras so an explicit `include` wins over
+    // the encrypted-reasoning default.
     extras::finalize_reasoning_include(&mut request, req, tap);
 
     Ok(request)

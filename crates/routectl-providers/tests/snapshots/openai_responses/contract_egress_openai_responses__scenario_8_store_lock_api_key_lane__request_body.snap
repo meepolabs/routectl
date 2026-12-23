@@ -3,6 +3,9 @@ source: crates/routectl-providers/tests/contract_egress_openai_responses.rs
 expression: body
 ---
 {
+  "include": [
+    "reasoning.encrypted_content"
+  ],
   "input": [
     {
       "content": [
@@ -19,6 +22,6 @@ expression: body
   "max_output_tokens": 1024,
   "model": "claude-3-opus",
   "parallel_tool_calls": true,
-  "store": true,
+  "store": false,
   "stream": false
 }

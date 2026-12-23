@@ -50,9 +50,8 @@ pub struct ResponsesRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reasoning: Option<ResponsesReasoning>,
 
-    /// Whether the server should persist the response. Hardcoded to
-    /// `false` for the ChatGPT-OAuth surface (codex parity); other
-    /// auth_kinds may surface this as an operator-visible knob later.
+    /// Whether the server should persist the response. Always `false`, on
+    /// every auth surface.
     pub(crate) store: bool,
 
     pub(crate) stream: bool,

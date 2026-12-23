@@ -309,19 +309,9 @@ mod scenario_6_max_output_tokens_api_key_lane {
 // forced only when the caller supplies no explicit `include`; an explicit
 // one is honored verbatim. This fixture supplies none.)
 //
-// The fixture requests `store: true` deliberately. Over a bare scenario-1
-// request nothing in this body would depend on the auth kind at all, so
-// the recording could not fail for a Mantle-specific reason. The override
-// puts both lane conditionals in play: dropping the lane from the store
-// lock flips `store` to true and drops `include`, and excluding the lane
-// from the token passthrough drops `max_output_tokens` -- each a snapshot
-// diff.
-//
-// The recorded body is byte-identical to the api-key scenario above, and
-// that is the point rather than a defect: the api-key fixture carries no
-// override, so its honored-`store` path and this lane's forced-`store`
-// path coincide. The bytes match; the reasons do not, and only this
-// recording pins the forced one.
+// The fixture requests `store: true` deliberately, so the recording fails
+// if the override reaches the wire. Excluding the lane from the token
+// passthrough drops `max_output_tokens`, also a snapshot diff.
 
 mod scenario_7_store_lock_bedrock_mantle_lane {
     use super::*;
@@ -374,25 +364,15 @@ mod scenario_7_store_lock_bedrock_mantle_lane {
 }
 
 // =====================================================================
-// Scenario 8: store_honored_api_key_lane
+// Scenario 8: store_lock_api_key_lane
 // =====================================================================
 //
-// The counterpart recording to scenario 7. The api-key lane HONORS an
-// operator- or model-supplied `store` override, and because `store` then
-// becomes true the encrypted-reasoning `include` carrier is NOT forced on
-// (a persisted response can be replayed by item id, so no blob has to
-// travel with the request).
-//
-// Scenario 6 records the same lane with no override, so its body carries
-// `store: false` plus the forced carrier -- byte-identical to the mantle
-// lane's forced-`store` recording. That coincidence is what leaves the
-// honored-versus-forced distinction unobservable at whole-body level:
-// a regression that folded this lane into the store lock would collapse
-// it onto the mantle behavior with every other snapshot still green.
-// This recording is the only one where honoring the override changes the
-// bytes, so it is the one that fails.
+// The api-key counterpart to scenario 7: a requested `store: true` is
+// ignored here too, and the encrypted-reasoning `include` carrier is still
+// forced on. Scenario 6 records the same lane with no override, so the two
+// bodies are identical.
 
-mod scenario_8_store_honored_api_key_lane {
+mod scenario_8_store_lock_api_key_lane {
     use super::*;
 
     #[test]
@@ -413,21 +393,21 @@ mod scenario_8_store_honored_api_key_lane {
             // conditionals proves the recorded body fails, not merely a
             // neighbouring assertion.
 
-            // Pin: the requested store override reaches the wire on this lane.
+            // Pin: the requested store override is inert on this lane.
             assert_eq!(
                 body.get("store").and_then(serde_json::Value::as_bool),
-                Some(true),
-                "api-key lane must honor provider_extras.store=true; body: {body}"
+                Some(false),
+                "api-key lane must force store=false despite provider_extras.store=true; body: {body}"
             );
 
-            // Pin: store=true suppresses the encrypted-reasoning carrier.
+            // Pin: the encrypted-reasoning carrier stays on the wire.
             assert!(
                 body.get("include")
                     .and_then(serde_json::Value::as_array)
-                    .is_none_or(|a| a
+                    .is_some_and(|a| a
                         .iter()
-                        .all(|v| v.as_str() != Some("reasoning.encrypted_content"))),
-                "store=true must not force the encrypted-reasoning carrier; body: {body}"
+                        .any(|v| v.as_str() == Some("reasoning.encrypted_content"))),
+                "api-key lane must include the encrypted-reasoning carrier; body: {body}"
             );
         });
     }

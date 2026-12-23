@@ -1066,6 +1066,15 @@ provider + model ON TOP. A provider-side `payload_extras = { foo = "p" }`
 wins over a swept ingress value at the same key; a model-side value
 wins over both.
 
+`store` has no effect on an `openai-responses` entry: every request goes
+upstream with `store: false`, whatever the client, the provider's
+`payload_extras` or the model's `payload_extras` set. On an entry with a
+`base_url` the key still loads, and routectl notes the ignored value at
+`debug` on each request; on the AWS `cloud` a provider-level `store` is
+refused at config load (see [`openai-responses` mantle
+lane](#openai-responses-mantle-lane)). `store` is a request parameter:
+what a provider keeps is up to the provider's own data policy.
+
 ### Client extras follow the client's dialect
 
 The swept client fields are spelled for the client's own wire, so an
@@ -1830,11 +1839,11 @@ provider = "mantle-responses"
 upstream = "openai.gpt-oss-120b"   # bare model id
 ```
 
-The Responses lane persists nothing: `store` is forced `false` on every
+As on every `openai-responses` entry, `store` is forced `false` on every
 request. routectl also adds `reasoning.encrypted_content` to `include`,
 so reasoning survives across turns without server-side storage, unless
-your `payload_extras` sets an `include` array; that array is then sent
-as written. A `store` key in the provider's `payload_extras` is REJECTED
+the request or your `payload_extras` sets an `include` array; that array
+is then sent as written, and an empty one leaves `include` out. A `store` key in the provider's `payload_extras` is REJECTED
 at config load. A `store` key in a model's `payload_extras` loads, is
 ignored on every request, and the value sent stays `false`.
 

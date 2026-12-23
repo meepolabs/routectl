@@ -40,12 +40,10 @@
 //! session id stays off another vendor's wire. Bedrock Mantle gets no such
 //! derived key, since nothing records that it accepts the field.
 //!
-//! ChatGPT-OAuth lock: `store` is always written to `false` when the
-//! provider authenticates via `AuthKind::ChatgptOauth`, regardless of
-//! any operator-supplied `provider_extras["store"]`. Codex sends
-//! `store: false` on every ChatGPT subscription request and routectl
-//! preserves that behavior to avoid the upstream rejecting the request
-//! for a policy mismatch.
+//! Store lock: `store` is always sent as `false`, on every auth surface,
+//! regardless of any `provider_extras["store"]`. routectl keeps no response
+//! chain to retrieve from, and Codex itself sends `store: false` on every
+//! ChatGPT subscription request.
 //!
 //! `client_metadata` forwards as merged, except on Bedrock Mantle: there
 //! only the operator's own `payload_extras` value ships, and the client's
@@ -191,9 +189,8 @@ fn responses_reasoning_overlay(req: &ChatRequest) -> Option<Map<String, Value>> 
 
 /// Layer canonical `req.provider_extras` into the Responses request.
 /// The 8 allowed keys are honored on every surface; any other key goes
-/// through [`TopLevelCarry`] (see the module doc). The `store` flag is
-/// special-cased: for `ChatgptOauth`, it stays hardcoded to `false`
-/// regardless of any `provider_extras["store"]` value. The two prompt-cache
+/// through [`TopLevelCarry`] (see the module doc). A `store` value is
+/// ignored: the request keeps the `false` it was built with. The two prompt-cache
 /// fields pass the gate in [`apply_prompt_cache_field`], which records each
 /// one it withholds in `tallies.cache`; `client_metadata` passes
 /// [`apply_client_metadata`].
@@ -251,7 +248,7 @@ pub(super) fn merge_provider_extras(
                         .collect();
                 }
             }
-            "store" => apply_store_override(request, v, auth_kind),
+            "store" => log_ignored_store(v, auth_kind),
             CLIENT_METADATA_KEY => apply_client_metadata(request, req, auth_kind, v, fingerprint),
             // Read by `apply_reasoning` and `resolve_parallel_tool_calls`,
             // which build the typed fields from them.
@@ -942,31 +939,26 @@ fn responses_text_format(
 }
 
 /// The `include` entry that carries the encrypted reasoning blob back
-/// on the wire. Required whenever `store == false`, otherwise the
+/// on the wire. Required because `store` is always `false`: without it the
 /// upstream returns empty `encrypted_content` and a later reasoning
 /// replay by item id is a no-op (chatgpt-oauth) or a 404 (api.openai.com).
 const REASONING_ENCRYPTED_INCLUDE: &str = "reasoning.encrypted_content";
 
 /// Ensure the request asks the server to echo back the encrypted
-/// reasoning carrier when the response is not persisted.
+/// reasoning carrier.
 ///
-/// When `store == false` the server only returns a usable
-/// `encrypted_content` if `include` carries
-/// `"reasoning.encrypted_content"`. We force it in UNLESS the operator
-/// supplied an explicit `include` via `provider_extras` (their value is
-/// then respected verbatim). When `store == true` the server retains
-/// reasoning, so no `include` is forced.
+/// Every request is sent with `store: false`, where the server only returns
+/// a usable `encrypted_content` if `include` carries
+/// `"reasoning.encrypted_content"`. We force it in UNLESS the merged
+/// `provider_extras` carry an explicit `include` (that value is then
+/// respected verbatim).
 ///
-/// Runs after `merge_provider_extras` so it reflects a provider_extras
-/// override of `store`.
+/// Runs after `merge_provider_extras`, which applies that `include`.
 pub(super) fn finalize_reasoning_include(
     request: &mut ResponsesRequest,
     req: &ChatRequest,
     tap: Option<&WireTap>,
 ) {
-    if request.store {
-        return;
-    }
     if operator_set_include(req) {
         return;
     }
@@ -1001,17 +993,9 @@ fn operator_set_include(req: &ChatRequest) -> bool {
         .is_some_and(serde_json::Value::is_array)
 }
 
-/// Apply an operator-supplied `store` override. For `ChatgptOauth` (codex
-/// parity) and `BedrockMantle` (the mantle Responses lane, which must never
-/// persist) the value is IGNORED and `store` stays `false`; for other
-/// auth_kinds the boolean is honored verbatim.
-///
-/// `req.provider_extras` is the FINAL merged value at dispatch (the router
-/// deep-merges provider-level and model-level `payload_extras` into it), so
-/// forcing `store` here catches a model-level `store = true` the
-/// config-time provider-level reject cannot see. Combined with the `false`
-/// default in `request.rs`, no origin of `store = true` survives on the
-/// mantle lane.
+/// Note a `store` value the merged extras carry, which never reaches the
+/// wire: every auth surface sends the `false` the request is built with,
+/// whichever layer (client, provider or model) asked otherwise.
 ///
 /// Baked seed verdict: this provider kind sits outside field repair, and a
 /// `store` refusal on `ChatgptOauth` can arrive as a status-0
@@ -1019,18 +1003,12 @@ fn operator_set_include(req: &ChatRequest) -> bool {
 /// invisibly.
 /// SEED-VERDICT: acceptance-seed -- the refusal can arrive mid-stream outside
 /// field repair, so the forced value is a baked prior nothing can relearn.
-fn apply_store_override(request: &mut ResponsesRequest, v: &Value, auth_kind: AuthKind) {
-    if matches!(auth_kind, AuthKind::ChatgptOauth | AuthKind::BedrockMantle) {
-        tracing::debug!(
-            requested = ?v,
-            ?auth_kind,
-            "openai-responses: ignoring provider_extras.store (lane forces store=false)"
-        );
-        return;
-    }
-    if let Some(b) = v.as_bool() {
-        request.store = b;
-    }
+fn log_ignored_store(v: &Value, auth_kind: AuthKind) {
+    tracing::debug!(
+        requested = ?v,
+        ?auth_kind,
+        "openai-responses: ignoring provider_extras.store (store=false is always sent)"
+    );
 }
 
 #[cfg(test)]

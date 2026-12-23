@@ -3,12 +3,9 @@
 // lane contract. `include!`d into `request_tests.rs`; all top-level imports
 // live there, so do not add `use` lines here.
 //
-// Holds the `store` lane pair -- `store_false_hardcoded_for_chatgpt_oauth` /
-// `store_provider_extras_override_ignored_for_chatgpt_oauth` (ChatgptOauth, via
-// `cfg()`) against `store_true_does_not_force_encrypted_reasoning_include`
-// (ApiKey, via `cfg_api_key()`). Those lanes must stay together and adjacent:
-// split apart, the negative assertions go vacuous and stop pinning the lane
-// gate they exist for.
+// Holds the `store` override cases, one per auth surface: `cfg()`
+// (ChatgptOauth), `cfg_api_key()` and `cfg_bedrock_mantle()`. Each surface
+// needs its own case.
 
 // ---------------------------------------------------------------------------
 // extras.rs -- reasoning + provider_extras
@@ -598,21 +595,27 @@ fn store_false_forces_encrypted_reasoning_include() {
 }
 
 #[test]
-fn store_true_does_not_force_encrypted_reasoning_include() {
-    // Arrange: api-key path with an explicit store=true override (server
-    // retains reasoning, so no include is needed).
+fn store_true_on_the_api_key_lane_is_ignored_logged_and_keeps_the_encrypted_include() {
+    // Arrange
     let mut req = req_with(vec![user_text("ping")]);
     req.provider_extras = Some(json!({"store": true}));
 
     // Act
-    let v = translate_to_json(&cfg_api_key(), &req);
+    let mut v = Value::Null;
+    let events = routectl_testkit::capture_events(|| {
+        v = translate_to_json(&cfg_api_key(), &req);
+    });
 
-    // Assert: store honored, include NOT force-added.
-    assert_eq!(v["store"], json!(true));
-    assert!(
-        v.get("include").is_none(),
-        "include must not be forced when store is true; got: {v}"
-    );
+    // Assert
+    assert_eq!(v["store"], json!(false), "got: {v}");
+    assert_eq!(v["include"], json!(["reasoning.encrypted_content"]));
+    let ignored = events
+        .iter()
+        .filter(|e| {
+            e.level == tracing::Level::DEBUG && e.message.contains("ignoring provider_extras.store")
+        })
+        .count();
+    assert_eq!(ignored, 1, "{events:?}");
 }
 
 /// The store guard reads the FINAL merged `provider_extras`. The router
@@ -621,7 +624,7 @@ fn store_true_does_not_force_encrypted_reasoning_include() {
 /// merged path (the origin the config-time provider-level reject cannot
 /// see) must still be forced inert on the mantle lane. Pins BOTH that the
 /// store flag stays false AND that the encrypted-reasoning include still
-/// fires (store=false keeps `finalize_reasoning_include` active).
+/// fires.
 #[test]
 fn store_true_via_merged_extras_is_inert_on_mantle_lane() {
     // Arrange: simulate the merged dispatch value carrying store=true.
