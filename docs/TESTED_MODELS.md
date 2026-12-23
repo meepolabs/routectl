@@ -34,9 +34,10 @@ Each row below is one harness on one provider route, over every cell the run pla
 
 "Covered" counts, out of the cells planned, those whose result is PASS or FINDING and whose harness exited
 successfully at the end of the session. A session that failed is not covered, even when it showed a problem.
-A successful exit does not prove that every reply was complete. A harness is TESTED when it ran in the
-release run at a named version, as the [support policy](SUPPORT.md) defines it; the verdicts say how much of
-each provider route the run covered for it, and why a row fell short is listed below the table.
+A successful exit does not prove that every reply was complete, and a covered FINDING does not show that its
+streams finished: a check that ended incomplete is not reported beside a finding. A harness is TESTED when
+it ran in the release run at a named version, as the [support policy](SUPPORT.md) defines it; the verdicts say
+how much of each provider route the run covered for it, and why a row fell short is listed below the table.
 
 ## Harness by provider
 

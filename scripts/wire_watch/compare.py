@@ -46,22 +46,25 @@ only key-carrying cells are newly broken, and no cell is new or gone.
 
 Every newly broken cell carries one Change, which holds for each of its new
 items too:
-  REGRESSION     the baseline covered the cell: its session completed
-                 without the new finding, or completed where this one did
-                 not
+  REGRESSION     the baseline covered the cell and did not record this
+                 finding, or covered it where this run did not
   FIRST_COVERAGE the baseline ran but did not cover the cell (or did not
                  hold it), and this run covers it
   NOT_COVERED    neither run covers it
   NO_BASELINE    no baseline run, or a model in `baseline_less`
 A baseline that did not cover a cell never makes a REGRESSION, whatever
 its driver's exit: the record of a refused session keeps none of its
-findings, so it cannot show that a finding was absent.
+findings. A REGRESSION says what the baseline recorded, not what was
+absent: a baseline that recorded only an overflow count has no paths to
+compare with.
 
 Every new item, and every cell broken by lost coverage, names one closed
 source: a finding's own record source; `routectl refused locally
-(<reason>)` for a local-refusal marker; `harness failed` for FAILED(driver),
-FAILED(ingress) and a FINDING whose session did not complete; `rig` for
-TIMEOUT, CAP_REACHED, INTERRUPTED and INCOMPLETE; otherwise `unknown`.
+(<reason>)` for a local-refusal marker; `harness failed` for FAILED(driver)
+and FAILED(ingress); `session did not complete` for a FINDING without a
+driver exit of 0, which can follow from routectl's own refusal or an
+upstream rejection as well as from the harness; `rig` for TIMEOUT,
+CAP_REACHED, INTERRUPTED and INCOMPLETE; otherwise `unknown`.
 
 The inputs must be schema 2 (harness, compiled clients and models
 recorded) and hold each (lane, nickname) once; the cells must hold each id
@@ -217,6 +220,7 @@ def diff_inputs(baseline: RunInputs, current: RunInputs) -> InputsDiff:
 
 SOURCE_LOCAL_REFUSAL = "routectl refused locally ({})"
 SOURCE_HARNESS = "harness failed"
+SOURCE_SESSION = "session did not complete"
 SOURCE_RIG = "rig"
 SOURCE_UNKNOWN = "unknown"
 INDEX_SEGMENT = "N"
@@ -351,7 +355,7 @@ def cell_source(record: Record) -> str:
     if record.outcome is Outcome.FAILED and record.reason in HARNESS_REASONS:
         return SOURCE_HARNESS
     if record.outcome in COVERING and not _covered(record):
-        return SOURCE_HARNESS
+        return SOURCE_SESSION
     if record.outcome in RIG_OUTCOMES:
         return SOURCE_RIG
     return SOURCE_UNKNOWN

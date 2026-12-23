@@ -562,11 +562,17 @@ path with array indexes as `N`) plus the row-less FINDING markers, so a
 finding standing in one cell never hides the same finding new in
 another. `## New findings` then has one row per new finding, with the
 cell, lane, harness and version, model, case, outcome, the finding, its
-source, what the client saw and how it stands against the baseline. Each
+source, what the client saw and how it stands against the baseline. A
+cell that lost coverage has its own row, whose source is `harness failed`
+only for `FAILED(driver)` and `FAILED(ingress)`. A `FINDING` whose session
+did not complete reads `session did not complete`: the exit alone does not
+say whether the harness, routectl or the upstream caused it. Each
 newly broken cell and each of its rows carries one label:
 
-- `regression`: the baseline covered the cell, so its session completed
-  without the new finding, or completed where this one did not.
+- `regression`: the baseline covered the cell and did not record this
+  finding, or covered it where this run did not. It does not show that
+  the finding was absent: a baseline that recorded only an overflow count
+  has no paths to compare with.
 - `first coverage`: the baseline did not cover the cell, or did not hold
   it, and this run covers it.
 - `not covered in the baseline or now`: neither.
@@ -613,7 +619,9 @@ markers their evidence holds, one row each with the cell's outcome. When a
 stopped cell's evidence cannot be read the row says so and why, so the
 section never implies there was nothing. These findings change no outcome,
 reason or run status, and never reach `cells.jsonl`, a comparison, a
-new-finding count or coverage. `INCOMPLETE` cells are not part of it.
+new-finding count or coverage. Tool-sort and overflow rows are not separated
+in this section, so a row there can be known noise. `INCOMPLETE` cells are
+not part of it.
 
 `report.py` reads the run `run.py` left in `<dir>` (`run.json` and
 `cells/<cell-id>/`) and publishes `<dir>/report-<UTC stamp>/` with
@@ -659,7 +667,7 @@ the runner's exit code:
 | Outcome | When |
 |---|---|
 | `NOT_RUN(reason)`, `TIMEOUT`, `CAP_REACHED`, `INTERRUPTED` | the ledger already says so (an `EXITED` cell whose detail is a stop, `ledger.STOP_DETAILS`, reads as that stop) |
-| `INCOMPLETE(reason)` | the cell never finished, or its evidence is missing, truncated, at an unknown schema, or holds a row the report cannot read; or it retains loss findings for a (lane, path_class) whose loss counter is absent, zero or below them, so the rows disagree (`findings-truncated`); or the daemon counted no clean wire check, or a check did not end clean |
+| `INCOMPLETE(reason)` | the cell never finished, or its evidence is missing, truncated, at an unknown schema, or holds a row the report cannot read; or it retains loss findings for a (lane, path_class) whose loss counter is absent, zero or below them, so the rows disagree (`findings-truncated`); or, on a cell that would otherwise be `PASS`, the daemon counted no clean wire check or a check did not end clean |
 | `NOT_RUN(model-access)`, `FAILED(credential)`, `FAILED(permission)` | an upstream refusal matched `refusal_rules.tsv` (below); its wire rows are shown apart, never counted |
 | `FAILED(ingress)` | the traced ingress dialect is not the one the row expects |
 | `FINDING` | any loss row or finding, unrepaired rejection, local refusal (its `reason` one of the daemon's `RefusalReason` tokens), learned negative, nonzero `rc_parser_unlocalized_total` or nonzero `rc_field_verdicts_learned_total`; when every (lane, path_class) with retained loss findings has a counter at or above them and at least one counter runs past its retained findings (the daemon's 128-entry finding ring per kind dropped the oldest, or the status window hid them), the cell's findings add one row per short (lane, path_class) at leg `unknown` with no path, counting the difference, and its detail reads `<retained> of <counted> losses detailed (finding ring or status window)` |
@@ -735,7 +743,9 @@ recorded driver exit of 0) covers its row, the one rule
 exit or none, `FAILED`,
 `NOT_RUN` (token-budget and held included), `TIMEOUT`, `CAP_REACHED`,
 `INTERRUPTED`, `INCOMPLETE` and absent never do, and one lane passing never
-covers another lane of the same harness. A lane reads `not-tested` (no row
+covers another lane of the same harness. A covered `FINDING` does not show
+that its streams finished: a wire check that ended `incomplete` is not
+reported beside a finding. A lane reads `not-tested` (no row
 covered), `partial` (some rows), `new-findings` (every row, at least one
 finding new) or `clean` (every row, no new finding). A `FINDING` row is
 new unless every key it carries is standing in the baseline, so with no

@@ -141,6 +141,8 @@ def lane_verdict_section(verdicts: Optional[Verdicts]) -> List[Md]:
         lit("Outcomes and new findings count every cell, so a FINDING whose session did not complete is "
             "counted there and not under Covered"),
         lit("A driver exit of 0 does not show that every reply was complete"),
+        lit("A covered FINDING does not show that its streams finished: a wire check that ended incomplete is not "
+            "reported beside a finding"),
         lit("clean: every row covered, no new finding; new-findings: every row covered, some finding new; "
             "partial: some rows covered; not-tested: none"),
         lit("Run health (COMPLETE / INCOMPLETE) is separate from these verdicts"),
@@ -239,7 +241,7 @@ VERSION_FIELDS_COMMIT = frozenset({"hermes_commit"})
 # shown as a code span so no autolink pass reads it as a domain or scheme.
 MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*")
 SOURCES: FrozenSet[str] = frozenset(
-    {SOURCE_LOSS, compare.SOURCE_HARNESS, compare.SOURCE_RIG, compare.SOURCE_UNKNOWN}
+    {SOURCE_LOSS, compare.SOURCE_HARNESS, compare.SOURCE_SESSION, compare.SOURCE_RIG, compare.SOURCE_UNKNOWN}
     | {SOURCE_REJECTED.format(p) for p in PROVENANCES}
     | {compare.SOURCE_LOCAL_REFUSAL.format(r) for r in REFUSAL_REASONS}
 )
@@ -247,9 +249,9 @@ FINDING_HEADINGS = ("Cell", "Lane", "Harness", "Model", "Case", "Outcome", "Wire
                     "Source", "Client saw")
 NEW_FINDING_HEADINGS = FINDING_HEADINGS + ("Against the baseline",)
 CHANGE_LEGEND = (
-    "Against the baseline: regression, the baseline session completed without this finding, or completed where "
-    "this one did not; first coverage, the baseline did not cover the cell and this run does; otherwise the row "
-    "says why it is neither"
+    "Against the baseline: regression, the baseline covered the cell and did not record this finding, or covered "
+    "it where this run did not; first coverage, the baseline did not cover the cell and this run does; otherwise "
+    "the row says why it is neither"
 )
 UNCOUNTED_HEADING = "Findings kept from stopped or refused sessions"
 UNCOUNTED_HEADINGS = FINDING_HEADINGS + ("Detail",)
@@ -257,7 +259,8 @@ UNCOUNTED_INTRO = (
     "From sessions that timed out, were interrupted, hit a size cap, were refused by a recognized upstream "
     "refusal or arrived in the wrong client format. Shown only: never coverage, never a new or standing "
     "finding, never in cells.jsonl. A started session of these kinds that is not listed left readable evidence with no "
-    "finding, which does not make it clean. INCOMPLETE cells are not part of this section"
+    "finding, which does not make it clean. Tool-sort and overflow rows are not separated here, so a row can be "
+    "known noise. INCOMPLETE cells are not part of this section"
 )
 SET_APART_HEADINGS = ("Cell", "Lane", "Harness", "Model", "Case", "Set apart as", "Findings", "Cell detail")
 SET_APART_INTRO = (

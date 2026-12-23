@@ -172,7 +172,9 @@ class CoverageTests(unittest.TestCase):
                     self.assertEqual(d.not_run_now, int(name == "unrun"))
                     self.assertEqual([b.new for b in d.newly_broken], [()] * len(d.newly_broken))
                     if name in ("failed", "no exit recorded", "wrong format"):
-                        self.assertEqual([b.lost_coverage for b in lost], [compare.SOURCE_HARNESS])
+                        source = (compare.SOURCE_SESSION if now.outcome is Outcome.FINDING
+                                  else compare.SOURCE_HARNESS)
+                        self.assertEqual([b.lost_coverage for b in lost], [source])
 
     def test_a_cell_not_covered_before_is_not_lost_coverage(self) -> None:
         for name in ("failed", "no exit recorded"):
@@ -230,10 +232,23 @@ class RenderedTests(BaselineCase):
         self.assertEqual(self.harness_verdict(text, "anthropic-api.front-proxy"), "partial")
         self.assertEqual(ids_in(section(text, "## Standing findings"), now), [4])
         self.assertEqual(ids_in(section(text, "### Newly broken cells"), now), [4])
-        self.assertIn("FINDING -> FINDING; lost coverage, source harness failed; regression",
+        self.assertIn("FINDING -> FINDING; lost coverage, source session did not complete; regression",
                       section(text, "### Newly broken cells"))
         self.assertIn("driver exit 1, so the session did not complete and the cell is not covered",
                       table_rows(text, "Cells")[mdtext.esc(now[4].cell_id)][-1])
+
+    def test_a_cell_with_lost_coverage_and_a_new_finding_shows_both(self) -> None:
+        now = front_proxy(c4={"health": FINDING, "driver_rc": 1})
+
+        text = self.report_md(self.current(full_run(now)), self.kept(full_run(front_proxy(c4={"health": CLEAN}))))
+
+        cell = mdtext.esc(now[4].cell_id)
+        self.assertIn(f"- {cell}: PASS -> FINDING; 1 new; lost coverage, source session did not complete; regression",
+                      section(text, "### Newly broken cells").splitlines())
+        self.assertEqual([(row[0], row[6], row[7], row[-1]) for row in section_rows(text, "## New findings")], [
+            (cell, "-", "session did not complete", "regression"),
+            (cell, LOSS_WHAT, "routectl: undeclared change", "regression"),
+        ])
 
     def test_new_finding_rows_carry_their_label(self) -> None:
         then = front_proxy(c1={"health": CLEAN, "driver_rc": 1}, c2={"health": FINDING, "driver_rc": 1})
