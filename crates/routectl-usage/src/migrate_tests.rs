@@ -748,7 +748,7 @@ fn a_run_that_fails_after_committing_a_step_warns_how_far_it_got() {
     // (case, refused table, the stop line's fields; None when no step committed)
     let cases: [(&str, &'static str, Option<&str>); 2] = [
         (
-            "last step fails",
+            "later step fails",
             "account_readings",
             Some("from_version=20 reached_version=22 error="),
         ),

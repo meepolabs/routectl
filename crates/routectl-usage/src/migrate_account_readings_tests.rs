@@ -1,7 +1,7 @@
 //! Tests for the schema step that creates `account_readings`.
 
 /// The version before the step.
-const PREVIOUS: i64 = SCHEMA_VERSION - 1;
+const PREVIOUS: i64 = 22;
 
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::Value;
@@ -30,8 +30,8 @@ fn stamps(conn: &Connection) -> (i64, String) {
 }
 
 /// A file at the previous version holding `rows` request rows: a fresh file
-/// with `account_readings` removed and both stamps lowered, which is exactly
-/// what the previous version created.
+/// with `account_readings` removed, the covering index of that version and both
+/// stamps lowered, which is exactly what the previous version created.
 fn previous_file_with_requests(path: &Path, rows: usize) -> Connection {
     drop(open(path).expect("open fresh"));
     let conn = Connection::open(path).expect("raw open");
@@ -45,6 +45,7 @@ fn previous_file_with_requests(path: &Path, rows: usize) -> Connection {
         )
         .expect("request row");
     }
+    super::v24_tests::restore_v23_index(&conn);
     conn.execute_batch(&format!(
         "DROP TABLE account_readings;
          UPDATE meta SET value = '{PREVIOUS}' WHERE key = 'schema_version';

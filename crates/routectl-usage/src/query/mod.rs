@@ -89,8 +89,8 @@ macro_rules! cache_write_total_expr {
 /// with the value of an arbitrary row, and raises no error.
 ///
 /// `$source` is `credential_source_expr!()` for a read whose rows are priced or
-/// matched to priced rows, and `"NULL"` for a read that never reports a source
-/// and so must not leave its covering index to decide one.
+/// matched to priced rows, or the name of a column that holds its value, and
+/// `"NULL"` for a read that never reports a source.
 macro_rules! fine_key {
     ($source:expr) => {
         concat!(
@@ -382,6 +382,9 @@ pub use aggregate::{
     LATEST_QUOTA_BY_SEAT_SQL, PANEL_ERRORS_BY_CLASS_SQL, QUERY_AGG_SQL, QUOTA_ROWS_PREDICATE,
     SERIES_AGG_SQL,
 };
+
+#[cfg(test)]
+pub use cache_lifetimes::{CACHE_LIFETIMES_BUCKETED_SQL, CACHE_LIFETIMES_SQL};
 
 #[cfg(test)]
 #[path = "tests.rs"]

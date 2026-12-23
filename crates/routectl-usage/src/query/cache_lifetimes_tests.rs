@@ -684,27 +684,13 @@ fn query_plan(db: &UsageDb, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Vec<S
         .expect("collect explain")
 }
 
-/// Both lifetime statements must read `requests` only through the partial
-/// write-total index, and leave the split JSON to the per-row fold.
+/// Both lifetime statements must be one search of the covering index, and
+/// leave the split JSON to the per-row fold.
 #[test]
-fn lifetime_statements_read_through_the_write_total_index() {
+fn lifetime_statements_are_one_search_of_the_covering_index() {
     // Arrange: a migrated database with rows of every era.
     let (_dir, db) = open_db();
     seed(&db, &spread_fixture());
-    let index_sql: String = db
-        .conn()
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE name = 'idx_requests_cache_write_ts_start'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("index present");
-    // A wider index predicate would still be implied by the read's WHERE,
-    // so the plan alone cannot show the index holds no legacy or zero rows.
-    assert!(
-        index_sql.ends_with(concat!("WHERE ", write_total_rows!())),
-        "the index holds exactly the rows the read visits: {index_sql}"
-    );
     let none = None::<&str>;
     let cases: [(&str, &str, Vec<&dyn rusqlite::ToSql>); 2] = [
         (
@@ -735,7 +721,7 @@ fn lifetime_statements_read_through_the_write_total_index() {
         assert_eq!(
             plan,
             vec![
-                "SEARCH requests USING INDEX idx_requests_cache_write_ts_start \
+                "SEARCH requests USING COVERING INDEX idx_requests_agg \
                  (ts_start>? AND ts_start<?)"
                     .to_string()
             ],

@@ -432,12 +432,12 @@ async fn the_warm_migrates_before_reading_and_the_writer_still_attaches() {
 }
 
 /// Lower a closed current-schema ledger to the previous version: without the
-/// table the newest step creates, and with both version stamps one back.
+/// index the newest step builds, and with both version stamps one back.
 fn lower_to_previous_version(path: &Path, previous: i64) {
     rusqlite::Connection::open(path)
         .expect("raw open")
         .execute_batch(&format!(
-            "DROP TABLE account_readings;
+            "DROP INDEX idx_requests_agg;
              UPDATE meta SET value = '{previous}' WHERE key = 'schema_version';
              PRAGMA user_version = {previous};"
         ))

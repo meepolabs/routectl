@@ -447,9 +447,9 @@ fn reference_scan(db: &UsageDb, from_ms: i64, to_ms: i64) -> Duration {
 /// The 100k-row COST CHECK. Release-only: a debug build's SQLite fold is several
 /// times slower for reasons the shipped binary never pays, so timing it there
 /// would flake without telling us anything about production. The plan-shape half
-/// of this guarantee -- that the series statement rides `idx_requests_ts_start`
-/// rather than scanning -- is asserted unconditionally in the leaf crate's
-/// `the_series_statement_uses_the_ts_start_index`.
+/// of this guarantee -- that the series statement searches its window through
+/// the covering index rather than scanning -- is asserted unconditionally in
+/// the leaf crate's `schema_index_tests.rs`.
 ///
 /// What this asserts is a RATIO, not a wall-clock ceiling: the day series may
 /// cost at most [`MAX_COST_RATIO`] times a trivial indexed scan of the same

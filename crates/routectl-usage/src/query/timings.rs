@@ -23,8 +23,8 @@ use super::{CredentialSource, QueryError};
 /// The one statement shape: the display column first, then the served provider
 /// and the credential source where the label depends on them (NULL otherwise),
 /// the bucket index, the TTFT of an eligible row (NULL otherwise) and the
-/// latency, for every inference row of the window. Without a source every
-/// column it reads is in the covering aggregate index.
+/// latency, for every inference row of the window. Every column it reads is in
+/// the covering index.
 macro_rules! timings_sql {
     ($label:literal, $provider:literal, $source:expr, $bucket:literal) => {
         concat!(

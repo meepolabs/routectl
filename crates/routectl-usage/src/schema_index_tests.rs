@@ -1,7 +1,6 @@
-//! Welds the v22 read indexes to the statements they serve: each index holds
+//! Welds the read indexes to the statements they serve: each index holds
 //! exactly the `requests` columns its statements read, and the planner answers
-//! those statements from it. A statement that decides a row's credential
-//! source also reads that evidence from the row, and nothing else.
+//! those statements from it.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -12,9 +11,9 @@ use tempfile::TempDir;
 use super::*;
 use crate::db::{UsageDb, open};
 use crate::query::{
-    AGG_SQL, ERROR_ROWS_PREDICATE, ERRORS_BY_CLASS_BUCKETED_SQL, ERRORS_BY_CLASS_SQL,
-    LATEST_QUOTA_BY_SEAT_SQL, PANEL_ERRORS_BY_CLASS_SQL, QUERY_AGG_SQL, QUOTA_ROWS_PREDICATE,
-    SERIES_AGG_SQL,
+    AGG_SQL, CACHE_LIFETIMES_BUCKETED_SQL, CACHE_LIFETIMES_SQL, ERROR_ROWS_PREDICATE,
+    ERRORS_BY_CLASS_BUCKETED_SQL, ERRORS_BY_CLASS_SQL, LATEST_QUOTA_BY_SEAT_SQL,
+    PANEL_ERRORS_BY_CLASS_SQL, QUERY_AGG_SQL, QUOTA_ROWS_PREDICATE, SERIES_AGG_SQL,
 };
 
 const AGG_INDEX: &str = "idx_requests_agg";
@@ -59,9 +58,10 @@ fn requests_columns(conn: &Connection) -> BTreeSet<String> {
         .expect("collect")
 }
 
-/// The key columns of `index`, in order.
+/// The key columns of `index`, in order, without its expressions, which have
+/// no name.
 fn index_columns(conn: &Connection, index: &str) -> Vec<String> {
-    conn.prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")
+    conn.prepare("SELECT name FROM pragma_index_info(?1) WHERE name IS NOT NULL ORDER BY seqno")
         .expect("prepare")
         .query_map([index], |r| r.get(0))
         .expect("query")
@@ -103,147 +103,83 @@ fn plan(conn: &Connection, sql: &str) -> Vec<String> {
     .expect("collect explain")
 }
 
-/// The aggregate statements that decide each row's credential source.
-const SOURCED_AGG_STATEMENTS: [(&str, &str); 2] = [
-    ("QUERY_AGG_SQL", QUERY_AGG_SQL),
-    ("SERIES_AGG_SQL", SERIES_AGG_SQL),
+/// The statements the covering index serves, by name and by the name their
+/// `requests` reference has in a query plan.
+const COVERED_STATEMENTS: [(&str, &str, &str); 7] = [
+    ("AGG_SQL", AGG_SQL, "r"),
+    ("QUERY_AGG_SQL", QUERY_AGG_SQL, "r"),
+    ("SERIES_AGG_SQL", SERIES_AGG_SQL, "r"),
+    ("ERRORS_BY_CLASS_SQL", ERRORS_BY_CLASS_SQL, "requests"),
+    (
+        "ERRORS_BY_CLASS_BUCKETED_SQL",
+        ERRORS_BY_CLASS_BUCKETED_SQL,
+        "requests",
+    ),
+    ("CACHE_LIFETIMES_SQL", CACHE_LIFETIMES_SQL, "requests"),
+    (
+        "CACHE_LIFETIMES_BUCKETED_SQL",
+        CACHE_LIFETIMES_BUCKETED_SQL,
+        "requests",
+    ),
 ];
-
-/// The error-class statements that decide each row's credential source.
-const SOURCED_ERROR_STATEMENTS: [(&str, &str); 2] = [
-    ("ERRORS_BY_CLASS_SQL", ERRORS_BY_CLASS_SQL),
-    ("ERRORS_BY_CLASS_BUCKETED_SQL", ERRORS_BY_CLASS_BUCKETED_SQL),
-];
-
-/// The columns only the credential source reads. No index holds them, so a
-/// statement that decides the source visits the row.
-const EVIDENCE_COLUMNS: [&str; 2] = ["attempt_count", "extra"];
-
-/// The columns that say a row recorded usage with a price, which the
-/// credential source also reads and the error index does not hold.
-const PRICED_USAGE_COLUMNS: [&str; 7] = [
-    "input_tokens",
-    "output_tokens",
-    "reasoning_tokens",
-    "cache_read",
-    "cache_write_5m",
-    "cache_write_1h",
-    "cache_write_tokens",
-];
-
-fn names(columns: &[&str]) -> BTreeSet<String> {
-    columns.iter().map(|c| (*c).to_owned()).collect()
-}
 
 #[test]
-fn each_statement_that_reports_no_source_is_answered_from_its_covering_index() {
+fn each_windowed_statement_searches_its_window_through_its_covering_index() {
     // Arrange
     let (_dir, db) = fresh_db();
+    let panel_errors = (
+        "PANEL_ERRORS_BY_CLASS_SQL",
+        PANEL_ERRORS_BY_CLASS_SQL,
+        "requests",
+        ERROR_INDEX,
+    );
+    let covered = COVERED_STATEMENTS.map(|(name, sql, table)| (name, sql, table, AGG_INDEX));
 
-    for (name, sql, table, index) in [
-        ("AGG_SQL", AGG_SQL, "r", AGG_INDEX),
-        (
-            "PANEL_ERRORS_BY_CLASS_SQL",
-            PANEL_ERRORS_BY_CLASS_SQL,
-            "requests",
-            ERROR_INDEX,
-        ),
-    ] {
+    for (name, sql, table, index) in covered.into_iter().chain([panel_errors]) {
         // Act
         let plan = plan(db.conn(), sql);
 
         // Assert
-        let expected = format!("SEARCH {table} USING COVERING INDEX {index} ");
+        let expected =
+            format!("SEARCH {table} USING COVERING INDEX {index} (ts_start>? AND ts_start<?)");
         assert!(
-            plan.iter().any(|d| d.starts_with(&expected)),
+            plan.contains(&expected),
             "{name} must search the window through {index} alone; plan was {plan:?}"
         );
     }
 }
 
 #[test]
-fn each_statement_that_decides_the_source_still_searches_its_window() {
-    // Arrange
-    let (_dir, db) = fresh_db();
-    let window = "(ts_start>? AND ts_start<?)";
-
-    for (name, sql) in SOURCED_AGG_STATEMENTS {
-        // Act
-        let plan = plan(db.conn(), sql);
-
-        // Assert
-        assert!(
-            plan.iter()
-                .any(|d| d.starts_with("SEARCH r ") && d.ends_with(window)),
-            "{name} must search the window by ts_start; plan was {plan:?}"
-        );
-    }
-    for (name, sql) in SOURCED_ERROR_STATEMENTS {
-        // Act
-        let plan = plan(db.conn(), sql);
-
-        // Assert: only the error rows are visited.
-        let expected = format!("SEARCH requests USING INDEX {ERROR_INDEX} {window}");
-        assert!(
-            plan.contains(&expected),
-            "{name} must search the window through {ERROR_INDEX}; plan was {plan:?}"
-        );
-    }
-}
-
-#[test]
-fn the_covering_index_holds_exactly_the_columns_the_aggregate_statements_read() {
-    // Arrange
+fn the_covering_index_holds_exactly_the_columns_its_statements_read() {
+    // Arrange: `extra` is held through the marker expression alone.
     let (_dir, db) = fresh_db();
     let columns = requests_columns(db.conn());
-    let indexed: BTreeSet<String> = index_columns(db.conn(), AGG_INDEX).into_iter().collect();
-    let with_evidence: BTreeSet<String> =
-        indexed.union(&names(&EVIDENCE_COLUMNS)).cloned().collect();
+    let named = index_columns(db.conn(), AGG_INDEX);
+    let indexed: BTreeSet<String> = named.iter().cloned().chain(["extra".to_owned()]).collect();
 
     // Act
-    let unsourced = columns_read(AGG_SQL, &columns);
+    let read: BTreeSet<String> = COVERED_STATEMENTS
+        .iter()
+        .flat_map(|(_, sql, _)| columns_read(sql, &columns))
+        .collect();
 
-    // Assert: the statement with no source reads indexed columns alone, and
-    // the others add only the evidence. No indexed column is dead weight.
-    let missing: Vec<&String> = unsourced.difference(&indexed).collect();
-    assert!(
-        missing.is_empty(),
-        "AGG_SQL reads columns {AGG_INDEX} lacks: {missing:?}"
-    );
-    for (name, sql) in SOURCED_AGG_STATEMENTS {
-        assert_eq!(columns_read(sql, &columns), with_evidence, "{name}");
-    }
-    assert_eq!(
-        index_columns(db.conn(), AGG_INDEX)
-            .first()
-            .map(String::as_str),
-        Some("ts_start")
-    );
+    // Assert
+    assert_eq!(read, indexed);
+    assert_eq!(named.first().map(String::as_str), Some("ts_start"));
 }
 
 #[test]
-fn the_error_index_holds_exactly_the_columns_the_class_statements_read() {
+fn the_error_index_holds_exactly_the_columns_the_panel_class_statement_reads() {
     // Arrange
     let (_dir, db) = fresh_db();
     let columns = requests_columns(db.conn());
     let indexed: BTreeSet<String> = index_columns(db.conn(), ERROR_INDEX).into_iter().collect();
-    let with_evidence: BTreeSet<String> = [
-        indexed.clone(),
-        names(&EVIDENCE_COLUMNS),
-        names(&PRICED_USAGE_COLUMNS),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
 
     // Act
-    let unsourced = columns_read(PANEL_ERRORS_BY_CLASS_SQL, &columns);
+    let read = columns_read(PANEL_ERRORS_BY_CLASS_SQL, &columns);
 
     // Assert
-    assert_eq!(unsourced, indexed);
-    for (name, sql) in SOURCED_ERROR_STATEMENTS {
-        assert_eq!(columns_read(sql, &columns), with_evidence, "{name}");
-    }
+    assert_eq!(read, indexed);
 }
 
 /// The partial-index predicate of a v22 index DDL: the text after `WHERE`.
@@ -261,11 +197,13 @@ fn the_error_index_is_over_exactly_the_error_class_statements_predicate() {
     // Act
     let predicate = partial_predicate(CREATE_ERROR_ROWS_INDEX);
 
-    // Assert: the index holds exactly the rows the statements read, and each
-    // statement filters on that same predicate.
+    // Assert: every class statement counts exactly the rows the index holds.
     assert_eq!(predicate, ERROR_ROWS_PREDICATE);
-    let panel = ("PANEL_ERRORS_BY_CLASS_SQL", PANEL_ERRORS_BY_CLASS_SQL);
-    for (name, sql) in SOURCED_ERROR_STATEMENTS.into_iter().chain([panel]) {
+    for (name, sql) in [
+        ("PANEL_ERRORS_BY_CLASS_SQL", PANEL_ERRORS_BY_CLASS_SQL),
+        ("ERRORS_BY_CLASS_SQL", ERRORS_BY_CLASS_SQL),
+        ("ERRORS_BY_CLASS_BUCKETED_SQL", ERRORS_BY_CLASS_BUCKETED_SQL),
+    ] {
         assert_eq!(sql.matches(&guarded).count(), 1, "{name}");
     }
 }

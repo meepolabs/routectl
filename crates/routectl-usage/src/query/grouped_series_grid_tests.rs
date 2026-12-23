@@ -1,5 +1,5 @@
 // The hand-computed SERIES fixture and the bucket-grid contract: widening,
-// the index pin, refused grids, overflowing grids, and rows outside the grid.
+// refused grids, overflowing grids, and rows outside the grid.
 // Split from `grouped_tests.rs` to keep each file under the size ceiling;
 // `include!`d into the same `tests` module so the fixtures there stay in scope.
 // All imports come from the host -- do not add `use` lines here.
@@ -210,46 +210,6 @@ fn a_widened_grid_still_covers_the_window_and_reprices_it_whole() {
     // both grids must agree on them exactly.
     assert_eq!(widened.totals, narrow.totals);
     assert_eq!(widened.groups, narrow.groups);
-}
-
-/// The bucketed statement must search its window by `ts_start` rather than
-/// scan the table: the series grain widens the GROUP BY, and a scan under that
-/// would put a day out of a long ledger past the query budget. It visits each
-/// row in the window, because no index holds the credential evidence.
-#[test]
-fn the_series_statement_searches_its_window_by_start_time() {
-    // Arrange
-    let (_dir, db) = open_db();
-    seed_bulk(&db, 64);
-
-    // Act
-    let plan: Vec<String> = db
-        .conn()
-        .prepare(&format!("EXPLAIN QUERY PLAN {SERIES_AGG_SQL}"))
-        .expect("prepare explain")
-        .query_map(
-            rusqlite::params![
-                0_i64,
-                10_000_i64,
-                None::<&str>,
-                None::<&str>,
-                i64::MAX,
-                None::<&str>,
-                1000_i64,
-                0_i64
-            ],
-            |row| row.get::<_, String>(3),
-        )
-        .expect("query explain")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("collect explain");
-
-    // Assert
-    assert!(
-        plan.iter()
-            .any(|d| d.starts_with("SEARCH r ") && d.ends_with("(ts_start>? AND ts_start<?)")),
-        "the series query must search its window by ts_start; plan was {plan:?}"
-    );
 }
 
 #[test]

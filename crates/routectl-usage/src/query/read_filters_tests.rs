@@ -1,10 +1,10 @@
 //! Every statement of the grouped read takes its window, filters and
 //! watermark from the one shared predicate, and the side reads it feeds agree
-//! with the aggregate under each filter.
+//! with the aggregate under each filter. None of them reads a table row.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use rusqlite::Transaction;
+use rusqlite::{Connection, Transaction};
 use tempfile::TempDir;
 
 use super::aggregate::{
@@ -104,6 +104,67 @@ fn every_grouped_read_statement_takes_the_shared_predicate_and_no_other_filter()
             );
         }
     }
+}
+
+/// How many instructions of `sql`'s program read or look up a row of the
+/// `requests` table. A query plan cannot stand in for this: it calls an index
+/// that holds an expression covering when it is only likely to be.
+fn table_row_reads(conn: &Connection, sql: &str) -> usize {
+    let table: i64 = conn
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'requests'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("requests root page");
+    let mut stmt = conn.prepare(&format!("EXPLAIN {sql}")).expect("explain");
+    let nulls = vec![None::<i64>; stmt.parameter_count()];
+    let program: Vec<(String, i64, i64)> = stmt
+        .query_map(rusqlite::params_from_iter(nulls), |r| {
+            Ok((r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .expect("explain")
+        .collect::<Result<_, _>>()
+        .expect("program");
+    let cursors: BTreeSet<i64> = program
+        .iter()
+        .filter(|(op, _, root)| op == "OpenRead" && *root == table)
+        .map(|(_, cursor, _)| *cursor)
+        .collect();
+    program
+        .iter()
+        .filter(|(op, cursor, _)| {
+            ["Column", "SeekRowid", "NotExists"].contains(&op.as_str()) && cursors.contains(cursor)
+        })
+        .count()
+}
+
+#[test]
+fn no_grouped_read_statement_reads_a_table_row() {
+    // Arrange
+    let (_dir, db) = open_db();
+    let reading = |conn: &Connection| -> Vec<String> {
+        grouped_read_statements()
+            .into_iter()
+            .filter(|(_, sql)| table_row_reads(conn, sql) > 0)
+            .map(|(name, _)| name)
+            .collect()
+    };
+
+    // Act
+    let with_index = reading(db.conn());
+    db.conn()
+        .execute_batch("DROP INDEX idx_requests_agg")
+        .expect("drop the index");
+    let without_index = reading(db.conn());
+
+    // Assert
+    assert_eq!(with_index, Vec::<String>::new());
+    assert_eq!(
+        without_index.len(),
+        grouped_read_statements().len(),
+        "control: without the index every statement reads rows"
+    );
 }
 
 fn open_db() -> (TempDir, UsageDb) {

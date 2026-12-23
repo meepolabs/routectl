@@ -35,13 +35,13 @@ fn user_version_of(path: &Path) -> i64 {
         .expect("user_version")
 }
 
-fn table_exists(conn: &Connection, name: &str) -> bool {
+fn covering_index_sql(conn: &Connection) -> String {
     conn.query_row(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        [name],
-        |_| Ok(()),
+        "SELECT sql FROM sqlite_master WHERE name = 'idx_requests_agg'",
+        [],
+        |r| r.get(0),
     )
-    .is_ok()
+    .expect("covering index")
 }
 
 /// Every `requests` row, rowid first, in rowid order.
@@ -57,12 +57,12 @@ fn requests_contents(conn: &Connection) -> Vec<Vec<Value>> {
 }
 
 /// Lower a current-schema file to the previous version, exactly as the
-/// previous binary left it: no `account_readings`, both stamps at `PREVIOUS`.
+/// previous binary left it: its covering index, both stamps at `PREVIOUS`.
 fn stamp_previous(path: &Path) {
     let conn = Connection::open(path).expect("raw open");
+    crate::migrate::v24_tests::restore_v23_index(&conn);
     conn.execute_batch(&format!(
-        "DROP TABLE IF EXISTS account_readings;
-         UPDATE meta SET value = '{PREVIOUS}' WHERE key = 'schema_version';
+        "UPDATE meta SET value = '{PREVIOUS}' WHERE key = 'schema_version';
          PRAGMA user_version = {PREVIOUS};"
     ))
     .expect("stamp previous");
@@ -147,6 +147,7 @@ fn v20_ledger(path: &Path) {
          DROP INDEX idx_requests_errors;
          DROP INDEX idx_requests_quota_seat;
          DROP INDEX idx_requests_cache_write_ts_start;
+         DROP TABLE account_readings;
          ALTER TABLE requests DROP COLUMN cache_write_tokens;
          ALTER TABLE requests DROP COLUMN cache_write_lifetimes;
          UPDATE meta SET value = '20' WHERE key = 'schema_version';
@@ -455,8 +456,12 @@ fn restore_spans_restart() {
     // Arrange: upgrade a previous ledger, then write a current-only row.
     let (dir, path) = temp_db_path();
     previous_ledger(&path);
-    let rows_before = requests_contents(&Connection::open(&path).expect("raw"));
+    let raw = Connection::open(&path).expect("raw");
+    let rows_before = requests_contents(&raw);
+    let index_before = covering_index_sql(&raw);
+    drop(raw);
     let db = open(&path).expect("upgrade");
+    assert_ne!(covering_index_sql(db.conn()), index_before, "premise");
     db.conn()
         .execute(
             "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
@@ -486,7 +491,7 @@ fn restore_spans_restart() {
         .expect("user_version");
     assert_eq!(version, PREVIOUS);
     assert_eq!(requests_contents(&plain), rows_before);
-    assert!(!table_exists(&plain, "account_readings"));
+    assert_eq!(covering_index_sql(&plain), index_before);
     drop(plain);
 
     // Assert: the current binary upgrades it again and copies it again.

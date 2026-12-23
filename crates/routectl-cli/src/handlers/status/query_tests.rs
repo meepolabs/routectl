@@ -718,6 +718,66 @@ async fn an_expired_deadline_sheds_query_timeout_end_to_end() {
     assert_eq!(query_error_code(&err), codes::QUERY_TIMEOUT);
 }
 
+/// No statement names the index it needs, so a ledger that lost it is only
+/// slower: every figure is still there.
+#[tokio::test]
+async fn a_ledger_without_the_covering_index_still_answers_whole_figures() {
+    // Arrange: one row per credential source, split between two days far
+    // enough apart that the all-time read runs in parallel slices.
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("usage.db");
+    let now = crate::local_time::unix_ms(OffsetDateTime::now_utc());
+    seed_seated_ledger(
+        &path,
+        now - 20 * 86_400_000,
+        &[
+            RowCredential::Login("work"),
+            RowCredential::Key,
+            RowCredential::Client,
+            RowCredential::Unrecorded,
+        ],
+    );
+    let db = open(&path).expect("open ledger");
+    db.conn()
+        .execute(
+            "UPDATE requests SET ts_start = ?1 WHERE rowid % 2 = 0",
+            [now - 1_000],
+        )
+        .expect("move two rows");
+    let bodies: Vec<String> = ["model", "alias", "provider", "seat"]
+        .iter()
+        .flat_map(|dim| {
+            [
+                format!(r#"{{"window":"all","group_by":"{dim}"}}"#),
+                format!(r#"{{"window":"all","group_by":"{dim}","bucket":"day"}}"#),
+            ]
+        })
+        .collect();
+    let mut expected = Vec::new();
+    for body in &bodies {
+        let (_, json) = send(state_with_ledger(path.clone()), QUERY_METHOD, body).await;
+        let sources = json["data"]["totals"]["credential_sources"].as_object();
+        assert_eq!(
+            sources.map(serde_json::Map::len),
+            Some(4),
+            "control: {body}"
+        );
+        expected.push(json["data"].clone());
+    }
+    db.conn()
+        .execute_batch("DROP INDEX idx_requests_agg")
+        .expect("drop the index");
+
+    for (body, whole) in bodies.iter().zip(&expected) {
+        // Act
+        let (status, json) = send(state_with_ledger(path.clone()), QUERY_METHOD, body).await;
+
+        // Assert
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(&json["data"], whole, "{body}");
+    }
+}
+
 include!("query_wire_tests.rs");
 include!("query_series_tests.rs");
 include!("query_price_pickup_tests.rs");

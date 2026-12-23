@@ -23,10 +23,12 @@ mod legacy_meta_tests;
 mod migrate;
 #[cfg(test)]
 mod production_inventory_tests;
+// Before `query`, whose statements use its macro.
+#[macro_use]
+mod schema;
 mod query;
 mod record;
 mod retention;
-mod schema;
 mod speculative_clear;
 mod writer;
 

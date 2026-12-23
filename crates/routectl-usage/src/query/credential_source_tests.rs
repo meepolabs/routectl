@@ -131,6 +131,13 @@ fn fine_rows(db: &UsageDb) -> Result<Vec<BucketedFineRow>, QueryError> {
     read_fine_rows(&tx, &window, None, &ReadLimit::unbounded())
 }
 
+/// Leave the statements to read the evidence from the rows themselves.
+fn drop_covering_index(db: &UsageDb) {
+    db.conn()
+        .execute_batch("DROP INDEX idx_requests_agg")
+        .expect("drop the index");
+}
+
 fn spec(bucket: Option<BucketSpec>) -> QuerySpec {
     QuerySpec {
         from_ms: 0,
@@ -272,6 +279,62 @@ fn each_row_gets_the_source_its_own_evidence_states() {
             ),
             Some(ConfiguredCredential),
         ),
+        (
+            served("empty extra", None, INFERENCE, Some("")),
+            Some(ConfiguredCredential),
+        ),
+        (
+            served("null extra", None, INFERENCE, Some("null")),
+            Some(ConfiguredCredential),
+        ),
+        (
+            served("number extra", None, INFERENCE, Some("7")),
+            Some(ConfiguredCredential),
+        ),
+        (
+            served("text extra", None, INFERENCE, Some(r#""forwarded""#)),
+            Some(ConfiguredCredential),
+        ),
+        (
+            served("array extra", None, INFERENCE, Some(r#"["forwarded"]"#)),
+            Some(ConfiguredCredential),
+        ),
+        (
+            served(
+                "null marker",
+                None,
+                INFERENCE,
+                Some(r#"{"credential_source":null}"#),
+            ),
+            Some(ConfiguredCredential),
+        ),
+        (
+            served(
+                "number marker",
+                None,
+                INFERENCE,
+                Some(r#"{"credential_source":7}"#),
+            ),
+            Some(ConfiguredCredential),
+        ),
+        (
+            served(
+                "object marker",
+                None,
+                INFERENCE,
+                Some(r#"{"credential_source":{"a":"forwarded"}}"#),
+            ),
+            Some(ConfiguredCredential),
+        ),
+        (
+            served(
+                "marker in another case",
+                None,
+                INFERENCE,
+                Some(r#"{"credential_source":"Forwarded"}"#),
+            ),
+            Some(ConfiguredCredential),
+        ),
         (never_attempted("no attempt"), None),
         (
             Evidence {
@@ -348,17 +411,23 @@ fn each_row_gets_the_source_its_own_evidence_states() {
         .map(|(row, source)| (row.alias.to_string(), *source))
         .collect();
 
-    // Act
-    let read = fine_rows(&db);
+    for indexed in [true, false] {
+        if !indexed {
+            drop_covering_index(&db);
+        }
 
-    // Assert
-    assert!(read.is_ok(), "the read failed: {:?}", read.err());
-    let sources: BTreeMap<String, Option<CredentialSource>> = read
-        .into_iter()
-        .flatten()
-        .map(|(row, _)| (row.agg.key.alias, row.agg.key.source))
-        .collect();
-    assert_eq!(sources, expected);
+        // Act
+        let read = fine_rows(&db);
+
+        // Assert
+        assert!(read.is_ok(), "the read failed: {:?}", read.err());
+        let sources: BTreeMap<String, Option<CredentialSource>> = read
+            .into_iter()
+            .flatten()
+            .map(|(row, _)| (row.agg.key.alias, row.agg.key.source))
+            .collect();
+        assert_eq!(sources, expected, "covering index: {indexed}");
+    }
 }
 
 /// The traffic of one source in [`mixed_ledger`], per slice of the window: one

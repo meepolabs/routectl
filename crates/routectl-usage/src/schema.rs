@@ -20,7 +20,7 @@
 /// Current on-disk schema version. The migrate-on-open ladder advances a
 /// freshly-created or older DB to this version. Bump alongside a new
 /// migration step in `migrate.rs`.
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// `meta` key holding the DB creation timestamp (epoch ms).
 pub const META_CREATED_AT_MS: &str = "created_at_ms";
@@ -378,34 +378,52 @@ pub const CREATE_TS_START_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS idx_requests_ts_start ON requests (ts_start)";
 
 /// Partial index over `ts_start` holding only the rows that carry a positive
-/// cache-write total (v21), so the per-lifetime write read visits neither the
-/// rows that wrote nothing (a reported zero included) nor the legacy rows,
-/// whose writes the aggregate already sums.
-/// SQLite uses a partial index only when the query's WHERE implies the
-/// index's, so the read filters on this same predicate.
+/// cache-write total (v21). Since v24 no statement here reads through it: the
+/// per-lifetime write read is answered by [`CREATE_AGG_COVERING_INDEX`].
 pub const CREATE_CACHE_WRITE_TS_START_INDEX: &str = concat!(
     "CREATE INDEX IF NOT EXISTS idx_requests_cache_write_ts_start ON requests (ts_start) ",
     "WHERE cache_write_tokens > 0"
 );
 
-/// Covering index for the windowed aggregate reads (v22): `ts_start` first for
-/// the window range, then every `requests` column the aggregate statements
-/// read apart from the credential evidence. A statement that decides no
-/// credential source is answered from the index alone, without visiting the
-/// wide table rows; one that does visits each row in its window. Reading one
-/// more column silently falls back to a table lookup per row, so the column
-/// set is welded to the statements by a test.
-pub const CREATE_AGG_COVERING_INDEX: &str = "\
+/// Whether a row carries the forwarded-credential marker: 1, 0, or NULL when
+/// `extra` holds no readable marker. `json_extract` fails the whole statement
+/// on one malformed value, hence `json_valid`.
+///
+/// Shared by [`CREATE_AGG_COVERING_INDEX`] and the statements it serves: SQLite
+/// reads an indexed expression from the index only where the statement spells
+/// it the same way. Changing it needs a migration step that rebuilds the index.
+macro_rules! forwarded_marker_expr {
+    () => {
+        "(CASE WHEN json_valid(extra)
+            THEN json_extract(extra, '$.credential_source') END = 'forwarded')"
+    };
+}
+
+/// Covering index for the grouped read and the windowed aggregates (v24;
+/// without its last four entries at v22): `ts_start` first for the window
+/// range, then everything the aggregate, error-class, cache-write and timing
+/// statements read, so each is answered without visiting the wide table rows.
+/// `extra` is held only as the marker it is read for. Reading one more column
+/// silently falls back to a table lookup per row, so tests weld the column set
+/// to the statements and check that their programs read no row.
+pub const CREATE_AGG_COVERING_INDEX: &str = concat!(
+    "\
 CREATE INDEX IF NOT EXISTS idx_requests_agg ON requests (
     ts_start, operation,
     model, requested_model, provider, upstream, alias, provider_kind, seat,
     outcome, stream, fallback_count, latency_ms, ttfb_ms,
     input_tokens, output_tokens, reasoning_tokens, cache_read,
-    cache_write_5m, cache_write_1h, cache_write_tokens, server_tool_use
-)";
+    cache_write_5m, cache_write_1h, cache_write_tokens, server_tool_use,
+    attempt_count, ",
+    forwarded_marker_expr!(),
+    ",
+    cache_write_lifetimes, resolved_class
+)"
+);
 
-/// Partial index over the error rows (v22) for the error-class reads. It
-/// covers the one that decides no credential source.
+/// Partial index over the error rows (v22) for the error-class read that
+/// decides no credential source, which it covers. The reads that do decide one
+/// are answered by [`CREATE_AGG_COVERING_INDEX`].
 /// SQLite uses a partial index only when the query's WHERE implies the
 /// index's, so the predicate is the class statement's error predicate
 /// verbatim.

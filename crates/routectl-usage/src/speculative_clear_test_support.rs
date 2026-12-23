@@ -162,7 +162,7 @@ pub fn empty() -> Ledger {
 }
 
 /// The last `requests` column of each older version tested.
-const LAST_COLUMN: [(i64, &str); 8] = [
+const LAST_COLUMN: [(i64, &str); 9] = [
     (1, "extra"),
     (4, "selection_decision"),
     (5, "would_trim_break_even_k"),
@@ -171,6 +171,7 @@ const LAST_COLUMN: [(i64, &str); 8] = [
     (8, "would_trim_context_fraction"),
     (15, "reduction_bytes_saved"),
     (22, "cache_write_lifetimes"),
+    (23, "cache_write_lifetimes"),
 ];
 
 /// The version that introduced each table after v1.
@@ -181,17 +182,17 @@ const TABLE_SINCE: [(i64, &str); 4] = [
     (23, "account_readings"),
 ];
 
-/// The indexes on `requests` after v1, and the version that added each.
+/// The indexes on `requests` after v1, and the version that gave each its
+/// current shape.
 const INDEX_SINCE: [(i64, &str); 4] = [
     (21, "idx_requests_cache_write_ts_start"),
-    (22, "idx_requests_agg"),
+    (24, "idx_requests_agg"),
     (22, "idx_requests_errors"),
     (22, "idx_requests_quota_seat"),
 ];
 
-/// Cut an empty current file back to the shape `version` had. The ladder only
-/// ever appends columns, tables and indexes, so removing what came later is
-/// that shape.
+/// Cut an empty current file back to the shape `version` had: remove what came
+/// later, and give v22 and v23 their own covering index.
 fn cut_back(conn: &Connection, version: i64, last_column: &str) {
     for (_, index) in INDEX_SINCE.iter().filter(|(since, _)| *since > version) {
         conn.execute_batch(&format!("DROP INDEX {index}"))
@@ -212,6 +213,9 @@ fn cut_back(conn: &Connection, version: i64, last_column: &str) {
     for (_, table) in TABLE_SINCE.iter().filter(|(since, _)| *since > version) {
         conn.execute_batch(&format!("DROP TABLE {table}"))
             .expect("drop table");
+    }
+    if (22..24).contains(&version) {
+        crate::migrate::v24_tests::restore_v23_index(conn);
     }
     conn.execute_batch(&format!(
         "UPDATE meta SET value = '{version}' WHERE key = 'schema_version';

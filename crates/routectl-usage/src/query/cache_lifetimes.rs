@@ -7,7 +7,7 @@
 //! [`aggregate_with_cache_lifetimes`]. The unpriced [`super::aggregate`] read
 //! never parses JSON.
 //!
-//! The statement reads only rows that carry a positive write total, one
+//! The statement returns only rows that carry a positive write total, one
 //! result row per ledger row, and each split is parsed and folded into its
 //! fine group here rather than grouped in SQL. Legacy rows
 //! (written before the total and split columns existed) carry their writes in
@@ -56,14 +56,16 @@ impl CacheWriteLifetimes {
     }
 }
 
-/// The rows the per-lifetime read visits: those carrying a positive write
+/// The rows the per-lifetime read returns: those carrying a positive write
 /// total. A zero total contributes no tokens to any lifetime, so skipping it
-/// changes no price. Word for word the WHERE of
-/// [`crate::schema::CREATE_CACHE_WRITE_TS_START_INDEX`]: SQLite uses a
-/// partial index only when the query's WHERE implies the index's.
+/// changes no price.
+///
+/// The unary `+` keeps the term from implying the predicate of the partial
+/// index over the same rows, which holds none of the columns the read needs:
+/// the planner would pick it over the covering index and visit every row.
 macro_rules! write_total_rows {
     () => {
-        "cache_write_tokens > 0"
+        "+cache_write_tokens > 0"
     };
 }
 
@@ -89,11 +91,11 @@ macro_rules! cache_lifetimes_sql {
     };
 }
 
-pub(super) const CACHE_LIFETIMES_SQL: &str = cache_lifetimes_sql!("0");
+pub const CACHE_LIFETIMES_SQL: &str = cache_lifetimes_sql!("0");
 
 /// [`CACHE_LIFETIMES_SQL`] split further by the same bucket index the series
 /// aggregate groups on (`?7` is the bucket width, `?8` its anchor).
-pub(super) const CACHE_LIFETIMES_BUCKETED_SQL: &str = cache_lifetimes_sql!("(ts_start - ?8) / ?7");
+pub const CACHE_LIFETIMES_BUCKETED_SQL: &str = cache_lifetimes_sql!("(ts_start - ?8) / ?7");
 
 /// Per-lifetime cache writes of the rows carrying a write total, keyed by fine
 /// group and bucket index. The unbucketed read puts every row in bucket 0.

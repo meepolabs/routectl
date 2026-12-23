@@ -458,7 +458,7 @@ fn each_bucket_and_group_is_its_own_rows_percentiles() {
 }
 
 #[test]
-fn only_the_seat_timing_statement_leaves_the_covering_index_and_it_still_seeks_the_window() {
+fn every_timing_statement_seeks_its_window_through_the_covering_index() {
     // Arrange
     let (_dir, db) = open_db();
 
@@ -478,20 +478,12 @@ fn only_the_seat_timing_statement_leaves_the_covering_index_and_it_still_seeks_t
                 .collect::<Result<_, _>>()
                 .unwrap();
 
-            // Assert: only the seat label needs the evidence no index holds.
-            let covering = plan
-                .iter()
-                .any(|d| d.contains("USING COVERING INDEX idx_requests_agg "));
+            // Assert
             assert_eq!(
-                covering,
-                group_by != GroupDim::Seat,
-                "{group_by:?}: {plan:?}"
-            );
-            assert!(
-                plan.iter().any(|d| {
-                    d.starts_with("SEARCH requests ") && d.ends_with("(ts_start>? AND ts_start<?)")
-                }),
-                "{group_by:?}: {plan:?}"
+                plan,
+                ["SEARCH requests USING COVERING INDEX idx_requests_agg \
+                  (ts_start>? AND ts_start<?)"],
+                "{group_by:?}"
             );
         }
     }

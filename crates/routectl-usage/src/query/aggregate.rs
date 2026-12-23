@@ -143,7 +143,7 @@ macro_rules! agg_group_by {
 }
 
 /// The aggregate of the readers that never report a credential source: its
-/// source is constant, which keeps it on the covering index alone.
+/// source is constant.
 pub const AGG_SQL: &str = concat!(
     "SELECT\n",
     agg_base_columns!("NULL"),
@@ -200,7 +200,7 @@ macro_rules! query_agg_select {
     () => {
         concat!(
             "SELECT\n",
-            agg_base_columns!(credential_source_expr!()),
+            agg_base_columns!("source"),
             ",
     MAX(CASE WHEN ",
             ttft_eligible!(),
@@ -237,14 +237,31 @@ macro_rules! query_agg_select {
 
 /// The FROM and WHERE of both query statements: the grouped read's shared
 /// predicate (`read_filters!` in the parent module).
+///
+/// The subquery decides each row's source before the grouping. A grouped
+/// statement copies every column its own expressions name into its sorter, so
+/// naming the evidence there would read `extra` from the table row. The
+/// `LIMIT -1` keeps every row and stops SQLite from flattening the subquery
+/// back into the grouped statement.
 macro_rules! query_agg_from_where {
     () => {
         concat!(
             "
-FROM requests AS r
-WHERE ",
+FROM (
+    SELECT ts_start, model, requested_model, provider, upstream, alias,
+        provider_kind, seat, outcome, stream, fallback_count, latency_ms,
+        ttfb_ms, input_tokens, output_tokens, reasoning_tokens, cache_read,
+        cache_write_5m, cache_write_1h, cache_write_tokens, server_tool_use,
+        ",
+            credential_source_expr!(),
+            " AS source
+    FROM requests AS r
+    WHERE ",
             read_filters!(),
-            "\n"
+            "
+    LIMIT -1
+) AS r
+"
         )
     };
 }
@@ -261,7 +278,7 @@ WHERE ",
 pub const QUERY_AGG_SQL: &str = concat!(
     query_agg_select!(),
     query_agg_from_where!(),
-    agg_group_by!(credential_source_expr!())
+    agg_group_by!("source")
 );
 
 /// [`QUERY_AGG_SQL`]'s statement at the SAME fine grain, plus a bucket index as
@@ -279,7 +296,7 @@ pub const SERIES_AGG_SQL: &str = concat!(
     query_agg_select!(),
     ",\n    (ts_start - ?8) / ?7                                AS bucket",
     query_agg_from_where!(),
-    agg_group_by!(credential_source_expr!()),
+    agg_group_by!("source"),
     ", bucket"
 );
 
@@ -468,30 +485,37 @@ fn map_agg_row(row: &Row) -> rusqlite::Result<AggRow> {
 /// counts as `unclassified`; a token written by a newer binary passes through
 /// verbatim as its own class.
 ///
-/// `$source` is the key's credential source (see `fine_key!`), `$bucket` the
-/// bucket expression and `$group_bucket` the GROUP BY suffix that splits by
-/// it; the unbucketed form selects a constant and adds nothing, since a
-/// constant GROUP BY term would read as a column ordinal.
+/// `$bucket` is the bucket expression and `$group_bucket` the GROUP BY suffix
+/// that splits by it; the unbucketed form selects a constant and adds nothing,
+/// since a constant GROUP BY term would read as a column ordinal. The source is
+/// decided in a subquery for the reason [`query_agg_from_where`] gives.
 macro_rules! errors_by_class_sql {
-    ($source:expr, $bucket:literal, $group_bucket:literal) => {
+    ($bucket:literal, $group_bucket:literal) => {
         concat!(
             "SELECT
     ",
-            fine_key!($source),
+            fine_key!("source"),
             ", ",
             $bucket,
             " AS bucket,
     COALESCE(resolved_class, 'unclassified')            AS class,
     COUNT(*)                                            AS count
-FROM requests
-WHERE ",
+FROM (
+    SELECT ts_start, model, requested_model, provider, upstream, alias,
+        provider_kind, seat, resolved_class, ",
+            credential_source_expr!(),
+            " AS source
+    FROM requests
+    WHERE ",
             read_filters!(),
             "
-  AND ",
+      AND ",
             error_rows!(),
             "
+    LIMIT -1
+)
 GROUP BY ",
-            fine_key!($source),
+            fine_key!("source"),
             $group_bucket,
             ", COALESCE(resolved_class, 'unclassified')"
         )
@@ -499,19 +523,33 @@ GROUP BY ",
 }
 
 /// [`errors_by_class_sql`] over the whole window: every row in bucket 0.
-pub const ERRORS_BY_CLASS_SQL: &str = errors_by_class_sql!(credential_source_expr!(), "0", "");
+pub const ERRORS_BY_CLASS_SQL: &str = errors_by_class_sql!("0", "");
+
+/// [`ERRORS_BY_CLASS_SQL`] split further by the bucket index the series
+/// aggregate groups on (`?7` is the bucket width, `?8` its anchor).
+pub const ERRORS_BY_CLASS_BUCKETED_SQL: &str =
+    errors_by_class_sql!("(ts_start - ?8) / ?7", ", bucket");
 
 /// [`ERRORS_BY_CLASS_SQL`] at the grain of [`AGG_SQL`], whose rows it is
 /// matched to: its source is constant, which keeps it on the covering error
 /// index alone.
-pub const PANEL_ERRORS_BY_CLASS_SQL: &str = errors_by_class_sql!("NULL", "0", "");
-
-/// [`ERRORS_BY_CLASS_SQL`] split further by the bucket index the series
-/// aggregate groups on (`?7` is the bucket width, `?8` its anchor).
-pub const ERRORS_BY_CLASS_BUCKETED_SQL: &str = errors_by_class_sql!(
-    credential_source_expr!(),
-    "(ts_start - ?8) / ?7",
-    ", bucket"
+pub const PANEL_ERRORS_BY_CLASS_SQL: &str = concat!(
+    "SELECT
+    ",
+    fine_key!("NULL"),
+    ", 0 AS bucket,
+    COALESCE(resolved_class, 'unclassified')            AS class,
+    COUNT(*)                                            AS count
+FROM requests
+WHERE ",
+    read_filters!(),
+    "
+  AND ",
+    error_rows!(),
+    "
+GROUP BY ",
+    fine_key!("NULL"),
+    ", COALESCE(resolved_class, 'unclassified')"
 );
 
 /// The window, filters and watermark a statement of the grouped read binds:

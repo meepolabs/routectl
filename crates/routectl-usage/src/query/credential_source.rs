@@ -23,10 +23,11 @@ macro_rules! priceable_usage {
 /// 1. No attempt, or no provider: nothing was served, so there is no source.
 ///    Usage recorded anyway is `unknown` rather than dropped.
 /// 2. A recorded seat is a managed login. A row never has both a seat and the
-///    forwarded marker, so testing the seat first spares those rows the read
-///    of `extra`, which no index holds.
-/// 3. The forwarded marker is the client's own credential. `json_extract`
-///    fails the whole statement on one malformed value, hence `json_valid`.
+///    forwarded marker, so testing the seat first is equivalent.
+/// 3. The forwarded marker is the client's own credential. The marker
+///    expression is compared to 1 because SQLite never looks a bare comparison
+///    in a WHEN up in an index; without it the statement reads `extra` from
+///    the row.
 /// 4. A recorded `operation` dates the row to a version that writes the marker
 ///    and the seat, so having neither means the provider's configured
 ///    credential.
@@ -40,8 +41,9 @@ macro_rules! credential_source_expr {
             priceable_usage!(),
             " THEN 'unknown' END
         WHEN seat IS NOT NULL THEN 'managed_login'
-        WHEN CASE WHEN json_valid(extra)
-            THEN json_extract(extra, '$.credential_source') END = 'forwarded'
+        WHEN ",
+            forwarded_marker_expr!(),
+            " = 1
             THEN 'client_provided'
         WHEN operation IS NOT NULL THEN 'configured_credential'
         ELSE 'unknown' END"

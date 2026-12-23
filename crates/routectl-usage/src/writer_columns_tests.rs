@@ -31,8 +31,9 @@ pub(super) const WRITE_STOPPED: [&str; 14] = [
     "would_trim_context_fraction",
 ];
 
-/// The INSERT of the v0.10.0 release, which has the same schema version and may
-/// open this file after a rollback. Verbatim `INSERT_SQL` from
+/// The INSERT of the v0.10.0 release, which wrote the v23 ledgers this build
+/// upgrades, and which a v0.10.0 process that opened its ledger before the
+/// upgrade keeps running. Verbatim `INSERT_SQL` from
 /// `git show v0.10.0:crates/routectl-usage/src/writer.rs`; never edit it to
 /// follow the current writer.
 const V0_10_0_INSERT_SQL: &str = "\
@@ -397,16 +398,13 @@ fn typed_value(position: i64, name: &str, declared: &str) -> Value {
 }
 
 #[tokio::test]
-async fn the_v0_10_0_insert_lands_every_value_on_a_cleared_ledger_and_a_restart_keeps_them() {
-    // Arrange: a file this build created and wrote to.
+async fn the_v0_10_0_insert_lands_every_value_on_a_cleared_ledger_and_an_upgrade_keeps_them() {
+    // Arrange: a v0.10.0 file.
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("usage.db");
     persist_through_writer(&path, full_record());
     let conn = Connection::open(&path).expect("open");
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .expect("user_version");
-    assert_eq!(version, 23, "v0.10.0 refuses any newer file");
+    crate::migrate::v24_tests::lower_to_v23(&conn);
     // v0.10.0 bound every column it knew, in table order, except four; a copy
     // that lost, gained or reordered one no longer matches the table.
     let bound: Vec<(String, String)> = physical_columns(&conn)
@@ -428,7 +426,7 @@ async fn the_v0_10_0_insert_lands_every_value_on_a_cleared_ledger_and_a_restart_
     )
     .expect("the clear already ran");
 
-    // Act: the older release writes, then this build starts again.
+    // Act: the older release writes, then this build upgrades the file.
     let inserted = conn
         .execute(V0_10_0_INSERT_SQL, rusqlite::params_from_iter(&values))
         .expect("the v0.10.0 insert succeeds");
@@ -438,9 +436,50 @@ async fn the_v0_10_0_insert_lands_every_value_on_a_cleared_ledger_and_a_restart_
 
     // Assert: every value is still there, the would_trim ones included.
     assert_eq!(inserted, 1);
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(version, crate::schema::SCHEMA_VERSION);
     let row = row_by_name(&conn, "old-request_id");
     for (name, value) in names.iter().zip(&values) {
         assert_eq!(&row[name], value, "{name}");
+    }
+}
+
+/// The covering index evaluates an expression over `extra`, so a value that
+/// is no JSON reaches SQLite's JSON functions on every insert.
+#[test]
+fn a_row_is_inserted_whatever_its_extra_holds() {
+    // Arrange
+    let dir = TempDir::new().expect("tempdir");
+    let db = crate::db::open(dir.path().join("usage.db")).expect("open");
+    let columns = insert_columns(INSERT_SQL);
+    let declared: BTreeMap<String, String> = physical_columns(db.conn()).into_iter().collect();
+    let extras = [
+        "",
+        "{",
+        "credential_source=forwarded",
+        r#"{"credential_source":"forwarded""#,
+        r#"["forwarded"]"#,
+        r#"{"credential_source":7}"#,
+    ];
+    for extra in extras {
+        let values = (0i64..).zip(&columns).map(|(position, name)| {
+            if name == "extra" || name == "request_id" {
+                text(extra)
+            } else {
+                typed_value(position, name, &declared[name])
+            }
+        });
+
+        // Act
+        let inserted = db
+            .conn()
+            .execute(INSERT_SQL, rusqlite::params_from_iter(values));
+
+        // Assert
+        assert_eq!(inserted, Ok(1), "{extra:?}");
+        assert_eq!(row_by_name(db.conn(), extra)["extra"], text(extra));
     }
 }
 

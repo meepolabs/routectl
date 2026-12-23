@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::db::open;
-use crate::query::aggregate::{ReadWindow, SERIES_AGG_SQL, read_error_classes, read_fine_rows};
+use crate::query::aggregate::{ReadWindow, read_error_classes, read_fine_rows};
 use crate::query::cache_lifetimes::read_lifetimes;
 use crate::query::slices::{ReadPlan, SliceRows, merge};
 use crate::query::{CancelFlag, CredentialSource};
