@@ -535,8 +535,9 @@ impl CopyPlace {
 
 /// Copy the ledger open on `src` aside before a schema step: back up into
 /// `<copy>.partial`, verify it, rename it into place, log it. Returns the
-/// copy's file name. A failure removes the partial copy and nothing else;
-/// something already at the partial copy's path is a failure and stays.
+/// copy's file name. A failure after the partial copy was created tries to
+/// remove this ledger's unfinished copies and never a finished one; something
+/// already at the partial copy's path is a failure and stays.
 pub fn copy_aside(
     src: &Connection,
     place: &CopyPlace,
