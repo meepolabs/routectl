@@ -6,7 +6,8 @@
 //! which is the content a trimmer would drop. The upstream must receive every
 //! message of it, and the row must hold no trim measurement while the
 //! calibration estimate, the minifier's counters and the cache decisions keep
-//! their values.
+//! their values. A caller's cache marker ahead of that JSON result must also
+//! reach the upstream where the caller put it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -215,21 +216,25 @@ fn indented_json() -> String {
     serde_json::to_string_pretty(&json_rows()).expect("indented json")
 }
 
+fn turn_body(alias: &str, stream: bool, messages: &[Value]) -> Value {
+    json!({
+        "model": alias,
+        "max_tokens": 2048,
+        "stream": stream,
+        "system": [{"type": "text", "text": "You edit files."}],
+        "tools": [{"name": "Read", "description": "Read a file.",
+                   "input_schema": {"type": "object",
+                                    "properties": {"file_path": {"type": "string"}}}}],
+        "messages": messages
+    })
+}
+
 async fn send_turn(base: &str, request_id: &str, alias: &str, stream: bool, messages: &[Value]) {
     let resp = reqwest::Client::new()
         .post(format!("{base}/v1/messages"))
         .header("x-request-id", request_id)
         .header("x-claude-code-session-id", SESSION)
-        .json(&json!({
-            "model": alias,
-            "max_tokens": 2048,
-            "stream": stream,
-            "system": [{"type": "text", "text": "You edit files."}],
-            "tools": [{"name": "Read", "description": "Read a file.",
-                       "input_schema": {"type": "object",
-                                        "properties": {"file_path": {"type": "string"}}}}],
-            "messages": messages
-        }))
+        .json(&turn_body(alias, stream, messages))
         .send()
         .await
         .expect("request sent");
@@ -362,4 +367,113 @@ async fn a_long_tool_request_reaches_the_upstream_whole_and_records_no_trim_meas
             "{request_id}: the minifier's saving is recorded"
         );
     }
+}
+
+const INDENTED_RESULT: &str = "{\n  \"rows\": [\n    1,\n    2\n  ]\n}";
+const MINIFIED_RESULT: &str = "{\"rows\":[1,2]}";
+
+/// Index of the message that carries the caller's marker in `marked_turn`.
+const MARKED_MESSAGE: usize = 2;
+
+/// Two reads of the same indented JSON. The first result shares its message
+/// with a text block, and `marked_block` of that message carries `marker`.
+fn marked_turn(marked_block: usize, marker: &Value) -> Vec<Value> {
+    let mut messages = unmarked_turn();
+    messages[MARKED_MESSAGE]["content"][marked_block]["cache_control"] = marker.clone();
+    messages
+}
+
+fn unmarked_turn() -> Vec<Value> {
+    let mut earlier = read_result("toolu_1", INDENTED_RESULT);
+    earlier["content"]
+        .as_array_mut()
+        .expect("content blocks")
+        .push(json!({"type": "text", "text": "Read it again."}));
+    vec![
+        json!({"role": "user", "content": "Check the data file."}),
+        read_call("toolu_1", "/src/data.json"),
+        earlier,
+        read_call("toolu_2", "/src/data.json"),
+        read_result("toolu_2", INDENTED_RESULT),
+    ]
+}
+
+/// The one body the upstream received for `messages`, as transmitted.
+async fn transmitted_body(messages: &[Value]) -> String {
+    let upstream = start_upstream().await;
+    let (base, _ledger) = start_routectl(&upstream).await;
+    send_turn(&base, "marker-turn", DIRECT_ALIAS, true, messages).await;
+    let received = upstream.received_requests().await.expect("recorded");
+    assert_eq!(received.len(), 1, "one dispatched request");
+    String::from_utf8(received[0].body.clone()).expect("a UTF-8 body")
+}
+
+/// `messages` with the tool result opening each message in `minified` compacted.
+fn with_minified_results(messages: &[Value], minified: &[usize]) -> Vec<Value> {
+    let mut expected = messages.to_vec();
+    for &index in minified {
+        expected[index]["content"][0]["content"] = json!(MINIFIED_RESULT);
+    }
+    expected
+}
+
+#[tokio::test]
+async fn a_caller_marker_reaches_the_upstream_in_place_when_the_tail_after_it_is_minified() {
+    // An hour, so it cannot be mistaken for an automatic five-minute marker.
+    let marker = json!({"type": "ephemeral", "ttl": "1h"});
+    for (name, marked_block) in [("on a tool result", 0), ("on a text block", 1)] {
+        // Arrange
+        let messages = marked_turn(marked_block, &marker);
+        let tail = messages.len() - 1;
+
+        // Act
+        let raw = transmitted_body(&messages).await;
+
+        // Assert
+        let body: Value = serde_json::from_str(&raw).expect("a JSON body");
+        assert_eq!(
+            body["messages"][tail]["content"][0]["content"],
+            json!(MINIFIED_RESULT),
+            "{name}: the tail was minified"
+        );
+        assert_eq!(
+            body["messages"][MARKED_MESSAGE]["content"][marked_block]["cache_control"], marker,
+            "{name}: the caller's marker"
+        );
+        let expected = turn_body(
+            UPSTREAM_MODEL,
+            true,
+            &with_minified_results(&messages, &[tail]),
+        );
+        assert_eq!(
+            body, expected,
+            "{name}: only the tail changed, and no marker was added"
+        );
+        let frozen = serde_json::to_string(&messages[..=MARKED_MESSAGE]).expect("frozen messages");
+        let frozen = frozen.strip_suffix(']').expect("an array");
+        assert!(
+            raw.contains(&format!("\"messages\":{frozen},")),
+            "{name}: the bytes up to the marker changed: {raw}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unmarked_turn_is_minified_throughout_and_gets_only_the_automatic_marker() {
+    // Arrange
+    let messages = unmarked_turn();
+    let tail = messages.len() - 1;
+
+    // Act
+    let raw = transmitted_body(&messages).await;
+
+    // Assert
+    let body: Value = serde_json::from_str(&raw).expect("a JSON body");
+    let mut expected = turn_body(
+        UPSTREAM_MODEL,
+        true,
+        &with_minified_results(&messages, &[MARKED_MESSAGE, tail]),
+    );
+    expected["cache_control"] = json!({"type": "ephemeral", "ttl": "5m"});
+    assert_eq!(body, expected);
 }
