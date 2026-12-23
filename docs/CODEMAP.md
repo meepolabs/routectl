@@ -2472,7 +2472,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`[models.X.pricing]`, refreshed, shipped, derived
   Anthropic-family 1h write, derived only for a row from the `anthropic`
   table provider or an Anthropic upstream's `amazon-bedrock` row) with a
-  `PriceSource` per field; `PriceSources`
+  `PriceSource` per field; `PriceSubject::persisted_kind` keeps a usage row
+  off the current entry's table row once the entry's kind differs; `PriceSources`
   holds the write sources as a lifetime-seconds map. Tests in
   `effective_tests.rs`
 - `src/prices/prices_test_support.rs` -- shared table builders for the price-table
@@ -3707,8 +3708,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   resolver (`from_config`: each configured credential account's
   `AccountIdentity` provider entry + login label; targets carry `login_label`;
   `account_of_entry(config, entry)` applies the same rule to one entry,
-  built or not; `entry_accounts()` maps each API-key or cloud entry to its
-  own `#<entry>` account).
+  built or not).
   Also `Router::placement_status` -> `PlacementStatus` (`PlacementBirths`,
   `PlacementMoves`, cap-forced moves, and per pool and upstream model a
   `PoolPlacement` of `SeatPlacement` rank / tier / score / reason), ranked by
@@ -6190,16 +6190,18 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/query/mod.rs` -- read-query facade: owns the shared row/error types
   `QueryError` (`Sqlite` + `Interrupted`, the latter distinguishing a fired
   query deadline from a real DB fault, + `InvalidBucket` for a time-bucket grid
-  that violates its width/count invariants) and its hand-written
+  that violates its width/count invariants, + `UnmatchedLifetimes` for cache
+  writes read under a key the aggregate did not return) and its hand-written
   `From<rusqlite::Error>`, which is what makes `Interrupted` (a fired deadline
   OR a set cancel flag) reachable from EVERY query function without any of
   them taking a deadline parameter;
   `GroupKey` at the fine `(model, provider, upstream, alias, provider_kind,
-  seat)` grain (`provider_kind` is a COST dimension, not a display one: it
+  seat, source)` grain (`provider_kind` is a COST dimension, not a display one: it
   carries the kind PERSISTED with the row so each era of a re-kinded provider
   prices by what it was, and a surface reporting at the kind-agnostic grain
   coalesces the partitions back together after pricing; `seat` is the
-  persisted credential identity, never derived from `provider`), `AggRow` and
+  persisted credential identity, never derived from `provider`; `source` is the
+  row's `CredentialSource`, `None` on the reads that do not decide it), `AggRow` and
   re-exports the whole read-side surface from its submodules so every symbol
   stays at `routectl_usage::` unchanged. Also the `inference_rows!` predicate
   every inference-population reader splices in to exclude token-count rows,
@@ -6264,10 +6266,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `parse`, NULL reading as `(unattributed)`), shared by `routectl
   usage --by` and `/status/query`. `QuerySpec::group_label` is the one rule
   every reader labels a fine row by: under `seat` a persisted seat wins, a
-  seatless row takes the account its served provider entry maps to in
-  `QuerySpec::entry_accounts` (API-key and cloud entries, from
-  `AccountIdentities::entry_accounts`), else `(unattributed)`. The read (`slices.rs`) returns raw fine
-  rows at the `(model, provider, upstream, alias, provider_kind, seat)` grain
+  seatless row is labelled by its `CredentialSource` (`#<provider>` for a
+  configured credential, `CLIENT_PROVIDED` for the client's own), else
+  `(unattributed)`. The read (`slices.rs`) returns raw fine
+  rows at the `(model, provider, upstream, alias, provider_kind, seat, source)` grain
   with alias/provider/model filters as BIND params (`model_filter` matches the
   served model, or the requested one on a never-dispatched row); the fold prices each fine row
   through the caller's closure BEFORE upstream is dropped (on the calling
@@ -6285,7 +6287,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `throughput_tok_s` as summed
   generation output over summed generation time, `ctx_avg` / `ctx_peak` over
   fresh input plus cache read plus cache write, a token-weighted
-  `cache_hit_pct`, `missing_price_dimensions` (sorted, deduplicated labels
+  `cache_hit_pct` over the requests that reported a cache read,
+  `missing_price_dimensions` (sorted, deduplicated labels
   the pricer reported), `missing_prices` (the distinct `MissingPrice`
   {fine model, dimension, `config_key`} pairs behind them; this crate leaves
   `config_key` `None` for the caller to fill), and
@@ -6296,7 +6299,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   statement: each bucket is priced over its own rows and the groups over the
   same rows merged across buckets first, so groups are the whole window's
   with or without a series and the additive counts reconcile by construction
-  while costs and the hit share need not; the caller-resolved grid is
+  while costs need not; the caller-resolved grid is
   re-checked here (`width_ms > 0`,
   `count` in `1..=1000`, and the last bucket start computed in `i128` so it
   cannot overflow the dense fill) as this crate's trust boundary, and a row whose
@@ -6314,21 +6317,25 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `unpriced`), never an assert, because the fold is network-reachable and the
   release profile aborts on panic. `RowCost` is `Subscription(Option<f64>,
   Vec<String>)` / `Priced(f64)` / `PricedPart(f64, Vec<String>)` /
-  `Unpriced(Vec<String>)`, the label lists naming used dimensions with no
-  rate. `PricedPart` (the covered dimensions' dollar cost) adds to the priced
+  `Unpriced(Vec<String>)` / `Estimated(Option<f64>, Vec<String>)` / `NoUsage`,
+  the label lists naming used dimensions with no rate. `Subscription` is a
+  managed login, the next three a configured credential, `Estimated` the
+  client's own or an unknown credential (in neither cost field, counted as
+  unpriced) and `NoUsage` a row with no source. `PricedPart` (the covered
+  dimensions' estimate) adds to the priced
   subtotal and also counts as unpriced, so its set reads `CostStatus::Partial`.
   The subscription arm's API-equivalent value (the whole row's, or a covered
   subtotal when labels are present) is folded into a SEPARATE
   `equivalent_usd` / `any_equivalent` accumulator pair and surfaced as
-  `QueryMetrics::equivalent_cost_usd` -- `priced_usd` never sees a notional
-  dollar, so real spend and replacement value cannot conflate, and each channel
-  degrades to absent on non-finiteness without touching the other.
+  `QueryMetrics::equivalent_cost_usd`, never in `priced_usd`: `cost_usd` is the
+  estimate at API prices for configured-credential requests alone, and each
+  channel degrades to absent on non-finiteness without touching the other.
   `QueryMetrics::equivalent_status` (`EquivalentStatus`: `none` with no
   subscription row, `complete`, or `partial` when any subscription row named a
   dimension with no rate) says whether that value is whole, so no reader infers
   completeness from presence. `QueryMetrics::credential_sources` keeps, per
-  `CredentialSource` of the row's key, its requests and its dollars from either
-  channel, so its amounts sum to every priced dollar once.
+  `CredentialSource` of the row's key, its requests and its estimated dollars,
+  so its amounts sum to every priced dollar once.
   `QueryResult`/`QueryGroup`/`QueryMetrics`/`CostStatus`/`EquivalentStatus`/`QuerySeries`/`SeriesBucket`
   derive `Serialize`: the metric field names ARE the `/status/query` wire
   vocabulary, absent `Option`s serialize as explicit `null` (never skipped,
@@ -6348,14 +6355,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   watermark), values concatenated across slices, then selected; `grouped.rs`
   stores the figures on each `QueryMetrics`
 - `src/query/cache_lifetimes.rs` -- per-lifetime cache-write sums for pricing:
-  `aggregate_with_cache_lifetimes` (the aggregate plus each fine row's
+  `aggregate_with_cache_lifetimes` (the source-split aggregate plus each fine row's
   `CacheWriteLifetimes`: tokens per lifetime seconds, unknown remainder, invalid
-  split flag) and the crate-internal `read_lifetimes` / `attach` pair `query`
+  split flag) and the crate-internal
+  `read_lifetimes` / `attach_all` pair `query`
   merges into its fine rows (bucketed on the series path). The statement
-  returns one row per ledger row with a positive write total (the
-  `cache_write_tokens > 0` partial-index predicate, no SQL grouping) and each
-  raw split is parsed and folded per fine group in Rust; `attach` merges the
-  aggregate's legacy 5m/1h column sums as the 300 s / 3600 s lifetimes. The
+  returns one row per ledger row with a positive write total (no SQL grouping;
+  read from the covering index) and each
+  raw split is parsed and folded per fine group in Rust; `attach_all` merges the
+  aggregate's legacy 5m/1h column sums as the 300 s / 3600 s lifetimes and
+  answers `QueryError::UnmatchedLifetimes` when an entry matches no row. The
   unpriced `aggregate` never runs it
 - `src/query/observation.rs` -- `observation_totals(db, from, to)` ->
   `ObservationTotals`: a window's summed per-request observation counts plus
@@ -6493,22 +6502,26 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/free_room.rs` -- `free_room(dir)`, the bytes this user can still write
   there (`statvfs`, or `GetDiskFreeSpaceExW` on Windows), `None` when unknown
 - `src/schema.rs` -- the ledger DDL (`requests`, `capability_learn_events`,
-  `capability_events`, `ledger_gaps`, `meta`) and `SCHEMA_VERSION` (23); each
+  `capability_events`, `ledger_gaps`, `meta`) and `SCHEMA_VERSION` (24); each
   version's columns are commented in the DDL itself. The v23
   `CREATE_ACCOUNT_READINGS_TABLE` (reading history, CHECK tokens welded to
   `account_reading.rs`) and `CREATE_ACCOUNT_READINGS_TS_INDEX`. Also the v21
   `CREATE_CACHE_WRITE_TS_START_INDEX` partial index (`WHERE cache_write_tokens
-  > 0`) the per-lifetime write read filters on, and the three v22 read
-  indexes: `CREATE_AGG_COVERING_INDEX` (`ts_start` then every column the
-  aggregate statements read), `CREATE_ERROR_ROWS_INDEX` (partial over the
-  error predicate) and `CREATE_QUOTA_SEAT_INDEX` (partial `(seat, ts_start)`
+  > 0`), which no statement here reads through, and the three read
+  indexes: `CREATE_AGG_COVERING_INDEX` (v24; `ts_start` then everything the
+  aggregate, cache-write, timing and source-split error-class statements read,
+  `extra` only as `forwarded_marker_expr!`), `CREATE_ERROR_ROWS_INDEX` (v22;
+  partial over the error predicate, for the `/status/usage` class read) and
+  `CREATE_QUOTA_SEAT_INDEX` (v22; partial `(seat, ts_start)`
   over quota-bearing rows); their column sets and predicates are welded to the
   statements by `schema_index_tests.rs`
 - `src/migrate.rs` -- forward-only schema migration / version stamping against
   the `meta` table (one `migrate_vN_to_vM` step per version, the appended-column
-  lists `V18`/`V19`/`V20`/`V21_REQUESTS_COLUMNS`, and `V22_INDEXES`, the three
-  `IF NOT EXISTS` indexes the column-free v21 -> v22 step creates; the
-  create-only v22 -> v23 step adds `account_readings` and its index); also `purge_legacy_capability_observations(conn)`, a
+  lists `V18`/`V19`/`V20`/`V21_REQUESTS_COLUMNS`, and `V22_INDEXES`, the
+  error-rows and quota-seat indexes the column-free v21 -> v22 step creates; the
+  create-only v22 -> v23 step adds `account_readings` and its index; the
+  v23 -> v24 step replaces the covering index alone); also
+  `purge_legacy_capability_observations(conn)`, a
   one-shot data step (no version bump) that deletes NULL-vocabulary
   non-tombstone `capability_events` rows below the latest tombstone's rowid,
   guarded by the `META_LEGACY_CAPABILITY_PURGE` marker (value = deleted count,
@@ -6627,8 +6640,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   router before the `ArcSwap`, boot runs the
   calibration-lane warm (`calibration_rebuild`), and -- after
   `start_usage_writer`, so the fail-closed boot tombstone has a `UsageHandle` to
-  enqueue through -- the learned-capability warm (`capability_rebuild` -- see
-  its module doc for the writer-ordering exception). Router construction is
+  enqueue through -- the learned-capability warm (`capability_rebuild`).
+  Router construction is
   delegated to `router_build`. Boot seeds the initial activation inventory and
   spawns the reload pipeline (both owned by the `reload` submodule). A
   forwarded (pure-proxy) egress is an explicit `[providers.X]` entry with
@@ -7446,7 +7459,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   stated, else the split's sum -- is also what input subtracts); `mark_body_delivered` stamps the 200; also the auto-cache outcome
   signal (`is_cache_thrash` + `emit_cache_outcome`: `cache_auto_outcome` at
   DEBUG when an auto-emitted breakpoint is created-and-read, WARN when
-  created-without-read this request). Also owns `StreamStage` +
+  created with a reported read of zero, silent when no read was reported).
+  Also owns `StreamStage` +
   `mark_stream_stage`, which stamps `extra.stream_stage`
   (`pre_content_dispatch` vs `mid_stream`) so the ledger keeps a warm-hold
   pre-content dispatch failure distinct from a mid-stream cut (both are
@@ -7731,14 +7745,15 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (`no_data`/`schema_mismatch`/`db_busy`/`db_unavailable`/`config_unavailable`/`doctor_unavailable`/`no_config_path`/`query_timeout`)
 - `src/handlers/status/query.rs` -- `QUERY /status/query` (schema_version 7;
   at 7 `fallback_served` counts only requests that succeeded at a later chain
-  position; carried from 6, every metric set carries the six nearest-rank percentiles
+  position, a `seat` group's label follows the credential evidence recorded with
+  each request, `cache_hit_pct` is over the requests that reported a cache read,
+  and `cost_usd` is the estimate for configured-credential requests alone;
+  carried from 6, every metric set carries the six nearest-rank percentiles
   `ttft_p50/p90/p99_ms` and `latency_p50/p90/p99_ms`, `missing_prices` and
   `cache_write_unknown_tokens`, and each `alias` group `steps` / `off_chain` /
   `not_dispatched`; every metric set also carries `equivalent_status`
   (`none`/`complete`/`partial`), added within 6, and `credential_sources`,
-  added within 7; carried from 5,
-  where a seatless row served by an API-key or cloud entry groups under that
-  entry's `#<entry>` account rather than `(unattributed)`),
+  added within 7),
   the grouped windowed aggregate. Three EXCLUSIVE regimes: 405 (method is not
   `QUERY`, guarded by the handler's first extractor), 400 (body outside the
   closed vocabulary -- `deny_unknown_fields` + closed `window`
@@ -7836,8 +7851,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `AggRow` through `commands::usage::cost_for_row` (so `/status/query` and the
   CLI usage report price a row through one function, and a hot-swap or a new
   table mid-query cannot make two rows of one result price against different
-  rate tables); `QueryPricer::entry_accounts()` hands the seat grouping its
-  entry -> account map, `price_config_key(model, dimension)` the dotted
+  rate tables); `QueryPricer::price_config_key(model, dimension)` gives the dotted
   `[models]` pricing key for a missing price (`None` for a model the config
   does not name or a label with no rate), and `alias_chain_steps(wire)` the
   top-level chain steps a wire name resolves to (the router's
@@ -8286,10 +8300,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   exactly one place
 - `src/handlers/status/dash_20_query_vocab.js` -- dashboard SCRIPT part 4 of
   18: the payload field vocabulary. `QUERY_METRICS` / `QUERY_NULLABLE_METRICS`
-  / `QUERY_TOKENS` name every `/status/query` metric (the nullable list equals
-  the DTO's `Option` members; `QUERY_TOKENS` carries `cost_status` and
-  `equivalent_status` verbatim), with `QUERY_MISSING_PRICE_LISTS` /
-  `QUERY_COUNT_MAPS` and the alias-group vocabulary (`ALIAS_GROUP_LISTS` /
+  / `QUERY_TOKENS` name the `/status/query` metrics the page takes (the nullable
+  list equals the DTO's `Option` members among them; `QUERY_TOKENS` carries
+  `cost_status` and `equivalent_status` verbatim), with
+  `QUERY_MISSING_PRICE_LISTS` / `QUERY_COUNT_MAPS`, `QUERY_SOURCE_MAPS` /
+  `SOURCE_AMOUNTS` (`credential_sources` and its amount), `CREDENTIAL_SOURCES`
+  (each source token and its name) and the alias-group vocabulary (`ALIAS_GROUP_LISTS` /
   `ALIAS_GROUP_COUNTS` / `ALIAS_STEP_TEXT` / `ALIAS_STEP_COUNTS`);
   `GROUP_BYS` is the one `[token, picker label]` grouping list the URL codec,
   transport and Traffic picker read, and `UNATTRIBUTED_LABEL` the server's
@@ -8300,7 +8316,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `page::tests::payload_keys` pins each list to the keys the real
   DTOs serialize and every member read in the script to the declared union.
   `isQueryShape` validates a query payload in full (groups, totals, series
-  buckets, count maps, missing prices, and an alias group's steps all or
+  buckets, count maps, source maps, missing prices, and an alias group's steps all or
   none; a missing or non-numeric required metric is `invalid_payload`, never
   a zero) before `QueryAdapter`/`queryViewOf` adapt it without coercion.
   `QUERY_SHAPES` is the COMPLETE request vocabulary -- every selectable window
@@ -8429,14 +8445,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   remediation in words), a recovered one a single line (`recoveredLine`).
   Now and Doctor each pass their own prefix, so two views never share an id
 - `src/handlers/status/dash_56_cost.js` -- dashboard SCRIPT part 10 of 18: the
-  one estimated cost figure every view draws (`estimatedCost`,
-  `estimatedCostFigure`, the `API_PRICE_STAR` / `API_PRICE_NOTE` mark,
-  `leftOutText`, `unpricedModels`, `hasApiPriceStar`) and
+  one estimated cost figure every view draws (`estimatedCost`, the sum of the
+  `credential_sources` amounts; `estimatedCostFigure`, `dollarFigure`; the
+  `API_PRICE_STAR` / `API_PRICE_NOTE` mark, for dollars from any source but a
+  configured credential; `leftOutText`, `unpricedModels`, `hasApiPriceStar`) and
   `UNKNOWN_LIFETIME_DIMENSION`
 - `src/handlers/status/dash_60_tab_overview.js` -- dashboard SCRIPT part 11 of
   18: the Now view's sections. `nowAttentionSection` is the shared
   `attentionSection` under the `now` prefix. `TTFT_POPULATION` and
-  `CACHE_HIT_METHOD` live here (Traffic holds `LATENCY_POPULATION`), with
+  `CACHE_HIT_METHOD` live here (Traffic holds `LATENCY_POPULATION` and
+  `ERROR_RATE_METHOD`), with
   `methodLabel` putting a tile's method in its title and hidden text; the cost
   tile draws the one estimated figure (`dash_56_cost.js`) and its note
   explains the API-price star for the tile and the provider cards above it.
@@ -8459,7 +8477,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   section boundary ONLY when the scoped query is unrenderable (so the scope
   stays reversible with no cards on screen). Eight KPI tiles come from
   `totals`, each carrying a sparkline over `series.buckets[].metrics` (time
-  to first token reads the p50); an empty
+  to first token reads the p50; Served by fallback is a share of all requests,
+  `-` with none; Cache traffic and Cache hit say `NO_CACHE_READ_NOTE` when no
+  request reported a cache read; `requestsNote` words the Requests line); an empty
   ledger (`ledgerIsEmpty`: an unscoped answer whose `earliest_ms` is null,
   whatever the window) names the client base URL from the config panel. The provider row
   builder is `providerRowSection`, named for the row rather than its subject
@@ -8470,14 +8490,19 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   only repaints the scope strip). Renders the scope strip and the group-by
   picker outside the section boundary, then one sortable expandable table
   (`traffic-groups`) with a row per group with requests in the range:
-  requests, error rate, input, output, cache read (`cacheReadTokens`: the
+  requests, error rate (`errorRate`: errors over successes plus errors, null
+  with neither), input, output, cache read (`cacheReadTokens`: the
   billed reads, null when no row reported one) and cache write tokens, cost
   (the one estimated figure, its sort key the shown figure) and cache hit
   (`cacheHitText`); the API-price note shows only beside a starred figure.
   An opened row is the shared detail panel: `trafficPairs` (`timingPairs`:
   one pair per observed p50 / p90 / p99 of TTFT and of latency, latency over
-  every request per `LATENCY_POPULATION`; errors by class; the cache write's
-  unknown-lifetime share when any), then the alias chain block and the "No price" block
+  every request per `LATENCY_POPULATION`; the cache write's
+  unknown-lifetime share when any), then the errors by class, the "Ended early"
+  block (`endedEarlyBlock`: disconnected and cancelled counts), the alias chain
+  block, the "Cost by credential" block (`costSourcesBlock`: dollars per
+  source, left out when configured credentials served everything) and the
+  "No price" block
   (each missing price per model with the server's `config_key`, the
   unknown-lifetime dimension left to the cost figure's hover), an alias
   group's chain steps
@@ -9554,10 +9579,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (`credential` starts `oauth://`; `auth` deliberately not consulted).
   `target` may be a provider entry OR a pool -- `[models.X] provider` resolves
   against both in one namespace -- and a pool answers from its members, so a
-  pooled model is not misreported as unpriced. Checked FIRST by
-  `usage::cost_for_row` and doctor's `derive_pricing_rows` before any price
-  decides anything, so neither renders a per-token figure for traffic that
-  bills by seat.
+  pooled model is not misreported as unpriced. It describes the current config,
+  for doctor's `derive_pricing_rows` and the Accounts panel's subscription
+  flag; recorded usage is classified by its own `CredentialSource`.
   `rate_covers(Option<f64>)` is the one completeness predicate (a present,
   non-negative rate; a known `0` counts). `missing_equivalence_dimensions(&PricingConfig) -> Vec<String>` is the
   DIAGNOSTIC half of the equivalent's complete-or-absent gate: the same
@@ -9590,31 +9614,30 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `--detail` TTFT and latency percentiles are the query's own nearest-rank
   p50/p90/p99 fields, labelled through the same
   `QuerySpec::group_label`), so the CLI and the
-  endpoint cannot disagree on a figure. Cost bifurcates per fine row through
+  endpoint cannot disagree on a figure. Each fine row is estimated through
   `cost_for_row(config, &PriceSnapshot, row)`, the pricing closure shared
-  with `/status/query`: a provider whose `[providers.X] credential` starts
-  `oauth://` is `RowCost::Subscription`, an API-key
-  provider prices its summed tokens via
-  `routectl_router::prices::effective_pricing` -> `rates_from_pricing` ->
-  `estimate_cost_tokens`. The
+  with `/status/query`: the row's recorded `CredentialSource` picks the
+  `RowCost` arm, never the current config, and every source prices its summed
+  tokens via `routectl_router::prices::effective_pricing` ->
+  `rates_from_pricing` -> `estimate_cost_tokens`. The
   `PriceSubject` is the row's served model, served provider entry (never a
   pool) and upstream, with the PERSISTED `provider_kind` selecting a
-  first-party table provider only when that entry is gone from config; per
-  field `[models.X.pricing]` > refreshed > shipped >
-  unknown, and no price at all stays `Unpriced`. `run(config, args)` pins
+  first-party table provider only when that entry is gone from config or is of
+  another kind; per field `[models.X.pricing]` > refreshed > shipped >
+  unknown, and no price at all leaves the row with no amount. `run(config, args)` pins
   one snapshot from `default_price_book()` per process. Reasoning tokens are
   priced from the row's PERSISTED `provider_kind` (disjoint for `gemini`,
   subsumed in the output count for every other kind), never from current
   config, so re-kinding a provider in place cannot reprice history; a row whose
-  kind is absent AND that reported nonzero reasoning fails CLOSED as
-  `Unpriced` rather than guessing a structure. Both cost arms share ONE body,
+  kind is absent AND that reported nonzero reasoning fails CLOSED with no
+  amount rather than guessing a structure. Every source shares ONE body,
   `complete_price` (rate resolution, reasoning structure, `price_row` token
-  math), so an API-equivalent figure and a real price can never disagree on
+  math), so no two sources' estimates can disagree on
   basis. It returns a `RowPrice`: `Complete` when every used dimension has a
   rate (a known `0` is a price); `Covered` when the row's ONLY gap is cache
   writes of no reported lifetime (`LifetimeCoverage::Remainder`) and it used
   some other dimension, the covered part priced as a subtotal (a `PricedPart`
-  row, or a subscription row's equivalent) still naming
+  row, or the amount of a row of another source) still naming
   `UNKNOWN_LIFETIME_LABEL`, which no rate ever prices; else `Absent` (any
   other missing rate per `pricing::rate_covers`, a split summing above its
   total, or reasoning of an unknown structure withholds the whole figure).
@@ -9623,16 +9646,20 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `QueryMetrics::missing_price_dimensions`. `cost_cell` renders the
   query's `credential_sources` in one cell: the configured-credential amount,
   then `sub` (managed login), `client` and `unknown`, each marked `~$` or left
-  as its bare word when it has no amount
+  as its bare word when it has no amount (a managed login alone with none reads
+  `n/a (subscription)`)
   (`$5.00 (+sub ~$12.34, +client ~$4.00)`, `n/a (sub ~$12.34)`), never summed;
-  `partial` follows the amounts when `missing_prices` is not empty. Every
+  `partial` marks a cell that shows an amount while `missing_prices` is not
+  empty. Every
   amount goes through `money_text`, the dashboard's precision
   (`0.00`, cents at a dollar and above, tenths of a cent below, a non-finite
   amount as `-`, an exact tie rounded away from zero like `toFixed`). Every operator- or ledger-sourced string printed to the terminal
   (group labels, seat / quota tokens, suppressed-session kind and model,
   reduction decision tokens) passes through `routectl_core::render_operator_text`,
   which strips control characters and escape sequences. Quota lines print only
-  for seats `AccountIdentities::from_config` lists (`configured_quota`).
+  for seats `AccountIdentities::from_config` lists (`configured_quota`), each
+  the last recorded reading with its age (`read=`) and the reset of the window
+  `utilization=` measures (`matching_reset`, `-` when that one is not known).
   `--detail` adds the `cost`, `ctx_peak`/`ctx_avg`, `cache_wr` (write total
   of every lifetime), `ttft_p50`/`ttft_p90`/`ttft_p99`, `tok/s` and `srv_tools`
   columns (`DETAIL_HEADERS`) and two summary lines (window TTFT p50/p90/p99,
