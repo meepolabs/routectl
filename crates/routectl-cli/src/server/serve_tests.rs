@@ -1086,10 +1086,9 @@ fn rusqlite_count(path: &std::path::Path) -> i64 {
 // ---- Boot order: a refused boot never touches the ledger ----
 
 /// A boot the public-bind invariant is going to refuse must be refused BEFORE
-/// the ledger-reading warms run and before the usage writer starts. Pinned on
-/// the ledger FILE: every warm performs a migrating open, and the writer opens
-/// it too, so any of them running would materialize the file -- its absence is
-/// the only observable that survives the refusal's early return.
+/// the start opens the ledger. Pinned on the ledger FILE: that one open, which
+/// the warms and the usage writer share, would create it -- its absence is the
+/// only observable that survives the refusal's early return.
 #[tokio::test]
 async fn a_refused_public_bind_never_opens_the_usage_ledger() {
     // Arrange: a token-less config on a non-loopback bind, with a usage path

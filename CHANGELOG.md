@@ -20,7 +20,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   never add `cost_usd` or `equivalent_cost_usd` to them. Costs are now also worked out per source, so requests
   whose cost was withheld because they shared a model, provider, upstream, alias, provider kind and seat with
   a request from another source whose cache-write lifetimes do not add up can now have a price, here and in
-  `routectl usage`. The `/status/query` `schema_version` stays 7.
+  `routectl usage`. Part of `/status/query` schema 7.
 
 ### Changed
 
@@ -38,6 +38,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
     and a new copy never replaces an existing one.
   - Version 0.10.0 cannot open the upgraded database. To go back, restore the copy made before the upgrade;
     usage recorded since then is lost. See "Restoring the usage database" in `docs/CONFIGURATION.md`.
+- **Breaking for Rust users: usage types carry the recorded credential source.** In `routectl_usage`, `GroupKey` gains
+  `source`, `QueryMetrics` gains `credential_sources` and `QuotaSnapshot` gains `extras`, so add them to any
+  literal. `RowCost` gains `Estimated` and `NoUsage`, `QueryError` gains `UnmatchedLifetimes`, and `OpenError`
+  gains `InUse`, `NoRoomForCopy` and `NoRoomForBuild`, so an exhaustive `match` needs new arms.
+  `QuerySpec::entry_accounts` and `routectl_router`'s `AccountIdentities::entry_accounts` are removed, because
+  seat labels no longer follow the config.
 - **"Served by fallback" counts only requests that succeeded.** The figure on the dashboard's Now tab, and
   `fallback_served` in `/status/query`, used to count every request recorded at a later entry of its chain,
   including those that failed, were cancelled or whose client left. They now count a request only when a

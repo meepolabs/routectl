@@ -190,9 +190,8 @@ async fn absent_ledger_read_is_silent_and_enqueues_one_boot_tombstone() {
 
 /// A never-migrated ledger (a raw sqlite file, `PRAGMA user_version` still at
 /// its default 0) fails closed exactly like any other unreadable ledger --
-/// this warm does not attempt its own migrating open (see the module doc for
-/// why: it would race the writer's own open on the same file). The
-/// distinction from a cold ledger is made legible on the read side instead
+/// this warm reads only: the start's one writable open has already ended, and
+/// its outcome is final. The distinction from a cold ledger is made legible on the read side instead
 /// (`ledger_reader::open_error_class`'s `version_too_old` token), not by
 /// changing what this warm does with it.
 #[tokio::test]

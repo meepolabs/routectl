@@ -306,8 +306,8 @@ that routectl made before the upgrade:
 3. Replace `usage.db` with that copy, and delete `usage.db-wal` and `usage.db-shm` if they exist.
 4. Start the older version again.
 
-Usage recorded since the upgrade is not in the copy, so going back loses it. A version that makes these copies prints the same
-steps in the error itself. "Restoring the usage database" in the
+Usage recorded since the upgrade, and what routectl learned about each model since then, are not in the
+copy, so going back loses them. A version that makes these copies prints the same steps in the error itself. "Restoring the usage database" in the
 [configuration reference](CONFIGURATION.md#restoring-the-usage-database) has the details, among them what
 to do when no copy fits: leave the three files as they are and run a version that can read them.
 

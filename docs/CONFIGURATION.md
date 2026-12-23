@@ -5073,10 +5073,10 @@ has ended. The upgrade to schema 24 took up to about 80 seconds in our runs with
 disk.
 
 **It needs free disk space.** In the same runs the copy and the upgrade together
-used about 1.3 times the size of the database. routectl starts only when 1.5
-times that size, plus 17 MB, is free in the database's directory. If it cannot
-find out how much is free, it goes on; a copy that does not fit still stops the
-upgrade safely. SQLite also writes temporary files in the system's temporary
+used about 1.3 times the size of the database. The upgrade starts only when 1.5
+times that size, plus 17 MB, is free in the database's directory. If routectl
+cannot find out how much is free, it goes on; a copy that does not fit still
+stops the upgrade safely. SQLite also writes temporary files in the system's temporary
 folder, which routectl does not check first.
 
 When the upgrade does not run or does not finish, the proxy keeps serving
@@ -5084,6 +5084,8 @@ requests, and usage is not recorded until a later start succeeds. The database
 stays as it was, or at the last step that finished. The daemon logs `usage db
 open failed -- running degraded (records will be dropped)` once at ERROR, with
 an error that names the cause and what to do. routectl tries once at each start.
+What routectl learned about each model is in the same database: until the
+database opens, routectl runs without it and cannot save what it learns.
 
 | The error contains | What to do |
 |---|---|
@@ -5131,8 +5133,8 @@ rm -f usage.db-wal usage.db-shm
 # install and start the previous binary
 ```
 
-Usage recorded after the upgrade is not in the copy, so going back loses it.
-Starting the newer release again upgrades the restored file and copies it first.
+Usage recorded after the upgrade, and what routectl learned about each model
+since then, are not in the copy, so going back loses them. Starting the newer release again upgrades the restored file and copies it first.
 
 An older release that finds a database newer than it supports refuses to
 open it with `usage db schema version <found> is newer than supported
@@ -5424,9 +5426,10 @@ credential source:
 - `priced`: every request used a configured credential and had a price for
   everything it used.
 - `subscription`: every request used a managed login. `cost_usd` is `null`.
-- `partial`: the set mixes requests that belong in `cost_usd` with others, or
-  has some with no price or a price for only part of their usage. `cost_usd`
-  leaves those out, and can be `null`.
+- `partial`: the set mixes requests that belong in `cost_usd` with others,
+  mixes managed-login requests with client-provided or unknown ones, or has
+  some with no price or a price for only part of their usage. `cost_usd` leaves
+  those out, and can be `null`.
 - `unpriced`: nothing is in `cost_usd`, and no request used a managed login.
   This does not mean that there is no estimate: a set of client-provided
   requests alone reads `unpriced` and has its estimate in
