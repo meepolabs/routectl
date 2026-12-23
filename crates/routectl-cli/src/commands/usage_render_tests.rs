@@ -295,6 +295,15 @@ fn the_legend_names_every_detail_column() {
 }
 
 #[test]
+fn the_legend_says_which_requests_the_hit_rate_covers() {
+    let entry = concat!(
+        "  hit%        = token-weighted cache-hit rate: cache_read / cache-inclusive prompt tokens,\n",
+        "                over the requests that reported a cache read\n",
+    );
+    assert!(LEGEND.contains(entry), "{LEGEND}");
+}
+
+#[test]
 fn the_legend_says_what_each_amount_is_and_never_calls_one_spend() {
     for phrase in [
         "partial     = priced subtotal only: some of the row's usage has no price\n",

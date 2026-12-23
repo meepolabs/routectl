@@ -363,7 +363,10 @@ fn copy_failure_refuses_and_changes_nothing() {
             "partial path is a directory",
             &partial_is_a_directory,
             no_prepare,
-            ["Is a directory", "fix the cause and restart"],
+            [
+                "could not create usage.db.pre-v",
+                "fix the cause and restart",
+            ],
         ),
     ];
 

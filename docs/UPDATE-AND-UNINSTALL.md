@@ -123,6 +123,8 @@ If a format step fails after earlier steps of the same upgrade finished, the log
   removes older ones. A failed attempt removes no copy.
 - routectl answers no request until the upgrade has ended. On a large database that can take more than a
   minute.
+- Stopping routectl during the upgrade is safe: that ends the upgrade at once, loses no history and no
+  finished copy, and the next start tries again.
 - The upgrade needs free space of 1.5 times the size of the database, plus 17 MB, beside it.
 - A new database, and one that is already in the current format, gets no copy.
 - When another process still has the database open after 60 seconds, or there is no room, routectl does not

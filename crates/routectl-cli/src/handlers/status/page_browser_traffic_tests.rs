@@ -2170,7 +2170,10 @@ fn page_browser_traffic_timing_population_is_said_once_on_its_labels() {
         .find(|t| t[0] == "Cache hit")
         .unwrap_or_else(|| panic!("a `Cache hit` column in {out:#}"))[1]
         .clone();
-    assert_eq!(cache_hit, "weighted by prompt tokens");
+    assert_eq!(
+        cache_hit,
+        "weighted by prompt tokens, over requests that reported a cache read"
+    );
 }
 
 /// An opened row's errors are one class per row, most frequent first, each

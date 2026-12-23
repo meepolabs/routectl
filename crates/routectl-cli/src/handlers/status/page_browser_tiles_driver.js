@@ -462,6 +462,14 @@
     return out;
   }
 
+  // The Cache hit label's tooltip and what a screen reader says for it.
+  function cacheHitMethod() {
+    var labels = Array.prototype.filter.call(document.querySelectorAll('#body-now .kpi-label'),
+      function (l) { return d.shownText(l) === 'Cache hit'; });
+    var titled = labels[0].querySelector('[title]');
+    return { title: titled ? titled.title : null, spoken: d.accessibleName(labels[0]) };
+  }
+
   function providerRow() {
     var head = document.getElementById('overview-provider-all').closest('.ovsection')
       .querySelector('.card-hint');
@@ -508,7 +516,7 @@
       return document.querySelectorAll('#body-now .kpi').length > 0 &&
         document.getElementById('overview-provider-all');
     }).then(function () {
-      out.push({ tiles: tileLines(), providers: providerRow() });
+      out.push({ tiles: tileLines(), providers: providerRow(), cache_hit: cacheHitMethod() });
       return d.waitFor('/status/query', 1);
     }).then(function () {
       out.push({ tiles: tileLines(), providers: providerRow() });

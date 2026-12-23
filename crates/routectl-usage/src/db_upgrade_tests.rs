@@ -137,6 +137,110 @@ fn a_taken_copy_name_moves_the_stamp_forward_and_replaces_nothing() {
     }
 }
 
+/// Puts something at the path given first; the second path is a file or a
+/// free name elsewhere, for a link to point to.
+type Plant = fn(&Path, &Path);
+
+#[test]
+fn an_unfinished_copy_is_never_written_over_what_is_already_there() {
+    // Each row: (case, what is put at the unfinished copy's path, whether the
+    // other file exists).
+    let file: Plant = |at, _| std::fs::write(at, "foreign").expect("file");
+    #[cfg(unix)]
+    let link: Plant = |at, to| std::os::unix::fs::symlink(to, at).expect("link");
+    let cases: &[(&str, Plant, bool)] = &[
+        ("a file", file, true),
+        #[cfg(unix)]
+        ("a link to a file", link, true),
+        #[cfg(unix)]
+        ("a link to a free name", link, false),
+    ];
+    for &(case, plant, other_exists) in cases {
+        // Arrange: it appears once leftovers have been removed.
+        let (dir, path) = temp_db_path();
+        previous_ledger(&path);
+        let older = older_copies(dir.path());
+        let elsewhere = TempDir::new().expect("tempdir");
+        let other = elsewhere.path().join("other");
+        if other_exists {
+            std::fs::write(&other, "other").expect("other");
+        }
+        let unfinished = format!("{}.partial", copy_name(PREVIOUS, "20261208T101500Z"));
+        let planted = dir.path().join(&unfinished);
+        let ledger_bytes = std::fs::read(&path).expect("ledger");
+
+        // Act
+        let refused = open_with(
+            &path,
+            &Attempt {
+                now: at(0),
+                free_room: &|_| {
+                    plant(&planted, &other);
+                    None
+                },
+                ..Attempt::default()
+            },
+        );
+
+        // Assert
+        let error = refused.err().expect(case);
+        assert!(
+            matches!(error, OpenError::CopyAside { .. }),
+            "{case}: {error:?}"
+        );
+        let message = error.to_string();
+        for phrase in [
+            "usage db not upgraded",
+            dir.path().to_str().expect("utf-8"),
+            &format!("could not create {unfinished}"),
+            "usage is not being recorded; fix the cause and restart",
+        ] {
+            assert!(message.contains(phrase), "{case}: {phrase:?} in {message}");
+        }
+        let other_is_unchanged = || {
+            let content = std::fs::read_to_string(&other).ok();
+            assert_eq!(
+                content.as_deref(),
+                other_exists.then_some("other"),
+                "{case}"
+            );
+        };
+        other_is_unchanged();
+        let kind = std::fs::symlink_metadata(&planted).expect(case).file_type();
+        assert_eq!(kind.is_symlink(), case != "a file", "{case}");
+        if kind.is_file() {
+            assert_eq!(std::fs::read(&planted).expect(case), b"foreign", "{case}");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("ledger"),
+            ledger_bytes,
+            "{case}"
+        );
+        assert_eq!(user_version_of(&path), PREVIOUS, "{case}");
+        assert_eq!(bak_names(dir.path()), older, "{case}");
+        for name in &older {
+            let content = std::fs::read(dir.path().join(name)).expect("older copy");
+            assert_eq!(content, name.as_bytes(), "{case}: {name}");
+        }
+
+        // A restart a second later uses the next name.
+        drop(open_at(&path, at(1), no_prepare).expect(case));
+        other_is_unchanged();
+        assert_eq!(user_version_of(&path), SCHEMA_VERSION, "{case}");
+    }
+}
+
+#[test]
+fn a_copy_name_that_cannot_be_looked_up_is_not_taken_for_free() {
+    let (dir, _) = temp_db_path();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").expect("file");
+
+    let name = CopyPlace::beside(&file.join("usage.db")).free_name(PREVIOUS, at(0));
+
+    assert!(name.is_err(), "{name:?}");
+}
+
 #[test]
 fn an_upgrade_starts_only_with_room_for_the_copy_and_the_steps() {
     // Arrange

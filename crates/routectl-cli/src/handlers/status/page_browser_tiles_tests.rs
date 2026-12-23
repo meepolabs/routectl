@@ -687,6 +687,16 @@ fn page_browser_tiles_lines_under_the_figures_are_data_or_nothing() {
     assert_eq!(line(hidden, "Time to first token (p50)"), "", "{hidden:#}");
     assert_eq!(line(shown, "Cache hit"), "no cache hits yet", "{shown:#}");
     assert_eq!(line(hidden, "Cache hit"), "", "{hidden:#}");
+    let method = "weighted by prompt tokens, over requests that reported a cache read";
+    assert_eq!(shown["cache_hit"]["title"], method, "{shown:#}");
+    assert_eq!(
+        shown["cache_hit"]["spoken"]
+            .as_str()
+            .map(str::to_lowercase)
+            .as_deref(),
+        Some(format!("cache hit ({method})").as_str()),
+        "{shown:#}"
+    );
     assert!(
         line(shown, "Busiest hour").ends_with('%'),
         "the busiest line ends at its share: {shown:#}"

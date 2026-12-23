@@ -24,7 +24,7 @@
   var TTFT_POPULATION = 'over streamed successes';
 
   // How the cache hit share is computed, said on its tile and its column.
-  var CACHE_HIT_METHOD = 'weighted by prompt tokens';
+  var CACHE_HIT_METHOD = 'weighted by prompt tokens, over requests that reported a cache read';
 
   // Whether the overflow list under the provider row is open. View state only:
   // it survives the per-poll rebuild and reaches no fetch.
@@ -694,9 +694,8 @@
     return (read / written).toFixed(1) + 'x read amplification';
   }
 
-  // How the share is computed is the label's tooltip. The line under the
-  // figure stays empty while there are hits: the prompt tokens behind the
-  // share are the Tokens tile's "in" figure beside it.
+  // How the share is computed is the label's tooltip, so the line under the
+  // figure stays empty while there are hits.
   function cacheHitTile(t, series, gap) {
     var text = cacheHitText(t.cache_hit_pct);
     var shown = text === '-' ? figure('-', null, null)

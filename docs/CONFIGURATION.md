@@ -4751,8 +4751,10 @@ switching, renaming or removing a provider moves no past request:
 
 The report reads
 the same grouped query as `/status/query`, so for the same window and
-grouping its groups and figures match the dashboard's. `--detail` adds
-extra columns: cost, `ctx_peak` and `ctx_avg` (the largest and the mean
+grouping its groups and figures match the dashboard's, except for input:
+the report's `input` includes cache writes, while the dashboard's In and
+Input figures and the query's `input_tokens` are fresh input only.
+`--detail` adds extra columns: cost, `ctx_peak` and `ctx_avg` (the largest and the mean
 per-request prompt: fresh input plus cache read plus cache write, over
 requests that reported any of the three; `-` when none did), `cache_wr`
 (cache-write tokens of every lifetime), `ttft_p50`, `ttft_p90` and
@@ -4770,8 +4772,9 @@ above 99%, so a rate short of 100 never reads as 100 (`99.96` reads
 `99.9%`); exactly 100 reads `100%`. With no cache reads reported the
 column reads `-` and the footer `cache hit n/a`.
 
-**Cache writes.** The `input` column, the `cache_wr` column and the
-cache-hit rate count cache writes from every row: a row written before
+**Cache writes.** The `input` and `cache_wr` columns count cache writes
+from every row, and the cache-hit rate counts them from every row that
+reported a cache read: a row written before
 usage schema 21 contributes its 5-minute and 1-hour columns, a newer row
 its recorded write total, and no write is counted twice. `cache_wr`
 reads `-` when no row in the group reported a write and `0` when one

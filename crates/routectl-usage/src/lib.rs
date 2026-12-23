@@ -81,7 +81,6 @@ pub use record::{
     PREFIX_EPOCH_STABLE, ParseHarnessError, ParseOperationError, ParseOutcomeError, UsageRecord,
 };
 pub use schema::SCHEMA_VERSION;
-pub use upgrade::UPGRADE_WAIT;
 pub use writer::CapabilityEventWrite;
 #[doc(hidden)]
 pub use writer::WriterMessage;

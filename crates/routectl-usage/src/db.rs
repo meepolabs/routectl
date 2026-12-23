@@ -346,7 +346,7 @@ pub const fn restrict_permissions(_path: &Path) -> Result<(), OpenError> {
 ///
 /// When a schema step is due on an existing ledger, the copy and every step
 /// run under SQLite's exclusive lock. While another process has the ledger
-/// open this waits up to [`crate::UPGRADE_WAIT`], then fails with
+/// open this waits up to a minute, then fails with
 /// [`OpenError::InUse`]. It copies the ledger aside first; without a complete
 /// copy no step runs.
 pub fn open(path: impl AsRef<Path>) -> Result<UsageDb, OpenError> {
@@ -514,8 +514,9 @@ impl CopyPlace {
 
     /// The first name from `now` on, second by second, that nothing has. Only
     /// the process holding the ledger exclusively makes copies, so the name
-    /// stays free until it is used.
-    fn free_name(&self, from_version: i64, now: SystemTime) -> String {
+    /// stays free until it is used. A name that cannot be looked up is an
+    /// error, not a free one.
+    fn free_name(&self, from_version: i64, now: SystemTime) -> std::io::Result<String> {
         let mut stamp = now;
         loop {
             let name = format!(
@@ -523,28 +524,36 @@ impl CopyPlace {
                 self.ledger,
                 copy_stamp(stamp)
             );
-            if std::fs::symlink_metadata(self.dir.join(&name)).is_err() {
-                return name;
+            match std::fs::symlink_metadata(self.dir.join(&name)) {
+                Ok(_) => stamp += Duration::from_secs(1),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(name),
+                Err(error) => return Err(error),
             }
-            stamp += Duration::from_secs(1);
         }
     }
 }
 
 /// Copy the ledger open on `src` aside before a schema step: back up into
 /// `<copy>.partial`, verify it, rename it into place, log it. Returns the
-/// copy's file name. A failure removes the partial copy and nothing else.
+/// copy's file name. A failure removes the partial copy and nothing else;
+/// something already at the partial copy's path is a failure and stays.
 pub fn copy_aside(
     src: &Connection,
     place: &CopyPlace,
     from_version: i64,
     attempt: &Attempt<'_>,
 ) -> std::io::Result<String> {
-    let unfinished = place.free_name(from_version, attempt.now);
-    let partial = sidecar_path(&place.dir.join(unfinished), PARTIAL_SUFFIX);
+    let unfinished = place.free_name(from_version, attempt.now)? + PARTIAL_SUFFIX;
+    let partial = place.dir.join(&unfinished);
+    create_restricted_empty(&partial).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("could not create {unfinished}: {error}"),
+        )
+    })?;
 
     let published = write_verified_copy(src, &partial, from_version, attempt).and_then(|()| {
-        let name = place.free_name(from_version, attempt.now);
+        let name = place.free_name(from_version, attempt.now)?;
         std::fs::rename(&partial, place.dir.join(&name))?;
         Ok(name)
     });
@@ -561,7 +570,7 @@ pub fn copy_aside(
     Ok(name)
 }
 
-/// Back up `src` into a new 0600 file at `partial` in one pass, then check
+/// Back up `src` into the empty file at `partial` in one pass, then check
 /// the result opens, passes `quick_check` and carries `from_version`.
 fn write_verified_copy(
     src: &Connection,
@@ -569,7 +578,6 @@ fn write_verified_copy(
     from_version: i64,
     attempt: &Attempt<'_>,
 ) -> std::io::Result<()> {
-    create_restricted_empty(partial)?;
     let mut dst = Connection::open(partial).map_err(copy_io_error)?;
     (attempt.reached)(Stage::CopyOpened, &mut dst).map_err(copy_io_error)?;
     {
@@ -595,11 +603,11 @@ fn write_verified_copy(
     dst.close().map_err(|(_, err)| copy_io_error(err))
 }
 
-/// Create `path` empty with mode 0600 on Unix (replacing a leftover file of
-/// the same name), so the copy is never readable by others while written.
+/// Create `path` empty with mode 0600 on Unix, so the copy is never readable
+/// by others while written. Fails when anything is there, a link included.
 fn create_restricted_empty(path: &Path) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
+    options.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
