@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
-    CacheCreation, ChatChunk, ChatRequest, ChatResponse, ReasoningDetail, Result,
+    CacheCreation, ChatChunk, ChatRequest, ChatResponse, ReasoningDetail, Result, UsageDelta,
     is_responses_family, reasoning_envelope,
 };
 
@@ -109,6 +109,9 @@ pub struct AnthropicStreamState {
     /// so the Anthropic wire `stop_sequence` field travels with the
     /// `stop_reason:"stop_sequence"` it correlates with.
     pending_matched_stop_sequence: Option<String>,
+    /// Usage the upstream has reported and the client has not been sent. It
+    /// waits for the `message_delta` that closes the message.
+    held_usage: Option<UsageDelta>,
     /// True once refusal text was sent, which makes [`refused_stop_reason`]
     /// decide how the message closes.
     refused: bool,
@@ -202,8 +205,8 @@ use parse::translate_request;
 use render::render_messages_response;
 use stream::{
     anthropic_state_mut, close_lingering_opaque_blocks, close_open_block, declare_sent_start_edits,
-    emit_closing_delta, emit_message_start, emit_message_stop, flush_tool_blocks, new_state,
-    render_chunk_declared, render_error_eos_internal,
+    emit_closing_delta, emit_held_usage, emit_message_start, emit_message_stop, flush_tool_blocks,
+    new_state, render_chunk_declared, render_error_eos_internal,
 };
 
 /// Reverse of `routectl_providers::anthropic_api::response::map_stop_reason`.
@@ -460,7 +463,7 @@ impl IngressAdapter for AnthropicIngress {
             close_open_block(s, &mut events);
             stream_carriage::flush_unbound(s, &mut events);
             close_lingering_opaque_blocks(s, &mut events);
-            // Flush a deferred finish_reason (no usage chunk arrived). A
+            // Flush a deferred finish_reason (no usage followed it). A
             // refusal closes as one without it, except beside a call: the
             // call may be cut, so nothing tells the client to run it.
             let finish_reason = s
@@ -469,8 +472,9 @@ impl IngressAdapter for AnthropicIngress {
                 .or_else(|| (s.refused && !s.sent_call).then(|| REFUSAL_STOP_REASON.to_string()));
             if let Some(fr) = finish_reason {
                 let matched = s.pending_matched_stop_sequence.take();
-                emit_closing_delta(s, &fr, matched.as_deref(), None, &mut events, edits);
+                emit_closing_delta(s, &fr, matched.as_deref(), &mut events, edits);
             }
+            emit_held_usage(s, &mut events, edits);
             stream_carriage::withhold_start_members(&s.carried.take_late_start_members(), edits);
             emit_message_stop(s, &mut events);
         }

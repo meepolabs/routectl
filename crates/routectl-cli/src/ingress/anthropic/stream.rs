@@ -2,8 +2,8 @@ use serde_json::{Map, Value, json};
 
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
-    ChatChunk, Error, OpaqueSseEvent, OpeningUsage, ReasoningDetail, Result, UsageDelta,
-    renders_unknowns,
+    ChatChunk, ChunkChoice, Error, OpaqueSseEvent, OpeningUsage, ReasoningDetail, Result,
+    UsageDelta, UsageInputSource, renders_unknowns,
 };
 
 use crate::ingress::{
@@ -171,6 +171,13 @@ fn render_chunk_events(
         replay_opaque_events(&chunk.opaque_events, state, &mut events);
     }
 
+    let reports_usage = chunk.usage.is_some();
+    if shows_usage(&chunk)
+        && let Some(usage) = chunk.usage.take()
+    {
+        hold_usage(&mut state.held_usage, usage);
+    }
+
     // Walk the (single) choice's delta. Anthropic responses are
     // single-choice; n>1 would produce nonsense here.
     if let Some(choice) = chunk.choices.first() {
@@ -180,14 +187,13 @@ fn render_chunk_events(
             flush_tool_blocks(state, &mut events);
             close_open_block(state, &mut events);
             flush_unbound(state, &mut events);
-            if chunk.usage.is_some() {
+            if reports_usage {
                 // Inline usage: emit combined delta + stop now.
                 close_lingering_opaque_blocks(state, &mut events);
                 emit_closing_delta(
                     state,
                     fr,
                     choice.matched_stop_sequence.as_deref(),
-                    chunk.usage.as_ref(),
                     &mut events,
                     edits,
                 );
@@ -218,31 +224,68 @@ fn render_chunk_events(
                 state.pending_matched_stop_sequence = choice.matched_stop_sequence.clone();
             }
         }
-    } else if let Some(usage) = chunk.usage.as_ref() {
-        if let Some(fr) = state.pending_finish_reason.take() {
-            // Finalize the buffered finish_reason now that we have usage.
-            let matched = state.pending_matched_stop_sequence.take();
-            close_lingering_opaque_blocks(state, &mut events);
-            emit_closing_delta(
-                state,
-                &fr,
-                matched.as_deref(),
-                Some(usage),
-                &mut events,
-                edits,
-            );
-            emit_message_stop(state, &mut events);
-        } else {
-            // Mid-stream usage update (rare; some hosts emit interim
-            // usage). Forward as a usage-only message_delta without
-            // terminating the stream. (The outer `state.finished`
-            // guard above handles the post-stop case; this branch only
-            // fires while the stream is still active.)
-            emit_message_delta(None, None, Some(usage), None, &mut events, edits);
-        }
+    } else if reports_usage && let Some(fr) = state.pending_finish_reason.take() {
+        // Finalize the buffered finish_reason now that we have usage.
+        let matched = state.pending_matched_stop_sequence.take();
+        close_lingering_opaque_blocks(state, &mut events);
+        emit_closing_delta(state, &fr, matched.as_deref(), &mut events, edits);
+        emit_message_stop(state, &mut events);
     }
 
     Ok(events)
+}
+
+/// Whether the client is shown the usage of `chunk`. Beside a delta that
+/// does not finish the reply it is only when marked as the upstream's own
+/// count from an unclassified endpoint, as the Chat parser marks it: a
+/// Messages or Bedrock upstream states its whole usage again as it closes.
+fn shows_usage(chunk: &ChatChunk) -> bool {
+    let finishes = |choice: &ChunkChoice| choice.finish_reason.is_some();
+    chunk.choices.first().is_none_or(finishes)
+        || chunk.upstream_meta.as_ref().is_some_and(|meta| {
+            meta.usage_input_source == Some(UsageInputSource::ExplicitFinal)
+                && meta.usage_from_vendor_endpoint.is_none()
+        })
+}
+
+/// Take `later` into the held usage as the usage row does: each count it
+/// states replaces the held one, and the cache-write total and its split are
+/// replaced together.
+fn hold_usage(held: &mut Option<UsageDelta>, later: UsageDelta) {
+    let earlier = held.take().unwrap_or_default();
+    let states_cache_writes =
+        later.cache_creation_input_tokens.is_some() || later.cache_creation.is_some();
+    let (cache_creation_input_tokens, cache_creation) = if states_cache_writes {
+        (later.cache_creation_input_tokens, later.cache_creation)
+    } else {
+        (earlier.cache_creation_input_tokens, earlier.cache_creation)
+    };
+    let mut extras = earlier.extras;
+    extras.extend(later.extras);
+    *held = Some(UsageDelta {
+        prompt_tokens: later.prompt_tokens.or(earlier.prompt_tokens),
+        completion_tokens: later.completion_tokens.or(earlier.completion_tokens),
+        total_tokens: later.total_tokens.or(earlier.total_tokens),
+        reasoning_tokens: later.reasoning_tokens.or(earlier.reasoning_tokens),
+        cache_creation_input_tokens,
+        cache_read_input_tokens: later
+            .cache_read_input_tokens
+            .or(earlier.cache_read_input_tokens),
+        cache_creation,
+        server_tool_use: later.server_tool_use.or(earlier.server_tool_use),
+        extras,
+    });
+}
+
+/// Send the held usage of a message that closes with no stop reason.
+pub(super) fn emit_held_usage(
+    state: &mut AnthropicStreamState,
+    events: &mut Vec<SseEvent>,
+    edits: &mut ResponseEdits,
+) {
+    if let Some(usage) = state.held_usage.take() {
+        emit_message_delta(None, None, Some(&usage), None, events, edits);
+    }
 }
 
 /// Remove the carried events and members of a chunk not parsed from an
@@ -644,14 +687,13 @@ pub(super) fn push_block_delta(events: &mut Vec<SseEvent>, idx: usize, delta: Va
     ));
 }
 
-/// Emit the `message_delta` that closes the message, with what the upstream
-/// carried for it. A message that showed refusal text stops as
-/// [`refused_stop_reason`] says, with no stop sequence.
+/// Emit the `message_delta` that closes the message, with the held usage and
+/// what the upstream carried for it. A message that showed refusal text
+/// stops as [`refused_stop_reason`] says, with no stop sequence.
 pub(super) fn emit_closing_delta(
     state: &mut AnthropicStreamState,
     finish_reason: &str,
     matched_stop_sequence: Option<&str>,
-    usage: Option<&UsageDelta>,
     events: &mut Vec<SseEvent>,
     edits: &mut ResponseEdits,
 ) {
@@ -662,10 +704,11 @@ pub(super) fn emit_closing_delta(
         (finish_reason, matched_stop_sequence)
     };
     let carried = state.carried.take_message_delta();
+    let usage = state.held_usage.take();
     emit_message_delta(
         Some(finish_reason),
         matched_stop_sequence,
-        usage,
+        usage.as_ref(),
         carried.as_ref(),
         events,
         edits,
@@ -781,8 +824,8 @@ pub(super) fn emit_message_stop(state: &mut AnthropicStreamState, events: &mut V
 }
 
 /// Build the dialect-specific terminal error event for an upstream
-/// stream failure. Per Anthropic SSE spec, `event: error` is itself
-/// terminal -- no further events follow. The renderer marks
+/// stream failure, after the usage still held. Per Anthropic SSE spec,
+/// `event: error` is itself terminal -- no further events follow. The renderer marks
 /// `state.finished` so any straggler chunks are dropped by the
 /// `render_chunk_internal` post-stop guard (defensive: the spawned
 /// task returns immediately after this and the state is dropped
@@ -820,11 +863,14 @@ pub(super) fn render_error_eos_internal(
             "message": msg,
         }
     });
-    vec![SseEvent::named(
+    let mut events = Vec::new();
+    emit_held_usage(state, &mut events, &mut ResponseEdits::default());
+    events.push(SseEvent::named(
         ANTHROPIC_ERROR_EVENT,
         serde_json::to_string(&payload)
             .expect("Value serialization is infallible for BTreeMap-backed literals"),
-    )]
+    ));
+    events
 }
 
 // ---------------------------------------------------------------------------

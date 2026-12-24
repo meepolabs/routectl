@@ -213,6 +213,8 @@ impl Provider for Scripted {
 
 // --- one exchange -------------------------------------------------------------
 
+type Figures = (Option<String>, Option<i64>, Option<i64>);
+
 /// What two requests in a row left behind on a two-target chain whose
 /// breakers open on one failure.
 struct Exchange {
@@ -220,6 +222,8 @@ struct Exchange {
     body: Vec<u8>,
     /// `(model, outcome, fallback_count)` of each ledger row.
     recorded: Vec<(String, String, i64)>,
+    /// Finish reason, input and output tokens of the first ledger row.
+    figures: Figures,
     /// Calls the first target received: one means its breaker opened.
     primary_calls: usize,
     fallback_calls: usize,
@@ -271,8 +275,16 @@ async fn exchange(client: Ingress, chunks: Vec<ChatChunk>, fails: bool) -> Excha
     drop(state);
     drop(handle);
     drain_usage_writer_strict(writer).await;
-    let recorded = open(&ledger)
-        .expect("open ledger")
+    let ledger = open(&ledger).expect("open ledger");
+    let figures = ledger
+        .conn()
+        .query_row(
+            "SELECT finish_reason, input_tokens, output_tokens FROM requests ORDER BY rowid",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("a row");
+    let recorded = ledger
         .conn()
         .prepare("SELECT model, outcome, fallback_count FROM requests ORDER BY rowid")
         .expect("prepare")
@@ -283,6 +295,7 @@ async fn exchange(client: Ingress, chunks: Vec<ChatChunk>, fails: bool) -> Excha
     Exchange {
         body: replies.swap_remove(0),
         recorded,
+        figures,
         primary_calls: primary.calls.load(Ordering::SeqCst),
         fallback_calls: fallback.calls.load(Ordering::SeqCst),
     }
@@ -548,12 +561,11 @@ async fn a_messages_stream_with_refusal_text_closes_by_the_blocks_it_sent() {
                 } else {
                     (text(TEXT), text_block(), plain.clone())
                 };
-                let is_unfinished = finish.choices[0].finish_reason.is_none();
-                let interim = (is_unfinished && matches!(usage, Usage::AfterTheFinish))
-                    .then(|| json!({"stop_reason": null, "stop_sequence": null}));
-                let last = (!closing.is_null())
-                    .then(|| json!({"stop_reason": closing[0], "stop_sequence": closing[1]}));
-                let deltas: Vec<Value> = interim.into_iter().chain(last).collect();
+                let has_usage_alone = matches!(usage, Usage::AfterTheFinish);
+                let deltas: Vec<Value> = (has_usage_alone || !closing.is_null())
+                    .then(|| json!({"stop_reason": closing[0], "stop_sequence": closing[1]}))
+                    .into_iter()
+                    .collect();
                 let chunks = [vec![said], after.clone(), usage.close(finish.clone())].concat();
 
                 // Act
@@ -569,10 +581,10 @@ async fn a_messages_stream_with_refusal_text_closes_by_the_blocks_it_sent() {
     }
 }
 
-/// Usage reported while the reply is still going names no stop reason, also
-/// after refusal text.
+/// Usage reported while the reply is still going closes nothing: the one
+/// `message_delta` after refusal text names the refusal.
 #[tokio::test]
-async fn usage_reported_mid_stream_after_a_refusal_names_no_stop_reason() {
+async fn usage_reported_mid_stream_after_a_refusal_waits_for_the_stop_reason() {
     // Arrange
     let head = vec![refusal(REFUSAL), usage_chunk()];
     let chunks = [head, Usage::AfterTheFinish.close(finish("stop"))].concat();
@@ -585,7 +597,56 @@ async fn usage_reported_mid_stream_after_a_refusal_names_no_stop_reason() {
         .iter()
         .map(|delta| delta["stop_reason"].clone())
         .collect();
-    assert_eq!(reasons, [Value::Null, json!("refusal")]);
+    assert_eq!(reasons, [json!("refusal")]);
+}
+
+/// Usage reported before the finish reason reaches a Messages client on one
+/// `message_delta`, whatever ends the reply, and the usage row records it.
+#[tokio::test]
+async fn usage_before_the_ending_reaches_a_messages_client_and_the_row() {
+    let head = vec![text(TEXT), usage_chunk()];
+    let finished = [head.clone(), vec![finish("stop")]].concat();
+    // (row, chunks, upstream fails, stop reason, last event, finish recorded)
+    let rows = [
+        (
+            "a finish",
+            finished,
+            false,
+            json!("end_turn"),
+            "message_stop",
+            Some("stop"),
+        ),
+        (
+            "no finish",
+            head.clone(),
+            false,
+            Value::Null,
+            "message_stop",
+            None,
+        ),
+        ("an error", head, true, Value::Null, "error", None),
+    ];
+    for (row, chunks, fails, stop, last, recorded) in rows {
+        // Act
+        let got = exchange(Ingress::Anthropic, chunks, fails).await;
+
+        // Assert
+        let events = event_payloads(&got.body);
+        let deltas: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["type"] == "message_delta")
+            .collect();
+        assert_eq!(
+            deltas,
+            [&json!({"type": "message_delta",
+                     "delta": {"stop_reason": stop, "stop_sequence": null},
+                     "usage": {"input_tokens": 3, "output_tokens": 1}})],
+            "{row}"
+        );
+        assert_eq!(events.last().expect("events")["type"], last, "{row}");
+        let figures = (recorded.map(str::to_owned), Some(3), Some(1));
+        assert_eq!(got.figures, figures, "{row}");
+    }
 }
 
 /// An upstream error after refusal text ends a Messages stream with the

@@ -554,8 +554,7 @@ async fn a_chat_client_gets_plain_reasoning_typed_on_each_choice() {
 }
 
 /// Token counts and the stop reason both reach the client, whichever the
-/// upstream sent first. Which `message_delta` carries the counts to a
-/// Messages client is not asserted.
+/// upstream sent first. A Messages client gets both on one `message_delta`.
 #[tokio::test]
 async fn streamed_usage_reaches_the_client_before_or_after_the_finish_reason() {
     let mut usage = chat_chunk(json!({}), None);
@@ -586,18 +585,15 @@ async fn streamed_usage_reaches_the_client_before_or_after_the_finish_reason() {
         let to_responses = received(&probe(Ingress::Responses)).await;
 
         // Assert
-        let told = |of: fn(&Value) -> &Value| -> Vec<&Value> {
-            let deltas = to_messages.iter().filter(|e| e["type"] == "message_delta");
-            let mut values: Vec<&Value> = deltas.map(of).filter(|v| !v.is_null()).collect();
-            values.dedup();
-            values
-        };
+        let deltas: Vec<&Value> = to_messages
+            .iter()
+            .filter(|event| event["type"] == "message_delta")
+            .collect();
         assert_eq!(
-            (told(|e| &e["usage"]), told(|e| &e["delta"]["stop_reason"])),
-            (
-                vec![&json!({"input_tokens": 7, "output_tokens": 2})],
-                vec![&json!("end_turn")]
-            ),
+            deltas,
+            [&json!({"type": "message_delta",
+                     "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+                     "usage": {"input_tokens": 7, "output_tokens": 2}})],
             "messages client, {row}"
         );
         let counts: Vec<&Value> = to_chat
