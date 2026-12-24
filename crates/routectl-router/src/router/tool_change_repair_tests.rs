@@ -293,6 +293,67 @@ async fn a_later_request_on_the_lane_is_stripped_before_dispatch() {
     assert!(second.meta.learned_capabilities.is_empty());
 }
 
+/// The InvokeModel body the real Bedrock egress sends for `req`.
+#[cfg(feature = "bedrock")]
+fn invoke_body(req: &ChatRequest) -> Value {
+    use routectl_providers::bedrock::{
+        BedrockApiShape, BedrockConfig, BedrockCreds, BedrockProvider, auth::ResolvedCreds,
+    };
+    let key = ["tool", "change", "test", "key"].join("-");
+    let cfg = BedrockConfig {
+        id: "bedrock:p1".into(),
+        region: "us-east-1".into(),
+        model_id: "anthropic.wire-model".into(),
+        api_shape: BedrockApiShape::Invoke,
+        creds: BedrockCreds::BearerKey { key: key.clone() },
+        user_agent: None,
+        header_extras: Vec::new(),
+    };
+    BedrockProvider::new(cfg, ResolvedCreds::Bearer { key })
+        .expect("canonical region")
+        .normalize_request(req)
+        .expect("the egress builds a body")
+}
+
+#[cfg(feature = "bedrock")]
+#[tokio::test]
+async fn the_repaired_retry_and_the_next_request_lose_only_the_tool_change_block() {
+    for streamed in [false, true] {
+        let provider = ToolChangeProvider::new(Call::RefuseBlocks);
+        let router = router_with(BEDROCK_P1, provider.clone());
+        let mut req = request(true);
+        req.routectl_internal.provenance = routectl_core::RequestProvenance::AnthropicIngress;
+        req.tools = Some(
+            serde_json::from_value(json!([
+                {"name": "lookup", "input_schema": {"type": "object"}}
+            ]))
+            .expect("client tools decode"),
+        );
+
+        for _ in 0..2 {
+            let served = if streamed {
+                router.stream(req.clone()).await.is_ok()
+            } else {
+                router.complete(req.clone()).await.is_ok()
+            };
+            assert!(served, "streamed={streamed}");
+        }
+
+        let bodies: Vec<Value> = provider.seen.lock().iter().map(invoke_body).collect();
+        let mut expected = bodies[0].clone();
+        let removed = expected["messages"][1]["content"]
+            .as_array_mut()
+            .expect("the system turn's blocks")
+            .remove(0);
+        assert_eq!(removed["type"], "tool_addition", "premise: sent");
+        assert_eq!(
+            bodies[1..],
+            [expected.clone(), expected],
+            "streamed={streamed}: the retry, then the next request",
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_request_without_tool_change_blocks_is_untouched_on_a_learned_lane() {
     let provider = ToolChangeProvider::new(Call::RefuseBlocks);

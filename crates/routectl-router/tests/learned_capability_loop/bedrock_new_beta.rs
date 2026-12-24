@@ -52,6 +52,7 @@ struct WireCall {
 struct AwsLikeUpstream {
     shape: BedrockApiShape,
     calls: Arc<Mutex<Vec<WireCall>>>,
+    bodies: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Respond for AwsLikeUpstream {
@@ -62,6 +63,10 @@ impl Respond for AwsLikeUpstream {
             .as_ref()
             .is_some_and(|flags| flags.iter().any(|f| f == NEW_BETA));
         let status = if rejected { 400 } else { 200 };
+        self.bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(body);
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -86,13 +91,27 @@ fn naming_rejection(shape: BedrockApiShape) -> String {
     }
 }
 
+/// Where this carrier puts the `anthropic_beta` array.
+const fn beta_pointer(shape: BedrockApiShape) -> &'static str {
+    match shape {
+        BedrockApiShape::Converse => "/additionalModelRequestFields/anthropic_beta",
+        _ => "/anthropic_beta",
+    }
+}
+
+/// `body` without [`NEW_BETA`] in its beta array, everything else as sent.
+fn without_new_beta(shape: BedrockApiShape, body: &Value) -> Value {
+    let mut body = body.clone();
+    body.pointer_mut(beta_pointer(shape))
+        .and_then(Value::as_array_mut)
+        .expect("the body carries a beta array")
+        .retain(|flag| flag != NEW_BETA);
+    body
+}
+
 /// The `anthropic_beta` array where this carrier puts it.
 fn wire_betas(shape: BedrockApiShape, body: &Value) -> Option<Vec<String>> {
-    let bag = match shape {
-        BedrockApiShape::Converse => &body["additionalModelRequestFields"]["anthropic_beta"],
-        _ => &body["anthropic_beta"],
-    };
-    bag.as_array().map(|arr| {
+    body.pointer(beta_pointer(shape))?.as_array().map(|arr| {
         arr.iter()
             .map(|v| v.as_str().expect("beta entries are strings").to_string())
             .collect()
@@ -203,6 +222,7 @@ fn bearer_key() -> String {
 struct Lane {
     router: Router,
     calls: Arc<Mutex<Vec<WireCall>>>,
+    bodies: Arc<Mutex<Vec<Value>>>,
     _server: MockServer,
 }
 
@@ -210,10 +230,12 @@ impl Lane {
     async fn start(shape: BedrockApiShape, operator: &Operator<'_>) -> Self {
         let server = MockServer::start().await;
         let calls = Arc::new(Mutex::new(Vec::new()));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
         Mock::given(method("POST"))
             .respond_with(AwsLikeUpstream {
                 shape,
                 calls: Arc::clone(&calls),
+                bodies: Arc::clone(&bodies),
             })
             .mount(&server)
             .await;
@@ -252,32 +274,26 @@ impl Lane {
         Self {
             router,
             calls,
+            bodies,
             _server: server,
         }
     }
 
     async fn send(&self, client_betas: &[&str]) -> routectl_router::Dispatched {
         let req = ChatRequest {
-            model: NICKNAME.into(),
-            messages: vec![Message {
-                refusal: None,
-                role: Role::User,
-                content: MessageContent::Text("hello".into()),
-                reasoning: None,
-                reasoning_details: vec![],
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-                extras: serde_json::Map::new(),
-            }]
-            .into(),
-            max_tokens: Some(16),
             anthropic_beta: client_betas.iter().map(|b| (*b).to_string()).collect(),
-            ..Default::default()
+            ..conversation(NICKNAME)
         };
         self.router
             .complete_with_options(req, RouterOptions::default())
             .await
+    }
+
+    fn bodies(&self) -> Vec<Value> {
+        self.bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn calls(&self) -> Vec<WireCall> {
@@ -379,6 +395,32 @@ async fn request_after_learning_omits_the_flag_and_sees_no_rejection() {
         assert!(
             dispatched.meta.learned_capabilities.is_empty(),
             "{shape:?}: nothing new to learn",
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_repaired_retry_and_the_next_request_lose_only_the_named_flag() {
+    for shape in SHAPES {
+        // Arrange
+        let lane = Lane::start(shape, &Operator::default()).await;
+
+        // Act
+        lane.send(&[ACCEPTED_BETA, NEW_BETA]).await;
+        lane.send(&[ACCEPTED_BETA, NEW_BETA]).await;
+
+        // Assert
+        let bodies = lane.bodies();
+        assert_eq!(
+            bodies[0]["messages"].as_array().map(Vec::len),
+            Some(3),
+            "{shape:?}: premise: every turn is sent",
+        );
+        let expected = without_new_beta(shape, &bodies[0]);
+        assert_eq!(
+            bodies[1..],
+            [expected.clone(), expected],
+            "{shape:?}: the retry, then the next request",
         );
     }
 }

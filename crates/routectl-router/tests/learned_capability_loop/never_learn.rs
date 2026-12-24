@@ -1,6 +1,10 @@
-//! The never-learn cases: health-status errors and unresolvable rejections
-//! must each record no learned negative.
+//! The never-learn cases: health-status errors, unresolvable rejections and
+//! refusal texts on a status that is not a request fault must each record no
+//! learned negative.
 
+use super::anthropic_beta_repair::{
+    KEPT, Lane, NICKNAME, Refusal, SURFACES, WireCall, beta_refusal, both_flags, capture,
+};
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -68,4 +72,109 @@ async fn unresolvable_rejection_does_not_learn() {
     let d2 = complete(&router, "chain").await;
     assert!(d2.meta.learned_capabilities.is_empty());
     assert_eq!(hits(&a).await, 2, "A re-dialed: nothing was learned");
+}
+
+/// A refusal text the lane does learn from on a 400: the client request that
+/// draws it, and the one edit the learned fact makes.
+struct Teaching {
+    name: &'static str,
+    request: fn() -> ChatRequest,
+    refusal: fn() -> Refusal,
+    edit: fn(&mut WireCall),
+}
+
+const TEACHINGS: [Teaching; 3] = [
+    Teaching {
+        name: "beta flag",
+        request: || both_flags(NICKNAME),
+        refusal: beta_refusal,
+        edit: |call| call.beta = KEPT.to_string(),
+    },
+    Teaching {
+        name: "output ceiling",
+        request: || ChatRequest {
+            max_tokens: Some(1_000_000),
+            ..conversation(NICKNAME)
+        },
+        refusal: || {
+            let (status, body) = capture(include_str!(
+                "../fixtures/rejections/anthropic-api/max-tokens-above-model-limit-messages.json"
+            ));
+            Refusal {
+                status,
+                body,
+                refuses: |call| call.body["max_tokens"] == json!(1_000_000),
+            }
+        },
+        edit: |call| call.body["max_tokens"] = json!(128_000),
+    },
+    Teaching {
+        name: "dropped field",
+        request: || ChatRequest {
+            temperature: Some(0.5),
+            ..conversation(NICKNAME)
+        },
+        refusal: || Refusal {
+            status: 400,
+            body: json!({"type": "error", "error": {
+                "type": "invalid_request_error",
+                "message": "temperature: Extra inputs are not permitted",
+            }})
+            .to_string(),
+            refuses: |call| call.body.get("temperature").is_some(),
+        },
+        edit: |call| {
+            let body = call.body.as_object_mut().expect("an object body");
+            body.remove("temperature");
+        },
+    },
+];
+
+#[tokio::test]
+async fn a_perfect_refusal_text_teaches_only_on_a_request_fault_status() {
+    for teaching in &TEACHINGS {
+        for status in [400u16, 401, 403, 429, 500, 503, 529] {
+            for surface in SURFACES {
+                let row = format!("{} / {status} / {surface:?}", teaching.name);
+                // Arrange
+                let refusal = Refusal {
+                    status,
+                    ..(teaching.refusal)()
+                };
+                let refuses = refusal.refuses;
+                let lane = Lane::start(refusal).await;
+
+                // Act
+                let (result, meta) = lane.send(surface, (teaching.request)()).await;
+
+                // Assert
+                let calls = lane.take_calls();
+                let first = calls[0].clone();
+                assert!(refuses(&first), "{row}: premise: the element is sent");
+                let teaches = status == 400;
+                assert_eq!(result.is_ok(), teaches, "{row}: {:?}", result.err());
+                assert_eq!(
+                    meta.learned_capabilities.len(),
+                    usize::from(teaches),
+                    "{row}: learn events"
+                );
+                let mut expected = first.clone();
+                if teaches {
+                    (teaching.edit)(&mut expected);
+                }
+                assert!(
+                    calls[1..].iter().all(|call| *call == expected),
+                    "{row}: {calls:?}"
+                );
+
+                // Act: the next request, on a healthy upstream.
+                lane.stop_refusing();
+                let (result, _) = lane.send(surface, (teaching.request)()).await;
+
+                // Assert
+                assert!(result.is_ok(), "{row}: {:?}", result.err());
+                assert_eq!(lane.take_calls(), [expected], "{row}: the next request");
+            }
+        }
+    }
 }

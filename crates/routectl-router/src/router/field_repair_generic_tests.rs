@@ -450,9 +450,21 @@ fn system_block_case() -> CarrierCase {
     }
 }
 
+/// `body` with the member at `pointer` gone and everything else as sent.
+fn without(body: &Value, pointer: &str) -> Value {
+    let mut body = body.clone();
+    let (parent, key) = pointer.rsplit_once('/').expect("a member pointer");
+    body.pointer_mut(parent)
+        .and_then(Value::as_object_mut)
+        .expect("the member's parent is an object")
+        .remove(key)
+        .expect("the member was sent");
+    body
+}
+
 /// Every carrier kind the arm reaches, through the complete walk: the
-/// refused member is gone from the retried wire and only its verdict is
-/// learned.
+/// retried wire is the refused one less the refused member, and only its
+/// verdict is learned.
 ///
 /// Mutation check: drop one kind from `Carrier::ALL` -> red on that row.
 #[tokio::test]
@@ -479,15 +491,7 @@ async fn a_refused_member_is_removed_from_each_carrier_kind() {
         );
         let bodies = seat.bodies();
         assert_eq!(bodies.len(), 2, "{name}: one refused attempt, one retry");
-        assert!(
-            bodies[0].pointer(case.pointer).is_some(),
-            "{name}: premise: sent"
-        );
-        assert!(
-            bodies[1].pointer(case.pointer).is_none(),
-            "{name}: {}",
-            bodies[1]
-        );
+        assert_eq!(bodies[1], without(&bodies[0], case.pointer), "{name}");
         let key = crate::field_capability::field_capability_key(case.member_path).expect(name);
         assert_eq!(learned_keys(&dispatched.meta), vec![key], "{name}");
         assert_eq!(
@@ -559,12 +563,7 @@ async fn a_pre_content_stream_rejection_removes_the_member_and_settles_it() {
     assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());
     let bodies = seat.bodies();
     assert_eq!(bodies.len(), 2, "one refused attempt, one retry");
-    assert!(
-        sent_part(&bodies[1]).get("caller").is_none(),
-        "{}",
-        bodies[1]
-    );
-    assert_eq!(sent_part(&bodies[1])["estimated_tokens"], json!(12));
+    assert_eq!(bodies[1], without(&bodies[0], CALLER_POINTER));
     assert_eq!(learned_keys(&dispatched.meta), vec![caller_key()]);
 }
 

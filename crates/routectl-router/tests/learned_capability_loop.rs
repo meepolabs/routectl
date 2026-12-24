@@ -300,6 +300,39 @@ fn req_with_structured_output(alias: &str) -> ChatRequest {
     }
 }
 
+/// The turns of [`conversation`]: a completed tool call between two user
+/// texts, so a lost, reordered or altered turn shows on the wire.
+fn conversation_turns() -> Value {
+    json!([
+        {"role": "user", "content": [{"type": "text", "text": "look it up"}]},
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "looking"},
+            {"type": "tool_use", "id": "toolu_A", "name": "lookup", "input": {"q": "first"}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_A", "content": "found"},
+            {"type": "text", "text": "and again"},
+        ]},
+    ])
+}
+
+/// A request against `alias` with a system prompt, a tool and
+/// [`conversation_turns`].
+fn conversation(alias: &str) -> ChatRequest {
+    serde_json::from_value(json!({
+        "model": alias,
+        "max_tokens": 16,
+        "system": [{"type": "text", "text": "be brief"}],
+        "tools": [{
+            "name": "lookup",
+            "description": "finds a record",
+            "input_schema": {"type": "object", "properties": {"q": {"type": "string"}}},
+        }],
+        "messages": conversation_turns(),
+    }))
+    .expect("a canonical request")
+}
+
 /// An openai-compat 400 whose `/error/param` is `param`; the classifier
 /// lifts the `unsupported_parameter` code to `FeatureUnsupported` and the
 /// resolver reads `param` as the real capability.

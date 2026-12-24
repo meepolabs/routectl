@@ -32,18 +32,6 @@ mod effort {
         ResponseTemplate::new(status).set_body_raw(body, "application/json")
     }
 
-    fn messages_success() -> ResponseTemplate {
-        ResponseTemplate::new(200).set_body_json(json!({
-            "id": "msg_effort",
-            "type": "message",
-            "role": "assistant",
-            "model": "claude-sonnet-4-5",
-            "content": [{"type": "text", "text": "ok"}],
-            "stop_reason": "end_turn",
-            "usage": {"input_tokens": 3, "output_tokens": 1}
-        }))
-    }
-
     /// A mock upstream that refuses any body sending `xhigh` with the
     /// captured rejection and serves everything else.
     async fn high_ceiling_upstream() -> MockServer {
@@ -59,7 +47,7 @@ mod effort {
             .await;
         Mock::given(method("POST"))
             .and(path("/v1/messages"))
-            .respond_with(messages_success())
+            .respond_with(messages_reply)
             .mount(&server)
             .await;
         server
@@ -107,33 +95,14 @@ mod effort {
 
     /// The shape a Claude Code turn sends at its highest effort: adaptive
     /// thinking beside `xhigh`.
-    fn xhigh_body() -> Value {
-        json!({
+    fn xhigh_body(streamed: bool) -> Value {
+        with_conversation(json!({
             "model": ALIAS,
             "max_tokens": 64,
-            "stream": false,
+            "stream": streamed,
             "thinking": {"type": "adaptive"},
             "output_config": {"effort": "xhigh"},
-            "messages": [{"role": "user", "content": "hello"}],
-        })
-    }
-
-    /// `(thinking, output_config.effort)` of every body the upstream received.
-    async fn wire_shapes(upstream: &MockServer) -> Vec<(Value, Value)> {
-        upstream
-            .received_requests()
-            .await
-            .expect("request recording is on")
-            .iter()
-            .map(|request| {
-                let body: Value =
-                    serde_json::from_slice(&request.body).expect("request body is JSON");
-                (
-                    body["thinking"].clone(),
-                    body["output_config"]["effort"].clone(),
-                )
-            })
-            .collect()
+        }))
     }
 
     fn field_prefix() -> String {
@@ -188,66 +157,69 @@ mod effort {
     /// An adaptive turn's refused `xhigh` is retried at `high`, the level the
     /// refusal's list names nearest below it, and the success is learned as
     /// `xhigh -> high`; the NEXT turn over HTTP leaves already at `high` and
-    /// draws no refusal.
+    /// draws no refusal. Every body after the first is the first with only its
+    /// level changed.
     ///
-    /// Mutation check: make the ranked arm of the pre-flight transform answer
+    /// Mutation checks: make the ranked arm of the pre-flight transform answer
     /// no stored value -> red (the second turn goes out at `xhigh` and is
-    /// refused again).
+    /// refused again); empty the messages in the rewrite arm of the pre-flight
+    /// transform -> red (the second turn's body).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_refused_effort_level_is_learned_and_the_next_turn_preflights_the_listed_level() {
-        // Arrange
-        let upstream = high_ceiling_upstream().await;
-        let (config, dir) = daemon_config();
-        let db_path = config.usage.db_path.clone();
-        let router = router_over_upstream(&config, &upstream);
-        let daemon = spawn_daemon(config, dir, router).await;
-        let adaptive = json!({"type": "adaptive"});
+        for streamed in [false, true] {
+            // Arrange
+            let upstream = high_ceiling_upstream().await;
+            let (config, dir) = daemon_config();
+            let db_path = config.usage.db_path.clone();
+            let router = router_over_upstream(&config, &upstream);
+            let daemon = spawn_daemon(config, dir, router).await;
+            let body = xhigh_body(streamed);
 
-        // Act: the first turn draws the rejection and the repaired retry.
-        let first = post_inference(&daemon, &xhigh_body()).await;
+            // Act: the first turn draws the rejection and the repaired retry.
+            let first = post_inference(&daemon, &body).await;
 
-        // Assert
-        assert_eq!(first, reqwest::StatusCode::OK, "the repaired retry served");
-        assert_eq!(
-            wire_shapes(&upstream).await,
-            vec![
-                (adaptive.clone(), json!("xhigh")),
-                (adaptive.clone(), json!("high")),
-            ],
-            "one refused attempt as sent, one retry at the listed level with the \
-             thinking object unchanged",
-        );
-        await_acknowledged_verdict(&daemon, &db_path).await;
-        assert_eq!(
-            xhigh_ledger_values(&db_path),
-            vec![Some("shape:high".to_string())],
-            "one ledger row carrying the learned level",
-        );
+            // Assert
+            assert_eq!(first, reqwest::StatusCode::OK, "the repaired retry served");
+            let bodies = wire_bodies(&upstream).await;
+            let refused = bodies[0].clone();
+            assert_eq!(refused["thinking"], json!({"type": "adaptive"}), "premise");
+            assert_eq!(refused["messages"], conversation_turns(), "premise");
+            let mut lowered = refused.clone();
+            lowered["output_config"]["effort"] = json!("high");
+            assert_eq!(
+                bodies,
+                [refused.clone(), lowered.clone()],
+                "streamed={streamed}: one refused attempt, one retry at the listed level",
+            );
+            await_acknowledged_verdict(&daemon, &db_path).await;
+            assert_eq!(
+                xhigh_ledger_values(&db_path),
+                vec![Some("shape:high".to_string())],
+                "one ledger row carrying the learned level",
+            );
 
-        // Act: the second turn, same body.
-        let second = post_inference(&daemon, &xhigh_body()).await;
+            // Act: the second turn, same body.
+            let second = post_inference(&daemon, &body).await;
 
-        // Assert
-        assert_eq!(second, reqwest::StatusCode::OK);
-        assert_eq!(
-            wire_shapes(&upstream).await,
-            vec![
-                (adaptive.clone(), json!("xhigh")),
-                (adaptive.clone(), json!("high")),
-                (adaptive, json!("high")),
-            ],
-            "the second turn went out once, already at the learned level",
-        );
-        let counters = daemon.live_router().field_repair_counters();
-        assert_eq!(counters.repair_attempted, 1, "only the first turn repaired");
-        assert_eq!(counters.repair_succeeded, 1, "and its retry served");
-        assert_eq!(counters.verdicts_learned, 1, "one verdict committed");
-        assert_eq!(counters.preflight_actions, 1, "the second turn preflighted");
-        assert_eq!(
-            resident_effort_keys(&daemon),
-            vec![format!("{}{XHIGH_PATH}", field_prefix())],
-            "the learned registry holds the refused level's key alone",
-        );
-        daemon.shutdown().await;
+            // Assert
+            assert_eq!(second, reqwest::StatusCode::OK);
+            assert_eq!(
+                wire_bodies(&upstream).await,
+                [refused, lowered.clone(), lowered],
+                "streamed={streamed}: the second turn went out once, already at the \
+                 learned level",
+            );
+            let counters = daemon.live_router().field_repair_counters();
+            assert_eq!(counters.repair_attempted, 1, "only the first turn repaired");
+            assert_eq!(counters.repair_succeeded, 1, "and its retry served");
+            assert_eq!(counters.verdicts_learned, 1, "one verdict committed");
+            assert_eq!(counters.preflight_actions, 1, "the second turn preflighted");
+            assert_eq!(
+                resident_effort_keys(&daemon),
+                vec![format!("{}{XHIGH_PATH}", field_prefix())],
+                "the learned registry holds the refused level's key alone",
+            );
+            daemon.shutdown().await;
+        }
     }
 }

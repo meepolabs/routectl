@@ -76,6 +76,55 @@ mod mantle {
             }
         }
 
+        /// `params` with a completed tool call between two user texts, in the
+        /// sub-lane's client dialect.
+        fn with_conversation(self, mut params: Value) -> Value {
+            match self {
+                Self::Anthropic => return with_conversation(params),
+                Self::Compat => {
+                    params["messages"] = json!([
+                        {"role": "system", "content": "be brief"},
+                        {"role": "user", "content": "look it up"},
+                        {"role": "assistant", "content": null, "tool_calls": [{
+                            "id": "call_A", "type": "function",
+                            "function": {"name": "lookup", "arguments": "{\"q\":\"first\"}"},
+                        }]},
+                        {"role": "tool", "tool_call_id": "call_A", "content": "found"},
+                        {"role": "user", "content": "and again"},
+                    ]);
+                }
+                Self::Responses => {
+                    params["instructions"] = json!("be brief");
+                    params["input"] = json!([
+                        {"role": "user", "content": "look it up"},
+                        {"type": "function_call", "call_id": "call_A", "name": "lookup",
+                         "arguments": "{\"q\":\"first\"}"},
+                        {"type": "function_call_output", "call_id": "call_A", "output": "found"},
+                        {"role": "user", "content": "and again"},
+                    ]);
+                }
+            }
+            params
+        }
+
+        /// How many entries [`Self::with_conversation`] puts in the wire
+        /// body's turn list.
+        fn wire_turns(self, body: &Value) -> usize {
+            let turns = match self {
+                Self::Anthropic | Self::Compat => &body["messages"],
+                Self::Responses => &body["input"],
+            };
+            turns.as_array().map_or(0, Vec::len)
+        }
+
+        const fn sent_turns(self) -> usize {
+            match self {
+                Self::Anthropic => 3,
+                Self::Compat => 5,
+                Self::Responses => 4,
+            }
+        }
+
         /// The 2xx the origin answers with once the refused field is gone.
         fn success(self, upstream: &str) -> ResponseTemplate {
             match self {
@@ -313,17 +362,6 @@ mod mantle {
             .status()
     }
 
-    /// Every body the origin received, in order.
-    async fn wire_bodies(origin: &MockServer) -> Vec<Value> {
-        origin
-            .received_requests()
-            .await
-            .expect("request recording is on")
-            .iter()
-            .map(|request| serde_json::from_slice(&request.body).expect("request body is JSON"))
-            .collect()
-    }
-
     /// The persisted value of every ledger row for `path` on the lane serving
     /// `upstream`.
     fn ledger_values(db_path: &std::path::Path, upstream: &str, path: &str) -> Vec<Option<String>> {
@@ -365,9 +403,9 @@ mod mantle {
         }
     }
 
-    /// One admitted row, replayed: the client body, what the refused attempt
-    /// carries, the capture that refuses it, the row, and how to read the
-    /// field off a wire body.
+    /// One admitted row, replayed: the client body's parameters, what the
+    /// refused attempt carries, the capture that refuses it, the row, and how
+    /// to read the field off a wire body.
     struct Replay {
         lane: SubLane,
         upstream: &'static str,
@@ -376,10 +414,11 @@ mod mantle {
         capture: &'static str,
         path: &'static str,
         read: fn(&Value) -> Value,
-        /// The field as the refused attempt carried it, and as the retry and
-        /// the pre-flighted next turn carry it.
+        /// The field as the refused attempt carried it.
         sent: Value,
-        repaired: Value,
+        /// The one edit the retry and the pre-flighted next turn make to the
+        /// refused body.
+        repair: fn(&mut Value),
         /// The value the verdict persists, `None` for a row that persists
         /// none.
         ledger: Option<&'static str>,
@@ -392,14 +431,13 @@ mod mantle {
                 upstream: SubLane::Anthropic.upstream(),
                 body: json!({
                     "model": MANTLE_ALIAS, "max_tokens": 1_000_000, "stream": false,
-                    "messages": [{"role": "user", "content": "hi"}],
                 }),
                 refused: json!({"max_tokens": 1_000_000}),
                 capture: "anthropic-api/max-tokens-above-model-limit-mantle",
                 path: "max_tokens",
                 read: |body| body["max_tokens"].clone(),
                 sent: json!(1_000_000),
-                repaired: json!(64_000),
+                repair: |body| body["max_tokens"] = json!(64_000),
                 ledger: Some("ceiling:64000"),
             },
             // The captured refused request and its repaired retry: enabled
@@ -410,7 +448,6 @@ mod mantle {
                 upstream: "anthropic.claude-sonnet-5",
                 body: json!({
                     "model": MANTLE_ALIAS, "max_tokens": 2048, "stream": false,
-                    "messages": [{"role": "user", "content": "hi"}],
                     "thinking": {"type": "enabled", "budget_tokens": 1024},
                 }),
                 refused: json!({"thinking": {"type": "enabled"}}),
@@ -418,7 +455,10 @@ mod mantle {
                 path: "thinking.type.enabled",
                 read: |body| json!([body["thinking"], body["output_config"]]),
                 sent: json!([{"type": "enabled", "budget_tokens": 1024}, null]),
-                repaired: json!([{"type": "adaptive"}, {"effort": "low"}]),
+                repair: |body| {
+                    body["thinking"] = json!({"type": "adaptive"});
+                    body["output_config"] = json!({"effort": "low"});
+                },
                 ledger: Some("shape:thinking.type.adaptive"),
             },
             // Not the captured `request_shape`: the mock keys only on `top_p`.
@@ -431,21 +471,24 @@ mod mantle {
                 upstream: "llama-3.3-70b",
                 body: json!({
                     "model": MANTLE_ALIAS, "max_tokens": 16, "top_p": 0.5,
-                    "messages": [{"role": "user", "content": "hi"}],
                 }),
                 refused: json!({"top_p": 0.5}),
                 capture: "openai-compat/unsupported-parameter-top-p-mantle",
                 path: "top_p",
                 read: |body| body["top_p"].clone(),
                 sent: json!(0.5),
-                repaired: Value::Null,
+                repair: |body| {
+                    body.as_object_mut()
+                        .expect("an object body")
+                        .remove("top_p");
+                },
                 ledger: None,
             },
             Replay {
                 lane: SubLane::Responses,
                 upstream: SubLane::Responses.upstream(),
                 body: json!({
-                    "model": MANTLE_ALIAS, "input": "hi", "max_output_tokens": 16,
+                    "model": MANTLE_ALIAS, "max_output_tokens": 16,
                     "reasoning": {"effort": "minimal"},
                 }),
                 refused: json!({"reasoning": {"effort": "minimal"}}),
@@ -453,14 +496,14 @@ mod mantle {
                 path: "output_config.effort.minimal",
                 read: |body| body["reasoning"]["effort"].clone(),
                 sent: json!("minimal"),
-                repaired: json!("low"),
+                repair: |body| body["reasoning"]["effort"] = json!("low"),
                 ledger: Some("shape:low"),
             },
             Replay {
                 lane: SubLane::Responses,
                 upstream: SubLane::Responses.upstream(),
                 body: json!({
-                    "model": MANTLE_ALIAS, "input": "hi", "max_output_tokens": 16,
+                    "model": MANTLE_ALIAS, "max_output_tokens": 16,
                     "reasoning": {"effort": "max"},
                 }),
                 refused: json!({"reasoning": {"effort": "max"}}),
@@ -468,7 +511,7 @@ mod mantle {
                 path: "output_config.effort.max",
                 read: |body| body["reasoning"]["effort"].clone(),
                 sent: json!("max"),
-                repaired: json!("xhigh"),
+                repair: |body| body["reasoning"]["effort"] = json!("xhigh"),
                 ledger: Some("shape:xhigh"),
             },
         ]
@@ -483,7 +526,12 @@ mod mantle {
 
     /// The captured refusal of an admitted row draws exactly one repaired
     /// retry, the client gets 200, the verdict is minted, and the next turn
-    /// leaves already repaired, drawing no refusal.
+    /// leaves already repaired, drawing no refusal. Every body after the first
+    /// is the first with only the row's edit.
+    ///
+    /// Mutation check: empty the messages in the drop, rewrite or ceiling arm
+    /// of the pre-flight transform -> red on the second turn's body, for the
+    /// rows of that arm.
     async fn replay_and_preflight(replay: Replay) {
         let name = replay.lane.kind();
         // Arrange
@@ -498,9 +546,10 @@ mod mantle {
         let db_path = config.usage.db_path.clone();
         let router = mantle_router(&config, replay.lane, replay.upstream, &origin);
         let daemon = spawn_daemon(config, dir, router).await;
+        let body = replay.lane.with_conversation(replay.body);
 
         // Act: the first turn draws the refusal and one repaired retry.
-        let first = post(&daemon, replay.lane, &replay.body).await;
+        let first = post(&daemon, replay.lane, &body).await;
 
         // Assert
         assert_eq!(
@@ -508,10 +557,19 @@ mod mantle {
             reqwest::StatusCode::OK,
             "{name}: the repaired retry served"
         );
-        let fields: Vec<Value> = wire_bodies(&origin).await.iter().map(replay.read).collect();
+        let bodies = wire_bodies(&origin).await;
+        let refused = bodies[0].clone();
+        assert_eq!((replay.read)(&refused), replay.sent, "{name}: as sent");
         assert_eq!(
-            fields,
-            vec![replay.sent.clone(), replay.repaired.clone()],
+            replay.lane.wire_turns(&refused),
+            replay.lane.sent_turns(),
+            "{name}: premise: every turn is sent: {refused}",
+        );
+        let mut repaired = refused.clone();
+        (replay.repair)(&mut repaired);
+        assert_eq!(
+            bodies,
+            [refused.clone(), repaired.clone()],
             "{name}: one refused attempt as sent, one repaired retry",
         );
         await_acknowledged(&daemon, &db_path, replay.upstream, replay.path).await;
@@ -523,18 +581,13 @@ mod mantle {
         );
 
         // Act: the second turn, same body.
-        let second = post(&daemon, replay.lane, &replay.body).await;
+        let second = post(&daemon, replay.lane, &body).await;
 
         // Assert
         assert_eq!(second, reqwest::StatusCode::OK, "{name}");
-        let fields: Vec<Value> = wire_bodies(&origin).await.iter().map(replay.read).collect();
         assert_eq!(
-            fields,
-            vec![
-                replay.sent.clone(),
-                replay.repaired.clone(),
-                replay.repaired.clone()
-            ],
+            wire_bodies(&origin).await,
+            [refused, repaired.clone(), repaired],
             "{name}: the second turn went out once, already repaired",
         );
         let counters = daemon.live_router().field_repair_counters();

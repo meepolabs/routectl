@@ -496,6 +496,92 @@ async fn a_declared_revertible_edit_is_reverted_and_the_retry_repairs_the_reject
     .await;
 }
 
+/// The body the real Anthropic egress sends for `req`.
+fn anthropic_egress(req: &ChatRequest, _: Value) -> Value {
+    use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
+    AnthropicApiProvider::new(AnthropicApiConfig::new("scripted", "k"))
+        .normalize_request(req)
+        .expect("the egress builds a body")
+}
+
+/// A client request holding a system block, a tool and three turns, on both
+/// its canonical and its wire body.
+fn conversation_request() -> ChatRequest {
+    let client = json!({
+        "metadata": {},
+        "max_tokens": 1024,
+        "system": [{"type": "text", "text": "be brief"}],
+        "tools": [{"name": "lookup", "input_schema": {"type": "object"}}],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "first"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "second"}]},
+            {"role": "user", "content": [{"type": "text", "text": "third"}]},
+        ],
+    });
+    let mut req = request_with(IngressDialect::Anthropic, &client, false);
+    req.provider_extras = Some(json!({"metadata": {}}));
+    req.max_tokens = Some(1024);
+    req.system = serde_json::from_value(client["system"].clone()).expect("system blocks");
+    req.tools = serde_json::from_value(client["tools"].clone()).expect("custom tools");
+    req.messages =
+        serde_json::from_value::<Vec<routectl_core::Message>>(client["messages"].clone())
+            .expect("messages")
+            .into();
+    req
+}
+
+/// The attempt re-sent after a revert is the refused body less the undone
+/// edit, read off the real egress.
+#[tokio::test]
+async fn a_reverted_attempt_loses_only_the_undone_edit() {
+    let rows: [(&str, &str, bool, Answer, &str, &str); 3] = [
+        (
+            "operator extra",
+            OPERATOR_EXTRA,
+            false,
+            refuse_op_key_while_carried,
+            "/metadata",
+            OP_KEY,
+        ),
+        (
+            "top-level cache marker",
+            "",
+            true,
+            refuse_cache_marker_while_carried,
+            "",
+            "cache_control",
+        ),
+        (
+            "system block cache marker",
+            "",
+            true,
+            refuse_system_marker_while_carried,
+            "/system/0",
+            "cache_control",
+        ),
+    ];
+    for surface in SURFACES {
+        for (name, extras, cache, answer, parent, key) in rows {
+            let provider = ScriptedProvider::new(Some(anthropic_egress), answer);
+            let block = format!("{ANTHROPIC}{extras}");
+            let router = router(&block, cache, &[Arc::clone(&provider)]);
+
+            let outcome = dispatch(&router, surface, conversation_request()).await;
+
+            assert!(outcome.served, "{surface:?} {name}: served");
+            let sent = provider.sent.lock().clone();
+            let mut expected = sent[0].clone();
+            expected
+                .pointer_mut(parent)
+                .and_then(Value::as_object_mut)
+                .expect("the edit's parent is an object")
+                .remove(key)
+                .expect("premise: the edit was sent");
+            assert_eq!(sent[1..], [expected], "{surface:?} {name}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_operator_extra_rewriting_a_client_value_is_reverted_to_that_value() {
     for surface in SURFACES {

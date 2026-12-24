@@ -21,7 +21,8 @@ pub(super) type Answer = fn(&ChatRequest) -> Result<()>;
 
 /// A provider that, like a real egress, deposits the body it sent into the
 /// attempt's tap (unless it has no `shape`), then answers as told. Counts the
-/// upstream calls it took and keeps the messages each one carried.
+/// upstream calls it took and keeps the messages each one carried and every
+/// body it deposited.
 pub(super) struct ScriptedProvider {
     shape: Option<Shape>,
     answer: Answer,
@@ -30,6 +31,7 @@ pub(super) struct ScriptedProvider {
     declares: Option<DeclaredEdit>,
     pub(super) calls: AtomicUsize,
     pub(super) messages: Mutex<Vec<Value>>,
+    pub(super) sent: Mutex<Vec<Value>>,
 }
 
 impl ScriptedProvider {
@@ -52,6 +54,7 @@ impl ScriptedProvider {
             declares,
             calls: AtomicUsize::new(0),
             messages: Mutex::new(Vec::new()),
+            sent: Mutex::new(Vec::new()),
         }
     }
 
@@ -72,6 +75,7 @@ impl ScriptedProvider {
             let client: Value = serde_json::from_slice(&ingress.bytes).expect("ingress json");
             let sent = shape(req, client);
             tap.deposit(serde_json::to_vec(&sent).expect("serialize").into());
+            self.sent.lock().push(sent);
             if let Some(edit) = self.declares.as_ref() {
                 tap.declare(edit.clone());
             }
