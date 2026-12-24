@@ -181,7 +181,12 @@ mod effort_templates {
 
     fn reading(kind: &str, status: u16, body: &str) -> Option<Reading> {
         let body = UpstreamBody::new(body);
-        let localized = localize(kind, status, body.parsed()?)?;
+        let localized = localize(
+            kind,
+            crate::router::field_repair::direct_egress(kind),
+            status,
+            body.parsed()?,
+        )?;
         Some((
             localized.segments.join("."),
             localized.tier,
@@ -555,7 +560,12 @@ mod responses_effort {
 
     fn reading(status: u16, body: &str) -> Option<Reading> {
         let body = UpstreamBody::new(body);
-        let localized = localize(OPENAI_RESPONSES, status, body.parsed()?)?;
+        let localized = localize(
+            OPENAI_RESPONSES,
+            crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+            status,
+            body.parsed()?,
+        )?;
         Some((
             localized.segments.join("."),
             localized.raw.to_string(),
@@ -699,6 +709,7 @@ mod responses_effort {
         assert_eq!(
             rejected_wire_path(
                 OPENAI_RESPONSES,
+                crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
                 0,
                 UpstreamBody::new(body.as_str()).parsed()
             ),
@@ -715,8 +726,13 @@ mod responses_effort {
         let (status, body) = fixture(OPENAI_RESPONSES, "reasoning-effort-invalid-value-codex");
         let body = UpstreamBody::new(body);
 
-        let rejected = rejected_wire_path(OPENAI_RESPONSES, status, body.parsed())
-            .expect("the codex refusal localizes");
+        let rejected = rejected_wire_path(
+            OPENAI_RESPONSES,
+            crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+            status,
+            body.parsed(),
+        )
+        .expect("the codex refusal localizes");
 
         assert!(rejected.locator.segments().eq(["reasoning", "effort"]));
         assert!(rejected.field.segments().eq(["output_config", "effort"]));
@@ -739,8 +755,13 @@ mod responses_effort {
         ];
         for (kind, param, canonical) in rows {
             let body = UpstreamBody::new(body("anything", param, "invalid_value"));
-            let localized = localize(kind, 400, body.parsed().unwrap())
-                .unwrap_or_else(|| panic!("{kind} {param}: localizes"));
+            let localized = localize(
+                kind,
+                crate::router::field_repair::direct_egress(kind),
+                400,
+                body.parsed().unwrap(),
+            )
+            .unwrap_or_else(|| panic!("{kind} {param}: localizes"));
 
             assert_eq!(localized.segments.join("."), canonical, "{kind} {param}");
         }
@@ -748,7 +769,13 @@ mod responses_effort {
             let body = UpstreamBody::new(body("anything", param, "invalid_value"));
 
             assert!(
-                localize(OPENAI_RESPONSES, 400, body.parsed().unwrap()).is_none(),
+                localize(
+                    OPENAI_RESPONSES,
+                    crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+                    400,
+                    body.parsed().unwrap()
+                )
+                .is_none(),
                 "{param}"
             );
         }

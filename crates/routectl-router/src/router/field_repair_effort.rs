@@ -282,14 +282,21 @@ pub(in crate::router) const fn is_ranked(row: &FieldRepairRow) -> bool {
     matches!(row.transform, FieldTransform::RankedRewrite { .. })
 }
 
+/// Whether `row` reads the body of the direct Chat egress alone: its surface
+/// answers what that egress writes, which holds on no other lane.
+const fn is_direct_chat_only(row: &FieldRepairRow) -> bool {
+    matches!(row.surface, FieldSurface::ParallelToolCalls)
+}
+
 /// Which closed-table rows a lane may carry or have a rejection resolve to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum RowScope {
-    /// Every row.
+    /// Every row not confined to the direct Chat egress. Also the unscoped
+    /// view, which a request's feature keys are read from.
     #[default]
     All,
-    /// Every row but the ranked effort rows: the kind has no captured effort
-    /// refusal to ground them.
+    /// The direct Chat egress: every row but the ranked effort rows, which no
+    /// captured refusal there grounds.
     WithoutRanked,
     /// The ranked effort rows alone: the kind's only grounded refusals are of
     /// an effort level, so no other row may be carried or named there.
@@ -359,7 +366,7 @@ impl RowScope {
 
     pub(super) fn admits(self, row: &FieldRepairRow) -> bool {
         match self {
-            Self::All => true,
+            Self::All => !is_direct_chat_only(row),
             Self::WithoutRanked => !is_ranked(row),
             Self::RankedOnly => is_ranked(row),
             Self::Admitted(paths) => paths.contains(&row.path),

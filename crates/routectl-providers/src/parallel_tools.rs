@@ -31,7 +31,11 @@ pub const PARALLEL_TOOL_CALLS_KEY: &str = "parallel_tool_calls";
 
 /// The choice `extras` carries under [`PARALLEL_TOOL_CALLS_KEY`].
 pub fn carried_choice(extras: Option<&Value>) -> Option<bool> {
-    extras?.get(PARALLEL_TOOL_CALLS_KEY)?.as_bool()
+    carried_value(extras)?.as_bool()
+}
+
+fn carried_value(extras: Option<&Value>) -> Option<&Value> {
+    extras?.get(PARALLEL_TOOL_CALLS_KEY)
 }
 
 /// The choice an Anthropic-shape `tool_choice` carries.
@@ -73,6 +77,56 @@ pub fn parallel_calls_allowed(req: &ChatRequest) -> Option<bool> {
         (Some(false), _) | (_, Some(false)) => Some(false),
         (carried, in_tool_choice) => carried.or(in_tool_choice),
     }
+}
+
+/// Whether the Chat body states one call for `req`: the client asked for it
+/// and the body offers a tool the model may call. With none there is nothing
+/// to limit, and strict hosts refuse the field without `tools`.
+#[cfg(feature = "openai-compat")]
+pub fn chat_states_one_call(req: &ChatRequest) -> bool {
+    parallel_calls_allowed(req) == Some(false) && chat_offers_callable_tools(req)
+}
+
+/// Whether the Chat body for `req` lets the model call a tool.
+#[cfg(feature = "openai-compat")]
+fn chat_offers_callable_tools(req: &ChatRequest) -> bool {
+    let carries = |td| crate::openai_compat::wire_lift::tools::carries_tool(req, td);
+    req.tools.iter().flatten().any(carries)
+        && !routectl_core::tool_def::choice_forbids_calls(req.tool_choice.as_ref())
+}
+
+/// Whether the Chat body for `req` carries `parallel_tool_calls` on the
+/// client's account: its own field forwarded as sent, or the one-call choice
+/// this egress writes for it. False while the request holds the operator's
+/// `payload_extras` value there, which is not the client's.
+#[cfg(feature = "openai-compat")]
+#[must_use]
+pub fn chat_carries_client_choice(req: &ChatRequest) -> bool {
+    let carried = carried_value(req.provider_extras.as_ref());
+    let operator = carried_value(req.routectl_internal.operator_payload_extras.as_deref());
+    if operator.is_some() && operator == carried {
+        return false;
+    }
+    let forwarded = carried.is_some() && crate::openai_compat::forwards_client_extras(req);
+    forwarded || chat_states_one_call(req)
+}
+
+/// Remove the client's choice from both forms a request holds it in, leaving
+/// the tools and every other `tool_choice` member. Returns whether any was
+/// there.
+#[cfg(feature = "openai-compat")]
+pub fn take_client_choice(req: &mut ChatRequest) -> bool {
+    let in_extras = take_member(req.provider_extras.as_mut(), PARALLEL_TOOL_CALLS_KEY);
+    let in_tool_choice = take_member(req.tool_choice.as_mut(), "disable_parallel_tool_use");
+    in_extras || in_tool_choice
+}
+
+#[cfg(feature = "openai-compat")]
+fn take_member(holder: Option<&mut Value>, key: &str) -> bool {
+    holder
+        .and_then(Value::as_object_mut)
+        .and_then(|object| object.remove(key))
+        .is_some()
 }
 
 /// The edit that writing `sent` under [`PARALLEL_TOOL_CALLS_KEY`] makes to

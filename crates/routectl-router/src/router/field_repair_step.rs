@@ -39,7 +39,7 @@ use std::time::Instant;
 
 use routectl_core::capability::SignalTier;
 use routectl_core::failure_class::FailureClass;
-use routectl_core::wire_check::IngressDialect;
+use routectl_core::wire_check::{EgressKind, IngressDialect};
 use routectl_core::{ChatRequest, Error};
 
 use crate::field_verdict::{FieldRepairGuard, FieldVerdictKey, FieldVerdictRegistry};
@@ -198,6 +198,8 @@ struct RepairStep<'a> {
     /// Whether the applied ceiling lowered routectl's fill rather than a
     /// client value.
     fill_clamped: bool,
+    /// Whether the drop took a choice of the client's off the wire.
+    loses_choice: bool,
     /// The request's repair record for this step; `None` until the walk
     /// records it.
     handle: Option<FieldRepairHandle>,
@@ -292,6 +294,7 @@ impl<'a> FieldRepairPlan<'a> {
         native_class: &FailureClass,
         rejection: &Error,
         provider_kind: &str,
+        egress: Option<EgressKind>,
     ) -> bool {
         let nothing_pending = self.pending.is_empty() && self.members.is_empty();
         if nothing_pending || !super::class_can_name_a_field(native_class, provider_kind) {
@@ -300,17 +303,19 @@ impl<'a> FieldRepairPlan<'a> {
         let Some(status) = super::super::class_observe::upstream_facts(rejection).status else {
             return false;
         };
-        localized_field(provider_kind, status, rejection.parsed_body()).is_some_and(|field| {
-            field.tier == SignalTier::SelfIdentifying
-                && self
-                    .pending
-                    .iter()
-                    .all(|step| FieldIdentity::of_row(&step.row) != field.identity)
-                && self
-                    .members
-                    .iter()
-                    .all(|step| step.identity() != field.identity)
-        })
+        localized_field(provider_kind, egress, status, rejection.parsed_body()).is_some_and(
+            |field| {
+                field.tier == SignalTier::SelfIdentifying
+                    && self
+                        .pending
+                        .iter()
+                        .all(|step| FieldIdentity::of_row(&step.row) != field.identity)
+                    && self
+                        .members
+                        .iter()
+                        .all(|step| step.identity() != field.identity)
+            },
+        )
     }
 
     /// The closed-table path the latest repair acted on, or `None` when this
@@ -401,7 +406,7 @@ impl<'a> FieldRepairPlan<'a> {
         // WHICH row: the one the upstream named. Refusing here is
         // pre-mutation, so an unnamed rejection leaves the request and every
         // guard exactly as the caller handed them over.
-        let idx = self.candidate_for(named.row)?;
+        let idx = self.candidate_for(named.row, attempt_req)?;
         let row = self.candidates[idx].row;
         let edit = FieldEdit::for_rejection(row.transform, &named, self.sent_levels(&row))?;
         let repair = Repair {
@@ -426,10 +431,12 @@ impl<'a> FieldRepairPlan<'a> {
         level_the_model_refuses(provider_kind, status, rejection.parsed_body())
     }
 
-    /// The candidate whose SURFACE `row` names. A ranked row with none is
-    /// admitted now, claimed only when a step repairs it; a settling plan
-    /// that cannot key it admits nothing, so no step settles without a key.
-    fn candidate_for(&mut self, row: &FieldRepairRow) -> Option<usize> {
+    /// The candidate whose SURFACE `row` names. A ranked row with none, or one
+    /// whose field the operator set, so that the client's own value may have
+    /// surfaced since admission, is admitted now, claimed only when a step
+    /// repairs it; a settling plan that cannot key it admits nothing, so no
+    /// step settles without a key.
+    fn candidate_for(&mut self, row: &FieldRepairRow, req: &ChatRequest) -> Option<usize> {
         if let Some(idx) = self
             .candidates
             .iter()
@@ -437,7 +444,7 @@ impl<'a> FieldRepairPlan<'a> {
         {
             return Some(idx);
         }
-        if !super::effort::is_ranked(row) {
+        if !super::effort::is_ranked(row) && !row.surface.is_operator_set(req) {
             return None;
         }
         let candidate = match self.reclaim.as_ref() {
@@ -514,6 +521,7 @@ impl<'a> FieldRepairPlan<'a> {
         let edit = repair.edit;
         let fill_clamped =
             matches!(edit, FieldEdit::Ceiling(_)) && surface.clamp_writes_fill(attempt_req);
+        let loses_choice = edit == FieldEdit::Drop && surface.drop_loses_choice(attempt_req);
         if !edit.apply_to(surface, attempt_req) {
             // FAIL CLOSED. A rewrite or a ceiling may refuse by design; a drop
             // cannot (`present_in` held above), so one here is a divergence the
@@ -530,6 +538,7 @@ impl<'a> FieldRepairPlan<'a> {
             repair,
             claim,
             fill_clamped,
+            loses_choice,
         };
         Some(self.install_step(mutated, attempt_req, meta, budget, rejection))
     }

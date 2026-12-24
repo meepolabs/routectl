@@ -230,6 +230,10 @@ pub(super) const FIELD_PREFLIGHT_CANARY_RESTORED: &str = "canary_restored";
 /// from the per-target request before first dispatch.
 pub(super) const FIELD_PREFLIGHT_ACTION_DROP: &str = "field_preflight_drop";
 
+/// Action token: the pre-flight planner dropped the mapped envelope field, and
+/// with it a choice of the client's the body states nowhere else.
+pub(super) const FIELD_PREFLIGHT_ACTION_LOSSY_DROP: &str = "field_preflight_lossy_drop";
+
 /// Action token: the pre-flight planner rewrote the mapped envelope field to
 /// the verdict's stored value before first dispatch.
 pub(super) const FIELD_PREFLIGHT_ACTION_REWRITE: &str = "field_preflight_rewrite";
@@ -747,6 +751,7 @@ impl Router {
         // implementation rather than a copy per caller.
         let fill_clamped =
             matches!(edit, PreflightEdit::Ceiling(_)) && row.surface.clamp_writes_fill(planned);
+        let loses_choice = edit == PreflightEdit::Drop && row.surface.drop_loses_choice(planned);
         let adopted = apply_transform(planned, row.surface, edit)
             .ok_or(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION)?;
         // The request is now counted against this identity's wrong-repair
@@ -781,6 +786,9 @@ impl Router {
         // request, because a request carrying two classes rewrites two surfaces
         // and exposes two identities.
         self.metrics.incr_field_preflight_action();
+        if loses_choice {
+            self.metrics.incr_field_preflight_lossy_drop();
+        }
         let pick = match edit {
             PreflightEdit::Rewrite(value) => ranked_pick(&row, value),
             PreflightEdit::Drop | PreflightEdit::Ceiling(_) => None,
@@ -791,7 +799,11 @@ impl Router {
                 state_key: sanitize_for_log(&target.state_key),
                 field_path: Some(row.path),
                 transform_class: Some(row.class.as_str()),
-                reason: edit.action_token(),
+                reason: if loses_choice {
+                    FIELD_PREFLIGHT_ACTION_LOSSY_DROP
+                } else {
+                    edit.action_token()
+                },
                 chosen_level: pick.map(|pick| pick.chosen),
                 direction: pick.map(|pick| pick.direction.token()),
                 // The EXACT authorization this rewrite rested on, carried rather
@@ -1034,7 +1046,8 @@ impl Router {
     /// what the drop acts on. What it proves depends on what was refused:
     ///
     /// - a refused FIELD is the rejection the verdict predicts, so the repaired
-    ///   retry's later success re-confirms it (the caller settles that);
+    ///   retry's later success re-confirms it (the caller settles that),
+    ///   recorded as a lossy repair when the drop loses a client's choice;
     /// - a refused VALUE settles the canary INCONCLUSIVE here, before any
     ///   repair: the verdict stays resident, nothing is confirmed, and the
     ///   canary slot is free for a later request. Recognizing the field's
@@ -1070,10 +1083,10 @@ impl Router {
         if named.row.surface != surface {
             return None;
         }
-        let lossy_path = (named.kind == RejectionKind::InvalidValue).then_some(named.row.path);
-        if lossy_path.is_some()
-            && let Some(canary) = plan.canary.take()
-        {
+        let is_value_refused = named.kind == RejectionKind::InvalidValue;
+        let lossy_path =
+            (is_value_refused || surface.drop_loses_choice(attempt_req)).then_some(named.row.path);
+        if is_value_refused && let Some(canary) = plan.canary.take() {
             canary.settle_inconclusive();
         }
         // Presence is re-read here rather than assumed from the restoration:
@@ -1112,9 +1125,10 @@ impl Router {
 pub(super) struct CanaryRepair {
     /// The upstream status of the rejection the repair answered.
     pub(super) status: u16,
-    /// The dropped row's path when the rejection refused a VALUE: the repair
-    /// is lossy and must be recorded as such. `None` for a refused field,
-    /// whose repair the canary's own settlement accounts for.
+    /// The dropped row's path when the repair is lossy and must be recorded as
+    /// such: the rejection refused a VALUE, or the drop took a choice of the
+    /// client's off the wire. `None` for any other refused field, whose repair
+    /// the canary's own settlement accounts for.
     pub(super) lossy_path: Option<&'static str>,
 }
 
@@ -1476,6 +1490,9 @@ pub(super) fn emit_field_preflight(meta: &super::DispatchMeta) {
 /// are ORDINARY here: a two-seat chain whose targets both act on the same class
 /// produces one on every such request.
 ///
+/// At equal impact a decision that lost a choice of the client's outranks one
+/// that lost nothing, so the line never hides the loss behind another drop.
+///
 /// `Iterator::max_by_key` is documented to return the LAST maximum, so the
 /// previous call site was deterministic -- but it named the last acting decision
 /// of the winning class, which is the wrong end. The DEBUG tier emits in planning
@@ -1493,14 +1510,21 @@ fn warn_headline<'r>(acted: &[&'r super::FieldPreflight]) -> Option<&'r super::F
         // `>` rather than `>=`: a later decision of EQUAL rank does not displace
         // the one already chosen, which is what makes first-acted-wins hold.
         .reduce(|chosen, candidate| {
-            if warn_impact_rank(candidate.transform_class)
-                > warn_impact_rank(chosen.transform_class)
-            {
+            if warn_rank(candidate) > warn_rank(chosen) {
                 candidate
             } else {
                 chosen
             }
         })
+}
+
+/// What [`warn_headline`] orders by: the class impact, then whether the
+/// decision lost a choice of the client's.
+fn warn_rank(record: &super::FieldPreflight) -> (u8, bool) {
+    (
+        warn_impact_rank(record.transform_class),
+        record.reason == FIELD_PREFLIGHT_ACTION_LOSSY_DROP,
+    )
 }
 
 /// Operator IMPACT rank of an acting decision's transform class: higher is

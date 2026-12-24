@@ -29,7 +29,7 @@ const DIALECT_MESSAGE_KEYS: [&str; 1] = ["reasoning_content"];
 /// Whether `req`'s carried members may reach this wire: a library caller's,
 /// or a Chat Completions client's. The Mantle lane sends the same dialect,
 /// so the direct kind decides for both.
-pub(super) fn emits_carriers(req: &ChatRequest) -> bool {
+pub fn emits_carriers(req: &ChatRequest) -> bool {
     forwards_unknowns(req.routectl_internal.provenance, EgressKind::OpenaiCompat)
 }
 

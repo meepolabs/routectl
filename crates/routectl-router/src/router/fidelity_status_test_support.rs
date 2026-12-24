@@ -137,6 +137,9 @@ pub fn seed_distinct_fidelity_counters_for_tests(router: &Router) -> FieldRepair
     for _ in 0..23 {
         router.metrics.incr_field_preflight_action();
     }
+    for _ in 0..67 {
+        router.metrics.incr_field_preflight_lossy_drop();
+    }
     for _ in 0..17 {
         router.metrics.incr_parser_unlocalized();
     }

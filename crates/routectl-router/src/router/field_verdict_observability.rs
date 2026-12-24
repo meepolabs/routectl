@@ -32,10 +32,10 @@ pub struct FieldRepairCounters {
     pub repair_attempted: u64,
     /// The subset of `repair_attempted` that served the request carrying
     /// something other than what the client sent: a drop of a field whose
-    /// VALUE was refused, a rewrite of the field to the accepted value the
-    /// rejection named, or a client token limit lowered to the named ceiling.
-    /// A drop of a field the lane does not take, and a lowered limit routectl
-    /// filled in itself, are not lossy.
+    /// VALUE was refused or that held a choice of the client's, a rewrite of
+    /// the field to the accepted value the rejection named, or a client token
+    /// limit lowered to the named ceiling. A drop of a field the lane does not
+    /// take, and a lowered limit routectl filled in itself, are not lossy.
     ///
     /// Read beside `verdicts_learned`: only the value-refused drop learns
     /// nothing, so a lossy count rising with the attempted count while nothing
@@ -69,6 +69,10 @@ pub struct FieldRepairCounters {
     /// REACTIVE arm, so a rising pre-flight count against a flat reactive one
     /// means the upstream is no longer seeing the field -- the feature working.
     pub preflight_actions: u64,
+    /// The subset of `preflight_actions` that dropped a choice of the client's
+    /// the body states nowhere else. Pre-flight rewrites and lowered limits are
+    /// not in it, though they too change what the client asked for.
+    pub preflight_lossy_drops: u64,
     /// Cumulative field-eligible upstream rejections the parser located no
     /// field path in -- the am-I-flying-blind metric. A located path with no
     /// repair row counts in `field_named_no_row` instead; a rejection laid to a
@@ -297,6 +301,7 @@ impl Router {
             outstanding_unconfirmed: canaries.outstanding_unconfirmed_total(),
             disproved_requests: canaries.disproved_requests_total(),
             preflight_actions: self.metrics.field_preflight_actions_total(),
+            preflight_lossy_drops: self.metrics.field_preflight_lossy_drops_total(),
             parser_unlocalized: self.metrics.parser_unlocalized_total(),
             field_named_no_row: self.metrics.field_named_no_row_total(),
             chain_steps_committed: self.metrics.field_chain_steps.committed(),

@@ -105,16 +105,31 @@ fn every_mantle_responses_unsupported_parameter_capture_names_its_member() {
     for (case, param) in MANTLE_RESPONSES_REFUSALS {
         let (status, body) = responses_fixture(case);
 
-        let member = super::refused_member(OPENAI_RESPONSES, status, body.parsed());
-        let located = super::rejected_wire_path(OPENAI_RESPONSES, status, body.parsed());
+        let member = super::refused_member(
+            OPENAI_RESPONSES,
+            crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+            status,
+            body.parsed(),
+        );
+        let located = super::rejected_wire_path(
+            OPENAI_RESPONSES,
+            crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+            status,
+            body.parsed(),
+        );
 
         assert_eq!(member.as_ref().map(segments), Some(vec![param]), "{case}");
         let located = located.unwrap_or_else(|| panic!("{case}: the path is located"));
         assert!(located.presupposes_presence, "{case}");
         assert_eq!(
-            super::refused_member(OPENAI_COMPAT, status, body.parsed())
-                .as_ref()
-                .map(segments),
+            super::refused_member(
+                OPENAI_COMPAT,
+                crate::router::field_repair::direct_egress(OPENAI_COMPAT),
+                status,
+                body.parsed()
+            )
+            .as_ref()
+            .map(segments),
             Some(vec![param]),
             "{case}: the openai-compat reading of the same body",
         );
@@ -146,9 +161,14 @@ fn a_responses_member_localizes_only_by_the_template_naming_its_param() {
         |name: &str| format!("Unsupported parameter: '{name}' is not supported with this model.");
     let control = body(&template("top_p"), Some("top_p"));
     assert_eq!(
-        super::refused_member(OPENAI_RESPONSES, 400, control.parsed())
-            .as_ref()
-            .map(segments),
+        super::refused_member(
+            OPENAI_RESPONSES,
+            crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+            400,
+            control.parsed()
+        )
+        .as_ref()
+        .map(segments),
         Some(vec!["top_p"]),
         "control: the template naming its own param localizes",
     );
@@ -172,7 +192,12 @@ fn a_responses_member_localizes_only_by_the_template_naming_its_param() {
     ];
     for (name, body) in rows {
         assert_eq!(
-            super::rejected_wire_path(OPENAI_RESPONSES, 400, body.parsed()),
+            super::rejected_wire_path(
+                OPENAI_RESPONSES,
+                crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+                400,
+                body.parsed()
+            ),
             None,
             "{name}",
         );
@@ -202,8 +227,13 @@ fn only_the_effort_field_of_a_responses_refusal_may_name_a_routectl_edit() {
         ("compat member", OPENAI_COMPAT, status, &member, true),
     ];
     for (name, kind, status, body, may) in rows {
-        let located = super::rejected_wire_path(kind, status, body.parsed())
-            .unwrap_or_else(|| panic!("{name}: premise, the path is located"));
+        let located = super::rejected_wire_path(
+            kind,
+            crate::router::field_repair::direct_egress(kind),
+            status,
+            body.parsed(),
+        )
+        .unwrap_or_else(|| panic!("{name}: premise, the path is located"));
 
         assert_eq!(located.may_name_an_edit, may, "{name}");
     }

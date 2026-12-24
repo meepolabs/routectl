@@ -410,6 +410,9 @@ fn each_lane_kind_reports_unsupported_lane_only_for_rows_outside_its_view() {
 /// surface reports `unsupported_lane` exactly when the row is absent from the
 /// view `FieldRepairTable::for_lane(..).lane_rows()` gives the lane's entry kind
 /// and egress -- the accessor pre-flight reads -- so the two cannot drift.
+/// The exception is a row at a bare name routectl does not type: outside the
+/// row's view it is a client member the generic arm learns, which pre-flight
+/// considers anywhere. `parallel_tool_calls` is the one grounded row like that.
 #[test]
 fn the_status_lane_gate_reads_the_view_pre_flight_reads() {
     for (name, provider_toml, _) in lane_view_cases() {
@@ -432,13 +435,69 @@ fn the_status_lane_gate_reads_the_view_pre_flight_reads() {
             "{name}: premise: a narrow lane omits some row",
         );
         for (path, token) in lane_tokens_for(provider_toml, &all) {
-            let expected = if view.contains(&path.as_str()) {
+            let is_member = path == "parallel_tool_calls" || path.starts_with("routectl_test_");
+            let expected = if view.contains(&path.as_str()) || is_member {
                 "not_eligible"
             } else {
                 "unsupported_lane"
             };
             assert_eq!(token, expected, "{name}: {path}");
         }
+    }
+}
+
+/// A stored refusal of `parallel_tool_calls` is acted on by the real planner,
+/// and reported unblocked, on every lane whose client can send it unmodeled:
+/// through its row on the direct Chat egress, as a client member elsewhere.
+#[test]
+fn a_stored_parallel_tool_calls_refusal_reads_alike_to_status_and_pre_flight_on_every_lane() {
+    use routectl_core::wire_check::{EgressKind, IngressDialect, IngressWire};
+    const PATH: &str = "parallel_tool_calls";
+    for (name, provider_toml, _) in lane_view_cases() {
+        // Arrange
+        let router = convergence_router_on(provider_toml);
+        plant_convergence_verdict(&router, PATH, ENVELOPE_QUORUM);
+        let entry = router.config.providers.get("p0").expect("fixture entry");
+        let egress = entry.egress_kind();
+        let (dialect, provenance) = match entry.kind_str() {
+            "openai-compat" => (
+                IngressDialect::Chat,
+                routectl_core::RequestProvenance::OpenaiIngress,
+            ),
+            "openai-responses" => (
+                IngressDialect::Responses,
+                routectl_core::RequestProvenance::ResponsesIngress,
+            ),
+            _ => (
+                IngressDialect::Anthropic,
+                routectl_core::RequestProvenance::AnthropicIngress,
+            ),
+        };
+        let mut req = routectl_core::ChatRequest {
+            model: CONVERGENCE_ALIAS.to_string(),
+            provider_extras: Some(serde_json::json!({ PATH: false })),
+            ..routectl_core::ChatRequest::default()
+        };
+        req.routectl_internal.provenance = provenance;
+        req.routectl_internal.ingress_wire = Some(IngressWire {
+            dialect,
+            client_version: None,
+            bytes: serde_json::to_vec(&serde_json::json!({ PATH: false }))
+                .expect("serialize")
+                .into(),
+        });
+        let considered = if egress == EgressKind::OpenaiCompat {
+            PATH
+        } else {
+            crate::router::field_repair::FIELD_PATH_CARRIED_MEMBER
+        };
+
+        // Act
+        let planner = planner_verdict_for(&router, &req, considered);
+
+        // Assert
+        assert!(planner.acted, "{name}: {planner:?}");
+        assert_eq!(status_verdict_for(&router, PATH), (false, "none"), "{name}");
     }
 }
 

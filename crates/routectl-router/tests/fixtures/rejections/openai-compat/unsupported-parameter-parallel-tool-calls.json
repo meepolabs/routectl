@@ -1,0 +1,6 @@
+{
+  "note": "Tier 2, vendor-documented, not captured here: OpenAI Chat Completions rejecting parallel_tool_calls on a reasoning model, quoted alike in three public reports: https://github.com/browser-use/web-ui/issues/648, https://github.com/griptape-ai/griptape-nodes-engine/issues/2400 and https://github.com/evalstate/fast-agent/issues/279. Quoted: the status and the whole {error: {message, type, param, code}} envelope, re-serialized compactly here. Assumed: nothing. lifted_type is the error.type routectl lifts from the body.",
+  "status": 400,
+  "lifted_type": "invalid_request_error",
+  "body": "{\"error\":{\"message\":\"Unsupported parameter: 'parallel_tool_calls' is not supported with this model.\",\"type\":\"invalid_request_error\",\"param\":\"parallel_tool_calls\",\"code\":\"unsupported_parameter\"}}"
+}

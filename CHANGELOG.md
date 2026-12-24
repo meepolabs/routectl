@@ -38,6 +38,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
   with no `thinking` it now also remembers the answer for that provider entry and model, so later requests go
   out at the supported level at once instead of being refused first. Any other refusal of such a request is
   still repaired each time and not remembered.
+- **A provider that refuses the one-tool-call-at-a-time setting no longer fails every request.** Some Chat providers
+  answer `parallel_tool_calls` with an error. routectl now retries once without the field, remembers the refusal for
+  that provider entry and model, and leaves the field out from then on, for Messages, Responses and Chat clients. The
+  model may then make several calls in one reply, so each such request is logged and counted, also when a Chat client's
+  own `false` is dropped, which was reported as no loss before. This covers `openai-chat` providers with a `base_url`
+  and the refusal wordings listed in `docs/PROVIDER-QUIRKS.md` under "One tool call at a time". Chain order does not
+  change. To notice a provider that starts accepting the setting, routectl sends it again on the first non-streaming
+  request after a restart and on about one in 100 after that; if it is still refused, that request costs one extra
+  upstream call. New counter: `rc_field_preflight_lossy_drops_total`.
 - **A Chat client's freeform tool reaches a Chat upstream.** A request to `/v1/chat/completions` that declared
   `{"type": "custom", "custom": {"name": ...}}` used to be refused with a 400 (``missing field `name` ``). An
   `openai-compat` provider now receives the tool as the client wrote it, in its place among the other tools

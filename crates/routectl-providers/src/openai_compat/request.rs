@@ -264,9 +264,9 @@ pub(super) fn normalize_for_upstream(
 /// Write `parallel_tool_calls: false` when the client asked for one tool call
 /// at a time and the body leaves it several. Runs after the extras merge, so
 /// a Chat client's own field is already there; a value from `config_extras`,
-/// the operator's, stands. With no tool the model may call there is nothing
-/// to limit, and strict hosts refuse the field without `tools`, so none is
-/// added. Several calls allowed is this wire's default and adds nothing.
+/// the operator's, stands. Several calls allowed is this wire's default and adds
+/// nothing. The router reads the same rule
+/// ([`parallel_tools::chat_carries_client_choice`]).
 fn write_parallel_choice(
     req: &ChatRequest,
     obj: &mut serde_json::Map<String, Value>,
@@ -274,8 +274,7 @@ fn write_parallel_choice(
 ) {
     let key = parallel_tools::PARALLEL_TOOL_CALLS_KEY;
     let operator_set = config_extras.is_some_and(|extras| extras.get(key).is_some());
-    let one_call = parallel_tools::parallel_calls_allowed(req) == Some(false);
-    if one_call && !operator_set && offers_callable_tools(obj) {
+    if !operator_set && parallel_tools::chat_states_one_call(req) {
         obj.insert(key.to_owned(), Value::Bool(false));
         if let Some(kind) = parallel_tools::written_edit(req, false) {
             let tap = crate::wire_declare::tap(req);
@@ -284,15 +283,6 @@ fn write_parallel_choice(
     } else if !obj.contains_key(key) {
         parallel_tools::declare_choice_removed(req, None);
     }
-}
-
-/// Whether the finished body lets the model call a tool.
-fn offers_callable_tools(obj: &serde_json::Map<String, Value>) -> bool {
-    let offered = obj
-        .get("tools")
-        .and_then(Value::as_array)
-        .is_some_and(|tools| !tools.is_empty());
-    offered && obj.get("tool_choice").and_then(Value::as_str) != Some("none")
 }
 
 /// Body fields never sent to an openai-compat host, whichever writer put

@@ -1,0 +1,5 @@
+{
+  "note": "Tier 2, vendor-documented, not captured here: an OpenAI-compatible Chat Completions host (OVHcloud) rejecting parallel_tool_calls: false, as reported at https://github.com/skye-harris/hass_local_openai_llm/issues/162. Quoted: the status and the flat body. Assumed: that the body holds no other member.",
+  "status": 400,
+  "body": "{\"message\":\"feature 'parallel_tool_calls=false' is not currently supported\"}"
+}

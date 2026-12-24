@@ -47,7 +47,12 @@ fn off_switch(accepted: &str, refused: &str) -> String {
 }
 
 fn field(kind: &str, status: u16, body: &str) -> Option<LocalizedField> {
-    localized_field(kind, status, UpstreamBody::new(body).parsed())
+    localized_field(
+        kind,
+        crate::router::field_repair::direct_egress(kind),
+        status,
+        UpstreamBody::new(body).parsed(),
+    )
 }
 
 fn row(path: &str) -> &'static FieldRepairRow {
@@ -244,7 +249,13 @@ fn each_localize_arm_yields_a_field_exactly_when_the_wire_path_read_does() {
             "{name}"
         );
         assert_eq!(
-            rejected_wire_path(kind, status, parsed.parsed()).is_some(),
+            rejected_wire_path(
+                kind,
+                crate::router::field_repair::direct_egress(kind),
+                status,
+                parsed.parsed()
+            )
+            .is_some(),
             expected_tier.is_some(),
             "{name}: wire-path parity"
         );
@@ -256,7 +267,13 @@ fn every_committed_rejection_localizes_a_field_exactly_when_the_wire_path_read_d
     let mut localized = 0;
     for (name, kind, status, body) in corpus() {
         let parsed = UpstreamBody::new(body.clone());
-        let wire = rejected_wire_path(&kind, status, parsed.parsed()).is_some();
+        let wire = rejected_wire_path(
+            &kind,
+            crate::router::field_repair::direct_egress(&kind),
+            status,
+            parsed.parsed(),
+        )
+        .is_some();
         assert_eq!(field(&kind, status, &body).is_some(), wire, "{name}");
         localized += usize::from(wire);
     }

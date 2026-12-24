@@ -80,7 +80,14 @@ fn outcome_sent(kind: &str, status: u16, body: &str, sent: SentEffort) -> Outcom
     ) {
         return Outcome::Row(named.row.path, named.tier, named.kind);
     }
-    match body.parsed().and_then(|p| localize(kind, status, p)) {
+    match body.parsed().and_then(|p| {
+        localize(
+            kind,
+            crate::router::field_repair::direct_egress(kind),
+            status,
+            p,
+        )
+    }) {
         Some(LocalizedPath {
             segments,
             ends_in_index,
@@ -136,7 +143,12 @@ fn fixture(kind: &str, case: &str) -> (u16, String) {
 /// localizes nothing.
 fn replacements(kind: &str, status: u16, body: &str) -> Option<Vec<String>> {
     let body = UpstreamBody::new(body);
-    let localized = localize(kind, status, body.parsed()?)?;
+    let localized = localize(
+        kind,
+        crate::router::field_repair::direct_egress(kind),
+        status,
+        body.parsed()?,
+    )?;
     Some(
         localized
             .replacements
@@ -471,6 +483,18 @@ fn every_committed_rejection_fixture_resolves_to_a_row_or_is_reported_unresolved
             "openai-compat/unsupported-parameter-frequency-penalty-mantle",
             Outcome::Row("frequency_penalty", SelfIdentifying, UnsupportedField),
         ),
+        (
+            "openai-compat/unsupported-parameter-parallel-tool-calls",
+            Outcome::Row("parallel_tool_calls", SelfIdentifying, UnsupportedField),
+        ),
+        (
+            "openai-compat/parallel-tool-calls-feature-flat",
+            Outcome::Row("parallel_tool_calls", SelfIdentifying, UnsupportedField),
+        ),
+        (
+            "openai-compat/parallel-tool-calls-unprocessable-entity",
+            Outcome::Row("parallel_tool_calls", SelfIdentifying, UnsupportedField),
+        ),
         // The grammar reads the `max_tokens` path, but the compat Mantle lane
         // admits no row on it: the egress's reasoning-model rename is what
         // keeps this refusal from being drawn.
@@ -778,7 +802,14 @@ fn grammars_localizing(identity: &FieldIdentity) -> BTreeSet<Grammar> {
             let case = case.file_stem().unwrap().to_str().unwrap().to_string();
             let (status, body) = fixture(&kind, &case);
             let body = UpstreamBody::new(body);
-            let Some(localized) = body.parsed().and_then(|p| localize(&kind, status, p)) else {
+            let Some(localized) = body.parsed().and_then(|p| {
+                localize(
+                    &kind,
+                    crate::router::field_repair::direct_egress(&kind),
+                    status,
+                    p,
+                )
+            }) else {
                 continue;
             };
             if FieldIdentity::folded(localized.segments.iter().copied()) == *identity {
@@ -1169,12 +1200,22 @@ fn openai_responses_localizes_no_structured_param_but_the_effort_one() {
 
         assert_eq!(row(OPENAI_RESPONSES), None, "{name}");
         assert_eq!(
-            rejected_wire_path(OPENAI_RESPONSES, 400, body.parsed()),
+            rejected_wire_path(
+                OPENAI_RESPONSES,
+                crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+                400,
+                body.parsed()
+            ),
             None,
             "{name}"
         );
         assert_eq!(
-            super::localized_field(OPENAI_RESPONSES, 400, body.parsed()),
+            super::localized_field(
+                OPENAI_RESPONSES,
+                crate::router::field_repair::direct_egress(OPENAI_RESPONSES),
+                400,
+                body.parsed()
+            ),
             None,
             "{name}"
         );
@@ -1590,7 +1631,12 @@ fn effort_tokens_in_a_widened_location_prefix_list_name_no_level_off_the_effort_
         let body = UpstreamBody::new(anthropic_body(&format!(
             "{DISPLAY_PATH}: Input should be {list}"
         )));
-        let localized = localize(ANTHROPIC, 400, body.parsed()?)?;
+        let localized = localize(
+            ANTHROPIC,
+            crate::router::field_repair::direct_egress(ANTHROPIC),
+            400,
+            body.parsed()?,
+        )?;
         Some((
             localized.segments.join("."),
             localized.tier,
@@ -1709,7 +1755,13 @@ fn the_thinking_off_switch_presupposes_the_refused_type_was_sent() {
     let (status, body) = fixture(BEDROCK, "thinking-type-disabled-unsupported");
     let body = UpstreamBody::new(body);
 
-    let rejected = rejected_wire_path(BEDROCK, status, body.parsed()).expect("localized");
+    let rejected = rejected_wire_path(
+        BEDROCK,
+        crate::router::field_repair::direct_egress(BEDROCK),
+        status,
+        body.parsed(),
+    )
+    .expect("localized");
 
     assert!(rejected.presupposes_presence);
     assert!(
@@ -1839,7 +1891,13 @@ fn the_thinking_off_switch_returns_only_table_entries() {
             .unwrap()
     };
 
-    let localized = localize(BEDROCK, 400, body.parsed().unwrap()).expect("localized");
+    let localized = localize(
+        BEDROCK,
+        crate::router::field_repair::direct_egress(BEDROCK),
+        400,
+        body.parsed().unwrap(),
+    )
+    .expect("localized");
 
     assert!(std::ptr::eq(localized.raw, entry("disabled").path));
     let [replacement] = localized.replacements[..] else {
@@ -1876,7 +1934,13 @@ fn the_bedrock_temperature_template_names_the_row_flat_and_converse_wrapped() {
     for (name, body) in cases {
         assert_eq!(outcome(BEDROCK, 400, &body), row, "{name}");
         let parsed = UpstreamBody::new(body);
-        let rejected = rejected_wire_path(BEDROCK, 400, parsed.parsed()).expect("localized");
+        let rejected = rejected_wire_path(
+            BEDROCK,
+            crate::router::field_repair::direct_egress(BEDROCK),
+            400,
+            parsed.parsed(),
+        )
+        .expect("localized");
         assert!(rejected.presupposes_presence, "{name}");
         assert!(rejected.field.segments().eq([TEMPERATURE_PATH]), "{name}");
         assert_eq!(
@@ -1952,7 +2016,13 @@ fn the_bedrock_temperature_arm_returns_no_body_bytes() {
     let body = UpstreamBody::new(bedrock_body(TEMPERATURE_MESSAGE));
     let body_bytes = body.text().as_bytes().as_ptr_range();
 
-    let localized = localize(BEDROCK, 400, body.parsed().unwrap()).expect("localized");
+    let localized = localize(
+        BEDROCK,
+        crate::router::field_repair::direct_egress(BEDROCK),
+        400,
+        body.parsed().unwrap(),
+    )
+    .expect("localized");
 
     assert_eq!(localized.raw, TEMPERATURE_PATH);
     assert!(!body_bytes.contains(&localized.raw.as_ptr()));
@@ -2044,7 +2114,13 @@ fn the_bedrock_ceiling_template_names_the_row_flat_and_converse_wrapped() {
             "{name}",
         );
         let parsed = UpstreamBody::new(body);
-        let rejected = rejected_wire_path(BEDROCK, 400, parsed.parsed()).expect("localized");
+        let rejected = rejected_wire_path(
+            BEDROCK,
+            crate::router::field_repair::direct_egress(BEDROCK),
+            400,
+            parsed.parsed(),
+        )
+        .expect("localized");
         assert!(rejected.presupposes_presence, "{name}");
         assert!(rejected.field.segments().eq([MAX_TOKENS_PATH]), "{name}");
     }
@@ -2213,7 +2289,13 @@ fn the_messages_ceiling_template_names_the_row_on_anthropic_api_and_invoke() {
             "{name}",
         );
         let parsed = UpstreamBody::new(body);
-        let rejected = rejected_wire_path(kind, 400, parsed.parsed()).expect("localized");
+        let rejected = rejected_wire_path(
+            kind,
+            crate::router::field_repair::direct_egress(kind),
+            400,
+            parsed.parsed(),
+        )
+        .expect("localized");
         assert!(rejected.presupposes_presence, "{name}");
         assert!(rejected.field.segments().eq([MAX_TOKENS_PATH]), "{name}");
     }
@@ -2391,8 +2473,13 @@ fn each_bare_adaptive_refusal_names_enabled_on_the_adaptive_row() {
     for (kind, case) in cases {
         let (status, body) = fixture(kind, case);
         let parsed = UpstreamBody::new(body);
-        let rejected = rejected_wire_path(kind, status, parsed.parsed())
-            .unwrap_or_else(|| panic!("{case}: localized"));
+        let rejected = rejected_wire_path(
+            kind,
+            crate::router::field_repair::direct_egress(kind),
+            status,
+            parsed.parsed(),
+        )
+        .unwrap_or_else(|| panic!("{case}: localized"));
         let named = parse_rejection(
             crate::router::FieldRepairTable::grounded_only(),
             kind,
@@ -2474,4 +2561,99 @@ fn bare_adaptive_near_misses_localize_nothing() {
         .collect();
 
     assert!(localized.is_empty(), "{localized:#?}");
+}
+
+const PARALLEL_PATH: &str = "parallel_tool_calls";
+const FLAT_REFUSAL: &str = "feature 'parallel_tool_calls=false' is not currently supported";
+const UNPROCESSABLE_REFUSAL: &str = "unprocessable entity: parallel_tool_calls is not supported";
+
+/// What a direct openai-compat lane reads from `body` at `status`.
+fn direct_chat(status: u16, body: &Value) -> Outcome {
+    outcome(OPENAI_COMPAT, status, &body.to_string())
+}
+
+#[test]
+fn a_named_refusal_of_parallel_tool_calls_reads_as_the_refused_field() {
+    let row = Outcome::Row(PARALLEL_PATH, SelfIdentifying, UnsupportedField);
+    let coded = json!({"error": {"message": "This host has no such option.",
+        "param": PARALLEL_PATH, "code": "unsupported_parameter"}});
+    for status in [400, 422] {
+        assert_eq!(
+            direct_chat(status, &coded),
+            row,
+            "the code and param, {status}"
+        );
+        for text in [FLAT_REFUSAL, UNPROCESSABLE_REFUSAL] {
+            for body in [
+                json!({ "message": text }),
+                json!({"error": {"message": text}}),
+                json!({"error": {"message": text, "param": PARALLEL_PATH}}),
+            ] {
+                assert_eq!(direct_chat(status, &body), row, "{status} {body}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_near_miss_of_the_parallel_tool_calls_texts_never_names_the_field() {
+    let mut texts = vec![
+        "parallel_tool_calls is not supported".to_string(),
+        "feature 'parallel_tool_calls=true' is not currently supported".to_string(),
+        "feature 'top_p=false' is not currently supported".to_string(),
+        "unprocessable entity: top_p is not supported".to_string(),
+        "tools is required when parallel_tool_calls is set".to_string(),
+    ];
+    for exact in [FLAT_REFUSAL, UNPROCESSABLE_REFUSAL] {
+        texts.push(format!("{exact}."));
+        texts.push(format!("Error: {exact}"));
+        texts.push(exact.to_uppercase());
+    }
+    let row = Outcome::Row(PARALLEL_PATH, SelfIdentifying, UnsupportedField);
+    for text in &texts {
+        for body in [
+            json!({ "message": text }),
+            json!({"error": {"message": text}}),
+        ] {
+            assert_ne!(direct_chat(400, &body), row, "{body}");
+        }
+    }
+    let exact = json!({ "message": FLAT_REFUSAL });
+    for status in [401, 403, 404, 429, 500] {
+        assert_eq!(
+            direct_chat(status, &exact),
+            Outcome::NotLocalized,
+            "{status}"
+        );
+    }
+    let other_param = json!({"error": {"message": FLAT_REFUSAL, "param": "tools"}});
+    assert_eq!(
+        direct_chat(400, &other_param),
+        unresolved("tools", SelfIdentifying, InvalidValue),
+    );
+}
+
+#[test]
+fn the_exact_parallel_tool_calls_texts_are_read_on_the_direct_chat_egress_alone() {
+    for text in [FLAT_REFUSAL, UNPROCESSABLE_REFUSAL] {
+        for body in [
+            json!({ "message": text }),
+            json!({"error": {"message": text}}),
+        ] {
+            let body = UpstreamBody::new(body.to_string());
+            for (kind, egress) in [
+                (OPENAI_COMPAT, Some(EgressKind::OpenaiCompatMantle)),
+                (OPENAI_COMPAT, None),
+                (OPENAI_RESPONSES, Some(EgressKind::OpenaiResponses)),
+                (OPENAI_RESPONSES, Some(EgressKind::OpenaiResponsesMantle)),
+            ] {
+                let read = rejected_wire_path(kind, egress, 400, body.parsed());
+                assert_eq!(read, None, "{kind} {egress:?}: {text}");
+            }
+            for kind in [ANTHROPIC, BEDROCK] {
+                let read = outcome(kind, 400, body.text());
+                assert!(!matches!(read, Outcome::Row(PARALLEL_PATH, ..)), "{kind}");
+            }
+        }
+    }
 }

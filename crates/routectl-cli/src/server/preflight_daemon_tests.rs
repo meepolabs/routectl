@@ -571,3 +571,4 @@ include!("preflight_daemon_chain_tests.rs");
 include!("preflight_daemon_effort_tests.rs");
 include!("preflight_daemon_mantle_tests.rs");
 include!("preflight_daemon_thinking_haiku_tests.rs");
+include!("preflight_daemon_one_call_tests.rs");

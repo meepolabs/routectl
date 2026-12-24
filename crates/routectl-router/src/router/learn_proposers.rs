@@ -82,6 +82,7 @@ impl Proposer for CarriedMemberProposer {
         }
         let path = refused_member(
             provider_kind,
+            input.target.egress_kind,
             upstream_facts(input.err).status?,
             input.err.parsed_body(),
         )?;

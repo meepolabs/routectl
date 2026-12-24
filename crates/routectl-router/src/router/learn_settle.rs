@@ -150,7 +150,8 @@ impl AttemptLearning<'_> {
             return;
         };
         let provider_kind = rejection.target.provider_kind.unwrap_or("");
-        if plan.moved_on_by(rejection.native_class, rejection.err, provider_kind) {
+        let egress = rejection.target.egress_kind;
+        if plan.moved_on_by(rejection.native_class, rejection.err, provider_kind, egress) {
             let effort_proven = plan.has_pending_effort();
             let thinking_type_proven = plan.has_pending_thinking_type();
             self.commit_field_steps(&mut plan, rejection.client_req, meta);
@@ -194,28 +195,40 @@ impl AttemptLearning<'_> {
     /// canary's same-field repaired retry re-confirms it. A refused-VALUE
     /// rejection already settled the canary as inconclusive in the repair
     /// branch, so no plan is left here and its lossy repair only reports
-    /// success.
+    /// success. A lossy repair of a refused FIELD reports whether the
+    /// confirmation was learned.
     pub(super) fn settle_canary_success(&mut self, req: &ChatRequest, meta: &mut DispatchMeta) {
+        let learned = self.settle_canary_verdict(req, meta);
         if let Some(repair) = self.canary_lossy_repair {
-            self.router.note_field_repair_succeeded(meta, repair, false);
+            self.router
+                .note_field_repair_succeeded(meta, repair, learned);
         }
+    }
+
+    /// Settle the canary plan's verdict, returning whether its confirmation
+    /// was learned.
+    fn settle_canary_verdict(&mut self, req: &ChatRequest, meta: &mut DispatchMeta) -> bool {
         let Some(plan) = std::mem::take(&mut self.preflight).into_canary() else {
-            return;
+            return false;
         };
         if self.canary_repair_attempted {
             let features = super::super::field_repair::request_feature_keys(
                 self.router.field_repair_table(),
                 req,
             );
-            meta.learned_capabilities.extend(plan.settle_confirmed(
+            let confirmed = plan.settle_confirmed(
                 self.router.field_verdicts(),
                 self.canary_reject_status,
                 features,
                 Instant::now(),
-            ));
+            );
+            let learned = confirmed.is_some();
+            meta.learned_capabilities.extend(confirmed);
+            learned
         } else {
             meta.cleared_capabilities
                 .extend(plan.settle_disproved(self.router.field_verdicts()));
+            false
         }
     }
 }

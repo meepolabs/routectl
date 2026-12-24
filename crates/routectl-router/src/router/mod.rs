@@ -676,6 +676,9 @@ struct RouterMetrics {
     /// never saw the field -- so one rising while the other is flat is the
     /// feature working, not a discrepancy.
     field_preflight_actions_total: AtomicU64,
+    /// The subset of `field_preflight_actions_total` whose drop took a choice
+    /// of the client's off the wire.
+    field_preflight_lossy_drops_total: AtomicU64,
     /// Upstream rejections eligible to name a field whose envelope the parser
     /// located NO field path in. A located path the lane's repair table has no
     /// row for counts in
@@ -897,6 +900,18 @@ impl RouterMetrics {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Count one pre-flight drop that lost a choice of the client's.
+    fn incr_field_preflight_lossy_drop(&self) {
+        self.field_preflight_lossy_drops_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Read the cumulative count of pre-flight drops that lost a choice.
+    fn field_preflight_lossy_drops_total(&self) -> u64 {
+        self.field_preflight_lossy_drops_total
+            .load(Ordering::Relaxed)
+    }
+
     /// Read the cumulative pre-flight-action count.
     fn field_preflight_actions_total(&self) -> u64 {
         self.field_preflight_actions_total.load(Ordering::Relaxed)
@@ -1106,6 +1121,7 @@ impl RouterMetrics {
             rc_field_repair_lossy_total = self.field_repair_lossy_total(),
             rc_field_repair_succeeded_total = self.field_repair_succeeded_total(),
             rc_field_verdicts_learned_total = self.field_verdicts_learned_total(),
+            rc_field_preflight_lossy_drops_total = self.field_preflight_lossy_drops_total(),
             rc_window_gate_skips_total = self.window_gate_skips_total(),
             rc_context_window_overflow_total = self.context_window_overflow_total(),
             rc_quota_refused_by_admission_total = quota_refused_by_admission_total,
@@ -1159,6 +1175,7 @@ impl RouterMetrics {
             rc_field_repair_lossy_total = self.field_repair_lossy_total(),
             rc_field_repair_succeeded_total = self.field_repair_succeeded_total(),
             rc_field_verdicts_learned_total = self.field_verdicts_learned_total(),
+            rc_field_preflight_lossy_drops_total = self.field_preflight_lossy_drops_total(),
             rc_window_gate_skips_total = self.window_gate_skips_total(),
             rc_context_window_overflow_total = self.context_window_overflow_total(),
             rc_quota_refused_by_admission_total = quota_refused_by_admission_total,

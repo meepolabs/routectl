@@ -114,7 +114,7 @@ impl RepairStep<'_> {
             FieldEdit::Rewrite(_) => FIELD_ACTION_REWRITE_REPAIR,
             FieldEdit::Ceiling(_) if self.fill_clamped => FIELD_ACTION_CEILING_FILL_REPAIR,
             FieldEdit::Ceiling(_) => FIELD_ACTION_CEILING_REPAIR,
-            FieldEdit::Drop if self.kind == RejectionKind::InvalidValue => {
+            FieldEdit::Drop if self.kind == RejectionKind::InvalidValue || self.loses_choice => {
                 FIELD_ACTION_LOSSY_DROP_REPAIR
             }
             FieldEdit::Drop => FIELD_ACTION_DROP_REPAIR,

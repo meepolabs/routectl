@@ -985,3 +985,112 @@ fn an_operator_value_that_ships_is_neither_lost_nor_declared_removed() {
         assert_eq!((sent.lost, sent.edits), (0, vec![]), "{lane:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Chat: the read the router repairs on
+// ---------------------------------------------------------------------------
+
+/// Every request shape above, from every client, saying one call, several,
+/// nothing, or a value that is no choice.
+fn chat_requests() -> Vec<(String, ChatRequest)> {
+    let mut rows = Vec::new();
+    let mut shapes = carried_rows();
+    shapes.push((
+        "hosted tool alone",
+        request(From::ResponsesIngress, vec![hosted_tool()], None),
+        false,
+    ));
+    shapes.push((
+        "tools forbidden by an object",
+        request(
+            From::ResponsesIngress,
+            vec![function_tool("lookup")],
+            Some(json!({"type": "none"})),
+        ),
+        false,
+    ));
+    for (shape, plain, _) in shapes {
+        for from in CLIENTS {
+            let mut plain = plain.clone();
+            plain.routectl_internal.provenance = from;
+            if from == From::AnthropicIngress
+                && plain.tool_choice.as_ref().is_some_and(Value::is_string)
+            {
+                continue;
+            }
+            if from == From::AnthropicIngress && shape == "named forced" {
+                plain.tool_choice = Some(json!({"type": "tool", "name": "lookup"}));
+            }
+            for one_call in [json!(true), json!(false), json!("junk")] {
+                rows.push((
+                    format!("{from:?}, {shape}, one call {one_call}"),
+                    with_setting(&plain, &one_call),
+                ));
+            }
+            rows.push((format!("{from:?}, {shape}, unstated"), plain));
+        }
+    }
+    rows
+}
+
+#[test]
+fn the_client_choice_reads_as_carried_exactly_when_the_chat_body_holds_the_field() {
+    let mut carried = 0;
+    let rows = chat_requests();
+    for (name, req) in &rows {
+        // Act
+        let body = send(Lane::Chat, req).body;
+
+        // Assert
+        let in_body = body.get("parallel_tool_calls").is_some();
+        assert_eq!(
+            super::chat_carries_client_choice(req),
+            in_body,
+            "{name}: {body}"
+        );
+        carried += usize::from(in_body);
+    }
+    assert!(0 < carried && carried < rows.len(), "both answers occur");
+}
+
+#[test]
+fn taking_the_client_choice_leaves_the_body_of_the_same_request_without_it() {
+    for (name, req) in chat_requests() {
+        // Arrange
+        let mut want = send(Lane::Chat, &req).body;
+        want.as_object_mut()
+            .expect("an object")
+            .remove("parallel_tool_calls");
+
+        // Act
+        let mut taken = req.clone();
+        super::take_client_choice(&mut taken);
+
+        // Assert
+        assert_eq!(send(Lane::Chat, &taken).body, want, "{name}");
+        assert!(!super::chat_carries_client_choice(&taken), "{name}");
+    }
+}
+
+#[test]
+fn an_operator_value_on_the_request_does_not_read_as_the_clients() {
+    for from in CLIENTS {
+        for (name, client, operator) in [
+            ("client silent", None, false),
+            ("client agrees", Some(json!(true)), false),
+            ("client overridden", Some(json!(true)), true),
+        ] {
+            // Arrange
+            let plain = request(from, vec![function_tool("lookup")], None);
+            let client = client.map_or(plain.clone(), |one| with_setting(&plain, &one));
+
+            // Act
+            let req = with_operator_value(client, operator);
+
+            // Assert
+            let body = send(Lane::Chat, &req).body;
+            assert_eq!(body["parallel_tool_calls"], operator, "{from:?}, {name}");
+            assert!(!super::chat_carries_client_choice(&req), "{from:?}, {name}");
+        }
+    }
+}

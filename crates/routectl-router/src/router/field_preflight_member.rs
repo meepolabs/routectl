@@ -24,7 +24,7 @@ impl Router {
         target: &DispatchTarget,
         lane: Option<&AttributableLane<'_>>,
     ) -> Vec<MemberVerdict> {
-        let (Some(provider_kind), Some(_), Some(_), Some(learned_lane)) = (
+        let (Some(provider_kind), Some(lane), Some(_), Some(learned_lane)) = (
             self.preflight_lane_admits(target),
             lane,
             fidelity_dialect(target, req),
@@ -32,7 +32,9 @@ impl Router {
         ) else {
             return Vec::new();
         };
-        let table = self.field_repair_table();
+        let table = self
+            .field_repair_table()
+            .for_lane(lane.provider_kind, Some(lane.egress));
         let generation = self.registry_generation();
         let now = Instant::now();
         super::field_repair::carried_member_paths(req)

@@ -109,11 +109,21 @@ fn is_openai_envelope(body: &Value) -> bool {
             .all(|k| null_or_str(error, k) || error.get(*k).is_some_and(Value::is_number))
 }
 
+/// The one flat body the openai-compat parser reads: a lone `message` that is
+/// exactly the refusal a public report quotes.
+fn is_flat_chat_refusal(body: &Value) -> bool {
+    *body
+        == serde_json::json!({
+            "message": "feature 'parallel_tool_calls=false' is not currently supported"
+        })
+}
+
 fn envelope_matches_dialect(dialect: &str, body: &Value) -> bool {
     match dialect {
         "anthropic-api" => is_anthropic_envelope(body),
         "bedrock" => is_bedrock_envelope(body),
-        "openai-compat" | "openai-responses" => is_openai_envelope(body),
+        "openai-compat" => is_openai_envelope(body) || is_flat_chat_refusal(body),
+        "openai-responses" => is_openai_envelope(body),
         _ => false,
     }
 }

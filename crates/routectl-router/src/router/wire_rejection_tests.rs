@@ -630,8 +630,13 @@ const STATE_KEY: &str = "p0";
 /// recorded before any repair.
 fn container_key_rejection() -> PendingWireRejection {
     let err = rejection(CONTAINER_KEY_PATH, REFUSED_FIELD);
-    let named = rejected_wire_path("anthropic-api", 400, err.parsed_body())
-        .expect("premise: the rejection localizes");
+    let named = rejected_wire_path(
+        "anthropic-api",
+        crate::router::field_repair::direct_egress("anthropic-api"),
+        400,
+        err.parsed_body(),
+    )
+    .expect("premise: the rejection localizes");
     PendingWireRejection {
         lane: Lane::of(IngressDialect::Anthropic, EgressKind::AnthropicApi),
         path: named.wire,

@@ -61,9 +61,12 @@ pub(super) const ANTHROPIC_API_KIND: &str = routectl_core::provider_kind::config
 /// envelope field and re-dispatched the same target once. Closed set.
 pub(super) const FIELD_ACTION_DROP_REPAIR: &str = "field_drop_repair";
 
-/// Action token for the field-repair WARN when the upstream refused the
-/// VALUE sent in the field rather than the field: the drop served this
-/// attempt only, and no verdict was learned from it. Closed set.
+/// Action token for the field-repair WARN when the drop cost the client
+/// something it asked for. Either the upstream refused the VALUE sent in the
+/// field, and the drop served this attempt only and teaches nothing; or it
+/// refused the FIELD while the field held a choice nothing else on the wire
+/// states ([`FieldSurface::drop_loses_choice`]), and the drop is learned like
+/// any refused field. Closed set.
 pub(super) const FIELD_ACTION_LOSSY_DROP_REPAIR: &str = "field_lossy_drop_repair";
 
 /// Action token for the field-repair WARN when the repair rewrote the field to
@@ -86,10 +89,11 @@ pub(super) const FIELD_ACTION_CEILING_FILL_REPAIR: &str = "field_ceiling_fill_re
 
 /// Whether a repair recorded under `action` served the attempt on a request
 /// carrying something other than what the client sent: a drop of a field
-/// whose VALUE was refused, a rewrite to the accepted value or to a higher
-/// effort level, or a lowered client token limit. A drop of a field the lane does not take, or a lowered
-/// fill routectl itself supplied, changes nothing the client asked for. The
-/// lossy counter and the wire finding's repair outcome both read this.
+/// whose VALUE was refused or that held a choice of the client's, a rewrite to
+/// the accepted value or to a higher effort level, or a lowered client token
+/// limit. Any other drop of a field the lane does not take, or a lowered fill
+/// routectl itself supplied, changes nothing the client asked for. The lossy
+/// counter and the wire finding's repair outcome both read this.
 pub(super) fn repair_action_is_lossy(action: &str) -> bool {
     matches!(
         action,
@@ -175,6 +179,17 @@ pub(super) enum FieldSurface {
     /// the held level; see [`effort`]. A rewrite replaces the level only in
     /// the carriers holding it and creates none. Never dropped.
     Effort(&'static str),
+    /// The client's choice about parallel tool calls on a direct Chat body,
+    /// PRESENT when that body carries `parallel_tool_calls` on the client's
+    /// account (`routectl_providers::openai_compat::chat_carries_client_choice`,
+    /// the rule the egress writes by).
+    ///
+    /// TWO canonical carriers produce it and both must go: the top-level
+    /// extras key, and the `disable_parallel_tool_use` member of a Messages
+    /// client's `tool_choice`, from which the egress would write the field
+    /// back. An operator's `payload_extras` value is never the client's
+    /// choice, so it is neither present nor dropped here.
+    ParallelToolCalls,
     /// Test-only: reports itself PRESENT and removes NOTHING.
     ///
     /// The real surface's presence check and drop read the same two carriers, so
@@ -303,6 +318,9 @@ impl FieldSurface {
             Self::SamplingParam(param) => param.is_set(req),
             Self::MaxTokens => emitted_max_tokens(req).is_some(),
             Self::Effort(level) => effort::effort_present(req, level),
+            Self::ParallelToolCalls => {
+                routectl_providers::openai_compat::chat_carries_client_choice(req)
+            }
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => true,
             #[cfg(test)]
@@ -336,6 +354,28 @@ impl FieldSurface {
             #[cfg(any(test, feature = "test-utils"))]
             Self::RecheckFieldForTests => Self::test_kwarg(req, TEST_RECHECK_KWARG).is_some(),
         }
+    }
+
+    /// Whether dropping this surface from `req` loses a choice the client made
+    /// that the body states nowhere else: one tool call per reply. Read before
+    /// the drop. Several calls allowed is the Chat default, and with no tool
+    /// to call there is nothing to limit, so neither loses anything.
+    pub(super) fn drop_loses_choice(&self, req: &ChatRequest) -> bool {
+        matches!(self, Self::ParallelToolCalls)
+            && self.present_in(req)
+            && routectl_providers::openai_compat::chat_states_one_call(req)
+    }
+
+    /// Whether the operator's `payload_extras` set this surface's field on
+    /// `req`. Undoing that edit can put the client's own value on the wire
+    /// after the repair was planned.
+    pub(super) fn is_operator_set(&self, req: &ChatRequest) -> bool {
+        matches!(self, Self::ParallelToolCalls)
+            && req
+                .routectl_internal
+                .operator_payload_extras
+                .as_deref()
+                .is_some_and(|extras| extras.get(PARALLEL_TOOL_CALLS_PATH).is_some())
     }
 
     /// The string value of `chat_template_kwargs[kwarg]`, for the test-only
@@ -380,9 +420,9 @@ impl FieldSurface {
                 }),
             Self::AnthropicThinkingType(_) => emitted_thinking_type(req)
                 .map(|emitted| format!("{THINKING_TYPE_VALUE_PREFIX}{emitted}")),
-            // No probe payload: no token count validates a sampling parameter
-            // or an output token limit.
-            Self::SamplingParam(_) | Self::MaxTokens => None,
+            // No probe payload: no token count validates a sampling parameter,
+            // an output token limit or a tool-call choice.
+            Self::SamplingParam(_) | Self::MaxTokens | Self::ParallelToolCalls => None,
             Self::Effort(_) => effort::emitted_effort(req).map(str::to_string),
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => None,
@@ -445,7 +485,7 @@ impl FieldSurface {
                 }
             }
             Self::AnthropicThinkingType(_) => write_thinking_type(req, value),
-            Self::SamplingParam(_) | Self::MaxTokens => {}
+            Self::SamplingParam(_) | Self::MaxTokens | Self::ParallelToolCalls => {}
             Self::Effort(refused) => effort::write_effort(req, refused, value),
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => {}
@@ -528,6 +568,7 @@ impl FieldSurface {
             Self::AnthropicThinkingType(_) => false,
             Self::SamplingParam(param) => param.take(req),
             Self::MaxTokens | Self::Effort(_) => false,
+            Self::ParallelToolCalls => routectl_providers::openai_compat::take_client_choice(req),
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => false,
             #[cfg(test)]
@@ -1024,6 +1065,16 @@ pub(super) struct FieldRepairRow {
     pub(super) count_tokens_validates: bool,
 }
 
+impl FieldRepairRow {
+    /// Whether the `field:`-namespaced capability key `key` names this row.
+    fn is_named_by(&self, key: &str) -> bool {
+        crate::field_capability::field_capability_key(self.path).as_deref() == Some(key)
+    }
+}
+
+/// The path of the `parallel_tool_calls` row, and the wire field it names.
+const PARALLEL_TOOL_CALLS_PATH: &str = "parallel_tool_calls";
+
 /// The row of one effort level: its path and surface spelled from the one
 /// literal, ranked against the effort rank. One invocation per rank member,
 /// in rank order; a test welds the invocations to the rank.
@@ -1044,10 +1095,11 @@ macro_rules! effort_row {
 /// The CLOSED path-to-surface table: one row per qualified dotted path this
 /// build knows how to repair.
 ///
-/// Each path is one a real captured rejection envelope named, and its surface
-/// is the request-side carrier that produces that wire field. A path outside
-/// this table resolves to no row, so it mutates nothing and repairs nothing
-/// -- the table is the whole of what an L0 repair can act on.
+/// Each path is one a real rejection envelope named, captured or quoted in a
+/// public report, and its surface is the request-side carrier that produces
+/// that wire field. A path outside this table resolves to no row, so it
+/// mutates nothing and repairs nothing -- the table is the whole of what an
+/// L0 repair can act on.
 ///
 /// `count_tokens_validates` is true only on a row a committed `count_tokens`
 /// capture shows refusing the field the way a completion does: the display
@@ -1123,6 +1175,13 @@ const FIELD_REPAIRS: &[FieldRepairRow] = &[
         path: "max_tokens",
         surface: FieldSurface::MaxTokens,
         transform: FieldTransform::Ceiling,
+        class: TransformClass::Envelope,
+        count_tokens_validates: false,
+    },
+    FieldRepairRow {
+        path: PARALLEL_TOOL_CALLS_PATH,
+        surface: FieldSurface::ParallelToolCalls,
+        transform: FieldTransform::Drop,
         class: TransformClass::Envelope,
         count_tokens_validates: false,
     },
@@ -1409,9 +1468,7 @@ impl FieldRepairTable {
 
     /// The row a `field:`-namespaced capability key names.
     fn row_for_capability_key(self, key: &str) -> Option<&'static FieldRepairRow> {
-        self.rows.iter().find(|row| {
-            crate::field_capability::field_capability_key(row.path).as_deref() == Some(key)
-        })
+        self.rows.iter().find(|row| row.is_named_by(key))
     }
 }
 
@@ -1588,14 +1645,15 @@ pub(super) fn transform_class_of_capability_key(
 }
 
 /// The index-free carried-member path a `field:`-namespaced capability key
-/// names, when no closed-table row names the key: the drop the generic arm
+/// names, when no row of `table`'s view names the key: the drop the generic arm
 /// learned, which carries no value and which no free count re-checks. A key
-/// a closed row names resolves to that row, never here.
+/// a row of the view names resolves to that row, never here; one whose row
+/// belongs to other lanes stays the generic arm's on this one.
 pub(super) fn carried_member_path_of_capability_key(
     table: FieldRepairTable,
     key: &str,
 ) -> Option<&str> {
-    if table.row_for_capability_key(key).is_some() {
+    if table.lane_rows().any(|row| row.is_named_by(key)) {
         return None;
     }
     let path = crate::field_capability::field_capability_path(key)?;
@@ -1678,7 +1736,10 @@ pub(super) fn present_rows(
 ///
 /// The scan reads whatever view `table` is. Its production caller,
 /// [`request_feature_keys`], passes the router's unscoped table; see there
-/// for what that means for a lane.
+/// for what that means for a lane. The unscoped view leaves out a row confined
+/// to the direct Chat egress ([`RowScope::All`]), so a learned verdict on
+/// `parallel_tool_calls` changes what its target is sent, never the chain
+/// order.
 pub(super) fn grounded_field_feature_keys(
     table: FieldRepairTable,
     req: &ChatRequest,
@@ -2132,6 +2193,7 @@ impl Router {
             .and_then(|status| {
                 super::rejection_parser::rejected_wire_path(
                     provider_kind,
+                    egress,
                     status,
                     err.parsed_body(),
                 )
@@ -2151,10 +2213,9 @@ impl Router {
     /// does this arm fire" without depending on a log level, so both are driven
     /// from here and cannot disagree about whether a repair happened.
     ///
-    /// A repair answering a refused VALUE is recorded under its own action
-    /// token and counted as lossy: it served the attempt by dropping a field
-    /// the client set and the lane accepts, and an operator needs to tell that
-    /// apart from a drop of a field the lane does not take at all.
+    /// A drop that cost the client something, a refused VALUE or a choice of
+    /// its own, is recorded under its own action token and counted as lossy,
+    /// so an operator can tell it apart from a drop that cost nothing.
     ///
     /// The record's handle is stamped on the plan's latest step, which settles
     /// THIS record, so a later repair elsewhere in the walk cannot take its
@@ -2537,8 +2598,8 @@ mod table_tests {
         // something a passing suite absorbs silently.
         assert_eq!(
             FIELD_REPAIRS.len(),
-            15,
-            "the closed repair table ships exactly fifteen grounded rows (nine, then one \
+            16,
+            "the closed repair table ships exactly sixteen grounded rows (ten, then one \
              per effort level); a new row is a new permanent commitment and updates this \
              guard deliberately",
         );
@@ -2658,6 +2719,17 @@ mod table_tests {
             !max_tokens.count_tokens_validates,
             "a token count generates nothing, so it cannot refuse an output limit",
         );
+    }
+
+    #[test]
+    fn the_parallel_tool_calls_row_drops_an_envelope_field_no_count_validates() {
+        let row = FIELD_REPAIRS[9];
+
+        assert_eq!(row.path, "parallel_tool_calls");
+        assert_eq!(row.surface, FieldSurface::ParallelToolCalls);
+        assert_eq!(row.transform, FieldTransform::Drop);
+        assert_eq!(row.class, TransformClass::Envelope);
+        assert!(!row.count_tokens_validates);
     }
 
     #[test]

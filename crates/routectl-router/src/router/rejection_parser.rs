@@ -132,6 +132,16 @@ const OPENAI_UNSUPPORTED_SUFFIX: &str = "' is not supported with this model.";
 /// The openai `error.code` that refuses a named parameter.
 pub(super) const OPENAI_UNSUPPORTED_CODE: &str = "unsupported_parameter";
 
+const PARALLEL_TOOL_CALLS_PATH: &str = "parallel_tool_calls";
+
+/// The refusals of `parallel_tool_calls` that name it in prose alone, exactly
+/// as two public reports quote them. The first quotes the refused value too;
+/// it still refuses the field, since `true` is the Chat default.
+const PARALLEL_TOOL_CALLS_REFUSALS: [&str; 2] = [
+    "feature 'parallel_tool_calls=false' is not currently supported",
+    "unprocessable entity: parallel_tool_calls is not supported",
+];
+
 /// Bedrock's refusal of the `temperature` field, exactly as captured on
 /// Converse. The message names no path, so only this exact text localizes.
 const BEDROCK_TEMPERATURE_UNSUPPORTED: &str =
@@ -211,7 +221,7 @@ pub(super) fn parse_rejection(
     parsed: Option<&ParsedErrorBody>,
     sent: SentEffort,
 ) -> Option<NamedRejection> {
-    let localized = localize(provider_kind, status, parsed?)?;
+    let localized = localize(provider_kind, egress, status, parsed?)?;
     if localized.ends_in_index {
         return None;
     }
@@ -303,10 +313,11 @@ impl fmt::Debug for RawPath {
 /// the rejection either.
 pub(super) fn rejected_wire_path(
     provider_kind: &str,
+    egress: Option<EgressKind>,
     status: u16,
     parsed: Option<&ParsedErrorBody>,
 ) -> Option<RejectedWirePath> {
-    let localized = localize(provider_kind, status, parsed?)?;
+    let localized = localize(provider_kind, egress, status, parsed?)?;
     let raw_segments: Vec<&str> = localized.raw.split('.').flat_map(split_brackets).collect();
     let may_name_an_edit =
         provider_kind != kind::OPENAI_RESPONSES || is_effort_field(&localized.segments);
@@ -363,10 +374,11 @@ pub(super) struct LocalizedField {
 /// [`rejected_wire_path`] is.
 pub(super) fn localized_field(
     provider_kind: &str,
+    egress: Option<EgressKind>,
     status: u16,
     parsed: Option<&ParsedErrorBody>,
 ) -> Option<LocalizedField> {
-    let localized = localize(provider_kind, status, parsed?)?;
+    let localized = localize(provider_kind, egress, status, parsed?)?;
     Some(LocalizedField {
         identity: FieldIdentity::folded(localized.segments.iter().copied()),
         tier: localized.tier,
@@ -403,10 +415,11 @@ pub(super) fn level_the_model_refuses(
 /// on it without reading upstream text again.
 pub(super) fn refused_member(
     provider_kind: &str,
+    egress: Option<EgressKind>,
     status: u16,
     parsed: Option<&ParsedErrorBody>,
 ) -> Option<RawPath> {
-    member_refused_by(&localize(provider_kind, status, parsed?)?)
+    member_refused_by(&localize(provider_kind, egress, status, parsed?)?)
 }
 
 /// The path of the member `localized` refuses outright, under the conditions
@@ -521,6 +534,7 @@ struct Attribution<'a> {
 
 fn localize<'a>(
     provider_kind: &str,
+    egress: Option<EgressKind>,
     status: u16,
     parsed: &'a ParsedErrorBody,
 ) -> Option<LocalizedPath<'a>> {
@@ -533,7 +547,9 @@ fn localize<'a>(
         Dialect::Bedrock => {
             localize_bedrock(strip_converse_errors_prefix(bedrock_message(parsed)?))
         }
-        Dialect::OpenAi => localize_openai(parsed),
+        Dialect::OpenAi => {
+            refused_parallel_tool_calls(egress, parsed).or_else(|| localize_openai(parsed))
+        }
         Dialect::OpenAiResponses => localize_responses(parsed),
     }?;
     let segments = canonical_segments(dialect, attribution.path)?;
@@ -761,6 +777,36 @@ fn location_prefix(message: &str) -> Option<Attribution<'_>> {
         ceiling: None,
         echoed: None,
         extra_member: reason == LOCATION_UNSUPPORTED_FIELD_REASON,
+    })
+}
+
+/// One of [`PARALLEL_TOOL_CALLS_REFUSALS`], verbatim, at `error.message` or,
+/// in a body with no error object, at the top-level `message`. Read on the
+/// direct Chat egress alone, and not when `error.param` names another field.
+fn refused_parallel_tool_calls(
+    egress: Option<EgressKind>,
+    parsed: &ParsedErrorBody,
+) -> Option<Attribution<'static>> {
+    let message = if parsed.is_error_envelope() {
+        parsed.error_message()
+    } else {
+        parsed.value().get("message").and_then(|m| m.as_str())
+    }?;
+    let names_another = parsed
+        .error_param()
+        .is_some_and(|param| param != PARALLEL_TOOL_CALLS_PATH);
+    let refused = egress == Some(EgressKind::OpenaiCompat)
+        && PARALLEL_TOOL_CALLS_REFUSALS.contains(&message)
+        && !names_another;
+    refused.then(|| Attribution {
+        path: PARALLEL_TOOL_CALLS_PATH,
+        tier: SignalTier::SelfIdentifying,
+        kind: RejectionKind::UnsupportedField,
+        presupposes_presence: true,
+        replacements: Vec::new(),
+        ceiling: None,
+        echoed: None,
+        extra_member: false,
     })
 }
 

@@ -541,13 +541,19 @@ emits ONE WARN PER REPAIR at resolution -- `"envelope_field_repaired"`
 resolution rather than per attempt. A request whose walk never repairs
 twice (the common case) emits exactly one line, unchanged in shape. A
 request that repaired several fields, on one target or across a fallback
-walk (for example a re-verification canary's refused-value repair on one
+walk (for example a re-verification canary's lossy repair on one
 target and a reactive repair on the next), emits one line per repair in
 the order they fired, each carrying its own `state_key`, `field_path`,
 and outcome, so one target can contribute several lines. An earlier line
 of a chain reads `repair_succeeded=true` when a later refusal of a
 different field proved it, even if the request then failed. The request
 repair allowance bounds the count, so a request never emits more than five.
+
+A re-verification canary's repair emits this line only when it is lossy:
+a refused VALUE (`learned=false`), or a refused `parallel_tool_calls`
+from a client that asked for one tool call at a time, where
+`learned=true` means the refusal was confirmed again. A canary repair
+that loses nothing emits no such line.
 
 The line is content-free by construction. `field_path` is the repair
 table's OWN path literal, not text read out of the rejection, so no
@@ -558,7 +564,7 @@ value:
 
 | Field | Meaning |
 |---|---|
-| `action` | What the router did: `field_drop_repair` when the upstream refused the field itself, `field_lossy_drop_repair` when it refused only the VALUE sent in the field (the drop served this request on a weaker contract than the client asked for, and nothing is learned from it), `field_rewrite_repair` when the field was rewritten to the one accepted value the rejection named, or a refused effort level to a lower level the refusal listed (counted lossy: the served value is not the client's; the level is learned only when the refused body's thinking shape lets it be, which the line's `learned` field reports: adaptive or enabled thinking, or an egress with no thinking object, learn; an Anthropic body that omits `thinking` learns only when the refusal says the model does not support the effort level that was sent; disabled or between_tools thinking, or an unreadable shape, learn nothing), `field_rewrite_higher_repair` when a refused effort level was rewritten to a HIGHER level the refusal listed because it listed none lower (counted lossy and learned under the same condition as a lower effort rewrite, see `learned`; the served request may cost more than the one the client sent), `field_ceiling_repair` when a client's token limit was lowered to the ceiling the rejection named, `field_ceiling_fill_repair` when the lowered limit was the one routectl filled in for a client that sent none (lossless: the client asked for no particular limit). Both ceiling repairs learn the named ceiling |
+| `action` | What the router did: `field_drop_repair` when the upstream refused the field itself, `field_lossy_drop_repair` when the drop served this request on a weaker contract than the client asked for: either the upstream refused only the VALUE sent in the field, and nothing is learned from it, or it refused `parallel_tool_calls` from a client that asked for one tool call at a time, which is learned like any refused field, `field_rewrite_repair` when the field was rewritten to the one accepted value the rejection named, or a refused effort level to a lower level the refusal listed (counted lossy: the served value is not the client's; the level is learned only when the refused body's thinking shape lets it be, which the line's `learned` field reports: adaptive or enabled thinking, or an egress with no thinking object, learn; an Anthropic body that omits `thinking` learns only when the refusal says the model does not support the effort level that was sent; disabled or between_tools thinking, or an unreadable shape, learn nothing), `field_rewrite_higher_repair` when a refused effort level was rewritten to a HIGHER level the refusal listed because it listed none lower (counted lossy and learned under the same condition as a lower effort rewrite, see `learned`; the served request may cost more than the one the client sent), `field_ceiling_repair` when a client's token limit was lowered to the ceiling the rejection named, `field_ceiling_fill_repair` when the lowered limit was the one routectl filled in for a client that sent none (lossless: the client asked for no particular limit). Both ceiling repairs learn the named ceiling |
 | `state_key` | Sanitized `[providers]` state key of the repaired target |
 | `lane` | Sanitized learned lane (`provider_entry#upstream`) of the repaired target, the key the per-lane lossy map below counts on; `other` for a target with no learned lane |
 | `field_path` | The closed-table qualified dotted path that was repaired |
@@ -628,7 +634,8 @@ Four counters ride the router metrics snapshot (DEBUG, target
 `routectl_router::router::metrics`) so the arm is answerable without a
 log level: `rc_field_repair_attempted_total`,
 `rc_field_repair_lossy_total`, `rc_field_repair_succeeded_total`, and
-`rc_field_verdicts_learned_total`. All four, plus the pre-flight,
+`rc_field_verdicts_learned_total`; `rc_field_preflight_lossy_drops_total`
+rides it too. All of them, plus the other pre-flight,
 parser-blindness, and named-no-row counters, also ride the INFO snapshot below -- the DEBUG snapshot is not readable at a live log level, so an
 observability floor satisfied only there would be a floor no operator can
 read.
@@ -637,12 +644,15 @@ count means the dropped field was not what the upstream objected to.
 
 `rc_field_repair_lossy_total` is the subset of attempted repairs whose
 repaired request carries something other than what the client sent:
-`field_lossy_drop_repair` (a drop of a field whose VALUE was refused),
+`field_lossy_drop_repair` (a drop of a field whose VALUE was refused, or of
+a client's request for one tool call at a time),
 `field_rewrite_repair` (the field rewritten to the accepted value the
 rejection named, or an effort level to a lower listed one),
 `field_rewrite_higher_repair` (an effort level rewritten to a higher
 listed one), and `field_ceiling_repair` (a client's token limit
-lowered to the named ceiling). A `field_drop_repair` of a field the lane
+lowered to the named ceiling). It counts reactive repairs only; a choice
+left out before dispatch counts under
+`rc_field_preflight_lossy_drops_total`. A `field_drop_repair` of a field the lane
 does not take, and a `field_ceiling_fill_repair` of the limit routectl
 filled in, are not lossy. The same rule decides the `repaired_lossy`
 outcome on a wire-check rejection finding, so the counter and the
@@ -669,7 +679,7 @@ bucket array. A rejection counts once when a repair was proposed for it and
 the request's shared allowance could not pay; a refusal no repair proposed
 for, on an empty allowance, is not exhaustion.
 
-Only the lossy drop never commits a verdict, so the same rejection is
+Only the drop of a refused VALUE never commits a verdict, so the same rejection is
 repaired again on every request that carries the value; a lossy count
 rising with the attempted count and a flat learned count is that steady
 state, not a fault. The captured `anthropic-api` `thinking.display` enum
@@ -832,7 +842,7 @@ stored level is one the request already emitted).
 | Field | Meaning |
 |---|---|
 | `event` | `envelope_field_preflight` on both tiers |
-| `action` | `field_preflight_drop`, `field_preflight_rewrite`, or `field_preflight_ceiling` (the acting decision's own reason token), attached ONLY to a record that acted -- labelling a fail-open with it would name an action the walk did not take |
+| `action` | `field_preflight_drop`, `field_preflight_lossy_drop`, `field_preflight_rewrite`, or `field_preflight_ceiling` (the acting decision's own reason token), attached ONLY to a record that acted -- labelling a fail-open with it would name an action the walk did not take |
 | `acted` | DEBUG only: whether this decision rewrote the request |
 | `state_key` | Sanitized `[providers]` state key of the target the decision was planned for |
 | `field_path` | The closed-table qualified dotted path the decision considered, or `none` when the request carried no grounded field or on the whole-target `unattributable_target` record (an attributable entry whose kind or egress no longer matches the target) |
@@ -873,7 +883,9 @@ The WARN NAMES one acting decision, chosen by two rules in order:
    stands for the whole request, and what an operator needs from it is the worst
    thing that happened: a request that rewrote a cache prefix AND an envelope
    field is a prefix-impacting event, whatever else it did.
-2. **Among equal impact, the FIRST planned wins** -- which matches the DEBUG
+2. **Among equal impact, a `field_preflight_lossy_drop` wins**, so the line
+   names the lost choice when another field was dropped beside it.
+3. **Among the rest, the FIRST planned wins** -- which matches the DEBUG
    order above. So after reading a WARN, scanning the DEBUG lines for the
    `state_key` it named lands on the decision it meant, rather than on an
    earlier equal-impact one the WARN skipped. Equal-impact ties are ordinary: a
@@ -898,6 +910,7 @@ the whole information content of a fail-open:
 | `reason` | Meaning |
 |---|---|
 | `field_preflight_drop` | ACTED: the mapped field was dropped from the per-target request before dispatch |
+| `field_preflight_lossy_drop` | ACTED: the same drop, of `parallel_tool_calls` from a client that asked for one tool call at a time. The provider was not told, so the reply may hold several calls |
 | `field_preflight_rewrite` | ACTED: the mapped field was rewritten to the verdict's stored value (a member of the row's closed accepted set) before dispatch. A rewrite verdict is never canaried: it re-verifies through decay |
 | `field_preflight_ceiling` | ACTED: the request's token limit was above the verdict's stored ceiling and was lowered to it before dispatch. A ceiling never raises a limit, and a ceiling verdict is never canaried: it re-verifies through decay, and the next rejection after it lapses re-learns the limit |
 | `no_grounded_field` | The request carries no closed-table field in the target lane's view. A Bedrock Mantle sub-lane's view holds only rows grounded by a refusal captured on that sub-lane, so a Mantle target reports this for a request carrying none of them |
@@ -989,7 +1002,7 @@ consume the slots real traffic needs.
 | Field | Meaning |
 |---|---|
 | `rc_field_repair_attempted_total` | Same counter as the repair WARN section above |
-| `rc_field_repair_lossy_total` | Same counter as the repair WARN section above: the subset of attempted repairs whose repaired request carries something other than what the client sent (a value-refused drop, a rewrite to a lower or higher value, or a lowered client token limit), by the same rule as the `repaired_lossy` wire-check outcome. Rising with the attempted count while `rc_field_verdicts_learned_total` stays flat is a lane refusing a value, not a fault |
+| `rc_field_repair_lossy_total` | Same counter as the repair WARN section above: the subset of attempted repairs whose repaired request carries something other than what the client sent (a value-refused drop, a drop of a client's request for one tool call at a time, a rewrite to a lower or higher value, or a lowered client token limit), by the same rule as the `repaired_lossy` wire-check outcome. Rising with the attempted count while `rc_field_verdicts_learned_total` stays flat is a lane refusing a value, not a fault |
 | `rc_field_repair_lossy_lanes_total` | Count of lanes the lossy map HAS, before the render ceiling: at most 256 named lanes plus `other` when it has counted anything |
 | `rc_field_repair_lossy_lanes_omitted` | Lane rows the render ceiling dropped; non-zero says the map field is a SUBSET |
 | `rc_field_repair_lossy_by_lane` | The lossy map rows that fit, one `{ lane, lossy }` per lane in lane-key order then `other`: `lane` is the sanitized learned lane or the overflow token `other`, `lossy` its share of `rc_field_repair_lossy_total`. Capped at the same 32-row code constant as the verdict rows |
@@ -998,6 +1011,7 @@ consume the slots real traffic needs.
 | `rc_field_outstanding_unconfirmed_total` | CURRENT: requests riding on a verdict no canary has re-confirmed yet, summed over every resident identity. Rises and falls -- exposure that MIGHT later be disproved |
 | `rc_field_disproved_requests_total` | LIFETIME: requests that applied a repair a canary later DISPROVED. Monotonic, never falls (including across a clear or reload), and counts requests AFFECTED rather than canary attempts -- one disproof of a verdict that repaired forty requests charges forty |
 | `rc_field_preflight_actions_total` | ADOPTED ROW REWRITES: one per closed-table row whose transform was applied before dispatch, NOT one per request. A request carrying rows of two classes rewrites two surfaces and exposes two identities, so it counts two. Read alongside the per-REQUEST WARN below, whose unit is deliberately the other one -- this counter measures exposure, that line reports an event. The count that answers "is pre-flight acting at all", which no log level can. Rising here while `rc_field_repair_attempted_total` stays flat is the feature working: the upstream no longer sees the field, so the reactive arm has nothing to repair |
+| `rc_field_preflight_lossy_drops_total` | The subset of `rc_field_preflight_actions_total` that left out a client's request for one tool call at a time (`field_preflight_lossy_drop`). Pre-flight rewrites and lowered token limits are NOT included, though they also change what the client asked for. A request whose choice was refused and repaired counts under `rc_field_repair_lossy_total` instead, never under both |
 | `rc_parser_unlocalized_total` | Upstream rejections eligible to name a field whose envelope the parser located NO field path in -- the am-I-flying-blind metric, modeled on `rc_bedrock_validation_unmatched_total`. A rejection whose located path has no repair row is NOT counted here; it counts in `rc_field_named_no_row_total`. Also counts every rejection laid to a defective tool-call transcript, whatever path it names, since no field verdict may be drawn from one. Both kinds count only on lanes that learn: a rejection on a target that dispatches on a forwarded credential, or while `[capability] enabled = false`, counts on neither, so the ratio's denominator is the learning lanes' rejections, not all traffic. Expected NON-ZERO on real traffic even when everything is healthy, since most caller-shaped 4xxs are not field rejections; the signal is its RATIO against the learned and repaired counts, which is why it is reported beside them. Deduped once per request per target |
 | `rc_field_named_no_row_total` | Upstream rejections eligible to name a field whose located path the lane's repair table resolved no row for: the parser saw the field and routectl has no repair for it, so this is not parser blindness. Resolved as the repair's own candidate selection would be without the sent effort level, so a located effort-level path, or one ending in an array index, counts here too. Never counted for the same rejection as `rc_parser_unlocalized_total`. Deduped once per request per target |
 | `rc_field_chain_steps_committed_total` | Chained field-repair steps settled as PROVEN: the repaired retry succeeded, or was refused for a different field the sent body carried. One per step, on walks that can settle (a non-settling token count is not counted). Not `rc_field_verdicts_learned_total`: a proven step whose repair teaches nothing (a refused value repaired by a drop) is committed here and persists no verdict. Neither claims durability; a failed durable write shows on the doctor panel's `capability_writes` |

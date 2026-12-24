@@ -935,6 +935,7 @@ fn thinking_step(path: &str) -> RepairStep<'static> {
         kind: super::RejectionKind::InvalidValue,
         tier: SignalTier::SelfIdentifying,
         fill_clamped: false,
+        loses_choice: false,
         handle: None,
         reject_status: 400,
         mintable: true,

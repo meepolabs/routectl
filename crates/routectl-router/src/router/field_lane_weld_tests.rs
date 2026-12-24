@@ -205,7 +205,14 @@ fn repair_applied(
 ) -> RepairCheck {
     let Some(rejected) = super::super::class_observe::upstream_facts(err)
         .status
-        .and_then(|status| rejected_wire_path(kind, status, err.parsed_body()))
+        .and_then(|status| {
+            rejected_wire_path(
+                kind,
+                crate::router::field_repair::direct_egress(kind),
+                status,
+                err.parsed_body(),
+            )
+        })
     else {
         return RepairCheck::NotApplied;
     };
@@ -768,7 +775,14 @@ fn a_tagged_row_is_welded_through_its_union_tag() {
         .expect("premise: the direct lane names the display row");
     let located = super::super::class_observe::upstream_facts(&err)
         .status
-        .and_then(|status| rejected_wire_path("anthropic-api", status, err.parsed_body()))
+        .and_then(|status| {
+            rejected_wire_path(
+                "anthropic-api",
+                crate::router::field_repair::direct_egress("anthropic-api"),
+                status,
+                err.parsed_body(),
+            )
+        })
         .expect("premise: the refusal names a wire path");
     assert_eq!(row.path, "thinking.enabled.display", "premise: the row");
     assert_eq!(
@@ -833,7 +847,14 @@ fn a_tag_value_row_is_welded_through_its_tag_field() {
     assert_eq!(row.path, "thinking.type.disabled", "premise: the row");
     let located = super::super::class_observe::upstream_facts(&err)
         .status
-        .and_then(|status| rejected_wire_path("anthropic-api", status, err.parsed_body()))
+        .and_then(|status| {
+            rejected_wire_path(
+                "anthropic-api",
+                crate::router::field_repair::direct_egress("anthropic-api"),
+                status,
+                err.parsed_body(),
+            )
+        })
         .expect("premise: the refusal names a wire path");
     assert_eq!(
         located.locator.segments().collect::<Vec<_>>(),

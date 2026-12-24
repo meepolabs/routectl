@@ -578,19 +578,18 @@ impl Router {
         key: &FieldVerdictKey,
         lane: &crate::router::field_repair::AttributableLane<'_>,
     ) -> bool {
-        let table = self.field_repair_table();
+        let table = self
+            .field_repair_table()
+            .for_lane(lane.provider_kind, Some(lane.egress));
         crate::router::field_repair::carried_member_path_of_capability_key(
             table,
             key.capability_key(),
         )
         .is_some()
-            || table
-                .for_lane(lane.provider_kind, Some(lane.egress))
-                .lane_rows()
-                .any(|row| {
-                    crate::field_capability::field_capability_key(row.path).as_deref()
-                        == Some(key.capability_key())
-                })
+            || table.lane_rows().any(|row| {
+                crate::field_capability::field_capability_key(row.path).as_deref()
+                    == Some(key.capability_key())
+            })
     }
 
     /// Whether an operator `[capability.overrides]` cell forces this capability

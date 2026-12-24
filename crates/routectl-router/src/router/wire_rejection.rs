@@ -102,6 +102,7 @@ impl Router {
             .filter(|status| REJECTION_STATUSES.contains(status))?;
         let rejected = rejected_wire_path(
             target.provider_kind.unwrap_or_default(),
+            target.egress_kind,
             status,
             err.parsed_body(),
         );
@@ -172,6 +173,7 @@ impl Router {
             .filter(|status| REJECTION_STATUSES.contains(status))?;
         let rejected = rejected_wire_path(
             target.provider_kind.unwrap_or_default(),
+            target.egress_kind,
             status,
             err.parsed_body(),
         );

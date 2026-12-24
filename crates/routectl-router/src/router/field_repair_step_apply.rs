@@ -51,6 +51,8 @@ pub(super) struct MutatedCandidate<'a> {
     /// Whether the applied ceiling lowered routectl's fill rather than a
     /// client value.
     pub(super) fill_clamped: bool,
+    /// Whether the applied drop took a choice of the client's off the wire.
+    pub(super) loses_choice: bool,
 }
 
 impl<'a> FieldRepairPlan<'a> {
@@ -117,6 +119,7 @@ impl<'a> FieldRepairPlan<'a> {
             repair,
             claim,
             fill_clamped,
+            loses_choice,
         } = mutated;
         let row = self.candidates[idx].row;
         let mintable = repair.mintable && !matches!(claim, Claim::Unheld);
@@ -142,6 +145,7 @@ impl<'a> FieldRepairPlan<'a> {
             kind: repair.kind,
             tier: repair.tier,
             fill_clamped,
+            loses_choice,
             handle: None,
             reject_status,
             mintable,

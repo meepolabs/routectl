@@ -34,6 +34,9 @@ const NON_RANKED_ROWS: &[&str] = &[
     "max_tokens",
 ];
 
+/// The grounded rows only the direct Chat egress carries.
+const DIRECT_CHAT_ROWS: &[&str] = &["parallel_tool_calls"];
+
 /// The grounded effort-level rows.
 const RANKED_ROWS: &[&str] = &[
     "output_config.effort.minimal",
@@ -65,6 +68,11 @@ fn set(paths: &[&'static str]) -> BTreeSet<&'static str> {
 #[test]
 fn each_direct_egress_carries_its_kinds_literal_row_set() {
     let all: BTreeSet<&str> = NON_RANKED_ROWS.iter().chain(RANKED_ROWS).copied().collect();
+    let direct_chat: BTreeSet<&str> = NON_RANKED_ROWS
+        .iter()
+        .chain(DIRECT_CHAT_ROWS)
+        .copied()
+        .collect();
     let cases = [
         (
             "anthropic-api",
@@ -88,7 +96,7 @@ fn each_direct_egress_carries_its_kinds_literal_row_set() {
             "openai-compat",
             OPENAI_COMPAT,
             EgressKind::OpenaiCompat,
-            set(NON_RANKED_ROWS),
+            direct_chat,
         ),
         (
             "openai-responses",
@@ -100,7 +108,7 @@ fn each_direct_egress_carries_its_kinds_literal_row_set() {
 
     assert_eq!(
         FieldRepairTable::grounded_only().rows().len(),
-        NON_RANKED_ROWS.len() + RANKED_ROWS.len(),
+        NON_RANKED_ROWS.len() + RANKED_ROWS.len() + DIRECT_CHAT_ROWS.len(),
         "premise: the literal sets name every grounded row",
     );
     for (name, kind, egress, expected) in cases {
