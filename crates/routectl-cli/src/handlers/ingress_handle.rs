@@ -39,6 +39,7 @@ use crate::handlers::stream_evidence_settle::{StreamEvidenceSettler, StreamEvide
 use crate::handlers::usage_capture::{
     StreamStage, UsageCapture, build_usage_draft, outcome_for_dispatch_err,
 };
+use crate::ingress::shown_choice::only_shown_choice;
 use crate::ingress::{
     ErrorEnvelopeShape, IngressAdapter, IngressStreamState, RenderContext, SseEvent,
     StreamRequestContext,
@@ -1009,6 +1010,9 @@ async fn drive_stream<A: IngressAdapter>(
     turn: StreamTurn,
     mut state: Box<dyn IngressStreamState>,
 ) {
+    if adapter.holds_one_answer() {
+        upstream = only_shown_choice(upstream);
+    }
     let ClientSink {
         tx,
         check: mut client_check,

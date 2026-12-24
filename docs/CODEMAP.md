@@ -9053,6 +9053,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   dialect keeps only its own VOCABULARY and delegates the tail here.
   `derive_missing_session_key` fills a keyless request's key from
   `conversation_key` at arrival and sets `inbound_session_key_derived`
+- `src/ingress/shown_choice.rs` -- `only_shown_choice`: wraps the upstream
+  chunk stream in `drive_stream` for a dialect whose reply holds one answer
+  (`IngressAdapter::holds_one_answer`): choice 0 once it has content, else
+  the lowest index with content once choice 0 finishes empty or the stream
+  ends. `has_content` mirrors the router's `is_content_bearing`
 - `src/ingress/shown_opening.rs` -- `ShownOpening`: an in-flight attempt's
   first-event `OpeningUsage` read from a router `AttemptOpening` slot
   (`snapshot`), carried on `StreamRequestContext::early_opening` for the

@@ -39,7 +39,7 @@ const FALLBACK_TEXT: &str = "fallback answer";
 
 // --- the scripted upstreams ---------------------------------------------------
 
-fn on_choice(index: u32, delta: ChunkDelta) -> ChatChunk {
+pub(super) fn on_choice(index: u32, delta: ChunkDelta) -> ChatChunk {
     ChatChunk {
         choices: vec![ChunkChoice {
             index,
@@ -51,14 +51,14 @@ fn on_choice(index: u32, delta: ChunkDelta) -> ChatChunk {
     }
 }
 
-fn text_delta(text: &str) -> ChunkDelta {
+pub(super) fn text_delta(text: &str) -> ChunkDelta {
     ChunkDelta {
         content: Some(text.into()),
         ..ChunkDelta::default()
     }
 }
 
-fn refusal_delta(text: &str) -> ChunkDelta {
+pub(super) fn refusal_delta(text: &str) -> ChunkDelta {
     ChunkDelta {
         refusal: Some(text.into()),
         ..ChunkDelta::default()
@@ -139,7 +139,7 @@ fn usage() -> Option<UsageDelta> {
     })
 }
 
-fn usage_chunk() -> ChatChunk {
+pub(super) fn usage_chunk() -> ChatChunk {
     ChatChunk {
         usage: usage(),
         ..ChatChunk::default()
@@ -213,23 +213,23 @@ impl Provider for Scripted {
 
 // --- one exchange -------------------------------------------------------------
 
-type Figures = (Option<String>, Option<i64>, Option<i64>);
+pub(super) type Figures = (Option<String>, Option<i64>, Option<i64>);
 
 /// What two requests in a row left behind on a two-target chain whose
 /// breakers open on one failure.
-struct Exchange {
+pub(super) struct Exchange {
     /// The first reply.
-    body: Vec<u8>,
+    pub(super) body: Vec<u8>,
     /// `(model, outcome, fallback_count)` of each ledger row.
-    recorded: Vec<(String, String, i64)>,
+    pub(super) recorded: Vec<(String, String, i64)>,
     /// Finish reason, input and output tokens of the first ledger row.
-    figures: Figures,
+    pub(super) figures: Figures,
     /// Calls the first target received: one means its breaker opened.
-    primary_calls: usize,
-    fallback_calls: usize,
+    pub(super) primary_calls: usize,
+    pub(super) fallback_calls: usize,
 }
 
-async fn exchange(client: Ingress, chunks: Vec<ChatChunk>, fails: bool) -> Exchange {
+pub(super) async fn exchange(client: Ingress, chunks: Vec<ChatChunk>, fails: bool) -> Exchange {
     let tmp = TempDir::new().expect("tempdir");
     let primary = Scripted::new(chunks, fails);
     let fallback = Scripted::new(vec![text(FALLBACK_TEXT), finish("stop")], false);
@@ -302,7 +302,7 @@ async fn exchange(client: Ingress, chunks: Vec<ChatChunk>, fails: bool) -> Excha
 }
 
 /// The text a stream client is shown, refusal text included.
-fn shown(client: Ingress, body: &[u8]) -> String {
+pub(super) fn shown(client: Ingress, body: &[u8]) -> String {
     event_payloads(body)
         .iter()
         .filter_map(|event| match client {
@@ -669,7 +669,7 @@ async fn an_upstream_error_after_refusal_text_keeps_the_error_ending() {
 /// A Chat client gets refusal text as `delta.refusal` on the choice that
 /// refused, with every finish reason as the upstream sent it, and no
 /// `refusal` member on any other delta. The clients whose format has one
-/// reply read only a chunk's first choice.
+/// reply are shown choice 0.
 #[tokio::test]
 async fn refusal_text_stays_on_the_choice_that_refused() {
     // Arrange

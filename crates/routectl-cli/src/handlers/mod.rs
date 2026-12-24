@@ -61,6 +61,9 @@ mod reply_content_e2e_tests;
 #[path = "reply_lane_content_e2e_tests.rs"]
 mod reply_lane_content_e2e_tests;
 #[cfg(test)]
+#[path = "stream_choices_e2e_tests.rs"]
+mod stream_choices_e2e_tests;
+#[cfg(test)]
 #[path = "stream_tool_identity_slot_tests.rs"]
 mod stream_tool_identity_slot_tests;
 #[cfg(test)]

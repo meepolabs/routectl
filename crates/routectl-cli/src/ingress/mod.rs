@@ -35,6 +35,7 @@ pub mod openai_responses;
 mod openai_tool_identity;
 mod response_edits;
 pub mod session_key;
+pub(crate) mod shown_choice;
 mod shown_opening;
 
 pub use conversation_key::ConversationKeySalt;
@@ -990,6 +991,12 @@ pub trait IngressAdapter: Send + Sync {
     /// ingress refuses is counted under. NO default impl, like
     /// [`Self::error_envelope_shape`].
     fn dialect(&self) -> IngressDialect;
+
+    /// Whether a reply in this dialect holds one answer, so a stream of
+    /// several choices is reduced to one before it is rendered.
+    fn holds_one_answer(&self) -> bool {
+        self.dialect() != IngressDialect::Chat
+    }
 
     /// Wire shape this ingress uses to render error envelopes. The
     /// generic ingress driver (`handlers::ingress_handle`) branches on
