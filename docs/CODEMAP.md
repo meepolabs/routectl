@@ -258,7 +258,10 @@ license.
   `ToolDef::Other(Value)`; the `ToolDef` deserializer lifts an OpenAI Chat
   function into `Custom`, keeping its unmodeled members (`ChatFunctionForm`,
   `chat_function_value`); `from_responses_function` lifts a flat Responses
-  function, and `responses_namespace_members` reads a namespace container
+  function, and `responses_namespace_members` reads a namespace container;
+  `is_chat_freeform_tool` recognizes a Chat freeform tool (kept in `Other`),
+  and `freeform_choice` gives the tool choice an egress that leaves such a
+  tool out reads, so a choice naming it is left out too
 - `src/tool_pairing.rs` -- `validate_tool_pairing`: pure, read-only check
   that every tool call has exactly one result (keyed on correlation id across
   `tool_calls`, typed / passthrough tool parts, and `tool_call_id`;
@@ -749,7 +752,9 @@ license.
   `bedrock`; arguments parsed to a `Value`, `{"_arguments": ...}` fallback)
   for the bedrock-converse egress, and `string_arguments_tool_calls` (cfg
   `openai-responses`; arguments kept as a string) for the openai-responses
-  egress (the anthropic-api egress keeps its own inline parse)
+  egress (the anthropic-api egress keeps its own inline parse);
+  `refuse_past_freeform_calls` refuses, for every egress but openai-compat, a
+  request whose history holds a freeform call
 - `src/operator_extras.rs` -- `operator_value` / `retained_operator_value`
   (the operator's own `payload_extras` value of a top-level key, cut to what
   the merged extras still carry), `client_value_differs` and
@@ -930,7 +935,8 @@ license.
   client's function tool reaches every egress in that egress's own function
   shape, its unmodeled members reach only the openai-compat wire (declared
   and counted once elsewhere, any provenance), and the chat->compat lane
-  leaves no undeclared tools difference
+  leaves no undeclared tools difference; a freeform tool, and a choice naming
+  it, reach no translating body
 - `src/anthropic_reply_order_tests.rs` -- a Messages reply's thinking blocks and
   tool calls keep their order, whole and streamed, on anthropic-api and Bedrock
   Invoke; a streamed stop sequence is reported only when it ended the turn
@@ -1241,7 +1247,8 @@ license.
 - `src/openai_compat/carriers.rs` -- merges message and content-part
   carriers back onto the serialized `messages` when the request speaks the
   Chat dialect (`forwards_unknowns`); typed, managed and dialect-written
-  names reserved
+  names reserved; `withhold_unsent_tool_members` counts and declares the tool
+  members the Chat function shape has no slot for
 - `src/openai_compat/dialect.rs` -- public `ReasoningDialect` enum +
   format-tag accessors
 - `src/openai_compat/request.rs` -- `normalize`, `select_client_extras`,
@@ -1344,7 +1351,8 @@ license.
   `reasoning_details`
 - `src/openai_compat/wire_lift/tools.rs` -- canonical `ToolDef::Custom` ->
   `{type:"function",function:{...}}` wire shape (a Chat client's own tool
-  value sent back when its carried members may ride); `ToolDef::Other`
+  value sent back when its carried members may ride); a Chat freeform tool
+  sent as written for a Chat or library request; any other `ToolDef::Other`
   dropped and counted
 - `src/openai_compat/wire_lift/tool_use.rs` -- assistant `tool_use` content
   blocks -> top-level `tool_calls` array
@@ -4904,7 +4912,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   bare `computer` type as `computer_use`; `computer_toolset` keeps its own key)
   so `[capability.overrides.<spec>].unsupported` can match capability-class
   regardless of vendor versioning; the learn side's tool-type and openai-param
-  paths in `capability_matcher.rs` key through the same function; `ToolDef::Custom` (user-defined tools) does not contribute
+  paths in `capability_matcher.rs` key through the same function; `ToolDef::Custom` (user-defined tools) and a Chat
+  freeform tool do not contribute
   tool-type keys. ALSO emits the request-derived `structured_output` key
   (appended after tool-type keys) when the request needs constrained decoding
   -- decided by routectl-core's `capability::requests_structured_output`, the
@@ -7367,6 +7376,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/reply_lane_content_e2e_tests.rs` -- the reply shapes only some
   upstream dialects have, as clients receive them: several signed thinking
   blocks, stop sequences, interleaved items, incomplete and in-band error endings
+- `src/handlers/past_freeform_call_e2e_tests.rs` -- a past Chat freeform call
+  reaches a Chat target as written; every other target refuses the request
+  before dialing, alone, in a fallback walk and for a token count
 - `src/handlers/stream_refusal_delivery_tests.rs` -- what Chat, Messages and
   Responses clients receive, streamed and whole, when an openai-responses
   upstream refuses, with the ledger outcome and the fallback walk

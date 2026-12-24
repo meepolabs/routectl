@@ -550,7 +550,7 @@ impl ForeignDialectExtraTally {
         self.keys.iter().any(|k| k == key)
     }
 
-    /// Whether this request withheld any foreign-dialect client extra.
+    /// Whether this request withheld any client extra or tool member.
     pub const fn dropped(&self) -> bool {
         !self.keys.is_empty()
     }

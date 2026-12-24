@@ -1109,11 +1109,14 @@ routectl does not model: on a message, a content part, a custom tool or a
 system block, and on a Responses `function_call` or `reasoning` input
 item. For a client of the egress's own dialect (or a library caller)
 they are forwarded on the node they came on, beside the typed members,
-which win on a name clash. One exception: `openai-compat` sends a custom
-tool in the Anthropic form (`name` at the top level) as a Chat function,
-so that tool's unmodeled members (a `custom` body beside the `name`
-included) and its `defer_loading` are dropped whoever sent them, and
-count as below. Every other egress has no slot for them: on
+which win on a name clash. Tools have two exceptions. `openai-compat`
+sends a custom tool in the Anthropic form (`name` at the top level) as a
+Chat function, so that tool's unmodeled members (a `custom` body beside
+the `name` included) and its `defer_loading` are dropped whoever sent
+them, and count as below. Bedrock Converse and `gemini` leave out the
+unmodeled members of a library caller's tool, without a count.
+
+Every other egress has no slot for them: on
 `anthropic-api`, Bedrock Invoke, Bedrock Converse, `openai-compat`,
 `openai-responses` and `gemini` they are dropped, and a request that
 dropped any counts once as `foreign_dialect_extra` on that lane (on

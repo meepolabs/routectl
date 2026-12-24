@@ -27,9 +27,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **A Chat client's freeform tool reaches a Chat upstream.** A request to `/v1/chat/completions` that declared
   `{"type": "custom", "custom": {"name": ...}}` used to be refused with a 400 (``missing field `name` ``). An
   `openai-compat` provider now receives the tool as the client wrote it, in its place among the other tools
-  (a `cache_control` marker aside). No other provider kind has an equivalent, so there the tool is left out and
-  counted as a translation drop, and the request goes on without it. Each logs a WARN, except `openai-responses`
-  on Bedrock Mantle, which logs at DEBUG.
+  (a `cache_control` marker aside). routectl does not translate it to any other format, so every other provider
+  kind leaves the tool out and counts it as a translation drop, and the request goes on without it. Each logs a
+  WARN, except `openai-responses` on Bedrock Mantle, which logs at DEBUG.
   - A `tool_choice` naming a left-out freeform tool, in any of the usual spellings, is not sent either.
     `openai-responses` and `bedrock-converse` leave it out with a WARN. `anthropic-api` and `bedrock-invoke` send
     `auto` instead, or nothing when no tool is left, with a WARN. `gemini` lets the model choose, with a WARN
@@ -46,13 +46,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **A request whose history holds a Chat freeform tool call is refused by every provider kind but
   `openai-compat`.** A past `{"type": "custom", "custom": {"name": ..., "input": ...}}` call used to reach the other
   kinds without its name and input, or not at all, when the request did not declare the tool; a request that did got
-  the 400 above. No other format is known to take one, so such a target now refuses the request before sending
-  anything, and a completion or stream goes on to the next target in the alias's chain. A past call typed `custom`
-  that holds neither a `custom` body nor a named function is refused the same way. If no target serves the request,
-  the client can get a 400 that says a past freeform tool call cannot be sent in this provider's format, or the
-  error another target answered with. **If
-  you relied on such a conversation continuing on another provider kind, keep it on an `openai-compat` target.**
-  Function calls are unchanged.
+  the 400 above. routectl does not translate one to any other format, so such a target now refuses the request
+  before sending anything, and a completion or stream goes on to the next target in the alias's chain. A past call
+  typed `custom` that holds neither a `custom` body nor a named function is refused the same way. If no target
+  serves the request, the client can get a 400 that says a past freeform tool call cannot be sent in this
+  provider's format, or the error another target answered with. **If you relied on such a conversation continuing
+  on another provider kind, keep it on an `openai-compat` target.** Function calls are unchanged.
 - **The usage database moves to schema 24, and its upgrade is safer.** Schema 24 changes only an index, so that
   one index serves the usage reports split by credential source; no column, row or answer changes.
   - Stop every other routectl that uses the database before the first start. While another process has it
