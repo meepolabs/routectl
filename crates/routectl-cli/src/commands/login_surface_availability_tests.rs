@@ -151,6 +151,29 @@ fn an_alias_chain_reaching_the_model_counts_as_reachable() {
 }
 
 #[test]
+fn any_alias_leading_to_the_model_counts_as_reachable() {
+    for (case, aliases) in [
+        ("an alias other than default", "fast = \"opus\"\n"),
+        ("a glob key", "\"claude-*\" = \"opus\"\n"),
+        (
+            "two nested aliases",
+            "default = \"mid\"\nmid = \"inner\"\ninner = \"opus\"\n",
+        ),
+    ] {
+        let config = pooled(&format!(
+            "[models.opus]\n\
+             provider = \"anthropic\"\n\
+             upstream = \"claude-opus-4-8\"\n\
+             [aliases]\n{aliases}"
+        ));
+
+        let gap = availability_gap(&config, "anthropic-default", Some("anthropic"));
+
+        assert!(gap.is_none(), "{case}: {gap:?}");
+    }
+}
+
+#[test]
 fn an_alias_reaching_only_an_unrelated_model_is_not_reachability() {
     // Arrange: an alias exists, but it names a model on another provider.
     let config = pooled(

@@ -280,3 +280,68 @@ async fn build_router_from_config_rejects_a_non_anthropic_model_on_the_invoke_la
     assert!(message.contains("invoke"), "{message}");
     assert!(message.contains("converse"), "{message}");
 }
+
+/// Models `bad` and `shadowed` sit on a provider whose credential does not
+/// resolve, `good` on one that builds; `aliases` is the `[aliases]` body.
+fn partly_unbuildable_config(aliases: &str) -> (Config, tempfile::TempDir) {
+    let key = routectl_testkit::secret_file_ref("test-key");
+    let mut config: Config = toml::from_str(&format!(
+        "[providers.healthy]\n\
+         format = \"openai-chat\"\n\
+         base_url = \"http://127.0.0.1:1/v1\"\n\
+         credential = \"{key}\"\n\
+         auth = \"bearer\"\n\
+         [providers.broken]\n\
+         format = \"openai-chat\"\n\
+         base_url = \"http://127.0.0.1:1/v1\"\n\
+         credential = \"env://ROUTECTL_TEST_ABSENT\"\n\
+         auth = \"bearer\"\n\
+         [models.good]\nprovider = \"healthy\"\nupstream = \"m\"\n\
+         [models.bad]\nprovider = \"broken\"\nupstream = \"m\"\n\
+         [models.shadowed]\nprovider = \"broken\"\nupstream = \"m\"\n\
+         [aliases]\n{aliases}"
+    ))
+    .expect("config must parse");
+    let usage_dir = isolate_usage_db(&mut config);
+    (config, usage_dir)
+}
+
+#[tokio::test]
+async fn an_unbuildable_model_behind_any_alias_fails_the_router_build() {
+    for (case, aliases, route) in [
+        (
+            "reached only through two nested aliases",
+            "outer = \"mid\"\nmid = \"inner\"\ninner = \"bad\"\n",
+            "alias `inner` -> model `bad`",
+        ),
+        (
+            "an alias no other alias names, beside a healthy default",
+            "default = \"good\"\nlonely = \"bad\"\n",
+            "alias `lonely` -> model `bad`",
+        ),
+    ] {
+        let (config, _usage_dir) = partly_unbuildable_config(aliases);
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+
+        // `Router` is not `Debug`, so match rather than `expect_err`.
+        let err = match build_router_from_config(Arc::new(config), secrets).await {
+            Ok(_) => panic!("{case}: the router build must fail"),
+            Err(e) => e,
+        };
+
+        let Error::Config(message) = &err else {
+            panic!("{case}: expected a config error, got: {err:?}");
+        };
+        assert!(message.contains(route), "{case}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn an_unbuildable_model_replaced_by_an_alias_of_its_name_does_not_fail_the_build() {
+    let (config, _usage_dir) = partly_unbuildable_config("shadowed = \"good\"\n");
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+
+    if let Err(e) = build_router_from_config(Arc::new(config), secrets).await {
+        panic!("no route reaches the unbuildable model: {e:?}");
+    }
+}

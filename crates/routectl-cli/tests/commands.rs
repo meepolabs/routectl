@@ -376,6 +376,99 @@ async fn test_command_propagates_upstream_error() {
     }
 }
 
+/// [`config_with`] plus model `bad` on a provider whose credential does not
+/// resolve, with `aliases` as the whole alias table.
+fn config_with_unbuildable_model(server_url: &str, aliases: &[(&str, &str)]) -> Config {
+    let mut config = config_with(server_url);
+    config.providers.insert(
+        "broken".into(),
+        ProviderEntry::openai_compat("http://127.0.0.1:1/v1", "env://ROUTECTL_TEST_ABSENT"),
+    );
+    config
+        .models
+        .insert("bad".into(), ModelEntry::new("broken", "gpt-4o"));
+    config.aliases = aliases
+        .iter()
+        .map(|(key, target)| ((*key).to_string(), AliasValue::Single((*target).into())))
+        .collect();
+    config
+}
+
+/// An upstream answering every chat completion.
+async fn answering_upstream() -> MockServer {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 1700000000,
+            "model": "gpt-4o-mini",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop"
+            }]
+        })))
+        .mount(&mock)
+        .await;
+    mock
+}
+
+/// The healthy `default` would answer in the target's place, so a refusal
+/// here is what tells the operator which model is broken.
+#[tokio::test]
+#[serial_test::serial]
+async fn test_command_refuses_a_target_whose_model_cannot_build_instead_of_using_default() {
+    for (case, target) in [("alias", "broken-alias"), ("model nickname", "bad")] {
+        let mock = answering_upstream().await;
+        let config = config_with_unbuildable_model(
+            &mock.uri(),
+            &[("broken-alias", "bad"), ("default", "fast-mini")],
+        );
+
+        let err = commands::test::run(config, target, "Hi.")
+            .await
+            .expect_err(case);
+
+        let routectl_core::Error::Config(message) = &err else {
+            panic!("{case}: expected a config error, got: {err:?}");
+        };
+        assert!(
+            message.contains(&format!("target `{target}`")) && message.contains("- bad:"),
+            "{case}: {message}"
+        );
+        let requests = mock.received_requests().await.expect("recording is on");
+        assert!(requests.is_empty(), "{case}: nothing may be sent");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn test_command_runs_a_target_that_does_not_reach_the_unbuildable_model() {
+    for (case, target, aliases) in [
+        (
+            "only another alias names it",
+            "fast",
+            [("fast", "fast-mini"), ("other", "bad")].as_slice(),
+        ),
+        (
+            "the target is an alias of its name",
+            "bad",
+            [("bad", "fast-mini")].as_slice(),
+        ),
+    ] {
+        let mock = answering_upstream().await;
+        let config = config_with_unbuildable_model(&mock.uri(), aliases);
+
+        let result = commands::test::run(config, target, "Hi.").await;
+
+        assert!(result.is_ok(), "{case}: {result:?}");
+        let requests = mock.received_requests().await.expect("recording is on");
+        assert_eq!(requests.len(), 1, "{case}");
+    }
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn test_command_resolves_oauth_ref_when_logged_in() {
