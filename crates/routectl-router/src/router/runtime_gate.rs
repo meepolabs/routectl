@@ -699,12 +699,6 @@ impl LearnedProbeGuard {
         taken
     }
 
-    /// Drop the held admission for `feature` without settling it: its entry is
-    /// already gone, and the claim went with it.
-    pub(super) fn discharge(&mut self, feature: &str) {
-        self.probes.retain(|probe| probe.feature != feature);
-    }
-
     /// The dispatch hit the same capability rejection for one held probe:
     /// refresh that entry with capped backoff and drop it from the held set.
     /// Returns `true` when a held probe matched.

@@ -78,9 +78,8 @@ impl Router {
         for admission in probe_guard.take_unreported_beta_admissions(&repaired_keys) {
             self.record_accepted_beta(&admission, req, meta);
         }
-        // A model restriction still held here was not cleared by the walk, whose
-        // clear checks the login and writes no ledger row; the guard's drop
-        // releases it.
+        // A model restriction is cleared by the walk instead, under its login
+        // check and with no ledger row; the guard's drop releases the claim.
         meta.cleared_capabilities.extend(
             probe_guard.settle_success_except(|key| key == MODEL_ACCESS || untranslated.names(key)),
         );

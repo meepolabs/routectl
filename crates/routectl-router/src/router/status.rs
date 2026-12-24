@@ -780,7 +780,7 @@ mod login_label_tests;
 
 #[cfg(test)]
 #[path = "account_readings_tests.rs"]
-mod account_readings_tests;
+pub(super) mod account_readings_tests;
 
 #[cfg(test)]
 #[path = "account_identity_tests.rs"]

@@ -31,7 +31,7 @@ use super::beta_report_learn::install_beta_assembly;
 use super::cache_plan::{AutoCacheRequestPlan, apply_auto_cache_placement, cache_target_gates};
 use super::capability_learn::LearnDedupeKey;
 use super::capability_observe::{UntranslatedCapabilities, install_translation_report};
-use super::chain_error::{ChainError, Returned, refusal_name};
+use super::chain_error::{ChainError, Returned, Verdict, refusal_name};
 use super::class_observe::{DispatchSurface, upstream_facts};
 use super::credential_park::{
     CREDENTIAL_PARKED_GATE_KIND, CREDENTIAL_UNUSABLE_GATE_KIND, log_gate_refusal,
@@ -875,6 +875,13 @@ impl Router {
                             target,
                             &attempt_req,
                         );
+                        // Defensive ordering: read from the body, so before a
+                        // repair or the body-free swap takes it.
+                        let account_refused_model = self.is_model_refusal(target, &e);
+                        let verdict = Verdict {
+                            class: &cf.class,
+                            account_refused_model,
+                        };
                         let assembly = beta_assembly.take();
                         let rejection = Rejection {
                             err: &e,
@@ -895,8 +902,7 @@ impl Router {
                             // (CircuitOpen / RPM), the refusal cannot displace
                             // the real upstream rejection.
                             if A::SURFACE.holds_recovered_errors() {
-                                chain_err
-                                    .hold_recovered(last_err_body_free.unwrap_or(e), &cf.class);
+                                chain_err.hold_recovered(last_err_body_free.unwrap_or(e), verdict);
                             }
                             continue;
                         }
@@ -906,7 +912,6 @@ impl Router {
                         let native_capability_typed = target
                             .provider_kind
                             .is_some_and(|kind| names_requested_capability(kind, &e, &cf));
-                        let account_refused_model = self.is_model_refusal(target, &e);
                         if let Some(body_free) =
                             replay_rejection_body_free(&e, &cf.class, provider_name)
                         {
@@ -1002,7 +1007,7 @@ impl Router {
                             // Record the genuine upstream error before
                             // re-gating, so a gate refusal on the retry cannot
                             // replace it.
-                            chain_err.record(e, &cf.class);
+                            chain_err.record(e, verdict);
                             if let Some(floor) = sleep_floor {
                                 backoff = backoff.max(floor);
                             }
@@ -1018,9 +1023,9 @@ impl Router {
                             target,
                             has_next(walk),
                             &e,
-                            &chain_err.returned_after(&e, &cf.class),
+                            &chain_err.returned_after(&e, verdict),
                         );
-                        chain_err.record(e, &cf.class);
+                        chain_err.record(e, verdict);
                         continue 'chain;
                     }
                 }

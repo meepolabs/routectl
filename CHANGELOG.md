@@ -26,7 +26,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
   model is not supported for the ChatGPT account that asked, routectl now tries the next target, including
   another account on the same endpoint, and tries the refused account last for that model from then on. This
   applies to one account and one model, ends on expiry (`decay_hours`), when the account serves the model, on
-  a new login or a restart, and never refuses a request by itself. It is kept in memory only. `routectl
+  a new login or a restart, and never refuses a request by itself. When the other targets fail too, the
+  client gets their error rather than this answer, so a 503 that is worth a retry stays visible. It is kept
+  in memory only. `routectl
   doctor` lists the current ones under `[Model access]`, and `doctor --json` gains a `model_access` member.
   See "A model one Codex account may not use" in `docs/CONFIGURATION.md`.
 

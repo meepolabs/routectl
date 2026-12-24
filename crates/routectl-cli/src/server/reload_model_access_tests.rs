@@ -13,6 +13,7 @@ use crate::server::router_build::test_build_options;
 use axum::body::{Body, to_bytes};
 use futures::StreamExt as _;
 use parking_lot::Mutex;
+use routectl_auth::SecretRef;
 use routectl_core::capability::{MODEL_ACCESS, WEB_SEARCH};
 use routectl_core::{ChatRequest, Message, MessageContent, Role};
 use routectl_router::{CURRENT_VOCAB_VERSION, RouterOptions};
@@ -49,6 +50,11 @@ fn account_of(token: &str) -> String {
     format!("acct-of-{token}")
 }
 
+type Hold = (
+    tokio::sync::oneshot::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+
 /// What the Codex endpoint does with each login.
 #[derive(Default)]
 struct Endpoint {
@@ -56,6 +62,9 @@ struct Endpoint {
     restricted: Mutex<Vec<&'static str>>,
     /// Logins answered with a 401.
     rejected: Mutex<Vec<&'static str>>,
+    /// Holds the next answer: told when the request arrived, then waits for
+    /// the release.
+    hold: Mutex<Option<Hold>>,
     /// The login of every request, in order.
     dialed: Mutex<Vec<String>>,
 }
@@ -80,6 +89,11 @@ impl Respond for Codex {
         self.0.dialed.lock().push(bearer.clone());
         let body: Value = serde_json::from_slice(&request.body).expect("a json body");
         let model = body["model"].as_str().expect("a model");
+        let hold = self.0.hold.lock().take();
+        if let Some((arrived, release)) = hold {
+            arrived.send(()).expect("the test awaits the arrival");
+            release.recv().expect("the test releases the answer");
+        }
         if self.0.rejected.lock().contains(&bearer.as_str()) {
             return ResponseTemplate::new(401).set_body_string(fixture_body(REJECTED_FIXTURE));
         }
@@ -415,6 +429,121 @@ async fn a_new_login_under_the_same_reference_is_not_held_back_by_the_old_ones_r
             })
             .await;
         }
+    }
+}
+
+/// The login store, running one step at the first read a rebuild makes.
+struct AtFirstRead {
+    inner: Arc<dyn SecretStore>,
+    step: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
+}
+
+impl AtFirstRead {
+    async fn run_step(&self) {
+        let step = self.step.lock().take();
+        if let Some(step) = step {
+            step.await;
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SecretStore for AtFirstRead {
+    async fn get(&self, login: &SecretRef) -> routectl_core::Result<String> {
+        self.run_step().await;
+        self.inner.get(login).await
+    }
+    async fn set(&self, login: &SecretRef, value: &str) -> routectl_core::Result<()> {
+        self.inner.set(login, value).await
+    }
+    async fn delete(&self, login: &SecretRef) -> routectl_core::Result<()> {
+        self.inner.delete(login).await
+    }
+    async fn account_id(&self, login: &SecretRef) -> routectl_core::Result<Option<String>> {
+        self.run_step().await;
+        self.inner.account_id(login).await
+    }
+    async fn credential(
+        &self,
+        login: &SecretRef,
+    ) -> routectl_core::Result<routectl_core::Credential> {
+        self.run_step().await;
+        self.inner.credential(login).await
+    }
+    async fn list_seats(&self, login: &SecretRef) -> routectl_core::Result<Vec<SecretRef>> {
+        self.run_step().await;
+        self.inner.list_seats(login).await
+    }
+}
+
+/// The old login's refusal lands while the reload rebuilds the router: after
+/// the stored login was replaced, before its next credential generation.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_refusal_of_the_old_login_landing_during_the_rebuild_is_forgotten() {
+    for mode in [Mode::Whole, Mode::Stream] {
+        with_rig(LAYOUT, |rig| async move {
+            // Arrange
+            rig.endpoint.restricted.lock().push(A1);
+            let (arrived, has_arrived) = tokio::sync::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            *rig.endpoint.hold.lock() = Some((arrived, released));
+            let live = rig.swap.load_full();
+            let dispatched = {
+                let live = Arc::clone(&live);
+                tokio::spawn(async move { send_on(&live, request("x-a"), mode).await.0 })
+            };
+            has_arrived.await.expect("the request is in flight");
+            write_logins(
+                &rig.creds,
+                &[
+                    ("seat-a", A2),
+                    ("seat-b", B1),
+                    ("seat-other", OTHER),
+                    ("seat-new", "tok-synthetic-new"),
+                ],
+            );
+            let learned_meanwhile = Arc::new(Mutex::new(Vec::new()));
+            let step = {
+                let (live, seen) = (Arc::clone(&live), Arc::clone(&learned_meanwhile));
+                async move {
+                    release.send(()).expect("the answer is held");
+                    assert!(!dispatched.await.expect("the request ends"), "refused");
+                    seen.lock().extend(
+                        live.learned_capability_snapshot()
+                            .into_iter()
+                            .map(|entry| entry.state_key),
+                    );
+                }
+            };
+            let secrets: Arc<dyn SecretStore> = Arc::new(AtFirstRead {
+                inner: rig.secrets.clone(),
+                step: Mutex::new(Some(Box::pin(step))),
+            });
+
+            // Act
+            handle_credentials_reload(
+                &Some(rig.oauth.clone()),
+                &rig.config,
+                secrets,
+                &rig.swap,
+                &Arc::new(ArcSwap::from_pointee(ActivationState::default())),
+            )
+            .await;
+
+            // Assert
+            assert_eq!(
+                *learned_meanwhile.lock(),
+                [LANE_A],
+                "{mode:?}: premise, learned during the rebuild"
+            );
+            assert!(
+                !Arc::ptr_eq(&live, &rig.swap.load_full()),
+                "{mode:?}: rebuilt"
+            );
+            assert!(rig.restricted().is_empty(), "{mode:?}: forgotten");
+        })
+        .await;
     }
 }
 

@@ -17,8 +17,11 @@ use routectl_core::{
 };
 use serde_json::{Value, json};
 
+use routectl_testkit::{CapturedEvent, capture_events, with_capture};
+
 use super::class_observe::DispatchSurface;
 use super::scripted_provider_test_support::{content_chunk, ok_response};
+use super::status::account_readings_tests::LockProbe;
 use super::{Router, RouterOptions};
 use crate::config::{AliasValue, Config, PoolEntry, ProviderEntry};
 use crate::feature_keys::derive_feature_keys;
@@ -55,6 +58,12 @@ fn codex_error(status: u16, body: &str) -> Error {
     )
 }
 
+#[derive(Clone, Debug)]
+enum Fault {
+    Fails(u16, String),
+    Hangs,
+}
+
 type DuringDial = Box<dyn FnOnce() + Send>;
 
 /// The Codex endpoint both accounts share.
@@ -62,6 +71,8 @@ type DuringDial = Box<dyn FnOnce() + Send>;
 struct Upstream {
     /// Runs once, while the next dial is in flight.
     during_dial: Mutex<Option<DuringDial>>,
+    /// What an entry answers instead of serving or refusing.
+    faults: Mutex<BTreeMap<&'static str, Fault>>,
     /// Answers every dial instead, when set.
     answer_all: Mutex<Option<(u16, String)>>,
     /// The (entry, model) pairs it refuses.
@@ -95,6 +106,18 @@ struct Account {
 }
 
 impl Account {
+    fn fault(&self) -> Option<Fault> {
+        self.upstream.faults.lock().get(self.entry).cloned()
+    }
+
+    async fn answer_or_hang(&self, req: &ChatRequest) -> Result<()> {
+        let answer = self.answer(req);
+        if matches!(self.fault(), Some(Fault::Hangs)) {
+            std::future::pending::<()>().await;
+        }
+        answer
+    }
+
     fn answer(&self, req: &ChatRequest) -> Result<()> {
         self.upstream
             .dials
@@ -102,6 +125,9 @@ impl Account {
             .push(format!("{}/{}", self.entry, req.model));
         if let Some((status, body)) = self.upstream.answer_all.lock().as_ref() {
             return Err(codex_error(*status, body));
+        }
+        if let Some(Fault::Fails(status, body)) = self.fault() {
+            return Err(codex_error(status, &body));
         }
         let refused = self
             .upstream
@@ -132,10 +158,11 @@ impl Provider for Account {
         Err(Error::normalize_response("codex", "unused"))
     }
     async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
-        self.answer(&req).map(|()| ok_response())
+        self.answer_or_hang(&req).await.map(|()| ok_response())
     }
     async fn stream(&self, req: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
-        self.answer(&req)
+        self.answer_or_hang(&req)
+            .await
             .map(|()| stream::iter([Ok(content_chunk())]).boxed())
     }
     async fn count_tokens(&self, req: ChatRequest) -> Result<TokenCount> {
@@ -567,18 +594,31 @@ async fn only_a_stored_codex_login_sending_its_own_account_id_learns() {
             false,
         ),
         ("another host", other_host, false),
+        (
+            "the client's own credential",
+            entry("forwarded", None),
+            false,
+        ),
     ] {
         // Arrange
         let mut config = base_config();
         config.providers.insert(ENTRY_A.into(), provider);
-        let (_upstream, router) = restricted_rig(config);
+        let (upstream, router) = restricted_rig(config);
+        // A forwarded target sends the client's model name, not the upstream.
+        *upstream.answer_all.lock() = Some((400, refusal_body(MODEL_X)));
+        let mut req = request("x-only-a");
+        req.routectl_internal.forwarded_bearer =
+            Some(routectl_core::ForwardedBearer::new("synthetic".into()));
 
         // Act
-        send(&router, "x-only-a", Mode::Whole)
+        router
+            .complete_with_options(req, RouterOptions::new())
             .await
-            .expect_err("refused");
+            .result
+            .expect_err(name);
 
         // Assert
+        assert_eq!(upstream.take_dials().len(), 1, "{name}: dialed");
         assert_eq!(!restricted_lanes(&router).is_empty(), learns, "{name}");
     }
 }
@@ -643,6 +683,12 @@ async fn a_lapsed_restriction_is_rechecked_once_and_a_refusal_still_reaches_the_
             upstream.take_dials(),
             ["acct-a/gpt-x", "acct-b/gpt-x", "acct-b/gpt-x"],
             "{mode:?}: rechecked, then restricted again"
+        );
+        let entry = router.learned_capability_snapshot().remove(0);
+        assert!(
+            entry.expires_at - entry.last_seen
+                > Duration::from_hours(router.config.capability.decay_hours).mul_f64(1.5),
+            "{mode:?}: a refused recheck waits longer for the next one"
         );
     }
 }
@@ -816,8 +862,16 @@ async fn a_changed_login_is_forgotten_for_its_own_entries_only() {
     send(&router, "x", Mode::Whole).await.expect_err("refused");
     let (_kept, entry_router) = learned_rig(base_config(), Mode::Whole).await;
 
+    plant(&router, LANE_A_X, "advisor", FailurePhase::F1);
+
     // Act
     router.forget_model_access_of_seats([SEAT_A]);
+    let other_facts: Vec<_> = router
+        .learned_capability_snapshot()
+        .into_iter()
+        .filter(|entry| entry.feature_key != MODEL_ACCESS)
+        .map(|entry| entry.feature_key)
+        .collect();
     let mut unrelated = base_config();
     unrelated.providers.remove(ENTRY_B);
     let unchanged = reload_config(&entry_router, &upstream, unrelated);
@@ -826,6 +880,7 @@ async fn a_changed_login_is_forgotten_for_its_own_entries_only() {
 
     // Assert
     assert_eq!(restricted_lanes(&router), ["acct-b#gpt-x"]);
+    assert_eq!(other_facts, ["advisor"], "other learned facts stay");
     assert_eq!(kept, [LANE_A_X], "another entry's change keeps it");
     assert!(restricted_lanes(&repointed).is_empty());
 }
@@ -890,25 +945,13 @@ async fn an_operator_override_decides_over_the_learned_restriction() {
 #[tokio::test]
 async fn a_token_count_leaves_the_restriction_and_its_recheck_to_real_requests() {
     // Arrange
-    let mut config = base_config();
-    config.providers.insert(
-        "claude".into(),
-        toml::from_str(
-            "format = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\n\
-             credential = \"literal:k\"\nauth = \"x-api-key\"\n",
-        )
-        .expect("an entry"),
-    );
-    config.aliases.insert(
-        "mixed".into(),
-        AliasValue::Chain(vec!["x-a".into(), "c".into()]),
-    );
+    let config = with_claude(base_config());
     let (upstream, router) = learned_rig(config, Mode::Whole).await;
     lapse(&router);
 
     // Act
     router
-        .count_tokens(request("mixed"))
+        .count_tokens(request("x-then-c"))
         .await
         .expect("counted");
     let counted = upstream.take_dials();
@@ -1015,4 +1058,267 @@ async fn a_restriction_expires_on_the_ordinary_decay_window() {
         entry.expires_at.duration_since(entry.last_seen),
         Duration::from_hours(3)
     );
+}
+
+/// A config whose capability block is `text`.
+fn with_capability(text: &str) -> Config {
+    let mut config = with_claude(base_config());
+    config.capability = toml::from_str(text).expect("a capability block");
+    config
+}
+
+/// `config` with an entry on another endpoint, tried after account A by the
+/// alias `x-then-c`.
+fn with_claude(mut config: Config) -> Config {
+    config.providers.insert(
+        "claude".into(),
+        toml::from_str(
+            "format = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\n\
+             credential = \"literal:k\"\nauth = \"x-api-key\"\n",
+        )
+        .expect("an entry"),
+    );
+    for (alias, chain) in [("x-then-c", ["x-a", "c"]), ("c-then-x", ["c", "x-a"])] {
+        config.aliases.insert(
+            alias.into(),
+            AliasValue::Chain(chain.into_iter().map(String::from).collect()),
+        );
+    }
+    config
+}
+
+/// The key is no fact about a target that cannot learn it, so an override
+/// naming it there changes nothing, even beside a target that can.
+#[tokio::test]
+async fn an_override_on_a_target_that_cannot_learn_the_key_changes_nothing() {
+    for (name, entry, alias, last) in [
+        ("another format", "claude", "x-then-c", "claude/claude-c"),
+        ("another host", ENTRY_B, "x", "acct-b/gpt-x"),
+    ] {
+        // Arrange
+        let mut config = with_capability(&format!(
+            "[overrides.{entry}]\nunsupported = [\"{MODEL_ACCESS}\"]\n"
+        ));
+        let mut other_host = config.providers[ENTRY_B].clone();
+        other_host.base_url = Some("https://api.openai.com/v1".into());
+        config.providers.insert(ENTRY_B.into(), other_host);
+        let (upstream, router) = restricted_rig(config);
+
+        // Act
+        let answer = send(&router, alias, Mode::Whole).await;
+
+        // Assert
+        assert!(answer.is_ok(), "{name}: {answer:?}");
+        assert_eq!(upstream.take_dials(), ["acct-a/gpt-x", last], "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_emptied_chain_names_the_model_key_only_when_it_emptied_it() {
+    for (key, names_it) in [("advisor", false), (MODEL_ACCESS, true)] {
+        // Arrange
+        let (_upstream, router) = restricted_rig(with_capability(&format!(
+            "[overrides.{ENTRY_A}]\nunsupported = [\"{key}\"]\n"
+        )));
+        let mut req = request("x-only-a");
+        req.tools = Some(vec![ToolDef::Other(json!({"type": "advisor"}))]);
+
+        // Act
+        let refused = router
+            .complete_with_options(req, RouterOptions::new())
+            .await
+            .result
+            .expect_err("no target left");
+
+        // Assert
+        let Error::NotImplemented(_, text) = &refused else {
+            panic!("{key}: {refused:?}");
+        };
+        assert!(text.contains("advisor"), "{key}: {text}");
+        assert_eq!(text.contains(MODEL_ACCESS), names_it, "{key}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn a_masked_refusal_is_reported_only_while_learning_is_on() {
+    for (enabled, warned) in [(true, 1), (false, 0)] {
+        // Arrange
+        let (_upstream, router) = restricted_rig(with_capability(&format!(
+            "enabled = {enabled}\n[overrides.{ENTRY_A}]\nforce_supported = [\"{MODEL_ACCESS}\"]\n"
+        )));
+
+        // Act
+        let (answer, events) = with_capture(send(&router, "x-only-a", Mode::Whole)).await;
+
+        // Assert
+        assert!(answer.is_err(), "enabled={enabled}: refused");
+        let suppressions = events
+            .iter()
+            .filter(|event| event.field("event") == Some("suppression"))
+            .count();
+        assert_eq!(suppressions, warned, "enabled={enabled}");
+    }
+}
+
+/// Every dispatch admission takes the account map, so a forget logs only
+/// after it is released.
+#[tokio::test]
+async fn a_forget_logs_each_lane_with_the_account_map_released() {
+    // Arrange
+    let (_upstream, router) = learned_rig(base_config(), Mode::Whole).await;
+    plant(&router, "acct-a#gpt-y", MODEL_ACCESS, FailurePhase::F2);
+
+    // Act
+    let ((), free_at_info) = LockProbe::during(tracing::Level::INFO, &router, || {
+        router.forget_model_access_of_seats([SEAT_A]);
+    });
+
+    // Assert
+    assert_eq!(free_at_info, [true, true]);
+    let events = capture_events(|| router.forget_model_access_of_seats([SEAT_A]));
+    assert!(events.is_empty(), "nothing left to forget: {events:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Which error an exhausted chain returns
+// ---------------------------------------------------------------------------
+
+/// The status an exhausted request returns, and the `(status, source)` its
+/// exhausted-chain WARN predicts.
+async fn exhausted(router: &Router, alias: &str, mode: Mode) -> (u16, Vec<(String, String)>) {
+    let (answer, events) = with_capture(send(router, alias, mode)).await;
+    let status = match answer.expect_err("nothing serves") {
+        Error::Upstream { status, .. } => status,
+        other => panic!("expected an upstream error, got {other:?}"),
+    };
+    let text = |event: &CapturedEvent, name| event.field(name).unwrap_or("absent").to_string();
+    let warned = events
+        .iter()
+        .filter(|event| event.message.starts_with("chain exhausted"))
+        .map(|event| (text(event, "returned_status"), text(event, "returned_from")))
+        .collect();
+    (status, warned)
+}
+
+const fn one_attempt(mut config: Config) -> Config {
+    config.retry.max_attempts = 1;
+    config.retry.request_timeout_ms = Some(50);
+    config.retry.stream_first_byte_timeout_ms = Some(50);
+    config
+}
+
+#[tokio::test]
+async fn another_targets_dialed_error_is_returned_over_the_account_refusal() {
+    let generic = json!({"error": {"type": "invalid_request_error", "message": "malformed"}});
+    for (name, fault, expected) in [
+        ("outage", Fault::Fails(503, "{}".into()), 503),
+        ("rate limit", Fault::Fails(429, "{}".into()), 429),
+        ("rejected credential", Fault::Fails(401, "{}".into()), 401),
+        ("timeout", Fault::Hangs, 0),
+        ("bad request", Fault::Fails(400, generic.to_string()), 400),
+    ] {
+        for mode in MODES {
+            for (is_demoted, last_dial, source) in [
+                (false, "claude/claude-c", "this_attempt"),
+                (true, "acct-a/gpt-x", "earlier_attempt"),
+            ] {
+                // Arrange
+                let case = format!("{name} {mode:?} demoted={is_demoted}");
+                let (upstream, router) = restricted_rig(one_attempt(with_claude(base_config())));
+                upstream.faults.lock().insert("claude", fault.clone());
+                if is_demoted {
+                    plant(&router, LANE_A_X, MODEL_ACCESS, FailurePhase::F2);
+                }
+
+                // Act
+                let (answer, events) = with_capture(send(&router, "x-then-c", mode)).await;
+
+                // Assert
+                let err = answer.expect_err("nothing serves");
+                let Error::Upstream { status, body, .. } = &err else {
+                    panic!("{case}: {err:?}");
+                };
+                assert_eq!(*status, expected, "{case}");
+                assert!(
+                    !body.as_str().contains("ChatGPT account"),
+                    "{case}: {body:?}"
+                );
+                let dials = upstream.take_dials();
+                assert_eq!(dials.last().map(String::as_str), Some(last_dial), "{case}");
+                assert!(dials.len() >= 2, "{case}: both dialed: {dials:?}");
+                let warned: Vec<_> = events
+                    .iter()
+                    .filter(|event| event.message.starts_with("chain exhausted"))
+                    .map(|event| (event.field("returned_status"), event.field("returned_from")))
+                    .collect();
+                let predicted = format!("Some({expected})");
+                assert_eq!(warned, [(Some(predicted.as_str()), Some(source))], "{case}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_near_miss_of_the_account_refusal_keeps_its_rank_over_an_outage() {
+    for mode in MODES {
+        for (alias, source) in [
+            ("x-then-c", "earlier_attempt"),
+            ("c-then-x", "this_attempt"),
+        ] {
+            // Arrange
+            let (upstream, router) = restricted_rig(one_attempt(with_claude(base_config())));
+            let near_miss = edited("/detail", None).replace(FIXTURE_MODEL, MODEL_X);
+            upstream.faults.lock().extend([
+                (ENTRY_A, Fault::Fails(400, near_miss)),
+                ("claude", Fault::Fails(503, "{}".into())),
+            ]);
+
+            // Act
+            let (status, warned) = exhausted(&router, alias, mode).await;
+
+            // Assert
+            assert_eq!(status, 400, "{mode:?} {alias}");
+            assert_eq!(
+                warned,
+                [("Some(400)".to_string(), source.to_string())],
+                "{mode:?} {alias}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_account_refusal_is_returned_when_no_other_target_was_dialed() {
+    let is_refused_before_dialing = |router: Router| router.with_providerless_model_for_tests("c");
+    let is_gated = |router: Router| {
+        let until = Instant::now() + Duration::from_mins(1);
+        let reason = routectl_core::UpstreamReason::CredentialExpired;
+        assert!(router.park_credential_for_tests("c", reason, until));
+        router
+    };
+    let others: [(&str, &dyn Fn(Router) -> Router); 2] = [
+        ("refused before dialing", &is_refused_before_dialing),
+        ("held by a gate", &is_gated),
+    ];
+    for (name, prepare) in others {
+        for mode in MODES {
+            for alias in ["x-then-c", "c-then-x"] {
+                // Arrange
+                let (upstream, router) = restricted_rig(one_attempt(with_claude(base_config())));
+                let router = prepare(router);
+
+                // Act
+                let (status, warned) = exhausted(&router, alias, mode).await;
+
+                // Assert
+                let case = format!("{name} {mode:?} {alias}");
+                assert_eq!(status, 400, "{case}");
+                assert_eq!(upstream.take_dials(), ["acct-a/gpt-x"], "{case}");
+                assert!(
+                    warned.iter().all(|(status, _)| status == "Some(400)"),
+                    "{case}: {warned:?}"
+                );
+            }
+        }
+    }
 }

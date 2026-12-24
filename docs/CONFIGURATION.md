@@ -2388,7 +2388,15 @@ most about the request, ranked by failure class, highest first:
 A higher rank wins whatever the order; on an equal rank the later
 error wins, so a walk that met only outages returns its last error.
 
-A refusal raised before dialing a target ranks below all of these,
+One `bad-request` ranks below all of these: Codex's answer that a model is
+not supported for the account that asked (see
+[`model_access`](#a-model-one-codex-account-may-not-use-model_access)). It says
+nothing about another account, so when one account refuses the model and
+another target answers 503, the request returns the 503 in either order. When
+every target refuses it that way, the client gets that answer. Any other 400
+keeps its rank.
+
+A refusal raised before dialing a target ranks below every dialed error,
 whatever its class, so it never replaces an error from a target that
 was dialed, whichever came first: a 503 followed by a fallback that
 cannot carry the request returns the 503. Such a refusal is one the
@@ -4365,7 +4373,8 @@ key `model_access`.
 
 `routectl doctor` lists the current ones from the running daemon under
 `[Model access]` with the lane, action, age and expiry, and the dashboard's
-Models and Doctor tabs show them. `routectl capability purge <lane>
+Models tab shows them on the lane as a "Model access" capability. They are not
+counted among its model problems. `routectl capability purge <lane>
 model_access` drops one, and `[capability.overrides]` accepts the key.
 
 ### Global essential capabilities (`essential`)

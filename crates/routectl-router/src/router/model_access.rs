@@ -101,13 +101,10 @@ impl Router {
     /// Whether `target` sends a stored Codex login with that login's own
     /// account id, the only target a model restriction is learned for.
     pub(super) fn can_learn_model_access(&self, target: &DispatchTarget) -> bool {
-        !target.use_forwarded_credential
-            && target.account.is_some()
-            && self
-                .config
-                .providers
-                .get(&target.provider_name)
-                .is_some_and(|entry| own_codex_login(entry).is_some())
+        self.config
+            .providers
+            .get(&target.provider_name)
+            .is_some_and(|entry| own_codex_login(entry).is_some())
     }
 
     /// Run `f` while an attempt admitted under credential `generation` still
@@ -153,6 +150,8 @@ impl Router {
             if self.settle_probe_rejection(lane, MODEL_ACCESS, provider_kind, dedupe, probe_guard) {
                 return;
             }
+            // Its WARN is written with the account locked: once per learned
+            // restriction, so not worth a second learning path.
             self.mint_learned_negative(
                 LearnedMint {
                     learned_key: lane.to_string(),
@@ -181,7 +180,6 @@ impl Router {
         admission: LearningAdmission,
         target: &DispatchTarget,
         generation: u64,
-        probe_guard: &mut LearnedProbeGuard,
     ) {
         if !self.can_learn_model_access(target) {
             return;
@@ -213,7 +211,6 @@ impl Router {
                 )
         });
         if removed == Some(true) {
-            probe_guard.discharge(MODEL_ACCESS);
             log_cleared(lane, "served");
         }
     }
@@ -244,7 +241,8 @@ impl Router {
     }
 
     fn forget_model_access(&self, is_affected: impl Fn(&StateKey) -> bool) {
-        let _accounts = self.credential_accounts.lock();
+        let mut forgotten = Vec::new();
+        let accounts = self.credential_accounts.lock();
         for recorded in self.learned_capabilities.recorded_snapshot() {
             let entry = &recorded.entry;
             if entry.feature_key != MODEL_ACCESS
@@ -259,8 +257,13 @@ impl Router {
                 &recorded.provider_kind,
             );
             if matches!(outcome, GenerationOutcome::Applied { value: true, .. }) {
-                log_cleared(&entry.state_key, "login_changed");
+                forgotten.push(recorded.entry.state_key);
             }
+        }
+        // Every admission takes the account lock, and a log write can block.
+        drop(accounts);
+        for lane in forgotten {
+            log_cleared(&lane, "login_changed");
         }
     }
 }

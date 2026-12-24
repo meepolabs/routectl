@@ -383,10 +383,36 @@ fn an_idle_body_over_a_window_still_running_is_refused_and_keeps_the_reading() {
     );
 }
 
-/// Records, for every WARN, whether the credential account map was free.
-struct LockProbe {
+/// Records, for every event at one level, whether the credential account map
+/// was free.
+pub(in crate::router) struct LockProbe {
+    level: tracing::Level,
     accounts: Arc<parking_lot::Mutex<super::super::credential_park::CredentialAccounts>>,
-    free_at_warn: Arc<std::sync::Mutex<Vec<bool>>>,
+    free_at_event: Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+impl LockProbe {
+    /// What `act` logs at `level` on `router`: per event, whether the map was
+    /// free.
+    pub(in crate::router) fn during<R>(
+        level: tracing::Level,
+        router: &Router,
+        act: impl FnOnce() -> R,
+    ) -> (R, Vec<bool>) {
+        let free_at_event = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let probe = Self {
+            level,
+            accounts: Arc::clone(&router.credential_accounts),
+            free_at_event: Arc::clone(&free_at_event),
+        };
+        // A second live dispatch keeps callsite registration off the
+        // single-dispatch fast path, which another thread could otherwise
+        // resolve as never-interested before this probe is installed.
+        let _keepalive = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let out = tracing::subscriber::with_default(probe, act);
+        let free = free_at_event.lock().expect("probe lock").clone();
+        (out, free)
+    }
 }
 
 impl tracing::Subscriber for LockProbe {
@@ -407,9 +433,9 @@ impl tracing::Subscriber for LockProbe {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
-        if *event.metadata().level() == tracing::Level::WARN {
+        if *event.metadata().level() == self.level {
             let is_free = self.accounts.try_lock().is_some();
-            self.free_at_warn.lock().expect("probe lock").push(is_free);
+            self.free_at_event.lock().expect("probe lock").push(is_free);
         }
     }
 
@@ -438,25 +464,16 @@ fn a_refused_poll_warns_with_the_credential_account_map_released() {
                 generation,
             )
             .expect("accepted");
-        let free_at_warn = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let probe = LockProbe {
-            accounts: Arc::clone(&router.credential_accounts),
-            free_at_warn: Arc::clone(&free_at_warn),
-        };
-        // A second live dispatch keeps callsite registration off the
-        // single-dispatch fast path, which another thread could otherwise
-        // resolve as never-interested before this probe is installed.
-        let _keepalive = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
         // Act
-        let result = tracing::subscriber::with_default(probe, || {
+        let (result, free_at_warn) = LockProbe::during(tracing::Level::WARN, &router, || {
             router.observe_polled_usage(ACCOUNT, UsageVendor::Anthropic, &refused, generation)
         });
 
         // Assert
         assert!(result.is_err(), "row: {name}: {result:?}");
         assert_eq!(
-            *free_at_warn.lock().expect("probe lock"),
+            free_at_warn,
             vec![true],
             "row: {name}: one WARN, written with the map released"
         );

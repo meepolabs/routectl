@@ -3,7 +3,7 @@ use std::path::Path;
 use routectl_core::failure_class::FailureClass;
 use routectl_core::{EligibilityReason, Error, RefusalReason};
 
-use super::{ChainError, rank_failure};
+use super::{ChainError, Verdict, rank_failure};
 
 fn upstream(status: u16) -> Error {
     Error::upstream("p", status, "body")
@@ -26,22 +26,22 @@ fn refusal() -> Error {
 #[test]
 fn rank_table_tiers_every_class() {
     let rows = [
-        (FailureClass::ContextWindow, 3),
-        (FailureClass::BadRequest, 2),
-        (FailureClass::ContentPolicy, 2),
+        (FailureClass::ContextWindow, 4),
+        (FailureClass::BadRequest, 3),
+        (FailureClass::ContentPolicy, 3),
         (
             FailureClass::FeatureUnsupported {
                 capability: "reasoning_replay".into(),
             },
-            1,
+            2,
         ),
-        (FailureClass::Auth, 1),
-        (FailureClass::RateLimited, 1),
-        (FailureClass::Overloaded, 1),
-        (FailureClass::ServerError, 1),
-        (FailureClass::NetworkError, 1),
-        (FailureClass::Timeout, 1),
-        (FailureClass::Unknown, 1),
+        (FailureClass::Auth, 2),
+        (FailureClass::RateLimited, 2),
+        (FailureClass::Overloaded, 2),
+        (FailureClass::ServerError, 2),
+        (FailureClass::NetworkError, 2),
+        (FailureClass::Timeout, 2),
+        (FailureClass::Unknown, 2),
     ];
     for (class, tier) in rows {
         assert_eq!(rank_failure(&class), tier, "{class:?}");
@@ -321,6 +321,37 @@ fn returned_after_names_the_error_the_walk_would_return() {
 
 /// A provider's refusal to build the request for its target, raised before
 /// any network IO; it classifies as a bad request.
+/// The upstream refused the model for the account that asked.
+const ACCOUNT_REFUSAL: Verdict<'static> = Verdict {
+    class: &FailureClass::BadRequest,
+    account_refused_model: true,
+};
+
+/// A refusal held across a same-target re-dispatch keeps its rank, and the
+/// prediction the exhausted-chain WARN prints agrees with what is returned.
+#[test]
+fn a_held_account_refusal_ranks_below_a_dialed_error_and_above_a_local_refusal() {
+    for (earlier, expected) in [(None, 400), (Some(503), 503)] {
+        // Arrange
+        let mut chain = ChainError::default();
+        if let Some(status) = earlier {
+            chain.record(upstream(status), &FailureClass::ServerError);
+        }
+        chain.hold_recovered(upstream(400), ACCOUNT_REFUSAL);
+
+        // Act
+        let predicted = chain.record_local(Error::Validation(
+            "cannot translate".into(),
+            RefusalReason::ToolPairing,
+        ));
+
+        // Assert
+        assert_eq!(predicted.status, Some(expected), "{earlier:?}");
+        assert!(!predicted.is_candidate, "{earlier:?}");
+        assert_eq!(status_of(chain.into_error()), Some(expected), "{earlier:?}");
+    }
+}
+
 fn provider_refusal(provider: &str) -> Error {
     Error::normalize_request(
         provider,

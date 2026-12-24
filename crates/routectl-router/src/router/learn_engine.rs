@@ -759,14 +759,10 @@ impl<'a> AttemptLearning<'a> {
 
     /// Clear the model restriction a served attempt disproves, admitted under
     /// credential `generation`.
-    pub(super) fn settle_model_served(&mut self, target: &DispatchTarget, generation: u64) {
+    pub(super) fn settle_model_served(&self, target: &DispatchTarget, generation: u64) {
         if let Some(admission) = self.admission {
-            self.router.clear_model_access_on_success(
-                admission,
-                target,
-                generation,
-                &mut self.learned_probe_guard,
-            );
+            self.router
+                .clear_model_access_on_success(admission, target, generation);
         }
     }
 

@@ -8,10 +8,13 @@
 //! 2. `BadRequest`, `ContentPolicy`
 //! 3. every other class (`FeatureUnsupported`, `Auth`, `RateLimited`,
 //!    `Overloaded`, `ServerError`, `NetworkError`, `Timeout`, `Unknown`)
-//! 4. a refusal raised before dialing a target, whatever its class
+//! 4. an upstream's refusal of the target's model for the account that asked
+//! 5. a refusal raised before dialing a target, whatever its class
 //!
 //! A higher tier wins; on an equal tier the later error wins, so a walk whose
-//! failures share one tier returns its last error. Tier 4 holds the router's
+//! failures share one tier returns its last error. Tier 4 is a `BadRequest` by
+//! class, but it says nothing about the request on another account, so it
+//! never hides what another target answered. Tier 5 holds the router's
 //! own refusals (an unknown provider, a pairing or a stripped capability the
 //! target cannot carry, a client credential the request lacks) and a
 //! provider's refusal to build the request for its wire (any error carrying a
@@ -30,11 +33,13 @@ use super::credential_park::merge_gate_refusal;
 
 /// Tier of an exceeded context window: it is wrong on every target that
 /// shares the model.
-const CONTEXT_WINDOW_TIER: u8 = 3;
+const CONTEXT_WINDOW_TIER: u8 = 4;
 /// Tier of a request the upstream refused as invalid or disallowed.
-const REQUEST_FAULT_TIER: u8 = 2;
+const REQUEST_FAULT_TIER: u8 = 3;
 /// Tier of every failure that depends on the target that answered it.
-const TARGET_TIER: u8 = 1;
+const TARGET_TIER: u8 = 2;
+/// Tier of a model refused for the one account that asked.
+const ACCOUNT_REFUSAL_TIER: u8 = 1;
 /// Tier of a refusal raised before its target was dialed.
 const REFUSAL_TIER: u8 = 0;
 /// The name of the one refusal that carries no [`RefusalReason`].
@@ -72,12 +77,31 @@ pub(super) fn refusal_name(err: &Error) -> Option<&'static str> {
     }
 }
 
-/// The tier `err`, classified as `class`, ranks in.
-fn tier_of(err: &Error, class: &FailureClass) -> u8 {
+/// What the walk knows about an error it records.
+#[derive(Clone, Copy)]
+pub(super) struct Verdict<'a> {
+    pub(super) class: &'a FailureClass,
+    /// The upstream refused the target's model for the account that asked.
+    pub(super) account_refused_model: bool,
+}
+
+impl<'a> From<&'a FailureClass> for Verdict<'a> {
+    fn from(class: &'a FailureClass) -> Self {
+        Self {
+            class,
+            account_refused_model: false,
+        }
+    }
+}
+
+/// The tier `err`, of which the walk knows `verdict`, ranks in.
+fn tier_of(err: &Error, verdict: Verdict<'_>) -> u8 {
     if refusal_name(err).is_some() {
         REFUSAL_TIER
+    } else if verdict.account_refused_model {
+        ACCOUNT_REFUSAL_TIER
     } else {
-        rank_failure(class)
+        rank_failure(verdict.class)
     }
 }
 
@@ -89,11 +113,11 @@ struct Ranked {
 }
 
 impl Ranked {
-    fn classified(err: Error, class: &FailureClass) -> Self {
+    fn classified(err: Error, verdict: Verdict<'_>) -> Self {
         Self {
-            tier: tier_of(&err, class),
+            tier: tier_of(&err, verdict),
             err,
-            class: class_label(class),
+            class: class_label(verdict.class),
         }
     }
 }
@@ -129,17 +153,17 @@ pub(super) struct Returned {
 }
 
 impl ChainError {
-    /// Record a failure classified as `class`. One from a dialed target
+    /// Record a failure under its `verdict`. One from a dialed target
     /// supersedes any error held across this target's re-dispatch; a refusal
     /// leaves the held error to be ranked.
-    pub(super) fn record(&mut self, err: Error, class: &FailureClass) {
+    pub(super) fn record<'a>(&mut self, err: Error, verdict: impl Into<Verdict<'a>>) {
         if let Some(name) = refusal_name(&err) {
             self.last_refusal = Some(name);
             self.settle();
         } else {
             self.pending = None;
         }
-        self.rank_in(Ranked::classified(err, class));
+        self.rank_in(Ranked::classified(err, verdict.into()));
     }
 
     /// Record a refusal raised before dialing a target, unclassified, and say
@@ -152,8 +176,8 @@ impl ChainError {
     }
 
     /// Hold `err` across a same-target re-dispatch; see `pending`.
-    pub(super) fn hold_recovered(&mut self, err: Error, class: &FailureClass) {
-        self.pending = Some(Ranked::classified(err, class));
+    pub(super) fn hold_recovered<'a>(&mut self, err: Error, verdict: impl Into<Verdict<'a>>) {
+        self.pending = Some(Ranked::classified(err, verdict.into()));
     }
 
     /// Fold a local gate refusal. It never displaces a recorded error.
@@ -181,9 +205,13 @@ impl ChainError {
         }
     }
 
-    /// What the walk would return were `err`, classified as `class`, recorded
-    /// now.
-    pub(super) fn returned_after(&self, err: &Error, class: &FailureClass) -> Returned {
+    /// What the walk would return were `err` recorded under `verdict` now.
+    pub(super) fn returned_after<'a>(
+        &self,
+        err: &Error,
+        verdict: impl Into<Verdict<'a>>,
+    ) -> Returned {
+        let verdict = verdict.into();
         let refused = refusal_name(err);
         let held = self.pending.as_ref().filter(|_| refused.is_some());
         let standing = match (self.chosen.as_ref(), held) {
@@ -191,7 +219,7 @@ impl ChainError {
             (chosen, held) => held.or(chosen),
         };
         let refusal = refused.or(self.last_refusal);
-        let tier = tier_of(err, class);
+        let tier = tier_of(err, verdict);
         let highest = standing.map_or(tier, |standing| standing.tier.max(tier));
         if self.dialed_login_outranks(highest) {
             return Returned {
@@ -209,7 +237,7 @@ impl ChainError {
                 refusal,
             },
             _ => Returned {
-                class: class_label(class),
+                class: class_label(verdict.class),
                 status: upstream_facts(err).status,
                 is_candidate: true,
                 refusal,
