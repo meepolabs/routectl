@@ -515,9 +515,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   Option<String>` (and `ChunkChoice.matched_stop_sequence`). The
   Anthropic egress (and Bedrock-Invoke transitively) lifts the wire
   `stop_sequence` into this field on both non-streaming and SSE
-  `MessageDelta` paths. The Anthropic ingress's `render_response`
-  and `emit_message_delta` emit wire `stop_reason:"stop_sequence"` +
-  `stop_sequence:"<value>"` when the field is set. For openai-compat
+  `MessageDelta` paths. The Anthropic ingress's
+  `render_messages_response` and `emit_message_delta` emit wire
+  `stop_reason:"stop_sequence"` + `stop_sequence:"<value>"` when the
+  field is set, except in a reply that shows refusal text: that one
+  sends a null `stop_sequence`. For openai-compat
   upstreams, where the wire spec carries no equivalent field,
   `openai_compat::response::apply_stop_sequence_heuristic` runs
   after `normalize_response` and on terminal stream chunks: it

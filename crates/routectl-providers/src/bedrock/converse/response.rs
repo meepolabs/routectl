@@ -267,12 +267,11 @@ fn extract_other_tag_and_extras(v: &Value) -> (String, serde_json::Map<String, V
 }
 
 /// Choose between `MessageContent::Text(joined)` and
-/// `MessageContent::Parts(parts)`. Mirrors the Anthropic-API egress's
-/// helper: collapse to Text only when every emitted Part is a Text
-/// entry; otherwise preserve every block (multimodal, forward-compat,
-/// reasoning markers) by emitting Parts. Reasoning blocks aren't in
-/// parts -- they ride on reasoning_details -- so a text + reasoning
-/// response still collapses to Text here.
+/// `MessageContent::Parts(parts)`: collapse to Text only when every
+/// emitted Part is a Text entry; otherwise preserve every block
+/// (multimodal, forward-compat, reasoning markers) by emitting Parts.
+/// Reasoning blocks aren't in parts -- they ride on reasoning_details
+/// -- so a text + reasoning response still collapses to Text here.
 fn select_message_content(text: String, parts: Vec<ContentPart>) -> MessageContent {
     let only_text = parts
         .iter()
