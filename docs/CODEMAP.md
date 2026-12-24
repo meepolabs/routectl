@@ -258,9 +258,12 @@ license.
   function into `Custom`, keeping its unmodeled members (`ChatFunctionForm`,
   `chat_function_value`); `from_responses_function` lifts a flat Responses
   function, and `responses_namespace_members` reads a namespace container;
-  `is_chat_freeform_tool` recognizes a Chat freeform tool (kept in `Other`),
-  and `freeform_choice` gives the tool choice an egress that leaves such a
-  tool out reads, so a choice naming it is left out too
+  `is_chat_freeform_tool` recognizes a Chat freeform tool (kept in `Other`)
+  and `holds_freeform_tool` one in either form, or a namespace container
+  holding one; `FreeformLoss` says what an egress without a form for them
+  leaves out of a request (tools, a choice, past items), and
+  `choice_names_left_out_freeform` / `demands_a_call_without_tools` whether a
+  `tool_choice` goes with them
 - `src/tool_pairing.rs` -- `validate_tool_pairing`: pure, read-only check
   that every tool call has exactly one result (keyed on correlation id across
   `tool_calls`, typed / passthrough tool parts, and `tool_call_id`;
@@ -791,7 +794,10 @@ license.
   structured-output controls the request asked for that its finished body
   went out without, so the router reads no evidence about them from the reply;
   `egress_carries_tool` answers, before a body exists, whether an egress's
-  body carries a given tool, by that egress's own `carries_tool`
+  body carries a given tool, by that egress's own `carries_tool`, and
+  `egress_withholds_choice` whether it leaves out the `tool_choice`, by its
+  own `withholds_choice`; `warn_freeform_loss` is the one content-free WARN
+  for a lost freeform tool
 - `src/system_filter.rs` -- predicate + strip helpers for the Claude Code
   billing/attribution system block, shared by every egress
   (`is_billing_attribution_block`, `is_billing_attribution_part`,
@@ -955,8 +961,8 @@ license.
   client's function tool reaches every egress in that egress's own function
   shape, its unmodeled members reach only the openai-compat wire (declared
   and counted once elsewhere, any provenance), and the chat->compat lane
-  leaves no undeclared tools difference; a freeform tool, and a choice naming
-  it, reach no translating body
+  leaves no undeclared tools difference; a freeform tool in either form, and a
+  choice naming it, reach no translating body
 - `src/anthropic_reply_order_tests.rs` -- a Messages reply's thinking blocks and
   tool calls keep their order, whole and streamed, on anthropic-api and Bedrock
   Invoke; a streamed stop sequence is reported only when it ended the turn
@@ -1092,14 +1098,15 @@ license.
 - `src/anthropic_api/tools.rs` -- tool + tool_choice translation:
   `translate_tools` (`ToolDef` -> `AnthropicTool`, a `ToolDef::Other` passed
   through as a builtin; withholds the OpenAI
-  Responses hosted MCP and hosted web search tools into
+  Responses hosted MCP and hosted web search tools and any freeform tool into
   `HostedToolWithholdTally`) +
   `translate_tool_choice` (OpenAI/Anthropic shape mapping; the
   `_withholding_hosted_tools` wrapper turns a choice naming a withheld
   hosted tool into `auto`) +
   `forced_tool_choice_type` (the forcing type, `any` or `tool`, of the
   shipped choice); `is_hosted_search_type` (a provider-run web search tool
-  type) and `carries_tool` (whether an Anthropic-shaped body carries a tool)
+  type), `carries_tool` and `withholds_choice` (whether an Anthropic-shaped
+  body carries a tool, and leaves out the choice)
 - `src/anthropic_api/messages.rs` -- per-role content-block translation:
   `translate_messages`, `build_assistant_content`, `emit_reasoning_blocks`,
   `build_tool_message`, `normalize_replay_invariants` (strips unsigned
@@ -1376,7 +1383,9 @@ license.
   `{type:"function",function:{...}}` wire shape (a Chat client's own tool
   value sent back when its carried members may ride); a Chat freeform tool
   sent as written for a Chat or library request; any other `ToolDef::Other`
-  dropped and counted; `carries_tool` is that rule as a predicate
+  dropped and counted, a freeform one as `freeform_tool_unrepresentable`;
+  `carries_tool` is that rule as a predicate and `withholds_choice` the one
+  for `tool_choice`
 - `src/openai_compat/wire_lift/tool_use.rs` -- assistant `tool_use` content
   blocks -> top-level `tool_calls` array
 - `src/openai_compat/wire_lift/tool_result.rs` -- user-message `tool_result`
@@ -3934,7 +3943,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the keys), `RequestFacts` (that explicit limit plus the request, read for
   `DispatchTarget::search_delivery`: a hosted web search tool the target's
   body leaves out is not a feature it must support unless the client requires
-  search),
+  search; nor is a freeform tool, or the choice lost with it, unless another
+  usable target of the chain sends it, `freeform_keys_sent`),
   `unsupported_feature_for_target_within` (gathers each
   feature's inputs and maps the `capability_precedence` seam's `Resolution`
   onto route-away source, strip keys and admissions: `resolve_operator` runs
@@ -3964,6 +3974,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `feature_filter.rs`: a hosted web search restriction applies to a target
   that is sent the tool or when the client requires search, over real egresses
   on mock upstreams; also re-probe claims and what a rejection teaches
+- `src/router/freeform_routing_tests.rs` -- `#[path]` sidecar: a restriction on
+  freeform tools or forced choices yields the turn to a target that sends them,
+  is set aside when none does, and neither teaches nor clears on what was not
+  sent
 - `src/router/capability_precedence_walk_tests.rs` -- one row per precedence
   tier driving `filter_chain_by_features` and asserting the walk's routing,
   strip and re-probe outcome equals the seam `Resolution` for inputs gathered
@@ -4504,7 +4518,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   from the client's `req`, `DetectorContext` from the `sent` request, and
   `UntranslatedCapabilities` folding both the tool reasons and the egress's
   withheld controls (`take_withheld_capabilities`) out of detection, and
-  (`of_attempt`) each hosted web search key by whether the body carried it;
+  (`of_attempt`) each hosted web search, freeform tool and forced choice key
+  by whether the body carried it;
   `Router::observe_response_evidence(scope, resp, EvidencePolicy { admit_suspect
   }, events) -> bool` reads a response against it (`false` when this
   Router's config refuses the scope). `CapabilityObserveEvent` (the additive
@@ -4999,7 +5014,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `router::field_repair::request_feature_keys` appends; `forces_web_search`
   reads the same predicate. `search_delivery` -> `SearchDelivery` (`Sent` /
   `RequiredButWithheld` / `OptionalAndWithheld`) is what one target's body
-  does with the hosted web search tools behind a key
+  does with the hosted web search tools behind a key; `freeform_withheld`
+  says the same of a freeform tool or a forced choice (`FREEFORM_KEYS`)
 - `src/log_hash.rs` -- `salted_log_hash`: per-process salted hash
   (`OnceLock<RandomState>` + `BuildHasher::hash_one`, no new crate dep) for
   logging a caller-controlled value as a correlation token. Stable within one
@@ -7499,6 +7515,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/past_freeform_call_e2e_tests.rs` -- a past Chat freeform call
   reaches a Chat target as written; every other target refuses the request
   before dialing, alone, in a fallback walk and for a token count
+- `src/handlers/freeform_cross_format_tests.rs` -- a Responses client's
+  freeform tools, choices and past calls on every provider kind: left out,
+  counted once and logged without content, or native as written
+- `src/handlers/freeform_reply_e2e_tests.rs` -- the replies to such requests,
+  whole and streamed, in a fallback walk and for a token count
 - `src/handlers/stream_refusal_delivery_tests.rs` -- what Chat, Messages and
   Responses clients receive, streamed and whole, when an openai-responses
   upstream refuses, with the ledger outcome and the fallback walk
