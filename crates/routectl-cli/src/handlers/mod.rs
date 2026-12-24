@@ -46,6 +46,9 @@ mod refusal_reply_e2e_tests;
 #[path = "reply_block_order_e2e_tests.rs"]
 mod reply_block_order_e2e_tests;
 #[cfg(test)]
+#[path = "reply_call_order_e2e_tests.rs"]
+mod reply_call_order_e2e_tests;
+#[cfg(test)]
 #[path = "reply_citations_e2e_tests.rs"]
 mod reply_citations_e2e_tests;
 #[cfg(test)]

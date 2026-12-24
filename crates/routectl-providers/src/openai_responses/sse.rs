@@ -18,7 +18,8 @@
 //!   On the codex lane a call to a tool whose empty optional arguments the
 //!   `empty_optional` filter can remove is held back instead: its arguments
 //!   are emitted once, filtered, when a done event (or completion) settles
-//!   them
+//!   them. For a Chat client, a call's first chunk follows one for each
+//!   open lower call not sent yet, naming it with empty arguments
 //! - `Passthrough` -- any other item type (e.g. `custom_tool_call`); the
 //!   whole item rides one `OpaqueSseEvent::OutputItem` chunk, emitted at
 //!   `output_item.done` (or flushed at completion when no done event came),
@@ -111,7 +112,7 @@ enum BlockState {
         encrypted_content: Option<String>,
     },
     /// Function-call item. `arguments` holds every argument byte
-    /// already emitted downstream. Empty means nothing has been sent
+    /// already emitted downstream. Empty means no argument has been sent
     /// yet, so the final arguments carried by
     /// `function_call_arguments.done` (or, failing that, by the item on
     /// `output_item.done`) are emitted in one chunk. `finalized` is
@@ -173,6 +174,9 @@ pub struct ResponsesStreamState {
     last_refusal_item: Option<MessageItemKey>,
     /// Dense counter for OpenAI-shape `tool_calls[].index`.
     next_call_index: u32,
+    /// One past the highest call index sent. For a Chat client, every open
+    /// call below it was sent too, if only by name.
+    next_unsent_call: u32,
     /// Dense counter for `reasoning_details[].index`.
     next_detail_index: u32,
     /// The keys of the message items opened so far.
@@ -622,7 +626,7 @@ impl ResponsesStreamState {
             }
             _ => return Vec::new(),
         };
-        vec![self.tool_delta_chunk(call_id, name, call_index, delta.to_string())]
+        self.call_chunks(call_id, name, call_index, delta.to_string())
     }
 
     fn handle_function_call_args_done(
@@ -648,8 +652,6 @@ impl ResponsesStreamState {
             return Vec::new();
         }
         self.finalize_tool_arguments(provider_id, idx, final_args)
-            .into_iter()
-            .collect()
     }
 
     /// Emit a ToolUse block's arguments from a done-event payload.
@@ -663,7 +665,7 @@ impl ResponsesStreamState {
         provider_id: &str,
         idx: u32,
         final_args: &str,
-    ) -> Option<ChatChunk> {
+    ) -> Vec<ChatChunk> {
         let Some(BlockState::ToolUse {
             call_id,
             name,
@@ -674,13 +676,13 @@ impl ResponsesStreamState {
             ..
         }) = self.blocks.get_mut(&idx)
         else {
-            return None;
+            return Vec::new();
         };
         let was_finalized = std::mem::replace(finalized, true);
         let final_args = super::response::zero_arg_as_empty_object(final_args);
         if *buffered {
             if was_finalized {
-                return None;
+                return Vec::new();
             }
             if arguments.is_empty() {
                 arguments.push_str(final_args);
@@ -691,7 +693,7 @@ impl ResponsesStreamState {
                 *call_index,
                 arguments.clone(),
             );
-            return Some(self.emit_buffered_arguments(held));
+            return self.emit_buffered_arguments(held);
         }
         if !arguments.is_empty() {
             if arguments.as_str() != final_args {
@@ -703,25 +705,60 @@ impl ResponsesStreamState {
                     "openai-responses: final function_call arguments differ from streamed deltas; keeping streamed"
                 );
             }
-            return None;
+            return Vec::new();
         }
         arguments.push_str(final_args);
         let (call_id, name, call_index) = (call_id.clone(), name.clone(), *call_index);
-        Some(self.tool_delta_chunk(call_id, name, call_index, final_args.to_string()))
+        self.call_chunks(call_id, name, call_index, final_args.to_string())
     }
 
-    /// The one chunk carrying a buffered call's arguments, without the empty
+    /// Send a buffered call's arguments in one chunk, without the empty
     /// optional arguments the filter removes. Held deltas win over a done
     /// payload, as they do for a call whose deltas streamed.
     fn emit_buffered_arguments(
         &mut self,
         (call_id, name, call_index, held): (String, String, u32, String),
-    ) -> ChatChunk {
+    ) -> Vec<ChatChunk> {
         let arguments = match self.empty_optional.as_mut() {
             Some(filter) => filter.apply(&name, &held).into_owned(),
             None => held,
         };
-        self.tool_delta_chunk(call_id, name, call_index, arguments)
+        self.call_chunks(call_id, name, call_index, arguments)
+    }
+
+    /// The chunk sending `arguments` for a call. For a Chat client, a call's
+    /// first chunk follows one for each open lower call not sent yet, naming
+    /// it with empty arguments: a client that inserts calls by position would
+    /// otherwise merge them.
+    fn call_chunks(
+        &mut self,
+        call_id: String,
+        name: String,
+        call_index: u32,
+        arguments: String,
+    ) -> Vec<ChatChunk> {
+        let unsent = self.next_unsent_call..call_index;
+        self.next_unsent_call = unsent.start.max(call_index + 1);
+        if unsent.is_empty() || self.provenance != RequestProvenance::OpenaiIngress {
+            return vec![self.tool_delta_chunk(call_id, name, call_index, arguments)];
+        }
+        let mut calls = vec![(call_index, call_id, name, arguments)];
+        calls.extend(self.blocks.values().filter_map(|block| match block {
+            BlockState::ToolUse {
+                call_id,
+                name,
+                call_index,
+                ..
+            } if unsent.contains(call_index) => {
+                Some((*call_index, call_id.clone(), name.clone(), String::new()))
+            }
+            _ => None,
+        }));
+        calls.sort_unstable_by_key(|(index, ..)| *index);
+        calls
+            .into_iter()
+            .map(|(index, id, name, arguments)| self.tool_delta_chunk(id, name, index, arguments))
+            .collect()
     }
 
     fn handle_item_done(
@@ -1039,7 +1076,7 @@ impl ResponsesStreamState {
         unsettled.sort_unstable_by_key(|(idx, _)| *idx);
         unsettled
             .into_iter()
-            .filter_map(|(idx, body_args)| {
+            .flat_map(|(idx, body_args)| {
                 let final_args = body_args.as_deref().unwrap_or("");
                 self.finalize_tool_arguments(provider_id, idx, final_args)
             })
@@ -1558,6 +1595,10 @@ mod carriage_tests;
 #[cfg(test)]
 #[path = "sse_tool_args_tests.rs"]
 mod tool_args_tests;
+
+#[cfg(test)]
+#[path = "sse_call_order_tests.rs"]
+mod call_order_tests;
 
 #[cfg(test)]
 #[path = "sse_passthrough_tests.rs"]

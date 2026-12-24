@@ -169,11 +169,11 @@ fn responses_upstream(events: Vec<Value>, kind: &str, ending: Value) -> Response
     named_sse(&frames)
 }
 
-fn item_added(index: usize, item: Value) -> Value {
+pub(super) fn item_added(index: usize, item: Value) -> Value {
     json!({"type": "response.output_item.added", "output_index": index, "item": item})
 }
 
-fn item_done(index: usize, item: &Value) -> Value {
+pub(super) fn item_done(index: usize, item: &Value) -> Value {
     json!({"type": "response.output_item.done", "output_index": index, "item": item})
 }
 

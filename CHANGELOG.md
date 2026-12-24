@@ -383,6 +383,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   redaction and length limit as any other provider message. Only that exact shape counts, with a `code` equal
   to the HTTP status; other bodies without an `error` object, and every 403, read as before. For Rust users,
   `routectl_core::Error` gains `with_client_detail` and `client_detail`.
+- **Parallel tool calls from a Responses provider reach a Chat client in index order.** When the arguments of a later
+  call arrived first, the stream showed tool call index 1 before index 0. A client that inserts calls by position, as
+  the OpenAI Python library does, then merged the two into one broken call. Each earlier call that is still open is now
+  announced with its id, its name and empty arguments before a later call starts. Only when a later call's arguments
+  came first can a call that never gets arguments now be seen, with empty ones; in every other stream it is still
+  not shown. Arguments are not delayed, and Messages and Responses clients receive what they did before.
 - **A streamed refusal from a Responses upstream now reaches a Responses client.** It arrives as a `refusal`
   part of the message, with `response.refusal.delta` and `response.refusal.done` events between the part's
   opening and closing events, and is in the final `response.completed` body, as in a reply that is not
