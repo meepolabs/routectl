@@ -11,7 +11,7 @@ use routectl_core::{
 };
 
 use crate::config::RetryPolicy;
-use crate::learned_capability::{AppliedMutation, RefusedNegative};
+use crate::learned_capability::{AppliedMutation, ProbeRefusal, RefusedNegative};
 use crate::runtime_state::{
     AdmissionKind, CircuitPhase, GateAdmission, GateDecision, ProviderState,
 };
@@ -522,7 +522,7 @@ pub(super) struct ProbeAdmission {
 
 /// What a same-capability rejection did to the held admission.
 ///
-/// Three outcomes, not a boolean. The retired `bool` conflated APPLIED with
+/// Distinct outcomes, not a boolean. The retired `bool` conflated APPLIED with
 /// STALE, so a settlement refused for staleness still made its caller bump the
 /// probe-failure metric, record the cross-lane F1Seen marker, and insert the
 /// request-local dedupe key -- observable consequences of a settlement that
@@ -532,11 +532,17 @@ pub(super) struct ProbeAdmission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SameCapabilitySettlement {
     /// Recorded against the live generation: backoff refreshed, event emitted.
-    /// Only this outcome earns the caller's metric, marker and dedupe.
+    /// Only this outcome earns the caller's failure metric.
     Applied,
     /// Refused as stale: the admission was released, nothing was recorded, and
     /// no event or metric may follow.
     Stale,
+    /// The request no longer held the re-probe: an override change dropped its
+    /// hold, or the entry was replaced since. The entry is unchanged and no
+    /// event or failure metric may follow, but the rejection is consumed: the
+    /// caller's marker and dedupe still apply, so this request does not teach
+    /// it as a new observation, on a retry either.
+    HoldLost,
     /// This guard held no admission for the `(learned_key, feature, provider_kind)`
     /// triple, so the rejection is not a probe settlement at all and falls
     /// through to the ordinary observe path.
@@ -754,6 +760,7 @@ impl LearnedProbeGuard {
     /// guarded mutation. It is `None` beside
     /// [`SameCapabilitySettlement::Applied`] too, when the entry is gone or a
     /// purge holds its lease: nothing was updated, so nothing may be persisted.
+    /// A probe that lost its hold is [`SameCapabilitySettlement::HoldLost`].
     pub(super) fn settle_refused(
         &mut self,
         learned_key: &str,
@@ -797,20 +804,27 @@ impl LearnedProbeGuard {
                     outcome = SameCapabilitySettlement::Stale;
                 }
                 Ok(settled) => {
-                    emit_probe_settlement(
-                        &probe,
-                        self.surface,
-                        "same_capability",
-                        true,
-                        "same_capability",
-                    );
-                    outcome = SameCapabilitySettlement::Applied;
-                    refused = settled.applied().and_then(|applied| {
-                        applied.value.map(|value| AppliedMutation {
+                    let applied = settled.applied();
+                    if applied.is_some_and(|applied| applied.value == ProbeRefusal::HoldLost) {
+                        emit_lost_probe_settlement(&probe, self.surface, "same_capability");
+                        outcome = SameCapabilitySettlement::HoldLost;
+                    } else {
+                        emit_probe_settlement(
+                            &probe,
+                            self.surface,
+                            "same_capability",
+                            true,
+                            "same_capability",
+                        );
+                        outcome = SameCapabilitySettlement::Applied;
+                    }
+                    refused = applied.and_then(|applied| match applied.value {
+                        ProbeRefusal::BackedOff(value) => Some(AppliedMutation {
                             value,
                             incarnation: applied.incarnation,
                             generation: applied.generation,
-                        })
+                        }),
+                        ProbeRefusal::HoldLost | ProbeRefusal::NoNegative => None,
                     });
                 }
             }
@@ -959,6 +973,19 @@ fn emit_refused_probe_settlement(probe: &ProbeAdmission, surface: &str, attempte
         capability_key = %probe.feature,
         attempted_outcome = attempted,
         "probe settlement refused: its login or configuration was replaced, or a purge holds the entry"
+    );
+}
+
+/// Record that a refused re-probe settled nothing because its request no
+/// longer held the re-probe.
+fn emit_lost_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted: &str) {
+    tracing::debug!(
+        event = "probe_settlement_stale",
+        surface,
+        state_key = %routectl_core::sanitize_for_log(&probe.state_key),
+        capability_key = %probe.feature,
+        attempted_outcome = attempted,
+        "probe settlement ignored: the request no longer holds the re-probe"
     );
 }
 

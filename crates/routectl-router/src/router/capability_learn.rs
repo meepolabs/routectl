@@ -1064,13 +1064,14 @@ impl Router {
 
     /// Settle a rejection of `feature_key` against this target's held
     /// re-probe for the same capability. Returns `true` when the rejection
-    /// was consumed by the probe (applied or stale) and the caller must not
-    /// observe or mint it.
+    /// was consumed by the probe (applied, stale or its hold lost) and the
+    /// caller must not observe or mint it.
     ///
     /// An applied settlement refreshes the entry with capped backoff, which
     /// owns the observation bump and expiry, and inserts the dedupe key so a
     /// same-request retry that hits this capability again does not re-observe
-    /// the entry the probe refreshed. When a resident negative was really
+    /// the entry the probe refreshed. A settlement whose hold was lost leaves
+    /// the entry alone and inserts the same key. When a resident negative was really
     /// backed off, one [`CapabilityLearnEvent`] of class [`RECHECK_REFUSED`]
     /// rides out on `meta`, so a restart reaches the same deadline.
     pub(super) fn settle_probe_rejection(
@@ -1119,8 +1120,14 @@ impl Router {
             // observe path would mint against a generation the daemon left.
             super::runtime_gate::SameCapabilitySettlement::Stale => true,
             super::runtime_gate::SameCapabilitySettlement::NoMatch => false,
-            super::runtime_gate::SameCapabilitySettlement::Applied => {
-                self.metrics.incr_probe_failures();
+            settled @ (super::runtime_gate::SameCapabilitySettlement::Applied
+            | super::runtime_gate::SameCapabilitySettlement::HoldLost) => {
+                // The upstream did reject the capability, so both arms leave
+                // the request-local keys below. Only a held re-probe booked a
+                // failure on the entry.
+                if settled == super::runtime_gate::SameCapabilitySettlement::Applied {
+                    self.metrics.incr_probe_failures();
+                }
                 // A re-probe that reconfirms an F1 negative is F1 evidence for this
                 // capability earlier in this attempt chain (criterion (c) reads
                 // "no F1 seen", not "no F1 freshly minted"): record F1Seen so a

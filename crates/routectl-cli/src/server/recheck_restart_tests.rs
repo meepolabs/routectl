@@ -866,7 +866,8 @@ fn a_lost_row_only_ever_brings_the_next_recheck_forward() {
 /// row is absent when learning was turned off, or the entry was purged or held
 /// by a purge, while the recheck was out. Undisturbed, or with a second request
 /// refused in between, it is there exactly once and the restart agrees with
-/// the live process.
+/// the live process. When the second request took the recheck over, the one row
+/// and the one step of backoff are its own, and the late refusal adds nothing.
 #[test]
 fn a_refused_recheck_writes_a_row_only_when_it_updated_the_restriction() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1003,12 +1004,7 @@ fn a_refused_recheck_writes_a_row_only_when_it_updated_the_restriction() {
                             Some(3),
                             true,
                         ),
-                        (
-                            Meanwhile::SecondOwner,
-                            vec![first, refused.clone(), refused],
-                            Some(3),
-                            true,
-                        ),
+                        (Meanwhile::SecondOwner, vec![first, refused], Some(2), true,),
                     ],
                 );
             });

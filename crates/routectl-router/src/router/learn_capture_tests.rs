@@ -1706,8 +1706,19 @@ fn seed_expired_phase_negative(router: &Router, feature: &str, phase: FailurePha
         }]);
 }
 
-/// An armed probe guard holding a single admission for `(m1, feature)`.
+/// An armed probe guard holding a single admission for `(m1, feature)`, with
+/// the re-probe slot of its lapsed negative claimed.
 fn armed_guard_for(router: &Router, feature: &str) -> LearnedProbeGuard {
+    let registry = &router.learned_capabilities;
+    let kind = router.provider_kind_for_state_key(M1_LANE);
+    assert_eq!(
+        registry.acting_negative_for(M1_LANE, feature, kind, Instant::now()),
+        crate::learned_capability::RoutingDecision::ProbeAdmitted,
+        "premise: the re-probe is granted",
+    );
+    let claim = registry
+        .held_claim_for_tests(M1_LANE, feature, kind)
+        .expect("premise: the slot is claimed");
     LearnedProbeGuard::armed(
         router.learned_capabilities.clone(),
         vec![super::super::runtime_gate::ProbeAdmission {
@@ -1716,7 +1727,7 @@ fn armed_guard_for(router: &Router, feature: &str) -> LearnedProbeGuard {
             feature: feature.into(),
             provider_kind: "anthropic-api",
             admission: router.probe_admission_at(1),
-            claim: crate::learned_capability::ProbeClaimId::unheld_for_tests(),
+            claim,
         }],
         "complete",
     )
@@ -1808,6 +1819,82 @@ fn probe_settle_of_an_f1_negative_records_f1_seen() {
         }),
         "a reconfirmed-F1 re-probe must record the cross-lane F1Seen marker",
     );
+}
+
+/// A refused re-probe whose hold was dropped while it was out books no failure,
+/// reports nothing for the ledger and says it settled nothing. Neither it nor
+/// the same request's retry teaches the refusal as a new observation. The held
+/// re-probe is the control.
+#[test]
+fn a_refused_reprobe_that_lost_its_hold_is_consumed_without_a_trace() {
+    for (is_held, observations, failures, rows, settlement) in [
+        (true, 2, 1, 1, "probe_settlement"),
+        (false, 1, 0, 0, "probe_settlement_stale"),
+    ] {
+        // Arrange
+        let router = router_with(ANTHROPIC_P1, self_identifying_provider());
+        let target = anthropic_target(&router);
+        seed_expired_phase_negative(&router, "web_search", FailurePhase::F1);
+        let mut guard = armed_guard_for(&router, "web_search");
+        if !is_held {
+            assert!(router.learned_capabilities.expire_keyed(
+                M1_LANE,
+                "web_search",
+                "anthropic-api",
+                Instant::now(),
+            ));
+        }
+        let mut dedupe = HashSet::new();
+        let mut meta = DispatchMeta::for_alias("m1");
+
+        // Act: the refusal, then the same refusal of the request's own retry.
+        let events = capture_events(|| {
+            for _ in 0..2 {
+                router.commit_learned_observation(
+                    (
+                        "web_search".to_string(),
+                        SignalTier::SelfIdentifying,
+                        FailurePhase::F1,
+                    ),
+                    &FailureClass::BadRequest,
+                    &generic_400(),
+                    400,
+                    None,
+                    "anthropic-api",
+                    &target,
+                    &req_with_tool("web_search"),
+                    &mut dedupe,
+                    &mut meta,
+                    &mut guard,
+                );
+            }
+        });
+
+        // Assert
+        let settlements: Vec<_> = events
+            .iter()
+            .filter_map(|event| event.field("event"))
+            .filter(|event| event.starts_with("probe_settlement"))
+            .collect();
+        assert_eq!(
+            (
+                router.learned_capabilities.snapshot()[0].observations,
+                router.metrics.probe_failures_total(),
+                meta.learned_capabilities.len(),
+                settlements,
+            ),
+            (observations, failures, rows, vec![settlement]),
+            "held: {is_held}",
+        );
+        assert!(learn_warns(&events).is_empty(), "held: {is_held}");
+        assert_eq!(router.metrics.learned_negatives_f1_total(), 0);
+        assert!(
+            dedupe.contains(&LearnDedupeKey::F1Seen {
+                feature_key: "web_search".to_string(),
+            }),
+            "held: {is_held}: a sibling lane's feature-naming rejection stays suppressed",
+        );
+    }
 }
 
 #[test]

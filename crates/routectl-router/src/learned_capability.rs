@@ -69,7 +69,7 @@ mod probe_clear;
 use crate::field_capability::learned_key_enters_field_namespace;
 use crate::field_verdict::FieldVerdictKey;
 use crate::field_verdict_value::VerdictValue;
-pub use admission::{LearningAdmission, LearningClosed, RefusedNegative};
+pub use admission::{LearningAdmission, LearningClosed, ProbeRefusal, RefusedNegative};
 pub use probe_clear::{FieldVerdictPresence, FieldVerdictStamp};
 
 /// Default resident-entry ceiling. A safety valve, not a cache policy:
@@ -244,13 +244,18 @@ pub const fn signal_acts(signal: SignalTier, observations: u32) -> bool {
 }
 
 impl LearnedEntry {
-    /// Free the re-probe slot when `release` may release the claim holding it.
-    fn release_claim(&mut self, release: ClaimRelease) {
-        let releases = match release {
+    /// Whether a settlement carrying `release` speaks for the re-probe that
+    /// holds this entry's slot.
+    fn is_held_under(&self, release: ClaimRelease) -> bool {
+        match release {
             ClaimRelease::Held(id) => self.claim == Some(id),
             ClaimRelease::Any => true,
-        };
-        if releases {
+        }
+    }
+
+    /// Free the re-probe slot when `release` may release the claim holding it.
+    fn release_claim(&mut self, release: ClaimRelease) {
+        if self.is_held_under(release) {
             self.claim = None;
         }
     }
@@ -407,7 +412,7 @@ impl ProbeClaimId {
     }
 }
 
-/// Which claim a probe settlement may release.
+/// Which claim a probe settlement may release, and a refusal settle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClaimRelease {
     /// Only the claim with this id; a claim granted since is left held.
@@ -1180,6 +1185,9 @@ pub enum GenerationOutcome<T> {
 enum Intent {
     /// Produces a new version: reserves and stamps an incarnation.
     Mutate,
+    /// [`Self::Mutate`], except that an entry whose re-probe slot this claim
+    /// does not hold is left at its version, as under [`Self::Read`].
+    MutateHeld(ProbeClaimId),
     /// Produces no new version: reports the resident incarnation, consuming none.
     Read,
 }
@@ -1999,8 +2007,9 @@ impl LearnedCapabilityRegistry {
 
     /// [`Self::record_probe_outcome`]'s body, operating on an already-held
     /// `entries` write guard. A success clears the entry whoever holds its
-    /// slot; the other outcomes free the slot only when `release` names the
-    /// claim holding it.
+    /// slot; the other outcomes act only when `release` names the claim holding
+    /// it. Returns `false` only for a refusal that changed nothing: its entry is
+    /// gone, or another claim or none holds the slot.
     fn record_probe_outcome_in(
         &self,
         entries: &mut BTreeMap<RegistryKey, LearnedEntry>,
@@ -2008,7 +2017,7 @@ impl LearnedCapabilityRegistry {
         outcome: ProbeOutcome,
         release: ClaimRelease,
         now: Instant,
-    ) {
+    ) -> bool {
         match outcome {
             ProbeOutcome::Success => {
                 // Marked whether or not an entry was resident: the settlement
@@ -2023,22 +2032,28 @@ impl LearnedCapabilityRegistry {
                         "learned-capability negative cleared by successful re-probe",
                     );
                 }
+                true
             }
             ProbeOutcome::SameCapabilityRejection => {
-                if let Some(entry) = entries.get_mut(key) {
-                    entry.consecutive_failed_probes =
-                        entry.consecutive_failed_probes.saturating_add(1);
-                    entry.observations = entry.observations.saturating_add(1);
-                    entry.last_seen = now;
-                    entry.release_claim(release);
-                    let window = self.backoff_window(key, entry.consecutive_failed_probes);
-                    entry.expires_at = now + window;
+                let Some(entry) = entries.get_mut(key) else {
+                    return false;
+                };
+                if !entry.is_held_under(release) {
+                    return false;
                 }
+                entry.consecutive_failed_probes = entry.consecutive_failed_probes.saturating_add(1);
+                entry.observations = entry.observations.saturating_add(1);
+                entry.last_seen = now;
+                entry.release_claim(release);
+                let window = self.backoff_window(key, entry.consecutive_failed_probes);
+                entry.expires_at = now + window;
+                true
             }
             ProbeOutcome::OtherError => {
                 if let Some(entry) = entries.get_mut(key) {
                     entry.release_claim(release);
                 }
+                true
             }
         }
     }
@@ -2679,14 +2694,22 @@ impl LearnedCapabilityRegistry {
         // caller asks for no stamp): an incarnation names a VERSION of a key's
         // state, so minting one for an operation that produced no new version
         // would advance the sequence without anything to describe.
-        let reserved = match (key, intent) {
-            (Some(_), Intent::Mutate) => match self.reserve_incarnation() {
+        let is_new_version = key.is_some_and(|key| match intent {
+            Intent::Mutate => true,
+            Intent::MutateHeld(claim) => entries
+                .get(key)
+                .is_none_or(|entry| entry.is_held_under(ClaimRelease::Held(claim))),
+            Intent::Read => false,
+        });
+        let reserved = if is_new_version {
+            match self.reserve_incarnation() {
                 Some(reserved) => Some(reserved),
                 None => return Ok(GenerationOutcome::Exhausted),
-            },
-            // A read, or a whole-registry operation naming no key: no version is
-            // produced, so none is named.
-            _ => None,
+            }
+        } else {
+            // A read, a refusal that lost its hold, or a whole-registry operation
+            // naming no key: no version is produced, so none is named.
+            None
         };
         // Reports the generation active AT operation time; still under the
         // guard, so it equals what was validated.

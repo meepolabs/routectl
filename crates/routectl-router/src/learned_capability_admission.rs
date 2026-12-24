@@ -124,6 +124,18 @@ pub struct RefusedNegative {
     pub observations: u32,
 }
 
+/// What a refused re-probe did to the entry it asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeRefusal {
+    /// The request held the re-probe and its negative was backed off.
+    BackedOff(RefusedNegative),
+    /// The entry is there, but the request no longer holds its re-probe:
+    /// nothing changed.
+    HoldLost,
+    /// No negative with routing authority is resident to back off.
+    NoNegative,
+}
+
 /// Refused: the stamp's learning lifetime was closed by a successful
 /// publication that disabled learning. Nothing was touched, no incarnation
 /// was reserved and no seed-clear marker moved, so the caller emits no event,
@@ -325,7 +337,9 @@ impl LearnedCapabilityRegistry {
     /// still released, so a refused settlement never strands the re-probe
     /// slot. That release reserves no incarnation and moves no seed-clear
     /// marker. Every release frees the slot only while `claim` still holds
-    /// it: a claim granted since an expiry or replacement is left alone.
+    /// it: a claim granted since an expiry or replacement is left alone. A
+    /// `SameCapabilityRejection` whose claim no longer holds the slot changes
+    /// nothing at all.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_probe_outcome_admitted(
         &self,
@@ -343,14 +357,13 @@ impl LearnedCapabilityRegistry {
             Self::make_key(state_key, feature_key_raw, provider_kind),
             outcome,
             now,
-            |_| (),
+            |_, _| (),
         )
     }
 
     /// [`Self::record_probe_outcome_admitted`] for a
-    /// [`ProbeOutcome::SameCapabilityRejection`], also reporting the negative
-    /// it backed off. `None` when no negative with routing authority was
-    /// updated: the entry is gone, or no longer such a negative.
+    /// [`ProbeOutcome::SameCapabilityRejection`], also reporting what it did,
+    /// decided under the guard that did it.
     pub(crate) fn refuse_probe_admitted(
         &self,
         admission: LearningAdmission,
@@ -359,28 +372,31 @@ impl LearnedCapabilityRegistry {
         feature_key_raw: &str,
         provider_kind: &str,
         now: Instant,
-    ) -> Result<GenerationOutcome<Option<RefusedNegative>>, LearningClosed> {
+    ) -> Result<GenerationOutcome<ProbeRefusal>, LearningClosed> {
         self.settle_probe_admitted(
             admission,
             claim,
             Self::make_key(state_key, feature_key_raw, provider_kind),
             ProbeOutcome::SameCapabilityRejection,
             now,
-            |entry| {
-                entry
-                    .filter(|entry| entry.restricts_routing())
-                    .map(|entry| RefusedNegative {
+            |is_settled, entry| match entry {
+                Some(_) if !is_settled => ProbeRefusal::HoldLost,
+                Some(entry) if entry.restricts_routing() => {
+                    ProbeRefusal::BackedOff(RefusedNegative {
                         tier: entry.signal,
                         phase: entry.phase,
                         source: entry.source,
                         observations: entry.observations,
                     })
+                }
+                _ => ProbeRefusal::NoNegative,
             },
         )
     }
 
     /// The settlement behind both doors above; `report` reads the entry it
-    /// left resident, under the same guard.
+    /// left resident, and whether the outcome took effect on it, under the
+    /// same guard.
     fn settle_probe_admitted<T>(
         &self,
         admission: LearningAdmission,
@@ -388,19 +404,23 @@ impl LearnedCapabilityRegistry {
         key: RegistryKey,
         outcome: ProbeOutcome,
         now: Instant,
-        report: impl FnOnce(Option<&LearnedEntry>) -> T,
+        report: impl FnOnce(bool, Option<&LearnedEntry>) -> T,
     ) -> Result<GenerationOutcome<T>, LearningClosed> {
         let release = ClaimRelease::Held(claim);
         let lifetime = (outcome != ProbeOutcome::OtherError).then_some(admission.lifetime);
+        let intent = match outcome {
+            ProbeOutcome::SameCapabilityRejection => Intent::MutateHeld(claim),
+            ProbeOutcome::Success | ProbeOutcome::OtherError => Intent::Mutate,
+        };
         let settled = self.guarded_keyed_checked(
             admission.generation,
             lifetime,
             Some(&key),
-            Intent::Mutate,
+            intent,
             &key.feature_key,
             |entries, _leased| {
-                self.record_probe_outcome_in(entries, &key, outcome, release, now);
-                report(entries.get(&key))
+                let is_settled = self.record_probe_outcome_in(entries, &key, outcome, release, now);
+                report(is_settled, entries.get(&key))
             },
         );
         if settled.is_err() {

@@ -912,6 +912,40 @@ async fn a_recheck_answering_across_a_reload_says_it_settled_nothing_and_frees_i
     }
 }
 
+/// A recheck refused after an override change dropped its hold leaves the
+/// restriction as it was, due for the next request to recheck.
+#[tokio::test]
+async fn a_refused_recheck_that_lost_its_hold_leaves_the_restriction_due() {
+    for mode in MODES {
+        // Arrange
+        let (upstream, router) = learned_rig(base_config(), mode).await;
+        lapse(&router);
+        let router = Arc::new(router);
+        let held = Arc::clone(&router);
+        upstream.during_next_dial(move || lapse(&held));
+
+        // Act
+        let (answer, events) = with_capture(Box::pin(send(&router, "x-only-a", mode))).await;
+
+        // Assert
+        answer.expect_err("refused");
+        assert_eq!(
+            settlements(&events),
+            ["probe_settlement_stale same_capability"],
+            "{mode:?}"
+        );
+        let entry = router.learned_capability_snapshot().remove(0);
+        assert_eq!(entry.observations, 1, "{mode:?}");
+        upstream.take_dials();
+        let _ = send(&router, "x", mode).await;
+        assert_eq!(
+            upstream.take_dials().first().map(String::as_str),
+            Some("acct-a/gpt-x"),
+            "{mode:?}: rechecked by the next request"
+        );
+    }
+}
+
 /// What replaces account A's login while an attempt is in flight.
 #[derive(Clone, Copy, Debug)]
 enum Change {

@@ -174,11 +174,13 @@ fn release(router: &Router, release: Release, admission: ProbeAdmission) {
             assert!(matches!(settled, Ok(GenerationOutcome::Applied { .. })));
         }
         Release::SameCapability => {
+            let expected = if held(router) == Some(admission.claim) {
+                SameCapabilitySettlement::Applied
+            } else {
+                SameCapabilitySettlement::HoldLost
+            };
             let mut guard = LearnedProbeGuard::armed(registry, vec![admission], "complete");
-            assert_eq!(
-                guard.settle_same_capability(LANE, FEATURE, KIND),
-                SameCapabilitySettlement::Applied,
-            );
+            assert_eq!(guard.settle_same_capability(LANE, FEATURE, KIND), expected,);
         }
     }
 }
@@ -210,6 +212,84 @@ fn an_earlier_release_leaves_a_later_claim_held() {
                 "{case}: a third request must not be granted the slot, got {third:?}",
             );
         }
+    }
+}
+
+/// Who holds the re-probe when the first request's refusal arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    /// The first request still does.
+    First,
+    /// An override change dropped its hold and nobody claimed since.
+    Nobody,
+    /// Another request claimed the re-probe and is still out.
+    Another,
+    /// Another request claimed the re-probe and was refused.
+    AnotherSettled,
+}
+
+/// Everything the registry stores for the entry, its version included.
+fn stored(router: &Router) -> String {
+    let registry = &router.learned_capabilities;
+    format!(
+        "{:?} at {}",
+        registry.export_entries(),
+        registry.resident_incarnation_for_tests(LANE, FEATURE, KIND),
+    )
+}
+
+/// A refusal backs the entry off, and reports a negative to persist, only for
+/// the request that still holds the re-probe. Any other late refusal leaves the
+/// entry exactly as it was, so a dropped hold stays due for the next request.
+#[test]
+fn a_refusal_backs_the_entry_off_only_while_its_request_holds_the_reprobe() {
+    for (holder, is_backed_off, is_next_granted) in [
+        (Holder::First, true, false),
+        (Holder::Nobody, false, true),
+        (Holder::Another, false, false),
+        (Holder::AnotherSettled, false, false),
+    ] {
+        // Arrange
+        let router = publish(&Router::new(config(true)), true);
+        let probe_at = learn_negative(&router, Instant::now());
+        let first = claim(&router, probe_at);
+        if holder != Holder::First {
+            interrupt(&router, Interruption::OverrideExpiry, probe_at);
+        }
+        if matches!(holder, Holder::Another | Holder::AnotherSettled) {
+            let second = claim(&router, probe_at);
+            if holder == Holder::AnotherSettled {
+                release(&router, Release::SameCapability, second);
+            }
+        }
+        let before = stored(&router);
+        let mut guard = LearnedProbeGuard::armed(
+            Arc::clone(&router.learned_capabilities),
+            vec![first],
+            "complete",
+        );
+
+        // Act
+        let (_, refused) = guard.settle_refused(LANE, FEATURE, KIND);
+
+        // Assert
+        assert_eq!(
+            refused.map(|applied| applied.value.observations),
+            is_backed_off.then_some(2),
+            "{holder:?}: the negative reported",
+        );
+        let after = stored(&router);
+        assert_eq!(
+            after != before,
+            is_backed_off,
+            "{holder:?}: {before} -> {after}"
+        );
+        let (next, _) = read(&router, probe_at);
+        assert_eq!(
+            matches!(next, BetaLaneReading::ProbeAdmitted { .. }),
+            is_next_granted,
+            "{holder:?}: the next request read {next:?}",
+        );
     }
 }
 
