@@ -844,13 +844,13 @@ fn walks(refusing: Target) -> Vec<Walk> {
             says: "the first target's own words",
             contacts: vec![1, 0],
         },
-        // Current behavior, not a goal: a refusal shares the lowest error
-        // tier with an outage, and the later error of a tier is returned.
+        // A refusal raised before dialing never replaces the error of a
+        // target that was dialed.
         Walk {
             name: "Chat 503, then refusal",
             chain: vec![fails(503), refuses],
-            status: StatusCode::BAD_REQUEST,
-            says: DETAIL,
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            says: "the first target's own words",
             contacts: vec![1, 0],
         },
         Walk {

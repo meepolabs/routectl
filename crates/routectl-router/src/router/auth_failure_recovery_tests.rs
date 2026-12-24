@@ -285,14 +285,13 @@ impl Provider for RefusesAfterRefresh {
     }
 }
 
-/// The 401 is held across the refresh; the re-dispatch's own failure, a
-/// refusal raised before dialing, replaces it even though both rank in the
-/// lowest tier.
+/// The 401 is held across the refresh; a refusal raised before dialing the
+/// re-dispatch says nothing newer about the target, so the 401 is returned.
 ///
-/// Mutation check: keep the held error when the re-dispatch fails -> red
-/// (the settled 401 is the later error and is returned).
+/// Mutation check: drop the held error when the re-dispatch is refused -> red
+/// (the refusal is returned).
 #[tokio::test]
-async fn a_pre_dial_refusal_on_the_refreshed_re_dispatch_replaces_the_held_401() {
+async fn a_pre_dial_refusal_on_the_refreshed_re_dispatch_leaves_the_held_401() {
     let provider = Arc::new(RefusesAfterRefresh {
         complete_calls: AtomicUsize::new(0),
         on_auth_failure_calls: AtomicUsize::new(0),
@@ -305,8 +304,8 @@ async fn a_pre_dial_refusal_on_the_refreshed_re_dispatch_replaces_the_held_401()
         .expect_err("the re-dispatch refuses");
 
     assert!(
-        matches!(err, Error::NormalizeRequest(..)),
-        "the re-dispatch's refusal is returned, not the held 401: {err:?}"
+        matches!(err, Error::Upstream { status: 401, .. }),
+        "the held 401 is returned, not the re-dispatch's refusal: {err:?}"
     );
     assert_eq!(
         (

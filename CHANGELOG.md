@@ -303,6 +303,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   config when model `x` could not be built, for example because its credential was missing. A config reload
   refused it too and kept the previous config serving. Both now accept it. A model that cannot be built and that
   an alias really leads to is still refused, even when the alias has a working fallback.
+- **When a target was called and failed, the client gets that failure, not a later target's refusal to take the
+  request.** With a first target that answered 401, 429 or 503 or timed out, and a fallback that cannot carry the
+  request, the client used to get the fallback's local refusal, often a 400 that clients do not retry. It now
+  gets the first target's error, in either order, also when the refusal ends the request or meets the second
+  attempt after a login refresh or a repair. Which targets are called is unchanged, and a refusal is still
+  returned when no target was called. The `chain exhausted` log line names the refusal in a new `refusal`
+  field, and is now also written when routectl itself refused the last target.
 
 ## [0.10.0] - 2026-12-17
 

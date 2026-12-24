@@ -2375,20 +2375,28 @@ most about the request, ranked by failure class, highest first:
    error
 
 A higher rank wins whatever the order; on an equal rank the later
-error wins, so a walk that met only outages returns its last error. A
-refusal raised before dialing a target ranks in the lowest tier,
-whatever its class: one the router raises (an unknown provider, a tool
-pairing the target cannot translate) and one a provider raises while
-building the request for its wire (a part that egress cannot
-represent, a schema past its limits). So an upstream answer ranked
-`context-window`, `bad-request` or `content-policy` wins over a local
-refusal in either order, while among lowest-rank failures (a local
-refusal, a 503, a 400 typed `feature-unsupported`) the later one wins.
+error wins, so a walk that met only outages returns its last error.
+
+A refusal raised before dialing a target ranks below all of these,
+whatever its class, so it never replaces an error from a target that
+was dialed, whichever came first: a 503 followed by a fallback that
+cannot carry the request returns the 503. Such a refusal is one the
+router raises (an unknown provider, a tool pairing the target cannot
+translate, a capability strip the request rules out, a client
+credential the request lacks) or one a provider raises while building
+the request for its wire (a part that egress cannot represent, a schema
+past its limits). When every target refused, the last refusal is
+returned. A refusal that ends the request still ends it: no later
+target is dialed, and an earlier dialed error is what the client gets.
+
 A local gate refusal (a breaker, rate limit or parked credential that
 kept a target from being dialed) is returned only when the walk
-recorded no other error. An error held across a same-target recovery
-(a 401 refresh, a repair resend) is replaced by the recovery's own
-failure, if any.
+recorded no other error. The exception is a token count, which a
+breaker or rate-limit refusal ends with that refusal. An error held
+across a same-target recovery (a 401 refresh, a repair resend) is
+replaced by the second attempt's error when that attempt was dialed,
+and kept when it was refused before dialing.
+
 Every attempt is still logged; see the exhausted-chain WARN in
 [LOGGING.md](LOGGING.md).
 

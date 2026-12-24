@@ -8,19 +8,20 @@
 //! 2. `BadRequest`, `ContentPolicy`
 //! 3. every other class (`FeatureUnsupported`, `Auth`, `RateLimited`,
 //!    `Overloaded`, `ServerError`, `NetworkError`, `Timeout`, `Unknown`)
+//! 4. a refusal raised before dialing a target, whatever its class
 //!
 //! A higher tier wins; on an equal tier the later error wins, so a walk whose
-//! failures share one tier returns its last error. A refusal raised before
-//! dialing a target depends on that target, so it ranks in the lowest tier
-//! whatever its class: the router's own (an unknown provider, a pairing or a
-//! stripped capability the target cannot carry) and a provider's refusal to
-//! build the request for its wire (any error carrying a refusal reason, which
-//! providers raise only while preparing the request). A local gate refusal
-//! (`LocallyUnavailable`) is held apart and returned only when the walk
-//! recorded nothing else.
+//! failures share one tier returns its last error. Tier 4 holds the router's
+//! own refusals (an unknown provider, a pairing or a stripped capability the
+//! target cannot carry, a client credential the request lacks) and a
+//! provider's refusal to build the request for its wire (any error carrying a
+//! refusal reason, which providers raise only while preparing the request), so
+//! none of them replaces an error from a target that was dialed. A local gate
+//! refusal (`LocallyUnavailable`) is held apart and returned only when the
+//! walk recorded nothing else.
 
-use routectl_core::Error;
 use routectl_core::failure_class::{FailureClass, classify};
+use routectl_core::{Error, RefusalReason};
 
 use super::class_observe::{class_label, upstream_facts};
 use super::credential_park::merge_gate_refusal;
@@ -32,6 +33,10 @@ const CONTEXT_WINDOW_TIER: u8 = 3;
 const REQUEST_FAULT_TIER: u8 = 2;
 /// Tier of every failure that depends on the target that answered it.
 const TARGET_TIER: u8 = 1;
+/// Tier of a refusal raised before its target was dialed.
+const REFUSAL_TIER: u8 = 0;
+/// The name of the one refusal that carries no [`RefusalReason`].
+const UNKNOWN_PROVIDER: &str = "unknown-provider";
 
 /// How much `class` says about the request rather than the target that
 /// answered it; higher outranks lower.
@@ -56,11 +61,19 @@ pub(super) const fn rank_failure(class: &FailureClass) -> u8 {
     }
 }
 
-/// The tier `err`, classified as `class`, ranks in. A refusal to build the
-/// request for this target was raised before it was dialed.
-const fn tier_of(err: &Error, class: &FailureClass) -> u8 {
-    if err.refusal_reason().is_some() {
-        TARGET_TIER
+/// The stable name of the refusal `err` is, or `None` when its target was
+/// dialed.
+pub(super) fn refusal_name(err: &Error) -> Option<&'static str> {
+    match err {
+        Error::UnknownProvider(_) => Some(UNKNOWN_PROVIDER),
+        _ => err.refusal_reason().map(RefusalReason::as_str),
+    }
+}
+
+/// The tier `err`, classified as `class`, ranks in.
+fn tier_of(err: &Error, class: &FailureClass) -> u8 {
+    if refusal_name(err).is_some() {
+        REFUSAL_TIER
     } else {
         rank_failure(class)
     }
@@ -74,7 +87,7 @@ struct Ranked {
 }
 
 impl Ranked {
-    const fn classified(err: Error, class: &FailureClass) -> Self {
+    fn classified(err: Error, class: &FailureClass) -> Self {
         Self {
             tier: tier_of(&err, class),
             err,
@@ -89,12 +102,14 @@ pub(super) struct ChainError {
     /// The highest-ranked error recorded so far.
     chosen: Option<Ranked>,
     /// An error held across a same-target re-dispatch (an auth refresh or a
-    /// learner repair). The re-dispatch's own failure replaces it outright:
-    /// the recovery already acted on it. It is ranked only if the walk leaves
-    /// the target without another failure, for instance on a gate refusal.
+    /// learner repair). The re-dispatch's own answer replaces it outright:
+    /// the recovery already acted on it. It is ranked when the re-dispatch
+    /// was not dialed: a refusal, or a gate refusal.
     pending: Option<Ranked>,
+    /// The name of the last refusal recorded.
+    last_refusal: Option<&'static str>,
     /// The local gate refusals, folded into one.
-    refusal: Option<Error>,
+    gate_refusal: Option<Error>,
 }
 
 /// What the walk returns after recording a candidate, in closed tokens.
@@ -105,26 +120,31 @@ pub(super) struct Returned {
     pub(super) status: Option<u16>,
     /// Whether the returned error is the candidate itself.
     pub(super) is_candidate: bool,
+    /// The name of the last refusal the walk met, the candidate included.
+    pub(super) refusal: Option<&'static str>,
 }
 
 impl ChainError {
-    /// Record a failure classified as `class`. It supersedes any error held
-    /// across this target's re-dispatch.
+    /// Record a failure classified as `class`. One from a dialed target
+    /// supersedes any error held across this target's re-dispatch; a refusal
+    /// leaves the held error to be ranked.
     pub(super) fn record(&mut self, err: Error, class: &FailureClass) {
-        self.pending = None;
+        if let Some(name) = refusal_name(&err) {
+            self.last_refusal = Some(name);
+            self.settle();
+        } else {
+            self.pending = None;
+        }
         self.rank_in(Ranked::classified(err, class));
     }
 
-    /// Record a refusal raised before `err`'s target was dialed; it ranks in
-    /// the lowest tier.
-    pub(super) fn record_local(&mut self, err: Error) {
-        let class = class_label(&classify(&err, None).class);
-        self.pending = None;
-        self.rank_in(Ranked {
-            err,
-            tier: TARGET_TIER,
-            class,
-        });
+    /// Record a refusal raised before dialing a target, unclassified, and say
+    /// what the walk would return now.
+    pub(super) fn record_local(&mut self, err: Error) -> Returned {
+        let class = classify(&err, None).class;
+        let returned = self.returned_after(&err, &class);
+        self.record(err, &class);
+        returned
     }
 
     /// Hold `err` across a same-target re-dispatch; see `pending`.
@@ -134,7 +154,7 @@ impl ChainError {
 
     /// Fold a local gate refusal. It never displaces a recorded error.
     pub(super) fn merge_refusal(&mut self, refusal: Error) {
-        merge_gate_refusal(&mut self.refusal, refusal);
+        merge_gate_refusal(&mut self.gate_refusal, refusal);
     }
 
     /// Rank a held error the walk left its target without superseding.
@@ -147,16 +167,25 @@ impl ChainError {
     /// What the walk would return were `err`, classified as `class`, recorded
     /// now.
     pub(super) fn returned_after(&self, err: &Error, class: &FailureClass) -> Returned {
-        match self.chosen.as_ref() {
-            Some(chosen) if !self.takes(tier_of(err, class)) => Returned {
-                class: chosen.class,
-                status: upstream_facts(&chosen.err).status,
+        let refused = refusal_name(err);
+        let held = self.pending.as_ref().filter(|_| refused.is_some());
+        let standing = match (self.chosen.as_ref(), held) {
+            (Some(chosen), Some(held)) if held.tier < chosen.tier => Some(chosen),
+            (chosen, held) => held.or(chosen),
+        };
+        let refusal = refused.or(self.last_refusal);
+        match standing {
+            Some(standing) if tier_of(err, class) < standing.tier => Returned {
+                class: standing.class,
+                status: upstream_facts(&standing.err).status,
                 is_candidate: false,
+                refusal,
             },
             _ => Returned {
                 class: class_label(class),
                 status: upstream_facts(err).status,
                 is_candidate: true,
+                refusal,
             },
         }
     }
@@ -164,17 +193,15 @@ impl ChainError {
     /// The error the exhausted walk returns, if it recorded any.
     pub(super) fn into_error(mut self) -> Option<Error> {
         self.settle();
-        self.chosen.map(|chosen| chosen.err).or(self.refusal)
-    }
-
-    fn takes(&self, tier: u8) -> bool {
-        self.chosen
-            .as_ref()
-            .is_none_or(|chosen| tier >= chosen.tier)
+        self.chosen.map(|chosen| chosen.err).or(self.gate_refusal)
     }
 
     fn rank_in(&mut self, candidate: Ranked) {
-        if self.takes(candidate.tier) {
+        let takes = self
+            .chosen
+            .as_ref()
+            .is_none_or(|chosen| candidate.tier >= chosen.tier);
+        if takes {
             self.chosen = Some(candidate);
         }
     }
@@ -187,3 +214,7 @@ mod tests;
 #[cfg(test)]
 #[path = "chain_error_walk_tests.rs"]
 mod walk_tests;
+
+#[cfg(test)]
+#[path = "chain_error_exit_tests.rs"]
+mod exit_tests;

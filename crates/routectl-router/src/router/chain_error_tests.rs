@@ -369,11 +369,10 @@ impl Step {
     }
 }
 
-/// Mutation check: rank a refusal by its class again -> red ("dialed 400
-/// then refusal", "refusal then dialed 503", "context window then cloak
-/// refusal" stays green, the two request-fault rows go red).
+/// Mutation check: rank a refusal with the failures of a dialed target -> red
+/// ("dialed 503 then refusal").
 #[test]
-fn a_pre_dial_refusal_ranks_in_the_lowest_tier_and_the_prediction_agrees() {
+fn a_pre_dial_refusal_ranks_below_every_dialed_error_and_the_prediction_agrees() {
     let rows: [(&str, Vec<Step>, &str); 7] = [
         (
             "dialed 400 then refusal",
@@ -405,7 +404,7 @@ fn a_pre_dial_refusal_ranks_in_the_lowest_tier_and_the_prediction_agrees() {
                 Step::Dialed(503, FailureClass::ServerError),
                 Step::Refused(provider_refusal, "b"),
             ],
-            "refusal b",
+            "upstream 503",
         ),
         (
             "refusal then refusal",
@@ -483,18 +482,39 @@ fn a_gate_refusal_never_displaces_a_pre_dial_refusal() {
 }
 
 #[test]
-fn a_held_error_is_replaced_by_a_pre_dial_refusal_on_the_re_dispatch() {
-    let mut chain = ChainError::default();
-    chain.hold_recovered(upstream(400), &FailureClass::BadRequest);
-    let err = provider_refusal("a");
-    let class = routectl_core::failure_class::classify(&err, None).class;
+fn a_held_error_outlives_a_pre_dial_refusal_on_the_re_dispatch_and_ranks_with_earlier_ones() {
+    let rows = [
+        ("nothing earlier", None, 401),
+        (
+            "an earlier outage",
+            Some((503, FailureClass::ServerError)),
+            401,
+        ),
+        (
+            "an earlier context window",
+            Some((413, FailureClass::ContextWindow)),
+            413,
+        ),
+    ];
+    for (name, earlier, expected) in rows {
+        let mut chain = ChainError::default();
+        if let Some((status, class)) = earlier {
+            chain.record(upstream(status), &class);
+        }
+        chain.hold_recovered(upstream(401), &FailureClass::Auth);
+        let err = provider_refusal("a");
+        let class = routectl_core::failure_class::classify(&err, None).class;
 
-    chain.record(err, &class);
+        let predicted = chain.returned_after(&err, &class);
+        chain.record(err, &class);
 
-    assert_eq!(
-        identity(&chain.into_error().expect("recorded")),
-        "refusal a"
-    );
+        assert_eq!(
+            (predicted.status, predicted.is_candidate),
+            (Some(expected), false),
+            "{name}"
+        );
+        assert_eq!(status_of(chain.into_error()), Some(expected), "{name}");
+    }
 }
 
 /// Mutation check: rank a refusal by its class again -> red (the later

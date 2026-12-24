@@ -274,7 +274,7 @@ async fn a_same_upstream_exclusion_of_every_later_entry_logs_the_exhausted_chain
 }
 
 /// Walks over the real egresses: an anthropic-api target dialing a mock
-/// origin that answers with an error status, and an openai-responses target
+/// origin that answers with an error status or too late, and an openai-responses target
 /// whose request translation refuses a user `image_url` that is not an
 /// object, before it dials its own mock origin. Every target has its own
 /// origin, so no exclusion hides a later one.
@@ -282,6 +282,7 @@ async fn a_same_upstream_exclusion_of_every_later_entry_logs_the_exhausted_chain
 mod pre_dial_refusal {
     use std::collections::BTreeMap;
     use std::sync::Arc;
+    use std::time::Duration;
 
     use routectl_core::{ChatRequest, Error, Provider};
     use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
@@ -292,17 +293,24 @@ mod pre_dial_refusal {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::super::super::{Router, RouterOptions};
-    use crate::config::{AliasValue, Config, ProviderEntry};
+    use crate::config::{AliasValue, Config, ProviderEntry, ProviderRuntimePolicy};
     use crate::cookie_jar_test_support::ScratchJar;
     use crate::resolved::ResolvedModel;
 
     const ALIAS: &str = "walk";
+    const TIMEOUT_MS: u64 = 300;
+    /// Long past [`TIMEOUT_MS`].
+    const LATE: Duration = Duration::from_mins(1);
+    const CREDENTIAL: &str = "test-key";
+    const CLIENT_TEXT: &str = "describe";
 
     /// What one chain entry does with the request.
     #[derive(Clone, Copy)]
     enum Leg {
         /// Dials its origin, which answers with this status.
         Dialed(u16),
+        /// Dials its origin, which answers after the attempt's deadline.
+        TimesOut,
         /// Refuses the request before dialing its origin.
         Refuses,
     }
@@ -313,7 +321,7 @@ mod pre_dial_refusal {
         _jar: ScratchJar,
     }
 
-    async fn origin_answering(status: u16) -> MockServer {
+    async fn origin_answering(status: u16, delay: Duration) -> MockServer {
         let kind = if status == 400 {
             "invalid_request_error"
         } else {
@@ -321,10 +329,14 @@ mod pre_dial_refusal {
         };
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
-                "type": "error",
-                "error": {"type": kind, "message": format!("synthetic upstream {status}")}
-            })))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .set_delay(delay)
+                    .set_body_json(json!({
+                        "type": "error",
+                        "error": {"type": kind, "message": format!("synthetic upstream {status}")}
+                    })),
+            )
             .mount(&server)
             .await;
         server
@@ -337,17 +349,25 @@ mod pre_dial_refusal {
         jar: &ScratchJar,
     ) -> (ProviderEntry, Arc<dyn Provider>) {
         match leg {
-            Leg::Dialed(_) => {
-                let mut cfg = AnthropicApiConfig::new(name, "test-key");
+            Leg::Dialed(_) | Leg::TimesOut => {
+                let deadline_ms = matches!(leg, Leg::TimesOut).then_some(TIMEOUT_MS);
+                let runtime = ProviderRuntimePolicy {
+                    request_timeout_ms: deadline_ms,
+                    stream_first_byte_timeout_ms: deadline_ms,
+                    ..Default::default()
+                };
+                let mut cfg = AnthropicApiConfig::new(name, CREDENTIAL);
                 cfg.base_url = base_url.to_string();
                 (
-                    ProviderEntry::anthropic_api("env://TEST_KEY").with_base_url(base_url),
+                    ProviderEntry::anthropic_api("env://TEST_KEY")
+                        .with_base_url(base_url)
+                        .with_runtime(runtime),
                     Arc::new(AnthropicApiProvider::new(cfg)),
                 )
             }
             Leg::Refuses => {
                 let base_url = format!("{base_url}/v1");
-                let mut cfg = OpenAiResponsesConfig::new(name, "test-key");
+                let mut cfg = OpenAiResponsesConfig::new(name, CREDENTIAL);
                 cfg.auth_kind = AuthKind::ApiKey;
                 cfg.base_url.clone_from(&base_url);
                 (
@@ -368,8 +388,9 @@ mod pre_dial_refusal {
         let jar = ScratchJar::new();
         for (idx, leg) in legs.iter().enumerate() {
             let origin = match leg {
-                Leg::Dialed(status) => origin_answering(*status).await,
-                Leg::Refuses => origin_answering(200).await,
+                Leg::Dialed(status) => origin_answering(*status, Duration::ZERO).await,
+                Leg::TimesOut => origin_answering(200, LATE).await,
+                Leg::Refuses => origin_answering(200, Duration::ZERO).await,
             };
             let name = format!("t{idx}");
             let (entry, provider) = provider_for(*leg, &name, &origin.uri(), &jar);
@@ -405,7 +426,7 @@ mod pre_dial_refusal {
             "model": ALIAS,
             "max_tokens": 64,
             "messages": [{"role": "user", "content": [
-                {"type": "text", "text": "describe"},
+                {"type": "text", "text": CLIENT_TEXT},
                 {"type": "image_url", "image_url": "not-an-object"}
             ]}]
         }))
@@ -459,9 +480,9 @@ mod pre_dial_refusal {
     }
 
     struct Row {
-        name: &'static str,
+        name: String,
         legs: [Leg; 2],
-        returned: &'static str,
+        returned: String,
         /// The returned error's class label.
         class: &'static str,
         /// Whether the returned error is the last target's.
@@ -469,44 +490,51 @@ mod pre_dial_refusal {
         received: [usize; 2],
     }
 
-    const ROWS: [Row; 4] = [
-        Row {
-            name: "dialed 400 then refusal",
-            legs: [Leg::Dialed(400), Leg::Refuses],
-            returned: "upstream 400",
-            class: "bad_request",
-            from: "earlier_attempt",
-            received: [1, 0],
-        },
-        Row {
-            name: "refusal then dialed 503",
-            legs: [Leg::Refuses, Leg::Dialed(503)],
-            returned: "upstream 503",
-            class: "server_error",
-            from: "this_attempt",
-            received: [0, 1],
-        },
-        Row {
-            name: "dialed 503 then refusal",
-            legs: [Leg::Dialed(503), Leg::Refuses],
-            returned: "refusal t1",
-            class: "bad_request",
-            from: "this_attempt",
-            received: [1, 0],
-        },
-        Row {
-            name: "refusal then dialed 400",
-            legs: [Leg::Refuses, Leg::Dialed(400)],
-            returned: "upstream 400",
-            class: "bad_request",
-            from: "this_attempt",
-            received: [0, 1],
-        },
+    /// `(name, target, returned error, its class, the requests its origin
+    /// receives)`: a 401 is redialed once after its credential refresh.
+    const DIALED: [(&str, Leg, &str, &str, usize); 5] = [
+        ("400", Leg::Dialed(400), "upstream 400", "bad_request", 1),
+        ("401", Leg::Dialed(401), "upstream 401", "auth", 2),
+        ("429", Leg::Dialed(429), "upstream 429", "rate_limited", 1),
+        ("503", Leg::Dialed(503), "upstream 503", "server_error", 1),
+        ("timeout", Leg::TimesOut, "upstream 0", "timeout", 1),
     ];
 
+    /// Each dialed failure before and after a refusal, and refusals alone.
+    fn rows() -> Vec<Row> {
+        let mut rows = vec![Row {
+            name: "refusal then refusal".into(),
+            legs: [Leg::Refuses, Leg::Refuses],
+            returned: "refusal t1".into(),
+            class: "bad_request",
+            from: "this_attempt",
+            received: [0, 0],
+        }];
+        for (name, leg, returned, class, received) in DIALED {
+            rows.push(Row {
+                name: format!("dialed {name} then refusal"),
+                legs: [leg, Leg::Refuses],
+                returned: returned.into(),
+                class,
+                from: "earlier_attempt",
+                received: [received, 0],
+            });
+            rows.push(Row {
+                name: format!("refusal then dialed {name}"),
+                legs: [Leg::Refuses, leg],
+                returned: returned.into(),
+                class,
+                from: "this_attempt",
+                received: [0, received],
+            });
+        }
+        rows
+    }
+
     /// Each way the walk for `row` differs from it: the returned error, the
-    /// requests each origin received, and the exhausted-chain WARN's
-    /// prediction of the returned class, status and attempt.
+    /// requests each origin received, the exhausted-chain WARN's prediction of
+    /// the returned class, status and attempt, the refusal it names, and any
+    /// request content or credential in a WARN.
     async fn check(row: &Row, err: &Error, walk: &Walk, events: &[CapturedEvent]) -> Vec<String> {
         let mut mismatches = Vec::new();
         let returned = identity(err);
@@ -526,15 +554,26 @@ mod pre_dial_refusal {
         if predicted != expected {
             mismatches.push(format!("{}: WARN predicted {predicted:?}", row.name));
         }
+        let warns = || events.iter().filter(|e| e.level == tracing::Level::WARN);
+        let named = warns()
+            .find(|e| e.message.starts_with("chain exhausted"))
+            .and_then(|e| e.field("refusal"));
+        if named != Some("unrepresentable") {
+            mismatches.push(format!("{}: WARN names refusal {named:?}", row.name));
+        }
+        let private = |value: &str| value.contains(CLIENT_TEXT) || value.contains(CREDENTIAL);
+        if warns().any(|e| e.fields.iter().any(|(_, value)| private(value))) {
+            mismatches.push(format!("{}: WARN carries private text", row.name));
+        }
         mismatches
     }
 
-    /// Mutation check: rank a provider's pre-dial refusal by its class again
-    /// -> red on "dialed 400 then refusal" and "refusal then dialed 503".
+    /// Mutation check: rank a refusal with the failures of a dialed target
+    /// -> red on every "then refusal" row but the 400's.
     #[tokio::test]
-    async fn a_completion_walk_ranks_a_pre_dial_refusal_in_the_lowest_tier() {
+    async fn a_completion_walk_never_returns_a_pre_dial_refusal_over_a_dialed_error() {
         let mut mismatches = Vec::new();
-        for row in ROWS {
+        for row in rows() {
             let walk = walk(&row.legs).await;
 
             let (dispatched, events) = with_capture(Box::pin(
@@ -551,9 +590,10 @@ mod pre_dial_refusal {
 
     /// The stream surface before its first byte ranks the same way.
     #[tokio::test]
-    async fn a_stream_walk_before_first_byte_ranks_a_pre_dial_refusal_in_the_lowest_tier() {
+    async fn a_stream_walk_before_first_byte_never_returns_a_pre_dial_refusal_over_a_dialed_error()
+    {
         let mut mismatches = Vec::new();
-        for row in ROWS {
+        for row in rows() {
             let walk = walk(&row.legs).await;
             let mut req = request();
             req.stream = Some(true);

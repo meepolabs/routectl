@@ -31,7 +31,7 @@ use super::beta_report_learn::install_beta_assembly;
 use super::cache_plan::{AutoCacheRequestPlan, apply_auto_cache_placement, cache_target_gates};
 use super::capability_learn::LearnDedupeKey;
 use super::capability_observe::{UntranslatedCapabilities, install_translation_report};
-use super::chain_error::{ChainError, Returned};
+use super::chain_error::{ChainError, Returned, refusal_name};
 use super::class_observe::{DispatchSurface, upstream_facts};
 use super::credential_park::{
     CREDENTIAL_PARKED_GATE_KIND, CREDENTIAL_UNUSABLE_GATE_KIND, log_gate_refusal,
@@ -391,6 +391,10 @@ impl Router {
                 continue;
             }
             any_admitted = true;
+            let has_next = |walk: &RequestWalk| {
+                !opts.disable_fallbacks
+                    && self.walk_reaches_beyond(&adapter, &chain, chain_idx, walk, &req.model)
+            };
             let walk_target = WalkTarget::at(&chain, chain_idx, &self.config, &req.model)
                 .expect("the walk index lies inside the chain it enumerates");
             // An excluded target is passed over before it is marked or gated:
@@ -435,9 +439,9 @@ impl Router {
                 // placeholder seat, which the arm above handles.
                 let err = Error::UnknownProvider(provider_name.to_string());
                 if !A::SURFACE.unknown_provider_walks() {
-                    return Err(err);
+                    return Err(end_on_refusal(target, chain_err, err));
                 }
-                chain_err.record_local(err);
+                log_refused_walk_on(target, has_next(walk), &chain_err.record_local(err));
                 if opts.disable_fallbacks {
                     break 'chain;
                 }
@@ -464,7 +468,7 @@ impl Router {
             // be served on a later target's own key instead.
             if let Some(err) = missing_forwarded_bearer_error(target, &req) {
                 self.count_refusal_error(&refusal_origin, target, &err);
-                return Err(err);
+                return Err(end_on_refusal(target, chain_err, err));
             }
             // A Gemini egress cannot translate a defective tool pairing; the
             // next target may forward it.
@@ -472,7 +476,7 @@ impl Router {
                 && let Some(err) = egress_pairing_refusal(target, pairing.as_ref())
             {
                 self.count_refusal_error(&refusal_origin, target, &err);
-                chain_err.record_local(err);
+                log_refused_walk_on(target, has_next(walk), &chain_err.record_local(err));
                 if opts.disable_fallbacks {
                     break 'chain;
                 }
@@ -505,7 +509,7 @@ impl Router {
                 StripDecision::RouteAway(err) => {
                     self.count_refusal_error(&refusal_origin, target, &err);
                     if A::SURFACE.holds_recovered_errors() {
-                        chain_err.record_local(err);
+                        log_refused_walk_on(target, has_next(walk), &chain_err.record_local(err));
                     }
                     if opts.disable_fallbacks {
                         break 'chain;
@@ -990,11 +994,14 @@ impl Router {
                             continue;
                         }
                         if disposition.next == Next::Terminal {
+                            if refusal_name(&e).is_some() {
+                                return Err(end_on_refusal(target, chain_err, e));
+                            }
                             return Err(e);
                         }
                         log_walk_on(
                             target,
-                            self.walk_reaches_beyond(&adapter, &chain, chain_idx, walk, &req.model),
+                            has_next(walk),
                             &e,
                             &chain_err.returned_after(&e, &cf.class),
                         );
@@ -1377,25 +1384,56 @@ fn log_retry_decision(
     }
 }
 
-/// WARN that the walk leaves `target` after `err`, naming whether it would
-/// still dial a later chain entry. When none is left (the chain ends, or the
-/// walk's exclusions cover every later entry) it also names the error the
-/// request returns, which an earlier, higher-ranked failure may be.
-fn log_walk_on(target: &DispatchTarget, has_next: bool, err: &Error, returned: &Returned) {
+/// The error a walk ended by `refusal` of `target` returns. A dialed error
+/// returned in its place leaves the refusal to the exhausted-chain WARN.
+fn end_on_refusal(target: &DispatchTarget, mut chain_err: ChainError, refusal: Error) -> Error {
+    let returned = chain_err.record_local(refusal);
+    if !returned.is_candidate {
+        log_refused_walk_on(target, false, &returned);
+    }
+    chain_err
+        .into_error()
+        .expect("the refusal was just recorded")
+}
+
+/// [`log_walk_on`] for a refusal recorded with [`ChainError::record_local`].
+/// It logs the refusal's name alone, because the error's own text can quote
+/// the client's request.
+fn log_refused_walk_on(target: &DispatchTarget, has_next: bool, returned: &Returned) {
+    log_walk_on(
+        target,
+        has_next,
+        &returned.refusal.unwrap_or_default(),
+        returned,
+    );
+}
+
+/// WARN that the walk leaves `target` after `error`, naming whether it would
+/// still dial a later chain entry. When none is left (the chain ends, the
+/// walk's exclusions cover every later entry, or a refusal ended it) it also
+/// names the error the request returns, which an earlier, higher-ranked
+/// failure may be, and the last refusal the walk met, if any.
+fn log_walk_on(
+    target: &DispatchTarget,
+    has_next: bool,
+    error: &dyn std::fmt::Debug,
+    returned: &Returned,
+) {
     let model = sanitize_for_log(target.nickname.as_deref().unwrap_or(""));
     let state_key = sanitize_for_log(&target.state_key);
     let provider = target.provider_name.as_str();
     if has_next {
-        tracing::warn!(provider, model = %model, state_key = %state_key, error = ?err, "fallback to next");
+        tracing::warn!(provider, model = %model, state_key = %state_key, error = ?error, "fallback to next");
     } else {
         tracing::warn!(
             provider,
             model = %model,
             state_key = %state_key,
-            error = ?err,
+            error = ?error,
             returned_class = returned.class,
             returned_status = ?returned.status,
             returned_from = if returned.is_candidate { "this_attempt" } else { "earlier_attempt" },
+            refusal = returned.refusal,
             "chain exhausted; no fallback target available; request will fail",
         );
     }

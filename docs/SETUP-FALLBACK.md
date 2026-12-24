@@ -122,7 +122,7 @@ failure.
   policy refusal), then every other error (an unsupported feature, a rejected credential, a rate limit, an
   outage, a timeout). Between errors of the same rank, the later one wins, so a chain that only hit
   outages returns the last entry's error. A local refusal (an entry that was skipped without being called)
-  is returned only when no entry answered. The log keeps a line for every entry tried; see the
+  is returned only when no entry answered; the log names it. The log keeps a line for every entry tried; see the
   [configuration reference](CONFIGURATION.md#same-target-retry-counts-retryclasses).
 - **Put the second entry at a different provider.** A provider that answers 400 or 422 has judged the
   request itself, so routectl skips the later entries at that provider address for this request. Two
