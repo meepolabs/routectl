@@ -15,8 +15,8 @@ BaselineRefused naming its token, checked in this order:
                             dir included), or `cells.jsonl` or `run.json`
                             is absent, a symlink or unreadable
   baseline-schema           `cells.jsonl` is refused by cells_record (its
-                            schema is not cells_record.SCHEMA, or any
-                            line is not exactly what the writer emits), or
+                            schema is not one cells_record reads, or any
+                            line is not exactly what that schema holds), or
                             `run.json` is refused by ledger.from_json, is
                             not schema 2, or records no identity, no
                             image or no cell_timeout_s (report.py renders

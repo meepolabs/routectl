@@ -35,7 +35,8 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   ids differ from the planned matrix (`partial`, also
                   true when the matrix does not expand) and the sha256 of
                   the run.json copy; then each cell's outcome, reason,
-                  driver exit, findings and markers
+                  driver exit, whether a wire check ended incomplete,
+                  findings and markers
   run.json        the exact bytes read from <report-dir>/run.json, read
                   once: the ledger, the copy and the header digest all
                   come from those bytes. A run.json that cannot be
@@ -67,9 +68,10 @@ over the on-disk cells.tsv, models.tsv, lane configs and cases), run.json
 records no run_stop (shown as the reason), and no cell is INCOMPLETE,
 TIMEOUT, CAP_REACHED, INTERRUPTED or non-terminal. FAILED and NOT_RUN
 cells (NOT_RUN(token-budget) included) do not make a run incomplete, and
-neither does a FINDING whose driver failed; they leave their row uncovered
-in the lane verdict (classify.covers), which is never run health:
-a COMPLETE run can hold a not-tested lane. When the planned matrix does
+neither does a FINDING whose driver failed or whose wire check ended
+incomplete; they leave their row uncovered in the lane verdict
+(classify.covers), which is never run health: a COMPLETE run can hold a
+not-tested lane, or a FINDING cell whose wire check ended incomplete. When the planned matrix does
 not expand the verdict section says so and shows no lane.
 
 --baseline names a kept report dir (a published dir plus the triage
@@ -427,12 +429,18 @@ def _recorded_inputs(inputs: Optional[RunInputs]) -> List[Md]:
     return lines + [lit("")]
 
 
+BASELINE_V1_LINE = ("The baseline does not record whether a wire check ended incomplete, so whether it covered a "
+                    "FINDING cell with driver exit 0 is not known")
+
+
 def _baseline_line(kept: Optional[baseline_mod.Baseline]) -> List[Md]:
-    """Named by stamp and commit, never by path."""
+    """Named by stamp and commit, never by path, with what its schema lacks."""
     if kept is None:
         return [lit("Baseline: none (every finding is new)"), lit("")]
-    return [cat(lit("Baseline: " + REPORT_PREFIX), esc(kept.stamp), lit(" (commit "), esc(kept.commit), lit(")")),
-            lit("")]
+    lines = [cat(lit("Baseline: " + REPORT_PREFIX), esc(kept.stamp), lit(" (commit "), esc(kept.commit), lit(")"))]
+    if kept.header.schema == cells_record.SCHEMA_V1:
+        lines.append(lit(BASELINE_V1_LINE))
+    return lines + [lit("")]
 
 
 def _header(complete: bool, why: Sequence[Md], generated: str, led: Optional[RunLedger],
@@ -556,6 +564,8 @@ def _detail(result: CellResult) -> Md:
         exit_code = lit("no driver exit recorded") if result.driver_rc is None else cat(
             lit("driver exit "), num(result.driver_rc))
         parts.append(cat(exit_code, lit(", so the session did not complete and the cell is not covered")))
+    if result.outcome is Outcome.FINDING and result.check_incomplete:
+        parts.append(lit("a wire check ended incomplete, so the cell is not covered"))
     if result.outcome is Outcome.FAILED and result.reason == "ingress":
         traced = join([esc(t) for t in result.ingress_kinds]) if result.ingress_kinds else lit("none")
         parts.append(cat(lit("traced ingress: "), traced))

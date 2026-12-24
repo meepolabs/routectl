@@ -56,7 +56,8 @@ def ledger_for(specs: Sequence[CellSpec]) -> RunLedger:
 
 
 def pass_record(cell_id: str) -> Record:
-    return Record(id=cell_id, outcome=Outcome.PASS, reason=None, driver_rc=0, findings=(), markers=())
+    return Record(id=cell_id, outcome=Outcome.PASS, reason=None, driver_rc=0, check_incomplete=False,
+                  findings=(), markers=())
 
 
 class Kept:
@@ -128,7 +129,7 @@ def _not_a_report_dir(base: str) -> Tuple[Kept, Optional[Current]]:
 
 def _unknown_cells_schema(base: str) -> Tuple[Kept, Optional[Current]]:
     kept = eligible(base)
-    kept.edit_header(schema="routectl-wire-watch-cells/2")
+    kept.edit_header(schema="routectl-wire-watch-cells/9")
     return kept, None
 
 

@@ -11,14 +11,15 @@ Format (ASCII, one JSON object per line, every line ending in "\\n"):
 
   line 1, the header
     {"complete": bool, "partial": bool, "run_json_sha256": "<64 hex>",
-     "schema": "routectl-wire-watch-cells/1"}
+     "schema": "routectl-wire-watch-cells/2"}
       complete         the report's own status was COMPLETE
       partial          the run's cell ids are not the full expansion of the
                        committed matrix (an --only run)
       run_json_sha256  sha256 of the run.json bytes kept beside this file
   one line per ledger cell, in ledger order
-    {"driver_rc": int | null, "findings": [...], "id": "<cell id>",
-     "markers": [...], "outcome": "<Outcome>", "reason": "<token>" | null}
+    {"check_incomplete": bool | null, "driver_rc": int | null,
+     "findings": [...], "id": "<cell id>", "markers": [...],
+     "outcome": "<Outcome>", "reason": "<token>" | null}
       id         ledger.CELL_ID_RE, at most ledger.CELL_ID_MAX characters,
                  each id once
       outcome    a ledger.Outcome value
@@ -30,9 +31,14 @@ Format (ASCII, one JSON object per line, every line ending in "\\n"):
                  INCOMPLETE an evidence.IncompleteReason, classify's
                  FINDINGS_TRUNCATED, `not-terminal`, `bound-stopped` or
                  `wire-check`
-      driver_rc  the driver's exit from the cell's evidence, or null; a
-                 reader derives completion and coverage from it
-                 (classify.covers), and no field states them
+      driver_rc  the driver's exit from the cell's evidence, or null
+      check_incomplete
+                 whether a wire check of the cell ended `incomplete`, or
+                 null when no usable evidence says; false on PASS (which
+                 needs every check clean) and never null on FINDING (which
+                 is only read from evidence). A reader derives completion
+                 and coverage from driver_rc and this (classify.covers),
+                 and no field states them
       markers    classify's FINDING causes that carry no finding row:
                  `local-refusal:<reason>` (classify.REFUSAL_REASONS),
                  `learned-negative`, `parser-unlocalized`,
@@ -67,16 +73,22 @@ The loader refuses, naming the line: a non-ASCII byte, a blank line or a
 missing final newline, a line strict_json refuses, a missing or unknown
 key, a value outside its vocabulary or shape, findings or markers off a
 FINDING record or a FINDING record with neither, a duplicate cell id, and
-a first line that is not a header. A header whose schema string is not
-SCHEMA raises SchemaUnknown before anything else on it is read: a change
-to what a record means bumps SCHEMA, and a reader never compares records
-across schemas.
+a first line that is not a header. A header whose schema string is neither
+SCHEMA nor SCHEMA_V1 raises SchemaUnknown before anything else on it is
+read: a change to what a record means bumps SCHEMA.
+
+SCHEMA_V1 is read and never written, so a report kept under it stays usable
+as a baseline. Its records are the same without check_incomplete, and each
+schema accepts exactly its own keys. A PASS there loads as false, since PASS
+needs every check clean; every other record loads as None, because nothing
+in it says whether a check ended incomplete.
 
 Public API
-  SCHEMA                         "routectl-wire-watch-cells/1"
+  SCHEMA                         "routectl-wire-watch-cells/2"
+  SCHEMA_V1                      "routectl-wire-watch-cells/1", read only
   SOURCE_LOSS, SOURCE_REJECTED   the closed finding sources
   CellsRecordError               ValueError: text the loader refuses
-  SchemaUnknown                  CellsRecordError: the header's schema is not SCHEMA
+  SchemaUnknown                  CellsRecordError: the header's schema is unknown
   Header, FindingRecord, Record, Cells
                                  frozen dataclasses
   RULES_TSV                      the refusal table whose reasons a record may carry
@@ -108,12 +120,14 @@ import strict_json  # noqa: E402
 from classify import CellResult, Finding  # noqa: E402
 from ledger import CapReason, NotRunReason, Outcome  # noqa: E402
 
-SCHEMA = "routectl-wire-watch-cells/1"
+SCHEMA = "routectl-wire-watch-cells/2"
+SCHEMA_V1 = "routectl-wire-watch-cells/1"
 SOURCE_LOSS = "routectl: undeclared change"
 SOURCE_REJECTED = "upstream rejected ({})"
 
 HEADER_KEYS: FrozenSet[str] = frozenset({"schema", "complete", "partial", "run_json_sha256"})
-RECORD_KEYS: FrozenSet[str] = frozenset({"id", "outcome", "reason", "driver_rc", "findings", "markers"})
+RECORD_KEYS_V1: FrozenSet[str] = frozenset({"id", "outcome", "reason", "driver_rc", "findings", "markers"})
+RECORD_KEYS: FrozenSet[str] = RECORD_KEYS_V1 | {"check_incomplete"}
 FINDING_KEYS: FrozenSet[str] = frozenset({"lane", "leg", "path_class", "path", "source"})
 FINDING_LEGS = classify.LEGS + (classify.LEG_UNKNOWN,)
 FINDING_CLASSES = classify.PATH_CLASSES + (classify.REJECTION_CLASS,)
@@ -138,7 +152,7 @@ class CellsRecordError(ValueError):
 
 
 class SchemaUnknown(CellsRecordError):
-    """The header names a schema other than SCHEMA."""
+    """The header names a schema other than SCHEMA and SCHEMA_V1."""
 
 
 @dataclass(frozen=True)
@@ -146,6 +160,8 @@ class Header:
     complete: bool
     partial: bool
     run_json_sha256: str
+    # The schema the text was read under; text() writes SCHEMA whatever it is.
+    schema: str = SCHEMA
 
 
 @dataclass(frozen=True)
@@ -163,6 +179,7 @@ class Record:
     outcome: Outcome
     reason: Optional[str]
     driver_rc: Optional[int]
+    check_incomplete: Optional[bool]
     findings: Tuple[FindingRecord, ...]
     markers: Tuple[str, ...]
 
@@ -225,7 +242,7 @@ def finding_records(findings: Iterable[Finding]) -> Tuple[FindingRecord, ...]:
 def records(results: Sequence[CellResult]) -> Tuple[Record, ...]:
     return tuple(
         Record(id=r.entry.spec.id, outcome=r.outcome, reason=r.reason, driver_rc=r.driver_rc,
-               findings=finding_records(r.findings), markers=tuple(r.markers))
+               check_incomplete=r.check_incomplete, findings=finding_records(r.findings), markers=tuple(r.markers))
         for r in results
     )
 
@@ -238,7 +255,7 @@ def _header_doc(header: Header) -> Dict[str, object]:
 def _record_doc(record: Record) -> Dict[str, object]:
     return {
         "id": record.id, "outcome": record.outcome.value, "reason": record.reason,
-        "driver_rc": record.driver_rc, "markers": list(record.markers),
+        "driver_rc": record.driver_rc, "check_incomplete": record.check_incomplete, "markers": list(record.markers),
         "findings": [{"lane": f.lane, "leg": f.leg, "path_class": f.path_class, "path": f.path,
                       "source": f.source} for f in record.findings],
     }
@@ -301,13 +318,14 @@ def _header(doc: object) -> Header:
     schema = doc.get("schema") if isinstance(doc, dict) else None
     if not isinstance(schema, str):
         raise CellsRecordError("header missing: the first line names no schema")
-    if schema != SCHEMA:
-        raise SchemaUnknown(f"schema {schema!r} is not {SCHEMA}")
+    if schema not in (SCHEMA, SCHEMA_V1):
+        raise SchemaUnknown(f"schema {schema!r} is neither {SCHEMA} nor {SCHEMA_V1}")
     raw = _object(doc, HEADER_KEYS, "header")
     return Header(
         complete=_bool(raw["complete"], "complete"),
         partial=_bool(raw["partial"], "partial"),
         run_json_sha256=_token(raw["run_json_sha256"], ledger.SHA256_RE, 64, "run_json_sha256"),
+        schema=schema,
     )
 
 
@@ -359,14 +377,31 @@ def _require_finding_causes(record: Record) -> Record:
     return record
 
 
-def _record(doc: object) -> Record:
-    raw = _object(doc, RECORD_KEYS, "record")
+def _check_incomplete(outcome: Outcome, value: object) -> Optional[bool]:
+    if value is not None and not isinstance(value, bool):
+        raise CellsRecordError("check_incomplete is not a boolean or null")
+    if outcome is Outcome.PASS and value is not False:
+        raise CellsRecordError("check_incomplete is not false on a PASS record")
+    if outcome is Outcome.FINDING and value is None:
+        raise CellsRecordError("check_incomplete is null on a FINDING record")
+    return value
+
+
+def _check_incomplete_v1(outcome: Outcome) -> Optional[bool]:
+    return False if outcome is Outcome.PASS else None
+
+
+def _record(doc: object, schema: str) -> Record:
+    is_v1 = schema == SCHEMA_V1
+    raw = _object(doc, RECORD_KEYS_V1 if is_v1 else RECORD_KEYS, "record")
     outcome = OUTCOMES[_one_of(raw["outcome"], OUTCOMES, "outcome")]
     return _require_finding_causes(Record(
         id=_token(raw["id"], ledger.CELL_ID_RE, ledger.CELL_ID_MAX, "id"),
         outcome=outcome,
         reason=_reason(outcome, raw["reason"]),
         driver_rc=_driver_rc(raw["driver_rc"]),
+        check_incomplete=(_check_incomplete_v1(outcome) if is_v1
+                          else _check_incomplete(outcome, raw["check_incomplete"])),
         findings=_distinct([_finding(f) for f in _list(raw["findings"], "findings")], "findings"),
         markers=_distinct([_one_of(m, MARKERS, "marker") for m in _list(raw["markers"], "markers")], "markers"),
     ))
@@ -403,7 +438,7 @@ def load(body: str) -> Cells:
     seen: set[str] = set()
     recs: List[Record] = []
     for number, line in enumerate(lines[1:], 2):
-        record = _parsed(number, line, _record)
+        record = _parsed(number, line, lambda doc: _record(doc, header.schema))
         if record.id in seen:
             raise CellsRecordError(f"line {number}: duplicate id {record.id}")
         seen.add(record.id)

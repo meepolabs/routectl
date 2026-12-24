@@ -20,13 +20,17 @@ The comparison sections render compare.py output and decide nothing:
                         gone and changed (tier or upstream), harness
                         versions changed, compiled-client versions
                         changed; an empty list is `- none`. One line gives
-                        the count of baseline-covered cells now NOT_RUN.
+                        the count of baseline-covered cells now NOT_RUN,
+                        and any left out because the baseline's coverage
+                        of them is not known.
                         With no baseline (inputs_diff None) only newly
                         broken is listed and every other list reads
                         NOT_COMPARED.
   `## New findings`     one row per new finding: each new raw finding or
                         marker of a newly broken cell, and each cell that
-                        lost coverage, with its compare.Change against the
+                        lost coverage or is not covered now against a
+                        baseline whose coverage is not known, with its
+                        compare.Change against the
                         baseline. Taken from CellsDiff.newly_broken only,
                         so a standing key never reaches it.
   `## Standing findings`
@@ -137,15 +141,16 @@ def lane_verdict_section(verdicts: Optional[Verdicts]) -> List[Md]:
         return lines + [lit(UNAVAILABLE), lit("")]
     lines += [
         lit("Rows are every cell the on-disk matrix plans for the lane; a row is covered only by a PASS or "
-            "FINDING cell whose session completed (driver exit 0)"),
-        lit("Outcomes and new findings count every cell, so a FINDING whose session did not complete is "
-            "counted there and not under Covered"),
+            "FINDING cell whose session completed (driver exit 0) and in which no wire check ended incomplete"),
+        lit("Outcomes and new findings count every cell, so a FINDING whose session did not complete or whose "
+            "wire check ended incomplete is counted there and not under Covered"),
         lit("A driver exit of 0 does not show that every reply was complete"),
-        lit("A covered FINDING does not show that its streams finished: a wire check that ended incomplete is not "
-            "reported beside a finding"),
         lit("clean: every row covered, no new finding; new-findings: every row covered, some finding new; "
             "partial: some rows covered; not-tested: none"),
-        lit("Run health (COMPLETE / INCOMPLETE) is separate from these verdicts"),
+        lit("A FINDING whose wire check ended incomplete leaves its row uncovered, which alone can make a lane "
+            "partial; the Cells detail names it"),
+        lit("Run health (COMPLETE / INCOMPLETE) is separate from these verdicts: a COMPLETE run can hold a FINDING "
+            "cell whose wire check ended incomplete"),
         lit(""),
         _row([lit(h) for h in VERDICT_HEADINGS]),
         _row([lit("---")] * len(VERDICT_HEADINGS)),
@@ -241,7 +246,8 @@ VERSION_FIELDS_COMMIT = frozenset({"hermes_commit"})
 # shown as a code span so no autolink pass reads it as a domain or scheme.
 MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*")
 SOURCES: FrozenSet[str] = frozenset(
-    {SOURCE_LOSS, compare.SOURCE_HARNESS, compare.SOURCE_SESSION, compare.SOURCE_RIG, compare.SOURCE_UNKNOWN}
+    {SOURCE_LOSS, compare.SOURCE_HARNESS, compare.SOURCE_SESSION, compare.SOURCE_CHECK, compare.SOURCE_RIG,
+     compare.SOURCE_UNKNOWN}
     | {SOURCE_REJECTED.format(p) for p in PROVENANCES}
     | {compare.SOURCE_LOCAL_REFUSAL.format(r) for r in REFUSAL_REASONS}
 )
@@ -250,7 +256,9 @@ FINDING_HEADINGS = ("Cell", "Lane", "Harness", "Model", "Case", "Outcome", "Wire
 NEW_FINDING_HEADINGS = FINDING_HEADINGS + ("Against the baseline",)
 CHANGE_LEGEND = (
     "Against the baseline: regression, the baseline covered the cell and did not record this finding, or covered "
-    "it where this run did not; first coverage, the baseline did not cover the cell and this run does; otherwise "
+    "it where this run did not; first coverage, the baseline did not cover the cell and this run does; baseline "
+    "completion not known, the baseline does not record whether a wire check of the cell ended incomplete, so it "
+    "is neither lost coverage nor a regression; otherwise "
     "the row says why it is neither"
 )
 UNCOUNTED_HEADING = "Findings kept from stopped or refused sessions"
@@ -301,6 +309,8 @@ def _broken_line(b: BrokenCell) -> Md:
         parts.append(cat(num(len(b.new)), lit(" new")))
     if b.lost_coverage is not None:
         parts.append(cat(lit("lost coverage, source "), _source(b.lost_coverage)))
+    if b.uncovered_now is not None:
+        parts.append(cat(lit("not covered now, source "), _source(b.uncovered_now)))
     parts.append(lit(b.change.value))
     return join(parts, lit("; "))
 
@@ -339,6 +349,14 @@ def _input_lists(diff: Optional[InputsDiff]) -> List[Md]:
                     _bullets([_version_change(c) for c in diff.compiled_clients])))
 
 
+def _not_run_line(cells: CellsDiff) -> Md:
+    line = cat(lit("Covered in the baseline, now NOT_RUN: "), num(cells.not_run_now))
+    if not cells.not_run_unknown:
+        return line
+    return cat(line, lit(" (left out: "), num(cells.not_run_unknown),
+               lit(" now NOT_RUN whose baseline completion is not known)"))
+
+
 def changes_section(inputs_diff: Optional[InputsDiff], cells: CellsDiff) -> List[Md]:
     compared = inputs_diff is not None
     lines = [lit("## Changes"), lit(""), lit(CHANGE_LEGEND), lit("")]
@@ -349,7 +367,7 @@ def changes_section(inputs_diff: Optional[InputsDiff], cells: CellsDiff) -> List
         lines += _list("Newly fixed cells", _bullets(fixed))
         lines += _list("New cells", _bullets([esc(c) for c in cells.cells_new]))
         lines += _list("Gone cells", _bullets([esc(c) for c in cells.cells_gone]))
-        lines += [cat(lit("Covered in the baseline, now NOT_RUN: "), num(cells.not_run_now)), lit("")]
+        lines += [_not_run_line(cells), lit("")]
     else:
         for heading in ("Newly fixed cells", "New cells", "Gone cells"):
             lines += _list(heading, [lit(NOT_COMPARED)])
@@ -431,12 +449,13 @@ def new_findings_section(cells: CellsDiff, results: Sequence[CellResult],
     for b in cells.newly_broken:
         result, change = _result(by_id, b.cell), lit(b.change.value)
         shown: List[Tuple[Optional[Item], str]] = [(item, item.source) for item in b.new]
-        if b.lost_coverage is not None:
-            shown.insert(0, (None, b.lost_coverage))
+        uncovered = b.lost_coverage or b.uncovered_now
+        if uncovered is not None:
+            shown.insert(0, (None, uncovered))
         rows += [_row(_finding_cells(result, _what(item), _source(source), inputs) + [change])
                  for item, source in shown]
-    return _table("New findings", "Findings no baseline cell holds, and cells covered in the baseline that ran "
-                  "now and are not covered", NEW_FINDING_HEADINGS, rows)
+    return _table("New findings", "Findings no baseline cell holds, and cells that ran now and are not covered "
+                  "though the baseline covered them or its completion is not known", NEW_FINDING_HEADINGS, rows)
 
 
 def standing_findings_section(cells: CellsDiff, results: Sequence[CellResult],

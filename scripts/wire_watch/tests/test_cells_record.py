@@ -192,8 +192,8 @@ def _strict_rows(text: str) -> List[Tuple[str, str, type, str]]:
          "outcome is outside"),
         ("marker-vocabulary", edit_line(text, "refusal", _rename_marker), CellsRecordError, "marker is outside"),
         ("non-ascii", edit_line(text, "notrun", _set("reason", "cr\u00e9dential")), CellsRecordError, "not ASCII"),
-        ("unknown-schema", text.replace(cells_record.SCHEMA, "routectl-wire-watch-cells/2", 1), SchemaUnknown,
-         "routectl-wire-watch-cells/2"),
+        ("unknown-schema", text.replace(cells_record.SCHEMA, "routectl-wire-watch-cells/3", 1), SchemaUnknown,
+         "routectl-wire-watch-cells/3"),
         ("missing-header", "".join(lines[1:]), CellsRecordError, "header missing"),
     ]
 
@@ -388,6 +388,89 @@ class FindingCauseTests(unittest.TestCase):
         record = next(r for r in cells_record.load(edited).records if r.id == cell_id("clean"))
 
         self.assertEqual((record.outcome, len(record.findings)), (Outcome.FINDING, 2))
+
+
+def _drop(key: str) -> Callable[[dict], None]:
+    def edit(doc: dict) -> None:
+        del doc[key]
+
+    return edit
+
+
+def _edit_v1(text: str, model: str, edit: Callable[[dict], None]) -> str:
+    """The earlier writer's text with one record line edited."""
+    lines = text.splitlines(keepends=True)
+    at = next(i for i, line in enumerate(lines) if f".{model}." in line)
+    doc = json.loads(lines[at])
+    edit(doc)
+    return "".join(lines[:at] + [json.dumps(doc, sort_keys=True) + "\n"] + lines[at + 1:])
+
+
+class EarlierSchemaTests(unittest.TestCase):
+    """testdata/cells-schema1.jsonl is what the last rig that wrote
+    SCHEMA_V1 published for these cells, byte for byte. Two of its FINDING
+    cells differ only in that a wire check of finding-cut ended incomplete."""
+
+    text: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        with open(os.path.join(rc.TESTDATA, "cells-schema1.jsonl"), encoding="ascii") as handle:
+            cls.text = handle.read()
+
+    def test_only_a_pass_says_that_no_check_ended_incomplete(self) -> None:
+        loaded = cells_record.load(self.text)
+
+        facts = {r.id.split(".")[-2]: (r.outcome.value, r.driver_rc, r.check_incomplete) for r in loaded.records}
+        self.assertEqual(loaded.header.schema, cells_record.SCHEMA_V1)
+        self.assertEqual(facts, {
+            "finding": ("FINDING", 0, None), "finding-cut": ("FINDING", 0, None),
+            "finding-failed": ("FINDING", 1, None), "pass": ("PASS", 0, False), "failed": ("FAILED", 1, None),
+            "cut": ("INCOMPLETE", 0, None), "notrun": ("NOT_RUN", None, None),
+        })
+
+    def test_its_records_are_this_writers_without_the_one_key(self) -> None:
+        earlier = [json.loads(line) for line in self.text.splitlines()]
+        now = [json.loads(line) for line in writer_text().splitlines()]
+
+        self.assertEqual({frozenset(d) for d in earlier[1:]}, {frozenset(d) - {"check_incomplete"} for d in now[1:]})
+        self.assertEqual(set(earlier[0]), set(now[0]))
+        self.assertEqual(now[0]["schema"], cells_record.SCHEMA)
+
+    def test_the_earlier_schema_is_as_strict(self) -> None:
+        rows = [
+            ("later key", _set("check_incomplete", False), "unknown \\['check_incomplete'\\]"),
+            ("unknown key", _set("count", 1), "unknown \\['count'\\]"),
+            ("missing key", _drop("markers"), "missing \\['markers'\\]"),
+            ("wrong type", _set("driver_rc", "0"), "driver_rc is not an integer"),
+        ]
+        for name, edit, message in rows:
+            with self.subTest(name), self.assertRaisesRegex(CellsRecordError, message):
+                cells_record.load(_edit_v1(self.text, "pass", edit))
+
+
+class CheckIncompleteTests(unittest.TestCase):
+    def test_the_fact_is_never_defaulted_and_fits_its_outcome(self) -> None:
+        key = "check_incomplete"
+        rows = [
+            ("missing on pass", "clean", _drop(key), "missing \\['check_incomplete'\\]"),
+            ("missing on finding", "loss", _drop(key), "missing \\['check_incomplete'\\]"),
+            ("number", "loss", _set(key, 0), "not a boolean or null"),
+            ("string", "loss", _set(key, "false"), "not a boolean or null"),
+            ("true on pass", "clean", _set(key, True), "not false on a PASS"),
+            ("null on pass", "clean", _set(key, None), "not false on a PASS"),
+            ("null on finding", "loss", _set(key, None), "null on a FINDING"),
+        ]
+        for name, model, edit, message in rows:
+            with self.subTest(name), self.assertRaisesRegex(CellsRecordError, message):
+                cells_record.load(edit_line(writer_text(), model, edit))
+
+    def test_true_on_a_finding_and_null_on_an_unrun_cell_load(self) -> None:
+        text = edit_line(writer_text(), "loss", _set("check_incomplete", True))
+
+        facts = {r.id: r.check_incomplete for r in cells_record.load(text).records}
+
+        self.assertEqual((facts[cell_id("loss")], facts[cell_id("notrun")]), (True, None))
 
 
 class StrictRefusalTests(unittest.TestCase):

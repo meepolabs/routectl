@@ -32,12 +32,18 @@ Each row below is one harness on one provider route, over every cell the run pla
 - **new-findings**: every planned cell is covered, and at least one showed a new problem.
 - **not-tested**: no planned cell is covered.
 
-"Covered" counts, out of the cells planned, those whose result is PASS or FINDING and whose harness exited
-successfully at the end of the session. A session that failed is not covered, even when it showed a problem.
-A successful exit does not prove that every reply was complete, and a covered FINDING does not show that its
-streams finished: a check that ended incomplete is not reported beside a finding. A harness is TESTED when
-it ran in the release run at a named version, as the [support policy](SUPPORT.md) defines it; the verdicts say
-how much of each provider route the run covered for it, and why a row fell short is listed below the table.
+"Covered" counts, out of the cells planned, those whose result is PASS or FINDING, whose harness exited
+successfully at the end of the session, and in which no wire check ended incomplete. A wire check compares what
+one side sent with what the other received; it ends incomplete when there was nothing complete to compare, for
+example because a reply was cut or cancelled. A session that failed, or that had such a check, is not covered,
+even when it showed a problem. A successful exit does not prove that every reply was complete.
+
+The table below was published under an earlier rule, which did not look at incomplete checks beside a finding: a
+FINDING cell with such a check could count as covered.
+
+A harness is TESTED when it ran in the release run at a named version, as the [support policy](SUPPORT.md)
+defines it; the verdicts say how much of each provider route the run covered for it, and why a row fell short is
+listed below the table.
 
 ## Harness by provider
 

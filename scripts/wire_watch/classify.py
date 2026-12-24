@@ -44,9 +44,12 @@ Order, first that applies:
 
 Completion is separate from the outcome. A session completed only when its
 recorded driver exit is 0 (`completed`), and a cell covers its row only when
-it ended PASS or FINDING and its session completed (`covers`). A FINDING
-whose driver failed keeps its outcome and findings and covers nothing. A
-driver exit of 0 does not show that every reply was complete.
+it ended PASS or FINDING, its session completed and no wire check is known
+to have ended `incomplete` (`covers`). A FINDING whose driver failed, or
+that has such a check, keeps its outcome and findings and covers nothing. A
+check that ended `loss` or `budget`, and a refused or skipped shape check,
+change no coverage. A driver exit of 0 does not show that every reply was
+complete.
 
 Step 11 is why an empty finding set is never read as clean: a cell whose
 daemon checked nothing proves nothing.
@@ -55,6 +58,10 @@ What a result keeps besides its outcome:
   driver_rc   client_result.json's driver exit, on every cell whose evidence
               was read; None on a cell the ledger decided or whose evidence
               the reader refused
+  check_incomplete
+              whether a wire check ended `incomplete` with a positive count
+              (a cut, cancelled or over-limit reply); None when that is not
+              known: the ledger decided the cell, or its evidence was refused
   rig_rc      client_result.json's capture rig exit, kept the same way;
               shown only: a non-zero rig_rc (the rig refused the fixture
               its shape check produced) changes no outcome
@@ -87,7 +94,8 @@ Public API
                                   frozen dataclasses
   classify(entry, cell_dir, ctx)  CellResult
   completed(driver_rc)            whether a session completed
-  covers(outcome, driver_rc)      whether a cell covers its row; the one
+  covers(outcome, driver_rc, check_incomplete)
+                                  whether a cell covers its row; the one
                                   definition of coverage
   is_wire_path(path)              whether a path has the daemon's pointer shape
   LEGS, LEG_UNKNOWN, PATH_CLASSES, REJECTION_CLASS, PARSER_UNLOCALIZED, VERDICTS_LEARNED
@@ -132,6 +140,7 @@ REFUSAL_REASONS = (
     "unrepresentable", "forwarded-bearer-missing", "cloak-relocation", "gemini-seed", "unparseable",
 )
 CHECK_CLEAN = "clean"
+CHECK_INCOMPLETE = "incomplete"
 FINDINGS_TRUNCATED = "findings-truncated"
 LANE_LABEL_RE = re.compile(r"^(anthropic|chat|responses)->[a-z0-9-]{1,40}$")
 # The daemon's sanitized pointer (crates/routectl-core/src/wire_check/path.rs,
@@ -215,6 +224,7 @@ class CellResult:
     rig_skipped: str = ""
     markers: Tuple[str, ...] = ()
     uncounted: Optional[Uncounted] = None
+    check_incomplete: Optional[bool] = None
 
 
 COVERING = frozenset({Outcome.PASS, Outcome.FINDING})
@@ -224,8 +234,10 @@ def completed(driver_rc: Optional[int]) -> bool:
     return driver_rc == 0
 
 
-def covers(outcome: Outcome, driver_rc: Optional[int]) -> bool:
-    return outcome in COVERING and completed(driver_rc)
+def covers(outcome: Outcome, driver_rc: Optional[int], check_incomplete: Optional[bool]) -> bool:
+    """A check_incomplete of None removes no coverage: a caller that reads
+    records which may lack the fact tells that case apart itself."""
+    return outcome in COVERING and completed(driver_rc) and check_incomplete is not True
 
 
 def _no_expiry(_key_dir: str, _name: str) -> Optional[datetime]:
@@ -449,6 +461,10 @@ def _check_summary(checks: Sequence[Tuple[str, int]]) -> str:
     return ", ".join(f"{outcome} {count}" for outcome, count in checks)
 
 
+def _check_incomplete(rows: _Rows) -> bool:
+    return any(outcome == CHECK_INCOMPLETE and count > 0 for outcome, count in rows.checks)
+
+
 def _usable_rows(ev: CellEvidence) -> _Rows:
     try:
         rows = _rows(ev)
@@ -500,6 +516,7 @@ def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Conte
         rows = _usable_rows(ev)
     except _Unreadable as bad:
         return replace(base, reason=bad.reason, detail=bad.detail)
+    base = replace(base, check_incomplete=_check_incomplete(rows))
     entry = base.entry
     bedrock = entry.spec.lane in ctx.bedrock_lanes
     hit = refusal.first_match(ctx.rules, entry.spec.lane, bedrock, ev.upstream_errors,
