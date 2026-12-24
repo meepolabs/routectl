@@ -723,6 +723,39 @@ async fn adopting_another_newer_login_starts_the_hold_again() {
     );
 }
 
+/// The check waits behind an adoption that moves both the clock and the
+/// record's time. Judged by a clock read before the wait, the new adoption
+/// would look like a clock set back.
+#[tokio::test]
+async fn a_hold_check_that_waited_for_an_adoption_reads_the_clock_after_it() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _other, _flow) = store_that_adopted(&dir.path().join("creds.json")).await;
+    let adopted_again_at = ADOPTED_AT + 1;
+
+    // Act
+    let is_held = std::thread::scope(|scope| {
+        let mut adopted = store.inner.adopted_seats.lock().unwrap();
+        let (started, has_started) = std::sync::mpsc::channel();
+        let store = &store;
+        let check = scope.spawn(move || {
+            started.send(()).unwrap();
+            store.adoption_holds_refresh("anthropic")
+        });
+        has_started.recv().unwrap();
+        // Long enough for the check to reach the lock. Too short a wait can
+        // only hide a wrong order, never fail the right one.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        store.set_cooldown_clock_for_tests(adopted_again_at);
+        adopted.insert("anthropic".into(), adopted_again_at);
+        drop(adopted);
+        check.join().unwrap()
+    });
+
+    // Assert
+    assert!(is_held);
+}
+
 #[tokio::test]
 async fn a_reload_after_the_hold_still_reports_the_adopted_seat() {
     // Arrange

@@ -72,9 +72,10 @@ impl OAuthStore {
     /// record with yet another access token starts the time again.
     ///
     /// The limits: a rejection of the taken token itself is not refreshed
-    /// while the hold lasts, and an answer about the replaced token that
-    /// arrives after it, with still no reload, refreshes the new login as the
-    /// ordinary path does. A reload ends the hold early.
+    /// while the hold lasts. The hold ends at the cap or at a reload,
+    /// whichever comes first, and an answer about the replaced token that
+    /// arrives after either refreshes the new login as the ordinary path
+    /// does.
     ///
     /// The cache write guard is held across the read, in the order
     /// `reload_from_disk` takes it. A file that cannot be read offers no
@@ -112,11 +113,15 @@ impl OAuthStore {
     /// `COOLDOWN_CAP_SECS` ago. A clock set back to before that moment ends
     /// the hold rather than extending it.
     fn adoption_holds_refresh(&self, seat: &str) -> bool {
-        let now = self.now();
-        self.inner
+        let adopted = self
+            .inner
             .adopted_seats
             .lock()
-            .expect("adopted_seats mutex poisoned")
+            .expect("adopted_seats mutex poisoned");
+        // Read under the lock, as an adoption reads it: a time read before
+        // waiting for one would make that adoption look like a clock set back.
+        let now = self.now();
+        adopted
             .get(seat)
             .and_then(|adopted_at| now.checked_sub(*adopted_at))
             .is_some_and(|held_for| held_for < Self::COOLDOWN_CAP_SECS)
