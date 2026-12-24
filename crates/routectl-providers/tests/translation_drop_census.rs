@@ -116,14 +116,14 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("openai_responses/mod.rs", 1),
     ("openai_responses/request.rs", 7),
     ("openai_responses/response.rs", 1),
-    ("openai_responses/sse.rs", 2),
+    ("openai_responses/sse.rs", 3),
     ("openai_responses/system.rs", 4),
     ("openai_responses/tools.rs", 5),
 ];
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 134;
+const EXPECTED_LANE_MARKERS: usize = 135;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 30;
 const EXPECTED_STRUCTURAL_MARKERS: usize = 54;
 

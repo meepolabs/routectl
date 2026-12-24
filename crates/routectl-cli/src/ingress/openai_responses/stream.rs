@@ -475,9 +475,9 @@ fn close_message_part(
     events: &mut Vec<SseEvent>,
 ) {
     let part = state.current_parts[content_index].clone();
-    let upstream = is_whole_part(state, source, &part)
-        .then(|| source.upstream_part(&part))
-        .flatten();
+    let upstream = source
+        .upstream_part(&part)
+        .filter(|_| is_whole_part(state, source, &part));
     let done_part = with_part_members(
         part_block(part.kind, &part.text),
         content_index,

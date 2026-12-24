@@ -618,6 +618,45 @@ fn store_true_on_the_api_key_lane_is_ignored_logged_and_keeps_the_encrypted_incl
     assert_eq!(ignored, 1, "{events:?}");
 }
 
+/// The log line for an ignored `store` holds the boolean asked for, or the
+/// JSON type of anything else, never the value.
+#[test]
+fn an_ignored_store_logs_its_boolean_or_only_its_json_type() {
+    const PAYLOAD: &str = "synthetic-payload";
+    let rows = [
+        ("true", json!(true), "true"),
+        ("false", json!(false), "false"),
+        ("null", Value::Null, "null"),
+        ("number", json!(42_424_242), "number"),
+        ("string", json!(PAYLOAD), "string"),
+        ("array", json!([PAYLOAD]), "array"),
+        ("object", json!({PAYLOAD: PAYLOAD}), "object"),
+    ];
+    for (name, store, logged) in rows {
+        // Arrange
+        let mut req = req_with(vec![user_text("ping")]);
+        req.provider_extras = Some(json!({"store": store}));
+
+        // Act
+        let events = routectl_testkit::capture_events(|| {
+            translate_to_json(&cfg_api_key(), &req);
+        });
+
+        // Assert
+        let ignored: Vec<_> = events
+            .iter()
+            .filter(|e| e.message.contains("ignoring provider_extras.store"))
+            .collect();
+        assert_eq!(ignored.len(), 1, "{name}: {events:?}");
+        assert_eq!(ignored[0].field("requested"), Some(logged), "{name}");
+        let all = format!("{events:?}");
+        assert!(
+            !all.contains(PAYLOAD) && !all.contains("42424242"),
+            "{name}: {all}"
+        );
+    }
+}
+
 /// The store guard reads the FINAL merged `provider_extras`. The router
 /// deep-merges provider-level and model-level `payload_extras` into
 /// `req.provider_extras` at dispatch, so a `store = true` arriving via that

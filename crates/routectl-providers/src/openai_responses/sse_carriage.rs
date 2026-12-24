@@ -14,14 +14,17 @@
 //!
 //! Refusal text is carried here too, as `OpaqueSseEvent::RefusalDelta`: an
 //! upstream may send it as deltas, on `refusal.done`, on the finished item
-//! or only in the terminal body, and each part's text is emitted once.
+//! or only in the terminal body, and each part's text is emitted once. Text
+//! that names no open message item goes to one item of its own, with no id. A
+//! later copy is left out only when it equals that text: text that may be new
+//! is emitted, even if the client then reads some of it twice.
 
 use serde_json::{Map, Value};
 
 use routectl_core::wire_check::{IngressDialect, captures_stream_unknowns};
-use routectl_core::{ChatChunk, MessageItemKey, MessageItemKeys, OpaqueSseEvent, UpstreamMeta};
+use routectl_core::{ChatChunk, MessageItemKey, OpaqueSseEvent, UpstreamMeta};
 
-use super::{BlockState, ResponsesStreamState, item_type_of, text_part_meta};
+use super::{BlockState, MAX_OUTPUT_BLOCKS, ResponsesStreamState, item_type_of, text_part_meta};
 use crate::openai_responses::response_types::ResponsesStreamEvent;
 
 /// The stream event types whose content the canonical chunk carries, or
@@ -105,6 +108,14 @@ pub(super) fn is_carried_whole(event_type: &str) -> bool {
     !is_known_event_type(event_type) && !NEVER_CARRIED.contains(&event_type)
 }
 
+/// The key of the one item for refusal text that names no open message item.
+/// Past every ordinal handed to an item the upstream opened.
+const UNOPENED: MessageItemKey = MessageItemKey::Ordinal(u32::MAX);
+
+const fn unopened_item() -> (String, MessageItemKey) {
+    (String::new(), UNOPENED)
+}
+
 /// One refusal part of a message item: the text emitted for it so far, and
 /// whether an event carrying its whole text settled it.
 #[derive(Debug, Default)]
@@ -113,14 +124,116 @@ pub(super) struct RefusalPart {
     settled: bool,
 }
 
+/// The `output_index` and `content_index` of refusal text that names no open
+/// message item, as its event sent them.
+type Source = (Option<u32>, Option<u32>);
+
+/// The part of [`UNOPENED`] one [`Source`] streams into.
+#[derive(Debug)]
+struct UnopenedPart {
+    index: u32,
+    /// Set once a message item's whole copy repeated it.
+    matched: bool,
+}
+
 /// The message items of a stream and the refusal parts emitted for them.
 /// Outlives the item blocks: the terminal body may be the only place a
 /// finished item's refusal appears.
 #[derive(Debug, Default)]
 pub(super) struct Refusals {
-    /// The id and key of each message item, in the order they opened.
-    messages: Vec<(String, MessageItemKey)>,
+    /// The `output_index`, and the id and key, of each message item, in the
+    /// order they opened.
+    messages: Vec<(u32, (String, MessageItemKey))>,
+    unopened: std::collections::BTreeMap<Source, UnopenedPart>,
     parts: std::collections::BTreeMap<(MessageItemKey, u32), RefusalPart>,
+    /// Parts created to emit text, at most [`MAX_OUTPUT_BLOCKS`].
+    emitting: usize,
+    /// Set once a part past the cap was left out.
+    past_cap: bool,
+    /// Set once that was logged and counted.
+    cap_reported: bool,
+}
+
+impl Refusals {
+    /// Whether a part past the cap was left out and not reported yet.
+    pub(super) const fn take_cap_report(&mut self) -> bool {
+        self.past_cap && !std::mem::replace(&mut self.cap_reported, true)
+    }
+
+    /// The part at `index` of the item keyed `key`; `None` for a new part
+    /// past the cap.
+    fn part(&mut self, key: &MessageItemKey, index: u32) -> Option<&mut RefusalPart> {
+        let at = (key.clone(), index);
+        if !self.parts.contains_key(&at) {
+            if self.emitting >= MAX_OUTPUT_BLOCKS {
+                self.past_cap = true;
+                return None;
+            }
+            self.emitting += 1;
+        }
+        Some(self.parts.entry(at).or_default())
+    }
+
+    /// The part of [`UNOPENED`] that `source` streams into.
+    fn unopened_part(&mut self, source: Source) -> Option<u32> {
+        if let Some(part) = self.unopened.get(&source) {
+            return Some(part.index);
+        }
+        let index = u32::try_from(self.unopened.len()).ok()?;
+        self.part(&UNOPENED, index)?;
+        let matched = false;
+        self.unopened
+            .insert(source, UnopenedPart { index, matched });
+        Some(index)
+    }
+
+    /// The unmatched part of [`UNOPENED`] whose text is `whole`, among those
+    /// whose source `may_repeat`. Not looked for once the cap tripped: no
+    /// later part is emitted, so an oversized body costs no comparisons.
+    fn repeated(
+        &mut self,
+        whole: &str,
+        may_repeat: impl Fn(&Source) -> bool,
+    ) -> Option<&mut UnopenedPart> {
+        if self.past_cap {
+            return None;
+        }
+        let parts = &self.parts;
+        self.unopened
+            .iter_mut()
+            .filter(|(source, part)| !part.matched && may_repeat(source))
+            .map(|(_, part)| part)
+            .find(|part| {
+                parts
+                    .get(&(UNOPENED, part.index))
+                    .is_some_and(|sent| sent.sent == whole)
+            })
+    }
+
+    /// What of the part's `whole` text was not emitted yet, now counted as
+    /// emitted. Text that disagrees with what its own part already emitted is
+    /// left out: the client has read the deltas, so sending it would repeat
+    /// the refusal.
+    fn settle(&mut self, key: &MessageItemKey, index: u32, whole: &str) -> Option<String> {
+        let at = (key.clone(), index);
+        let own = self.parts.get(&at);
+        if own.is_some_and(|part| part.settled) {
+            return None;
+        }
+        if own.is_none()
+            && *key != UNOPENED
+            && let Some(repeated) = self.repeated(whole, |_| true)
+        {
+            repeated.matched = true;
+            self.parts.entry(at).or_default().settled = true;
+            return None;
+        }
+        let part = self.part(key, index)?;
+        part.settled = true;
+        let rest = whole.strip_prefix(part.sent.as_str())?.to_owned();
+        part.sent.push_str(&rest);
+        (!rest.is_empty()).then_some(rest)
+    }
 }
 
 /// The refusal parts of a message item's `content`: position and text.
@@ -215,154 +328,183 @@ impl ResponsesStreamState {
     }
 
     /// Remember a message item this stream opened.
-    pub(super) fn note_message(&mut self, item_id: &str, key: &MessageItemKey) {
+    pub(super) fn note_message(&mut self, output_index: u32, item_id: &str, key: &MessageItemKey) {
         if self.carries_unmodeled() {
             self.refusals
                 .messages
-                .push((item_id.to_owned(), key.clone()));
+                .push((output_index, (item_id.to_owned(), key.clone())));
         }
     }
 
-    /// The id and key of the open message item `event` names.
+    /// The id and key of the message item `event` names: the open one at its
+    /// index, else the last closed one there unless another item is open.
     fn message_of(&self, event: &ResponsesStreamEvent) -> Option<(String, MessageItemKey)> {
-        let block = event.output_index.and_then(|idx| self.blocks.get(&idx));
-        match block {
+        let index = event.output_index?;
+        match self.blocks.get(&index) {
             Some(BlockState::Text { item_id, key }) => Some((item_id.clone(), key.clone())),
-            _ => {
-                tracing::debug!(
-                    output_index = event.output_index,
-                    "openai-responses: refusal event for no open message item; ignoring"
-                );
-                None
+            Some(_) => None,
+            None => {
+                let mut latest = self.refusals.messages.iter().rev();
+                let (_, item) = latest.find(|(opened_at, _)| *opened_at == index)?;
+                Some(item.clone())
             }
         }
     }
 
     pub(super) fn handle_refusal_delta(&mut self, event: &ResponsesStreamEvent) -> Vec<ChatChunk> {
-        let (Some(delta), Some(message)) = (event.delta.as_deref(), self.message_of(event)) else {
+        let Some(delta) = event.delta.as_deref().filter(|delta| !delta.is_empty()) else {
             return Vec::new();
         };
-        if delta.is_empty() {
+        let source = (event.output_index, event.content_index);
+        let (item, index) = match self.message_of(event) {
+            Some(item) => (item, Some(event.content_index.unwrap_or(0))),
+            None => (unopened_item(), self.refusals.unopened_part(source)),
+        };
+        let part = index.and_then(|index| Some((index, self.refusals.part(&item.1, index)?)));
+        let Some((index, part)) = part.filter(|(_, part)| !part.settled) else {
+            self.report_refusal_cap();
             return Vec::new();
-        }
-        let index = event.content_index.unwrap_or(0);
-        let part = self
-            .refusals
-            .parts
-            .entry((message.1.clone(), index))
-            .or_default();
-        if part.settled {
-            return Vec::new();
-        }
+        };
         part.sent.push_str(delta);
-        vec![self.refusal_chunk(message, index, delta.to_owned())]
+        vec![self.refusal_chunk(&item, index, delta.to_owned())]
     }
 
     pub(super) fn handle_refusal_done(&mut self, event: &ResponsesStreamEvent) -> Vec<ChatChunk> {
-        let whole = event.refusal.as_ref().and_then(Value::as_str);
-        let (Some(whole), Some(message)) = (whole, self.message_of(event)) else {
-            return Vec::new();
-        };
-        let index = event.content_index.unwrap_or(0);
-        self.settle_refusal(message, index, whole)
-            .into_iter()
-            .collect()
+        let mut chunks = Vec::new();
+        if let Some(whole) = event.refusal.as_ref().and_then(Value::as_str) {
+            self.settle_event_refusal(event, event.content_index, whole, &mut chunks);
+        }
+        chunks
     }
 
     /// Settle the refusal parts of the finished message item `event` holds.
     pub(super) fn settle_item_refusals(&mut self, event: &ResponsesStreamEvent) -> Vec<ChatChunk> {
-        if !self.carries_unmodeled() {
-            return Vec::new();
-        }
-        let parts = refusal_parts(event.item.as_ref().and_then(|item| item.get("content")));
-        if parts.is_empty() {
-            return Vec::new();
-        }
-        let Some(message) = self.message_of(event) else {
-            return Vec::new();
+        let mut chunks = Vec::new();
+        let Some(finished) = event.item.as_ref().filter(|_| self.carries_unmodeled()) else {
+            return chunks;
         };
-        parts
-            .into_iter()
-            .filter_map(|(index, whole)| self.settle_refusal(message.clone(), index, &whole))
-            .collect()
+        if self.message_of(event).is_none() && item_type_of(finished) != "message" {
+            return chunks;
+        }
+        for (index, whole) in refusal_parts(finished.get("content")) {
+            self.settle_event_refusal(event, Some(index), &whole, &mut chunks);
+        }
+        chunks
+    }
+
+    /// Settle the `whole` text of the part at `content_index` of the item
+    /// `event` names. When none is open there, a copy of text from another
+    /// source is a repeat only if one of the two has no `output_index`; the
+    /// terminal body may still repeat that text once more.
+    fn settle_event_refusal(
+        &mut self,
+        event: &ResponsesStreamEvent,
+        content_index: Option<u32>,
+        whole: &str,
+        chunks: &mut Vec<ChatChunk>,
+    ) {
+        if let Some(item) = self.message_of(event) {
+            self.settle_refusal(&item, content_index.unwrap_or(0), whole, chunks);
+            return;
+        }
+        if whole.is_empty() {
+            return;
+        }
+        let source = (event.output_index, content_index);
+        let may_repeat = |other: &Source| source.0.is_none() || other.0.is_none();
+        if !self.refusals.unopened.contains_key(&source)
+            && self.refusals.repeated(whole, may_repeat).is_some()
+        {
+            return;
+        }
+        match self.refusals.unopened_part(source) {
+            Some(index) => self.settle_refusal(&unopened_item(), index, whole, chunks),
+            None => self.report_refusal_cap(),
+        }
     }
 
     /// Settle the refusal parts of the terminal `body`. A body message is
-    /// the opened item with its key, else the one opened at its place among
-    /// the messages: an upstream may omit an id or send another one here.
+    /// the opened item with its id, repeated ids pairing in order, else the
+    /// one opened at its place among the messages unless another body message
+    /// is that one: an upstream may omit an id or send another one here.
     pub(super) fn settle_body_refusals(&mut self, body: &Value) -> Vec<ChatChunk> {
         if !self.carries_unmodeled() {
             return Vec::new();
         }
-        let mut body_keys = MessageItemKeys::default();
-        let messages = body.get("output").and_then(Value::as_array);
-        let mut chunks = Vec::new();
-        for (place, item) in messages
+        let opened = &self.refusals.messages;
+        let mut paired = std::collections::BTreeSet::new();
+        let output = body.get("output").and_then(Value::as_array);
+        let messages: Vec<_> = output
             .into_iter()
             .flatten()
             .filter(|item| item_type_of(item) == "message")
-            .enumerate()
-        {
-            let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
-            let key = body_keys.next(id);
+            .map(|item| {
+                let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+                let same_id = (0..opened.len())
+                    .filter(|_| !id.is_empty())
+                    .find(|at| opened[*at].1.0 == id && !paired.contains(at));
+                paired.extend(same_id);
+                (item, id, same_id)
+            })
+            .collect();
+        let mut chunks = Vec::new();
+        for (place, (item, id, same_id)) in messages.into_iter().enumerate() {
             let parts = refusal_parts(item.get("content"));
             if parts.is_empty() {
                 continue;
             }
-            let opened = &self.refusals.messages;
-            let message = opened
-                .iter()
-                .find(|(_, opened)| *opened == key)
-                .or_else(|| opened.get(place))
-                .cloned()
-                .unwrap_or_else(|| (id.to_owned(), self.message_keys.next(id)));
+            let message = same_id
+                .or_else(|| (!paired.contains(&place)).then_some(place))
+                .and_then(|at| self.refusals.messages.get(at))
+                .map_or_else(
+                    || (id.to_owned(), self.message_keys.next(id)),
+                    |(_, item)| item.clone(),
+                );
             for (index, whole) in parts {
-                chunks.extend(self.settle_refusal(message.clone(), index, &whole));
+                self.settle_refusal(&message, index, &whole, &mut chunks);
             }
         }
         chunks
     }
 
-    /// Emit what of the part's `whole` text was not emitted yet. Text that
-    /// disagrees with what was already emitted is left out: the client has
-    /// read the deltas, so sending it would repeat the refusal.
+    /// Add to `chunks`, those of one upstream event, what of the part's
+    /// `whole` text was not emitted yet. Only the first names the response.
     fn settle_refusal(
         &mut self,
-        message: (String, MessageItemKey),
+        item: &(String, MessageItemKey),
         index: u32,
         whole: &str,
-    ) -> Option<ChatChunk> {
+        chunks: &mut Vec<ChatChunk>,
+    ) {
         if whole.is_empty() {
-            return None;
+            return;
         }
-        let part = self
-            .refusals
-            .parts
-            .entry((message.1.clone(), index))
-            .or_default();
-        if std::mem::replace(&mut part.settled, true) {
-            return None;
+        let Some(rest) = self.refusals.settle(&item.1, index, whole) else {
+            self.report_refusal_cap();
+            return;
+        };
+        let mut chunk = self.refusal_chunk(item, index, rest);
+        if !chunks.is_empty() {
+            chunk.id = String::new();
+            chunk.model = String::new();
         }
-        let rest = whole
-            .strip_prefix(part.sent.as_str())
-            .filter(|rest| !rest.is_empty())?
-            .to_owned();
-        part.sent.push_str(&rest);
-        Some(self.refusal_chunk(message, index, rest))
+        chunks.push(chunk);
     }
 
     /// A chunk adding `delta` to the refusal part at `index` of its item.
     /// The next text chunk names its own part again.
     fn refusal_chunk(
         &mut self,
-        (item_id, key): (String, MessageItemKey),
+        (item_id, key): &(String, MessageItemKey),
         index: u32,
         delta: String,
     ) -> ChatChunk {
         self.last_text_part = None;
-        let item_id = (!item_id.is_empty()).then_some(item_id);
-        let mut chunk =
-            self.carrier_chunk(text_part_meta(item_id, Some((key, index))).unwrap_or_default());
+        let switches_item = self.last_refusal_item.as_ref() != Some(key);
+        let item_id = (switches_item && !item_id.is_empty()).then(|| item_id.clone());
+        self.last_refusal_item = Some(key.clone());
+        let part = Some((key.clone(), index));
+        let mut chunk = self.carrier_chunk(text_part_meta(item_id, part).unwrap_or_default());
         chunk
             .opaque_events
             .push(OpaqueSseEvent::RefusalDelta { delta });

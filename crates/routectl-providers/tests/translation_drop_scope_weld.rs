@@ -89,6 +89,7 @@ const INSCOPE_FILES: &[&str] = &[
     "openai_responses/request.rs",
     "openai_responses/response.rs",
     "openai_responses/sse.rs",
+    "openai_responses/sse_carriage.rs",
     "openai_responses/system.rs",
     "openai_responses/tools.rs",
 ];
@@ -174,12 +175,6 @@ const EXPECTED_OUT_OF_SCOPE: &[(&str, &str)] = &[
         "response-side wire types whose fieldless `#[serde(other)]` catchalls DISCARD an \
          unmodeled block's payload, so the loss costs model output rather than caller content; \
          note this differs from the converse response types, which preserve via `Other(Value)`",
-    ),
-    (
-        "openai_responses/sse_carriage.rs",
-        "response-side streaming: copies the stream events and event members the canonical \
-         chunk has no slot for onto the chunk of that event, for a Responses client only; it \
-         never removes anything the parser emits",
     ),
     (
         "openai_responses/types.rs",

@@ -168,6 +168,9 @@ pub struct ResponsesStreamState {
     /// carries that item's id, and one for a different part that part's
     /// identity, so interleaved items and parts never borrow each other's.
     last_text_part: Option<(u32, u32)>,
+    /// The item of the latest refusal chunk, until text follows it: only a
+    /// refusal chunk that switches items carries its item's id.
+    last_refusal_item: Option<MessageItemKey>,
     /// Dense counter for OpenAI-shape `tool_calls[].index`.
     next_call_index: u32,
     /// Dense counter for `reasoning_details[].index`.
@@ -428,7 +431,7 @@ impl ResponsesStreamState {
         match item_type {
             "message" => {
                 let key = self.message_keys.next(&item_id);
-                self.note_message(&item_id, &key);
+                self.note_message(idx, &item_id, &key);
                 self.blocks.insert(idx, BlockState::Text { item_id, key });
             }
             "reasoning" => {
@@ -539,6 +542,7 @@ impl ResponsesStreamState {
             }
         };
         self.last_text_part = Some((output_index, content_index));
+        self.last_refusal_item = None;
         let mut chunk = self.text_chunk(delta.to_string());
         chunk.upstream_meta = text_part_meta(opening_item_id, opening_part);
         vec![chunk]
@@ -729,13 +733,14 @@ impl ResponsesStreamState {
         provider_id: &str,
         event: &ResponsesStreamEvent,
     ) -> Vec<ChatChunk> {
+        let mut chunks = self.settle_item_refusals(event);
         let Some(idx) = event.output_index else {
-            return Vec::new();
+            return chunks;
         };
         if matches!(self.blocks.get(&idx), Some(BlockState::Passthrough { .. })) {
-            return self.settle_passthrough(provider_id, idx, event.item.as_ref());
+            chunks.extend(self.settle_passthrough(provider_id, idx, event.item.as_ref()));
+            return chunks;
         }
-        let mut chunks = self.settle_item_refusals(event);
         if matches!(self.blocks.get(&idx), Some(BlockState::ToolUse { .. })) {
             let final_args = match event.item.as_ref().and_then(|v| v.get("arguments")) {
                 Some(Value::String(s)) => s.as_str(),
@@ -1122,6 +1127,29 @@ impl ResponsesStreamState {
         );
     }
 
+    /// Log and count, once per stream, that a refusal part past the cap was
+    /// left out.
+    fn report_refusal_cap(&mut self) {
+        if !self.refusals.take_cap_report() {
+            return;
+        }
+        tracing::warn!(
+            cap = MAX_OUTPUT_BLOCKS,
+            "openai-responses: refusal part beyond cap; skipping"
+        );
+        if std::mem::replace(&mut self.unrepresentable_counted, true) {
+            return;
+        }
+        let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(
+            self.observation.as_ref(),
+        );
+        // TRANSLATION-DROP: lane=openai-responses class=output_item_unrepresentable test=refusal_parts_past_the_cap_are_left_out_counted_and_logged_once
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "output_item_unrepresentable",
+        );
+    }
+
     /// A finalized unmodeled item for a client whose dialect has no shape
     /// for it. The loss is census-only: this reaches only a translation lane,
     /// whose tap never compares the response leg.
@@ -1374,7 +1402,7 @@ impl ResponsesStreamState {
 // ---------------------------------------------------------------------------
 
 /// JSON type name of `v` for log context; never the value itself.
-const fn json_type_name(v: &Value) -> &'static str {
+pub(super) const fn json_type_name(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
         Value::Bool(_) => "bool",

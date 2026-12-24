@@ -538,6 +538,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("openai_responses/mod.rs", "gate_unmodeled_output_items", 1),
     ("openai_responses/sse.rs", "drop_unrepresentable_item", 1),
     ("openai_responses/sse.rs", "skip_item_beyond_cap", 2),
+    ("openai_responses/sse.rs", "report_refusal_cap", 1),
     (
         "openai_responses/request.rs",
         "count_plaintext_reasoning",

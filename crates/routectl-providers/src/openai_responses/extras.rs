@@ -1004,8 +1004,13 @@ fn operator_set_include(req: &ChatRequest) -> bool {
 /// SEED-VERDICT: acceptance-seed -- the refusal can arrive mid-stream outside
 /// field repair, so the forced value is a baked prior nothing can relearn.
 fn log_ignored_store(v: &Value, auth_kind: AuthKind) {
+    let requested = match v {
+        Value::Bool(true) => "true",
+        Value::Bool(false) => "false",
+        other => super::sse::json_type_name(other),
+    };
     tracing::debug!(
-        requested = ?v,
+        requested,
         ?auth_kind,
         "openai-responses: ignoring provider_extras.store (store=false is always sent)"
     );

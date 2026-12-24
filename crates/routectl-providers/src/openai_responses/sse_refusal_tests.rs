@@ -4,10 +4,12 @@
 //! terminal body. The mark rides the chunk's transport carrier, beside the
 //! metadata already there, and is never serialized.
 
-use routectl_core::{ChatChunk, OpaqueSseEvent, RequestProvenance, UpstreamMeta};
+use routectl_core::{
+    ChatChunk, MessageItemKey, OpaqueSseEvent, RequestObservation, RequestProvenance, UpstreamMeta,
+};
 use serde_json::{Value, json};
 
-use super::ResponsesStreamState;
+use super::{MAX_OUTPUT_BLOCKS, ResponsesStreamState};
 use crate::openai_responses::AuthKind;
 
 fn state(provenance: RequestProvenance) -> ResponsesStreamState {
@@ -226,14 +228,179 @@ fn a_refusal_delta_is_emitted_only_for_a_responses_client() {
         let chunks = drive(&mut state, &events(true, true));
 
         // Assert
-        let sent: Vec<_> = chunks
+        assert_eq!(refusal_deltas(&chunks), expected, "{provenance:?}");
+    }
+}
+
+fn refusal_deltas(chunks: &[ChatChunk]) -> Vec<&str> {
+    chunks
+        .iter()
+        .flat_map(|chunk| &chunk.opaque_events)
+        .filter_map(|event| match event {
+            OpaqueSseEvent::RefusalDelta { delta } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn message_added(id: &str) -> Value {
+    json!({"type": "response.output_item.added", "output_index": 0,
+           "item": {"type": "message", "id": id, "role": "assistant", "content": []}})
+}
+
+fn refusal_delta(part: usize, text: &str) -> Value {
+    json!({"type": "response.refusal.delta", "output_index": 0,
+           "content_index": part, "delta": text})
+}
+
+fn refusals(count: usize) -> Vec<Value> {
+    (0..count)
+        .map(|part| json!({"type": "refusal", "refusal": format!("no {part}")}))
+        .collect()
+}
+
+/// However many refusal parts an item has, its chunks hold one copy of its
+/// id and a short key each, and the chunks of one event hold one copy of the
+/// response's id and model.
+#[test]
+fn refusal_parts_do_not_copy_their_items_id() {
+    const PARTS: usize = 50;
+    let id = "m".repeat(1000);
+    let item = json!({"type": "message", "id": id, "content": refusals(PARTS)});
+    let body = json!({"type": "response.completed", "response": {
+        "id": "resp_1", "status": "completed", "model": "m", "output": [item.clone()]}});
+    let deltas = (0..PARTS).map(|part| refusal_delta(part, "no"));
+    let item_done = json!({"type": "response.output_item.done", "output_index": 0, "item": item});
+    // (name, events, chunks naming the response)
+    let rows = [
+        (
+            "deltas",
+            std::iter::once(message_added(&id)).chain(deltas).collect(),
+            PARTS,
+        ),
+        ("finished item", vec![message_added(&id), item_done], 1),
+        (
+            "terminal body of an opened item",
+            vec![message_added(&id), body.clone()],
+            1,
+        ),
+        ("terminal body alone", vec![body], 1),
+    ];
+    for (name, events, named) in rows {
+        // Arrange
+        let mut state = state(RequestProvenance::ResponsesIngress);
+        state.response_id = "resp_1".into();
+        state.model = "m".into();
+
+        // Act
+        let chunks = drive(&mut state, &events);
+
+        // Assert
+        let refusals: Vec<_> = chunks
             .iter()
-            .flat_map(|chunk| &chunk.opaque_events)
-            .filter_map(|event| match event {
-                OpaqueSseEvent::RefusalDelta { delta } => Some(delta.as_str()),
-                _ => None,
-            })
+            .filter(|chunk| !refusal_deltas(std::slice::from_ref(chunk)).is_empty())
             .collect();
-        assert_eq!(sent, expected, "{provenance:?}");
+        assert_eq!(refusals.len(), PARTS, "{name}");
+        let ids = refusals.iter().filter(|chunk| !chunk.id.is_empty());
+        assert_eq!(ids.count(), named, "{name}: response id");
+        let models = refusals.iter().filter(|chunk| !chunk.model.is_empty());
+        assert_eq!(models.count(), named, "{name}: model");
+        let holding = refusals
+            .iter()
+            .filter(|chunk| format!("{chunk:?}").contains(&id));
+        assert_eq!(holding.count(), 1, "{name}: item id");
+        let keys: Vec<_> = refusals
+            .iter()
+            .filter_map(|chunk| chunk.upstream_meta.as_ref()?.responses_message_part())
+            .collect();
+        let expected: Vec<_> = (0..PARTS as u32)
+            .map(|part| (MessageItemKey::Ordinal(0), part))
+            .collect();
+        assert_eq!(keys, expected.iter().collect::<Vec<_>>(), "{name}");
+    }
+}
+
+/// A stream carries at most `MAX_OUTPUT_BLOCKS` refusal parts. Later parts
+/// are left out, counted as one loss, with one log line that holds none of
+/// their text, and a part already open still takes its own text.
+#[test]
+fn refusal_parts_past_the_cap_are_left_out_counted_and_logged_once() {
+    let cap = MAX_OUTPUT_BLOCKS;
+    let body = |count: usize| {
+        vec![json!({"type": "response.completed", "response": {
+            "id": "resp_1", "status": "completed", "model": "m",
+            "output": [{"type": "message", "id": "msg_1", "content": refusals(count)}]}})]
+    };
+    let deltas = |count: usize| {
+        let mut events = vec![message_added("msg_1")];
+        events.extend((0..count).map(|part| refusal_delta(part, "no")));
+        events.push(refusal_delta(0, " way"));
+        events
+    };
+    let unopened = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|at| json!({"type": "response.refusal.delta", "content_index": at, "delta": "no"}))
+            .collect()
+    };
+    let unnamed_parts: Vec<Value> = (0..cap)
+        .map(|at| {
+            json!({"type": "response.refusal.delta", "content_index": at,
+                   "delta": format!("no {at}")})
+        })
+        .collect();
+    let rows = [
+        ("body at the cap", body(cap), cap, 0),
+        ("body past the cap", body(cap + 3), cap, 1),
+        ("deltas at the cap", deltas(cap), cap + 1, 0),
+        ("deltas past the cap", deltas(cap + 3), cap + 1, 1),
+        ("parts of no open item at the cap", unopened(cap), cap, 0),
+        (
+            "parts of no open item at the cap, repeated by the body",
+            [unnamed_parts, body(cap)].concat(),
+            cap,
+            0,
+        ),
+        (
+            "parts of no open item past the cap",
+            unopened(cap + 3),
+            cap,
+            1,
+        ),
+    ];
+    for (name, events, sent, logged) in rows {
+        // Arrange
+        let slot = RequestObservation::new();
+        let mut state = ResponsesStreamState::new(
+            AuthKind::ApiKey,
+            RequestProvenance::ResponsesIngress,
+            Some(slot.clone()),
+            &[],
+            None,
+        );
+        let mut chunks = Vec::new();
+
+        // Act
+        let log = routectl_testkit::capture_events(|| chunks = drive(&mut state, &events));
+
+        // Assert
+        assert_eq!(refusal_deltas(&chunks).len(), sent, "{name}");
+        let warned: Vec<_> = log
+            .iter()
+            .filter(|event| event.level == tracing::Level::WARN)
+            .collect();
+        assert_eq!(warned.len(), logged, "{name}: {warned:?}");
+        let counted = slot.snapshot().translation_drops;
+        assert_eq!(usize::try_from(counted), Ok(logged), "{name}: counted");
+        for event in warned {
+            assert!(
+                event.message.contains("refusal part beyond cap"),
+                "{name}: {event:?}"
+            );
+            assert_eq!(
+                event.fields,
+                [("cap".to_owned(), cap.to_string())],
+                "{name}"
+            );
+        }
     }
 }

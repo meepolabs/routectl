@@ -303,30 +303,85 @@ fn item_done(content: Value) -> Value {
     json!({"type": "response.output_item.done", "output_index": 0, "item": message(content)})
 }
 
+/// The item a client gets for refusal text that named no open message item.
+fn unnamed_message(content: Value) -> Value {
+    let mut item = message(content);
+    item.as_object_mut().expect("an item").remove("id");
+    item
+}
+
+/// `event` without its `members`.
+fn without(mut event: Value, members: &[&str]) -> Value {
+    for member in members {
+        event.as_object_mut().expect("an event").remove(*member);
+    }
+    event
+}
+
+/// `event` with `member` set to `value`.
+fn with(mut event: Value, member: &str, value: Value) -> Value {
+    event[member] = value;
+    event
+}
+
 /// `events` between the response's opening event and a completed body
 /// whose output is `output`.
 fn wire(events: Vec<Value>, output: Value) -> String {
-    let mut completed = responses_body(CLEAN, "completed");
+    wire_ending("completed", events, output)
+}
+
+/// [`wire`] whose terminal event and body status are `status`.
+fn wire_ending(status: &str, events: Vec<Value>, output: Value) -> String {
+    let mut completed = responses_body(CLEAN, status);
     completed["output"] = output;
+    if status == "incomplete" {
+        completed["incomplete_details"] = json!({"reason": "max_output_tokens"});
+    }
     let mut all = vec![json!({"type": "response.created",
                               "response": responses_body(CLEAN, "in_progress")})];
     all.extend(events);
-    all.push(json!({"type": "response.completed", "response": completed}));
+    all.push(json!({"type": format!("response.{status}"), "response": completed}));
     data_lines(&all)
 }
 
 /// However the upstream spreads a refusal over its events, the client gets
-/// its text once, and the parts keep the upstream's order.
+/// its text once, and the parts keep the upstream's order. Text that names no
+/// open message item gets an item of its own, never another item's place.
 #[tokio::test]
 async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
     let no = json!([refusal("no way")]);
     let full = json!([message(no.clone())]);
+    let long_id = "m".repeat(1000);
+    let long_message = |letter: &str, text: &str| {
+        with(
+            message(json!([refusal(text)])),
+            "id",
+            json!(letter.repeat(257)),
+        )
+    };
+    let long_added = |index: u32, letter: &str| {
+        let mut event = with(item_added(), "output_index", json!(index));
+        event["item"]["id"] = json!(letter.repeat(257));
+        event
+    };
+    let second = |mut event: Value| {
+        event["output_index"] = json!(1);
+        event["item"]["id"] = json!("msg_2");
+        event
+    };
+    let apart = json!([
+        unnamed_message(json!([refusal("no ")])),
+        message(json!([refusal("way")]))
+    ]);
+    let alone = json!([unnamed_message(no.clone())]);
+    let call = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1",
+                      "name": "look", "arguments": "{}", "status": "completed"});
     let split = [
         item_added(),
         delta("refusal", 0, "no "),
         delta("refusal", 0, "way"),
     ];
-    // (name, wire, the content parts the client is owed, refusal deltas)
+    // (name, wire, the finished items the client is owed, refusal deltas)
     let rows = [
         (
             "split deltas, done, item and body",
@@ -338,37 +393,37 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
                 .concat(),
                 full.clone(),
             ),
-            no.clone(),
+            full.clone(),
             vec!["no ", "way"],
         ),
         (
             "deltas with nothing after them",
             wire(split.to_vec(), json!([])),
-            no.clone(),
+            full.clone(),
             vec!["no ", "way"],
         ),
         (
             "done event alone",
             wire(vec![item_added(), refusal_done(0, "no way")], json!([])),
-            no.clone(),
+            full.clone(),
             vec!["no way"],
         ),
         (
             "finished item alone",
             wire(vec![item_added(), item_done(no.clone())], json!([])),
-            no.clone(),
+            full.clone(),
             vec!["no way"],
         ),
         (
             "completed body alone, item closed without it",
             wire(vec![item_added(), item_done(json!([]))], full.clone()),
-            no.clone(),
+            full.clone(),
             vec!["no way"],
         ),
         (
             "completed body alone, no item events",
             wire(Vec::new(), full.clone()),
-            no.clone(),
+            full.clone(),
             vec!["no way"],
         ),
         (
@@ -378,7 +433,7 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
                 item["id"] = json!("msg_other");
                 json!([item])
             }),
-            no.clone(),
+            full.clone(),
             vec!["no ", "way"],
         ),
         (
@@ -391,7 +446,7 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
                 ],
                 full.clone(),
             ),
-            no.clone(),
+            full.clone(),
             vec!["no ", "way"],
         ),
         (
@@ -402,9 +457,9 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
                     refusal_done(0, "no way"),
                     delta("refusal", 0, "way"),
                 ],
-                full,
+                full.clone(),
             ),
-            no,
+            full.clone(),
             vec!["no way"],
         ),
         (
@@ -419,7 +474,7 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
                 ],
                 json!([message(json!([refusal("no way"), output_text("but")]))]),
             ),
-            json!([refusal("no way"), output_text("but")]),
+            json!([message(json!([refusal("no way"), output_text("but")]))]),
             vec!["no way"],
         ),
         (
@@ -435,12 +490,442 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
                     refusal("no way")
                 ]))]),
             ),
-            json!([refusal("d\u{e9}sol\u{e9}"), refusal("no way")]),
+            json!([message(json!([
+                refusal("d\u{e9}sol\u{e9}"),
+                refusal("no way")
+            ]))]),
             vec!["d\u{e9}sol\u{e9}", "no way"],
+        ),
+        (
+            "done, item and body that contradict the deltas",
+            wire(
+                [
+                    split.to_vec(),
+                    vec![
+                        refusal_done(0, "never"),
+                        item_done(json!([refusal("never")])),
+                    ],
+                ]
+                .concat(),
+                json!([message(json!([refusal("never")]))]),
+            ),
+            full.clone(),
+            vec!["no ", "way"],
+        ),
+        (
+            "done event after the item closed",
+            wire(
+                [
+                    split.to_vec(),
+                    vec![item_done(no.clone()), refusal_done(0, "no way")],
+                ]
+                .concat(),
+                full.clone(),
+            ),
+            full.clone(),
+            vec!["no ", "way"],
+        ),
+        (
+            "done event after the item closed, with a refusal it never had",
+            wire(
+                vec![
+                    item_added(),
+                    delta("output_text", 0, "but"),
+                    item_done(json!([output_text("but")])),
+                    refusal_done(1, "no way"),
+                ],
+                json!([message(json!([output_text("but"), refusal("no way")]))]),
+            ),
+            json!([message(json!([output_text("but"), refusal("no way")]))]),
+            vec!["no way"],
+        ),
+        (
+            "refusal at a closed message's index, now an open reasoning item",
+            wire(
+                vec![
+                    item_added(),
+                    delta("refusal", 0, "no way"),
+                    item_done(no.clone()),
+                    json!({"type": "response.output_item.added", "output_index": 0,
+                           "item": {"type": "reasoning", "id": "rs_1", "summary": []}}),
+                    with(delta("refusal", 0, "nope"), "item_id", json!("rs_1")),
+                ],
+                full.clone(),
+            ),
+            json!([
+                message(no.clone()),
+                unnamed_message(json!([refusal("nope")]))
+            ]),
+            vec!["no way", "nope"],
+        ),
+        (
+            "done event after the item closed, naming no item",
+            wire(
+                [
+                    split.to_vec(),
+                    vec![
+                        item_done(no.clone()),
+                        without(refusal_done(0, "no way"), &["output_index", "item_id"]),
+                    ],
+                ]
+                .concat(),
+                full.clone(),
+            ),
+            json!([message(no.clone()), unnamed_message(no.clone())]),
+            vec!["no ", "way", "no way"],
+        ),
+        (
+            "more of an open item's refusal, naming it by id only",
+            wire(
+                vec![
+                    item_added(),
+                    delta("refusal", 0, "no "),
+                    without(delta("refusal", 0, "way"), &["output_index"]),
+                ],
+                json!([]),
+            ),
+            json!([
+                message(json!([refusal("no ")])),
+                unnamed_message(json!([refusal("way")]))
+            ]),
+            vec!["no ", "way"],
+        ),
+        (
+            "no open item, item opens later and carries it",
+            wire(
+                vec![
+                    delta("refusal", 0, "no "),
+                    delta("refusal", 0, "way"),
+                    refusal_done(0, "no way"),
+                    item_added(),
+                    item_done(no.clone()),
+                ],
+                full.clone(),
+            ),
+            alone.clone(),
+            vec!["no ", "way"],
+        ),
+        (
+            "no open item, item opens later and continues it",
+            wire(
+                vec![
+                    delta("refusal", 0, "no "),
+                    item_added(),
+                    delta("refusal", 0, "way"),
+                    refusal_done(0, "no way"),
+                    item_done(no.clone()),
+                ],
+                full.clone(),
+            ),
+            apart.clone(),
+            vec!["no ", "way"],
+        ),
+        (
+            "no open item, item opens later with the whole text",
+            wire(
+                vec![
+                    delta("refusal", 0, "no "),
+                    item_added(),
+                    refusal_done(0, "no way"),
+                ],
+                full.clone(),
+            ),
+            json!([
+                unnamed_message(json!([refusal("no ")])),
+                message(no.clone())
+            ]),
+            vec!["no ", "no way"],
+        ),
+        (
+            "no open item, body repeats it with the same id",
+            wire(vec![delta("refusal", 0, "no way")], full.clone()),
+            alone.clone(),
+            vec!["no way"],
+        ),
+        (
+            "no open item, body repeats it with another id",
+            wire(
+                vec![delta("refusal", 0, "no way")],
+                json!([with(message(no.clone()), "id", json!("msg_other"))]),
+            ),
+            alone.clone(),
+            vec!["no way"],
+        ),
+        (
+            "no open item, body repeats it with no id",
+            wire(
+                vec![delta("refusal", 0, "no way")],
+                json!([unnamed_message(no.clone())]),
+            ),
+            alone.clone(),
+            vec!["no way"],
+        ),
+        (
+            "no open item, done event alone",
+            wire(vec![refusal_done(0, "no way")], full.clone()),
+            alone.clone(),
+            vec!["no way"],
+        ),
+        (
+            "finished item that never opened",
+            wire(vec![item_done(no.clone())], full.clone()),
+            alone.clone(),
+            vec!["no way"],
+        ),
+        (
+            "finished item with no output index",
+            wire(
+                vec![without(item_done(no.clone()), &["output_index"])],
+                full.clone(),
+            ),
+            alone.clone(),
+            vec!["no way"],
+        ),
+        (
+            "naming no item while another message is open",
+            wire(
+                vec![
+                    item_added(),
+                    delta("output_text", 0, "but"),
+                    without(delta("refusal", 1, "no way"), &["output_index", "item_id"]),
+                    item_done(json!([output_text("but"), refusal("no way")])),
+                ],
+                json!([message(json!([output_text("but"), refusal("no way")]))]),
+            ),
+            json!([
+                message(json!([output_text("but")])),
+                unnamed_message(no.clone())
+            ]),
+            vec!["no way"],
+        ),
+        (
+            "two refusals naming different unopened items, body repeats both",
+            wire(
+                vec![
+                    delta("refusal", 0, "no way"),
+                    with(
+                        with(delta("refusal", 0, "nope"), "output_index", json!(1)),
+                        "item_id",
+                        json!("msg_2"),
+                    ),
+                ],
+                json!([
+                    message(no.clone()),
+                    with(message(json!([refusal("nope")])), "id", json!("msg_2"))
+                ]),
+            ),
+            json!([unnamed_message(json!([refusal("no way"), refusal("nope")]))]),
+            vec!["no way", "nope"],
+        ),
+        (
+            "no open item, body goes on with more",
+            wire(vec![delta("refusal", 0, "no ")], full.clone()),
+            json!([
+                unnamed_message(json!([refusal("no ")])),
+                message(no.clone())
+            ]),
+            vec!["no ", "no way"],
+        ),
+        (
+            "no open item, item opens later with a longer refusal",
+            wire(
+                vec![
+                    delta("refusal", 0, "no"),
+                    item_added(),
+                    item_done(no.clone()),
+                ],
+                full.clone(),
+            ),
+            json!([unnamed_message(json!([refusal("no")])), message(no.clone())]),
+            vec!["no", "no way"],
+        ),
+        (
+            "no open item, item opens later with another refusal",
+            wire(
+                vec![
+                    delta("refusal", 0, "nope"),
+                    item_added(),
+                    item_done(no.clone()),
+                ],
+                full.clone(),
+            ),
+            json!([
+                unnamed_message(json!([refusal("nope")])),
+                message(no.clone())
+            ]),
+            vec!["nope", "no way"],
+        ),
+        (
+            "no open item, two parts interleaved, body repeats both",
+            wire(
+                vec![
+                    delta("refusal", 0, "no "),
+                    refusal_done(1, "nope"),
+                    delta("refusal", 0, "way"),
+                    refusal_done(0, "no way"),
+                ],
+                json!([message(json!([refusal("no way"), refusal("nope")]))]),
+            ),
+            json!([unnamed_message(json!([
+                refusal("no "),
+                refusal("nope"),
+                refusal("way")
+            ]))]),
+            vec!["no ", "nope", "way"],
+        ),
+        (
+            "body starts with a message that never opened",
+            wire(
+                split.to_vec(),
+                json!([
+                    with(message(json!([refusal("nope")])), "id", json!("msg_0")),
+                    message(no.clone())
+                ]),
+            ),
+            json!([
+                message(no.clone()),
+                with(message(json!([refusal("nope")])), "id", json!("msg_0"))
+            ]),
+            vec!["no ", "way", "nope"],
+        ),
+        (
+            "an id too long for a key, body repeats it",
+            wire(
+                vec![
+                    with(
+                        item_added(),
+                        "item",
+                        with(message(json!([])), "id", json!(long_id.clone())),
+                    ),
+                    delta("refusal", 0, "no way"),
+                ],
+                json!([with(message(no.clone()), "id", json!(long_id.clone()))]),
+            ),
+            json!([with(message(no.clone()), "id", json!(long_id))]),
+            vec!["no way"],
+        ),
+        (
+            "no open item, two items open later with the same refusal",
+            wire(
+                vec![
+                    delta("refusal", 0, "no"),
+                    item_added(),
+                    item_done(json!([refusal("no")])),
+                    second(item_added()),
+                    second(item_done(json!([refusal("no")]))),
+                ],
+                json!([
+                    message(json!([refusal("no")])),
+                    with(message(json!([refusal("no")])), "id", json!("msg_2"))
+                ]),
+            ),
+            json!([
+                unnamed_message(json!([refusal("no")])),
+                with(message(json!([refusal("no")])), "id", json!("msg_2"))
+            ]),
+            vec!["no", "no"],
+        ),
+        (
+            "no open item, same refusal at two indices, body repeats both",
+            wire(
+                vec![
+                    refusal_done(0, "no"),
+                    with(refusal_done(0, "no"), "output_index", json!(1)),
+                ],
+                json!([
+                    message(json!([refusal("no")])),
+                    with(message(json!([refusal("no")])), "id", json!("msg_2"))
+                ]),
+            ),
+            json!([unnamed_message(json!([refusal("no"), refusal("no")]))]),
+            vec!["no", "no"],
+        ),
+        (
+            "no open item, done event repeats it without an index",
+            wire(
+                vec![
+                    delta("refusal", 0, "no way"),
+                    without(refusal_done(0, "no way"), &["output_index", "item_id"]),
+                ],
+                full.clone(),
+            ),
+            alone.clone(),
+            vec!["no way"],
+        ),
+        (
+            "no open item, an item with its own deltas ends in the same text",
+            wire(
+                vec![
+                    delta("refusal", 0, "no way"),
+                    item_added(),
+                    delta("refusal", 0, "no "),
+                    refusal_done(0, "no way"),
+                ],
+                full.clone(),
+            ),
+            json!([unnamed_message(no.clone()), message(no.clone())]),
+            vec!["no way", "no ", "way"],
+        ),
+        (
+            "ids too long for a key, body leaves out the first message",
+            wire(
+                vec![
+                    long_added(0, "a"),
+                    delta("refusal", 0, "no way"),
+                    long_added(1, "b"),
+                ],
+                json!([long_message("b", "nope")]),
+            ),
+            json!([long_message("a", "no way"), long_message("b", "nope")]),
+            vec!["no way", "nope"],
+        ),
+        (
+            "two messages sharing an id too long for a key",
+            wire(
+                vec![
+                    long_added(0, "a"),
+                    delta("refusal", 0, "no way"),
+                    long_added(1, "a"),
+                ],
+                json!([long_message("a", "no way"), long_message("a", "nope")]),
+            ),
+            json!([long_message("a", "no way"), long_message("a", "nope")]),
+            vec!["no way", "nope"],
+        ),
+        (
+            "naming an open reasoning item",
+            wire(
+                vec![
+                    json!({"type": "response.output_item.added", "output_index": 0,
+                           "item": {"type": "reasoning", "id": "rs_1", "summary": []}}),
+                    with(delta("refusal", 0, "no "), "item_id", json!("rs_1")),
+                    with(delta("refusal", 0, "way"), "item_id", json!("rs_1")),
+                    with(item_added(), "output_index", json!(1)),
+                    with(item_done(no.clone()), "output_index", json!(1)),
+                ],
+                json!([{"type": "reasoning", "id": "rs_1", "summary": []}, message(no.clone())]),
+            ),
+            alone.clone(),
+            vec!["no ", "way"],
+        ),
+        (
+            "naming an open tool call",
+            wire(
+                vec![
+                    json!({"type": "response.output_item.added", "output_index": 0,
+                           "item": call.clone()}),
+                    with(delta("refusal", 0, "no way"), "item_id", json!("fc_1")),
+                    json!({"type": "response.output_item.done", "output_index": 0,
+                           "item": call.clone()}),
+                ],
+                json!([call.clone(), message(no.clone())]),
+            ),
+            json!([unnamed_message(no), call]),
+            vec!["no way"],
         ),
     ];
     let mut failures = Vec::new();
-    for (name, wire, content, deltas) in rows {
+    for (name, wire, want, deltas) in rows {
         // Act
         let out = Box::pin(exchange(Client::Responses, true, wire)).await;
 
@@ -464,10 +949,22 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
             .iter()
             .map(|e| e["item"].clone())
             .collect();
-        let want = json!([message(content.clone())]);
+        let opened: Vec<_> = of("response.output_item.added")
+            .iter()
+            .map(|e| e["output_index"].clone())
+            .collect();
+        let owed = want.as_array().expect("items");
+        let content: Vec<_> = owed
+            .iter()
+            .filter_map(|item| item["content"].as_array())
+            .flatten()
+            .cloned()
+            .collect();
+        let indices: Vec<_> = (0..owed.len()).collect();
         for (what, got, want) in [
             ("deltas", json!(sent), json!(deltas)),
-            ("finished parts", json!(parts), content),
+            ("opened items", json!(opened), json!(indices)),
+            ("finished parts", json!(parts), json!(content)),
             ("finished items", json!(items), want.clone()),
             ("completed output", completed_output(&events), want),
         ] {
@@ -581,9 +1078,10 @@ async fn walk(wire: String) -> Walk {
 }
 
 /// A refusal is the first target's answer whether it came as deltas or only
-/// in the terminal body. A stream with no content, or whose refusal events
-/// carry no text or name no open message item, falls back and debits the
-/// breaker, and fails when there is nothing to fall back to.
+/// in the finished item or the terminal body, and whether or not it named an
+/// open message item. A stream with no content, or whose refusal events carry
+/// no text, falls back and debits the breaker, and fails when there is nothing
+/// to fall back to. So does plain text that names no open message item.
 #[tokio::test]
 async fn a_refusal_is_the_answer_and_an_empty_stream_still_falls_back() {
     let answered = || Walk {
@@ -611,7 +1109,22 @@ async fn a_refusal_is_the_answer_and_an_empty_stream_still_falls_back() {
         ),
         (
             "refusal in the terminal body only",
-            wire(Vec::new(), body),
+            wire(Vec::new(), body.clone()),
+            answered(),
+            (200, "ok".to_owned()),
+        ),
+        (
+            "refusal in an incomplete terminal body only",
+            wire_ending("incomplete", Vec::new(), body),
+            answered(),
+            (200, "ok".to_owned()),
+        ),
+        (
+            "refusal in the finished item only",
+            wire(
+                vec![item_added(), item_done(json!([refusal("no way")]))],
+                json!([]),
+            ),
             answered(),
             (200, "ok".to_owned()),
         ),
@@ -630,6 +1143,18 @@ async fn a_refusal_is_the_answer_and_an_empty_stream_still_falls_back() {
         (
             "a refusal delta naming no open item",
             wire(vec![delta("refusal", 0, "no way")], json!([])),
+            answered(),
+            (200, "ok".to_owned()),
+        ),
+        (
+            "a refusal done event naming no open item",
+            wire(vec![refusal_done(0, "no way")], json!([])),
+            answered(),
+            (200, "ok".to_owned()),
+        ),
+        (
+            "a text delta naming no open item (control)",
+            wire(vec![delta("output_text", 0, "no way")], json!([])),
             fell_back(),
             failed(),
         ),
@@ -650,6 +1175,98 @@ async fn a_refusal_is_the_answer_and_an_empty_stream_still_falls_back() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The most refusal parts one stream carries.
+const REFUSAL_PART_CAP: usize = 4096;
+
+/// A refusal with more parts than one stream carries is still the first
+/// target's answer. The client gets the parts up to the cap in a stream that
+/// ends as any other: every item and part closed once, and one terminal event
+/// whose body holds the parts that were streamed.
+#[tokio::test]
+async fn a_refusal_past_the_part_cap_is_the_answer_and_ends_normally() {
+    let parts = |count: usize| -> Vec<Value> {
+        (0..count).map(|at| refusal(&format!("no {at}"))).collect()
+    };
+    let body = |count: usize| wire(Vec::new(), json!([message(json!(parts(count)))]));
+    let deltas = |count: usize| {
+        let mut events = vec![item_added()];
+        events.extend((0..count).map(|at| {
+            let at = u32::try_from(at).expect("a part index");
+            delta("refusal", at, &format!("no {at}"))
+        }));
+        wire(events, json!([]))
+    };
+    for (name, wire) in [
+        ("body at the cap (control)", body(REFUSAL_PART_CAP)),
+        ("body past the cap", body(REFUSAL_PART_CAP + 1)),
+        ("deltas at the cap (control)", deltas(REFUSAL_PART_CAP)),
+        ("deltas past the cap", deltas(REFUSAL_PART_CAP + 1)),
+    ] {
+        // Act
+        let walked = Box::pin(walk(wire.clone())).await;
+        let out = Box::pin(exchange(Client::Responses, true, wire)).await;
+
+        // Assert
+        let answered = Walk {
+            from_fallback: [false, false],
+            recorded: vec![(NICKNAME.into(), "ok".into(), 0); 2],
+            primary_calls: 2,
+        };
+        assert_eq!(walked, answered, "{name}");
+        assert_eq!((out.status, out.recorded), (200, recorded_ok()), "{name}");
+        let events = responses_events(&out.body);
+        let terminal: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| {
+                let kind = event["type"].as_str().unwrap_or_default();
+                [
+                    "response.completed",
+                    "response.incomplete",
+                    "response.failed",
+                    "error",
+                ]
+                .contains(&kind)
+            })
+            .map(|(at, event)| (at, event["type"].clone()))
+            .collect();
+        let last = (events.len() - 1, json!("response.completed"));
+        assert_eq!(terminal, [last], "{name}");
+        let places = |kind: &str| -> Vec<(Option<u64>, Option<u64>)> {
+            events
+                .iter()
+                .filter(|event| event["type"] == kind)
+                .map(|event| {
+                    (
+                        event["output_index"].as_u64(),
+                        event["content_index"].as_u64(),
+                    )
+                })
+                .collect()
+        };
+        let every_part: Vec<_> = (0..REFUSAL_PART_CAP as u64)
+            .map(|at| (Some(0), Some(at)))
+            .collect();
+        for (kind, want) in [
+            ("response.output_item.added", &vec![(Some(0), None)]),
+            ("response.output_item.done", &vec![(Some(0), None)]),
+            ("response.content_part.added", &every_part),
+            ("response.refusal.done", &every_part),
+            ("response.content_part.done", &every_part),
+        ] {
+            assert!(
+                places(kind) == *want,
+                "{name}: {kind} is not once per place"
+            );
+        }
+        let owed = json!([message(json!(parts(REFUSAL_PART_CAP)))]);
+        assert!(
+            completed_output(&events) == owed,
+            "{name}: completed output"
+        );
+    }
 }
 
 // --- Chat and Messages clients ----------------------------------------------

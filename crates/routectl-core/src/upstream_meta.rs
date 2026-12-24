@@ -679,13 +679,18 @@ impl ResponsesItemMembers {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum MessageItemKey {
-    /// The item's `id`: non-empty, and the first message item of the
-    /// response to carry it.
+    /// The item's `id`: non-empty, at most 256 bytes, and the first message
+    /// item of the response to carry it.
     Id(String),
     /// The item's position among the message items of the response, for an
-    /// item with no `id` or one an earlier message item already used.
+    /// item with no `id`, a longer one, or one an earlier message item
+    /// already used.
     Ordinal(u32),
 }
+
+/// Longest item id, in bytes, used as a key. A key is copied for every part
+/// of its item.
+const MAX_KEY_ID_BYTES: usize = 256;
 
 /// Hands out the [`MessageItemKey`] of each `message` output item of one
 /// response, in the order the items appear. The parser walks the items
@@ -703,7 +708,8 @@ impl MessageItemKeys {
     pub fn next(&mut self, id: &str) -> MessageItemKey {
         let ordinal = self.next_ordinal;
         self.next_ordinal = self.next_ordinal.saturating_add(1);
-        if !id.is_empty() && self.seen.insert(id.to_owned()) {
+        let is_usable = !id.is_empty() && id.len() <= MAX_KEY_ID_BYTES;
+        if is_usable && self.seen.insert(id.to_owned()) {
             MessageItemKey::Id(id.to_owned())
         } else {
             MessageItemKey::Ordinal(ordinal)
@@ -935,12 +941,14 @@ mod tests {
         assert_eq!(fingerprint_only().system_fingerprint(), Some(""));
     }
 
-    /// Each message item gets its own key: its id when it is non-empty and
-    /// unused, its position among the message items otherwise.
+    /// Each message item gets its own key: its id when it is non-empty, short
+    /// enough and unused, its position among the message items otherwise.
     #[test]
-    fn message_item_keys_never_share_a_key_or_use_an_empty_id() {
+    fn message_item_keys_never_share_a_key_or_use_an_empty_or_long_id() {
         // Arrange
-        let ids = ["msg_a", "", "msg_a", "msg_b", ""];
+        let longest = "m".repeat(256);
+        let too_long = "m".repeat(257);
+        let ids = ["msg_a", "", "msg_a", "msg_b", "", &longest, &too_long];
         let mut keys = MessageItemKeys::default();
 
         // Act
@@ -955,6 +963,8 @@ mod tests {
                 MessageItemKey::Ordinal(2),
                 MessageItemKey::Id("msg_b".into()),
                 MessageItemKey::Ordinal(4),
+                MessageItemKey::Id(longest.clone()),
+                MessageItemKey::Ordinal(6),
             ]
         );
     }
