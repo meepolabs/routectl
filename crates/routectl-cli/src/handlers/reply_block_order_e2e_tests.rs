@@ -7,8 +7,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
-use routectl_core::Provider;
+use routectl_core::{InMemoryProjectCache, Provider, StaticToken};
 use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
+use routectl_providers::bedrock::auth::ResolvedCreds;
+use routectl_providers::gemini::{GeminiConfig, GeminiProvider};
+use routectl_providers::mantle::MantleAuth;
 use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
 use routectl_providers::openai_responses::{
     AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
@@ -28,7 +31,9 @@ use super::zero_detection_tests::{
     bedrock_case, bedrock_provider, case, chat_provider, converse_complete, deepseek_model,
     json_headers, sse, sse_response,
 };
+use crate::ingress::IngressAdapter;
 use crate::ingress::anthropic::AnthropicIngress;
+use crate::ingress::openai::OpenAiIngress;
 use crate::server::AppState;
 
 fn paris_call() -> Value {
@@ -196,12 +201,35 @@ impl Session {
         let body = json!({"model": target, "max_tokens": 64, "messages": messages,
             "stream": streamed,
             "tools": [{"name": "weather", "input_schema": {"type": "object"}}]});
+        self.exchange(target, &body, AnthropicIngress).await
+    }
+
+    /// The bytes a Chat client gets for `messages`, whole or streamed.
+    pub(super) async fn chat_client_bytes(
+        &self,
+        target: &str,
+        messages: &Value,
+        streamed: bool,
+    ) -> Vec<u8> {
+        let body = json!({"model": target, "max_tokens": 64, "messages": messages,
+            "stream": streamed,
+            "tools": [{"type": "function", "function": {
+                "name": "look", "parameters": {"type": "object"}}}]});
+        self.exchange(target, &body, OpenAiIngress).await
+    }
+
+    async fn exchange<A: IngressAdapter + 'static>(
+        &self,
+        target: &str,
+        body: &Value,
+        client: A,
+    ) -> Vec<u8> {
         let resp = ingress_handle(
             Arc::clone(&self.state),
             json_headers(),
             None,
             Ok(Bytes::from(body.to_string())),
-            AnthropicIngress,
+            client,
         )
         .await;
         let status = resp.status();
@@ -228,17 +256,30 @@ impl Session {
 }
 
 /// `target`'s real provider aimed at `origin`, and its upstream model id. A
-/// target whose name starts with `refusing-` is another of the same kind.
+/// target whose name starts with `refusing-` is another of the same kind, and
+/// one that ends with `-mantle` is that kind on Bedrock Mantle.
 async fn provider(target: &str, origin: &str) -> (Arc<dyn Provider>, &'static str) {
-    let bedrock = |shape| bedrock_provider(shape, BEDROCK_MODEL_ID, origin);
-    match target.trim_start_matches("refusing-") {
+    let kind = target.trim_start_matches("refusing-");
+    let mantle = kind.ends_with("-mantle").then(|| MantleAuth {
+        region: "us-east-1".into(),
+        creds: ResolvedCreds::Bearer {
+            key: "synthetic".into(),
+        },
+    });
+    match kind.trim_end_matches("-mantle") {
         "chat" => {
-            let cfg = OpenAiCompatConfig::new(target, origin, "synthetic");
+            let mut cfg = OpenAiCompatConfig::new(target, origin, "synthetic");
+            cfg.mantle = mantle;
             (Arc::new(OpenAiCompatProvider::new(cfg)), UPSTREAM)
         }
         "responses" => {
             let mut cfg = OpenAiResponsesConfig::new(target, "synthetic");
-            cfg.auth_kind = AuthKind::ApiKey;
+            cfg.auth_kind = if mantle.is_some() {
+                AuthKind::BedrockMantle
+            } else {
+                AuthKind::ApiKey
+            };
+            cfg.mantle = mantle;
             cfg.base_url = origin.to_string();
             cfg.persist_cookie_jar = false;
             let scratch = tempfile::tempdir().expect("cookie scratch");
@@ -249,18 +290,40 @@ async fn provider(target: &str, origin: &str) -> (Arc<dyn Provider>, &'static st
         "anthropic-api" => {
             let mut cfg = AnthropicApiConfig::new(target, "synthetic");
             cfg.base_url = origin.to_string();
+            cfg.mantle = mantle;
             (Arc::new(AnthropicApiProvider::new(cfg)), UPSTREAM)
         }
         "invoke" => (
-            Arc::new(bedrock(BedrockShape::Invoke).await),
+            bedrock(BedrockShape::Invoke, origin).await,
             BEDROCK_MODEL_ID,
         ),
         "converse" => (
-            Arc::new(bedrock(BedrockShape::Converse).await),
+            bedrock(BedrockShape::Converse, origin).await,
             BEDROCK_MODEL_ID,
         ),
+        "gemini" => {
+            let mut cfg = GeminiConfig::new(target, "synthetic");
+            cfg.base_url = origin.to_string();
+            (Arc::new(GeminiProvider::new(cfg)), GEMINI_MODEL_ID)
+        }
+        "cloud-code" => {
+            let mut cfg = GeminiConfig::new_cloud_code(
+                target,
+                Arc::new(StaticToken::new("synthetic")),
+                Arc::new(InMemoryProjectCache::new()),
+            );
+            cfg.base_url = origin.to_string();
+            cfg.cloud_project_id = Some("synthetic-project".into());
+            (Arc::new(GeminiProvider::new(cfg)), GEMINI_MODEL_ID)
+        }
         other => panic!("no such target: {other}"),
     }
+}
+
+const GEMINI_MODEL_ID: &str = "gemini-2.5-pro";
+
+async fn bedrock(shape: BedrockShape, origin: &str) -> Arc<dyn Provider> {
+    Arc::new(bedrock_provider(shape, BEDROCK_MODEL_ID, origin).await)
 }
 
 /// A client that sends a whole Chat-provider reply back unchanged, with the

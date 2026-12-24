@@ -1,22 +1,31 @@
-//! What the next upstream receives when a Messages client answers the tool
-//! call of a refused reply and sends the turn back. Both requests run through
-//! the real `ingress_handle` on one gateway, and the history of the second is
-//! the rendered reply of the first. Upstreams are loopback mocks.
+//! What the next upstream receives when a client sends a refused turn back as
+//! history. Both requests run through the real `ingress_handle` on one
+//! gateway, and the history of the second is the reply the client got to the
+//! first, whole or put together from its stream. Upstreams are loopback mocks.
 
 use serde_json::{Value, json};
+use wiremock::ResponseTemplate;
 
 use super::refusal_clients_tests::{
     Ending, TEXT, Upstream, Usage, blocks_beside_a_call, refusal_beside_a_call,
 };
-use super::stream_refusal_settle_tests::{CLEAN, REFUSAL, responses_wire};
+use super::stream_refusal_settle_tests::{
+    CLEAN, REFUSAL, REFUSAL_ONLY, TEXT_THEN_REFUSAL, responses_wire,
+};
 use crate::handlers::reply_block_order_e2e_tests::Session;
-use crate::handlers::reply_content_e2e_tests::{chat_whole, messages_reply};
-use crate::handlers::zero_detection_tests::{anthropic_complete, sse_response};
+use crate::handlers::reply_content_e2e_tests::{chat_reply, chat_whole, messages_reply};
+use crate::handlers::zero_detection_tests::{
+    anthropic_complete, converse_complete, event_payloads, sse_response,
+};
 
 /// The turns after the user's first one, as `target`'s upstream received them.
 async fn history_sent_to(session: &Session, target: &str) -> Value {
     let wire = session.upstream_body(target).await;
-    let turns = wire.get("messages").or_else(|| wire.get("input"));
+    let turns = wire
+        .get("messages")
+        .or_else(|| wire.get("input"))
+        .or_else(|| wire.get("contents"))
+        .or_else(|| wire.pointer("/request/contents"));
     let turns = turns.and_then(Value::as_array).expect("the turns");
     json!(turns[1..])
 }
@@ -93,5 +102,263 @@ async fn an_answered_call_beside_a_refusal_is_paired_on_every_next_upstream() {
                 "{name}, to Responses"
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A Chat client's history
+// ---------------------------------------------------------------------------
+
+const ARGUMENTS: &str = r#"{"q":1}"#;
+
+/// The wire format a target's upstream takes history in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    Chat,
+    Messages,
+    Converse,
+    Responses,
+    Gemini,
+}
+
+const TARGETS: [(&str, Format); 10] = [
+    ("chat", Format::Chat),
+    ("chat-mantle", Format::Chat),
+    ("anthropic-api", Format::Messages),
+    ("anthropic-api-mantle", Format::Messages),
+    ("invoke", Format::Messages),
+    ("converse", Format::Converse),
+    ("responses", Format::Responses),
+    ("responses-mantle", Format::Responses),
+    ("gemini", Format::Gemini),
+    ("cloud-code", Format::Gemini),
+];
+
+impl Format {
+    /// A plain answer in this format.
+    fn reply(self) -> ResponseTemplate {
+        match self {
+            Self::Chat => chat_whole(json!({"role": "assistant", "content": "ok"}), "stop"),
+            Self::Messages => anthropic_complete(),
+            Self::Converse => converse_complete(),
+            Self::Responses => sse_response(responses_wire(CLEAN)),
+            Self::Gemini => ResponseTemplate::new(200).set_body_json(json!({
+                "candidates": [{"index": 0, "finishReason": "STOP",
+                                "content": {"role": "model", "parts": [{"text": "ok"}]}}],
+                "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1,
+                                  "totalTokenCount": 4}})),
+        }
+    }
+
+    /// An assistant turn of `texts`, each a block of its own, in this format.
+    fn texts(self, texts: &[&str]) -> Vec<Value> {
+        match self {
+            Self::Chat => panic!("a Chat upstream gets the turn as the client sent it"),
+            Self::Messages if texts.len() == 1 => {
+                vec![json!({"role": "assistant", "content": texts[0]})]
+            }
+            Self::Messages => {
+                let blocks: Vec<_> = texts
+                    .iter()
+                    .map(|text| json!({"type": "text", "text": text}))
+                    .collect();
+                vec![json!({"role": "assistant", "content": blocks})]
+            }
+            Self::Converse => vec![json!({"role": "assistant", "content": plain_texts(texts)})],
+            Self::Responses => {
+                let parts: Vec<_> = texts
+                    .iter()
+                    .map(|text| json!({"type": "output_text", "text": text}))
+                    .collect();
+                vec![json!({"type": "message", "role": "assistant", "content": parts})]
+            }
+            Self::Gemini => vec![json!({"role": "model", "parts": plain_texts(texts)})],
+        }
+    }
+
+    /// [`Self::texts`] with the call after them, and the answer to the call.
+    fn texts_and_answered_call(self, texts: &[&str]) -> Vec<Value> {
+        let mut turns = self.texts(texts);
+        match self {
+            Self::Chat => {}
+            Self::Messages => {
+                push(
+                    &mut turns[0]["content"],
+                    json!({"type": "tool_use", "id": "call_1", "name": "look", "input": {"q": 1}}),
+                );
+                turns.push(json!({"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "call_1", "content": "19 C"}]}));
+            }
+            Self::Converse => {
+                push(
+                    &mut turns[0]["content"],
+                    json!({"toolUse": {"toolUseId": "call_1", "name": "look", "input": {"q": 1}}}),
+                );
+                turns.push(json!({"role": "user", "content": [
+                    {"toolResult": {"toolUseId": "call_1", "content": [{"text": "19 C"}]}}]}));
+            }
+            Self::Responses => turns.extend([
+                json!({"type": "function_call", "call_id": "call_1", "name": "look",
+                       "arguments": ARGUMENTS}),
+                json!({"type": "function_call_output", "call_id": "call_1", "output": "19 C"}),
+            ]),
+            Self::Gemini => {
+                push(
+                    &mut turns[0]["parts"],
+                    json!({"functionCall": {"name": "look", "args": {"q": 1}}}),
+                );
+                turns.push(json!({"role": "user", "parts": [
+                    {"functionResponse": {"name": "look", "response": {"content": "19 C"}}}]}));
+            }
+        }
+        turns
+    }
+}
+
+fn plain_texts(texts: &[&str]) -> Vec<Value> {
+    texts.iter().map(|text| json!({"text": text})).collect()
+}
+
+fn push(blocks: &mut Value, block: Value) {
+    blocks.as_array_mut().expect("blocks").push(block);
+}
+
+/// The assistant message a Chat client holds after a reply: the one of a
+/// whole reply, or the deltas of a stream put together.
+fn assistant_message(client: &[u8], streamed: bool) -> Value {
+    if !streamed {
+        let reply: Value = serde_json::from_slice(client).expect("completion");
+        return reply["choices"][0]["message"].clone();
+    }
+    let said = |member: &str| -> Value {
+        let text: String = event_payloads(client)
+            .iter()
+            .filter_map(|chunk| chunk["choices"][0]["delta"][member].as_str())
+            .collect();
+        if text.is_empty() {
+            Value::Null
+        } else {
+            json!(text)
+        }
+    };
+    let mut message = json!({"role": "assistant", "content": said("content")});
+    if said("refusal").is_string() {
+        message["refusal"] = said("refusal");
+    }
+    let calls: Vec<_> = chat_reply(client, true)
+        .calls
+        .iter()
+        .map(|(id, name, arguments)| {
+            json!({"id": id, "type": "function",
+                   "function": {"name": name, "arguments": arguments}})
+        })
+        .collect();
+    if !calls.is_empty() {
+        message["tool_calls"] = json!(calls);
+    }
+    message
+}
+
+/// The history each target receives when a Chat client sends back the turn
+/// it got as `refusing` answered with `answer`.
+async fn echoed_by_a_chat_client(
+    refusing: &'static str,
+    answer: ResponseTemplate,
+    streamed: bool,
+) -> (Value, Vec<(&'static str, Format, Value)>) {
+    let targets = TARGETS.map(|(target, format)| (target, format.reply()));
+    let session = Session::with(std::iter::once((refusing, answer)).chain(targets)).await;
+    let ask = json!({"role": "user", "content": "hi"});
+    let first = session
+        .chat_client_bytes(refusing, &json!([ask]), streamed)
+        .await;
+    let turn = assistant_message(&first, streamed);
+    let next = match turn["tool_calls"][0]["id"].as_str() {
+        Some(id) => json!({"role": "tool", "tool_call_id": id, "content": "19 C"}),
+        None => json!({"role": "user", "content": "next"}),
+    };
+    let sent = json!([ask, turn, next]);
+    let mut received = Vec::new();
+    for (target, format) in TARGETS {
+        session.chat_client_bytes(target, &sent, false).await;
+        received.push((target, format, history_sent_to(&session, target).await));
+    }
+    (json!([turn, next]), received)
+}
+
+/// A refused turn a Chat client sends back reaches an upstream of another
+/// format as assistant text of its own, once, after the turn's text and
+/// before its call. A Chat upstream gets the turn as the client sent it, and
+/// a turn without a refusal is the control.
+#[tokio::test]
+async fn a_refusal_in_a_chat_clients_history_reaches_every_upstream_format() {
+    let mut failures = Vec::new();
+    for (refusing, upstream) in [
+        ("refusing-chat", Upstream::Chat),
+        ("refusing-responses", Upstream::Responses),
+    ] {
+        for streamed in [false, true] {
+            let whole = |reply| upstream.answer(reply, Ending::Stop, streamed);
+            let beside_a_call =
+                refusal_beside_a_call(upstream, Ending::Stop, Usage::WithTheFinish, streamed);
+            let rows: [(&str, ResponseTemplate, &[&str]); 4] = [
+                ("no refusal (control)", whole(CLEAN), &[TEXT]),
+                ("refusal alone", whole(REFUSAL_ONLY), &[REFUSAL]),
+                ("after text", whole(TEXT_THEN_REFUSAL), &[TEXT, REFUSAL]),
+                ("beside a call", beside_a_call, &[TEXT, REFUSAL]),
+            ];
+            for (row, answer, texts) in rows {
+                // Act
+                let (sent, received) = echoed_by_a_chat_client(refusing, answer, streamed).await;
+
+                // Assert
+                for (target, format, got) in received {
+                    let want = match format {
+                        Format::Chat => sent.clone(),
+                        _ if sent[1]["role"] == "tool" => {
+                            json!(format.texts_and_answered_call(texts))
+                        }
+                        _ => json!(format.texts(texts)),
+                    };
+                    let got = if sent[1]["role"] == "tool" || format == Format::Chat {
+                        got
+                    } else {
+                        json!([got[0]])
+                    };
+                    if got != want {
+                        failures.push(format!(
+                            "{upstream:?}, streamed {streamed}, {row}, to {target}: \
+                             {got}\n  want {want}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `refusal` is no member of the Messages dialect and no reply to a Messages
+/// client holds one, so a turn that carries it goes out as it does without it.
+#[tokio::test]
+async fn a_refusal_member_a_messages_client_writes_is_not_sent_as_text() {
+    let targets = TARGETS
+        .into_iter()
+        .filter(|(target, _)| ["anthropic-api", "converse", "gemini"].contains(target));
+    for (target, format) in targets {
+        // Arrange
+        let session = Session::with([(target, format.reply())]).await;
+        let history = json!([
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": TEXT, "refusal": REFUSAL},
+            {"role": "user", "content": "next"},
+        ]);
+
+        // Act
+        session.reply(target, history).await;
+
+        // Assert
+        let got = history_sent_to(&session, target).await;
+        assert_eq!(json!([got[0]]), json!(format.texts(&[TEXT])), "{target}");
     }
 }

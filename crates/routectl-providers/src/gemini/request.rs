@@ -178,6 +178,7 @@ pub fn translate(provider_id: &str, req: &ChatRequest) -> Result<GenerateContent
 /// withholding it and then failing -- counts exactly once. The ingress-extras
 /// withhold is reported there too, for the same reason.
 pub(super) fn provider_body(provider_id: &str, req: &ChatRequest) -> Result<Value> {
+    let req = &*crate::history_refusal::refusals_as_text(req);
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
     // The empty tally counts the refused request toward the lane's volume.
     crate::tool_calls::refuse_past_freeform_calls(provider_id, &req.messages)

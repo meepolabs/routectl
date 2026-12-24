@@ -98,6 +98,7 @@ pub(super) fn flush_fingerprint_tally(fingerprint: &ClientFingerprintStripTally)
 // ---------------------------------------------------------------------------
 
 pub fn translate(cfg: &BedrockConfig, req: &ChatRequest) -> Result<ConverseRequest> {
+    let req = &*crate::history_refusal::refusals_as_text(req);
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
     crate::tool_calls::refuse_past_freeform_calls(&cfg.id, &req.messages)
         .inspect_err(|_| count_refused_request(&cfg.id))?;

@@ -773,6 +773,10 @@ license.
   key and index, and reports the loss that anthropic-api, Bedrock Invoke,
   Bedrock Converse, openai-responses and gemini count as
   `reasoning_plaintext_unsupported`
+- `src/history_refusal.rs` -- `refusals_as_text`: the refusal of a past
+  assistant turn (`Message.refusal`) as a text part after the turn's text and
+  before its first tool call, for every egress but openai-compat; a request
+  from the Messages ingress is left as it came
 - `src/responses_reasoning.rs` -- `account_reasoning_remainder`: declares a
   Responses client's `provider_extras["reasoning"]` remainder removed from the
   anthropic-api, Bedrock Invoke and Bedrock Converse bodies and reports the

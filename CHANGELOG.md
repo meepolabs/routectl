@@ -363,6 +363,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
     must read `message.refusal` instead.
   - A Messages client now gets a text block, where it used to get a block of type `refusal`. `stop_reason` is
     `refusal` instead of `end_turn`; beside a tool call it stays `tool_use`, or `max_tokens` after a length limit.
+- **A refusal an OpenAI Chat client sends back in its history reaches every provider kind.** The `refusal` of a past
+  assistant message used to reach only `openai-compat` providers. Every other kind now gets it as assistant text of
+  its own, after the message's text and before its tool calls. `openai-compat` still gets the `refusal` member.
 
 ## [0.10.0] - 2026-12-17
 

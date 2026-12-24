@@ -1138,6 +1138,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     marker_members: MarkerMembers<'_>,
     tool_media: &mut ToolResultMediaTally,
 ) -> Result<(Value, DeferredOutputConfigDiagnostics, WireOrigins)> {
+    let req = &*crate::history_refusal::refusals_as_text(req);
     // The canonical sampling knobs have no Anthropic Messages home and are
     // gated out of the provider_extras merge as canonical keys; log once at
     // DEBUG (an expected transform). Bedrock-Invoke delegates body construction here,

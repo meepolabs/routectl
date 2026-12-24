@@ -77,7 +77,7 @@ impl Upstream {
 
     /// `reply` as this upstream answers a client that did or did not ask for
     /// a stream.
-    fn answer(self, reply: Reply, ending: Ending, streamed: bool) -> ResponseTemplate {
+    pub(super) fn answer(self, reply: Reply, ending: Ending, streamed: bool) -> ResponseTemplate {
         match self {
             Self::Chat if streamed => sse_response(chat_stream(reply, ending)),
             Self::Chat => chat_whole(reply, ending),
