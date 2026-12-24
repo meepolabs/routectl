@@ -350,7 +350,8 @@ license.
   `BETA_ACCEPTED`),
   collected in `EVIDENCE_CLASSES` with the `is_known_evidence_class`
   membership predicate the warm rebuild uses to fail closed on an unrecognized
-  class. Also `normalize_capability_key` (the learned-capability storage
+  class, and outside that set `RECHECK_REFUSED`, the class of a `broken` row
+  for a refused re-probe. Also `normalize_capability_key` (the learned-capability storage
   canonicalizer: strips the bedrock bag prefix then takes the first segment,
   else passes the key through unchanged, raw string as the final fallback) and
   `SignalTier` (`as_str` -> `"self-identifying"` / `"inferred"`, `parse` ->
@@ -3288,8 +3289,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   nearest higher, never a sent one), `ranked_pick` (the refused level,
   written level and `PickDirection` a ranked rewrite's record names),
   `ranked_edit_value` (the level
-  `FieldEdit::for_rejection` writes for a ranked row) and `ranked_step_mints`
-  (the thinking shapes a ranked step may be learned beside); router rows in
+  `FieldEdit::for_rejection` writes for a ranked row), `ranked_step_mints`
+  (the thinking shapes a ranked step may be learned beside whatever the refusal
+  said) and `ranked_refusal_mints` (those, plus an omitted thinking when the
+  refusal states the row's own level is unsupported); router rows in
   `src/router/field_repair_chain_effort_tests.rs`, an `include!`d fragment of
   `field_repair_chain_tests.rs`, and in
   `src/router/field_repair_chain_effort_claim_tests.rs` (a replacement level a
@@ -3817,8 +3820,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   lane's provider kind and egress (a row outside that view names nothing); the
   Bedrock arm also reads the serde unknown-thinking-variant refusal
   (`unknown_thinking_variant`); the bare adaptive-thinking refusal localizes
-  through `bare_adaptive_unsupported`; also `localized_field` -> `LocalizedField`
-  and `FieldIdentity` (tests:
+  through `bare_adaptive_unsupported`; also `level_the_model_refuses` (the
+  effort level a `Supported levels` refusal states), `localized_field` ->
+  `LocalizedField` and `FieldIdentity` (tests:
   `src/router/rejection_parser_identity_tests.rs`)
 - `src/router/rejection_parser_beta.rs` -- child module of
   `rejection_parser`: `rejected_beta_flags`, the flags one exact
@@ -4154,12 +4158,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the parser attributes to the very field under test as UNSUPPORTED, within
   the probed lane's view (`probe_failure_class::rechecked_field_rejection`),
   refreshes the negative in place (`refresh_field_verdict_admitted`, refused
-  once the lifetime closed) and spends the free step
+  once the lifetime closed), hands its row to the writer through
+  `ProbeClearAcknowledgement::admit_refusal`, and spends the free step
 - `src/router/probe_clear_ack.rs` -- the CRATE-BOUNDARY contract for persisting
-  a probe-settled clear, on the `capability_health.rs` pattern: the async
+  a re-check probe's result, on the `capability_health.rs` pattern: the async
   `ProbeClearAcknowledgement` trait the writer-owning crate implements
   (`acknowledge_clear`, plus `admit_clear`: the synchronous writer admission
-  run under the registry guard, returning the durability wait), the
+  run under the registry guard, returning the durability wait, and
+  `admit_refusal`: the best-effort row of a refused re-check, a
+  `FieldRecheckRefusedEvent`), the
   consuming `Router::with_probe_clear_acknowledgement` builder over an `Option`
   `Router::new` leaves absent (absent reads as NOT DURABLE, so no build path
   clears a negative in memory only), and the carry-over attach. The router
@@ -4440,7 +4447,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   field is always `false`, kept for the ledger shape), `commit_learned_observation`
   (the resolved-capability mint pipeline split out of it --
   request-membership, force_supported mask, probe-settle, per-request dedupe,
-  the mint + phase-carrying learn WARN + `CapabilityLearnEvent` ride-along,
+  the mint + phase-carrying learn WARN + `CapabilityLearnEvent` ride-along
+  (`ride_out`, this module's one exit for a first refusal and a refused re-probe),
   and the F2-specific mint gates: an F2 feature-naming candidate mints ONLY on
   self-identifying evidence of a deterministic request fault --
   `f2_evidence_is_mintable`/`f2_class_is_deterministic` pure predicates -- and
@@ -4455,6 +4463,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   a re-probe that reconfirms a resident acting F1 (`settled_negative_phase`)
   counts too; acting mints bump the phase-split
   `learned_negatives_f1_total`/`_f2_total`),
+  `settle_probe_rejection` (settles a `ProbeRejection` against the held
+  re-probe; a backed-off negative rides out under `RECHECK_REFUSED`),
   `observe_bedrock_validation_drift` (WARN +
   `bedrock_validation_unmatched_total` counter, deduped once per request per
   target, when the matcher attributed no capability yet the rejection was a
@@ -4751,7 +4761,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `ProbeSlotGuard`/`ProbeAdmission` (carrying the granting
   `LearningAdmission` and `ProbeClaimId`; a closed-lifetime settlement only
   releases the slot, `emit_closed_probe_settlement`)/`LearnedProbeGuard`/`ProbeAdmissionSet`
-  RAII guards (`ProbeSlotGuard::release`/`owns_slot` free only an owned
+  RAII guards (`LearnedProbeGuard::settle_refused` settles a same-capability
+  rejection into a `SameCapabilitySettlement`: `Applied`, `Stale`, `HoldLost`
+  when the request no longer holds the re-probe, or `NoMatch`;
+  `ProbeSlotGuard::release`/`owns_slot` free only an owned
   slot; `ProbeSlotGuard::settle` picks release or disarm from the applied
   `BreakerOutcome`; Drop-settles the probe slot on every outcome incl. cancellation), and
   `emit_probe_settlement`/`is_probe_request`
@@ -4998,7 +5011,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   registry's `close_learning_lifetime` (run at publication of a Router with
   learning disabled, under the `generation` write lock), and the stamped
   teaching doors (`observe_admitted`, `remove_keyed_admitted`,
-  `record_probe_outcome_admitted`, ...) that refuse a closed stamp inside the
+  `record_probe_outcome_admitted`, `refuse_probe_admitted` -> `ProbeRefusal`:
+  `BackedOff`, `HoldLost` or `NoNegative`, ...) that refuse a closed stamp inside the
   same critical section as the mutation, plus `with_open_admission` for
   canary state kept beside the registry. A refused probe Success or
   same-capability settlement still releases its slot
@@ -5008,7 +5022,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   under a purge lease), `admit_field_verdict_clear` (the clear decided under a
   `LearningAdmission` and handed to the writer in the same guard), the
   incarnation-guarded `remove_field_verdict_at_incarnation` (the drain of an
-  admitted clear, lifetime-exempt) and `refresh_field_verdict_admitted`.
+  admitted clear, lifetime-exempt) and `refresh_field_verdict_admitted` (hands
+  the refreshed negative's row to the writer in the same guard).
   All run on the guarded READ primitive: neither retiring the version a durable
   clear names nor refreshing the resident one produces a new version, and
   minting one would orphan the canary state keyed on the old incarnation
@@ -5043,7 +5058,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the same two locks in the same order can never interleave) then
   `purge_leases` (READ) in one acquisition, refuses a keyed operation against
   a leased key (`GenerationOutcome::Reserved`), reserves the entry's next
-  incarnation BEFORE calling `op` so an exhausted counter mutates nothing, and
+  incarnation BEFORE calling `op` so an exhausted counter mutates nothing
+  (`Intent::MutateHeld` reserves none for an entry whose re-probe its claim no
+  longer holds), and
   hands `op` the write guard's map directly alongside the held lease set so
   nothing it calls needs to re-acquire either lock. Every observe door
   (negative, positive, accepted beta, field verdict; gated or ungated) is a
@@ -5143,7 +5160,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   excludes it), never claims a re-probe slot, never backs off, and NO-OPs when
   a negative with routing authority resides; a live advisory F3 suspicion is
   superseded by a positive `PositiveOrder` shows is later, and by a negative
-  with routing authority (`negative_is_advisory`, the one advisory rule).
+  with routing authority (`negative_is_advisory`, the one advisory rule); such
+  a suspicion leaves a negative with routing authority unchanged
+  (`observe_entry_in`, `ObserveOutcome::SuppressedByNegative`; tests:
+  `src/learned_capability_authority_tests.rs`).
   `PositiveOutcome` separates a verdict transition (`Recorded`, fresh insert)
   from a same-verdict refresh (`Refreshed`); only `Recorded` is persisted.
   Write-path recency: a fresh negative observation REPLACES a resident
@@ -5156,7 +5176,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   lazy and gates single-flight probe admission; `record_probe_outcome` clears
   the entry on a probe success, refreshes it with a capped exponential backoff
   on a reject, and releases the re-probe slot on any other outcome
-  (`ClaimRelease::Held(id)` frees only the claim it names).
+  (under `ClaimRelease::Held(id)` a reject or release acts only while that claim
+  holds the slot). `replay_refused_recheck` applies the same backoff on
+  ledger replay, but only to a row later than the entry's `last_seen`; any
+  other counts the observation alone.
   `snapshot`/`export`/`import`/`clear` surface and seed the registry; a
   1024-entry cap evicts the oldest `last_seen` first, after a per-(lane, kind)
   beta-flag bound (`MAX_BETA_ENTRIES_PER_LANE` = 32) that evicts only that
@@ -5588,11 +5611,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `FROZEN_OVERLAY_REVISION` (root re-exports). `rebuild_capabilities_into(reader, registry,
   providers)` -- `providers` is the current `[providers]` table the owner
   check holds each lane-keyed row to -- replays
-  survivors oldest-first (same-instant rows tie-break by rowid, so
-  negative-then-cleared is deterministic): the source token is parsed once and
+  survivors in append order (ascending rowid, so negative-then-cleared is
+  deterministic): the source token is parsed once and
   threaded into the shared admission so probe and live rows run the SAME arms
   -- `verified` -> `observe_positive(source)` (requires a recognized evidence
-  class, else skip + DEBUG), `broken` -> `observe(tier, phase, source)`,
+  class, else skip + DEBUG), `broken` -> `observe(tier, phase, source)`, or
+  `replay_refused_recheck` for a `RECHECK_REFUSED` row whose key holds an acting
+  negative with routing authority,
   `suspect` -> `observe(tier, F3, source)` (requires phase `f3` AND a
   recognized evidence class -- the live path always mints suspect at F3 with a
   class, so both fail closed on mismatch), `cleared` -> `remove_keyed` (drops
@@ -6790,6 +6815,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   two durable beta-flag facts (a learned beta negative, an operator seed lift):
   a real Router behind a recording seat, persisted through the production
   writer and read back by a second Router; declared from `server/mod.rs`
+- `src/server/recheck_restart_tests.rs` -- what a refused or passed capability
+  re-check taught, compared between the live process, a config reload and one
+  or two restarts on the same ledger; Linux only; declared from `server/mod.rs`
+- `src/server/held_clock_tests.rs` -- `HeldClock` / `with_held_clock`: `Instant`
+  and `SystemTime` held still and advanced by hand in a child process, for
+  deadline tests; Linux only; declared from `server/mod.rs` as `held_clock`
 - `src/server/essential_routeaway_daemon_tests.rs` -- assembled-daemon
   acceptance for learned capability refusals across a two-lane Bedrock chain
   (one mock origin per lane, negatives learned from committed rejection
@@ -7061,7 +7092,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   over the one `cleared` mapping the dispatch drain shares, stamped with
   `EvidenceSource::Probe` (the drain stamps `Live`); the warm rebuild admits a
   probe-sourced field `cleared` row while still skipping probe-sourced field
-  negatives. Revision stamps are read
+  negatives. `admit_refusal` queues a refused re-check's `broken` row
+  (`usage_capture::refused_recheck_row`, `live` source) and waits for nothing.
+  Revision stamps are read
   from the PUBLISHED router through a `Weak` to the daemon's swap, because the
   installation outlives the boot router across rebuilds and a Router holding a
   strong reference would keep itself alive. `install_probe_clear_ack(router,
@@ -7644,9 +7677,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `try_send_capability_event` per event, stamped with the `(catalog_version,
   overlay_revision)` `observe_meta` reads off the `Router` getters at the
   ingress boundary): `learned_capabilities` -> `broken` rows (phase / tier
-  from the event, no evidence class), `capability_observations` -> `verified`
-  / `suspect` rows (phase `f3`, the pinned evidence-class token),
-  `cleared_capabilities` -> `cleared` rows (`live` source). Empty on the
+  / evidence class from the event, and `settled_at` as the row time of a
+  refused re-probe, through `epoch_ms_at`), then `cleared_capabilities` -> `cleared`
+  rows (`live` source), then `capability_observations` -> `verified`
+  / `suspect` rows (phase `f3`, the pinned evidence-class token). Empty on the
   common non-capability path, best-effort like every usage write.
   `drain_observation_events` writes the same observation rows for a streamed
   reply's evidence settled after the meta drained, and
@@ -10446,7 +10480,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and `preflight_daemon_effort_tests.rs` (an adaptive turn's `xhigh` refused
   with the committed `Supported levels` capture over a real anthropic-api
   egress is retried at `high` and learned with its value on the ledger; the
-  next turn leaves pre-flighted at `high` and draws no refusal),
+  next turn leaves pre-flighted at `high` and draws no refusal; a level refused
+  with thinking omitted stays learned on its lane across a restart),
   `preflight_daemon_thinking_adaptive_tests.rs` (a `thinking.type.adaptive`
   turn refused on a Bedrock Converse model behind an inference profile is
   retried as `enabled` and learned; a Claude model's accepted turn is
