@@ -779,7 +779,11 @@ license.
   `tool_choice` member, for the Chat and Responses egresses; `carried_choice`
   reads the first form alone for the Anthropic body; `account_uncarried_choice`
   declares the choice removed and reports the loss Bedrock Converse and gemini
-  count as `one_tool_call_not_carried`
+  count as `one_tool_call_not_carried`. For the direct Chat body, one rule the
+  egress writes by and the router repairs by: `chat_states_one_call`,
+  `chat_carries_client_choice` (never the operator's `payload_extras` value) and
+  `take_client_choice` (clears both forms), re-exported from `openai_compat`
+  with `PARALLEL_TOOL_CALLS_KEY`
 - `src/plaintext_reasoning.rs` -- `strip_plaintext_reasoning`: declares the
   plain-text prior-turn reasoning (`Message.reasoning`) removed at each client
   key and index, and reports the loss that anthropic-api, Bedrock Invoke,
@@ -3120,7 +3124,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `src/router/replay_strip_tests.rs`
 - `src/router/field_repair.rs` -- the reactive L0 envelope-field repair the
   dispatch walk drives on all three surfaces, and the counterpart of `replay_repair` for the
-  field kind. Owns `FIELD_REPAIRS`, the CLOSED path-to-surface table (fifteen
+  field kind. Owns `FIELD_REPAIRS`, the CLOSED path-to-surface table (sixteen
   grounded rows today, all `Envelope`: one `output_config.effort.<level>`
   `RankedRewrite` over `FieldSurface::Effort` per effort level, its carriers
   and ranked repair in `field_repair_effort.rs`; the `thinking.enabled.display` Drop; the
@@ -3128,7 +3132,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `thinking.type.adaptive` Rewrite (accepted: `enabled`) over
   `FieldSurface::AnthropicThinkingType`; the `temperature`, `top_p`,
   `presence_penalty` and `frequency_penalty` Drops over
-  `FieldSurface::SamplingParam` (one canonical request field each); and the
+  `FieldSurface::SamplingParam` (one canonical request field each); the
+  `parallel_tool_calls` Drop over `FieldSurface::ParallelToolCalls`, on the
+  direct Chat egress alone, repaired only on a refused FIELD
+  (`is_repaired_on`) and left out of the request's feature keys, so a verdict
+  on it never changes the chain order; and the
   `max_tokens` Ceiling over `FieldSurface::MaxTokens` (never written below
   `MIN_LEARNED_OUTPUT_CEILING`; `learned_ceiling_is_usable(ceiling)` is the
   one floor predicate, re-exported for the read-only surfaces;
@@ -3250,7 +3258,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `field_repair_step_edit.rs`. A `mintable` step's commit teaches only a repair
   that wrote a value (rewrite or ceiling, carried as the verdict's value) or
   dropped an unsupported field. The WARN action token is closed:
-  `field_drop_repair`, `field_lossy_drop_repair` (a value-refused drop),
+  `field_drop_repair`, `field_lossy_drop_repair` (a value-refused
+  drop, or a drop that loses a client's choice, `drop_loses_choice`),
   `field_rewrite_repair`, `field_rewrite_higher_repair` (a ranked effort
   rewrite to a level above the refused one, `ranked_pick`; every ranked
   rewrite's record also carries `refused_level` / `chosen_level` /
@@ -3260,7 +3269,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `FieldRepair` edit because the egress already declares that field as its
   required default); `repair_action_is_lossy` is the one lossy predicate
   over those tokens.
-  `note_field_repair` and the canary's refused-value repair both record
+  `note_field_repair` and the canary's lossy repair both record
   through `note_field_repair_at` (the one `DispatchMeta.field_repairs`
   recorder, bumping the attempted and per-lane lossy counters);
   `note_field_repair_succeeded` bumps succeeded / learned, and
@@ -3309,7 +3318,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   effort at the level the attempt's egress ships (`wire_level`, keyed on
   `routectl_internal.composes_anthropic_effort`), plus `RowScope`, the per-lane
   view `FieldRepairTable::for_lane` applies (ranked effort rows off
-  openai-compat, ranked rows alone on openai-responses, each Bedrock Mantle
+  openai-compat, the `parallel_tool_calls` row on its direct egress alone,
+  ranked rows alone on openai-responses, each Bedrock Mantle
   egress exactly its own allowlist const, each row grounded by a refusal
   captured on that sub-lane, and no row for an unknown or local egress) to
   `present_rows`, pre-flight and rejection resolution
@@ -3529,7 +3539,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   rather than an aggregate, since the four values describe ONE identity's evidence.
   Field-by-field reference in `docs/LOGGING.md` "Envelope-field pre-flight
   decision DEBUG + WARN". `action` (`field_preflight_drop`,
-  `field_preflight_rewrite` or `field_preflight_ceiling`, the acting decision's
+  `field_preflight_lossy_drop` (a client's one-call choice left out, also counted
+  in `rc_field_preflight_lossy_drops_total`), `field_preflight_rewrite` or `field_preflight_ceiling`, the acting decision's
   own token, from the private `PreflightEdit` it applied) is
   attached only to a record that ACTED -- labelling a fail-open with it would
   name an action the walk did not take.
@@ -3852,7 +3863,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   lane's provider kind and egress (a row outside that view names nothing); the
   Bedrock arm also reads the serde unknown-thinking-variant refusal
   (`unknown_thinking_variant`); the bare adaptive-thinking refusal localizes
-  through `bare_adaptive_unsupported`; also `level_the_model_refuses` (the
+  through `bare_adaptive_unsupported`; the direct Chat arm also reads two exact
+  prose refusals of `parallel_tool_calls` (`refused_parallel_tool_calls`); also
+  `level_the_model_refuses` (the
   effort level a `Supported levels` refusal states), `localized_field` ->
   `LocalizedField` and `FieldIdentity` (tests:
   `src/router/rejection_parser_identity_tests.rs`)
@@ -4389,6 +4402,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/field_repair_chain_later_attempt_tests.rs` -- `include!`d fragment
   of `field_repair_chain_tests.rs`: the whole body a second repair, a
   same-target retry and a fallback to another format each send
+- `src/router/field_repair_one_call_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a refused `parallel_tool_calls` repaired,
+  learned, expired and retested, its loss counts per target, the unchanged chain
+  order, and an operator's value that is never dropped or learned from
 - `src/router/field_repair_parser_tests.rs` -- `include!`d fragment of
   `field_repair_tests.rs`: the `parser_unlocalized` / `field_named_no_row`
   counters and their class gate
@@ -4434,7 +4451,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `tests/fixtures/rejections/<dialect>/` is the `{note, status, lifted_type?,
   body}` shape `scripts/capture-rejection.sh` writes, under a dialect from its
   closed set, with a note that opens with its evidence tier (tier 1 names the
-  dialect it was captured on, tier 2 cites a public URL) and a body that is that
+  dialect it was captured on, tier 2 cites a public URL, as vendor-documented or a
+  quoted public report) and a body that is that
   dialect's error envelope (Anthropic `{type:"error",error:{type,message}}`,
   bedrock-runtime flat `{message}`, OpenAI `{error:{message,type,param,code}}`)
 - `tests/effort_capture.rs` -- welds the effort rejection fixtures to their
@@ -8200,8 +8218,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   counter -- the metrics totals, BOTH halves of the wrong-repair alarm
   (`rc_field_outstanding_unconfirmed_total`, current, and
   `rc_field_disproved_requests_total`, lifetime-monotonic),
-  `rc_field_preflight_actions_total`, `rc_parser_unlocalized_total`,
-  `rc_field_named_no_row_total`, and the
+  `rc_field_preflight_actions_total`, `rc_field_preflight_lossy_drops_total`,
+  `rc_parser_unlocalized_total`, `rc_field_named_no_row_total`, and the
   repair-chain and budget-exhaustion totals --
   `rc_acting_field_verdicts{,_total}`, the per-verdict
   `rc_field_verdict_rows{,_total,_omitted}`, the per-lane
@@ -10539,6 +10557,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   egress is retried at `high` and learned with its value on the ledger; the
   next turn leaves pre-flighted at `high` and draws no refusal; a level refused
   with thinking omitted stays learned on its lane across a restart),
+  `preflight_daemon_one_call_tests.rs` (a refused `parallel_tool_calls` on a
+  direct Chat egress, for a Messages, a Responses and a Chat client: retried
+  once without it, learned, left out next time, retested after a restart; the
+  chain order, `payload_extras`, and the Responses and Mantle lanes),
   `preflight_daemon_thinking_adaptive_tests.rs` (a `thinking.type.adaptive`
   turn refused on a Bedrock Converse model behind an inference profile is
   retried as `enabled` and learned; a Claude model's accepted turn is
