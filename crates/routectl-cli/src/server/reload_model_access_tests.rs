@@ -432,6 +432,36 @@ async fn a_new_login_under_the_same_reference_is_not_held_back_by_the_old_ones_r
     }
 }
 
+/// The other way it ends before that reload: the picked-up login serves.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_picked_up_login_that_serves_the_model_ends_the_restriction_before_any_reload() {
+    for mode in [Mode::Whole, Mode::Stream] {
+        with_rig(LAYOUT, |rig| async move {
+            // Arrange
+            rig.learn(mode).await;
+            rig.endpoint.rejected.lock().push(A1);
+            write_logins(
+                &rig.creds,
+                &[("seat-a", A2), ("seat-b", B1), ("seat-other", OTHER)],
+            );
+
+            // Act
+            let served = rig.send("x-a", mode).await;
+            let picked_up_dials = rig.endpoint.take_dialed();
+            let restricted = rig.restricted();
+            rig.send("x", mode).await;
+
+            // Assert
+            assert!(served, "{mode:?}");
+            assert_eq!(picked_up_dials, [A1, A2], "{mode:?}: picked up");
+            assert!(restricted.is_empty(), "{mode:?}: {restricted:?}");
+            assert_eq!(rig.endpoint.take_dialed(), [A2], "{mode:?}: first again");
+        })
+        .await;
+    }
+}
+
 /// The login store, running one step at the first read a rebuild makes.
 struct AtFirstRead {
     inner: Arc<dyn SecretStore>,

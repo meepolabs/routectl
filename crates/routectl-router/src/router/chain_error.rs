@@ -186,8 +186,9 @@ impl ChainError {
     }
 
     /// Fold the refusal of a login that was dialed and can no longer be
-    /// refreshed. It folds like a gate refusal, but no refusal raised before
-    /// dialing displaces the fold any more.
+    /// refreshed. It folds like a gate refusal, but neither a refusal raised
+    /// before dialing nor a model refused for one account displaces the fold
+    /// any more.
     pub(super) fn merge_dialed_login(&mut self, refusal: Error) {
         self.dialed_login = true;
         self.merge_refusal(refusal);

@@ -62,6 +62,8 @@ fn codex_error(status: u16, body: &str) -> Error {
 enum Fault {
     Fails(u16, String),
     Hangs,
+    /// Answers 401, and its refresh token is refused.
+    RefusedLogin,
 }
 
 type DuringDial = Box<dyn FnOnce() + Send>;
@@ -126,8 +128,10 @@ impl Account {
         if let Some((status, body)) = self.upstream.answer_all.lock().as_ref() {
             return Err(codex_error(*status, body));
         }
-        if let Some(Fault::Fails(status, body)) = self.fault() {
-            return Err(codex_error(status, &body));
+        match self.fault() {
+            Some(Fault::Fails(status, body)) => return Err(codex_error(status, &body)),
+            Some(Fault::RefusedLogin) => return Err(codex_error(401, "{}")),
+            Some(Fault::Hangs) | None => {}
         }
         let refused = self
             .upstream
@@ -164,6 +168,16 @@ impl Provider for Account {
         self.answer_or_hang(&req)
             .await
             .map(|()| stream::iter([Ok(content_chunk())]).boxed())
+    }
+    async fn on_auth_failure(&self) -> Result<()> {
+        match self.fault() {
+            Some(Fault::RefusedLogin) => Err(Error::Credential {
+                detail: "the refresh token was refused".into(),
+                reason: routectl_core::UpstreamReason::CredentialInvalid,
+                parked_until_ms: None,
+            }),
+            _ => Ok(()),
+        }
     }
     async fn count_tokens(&self, req: ChatRequest) -> Result<TokenCount> {
         self.answer(&req).map(|()| TokenCount {
@@ -1343,6 +1357,57 @@ async fn another_targets_dialed_error_is_returned_over_the_account_refusal() {
                 let predicted = format!("Some({expected})");
                 assert_eq!(warned, [(Some(predicted.as_str()), Some(source))], "{case}");
             }
+        }
+    }
+}
+
+/// A login that was dialed and can no longer be refreshed is another target's
+/// answer too, though it is held apart from the dialed errors.
+#[tokio::test]
+async fn a_dialed_login_that_cannot_be_refreshed_is_returned_over_the_account_refusal() {
+    for mode in MODES {
+        for (is_demoted, dials, warned) in [
+            // The refused refresh logs no line of its own, so a walk it ends
+            // has no exhausted-chain WARN.
+            (false, ["acct-a/gpt-x", "claude/claude-c"], vec![]),
+            (
+                true,
+                ["claude/claude-c", "acct-a/gpt-x"],
+                vec![("auth", "None", "earlier_attempt")],
+            ),
+        ] {
+            // Arrange
+            let case = format!("{mode:?} demoted={is_demoted}");
+            let (upstream, router) = restricted_rig(one_attempt(with_claude(base_config())));
+            upstream.faults.lock().insert("claude", Fault::RefusedLogin);
+            if is_demoted {
+                plant(&router, LANE_A_X, MODEL_ACCESS, FailurePhase::F2);
+            }
+
+            // Act
+            let (answer, events) = with_capture(send(&router, "x-then-c", mode)).await;
+
+            // Assert
+            let err = answer.expect_err("nothing serves");
+            assert!(
+                matches!(&err, Error::LocallyUnavailable { reason, .. }
+                    if *reason == routectl_core::EligibilityReason::CredentialUnusable),
+                "{case}: {err:?}"
+            );
+            assert_eq!(upstream.take_dials(), dials, "{case}");
+            let seen: Vec<_> = events
+                .iter()
+                .filter(|event| event.message.starts_with("chain exhausted"))
+                .map(|event| {
+                    let field = |name| event.field(name).unwrap_or("absent");
+                    (
+                        field("returned_class"),
+                        field("returned_status"),
+                        field("returned_from"),
+                    )
+                })
+                .collect();
+            assert_eq!(seen, warned, "{case}");
         }
     }
 }

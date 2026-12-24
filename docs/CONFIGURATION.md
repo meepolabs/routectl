@@ -2420,8 +2420,9 @@ breaker or rate-limit refusal ends with that refusal.
 A managed login that was dialed, answered 401 and had its refresh token
 refused is returned as `credential_unusable`, except on an availability
 probe, which gets the refresh error itself. It wins over any refusal
-raised before dialing a target, whichever came first, and an error
-recorded from another dialed target wins over it.
+raised before dialing a target and over the account's model refusal
+above, whichever came first, and any other error recorded from another
+dialed target wins over it.
 
 An error held across a same-target recovery (a 401 refresh, a repair
 resend) is replaced by the second attempt's error when that attempt was
@@ -4368,8 +4369,8 @@ key `model_access`.
   `model_not_found`; a client's own forwarded credential; an API key; and an
   entry whose `account_id_ref` names anything but its own login.
 - **A login replaced on disk before a reload** -- routectl can pick up the new
-  login when the old one is rejected. Until the next reload the account is
-  still tried last for that model.
+  login when the old one is rejected. The account is still tried last for that
+  model until the next reload, or until the new login serves the model.
 
 `routectl doctor` lists the current ones from the running daemon under
 `[Model access]` with the lane, action, age and expiry, and the dashboard's
