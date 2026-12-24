@@ -426,6 +426,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   a failed tool result with `is_error: true`. The Responses API has no such field, and the result used to read
   like a successful one. Its output now starts with `Error: `, as on an OpenAI-compatible provider; a result with
   images or files gets it as a leading text item. Successful results are sent as before.
+- **Tools whose names differ only by an `mcp_` prefix stay apart on a Claude login.** On a Claude login routectl
+  sends client tool names with an `mcp__` prefix and restores them in the reply. Tools named `foo` and
+  `mcp_foo` were both sent as `mcp__foo`, and a call to the second came back under the first one's name. Now
+  the first declared takes the prefixed name and the other keeps its own. A tool sent with `"type": "custom"`
+  is now prefixed like one without a type, and a forced tool choice or earlier call that names a builtin such
+  as `bash` keeps that name, as the builtin itself does.
 
 ## [0.10.0] - 2026-12-17
 

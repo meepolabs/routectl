@@ -498,7 +498,7 @@ fn the_cloak_user_id_mint_declares_only_a_minted_value() {
 #[test]
 fn the_cloak_tool_rename_declares_each_renamed_name() {
     let firing = json!({
-        "tools": [{"name": "mcp__kept"}, {"name": "renamed"}],
+        "tools": [{"name": "mcp__kept"}, {"name": "renamed"}, {"name": "mcp_renamed"}],
         "tool_choice": {"type": "tool", "name": "renamed"},
         "messages": [user_turn()],
     });

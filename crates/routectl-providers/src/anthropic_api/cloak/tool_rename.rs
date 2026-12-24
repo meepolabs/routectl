@@ -11,17 +11,15 @@ use serde_json::Value;
 /// subcase so the result is `mcp__<rest>` rather than `mcp__mcp_<rest>`.
 const MCP_SINGLE_PREFIX: &str = "mcp_";
 
-/// The canonical double-underscore prefix the classifier accepts. Every
-/// tool name that does not already start with this is normalized to it.
+/// The canonical double-underscore prefix the classifier accepts.
 const MCP_DOUBLE_PREFIX: &str = "mcp__";
 
-/// Normalize every tool NAME on the outgoing body to the canonical
+/// Normalize the client tool names on the outgoing body to the canonical
 /// double-underscore `mcp__` prefix. A non-Claude-Code request whose tool
 /// SET contains enough non-`mcp__` names is diverted to the extra-usage
 /// billing lane; prefixing every such name with `mcp__` keeps the request
 /// in the subscription lane. The rename is prefix-only (the original name
 /// is preserved as the suffix, internal separators untouched), idempotent
-/// (an already-`mcp__` name is left alone and records no reverse entry),
 /// and pure.
 ///
 /// Per name:
@@ -29,6 +27,11 @@ const MCP_DOUBLE_PREFIX: &str = "mcp__";
 /// - starts with `mcp_` (single underscore) -> the prefix is doubled:
 ///   `mcp_x` -> `mcp__x` (NOT `mcp__mcp_x`).
 /// - any other (bare) name -> prefixed: `read_file` -> `mcp__read_file`.
+///
+/// Distinct names can share a form (`x`, `mcp_x` and `mcp__x`), so each name
+/// is decided once, in a [`NamePlan`], and every path below uses that
+/// decision. A name whose form another name holds keeps its own name, and
+/// so does an Anthropic builtin.
 ///
 /// Returns the per-request reverse map (renamed upstream name -> original
 /// client name) containing ONLY names actually renamed.
@@ -42,12 +45,20 @@ const MCP_DOUBLE_PREFIX: &str = "mcp__";
 /// - nested `tool_result.content[]` entries of type `tool_reference`
 ///   (`.tool_name`)
 pub(super) fn normalize_tool_names_to_mcp(body: &mut Value) -> HashMap<String, String> {
-    let mut reverse: HashMap<String, String> = HashMap::new();
-    let existing = collect_existing_tool_names(body);
-    rename_tools_array(body, &existing, &mut reverse);
-    rename_tool_choice(body, &existing, &mut reverse);
-    rename_message_tool_refs(body, &existing, &mut reverse);
-    reverse
+    let mut plan = NamePlan::reserving_declared_names(body);
+    visit_tool_names(body, &mut |name| plan.decide(name));
+    if plan.kept_a_name {
+        tracing::warn!(
+            "cloak tool-name rename skipped: renamed form collides with another \
+             tool name in the request"
+        );
+    }
+    visit_tool_names(body, &mut |name| {
+        if let Some(Some(upstream)) = plan.upstream.get(name.as_str()) {
+            name.clone_from(upstream);
+        }
+    });
+    plan.into_reverse()
 }
 
 /// Compute the canonical `mcp__` form of a tool name, or `None` if it
@@ -64,150 +75,123 @@ fn renamed_to_mcp(name: &str) -> Option<String> {
     Some(format!("{MCP_DOUBLE_PREFIX}{name}"))
 }
 
-/// Gather every tool name in the request's `tools[]` array. This is a
-/// PRE-RENAME snapshot of `tools[]` names only: it is computed once before
-/// the forward pass, does NOT track in-progress renames, and does NOT
-/// detect collisions against names that appear only in message history
-/// (`tool_use` / `tool_reference`). It backs the collision guard in
-/// `rename_name_field`.
-fn collect_existing_tool_names(body: &Value) -> HashSet<String> {
-    body.get("tools")
-        .and_then(Value::as_array)
-        .map(|tools| {
-            tools
-                .iter()
-                .filter_map(|t| t.get("name").and_then(Value::as_str))
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+/// The upstream name of every tool name in one request.
+///
+/// A declared tool's name depends on `tools[]` alone: a name that moved with
+/// the history or the forced choice would break the prompt cache between
+/// turns. An `mcp__` name is never rewritten, so one that appears only in
+/// the history or the choice shares the form of a name decided before it.
+#[derive(Default)]
+struct NamePlan {
+    /// Client name -> the name it is renamed to, `None` when it is kept.
+    upstream: HashMap<String, Option<String>>,
+    /// Upstream names a later rename must not take.
+    taken: HashSet<String>,
+    /// Some name was kept because its form was taken.
+    kept_a_name: bool,
 }
 
-/// Apply the rename at a single JSON object's string field, honoring the
-/// collision guard and recording the reverse mapping. `existing` is the
-/// pre-rename snapshot of `tools[]` names; a renamed form already present
-/// there is skipped with a warning. The same name appearing across
-/// multiple surfaces (e.g. in `tools[]` AND a prior `tool_use`) is renamed
-/// on every surface by design -- safe because the rename is idempotent and
-/// the reverse map records first-seen, so identical originals map to
-/// identical renamed forms.
-fn rename_name_field(
-    obj: &mut Value,
-    field: &str,
-    existing: &HashSet<String>,
-    reverse: &mut HashMap<String, String>,
-) {
-    let Some(original) = obj.get(field).and_then(Value::as_str).map(str::to_string) else {
-        return;
-    };
-    let Some(renamed) = renamed_to_mcp(&original) else {
-        return;
-    };
-    if existing.contains(&renamed) {
-        tracing::warn!(
-            "cloak tool-name rename skipped: renamed form collides with an \
-             existing tool name in the request"
-        );
-        return;
-    }
-    if let Some(map) = obj.as_object_mut() {
-        map.insert(field.to_string(), Value::String(renamed.clone()));
-    }
-    // First-seen is sufficient: the prefix-only mcp normalization maps a
-    // given original to exactly one renamed form, and the collision guard
-    // above skips a rename whose target already exists among tool names, so
-    // distinct originals do not silently share one renamed form.
-    reverse.entry(renamed).or_insert(original);
-}
-
-/// Rename `tools[].name` in place. Anthropic native builtins (objects
-/// carrying a non-empty `"type"`) are skipped.
-fn rename_tools_array(
-    body: &mut Value,
-    existing: &HashSet<String>,
-    reverse: &mut HashMap<String, String>,
-) {
-    let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for tool in tools.iter_mut() {
-        if tool_is_builtin(tool) {
-            continue;
+impl NamePlan {
+    /// A plan in which every builtin keeps its name and no rename can take a
+    /// name `tools[]` already declares.
+    fn reserving_declared_names(body: &Value) -> Self {
+        let mut plan = Self::default();
+        let tools = body.get("tools").and_then(Value::as_array);
+        for tool in tools.into_iter().flatten() {
+            let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            plan.taken.insert(name.to_string());
+            if tool_is_builtin(tool) {
+                plan.upstream.insert(name.to_string(), None);
+            }
         }
-        rename_name_field(tool, "name", existing, reverse);
+        plan
+    }
+
+    /// Settle `name`, unless it is settled already.
+    fn decide(&mut self, name: &str) {
+        if self.upstream.contains_key(name) {
+            return;
+        }
+        let upstream = match renamed_to_mcp(name) {
+            None => {
+                self.taken.insert(name.to_string());
+                None
+            }
+            Some(form) if self.taken.insert(form.clone()) => Some(form),
+            Some(_) => {
+                self.kept_a_name = true;
+                None
+            }
+        };
+        self.upstream.insert(name.to_string(), upstream);
+    }
+
+    fn into_reverse(self) -> HashMap<String, String> {
+        self.upstream
+            .into_iter()
+            .filter_map(|(client, upstream)| Some((upstream?, client)))
+            .collect()
     }
 }
 
-/// True for an Anthropic native builtin tool (web_search, code_execution,
-/// ...): an object with a non-empty `"type"` field. Such tools are left
-/// unchanged.
+/// True for an Anthropic native builtin tool (web_search, bash, ...): an
+/// object with a non-empty `"type"` other than `"custom"`.
 fn tool_is_builtin(tool: &Value) -> bool {
     tool.get("type")
         .and_then(Value::as_str)
-        .is_some_and(|t| !t.is_empty())
+        .is_some_and(|t| !t.is_empty() && t != "custom")
 }
 
-/// Rename `tool_choice.name` when `tool_choice.type == "tool"`.
-fn rename_tool_choice(
-    body: &mut Value,
-    existing: &HashSet<String>,
-    reverse: &mut HashMap<String, String>,
-) {
-    let is_tool_choice = body
-        .get("tool_choice")
-        .and_then(|tc| tc.get("type"))
-        .and_then(Value::as_str)
-        .is_some_and(|t| t == "tool");
-    if !is_tool_choice {
-        return;
+/// Visit every tool name on the body: `tools[]` in order, then the message
+/// history, then the forced `tool_choice`. The order decides which name gets
+/// a shared form, so the choice, which a client changes freely between
+/// turns, comes last.
+fn visit_tool_names(body: &mut Value, visit: &mut impl FnMut(&mut String)) {
+    for tool in elements_mut(body, "tools") {
+        visit_field(tool, "name", visit);
     }
-    if let Some(tc) = body.get_mut("tool_choice") {
-        rename_name_field(tc, "name", existing, reverse);
-    }
-}
-
-/// Rename tool references in message history: `tool_use.name`,
-/// `tool_reference.tool_name`, and nested
-/// `tool_result.content[].tool_reference.tool_name`.
-fn rename_message_tool_refs(
-    body: &mut Value,
-    existing: &HashSet<String>,
-    reverse: &mut HashMap<String, String>,
-) {
-    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for msg in messages.iter_mut() {
-        let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for part in content.iter_mut() {
-            rename_content_part(part, existing, reverse);
+    for message in elements_mut(body, "messages") {
+        for part in elements_mut(message, "content") {
+            visit_content_part(part, visit);
         }
     }
+    if let Some(choice) = body.get_mut("tool_choice")
+        && choice.get("type").and_then(Value::as_str) == Some("tool")
+    {
+        visit_field(choice, "name", visit);
+    }
 }
 
-/// Rename a single `messages[].content[]` entry by its `type`:
+/// Visit the names in a single `messages[].content[]` entry by its `type`:
 /// `tool_use` -> `.name`; `tool_reference` -> `.tool_name`;
-/// `tool_result` -> recurse into nested `content[]` `tool_reference`s.
-fn rename_content_part(
-    part: &mut Value,
-    existing: &HashSet<String>,
-    reverse: &mut HashMap<String, String>,
-) {
+/// `tool_result` -> its nested `content[]` `tool_reference`s.
+fn visit_content_part(part: &mut Value, visit: &mut impl FnMut(&mut String)) {
     match part.get("type").and_then(Value::as_str) {
-        Some("tool_use") => rename_name_field(part, "name", existing, reverse),
-        Some("tool_reference") => rename_name_field(part, "tool_name", existing, reverse),
+        Some("tool_use") => visit_field(part, "name", visit),
+        Some("tool_reference") => visit_field(part, "tool_name", visit),
         Some("tool_result") => {
-            let Some(nested) = part.get_mut("content").and_then(Value::as_array_mut) else {
-                return;
-            };
-            for nested_part in nested.iter_mut() {
-                if nested_part.get("type").and_then(Value::as_str) == Some("tool_reference") {
-                    rename_name_field(nested_part, "tool_name", existing, reverse);
+            for nested in elements_mut(part, "content") {
+                if nested.get("type").and_then(Value::as_str) == Some("tool_reference") {
+                    visit_field(nested, "tool_name", visit);
                 }
             }
         }
         _ => {}
+    }
+}
+
+fn elements_mut<'a>(value: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
+    value
+        .get_mut(key)
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+}
+
+fn visit_field(value: &mut Value, field: &str, visit: &mut impl FnMut(&mut String)) {
+    if let Some(Value::String(name)) = value.get_mut(field) {
+        visit(name);
     }
 }

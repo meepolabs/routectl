@@ -199,7 +199,7 @@ impl Provider for AnthropicApiProvider {
         // always strip the billing block; for a non-CC client also reduce
         // `system` to the identity line only (relocating the client system
         // into the first user message) and mint the metadata user_id. Also
-        // normalize every non-`mcp__` tool name to the `mcp__` prefix. Runs
+        // normalize the client's tool names to the `mcp__` prefix. Runs
         // after normalize_request and before serialize/resign. The returned
         // reverse map restores the client's original tool names on the
         // response below.
@@ -1253,6 +1253,11 @@ mod cloak_refusal_tests;
 #[cfg(test)]
 #[path = "mod_wire_tap_tests.rs"]
 mod wire_tap_tests;
+
+// A called tool reaches the client under the name the client declared.
+#[cfg(test)]
+#[path = "mod_tool_name_round_trip_tests.rs"]
+mod tool_name_round_trip_tests;
 
 // A request the HTTP stack cannot build fails as Internal on every send path.
 #[cfg(test)]

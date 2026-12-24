@@ -282,8 +282,8 @@ impl CloakPolicyTally {
 /// original.
 ///
 /// Order is load-bearing and cache-safe: identity/billing transforms
-/// first, then the always-on tool-name normalization (every non-`mcp__`
-/// name to `mcp__`, recording the reverse map), then the tool sort.
+/// first, then the always-on tool-name normalization (client tool names to
+/// `mcp__`, recording the reverse map), then the tool sort.
 ///
 /// `origins` names the client message each message of `body` started from
 /// when `body` was assembled from `req`, so a move is declared at the
@@ -372,3 +372,8 @@ mod policy_counter_tests;
 #[cfg(test)]
 #[path = "cloak_relocation_wire_tests.rs"]
 mod relocation_wire_tests;
+
+// The upstream name each tool gets, and its use on every surface.
+#[cfg(test)]
+#[path = "cloak_tool_name_plan_tests.rs"]
+mod tool_name_plan_tests;

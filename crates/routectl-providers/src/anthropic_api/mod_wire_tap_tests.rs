@@ -91,7 +91,7 @@ async fn mock_at(route: &str, reply: Reply) -> (MockServer, Arc<Mutex<Vec<Vec<u8
 
 /// The cloak lane: an OAuth seat on the exact Anthropic host, resolved to
 /// the mock, so the cloak and the checksum re-sign both run.
-fn cloak_lane_provider(server: &MockServer) -> AnthropicApiProvider {
+pub(super) fn cloak_lane_provider(server: &MockServer) -> AnthropicApiProvider {
     bearer_on_anthropic_host(server, true)
 }
 
