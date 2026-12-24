@@ -1056,28 +1056,6 @@ fn builtin_tool_with_type_is_skipped() {
 }
 
 #[test]
-fn collision_guard_skips_when_renamed_form_already_exists() {
-    // Arrange: renaming mcp_foo would collide with an existing mcp__foo.
-    let mut body = json!({
-        "tools": [
-            {"name": "mcp_foo"},
-            {"name": "mcp__foo"}
-        ]
-    });
-
-    // Act
-    let reverse = normalize_tool_names_to_mcp(&mut body);
-
-    // Assert: the colliding rename is skipped; both names preserved.
-    assert_eq!(body["tools"][0]["name"], "mcp_foo");
-    assert_eq!(body["tools"][1]["name"], "mcp__foo");
-    assert!(
-        reverse.is_empty(),
-        "collision must skip the rename and record no reverse entry"
-    );
-}
-
-#[test]
 fn bare_name_is_prefixed_with_mcp_double() {
     // Arrange: a bare snake_case tool name (the hermes-style set).
     let mut body = json!({"tools": [{"name": "read_file"}]});

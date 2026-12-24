@@ -444,9 +444,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **Tools whose names differ only by an `mcp_` prefix stay apart on a Claude login.** On a Claude login routectl
   sends client tool names with an `mcp__` prefix and restores them in the reply. Tools named `foo` and
   `mcp_foo` were both sent as `mcp__foo`, and a call to the second came back under the first one's name. Now
-  the first declared takes the prefixed name and the other keeps its own. A tool sent with `"type": "custom"`
-  is now prefixed like one without a type, and a forced tool choice or earlier call that names a builtin such
-  as `bash` keeps that name, as the builtin itself does.
+  both keep the prefix upstream under different names, `mcp__foo` and `mcp__foo_2`, and the client gets its
+  own names back. `foo` next to a tool already named `mcp__foo` used to go out without the prefix and is now
+  sent as `mcp__foo_2`. A tool sent with `"type": "custom"` is now prefixed like one without a type, and a
+  forced tool choice or earlier call that names a builtin such as `bash` keeps that name, as the builtin
+  itself does.
 
 ## [0.10.0] - 2026-12-17
 

@@ -14,24 +14,26 @@ const MCP_SINGLE_PREFIX: &str = "mcp_";
 /// The canonical double-underscore prefix the classifier accepts.
 const MCP_DOUBLE_PREFIX: &str = "mcp__";
 
+/// The longest tool name the upstream accepts.
+const MAX_TOOL_NAME_LEN: usize = 128;
+
 /// Normalize the client tool names on the outgoing body to the canonical
 /// double-underscore `mcp__` prefix. A non-Claude-Code request whose tool
 /// SET contains enough non-`mcp__` names is diverted to the extra-usage
 /// billing lane; prefixing every such name with `mcp__` keeps the request
-/// in the subscription lane. The rename is prefix-only (the original name
-/// is preserved as the suffix, internal separators untouched), idempotent
-/// and pure.
+/// in the subscription lane. The rename is idempotent and pure.
 ///
 /// Per name:
 /// - already starts with `mcp__` -> unchanged (no reverse entry).
 /// - starts with `mcp_` (single underscore) -> the prefix is doubled:
 ///   `mcp_x` -> `mcp__x` (NOT `mcp__mcp_x`).
 /// - any other (bare) name -> prefixed: `read_file` -> `mcp__read_file`.
+/// - the form is taken -> the first free numbered one: `mcp__x_2`.
+/// - an Anthropic builtin -> unchanged (no reverse entry).
 ///
 /// Distinct names can share a form (`x`, `mcp_x` and `mcp__x`), so each name
 /// is decided once, in a [`NamePlan`], and every path below uses that
-/// decision. A name whose form another name holds keeps its own name, and
-/// so does an Anthropic builtin.
+/// decision.
 ///
 /// Returns the per-request reverse map (renamed upstream name -> original
 /// client name) containing ONLY names actually renamed.
@@ -47,12 +49,6 @@ const MCP_DOUBLE_PREFIX: &str = "mcp__";
 pub(super) fn normalize_tool_names_to_mcp(body: &mut Value) -> HashMap<String, String> {
     let mut plan = NamePlan::reserving_declared_names(body);
     visit_tool_names(body, &mut |name| plan.decide(name));
-    if plan.kept_a_name {
-        tracing::warn!(
-            "cloak tool-name rename skipped: renamed form collides with another \
-             tool name in the request"
-        );
-    }
     visit_tool_names(body, &mut |name| {
         if let Some(Some(upstream)) = plan.upstream.get(name.as_str()) {
             name.clone_from(upstream);
@@ -75,35 +71,59 @@ fn renamed_to_mcp(name: &str) -> Option<String> {
     Some(format!("{MCP_DOUBLE_PREFIX}{name}"))
 }
 
+/// `form` with `number` appended. A form that fits the upstream's length
+/// limit still fits it numbered: its end makes room for the number.
+fn numbered(form: &str, number: usize) -> String {
+    let suffix = format!("_{number}");
+    let stem = if form.len() <= MAX_TOOL_NAME_LEN {
+        &form[..form.floor_char_boundary(MAX_TOOL_NAME_LEN - suffix.len())]
+    } else {
+        form
+    };
+    format!("{stem}{suffix}")
+}
+
 /// The upstream name of every tool name in one request.
 ///
 /// A declared tool's name depends on `tools[]` alone: a name that moved with
 /// the history or the forced choice would break the prompt cache between
 /// turns. An `mcp__` name is never rewritten, so one that appears only in
-/// the history or the choice shares the form of a name decided before it.
+/// the history or the choice can equal the name given to another tool.
 #[derive(Default)]
 struct NamePlan {
     /// Client name -> the name it is renamed to, `None` when it is kept.
     upstream: HashMap<String, Option<String>>,
     /// Upstream names a later rename must not take.
     taken: HashSet<String>,
-    /// Some name was kept because its form was taken.
-    kept_a_name: bool,
 }
 
 impl NamePlan {
-    /// A plan in which every builtin keeps its name and no rename can take a
-    /// name `tools[]` already declares.
+    /// A plan in which every builtin keeps its name, no rename can take a
+    /// name `tools[]` already declares, and each declared tool whose plain
+    /// form is free has it, so that no numbered form takes it first.
     fn reserving_declared_names(body: &Value) -> Self {
         let mut plan = Self::default();
         let tools = body.get("tools").and_then(Value::as_array);
-        for tool in tools.into_iter().flatten() {
-            let Some(name) = tool.get("name").and_then(Value::as_str) else {
-                continue;
-            };
+        let named = || {
+            tools
+                .into_iter()
+                .flatten()
+                .filter_map(|tool| Some((tool, tool.get("name")?.as_str()?)))
+        };
+        for (tool, name) in named() {
             plan.taken.insert(name.to_string());
             if tool_is_builtin(tool) {
                 plan.upstream.insert(name.to_string(), None);
+            }
+        }
+        for (_, name) in named() {
+            if plan.upstream.contains_key(name) {
+                continue;
+            }
+            if let Some(form) = renamed_to_mcp(name)
+                && plan.taken.insert(form.clone())
+            {
+                plan.upstream.insert(name.to_string(), Some(form));
             }
         }
         plan
@@ -114,18 +134,25 @@ impl NamePlan {
         if self.upstream.contains_key(name) {
             return;
         }
-        let upstream = match renamed_to_mcp(name) {
-            None => {
-                self.taken.insert(name.to_string());
-                None
-            }
-            Some(form) if self.taken.insert(form.clone()) => Some(form),
-            Some(_) => {
-                self.kept_a_name = true;
-                None
-            }
-        };
+        let upstream = renamed_to_mcp(name).map(|form| self.first_free(form));
+        self.taken
+            .insert(upstream.as_deref().unwrap_or(name).to_string());
         self.upstream.insert(name.to_string(), upstream);
+    }
+
+    /// `form`, or the first numbered form of it no other name holds.
+    fn first_free(&self, form: String) -> String {
+        if !self.taken.contains(&form) {
+            return form;
+        }
+        let mut number = 2;
+        loop {
+            let candidate = numbered(&form, number);
+            if !self.taken.contains(&candidate) {
+                return candidate;
+            }
+            number += 1;
+        }
     }
 
     fn into_reverse(self) -> HashMap<String, String> {

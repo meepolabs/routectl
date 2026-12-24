@@ -146,7 +146,7 @@ fn custom(name: &str, description: &str) -> Value {
 #[tokio::test]
 async fn a_called_tool_reaches_the_client_under_the_name_it_declared() {
     let bash = json!({"type": "bash_20250124", "name": "bash"});
-    let rows: [(&str, Vec<Value>, &str); 8] = [
+    let rows: [(&str, Vec<Value>, &str); 9] = [
         ("lone bare name", vec![tool("foo", PICKED)], "foo"),
         (
             "second of two names with one form",
@@ -167,6 +167,15 @@ async fn a_called_tool_reaches_the_client_under_the_name_it_declared() {
             "bare name whose form is itself declared",
             vec![tool("foo", PICKED), tool("mcp__foo", "other")],
             "foo",
+        ),
+        (
+            "colliding name beside one that is a numbered form",
+            vec![
+                tool("foo", "other"),
+                tool("mcp_foo", PICKED),
+                tool("foo_2", "other"),
+            ],
+            "mcp_foo",
         ),
         ("typed custom", vec![custom("foo", PICKED)], "foo"),
         (
@@ -191,6 +200,11 @@ async fn a_called_tool_reaches_the_client_under_the_name_it_declared() {
             if distinct.len() != wire.len() {
                 wrong.push(format!(
                     "{row} stream={stream}: tools share a name: {wire:?}"
+                ));
+            }
+            if called != "bash" && wire.iter().any(|name| !name.starts_with("mcp__")) {
+                wrong.push(format!(
+                    "{row} stream={stream}: no prefix on one of {wire:?}"
                 ));
             }
             if received.is_empty() || received.iter().any(|name| name != called) {

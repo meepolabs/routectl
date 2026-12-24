@@ -511,6 +511,7 @@ fn the_cloak_tool_rename_declares_each_renamed_name() {
         fired,
         owned(&[
             (EditKind::Rewrite, "/tools/1/name"),
+            (EditKind::Rewrite, "/tools/2/name"),
             (EditKind::Rewrite, "/tool_choice/name"),
             (EditKind::Rewrite, "/messages/*/content/*/name"),
             (EditKind::Rewrite, "/messages/*/content/*/tool_name"),

@@ -1040,7 +1040,7 @@ const TOOL_CHOICE_NAME_PATH: &str = "tool_choice.name";
 /// The canonical `mcp__` form of a tool name, or `None` when the producer
 /// leaves the name alone (it already starts with `mcp__`, and such a name
 /// records no reverse entry either). A single name's view: the producer also
-/// keeps a builtin's name, and a name whose form another name holds.
+/// keeps a builtin's name, and numbers a form another name holds.
 ///
 /// Replicates all three cases of `renamed_to_mcp`
 /// (`crates/routectl-providers/src/anthropic_api/cloak/tool_rename.rs`):
@@ -1538,11 +1538,13 @@ static ANTHROPIC_FIDELITY_EXCEPTIONS: [Exception; 8] = [
                  canonicalizing onto one wire name, where every individual divergence is \
                  prefix-valid while tool identity collapsed -- because it receives one divergence \
                  at a time; `tool_identity_preserved` closes that at FIXTURE level with an \
-                 injectivity plus cardinality check over the two bodies. The producer keeps a name \
-                 whose `mcp__` form another name in the request holds, and an Anthropic builtin's \
-                 name; a kept name is no divergence, so neither needs an arm here. The matcher \
-                 also cannot tell a builtin's name from a client tool's, so it would admit a \
-                 rewrite of one. Recorded because it will \
+                 injectivity plus cardinality check over the two bodies. The producer gives a \
+                 name whose `mcp__` form is taken a numbered one (`mcp__x_2`). This entry refuses \
+                 that on purpose: one divergence cannot show that the plain form was taken, and \
+                 admitting any number would excuse a cross-tool substitution, so a capture that \
+                 collides goes red here and needs a check over the whole tools array. The producer \
+                 keeps an Anthropic builtin's name, which the matcher cannot tell from a client \
+                 tool's, so it would admit a rewrite of one. Recorded because it will \
                  fire later: `sort_custom_tools_by_name` \
                  (crates/routectl-providers/src/anthropic_api/cloak/tool_sort.rs) is the \
                  position-moving sibling on the same array and is NORMALIZER-shaped; when it \

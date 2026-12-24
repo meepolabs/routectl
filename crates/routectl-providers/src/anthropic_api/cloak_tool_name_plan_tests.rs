@@ -57,30 +57,74 @@ fn declared_rows() -> Vec<Row> {
             tools: tools(&["foo", "mcp_foo"]),
             history: &["mcp_foo", "foo"],
             choice: Some("mcp_foo"),
-            want_tools: &["mcp__foo", "mcp_foo"],
-            want_history: &["mcp_foo", "mcp__foo"],
-            want_choice: Some("mcp_foo"),
-            want_reverse: &[("mcp__foo", "foo")],
+            want_tools: &["mcp__foo", "mcp__foo_2"],
+            want_history: &["mcp__foo_2", "mcp__foo"],
+            want_choice: Some("mcp__foo_2"),
+            want_reverse: &[("mcp__foo", "foo"), ("mcp__foo_2", "mcp_foo")],
         },
         Row {
             case: "single-underscore name declared before the bare one",
             tools: tools(&["mcp_foo", "foo"]),
             history: &["foo", "mcp_foo"],
             choice: Some("foo"),
-            want_tools: &["mcp__foo", "foo"],
-            want_history: &["foo", "mcp__foo"],
-            want_choice: Some("foo"),
-            want_reverse: &[("mcp__foo", "mcp_foo")],
+            want_tools: &["mcp__foo", "mcp__foo_2"],
+            want_history: &["mcp__foo_2", "mcp__foo"],
+            want_choice: Some("mcp__foo_2"),
+            want_reverse: &[("mcp__foo", "mcp_foo"), ("mcp__foo_2", "foo")],
+        },
+        Row {
+            case: "single-underscore name beside its own declared form",
+            tools: tools(&["mcp_foo", "mcp__foo"]),
+            history: &["mcp_foo", "mcp__foo"],
+            choice: Some("mcp__foo"),
+            want_tools: &["mcp__foo_2", "mcp__foo"],
+            want_history: &["mcp__foo_2", "mcp__foo"],
+            want_choice: Some("mcp__foo"),
+            want_reverse: &[("mcp__foo_2", "mcp_foo")],
         },
         Row {
             case: "three names in one form, the prefixed one last",
             tools: tools(&["foo", "mcp_foo", "mcp__foo"]),
             history: &["foo", "mcp_foo", "mcp__foo"],
             choice: Some("foo"),
-            want_tools: &["foo", "mcp_foo", "mcp__foo"],
-            want_history: &["foo", "mcp_foo", "mcp__foo"],
-            want_choice: Some("foo"),
-            want_reverse: &[],
+            want_tools: &["mcp__foo_2", "mcp__foo_3", "mcp__foo"],
+            want_history: &["mcp__foo_2", "mcp__foo_3", "mcp__foo"],
+            want_choice: Some("mcp__foo_2"),
+            want_reverse: &[("mcp__foo_2", "foo"), ("mcp__foo_3", "mcp_foo")],
+        },
+        Row {
+            case: "declared plain form is not handed out as a number",
+            tools: tools(&["foo", "mcp_foo", "foo_2"]),
+            history: &["mcp_foo", "foo_2"],
+            choice: Some("foo_2"),
+            want_tools: &["mcp__foo", "mcp__foo_3", "mcp__foo_2"],
+            want_history: &["mcp__foo_3", "mcp__foo_2"],
+            want_choice: Some("mcp__foo_2"),
+            want_reverse: &[
+                ("mcp__foo", "foo"),
+                ("mcp__foo_2", "foo_2"),
+                ("mcp__foo_3", "mcp_foo"),
+            ],
+        },
+        Row {
+            case: "declared prefixed name is not handed out as a number",
+            tools: tools(&["foo", "mcp_foo", "mcp__foo_2"]),
+            history: &["mcp_foo", "mcp__foo_2"],
+            choice: None,
+            want_tools: &["mcp__foo", "mcp__foo_3", "mcp__foo_2"],
+            want_history: &["mcp__foo_3", "mcp__foo_2"],
+            want_choice: None,
+            want_reverse: &[("mcp__foo", "foo"), ("mcp__foo_3", "mcp_foo")],
+        },
+        Row {
+            case: "builtin's name is not handed out as a number",
+            tools: json!([{"name": "foo"}, {"name": "mcp_foo"}, {"type": "later_20990101", "name": "mcp__foo_2"}]),
+            history: &["mcp_foo"],
+            choice: None,
+            want_tools: &["mcp__foo", "mcp__foo_3", "mcp__foo_2"],
+            want_history: &["mcp__foo_3"],
+            want_choice: None,
+            want_reverse: &[("mcp__foo", "foo"), ("mcp__foo_3", "mcp_foo")],
         },
         Row {
             case: "one name declared twice is one name",
@@ -107,10 +151,10 @@ fn declared_rows() -> Vec<Row> {
             tools: json!([{"name": "mcp_foo"}, {"type": "custom", "name": "foo"}]),
             history: &["foo"],
             choice: Some("foo"),
-            want_tools: &["mcp__foo", "foo"],
-            want_history: &["foo"],
-            want_choice: Some("foo"),
-            want_reverse: &[("mcp__foo", "mcp_foo")],
+            want_tools: &["mcp__foo", "mcp__foo_2"],
+            want_history: &["mcp__foo_2"],
+            want_choice: Some("mcp__foo_2"),
+            want_reverse: &[("mcp__foo", "mcp_foo"), ("mcp__foo_2", "foo")],
         },
         Row {
             case: "builtin keeps its name on every surface",
@@ -127,10 +171,10 @@ fn declared_rows() -> Vec<Row> {
             tools: json!([{"name": "foo"}, {"type": "later_20990101", "name": "mcp__foo"}]),
             history: &["foo"],
             choice: None,
-            want_tools: &["foo", "mcp__foo"],
-            want_history: &["foo"],
+            want_tools: &["mcp__foo_2", "mcp__foo"],
+            want_history: &["mcp__foo_2"],
             want_choice: None,
-            want_reverse: &[],
+            want_reverse: &[("mcp__foo_2", "foo")],
         },
         Row {
             case: "name a builtin and a client tool both declare is the builtin's",
@@ -163,9 +207,9 @@ fn undeclared_rows() -> Vec<Row> {
             history: &["mcp_foo", "foo"],
             choice: None,
             want_tools: &["mcp__foo"],
-            want_history: &["mcp_foo", "mcp__foo"],
+            want_history: &["mcp__foo_2", "mcp__foo"],
             want_choice: None,
-            want_reverse: &[("mcp__foo", "foo")],
+            want_reverse: &[("mcp__foo", "foo"), ("mcp__foo_2", "mcp_foo")],
         },
         Row {
             case: "choice name yields its form to a declared tool",
@@ -174,8 +218,8 @@ fn undeclared_rows() -> Vec<Row> {
             choice: Some("foo"),
             want_tools: &["mcp__foo"],
             want_history: &[],
-            want_choice: Some("foo"),
-            want_reverse: &[("mcp__foo", "mcp_foo")],
+            want_choice: Some("mcp__foo_2"),
+            want_reverse: &[("mcp__foo", "mcp_foo"), ("mcp__foo_2", "foo")],
         },
         Row {
             case: "first history name takes the form, whatever the choice names",
@@ -183,9 +227,9 @@ fn undeclared_rows() -> Vec<Row> {
             history: &["foo", "mcp_foo"],
             choice: Some("mcp_foo"),
             want_tools: &[],
-            want_history: &["mcp__foo", "mcp_foo"],
-            want_choice: Some("mcp_foo"),
-            want_reverse: &[("mcp__foo", "foo")],
+            want_history: &["mcp__foo", "mcp__foo_2"],
+            want_choice: Some("mcp__foo_2"),
+            want_reverse: &[("mcp__foo", "foo"), ("mcp__foo_2", "mcp_foo")],
         },
         Row {
             case: "prefixed history name keeps a later bare one from its form",
@@ -193,12 +237,26 @@ fn undeclared_rows() -> Vec<Row> {
             history: &["mcp__foo", "foo"],
             choice: None,
             want_tools: &[],
-            want_history: &["mcp__foo", "foo"],
+            want_history: &["mcp__foo", "mcp__foo_2"],
             want_choice: None,
-            want_reverse: &[],
+            want_reverse: &[("mcp__foo_2", "foo")],
+        },
+        Row {
+            case: "history name whose form was handed out as a number",
+            tools: tools(&["foo", "mcp_foo"]),
+            history: &["foo_2", "mcp_foo"],
+            choice: None,
+            want_tools: &["mcp__foo", "mcp__foo_2"],
+            want_history: &["mcp__foo_2_2", "mcp__foo_2"],
+            want_choice: None,
+            want_reverse: &[
+                ("mcp__foo", "foo"),
+                ("mcp__foo_2", "mcp_foo"),
+                ("mcp__foo_2_2", "foo_2"),
+            ],
         },
         // A prefixed name is never rewritten and a declared or earlier name
-        // never depends on what follows it, so these two pairs share a name.
+        // never depends on what follows it, so these pairs share a name.
         Row {
             case: "limit: prefixed history name shares a declared tool's form",
             tools: tools(&["foo"]),
@@ -208,6 +266,16 @@ fn undeclared_rows() -> Vec<Row> {
             want_history: &["mcp__foo", "mcp__foo"],
             want_choice: None,
             want_reverse: &[("mcp__foo", "foo")],
+        },
+        Row {
+            case: "limit: prefixed history name shares a declared tool's numbered form",
+            tools: tools(&["foo", "mcp_foo"]),
+            history: &["mcp__foo_2"],
+            choice: None,
+            want_tools: &["mcp__foo", "mcp__foo_2"],
+            want_history: &["mcp__foo_2"],
+            want_choice: None,
+            want_reverse: &[("mcp__foo", "foo"), ("mcp__foo_2", "mcp_foo")],
         },
         Row {
             case: "limit: prefixed history name shares an earlier history name's form",
@@ -250,13 +318,14 @@ fn every_surface_uses_the_one_upstream_name_a_tool_was_given() {
 #[test]
 fn declared_names_do_not_change_as_history_and_choice_do() {
     let declared = tools(&["foo", "mcp_foo", "bar"]);
-    let want = tools(&["mcp__foo", "mcp_foo", "mcp__bar"]);
-    let turns: [(&[&str], Option<&str>); 5] = [
+    let want = tools(&["mcp__foo", "mcp__foo_2", "mcp__bar"]);
+    let turns: [(&[&str], Option<&str>); 6] = [
         (&[], None),
         (&["mcp_foo"], None),
         (&["mcp_foo", "foo"], Some("mcp_foo")),
         (&["mcp__foo", "mcp__bar", "mcp_bar"], Some("mcp_bar")),
         (&["mcp_bar", "bar"], Some("mcp__bar")),
+        (&["foo_2", "mcp__foo_2"], Some("foo_2")),
     ];
 
     for (history, choice) in turns {
@@ -267,20 +336,25 @@ fn declared_names_do_not_change_as_history_and_choice_do() {
 }
 
 #[test]
-fn a_kept_name_warns_once_per_request_without_naming_the_tool() {
-    let rows: [(&str, &[&str], usize); 2] = [
-        ("collision", &["acme_tool", "mcp_acme_tool"], 1),
-        ("no collision", &["acme_tool", "acme_other"], 0),
-    ];
-    for (case, names, want) in rows {
-        let mut sent = body(tools(names), names, Some(names[1]));
+fn a_numbered_name_fits_the_length_limit_and_stays_distinct() {
+    let ascii = "a".repeat(123);
+    let wide = "\u{fc}".repeat(61);
+    for (case, stem) in [("at the limit", &ascii), ("multi-byte", &wide)] {
+        let first = stem.clone();
+        let second = format!("mcp_{stem}");
+        let mut sent = body(tools(&[&first, &second]), &[&second], Some(&second));
 
-        let events = routectl_testkit::capture_events(|| {
-            normalize_tool_names_to_mcp(&mut sent);
-        });
+        let reverse = normalize_tool_names_to_mcp(&mut sent);
 
-        assert_eq!(events.len(), want, "{case}: {events:?}");
-        let text = format!("{events:?}");
-        assert!(!text.contains("acme"), "{case}: {text}");
+        let numbered = sent["tools"][1]["name"].as_str().unwrap();
+        assert_eq!(sent["tools"][0]["name"], format!("mcp__{stem}"), "{case}");
+        assert!(numbered.len() <= 128, "{case}: {} bytes", numbered.len());
+        assert!(
+            numbered.starts_with("mcp__") && numbered.ends_with("_2"),
+            "{case}: {numbered}"
+        );
+        assert_eq!(sent["tool_choice"]["name"], numbered, "{case}");
+        assert_eq!(reverse.get(numbered), Some(&second), "{case}");
+        assert_eq!(reverse.len(), 2, "{case}");
     }
 }
