@@ -844,7 +844,7 @@ A client that can handle only one tool call per reply says so in its own format:
 
 | Provider | What it receives |
 |---|---|
-| `anthropic-messages` (Bedrock Mantle included), Bedrock Invoke | `tool_choice.disable_parallel_tool_use: true` |
+| `anthropic-messages` (Bedrock Mantle included), Bedrock Invoke | `tool_choice.disable_parallel_tool_use: true` on the `tool_choice` that is sent; with tools and no choice, routectl adds `auto` to carry it. When routectl leaves out every tool of the request, it sends neither |
 | `openai-responses` on every sign-in type | the client's choice in `parallel_tool_calls`, `true` as well as `false`; `true` when the client made none |
 | `openai-chat` (Bedrock Mantle included) | `parallel_tool_calls: false`, only when the request offers tools and `tool_choice` is not `none`. A Chat client's own field is forwarded as sent |
 | Bedrock Converse, Gemini (under development, not ready to use) | nothing: routectl does not carry the setting there. The request still goes out, and the reply may hold several calls. Counted once per request as `one_tool_call_not_carried` |
