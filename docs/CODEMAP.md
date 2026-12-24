@@ -161,8 +161,7 @@ license.
   failed, cancelled and error fail the stream
 - `src/schema_opaque.rs` -- transport-internal `OpaqueSseEvent` carrier for
   upstream stream events the canonical chunk does not model: Anthropic-API
-  `ContentBlock*` raw bytes, whole Responses `OutputItem` JSON values, and
-  Responses refusal text (`RefusalDelta`);
+  `ContentBlock*` raw bytes and whole Responses `OutputItem` JSON values;
   carriage variants `UnknownEvent`, `UnknownBlockDelta` and `KnownEventExtras`
   for same-dialect stream events and members
 - `src/upstream_meta.rs` -- transport-internal `UpstreamMeta` carrier
@@ -1411,7 +1410,8 @@ license.
   config's `client_identity` instead.
   `gate_unmodeled_output_items` drops unmodeled output items from a complete
   response unless the client speaks Responses
-  (`client_carries_unmodeled_items`)
+  (`client_carries_unmodeled_items`); `move_refusal_text` moves refusal parts
+  into `Message.refusal` on the same test
 - `src/openai_responses/mantle_guard.rs` -- what the Bedrock Mantle lane
   lets through of unmodeled request members: `MANTLE_PASSTHROUGH_KINDS` (the
   reviewed passthrough item kinds and their member shapes),
@@ -1611,8 +1611,8 @@ license.
   and, on the first text chunk of each `output_text` part, the item's
   non-empty id and the part's `message_part` (item key from
   `MessageItemKeys`, tracked by `last_text_part`, so interleaved items and
-  parts keep their own identity); refusal events go to `sse_carriage.rs` on a
-  capturing stream, and `report_refusal_cap` logs and counts parts past the
+  parts keep their own identity); refusal events go to `sse_carriage.rs` on
+  every stream, and `report_refusal_cap` logs and counts parts past the
   cap; a finished message item's part members ride
   their own chunk; an unmodeled item rides one
   `OpaqueSseEvent::OutputItem` chunk (`Passthrough` block), and the codex
@@ -1626,9 +1626,9 @@ license.
   and the unmodeled members of a modeled event (`KnownEventExtras`, managed
   keys stripped) on that event's own chunk; every `output_item.added`
   carries its item identity so the ingress can map upstream indexes. Also
-  carries refusal text as `OpaqueSseEvent::RefusalDelta`, read from the refusal
-  events, the finished item or the terminal body (`Refusals` tracks what each
-  part already emitted)
+  puts refusal text on `ChunkDelta.refusal` on every stream, read from the
+  refusal events, the finished item or the terminal body (`Refusals` tracks
+  what each part already emitted)
 - `src/openai_responses/quota_headers.rs` -- tolerant parser for the
   `x-codex-*` quota response-header family (`parse_codex_quota` ->
   `CodexQuota`; None when absent, non-UTF8 values skipped, only
@@ -4629,8 +4629,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   empty_choices > other) and `precontent_summary` (ordered run-length
   list, e.g. `role, empty_reasoning, usage x2, finish`) appended to the guard's
   errors; pinned in `src/router/precontent_guard_tests.rs`. Classification
-  ignores the refusal mark; `carry_refusal` preserves it when duplicate
-  empty reasoning chunks coalesce
+  ignores the refusal mark
 - `src/router/prefix_rewrite.rs` -- the pure prefix-rewrite detector:
   `fingerprint_prefix` (FNV-1a over system + tools + `messages[0..len-1]`,
   newest turn EXCLUDED because it grows every turn by construction, cache
@@ -6822,6 +6821,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/server/responses_store_daemon_tests.rs` -- assembled-daemon `store` and
   `include` members in the body an openai-responses upstream receives, per
   ingress, auth surface and config layer; declared from `server/mod.rs`
+- `src/server/malformed_success_reply_daemon_tests.rs` -- assembled-daemon 502
+  without fallback for a success status with an unusable body, from Chat,
+  Anthropic and Bedrock upstreams; declared from `server/mod.rs`
 - `src/server/capability_boundary.rs` -- `boundary_batch`, the rows that move
   the capability replay boundary (fresh tombstone, seed-clear rows, survivor
   restatements), used by the boot restatement in `capability_rebuild.rs`; plus
@@ -7448,12 +7450,26 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/reply_lane_content_e2e_tests.rs` -- the reply shapes only some
   upstream dialects have, as clients receive them: several signed thinking
   blocks, stop sequences, interleaved items, incomplete and in-band error endings
+- `src/handlers/reply_block_order_e2e_tests.rs` -- the order of the content
+  blocks a Messages client gets, whole and streamed, and the next upstream's
+  body when that reply comes back as history
+- `src/handlers/reply_citations_e2e_tests.rs` -- the text blocks, citations and
+  server tool counts of a Messages upstream reply as each client receives them,
+  and as the next upstream gets them back
+- `src/handlers/refusal_reply_e2e_tests.rs` -- what each client receives, and
+  the router and ledger record, for refusal text streamed by a scripted
+  provider or whole from a Chat upstream
 - `src/handlers/past_freeform_call_e2e_tests.rs` -- a past Chat freeform call
   reaches a Chat target as written; every other target refuses the request
   before dialing, alone, in a fallback walk and for a token count
 - `src/handlers/stream_refusal_delivery_tests.rs` -- what Chat, Messages and
   Responses clients receive, streamed and whole, when an openai-responses
   upstream refuses, with the ledger outcome and the fallback walk
+- `src/handlers/refusal_clients_tests.rs` -- what each client receives, whole
+  and streamed, when an upstream refuses, alone or beside text or a tool call,
+  on a two-target chain
+- `src/handlers/refusal_next_turn_tests.rs` -- what the next upstream receives
+  when a client sends a refused turn back as history
 - `src/handlers/ingress_wire.rs` -- `capture_ingress_wire`: right after parse,
   attaches the posted body (refcount), its dialect (from `provenance`) and the
   client version (stable Claude CLI version, else the first safe
@@ -9077,7 +9093,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   stream has started) and opens a separate message item, with its own content
   accumulator, for each upstream message item the parser keyed
   (`capture_message_source`), a text part taking a sole upstream part's
-  carried members; streams `OpaqueSseEvent::RefusalDelta` text as a `refusal`
+  carried members; streams `ChunkDelta.refusal` text as a `refusal`
   part of its message item (`emit_part_delta`); streams each reasoning part
   with its own part added / done events (a summary part cut by a failure
   closes `incomplete`);
