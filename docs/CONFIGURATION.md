@@ -937,8 +937,9 @@ steps count: model nicknames and the number of fallbacks do not. A glob
 key counts when an entry names its literal pattern. Startup, `config
 check` and a config reload refuse a deeper config, an alias cycle, an
 unknown target and an empty chain; a refused reload keeps the previous
-config serving. The depth error names the deepest alias, the limit and
-the path. To fix it, point one alias on that path at a later one.
+config serving. The depth error names the alias the too-long path starts
+from, the limit and the path. To fix it, point one alias on that path at a
+later one.
 
 **Header override.** A client may send `x-routectl-alias: <key>`, which
 wins over the body's `model` field entirely. `[aliases]` is

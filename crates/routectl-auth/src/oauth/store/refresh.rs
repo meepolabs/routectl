@@ -66,7 +66,7 @@ impl OAuthStore {
     /// Maximum per-seat cooldown window, in seconds. Caps the
     /// exponential backoff so a long outage settles at one probe per
     /// minute rather than growing unbounded.
-    const COOLDOWN_CAP_SECS: u64 = 60;
+    pub(super) const COOLDOWN_CAP_SECS: u64 = 60;
 
     /// Force a refresh for one seat of `provider`, regardless of expiry.
     /// Used by `routectl refresh <provider> [--label <name>]`. `label`
@@ -206,13 +206,14 @@ impl OAuthStore {
             gate.park().await;
         }
         let mut changed = changed_seats(&guard, &cf);
-        changed.append(
-            &mut self
+        let adopted = std::mem::take(
+            &mut *self
                 .inner
                 .adopted_seats
                 .lock()
                 .expect("adopted_seats mutex poisoned"),
         );
+        changed.extend(adopted.into_keys());
         *guard = cf;
         // A successful load clears any degrade marker: the file is
         // readable again, so the next request resolves normally instead of
@@ -246,7 +247,7 @@ impl OAuthStore {
     /// Cooldown clock. Production reads the wall clock via `unix_now()`;
     /// tests may pin it through the `now_override` seam so backoff-window
     /// expiry is exercised deterministically without sleeping.
-    fn now(&self) -> u64 {
+    pub(super) fn now(&self) -> u64 {
         #[cfg(any(test, feature = "test-utils"))]
         if let Some(pinned) = self.pinned_now() {
             return pinned;

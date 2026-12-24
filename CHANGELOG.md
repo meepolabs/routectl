@@ -263,12 +263,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   estimates, because the usage database records neither. See
   [Model prices](docs/CONFIGURATION.md#model-prices-modelsxpricing).
 - **Breaking: a config whose aliases nest more than 8 deep is refused.** Startup, `routectl config check` and a
-  config reload now refuse it with an error that names the deepest alias, the limit and the path. Such a config
-  used to load, and then every request that reached the deep path failed with a `config_error`. Only steps from
-  one alias to another count, not models or the number of fallbacks. Run `routectl config check` before you
-  update, because the daemon does not start with such a config, even if no request uses that alias. A refused
-  reload keeps the previous config serving. To fix it, point one alias on the named path at a later one. See
-  [Model routing](docs/CONFIGURATION.md#model-routing-aliases).
+  config reload now refuse it with an error that names the alias the path starts from, the limit and the path.
+  Such a config used to load, and then every request that reached the deep path failed with a `config_error`.
+  Only steps from one alias to another count, not models or the number of fallbacks. Run `routectl config check`
+  before you update, because the daemon does not start with such a config, even if no request uses that alias. A
+  refused reload keeps the previous config serving. To fix it, point one alias on the named path at a later one.
+  See [Model routing](docs/CONFIGURATION.md#model-routing-aliases).
 
 ### Fixed
 
@@ -292,17 +292,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   names no open message is delivered as a message of its own with no `id`; an exact repeat of it is normally left
   out. When a provider's refusal events contradict each other, some of the text can be left out. A reply carries
   at most 4096 refusal parts; later ones are left out, with one `warn` log line.
-- **A stored login that cannot be refreshed is set aside when the upstream names it invalid.** With no refresh
-  token stored, routectl used to ask the token endpoint for a refresh anyway. When that failed with anything but
-  a refused refresh token, the client got the refresh error, no other account was tried, and every later request
-  did the same. Now no refresh is attempted. If the credentials file already holds a newer login, the request is
-  retried once with it. Otherwise the account is parked and the request falls back, or the client gets the
-  upstream's own 401 when there is no fallback. A token count always gets that 401; later ones skip the account.
-  When the token endpoint did refuse the refresh, the account used to read `credential_unusable` until a new
-  login. It now reads `account_parked`, and one request per model tests it again after an hour. A new login
-  still brings it back at once. A 401 that does not name the credential invalid is handled as before. For Rust
-  users, `Provider`, `TokenSource` and `SecretStore` gain `on_credential_rejected` with a default, and
-  `routectl_core` gains `AuthRecovery`.
+- **A stored login that cannot be refreshed is set aside when the upstream names it invalid.** If the credentials
+  file holds a newer login, the request is retried once with it. Otherwise the account reads `account_parked` and
+  the request falls back, or the client gets the upstream's own 401 when there is no fallback. One request per
+  model tests the account again after an hour, and a new login brings it back at once. For Rust users, `Provider`,
+  `TokenSource` and `SecretStore` gain `on_credential_rejected` with a default, and `routectl_core` gains
+  `AuthRecovery`.
 - **An alias that replaces a model of the same name no longer stops startup when that model cannot be built.** With
   `outer = "x"` and `x = "good"`, requests go to `good` and never to a model named `x`, but startup refused the
   config when model `x` could not be built, for example because its credential was missing. A config reload

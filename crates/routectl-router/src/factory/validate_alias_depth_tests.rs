@@ -1,6 +1,6 @@
 //! Alias nesting over the runtime bound is refused by the shared validation
 //! suite. Depth counts alias-to-alias edges on one path; the finding names
-//! the deepest alias of each over-long chain.
+//! the alias each over-long chain starts from.
 
 use super::{MAX_ALIAS_DEPTH_FINDINGS, collect_config_validation};
 use crate::config::{AliasValue, Config, ModelEntry};

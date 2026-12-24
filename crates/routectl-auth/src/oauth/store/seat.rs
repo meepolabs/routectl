@@ -60,8 +60,21 @@ impl OAuthStore {
     /// Take `seat`'s record from the credentials file into the cache when it
     /// carries another access token than the cached one, returning whether
     /// the cache now holds a record taken this way. That stays true until the
-    /// next reload, so every request rejected with the replaced token gets
-    /// its retry, not only the one that read the file.
+    /// next reload, so with a record that has no refresh token every rejected
+    /// request gets its retry until then.
+    ///
+    /// Taking a record that can be refreshed holds back that refresh for
+    /// `COOLDOWN_CAP_SECS`, the limit a cooldown has for the same thing.
+    /// Until then a rejection the upstream types as an invalid credential is
+    /// answered as renewed with no call to the token endpoint: the store is
+    /// not told which token was rejected, and a late answer about the
+    /// replaced one must not refresh the login that replaced it. Only a
+    /// record with yet another access token starts the time again.
+    ///
+    /// The limits: a rejection of the taken token itself is not refreshed
+    /// while the hold lasts, and an answer about the replaced token that
+    /// arrives after it, with still no reload, refreshes the new login as the
+    /// ordinary path does. A reload ends the hold early.
     ///
     /// The cache write guard is held across the read, in the order
     /// `reload_from_disk` takes it. A file that cannot be read offers no
@@ -90,9 +103,23 @@ impl OAuthStore {
             .expect("adopted_seats mutex poisoned");
         if let Some(newer) = newer {
             cache.upsert(seat, newer);
-            adopted.insert(seat.to_string());
+            adopted.insert(seat.to_string(), self.now());
         }
-        adopted.contains(seat)
+        adopted.contains_key(seat)
+    }
+
+    /// Whether `seat`'s record was taken from the file less than
+    /// `COOLDOWN_CAP_SECS` ago. A clock set back to before that moment ends
+    /// the hold rather than extending it.
+    fn adoption_holds_refresh(&self, seat: &str) -> bool {
+        let now = self.now();
+        self.inner
+            .adopted_seats
+            .lock()
+            .expect("adopted_seats mutex poisoned")
+            .get(seat)
+            .and_then(|adopted_at| now.checked_sub(*adopted_at))
+            .is_some_and(|held_for| held_for < Self::COOLDOWN_CAP_SECS)
     }
 }
 
@@ -192,16 +219,16 @@ impl SecretStore for OAuthStore {
     async fn on_credential_rejected(&self, secret_ref: &SecretRef) -> Result<AuthRecovery> {
         if let SecretRef::OAuth { provider, label } = secret_ref {
             let seat = seat_key(provider, label.as_deref());
-            let cannot_refresh = self
-                .read_record(&seat)
-                .await
-                .is_ok_and(|record| !record.has_refresh_token());
-            if cannot_refresh {
-                return Ok(if self.adopt_stored_record(&seat).await {
-                    AuthRecovery::Renewed
-                } else {
-                    AuthRecovery::NotRenewable
-                });
+            if let Ok(record) = self.read_record(&seat).await {
+                let is_held = self.adoption_holds_refresh(&seat);
+                if is_held || !record.has_refresh_token() {
+                    let has_newer = self.adopt_stored_record(&seat).await;
+                    return Ok(if is_held || has_newer {
+                        AuthRecovery::Renewed
+                    } else {
+                        AuthRecovery::NotRenewable
+                    });
+                }
             }
         }
         self.on_auth_failure(secret_ref)

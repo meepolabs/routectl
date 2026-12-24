@@ -519,13 +519,14 @@ const MAX_ALIAS_DEPTH_FINDINGS: usize = 5;
 /// The aliases over [`ALIAS_DEPTH_BOUND`] whose longest path runs through
 /// one alias that nests exactly to the bound.
 struct OverlongChain<'a> {
-    deepest: &'a str,
+    start: &'a str,
     edges: usize,
     aliases: usize,
 }
 
-/// One finding per over-long chain, naming its deepest alias: every other
-/// alias over the bound through that chain shares the path to shorten.
+/// One finding per over-long chain, naming the alias its longest path starts
+/// from: every other alias over the bound through that chain shares the path
+/// to shorten.
 fn alias_depth_findings(explored: &BTreeMap<String, AliasNesting>) -> Vec<String> {
     let mut chains: BTreeMap<&str, OverlongChain<'_>> = BTreeMap::new();
     for (alias, nesting) in explored {
@@ -540,13 +541,13 @@ fn alias_depth_findings(explored: &BTreeMap<String, AliasNesting>) -> Vec<String
             continue;
         };
         let chain = chains.entry(at_bound).or_insert(OverlongChain {
-            deepest: alias,
+            start: alias,
             edges: *edges,
             aliases: 0,
         });
         chain.aliases += 1;
         if *edges > chain.edges {
-            chain.deepest = alias;
+            chain.start = alias;
             chain.edges = *edges;
         }
     }
@@ -572,7 +573,7 @@ fn overlong_chain_finding(
 ) -> String {
     // The shortest refused path holds this many aliases, so it is shown whole.
     let shown = ALIAS_DEPTH_BOUND + 2;
-    let mut path: Vec<_> = longest_alias_path(explored, chain.deepest)
+    let mut path: Vec<_> = longest_alias_path(explored, chain.start)
         .take(shown)
         .map(render_operator_name)
         .collect();
@@ -582,7 +583,7 @@ fn overlong_chain_finding(
     let mut finding = format!(
         "alias `{}`: nested {} aliases deep, over the limit of {ALIAS_DEPTH_BOUND}: {}; \
          to shorten the path, point one of these aliases at a later one",
-        render_operator_name(chain.deepest),
+        render_operator_name(chain.start),
         chain.edges,
         path.join(" -> "),
     );

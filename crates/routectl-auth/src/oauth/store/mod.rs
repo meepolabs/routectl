@@ -33,7 +33,7 @@
 //! The CLI login/whoami/refresh/logout path keeps using the fail-fast
 //! `open`/`open_default`, which hard-fail on a broken file by design.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -219,8 +219,10 @@ struct Inner {
     /// Seats whose record a rejected request took from the file ahead of the
     /// reload that would have (`adopt_stored_record`). The cache already
     /// matches the file for them, so the next `reload_from_disk` reports them
-    /// changed from here and empties the set.
-    adopted_seats: std::sync::Mutex<BTreeSet<String>>,
+    /// changed from here and empties the map, however long ago that was. The
+    /// value is when the record was taken (unix seconds, the cooldown clock),
+    /// which bounds how long it holds back a refresh.
+    adopted_seats: std::sync::Mutex<BTreeMap<String, u64>>,
     /// Test seam: when set, `refresh_under_lock` uses this flow instead
     /// of `providers::lookup`. Lets the unit tests inject a counting
     /// fake without standing up the real token endpoint. Compiled only
