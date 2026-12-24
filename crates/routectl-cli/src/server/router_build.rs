@@ -165,14 +165,15 @@ async fn build_router_with_options(
     // "healthy" and the first real request hits `Error::UnknownAlias`
     // at dispatch time, with no configuration-error breadcrumb to
     // follow. Fail loudly here so operators see the issue at startup,
-    // not at first traffic.
+    // not at first traffic. An entry that is itself an alias key
+    // references that alias, never the model of the same name.
     if !failed.is_empty() {
         let failed_models: std::collections::HashSet<&str> =
             failed.iter().map(|(n, _)| n.as_str()).collect();
         let mut blocking: Vec<String> = Vec::new();
         for (alias, entry) in &config.aliases {
             for nick in entry.nicknames() {
-                if failed_models.contains(nick) {
+                if failed_models.contains(nick) && !config.aliases.contains_key(nick) {
                     blocking.push(format!("alias `{alias}` -> model `{nick}`"));
                 }
             }

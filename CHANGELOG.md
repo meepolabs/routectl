@@ -298,6 +298,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   still brings it back at once. A 401 that does not name the credential invalid is handled as before. For Rust
   users, `Provider`, `TokenSource` and `SecretStore` gain `on_credential_rejected` with a default, and
   `routectl_core` gains `AuthRecovery`.
+- **An alias that replaces a model of the same name no longer stops startup when that model cannot be built.** With
+  `outer = "x"` and `x = "good"`, requests go to `good` and never to a model named `x`, but startup refused the
+  config when model `x` could not be built, for example because its credential was missing. A config reload
+  refused it too and kept the previous config serving. Both now accept it. A model that cannot be built and that
+  an alias really leads to is still refused, even when the alias has a working fallback.
 
 ## [0.10.0] - 2026-12-17
 

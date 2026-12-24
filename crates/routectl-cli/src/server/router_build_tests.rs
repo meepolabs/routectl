@@ -1,6 +1,11 @@
 use super::*;
 use crate::server::test_support::isolate_usage_db;
 use routectl_auth::MemoryStore;
+use routectl_core::ChatRequest;
+use routectl_core::schema::MessageContent;
+use serde_json::json;
+use wiremock::matchers::{body_partial_json, method};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
 async fn build_router_twice_from_same_secrets_handle_succeeds() {
@@ -284,11 +289,16 @@ async fn build_router_from_config_rejects_a_non_anthropic_model_on_the_invoke_la
 /// Models `bad` and `shadowed` sit on a provider whose credential does not
 /// resolve, `good` on one that builds; `aliases` is the `[aliases]` body.
 fn partly_unbuildable_config(aliases: &str) -> (Config, tempfile::TempDir) {
+    partly_unbuildable_config_on("http://127.0.0.1:1", aliases)
+}
+
+/// [`partly_unbuildable_config`] with the provider of `good` at `healthy_url`.
+fn partly_unbuildable_config_on(healthy_url: &str, aliases: &str) -> (Config, tempfile::TempDir) {
     let key = routectl_testkit::secret_file_ref("test-key");
     let mut config: Config = toml::from_str(&format!(
         "[providers.healthy]\n\
          format = \"openai-chat\"\n\
-         base_url = \"http://127.0.0.1:1/v1\"\n\
+         base_url = \"{healthy_url}/v1\"\n\
          credential = \"{key}\"\n\
          auth = \"bearer\"\n\
          [providers.broken]\n\
@@ -296,7 +306,7 @@ fn partly_unbuildable_config(aliases: &str) -> (Config, tempfile::TempDir) {
          base_url = \"http://127.0.0.1:1/v1\"\n\
          credential = \"env://ROUTECTL_TEST_ABSENT\"\n\
          auth = \"bearer\"\n\
-         [models.good]\nprovider = \"healthy\"\nupstream = \"m\"\n\
+         [models.good]\nprovider = \"healthy\"\nupstream = \"good-upstream\"\n\
          [models.bad]\nprovider = \"broken\"\nupstream = \"m\"\n\
          [models.shadowed]\nprovider = \"broken\"\nupstream = \"m\"\n\
          [aliases]\n{aliases}"
@@ -304,6 +314,19 @@ fn partly_unbuildable_config(aliases: &str) -> (Config, tempfile::TempDir) {
     .expect("config must parse");
     let usage_dir = isolate_usage_db(&mut config);
     (config, usage_dir)
+}
+
+/// The config error [`partly_unbuildable_config`] with `aliases` is refused with.
+async fn build_refusal(case: &str, aliases: &str) -> String {
+    let (config, _usage_dir) = partly_unbuildable_config(aliases);
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+
+    // `Router` is not `Debug`, so match rather than `expect_err`.
+    match build_router_from_config(Arc::new(config), secrets).await {
+        Ok(_) => panic!("{case}: the router build must fail"),
+        Err(Error::Config(message)) => message,
+        Err(e) => panic!("{case}: expected a config error, got: {e:?}"),
+    }
 }
 
 #[tokio::test]
@@ -319,19 +342,14 @@ async fn an_unbuildable_model_behind_any_alias_fails_the_router_build() {
             "default = \"good\"\nlonely = \"bad\"\n",
             "alias `lonely` -> model `bad`",
         ),
+        (
+            "a glob key matching the model's name does not replace it inside a chain",
+            "outer = \"shadowed\"\n\"shadow*\" = \"good\"\n",
+            "alias `outer` -> model `shadowed`",
+        ),
     ] {
-        let (config, _usage_dir) = partly_unbuildable_config(aliases);
-        let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+        let message = build_refusal(case, aliases).await;
 
-        // `Router` is not `Debug`, so match rather than `expect_err`.
-        let err = match build_router_from_config(Arc::new(config), secrets).await {
-            Ok(_) => panic!("{case}: the router build must fail"),
-            Err(e) => e,
-        };
-
-        let Error::Config(message) = &err else {
-            panic!("{case}: expected a config error, got: {err:?}");
-        };
         assert!(message.contains(route), "{case}: {message}");
     }
 }
@@ -343,5 +361,89 @@ async fn an_unbuildable_model_replaced_by_an_alias_of_its_name_does_not_fail_the
 
     if let Err(e) = build_router_from_config(Arc::new(config), secrets).await {
         panic!("no route reaches the unbuildable model: {e:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_chain_entry_naming_an_alias_is_served_by_it_not_by_its_unbuildable_namesake() {
+    for (case, aliases, requested) in [
+        (
+            "one level",
+            "outer = \"shadowed\"\nshadowed = \"good\"\n",
+            "outer",
+        ),
+        (
+            "two levels",
+            "top = \"outer\"\nouter = \"shadowed\"\nshadowed = \"good\"\n",
+            "top",
+        ),
+    ] {
+        let upstream = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"model": "good-upstream"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "c", "object": "chat.completion", "created": 1, "model": "good-upstream",
+                "choices": [{
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "from the replacement"}
+                }]
+            })))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+        let (config, _usage_dir) = partly_unbuildable_config_on(&upstream.uri(), aliases);
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+        let request: ChatRequest = serde_json::from_value(json!({
+            "model": requested,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .expect("request must parse");
+
+        let router = match build_router_from_config(Arc::new(config), secrets).await {
+            Ok(router) => router,
+            Err(e) => panic!("{case}: the router must build: {e}"),
+        };
+        let response = router
+            .complete(request)
+            .await
+            .unwrap_or_else(|e| panic!("{case}: the replacement must answer: {e}"));
+
+        let MessageContent::Text(answer) = &response.choices[0].message.content else {
+            panic!("{case}: expected a text answer");
+        };
+        assert_eq!(answer, "from the replacement", "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_replacement_alias_that_leads_to_an_unbuildable_model_is_the_only_route_refused() {
+    let message = build_refusal(
+        "replacement leads to an unbuildable model",
+        "outer = \"shadowed\"\nshadowed = \"bad\"\n",
+    )
+    .await;
+
+    let (_, routes) = message
+        .split_once("affected routes:\n")
+        .unwrap_or_else(|| panic!("the refusal must list its routes: {message}"));
+    assert_eq!(routes.trim(), "alias `shadowed` -> model `bad`");
+}
+
+#[tokio::test]
+async fn an_alias_naming_itself_is_refused_as_a_cycle_when_its_namesake_model_is_unbuildable() {
+    for (case, aliases) in [
+        ("single entry", "shadowed = \"shadowed\"\n"),
+        (
+            "beside a healthy model",
+            "shadowed = [\"shadowed\", \"good\"]\n",
+        ),
+    ] {
+        let message = build_refusal(case, aliases).await;
+
+        assert!(
+            message.contains("alias `shadowed`: cycle detected: shadowed -> shadowed"),
+            "{case}: {message}"
+        );
     }
 }
