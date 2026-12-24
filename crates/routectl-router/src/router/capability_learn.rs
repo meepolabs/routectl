@@ -132,8 +132,9 @@ pub struct CapabilityLearnEvent {
     /// The detection phase that attributed this negative. In-memory
     /// ride-along only -- no `capability_learn_events` column.
     pub phase: FailurePhase,
-    /// Whether the evidence came from live traffic or an out-of-band probe.
-    /// Fixed to `Live` today.
+    /// Whether the evidence came from live traffic or an out-of-band probe:
+    /// `Live` for an ordinary refusal, the resident entry's own source for a
+    /// refused re-probe.
     pub source: EvidenceSource,
     /// The value a committed field verdict applies: `Some` only for a rewrite
     /// commit, and persisted encoded in the ledger row's `upstream_token`.
@@ -1218,8 +1219,8 @@ impl Router {
                 tier,
                 phase,
                 source: EvidenceSource::Live,
-                // A learned `broken` negative carries no evidence class; the
-                // positive-detection verdicts are the ones that do.
+                // An ordinary refusal carries no evidence class; a refused
+                // re-probe and the positive-detection verdicts do.
                 evidence_class: None,
             },
             Instant::now(),

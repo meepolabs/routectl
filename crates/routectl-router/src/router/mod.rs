@@ -1376,6 +1376,7 @@ pub struct DispatchMeta {
     /// arm(s) for this request. Empty on the common (non-capability)
     /// path; carries one event per eligible, deduped, acting observation
     /// (self-identifying on the first, inferred on the confirming second)
+    /// and one per refused re-probe that backed a resident negative off,
     /// so the usage-capture layer can persist them without the router
     /// depending on the ledger writer.
     pub learned_capabilities: Vec<CapabilityLearnEvent>,

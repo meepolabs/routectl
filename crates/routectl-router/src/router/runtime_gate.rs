@@ -615,7 +615,8 @@ impl LearnedProbeGuard {
     /// per cleared entry so the caller can ride the clears out on the dispatch
     /// meta; this is the ONLY settlement arm that clears a resident negative
     /// (a same-capability rejection refreshes with backoff, a drop records a
-    /// transient error -- neither clears), so it is the ONLY arm that emits.
+    /// transient error -- neither clears), so it is the ONLY arm that emits a
+    /// cleared event.
     ///
     /// A withheld capability never reached the upstream, so the 2xx is no
     /// evidence it is accepted and must not clear its negative. Its admission

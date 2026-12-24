@@ -579,7 +579,7 @@ impl UsageCapture {
     /// success settles its re-probe first and is read for evidence after, so a
     /// clear written last would drop the positive it made room for.
     ///
-    /// Every row rides the `live` source and is stamped with the boundary
+    /// Every row carries its event's source, `live` for a clear, and the boundary
     /// `(catalog_version, overlay_revision)` read from the router getters at
     /// the ingress boundary. Best-effort like every usage write:
     /// `try_send_capability_event` never blocks / awaits / panics and drops on

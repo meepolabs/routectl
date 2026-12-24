@@ -435,9 +435,9 @@ impl ReplayProbeGuard<'_> {
                 tier: SignalTier::SelfIdentifying,
                 phase: FailurePhase::F1,
                 source: EvidenceSource::Live,
-                // A `broken` verdict carries no evidence class (only the
-                // positive-detection verdicts do), matching what the ledger
-                // persists for this shape.
+                // An ordinary refusal carries no evidence class (a refused
+                // re-probe and the positive-detection verdicts do), matching
+                // what the ledger persists for this shape.
                 evidence_class: None,
             },
             now,
