@@ -2399,6 +2399,10 @@ the request for its wire (a part that egress cannot represent, a schema
 past its limits). When every target refused, the last refusal is
 returned. A refusal that ends the request still ends it: no later
 target is dialed, and an earlier dialed error is what the client gets.
+A token count still returns the refusal after a 501 from a dialed
+target, and after an error it recovered from on the same target (a 401
+refresh, a repair resend) when the second attempt is refused before
+dialing.
 
 A local gate refusal (a breaker, rate limit or parked credential that
 kept a target from being dialed) is returned only when the walk
@@ -2406,13 +2410,15 @@ recorded no other error. The exception is a token count, which a
 breaker or rate-limit refusal ends with that refusal.
 
 A managed login that was dialed, answered 401 and had its refresh token
-refused is returned as `credential_unusable`. It wins over any refusal
+refused is returned as `credential_unusable`, except on an availability
+probe, which gets the refresh error itself. It wins over any refusal
 raised before dialing a target, whichever came first, and an error
 recorded from another dialed target wins over it.
 
 An error held across a same-target recovery (a 401 refresh, a repair
 resend) is replaced by the second attempt's error when that attempt was
-dialed, and kept when it was refused before dialing.
+dialed, and kept when it was refused before dialing. A token count holds
+no such error.
 
 Every attempt is still logged; see the exhausted-chain WARN in
 [LOGGING.md](LOGGING.md).

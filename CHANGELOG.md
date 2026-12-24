@@ -265,9 +265,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **Breaking: a config whose aliases nest more than 8 deep is refused.** Startup, `routectl config check` and a
   config reload now refuse it with an error that names the alias the path starts from, the limit and the path.
   Such a config used to load, and then every request that reached the deep path failed with a `config_error`.
-  Only steps from one alias to another count, not models or the number of fallbacks. Run `routectl config check`
-  before you update, because the daemon does not start with such a config, even if no request uses that alias. A
-  refused reload keeps the previous config serving. To fix it, point one alias on the named path at a later one.
+  Only steps from one alias to another count, not models or the number of fallbacks. After you update, run the new
+  version's `routectl config check` before you restart the daemon, because it does not start with such a config,
+  even if no request uses that alias. Earlier versions do not report it. A refused reload keeps the previous
+  config serving. To fix it, point one alias on the named path at a later one.
   See [Model routing](docs/CONFIGURATION.md#model-routing-aliases).
 
 ### Fixed
@@ -308,9 +309,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   request, the client used to get the fallback's local refusal, often a 400 that clients do not retry. It now
   gets the first target's error, in either order, also when the refusal ends the request or meets the second
   attempt after a login refresh or a repair. When the target's login answered 401 and its refresh token was
-  refused, that error is `credential_unusable`, which means you need to log in again. Which targets are called is
-  unchanged, and a refusal is still returned when no target was called. The `chain exhausted` log line names the
-  refusal in a new `refusal` field, and is now also written when routectl itself refused the last target.
+  refused, that error is `credential_unusable`, which means you need to log in again. A token count
+  still returns the refusal after a 501, and after a 401 or 400 that routectl recovered from when the second
+  attempt was not sent. Which targets are called is unchanged, and a refusal is still returned when no target was
+  called. The `chain exhausted` log line names the refusal in a new `refusal` field, and is now also written when
+  routectl itself refused the last target.
 
 ## [0.10.0] - 2026-12-17
 
