@@ -42,6 +42,9 @@ use super::{
 #[cfg(test)]
 const ANTHROPIC_FORMAT: &str = "anthropic-claude-v1";
 
+/// The `stop_reason` of a reply the model refused.
+const REFUSAL_STOP_REASON: &str = "refusal";
+
 /// Anthropic Messages ingress adapter.
 #[derive(Debug, Default)]
 pub struct AnthropicIngress;
@@ -60,7 +63,11 @@ pub struct AnthropicIngress;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenBlockKind {
     Text,
-    Thinking { detail_index: u32 },
+    /// A text block holding refusal text, apart from the answer's own text.
+    Refusal,
+    Thinking {
+        detail_index: u32,
+    },
     ToolUse,
 }
 
@@ -102,6 +109,9 @@ pub struct AnthropicStreamState {
     /// so the Anthropic wire `stop_sequence` field travels with the
     /// `stop_reason:"stop_sequence"` it correlates with.
     pending_matched_stop_sequence: Option<String>,
+    /// True once refusal text was sent, which makes the closing
+    /// `stop_reason` `refusal` whatever the finish reason is.
+    refused: bool,
     /// Opaque-block index mapping: upstream_index -> ingress_index.
     /// Anthropic egresses surface unknown `content_block` types
     /// via `chunk.opaque_events`; the ingress replays those events
@@ -189,7 +199,7 @@ use parse::translate_request;
 use render::render_messages_response;
 use stream::{
     anthropic_state_mut, close_lingering_opaque_blocks, close_open_block, declare_sent_start_edits,
-    emit_message_delta, emit_message_start, emit_message_stop, flush_tool_blocks, new_state,
+    emit_closing_delta, emit_message_start, emit_message_stop, flush_tool_blocks, new_state,
     render_chunk_declared, render_error_eos_internal,
 };
 
@@ -233,7 +243,7 @@ fn openai_finish_to_anthropic_stop(fr: &str) -> &str {
         // content_filter has no OpenAI->Anthropic vocabulary match;
         // "refusal" is the closest Anthropic stop_reason. Emitting the
         // raw "content_filter" would be rejected by strict clients.
-        "content_filter" => "refusal",
+        "content_filter" => REFUSAL_STOP_REASON,
         // Forward-compat: any value the egress passed through verbatim
         // (i.e. an Anthropic stop_reason that doesn't have an OpenAI
         // analogue) must survive the ingress reverse mapping or it
@@ -437,15 +447,7 @@ impl IngressAdapter for AnthropicIngress {
             // Flush a deferred finish_reason (no usage chunk arrived).
             if let Some(fr) = s.pending_finish_reason.take() {
                 let matched = s.pending_matched_stop_sequence.take();
-                let carried = s.carried.take_message_delta();
-                emit_message_delta(
-                    Some(&fr),
-                    matched.as_deref(),
-                    None,
-                    carried.as_ref(),
-                    &mut events,
-                    edits,
-                );
+                emit_closing_delta(s, &fr, matched.as_deref(), None, &mut events, edits);
             }
             stream_carriage::withhold_start_members(&s.carried.take_late_start_members(), edits);
             emit_message_stop(s, &mut events);

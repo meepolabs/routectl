@@ -206,7 +206,7 @@ pub(super) const MAX_PRECONTENT_CHUNKS: usize = 8;
 pub(super) const MAX_PRECONTENT_CARRIAGE_CHUNKS: usize = 64;
 
 /// True when `chunk` carries client-visible generated content: non-empty
-/// text or reasoning text, typed reasoning blocks, tool-call requests, or
+/// text, refusal text or reasoning text, typed reasoning blocks, tool-call requests, or
 /// opaque SSE blocks. Content-free metadata -- a leading role delta,
 /// id/model/upstream_meta stamps, a usage-only tail, a bare finish_reason,
 /// or empty choices -- returns false: those are not the content-commit
@@ -229,6 +229,7 @@ pub(super) fn is_content_bearing(chunk: &ChatChunk) -> bool {
     chunk.choices.iter().any(|choice| {
         let delta = &choice.delta;
         delta.content.as_deref().is_some_and(|t| !t.is_empty())
+            || delta.refusal.as_deref().is_some_and(|t| !t.is_empty())
             || delta.reasoning.as_deref().is_some_and(|t| !t.is_empty())
             || !delta.reasoning_details.is_empty()
             || delta

@@ -536,3 +536,40 @@ fn the_pre_content_classifiers_ignore_only_the_refusal_mark() {
         );
     }
 }
+
+/// A chunk holding refusal text is neither an empty reasoning delta nor
+/// carriage, so the buffer can never collapse or budget it as one; the same
+/// chunk without the text is.
+#[test]
+fn a_chunk_holding_refusal_text_matches_no_buffer_predicate() {
+    use routectl_core::{ChatChunk, ChunkChoice, ChunkDelta, OpaqueSseEvent};
+
+    use crate::router::precontent::{is_carriage_only, is_empty_reasoning_only};
+
+    let chunk = |reasoning: Option<&str>, refusal: Option<&str>| ChatChunk {
+        choices: vec![ChunkChoice {
+            index: 0,
+            delta: ChunkDelta {
+                reasoning: reasoning.map(str::to_owned),
+                refusal: refusal.map(str::to_owned),
+                ..ChunkDelta::default()
+            },
+            finish_reason: None,
+            matched_stop_sequence: None,
+        }],
+        ..ChatChunk::default()
+    };
+    let carriage = |refusal: Option<&str>| ChatChunk {
+        opaque_events: vec![OpaqueSseEvent::KnownEventExtras {
+            event_type: "response.refusal.delta".into(),
+            upstream_index: Some(0),
+            members: serde_json::Map::new(),
+        }],
+        ..chunk(None, refusal)
+    };
+
+    assert!(is_empty_reasoning_only(&chunk(Some(""), None)));
+    assert!(!is_empty_reasoning_only(&chunk(Some(""), Some(REFUSAL))));
+    assert!(is_carriage_only(&carriage(None)));
+    assert!(!is_carriage_only(&carriage(Some(REFUSAL))));
+}

@@ -21,7 +21,7 @@ use super::stream_edits::{
 };
 use super::stream_opaque::replay_opaque_events;
 use super::{
-    AnthropicStreamState, OpenBlockKind, ToolBlockState, cache_fields_into,
+    AnthropicStreamState, OpenBlockKind, REFUSAL_STOP_REASON, ToolBlockState, cache_fields_into,
     openai_finish_to_anthropic_stop, random_msg_id,
 };
 
@@ -172,12 +172,11 @@ fn render_chunk_events(
             if chunk.usage.is_some() {
                 // Inline usage: emit combined delta + stop now.
                 close_lingering_opaque_blocks(state, &mut events);
-                let carried = state.carried.take_message_delta();
-                emit_message_delta(
-                    Some(fr),
+                emit_closing_delta(
+                    state,
+                    fr,
                     choice.matched_stop_sequence.as_deref(),
                     chunk.usage.as_ref(),
-                    carried.as_ref(),
                     &mut events,
                     edits,
                 );
@@ -213,12 +212,11 @@ fn render_chunk_events(
             // Finalize the buffered finish_reason now that we have usage.
             let matched = state.pending_matched_stop_sequence.take();
             close_lingering_opaque_blocks(state, &mut events);
-            let carried = state.carried.take_message_delta();
-            emit_message_delta(
-                Some(&fr),
+            emit_closing_delta(
+                state,
+                &fr,
                 matched.as_deref(),
                 Some(usage),
-                carried.as_ref(),
                 &mut events,
                 edits,
             );
@@ -320,6 +318,14 @@ fn emit_delta_events(
     {
         let idx = ensure_block(state, OpenBlockKind::Text, events);
         push_block_delta(events, idx, json!({"type": "text_delta", "text": text}));
+    }
+
+    if let Some(refusal) = delta.refusal.as_deref()
+        && !refusal.is_empty()
+    {
+        state.refused = true;
+        let idx = ensure_block(state, OpenBlockKind::Refusal, events);
+        push_block_delta(events, idx, json!({"type": "text_delta", "text": refusal}));
     }
 
     // Reasoning details -> thinking_delta / signature_delta /
@@ -544,7 +550,9 @@ fn ensure_block(
     state.next_index += 1;
     state.open = Some((idx, kind));
     let (mut block, block_type) = match kind {
-        OpenBlockKind::Text => (json!({"type": "text", "text": ""}), "text"),
+        OpenBlockKind::Text | OpenBlockKind::Refusal => {
+            (json!({"type": "text", "text": ""}), "text")
+        }
         OpenBlockKind::Thinking { .. } => (json!({"type": "thinking", "thinking": ""}), "thinking"),
         OpenBlockKind::ToolUse => (
             json!({"type": "tool_use", "id": "", "name": "", "input": {}}),
@@ -622,6 +630,33 @@ pub(super) fn push_block_delta(events: &mut Vec<SseEvent>, idx: usize, delta: Va
         }))
         .unwrap_or_default(),
     ));
+}
+
+/// Emit the `message_delta` that closes the message, with what the upstream
+/// carried for it. A message that showed refusal text stops with `refusal`
+/// and no stop sequence, whatever the finish was.
+pub(super) fn emit_closing_delta(
+    state: &mut AnthropicStreamState,
+    finish_reason: &str,
+    matched_stop_sequence: Option<&str>,
+    usage: Option<&UsageDelta>,
+    events: &mut Vec<SseEvent>,
+    edits: &mut ResponseEdits,
+) {
+    let (finish_reason, matched_stop_sequence) = if state.refused {
+        (REFUSAL_STOP_REASON, None)
+    } else {
+        (finish_reason, matched_stop_sequence)
+    };
+    let carried = state.carried.take_message_delta();
+    emit_message_delta(
+        Some(finish_reason),
+        matched_stop_sequence,
+        usage,
+        carried.as_ref(),
+        events,
+        edits,
+    );
 }
 
 pub(super) fn emit_message_delta(

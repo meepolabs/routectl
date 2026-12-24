@@ -5,7 +5,7 @@
 //! metadata already there, and is never serialized.
 
 use routectl_core::{
-    ChatChunk, MessageItemKey, OpaqueSseEvent, RequestObservation, RequestProvenance, UpstreamMeta,
+    ChatChunk, MessageItemKey, RequestObservation, RequestProvenance, UpstreamMeta,
 };
 use serde_json::{Value, json};
 
@@ -236,11 +236,8 @@ fn a_refusal_delta_is_emitted_only_for_a_responses_client() {
 fn refusal_deltas(chunks: &[ChatChunk]) -> Vec<&str> {
     chunks
         .iter()
-        .flat_map(|chunk| &chunk.opaque_events)
-        .filter_map(|event| match event {
-            OpaqueSseEvent::RefusalDelta { delta } => Some(delta.as_str()),
-            _ => None,
-        })
+        .flat_map(|chunk| &chunk.choices)
+        .filter_map(|choice| choice.delta.refusal.as_deref())
         .collect()
 }
 

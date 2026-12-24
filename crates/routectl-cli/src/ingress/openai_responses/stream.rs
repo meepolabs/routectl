@@ -300,6 +300,13 @@ fn emit_delta_events(
         emit_part_delta(PartKind::Text, text, state, events, edits);
     }
 
+    if let Some(refusal) = delta.refusal.as_deref()
+        && !refusal.is_empty()
+    {
+        release_claude_items(state, events);
+        emit_part_delta(PartKind::Refusal, refusal, state, events, edits);
+    }
+
     for d in &delta.reasoning_details {
         emit_reasoning_detail(d, state, events, edits);
     }
@@ -1078,10 +1085,6 @@ fn emit_opaque_event(
         OpaqueSseEvent::OutputItem { item } => emit_carried_item(item, state, events, edits),
         OpaqueSseEvent::KnownEventExtras { .. } | OpaqueSseEvent::UnknownEvent { .. } => {
             replay_carried(event, state, events, edits);
-        }
-        OpaqueSseEvent::RefusalDelta { delta } => {
-            release_claude_items(state, events);
-            emit_part_delta(PartKind::Refusal, delta, state, events, edits);
         }
         _ => tracing::debug!(
             "openai-responses ingress: skipping an opaque event with no Responses rendering"

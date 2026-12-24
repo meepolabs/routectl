@@ -81,6 +81,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   gains `InUse`, `NoRoomForCopy` and `NoRoomForBuild`, so an exhaustive `match` needs new arms.
   `QuerySpec::entry_accounts` and `routectl_router`'s `AccountIdentities::entry_accounts` are removed, because
   seat labels no longer follow the config.
+- **Breaking for Rust users: `routectl_core::ChunkDelta` gains `refusal`.** It holds streamed refusal text, as
+  `Message::refusal` does for a whole reply. Add it to any literal or pattern that names every field, or use
+  `..`. The router counts a chunk with non-empty refusal text as content, so such a stream is the answer and
+  does not fall back.
 - **"Served by fallback" counts only requests that succeeded.** The figure on the dashboard's Now tab, and
   `fallback_served` in `/status/query`, used to count every request recorded at a later entry of its chain,
   including those that failed, were cancelled or whose client left. They now count a request only when a
@@ -339,6 +343,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   streamed reply. The blocks used to be joined into one without citations when the reply held only text. An
   empty text block that carries nothing is left out, also as in a streamed reply. OpenAI Chat and Responses
   clients still get plain text.
+- **A whole refusal from an OpenAI-compatible provider reaches a Messages client.** The provider's
+  `message.refusal` text is now a text block of its own, after the answer's text and before any tool call, and
+  `stop_reason` is `refusal` with a null `stop_sequence`, also when the provider reported a length limit, a
+  stop sequence or a tool call. The text used to be missing. Streamed refusals from these providers are not
+  delivered yet.
 
 ## [0.10.0] - 2026-12-17
 

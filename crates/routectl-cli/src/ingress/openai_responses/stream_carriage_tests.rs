@@ -576,7 +576,13 @@ fn every_rendered_event() -> Vec<SseEvent> {
         reasoning(ReasoningDetailKind::Summary),
         reasoning(ReasoningDetailKind::Text),
         text("ok", Vec::new()),
-        carrier(vec![OpaqueSseEvent::RefusalDelta { delta: "no".into() }]),
+        chunk(
+            ChunkDelta {
+                refusal: Some("no".into()),
+                ..Default::default()
+            },
+            Vec::new(),
+        ),
         call,
         closing,
     ]);

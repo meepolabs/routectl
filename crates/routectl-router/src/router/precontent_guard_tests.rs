@@ -168,6 +168,7 @@ fn is_bare_empty_reasoning(chunk: &ChatChunk) -> bool {
             ChunkDelta {
                 role: None,
                 content: None,
+                refusal: None,
                 reasoning: Some(r),
                 reasoning_details,
                 tool_calls: None,

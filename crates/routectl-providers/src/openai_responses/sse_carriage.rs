@@ -12,7 +12,7 @@
 //! its own indexes, and this is how it ties an upstream `output_index` to
 //! the item it synthesized for it.
 //!
-//! Refusal text is carried here too, as `OpaqueSseEvent::RefusalDelta`: an
+//! Refusal text is settled here too, into the chunk's `delta.refusal`: an
 //! upstream may send it as deltas, on `refusal.done`, on the finished item
 //! or only in the terminal body, and each part's text is emitted once. Text
 //! that disagrees with what its part already said is emitted after it. Text
@@ -768,9 +768,7 @@ impl ResponsesStreamState {
         self.last_refusal_item = Some(key.clone());
         let part = Some((key.clone(), index));
         let mut chunk = self.carrier_chunk(text_part_meta(item_id, part).unwrap_or_default());
-        chunk
-            .opaque_events
-            .push(OpaqueSseEvent::RefusalDelta { delta });
+        chunk.choices[0].delta.refusal = Some(delta);
         chunk
     }
 

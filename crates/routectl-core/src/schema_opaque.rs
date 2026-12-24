@@ -3,7 +3,7 @@
 //! ingress of the same dialect can re-emit them; every other ingress
 //! ignores them. Skip-serialized; never on the wire.
 //!
-//! Four envelope families ride here:
+//! Three envelope families ride here:
 //! - Anthropic-API `content_block` start / delta / stop events for an
 //!   unknown block or delta type, as raw upstream bytes, so the Anthropic
 //!   ingress re-emits them byte-for-byte.
@@ -16,9 +16,6 @@
 //!   as parsed JSON on the chunk for that event, so the ingress of the
 //!   same dialect re-emits it in order and may re-stamp the members it
 //!   manages (indexes, sequence numbers) before doing so.
-//! - Refusal text of an OpenAI Responses message item, which the canonical
-//!   delta has no slot for, so the Responses ingress streams it as a
-//!   `refusal` part of the message item it renders.
 //!
 //! Mirrors the `#[non_exhaustive]` precedent at
 //! `crate::schema::RoutectlInternal` so future variants ship without
@@ -77,13 +74,6 @@ pub enum OpaqueSseEvent {
     OutputItem {
         /// The item JSON as the upstream finalized it.
         item: serde_json::Value,
-    },
-    /// Refusal text of an OpenAI Responses message item, to append to that
-    /// item's refusal part. The chunk's `ResponsesEnvelope` names the item
-    /// and the part. It belongs to the chunk's only choice.
-    RefusalDelta {
-        /// The refusal text this chunk adds.
-        delta: String,
     },
     /// A top-level stream event of a type the egress does not model,
     /// carried whole.

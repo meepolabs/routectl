@@ -7,7 +7,7 @@ use routectl_core::{
 
 use crate::ingress::ResponseEdits;
 
-use super::{cache_fields_into, openai_finish_to_anthropic_stop};
+use super::{REFUSAL_STOP_REASON, cache_fields_into, openai_finish_to_anthropic_stop};
 
 // ---------------------------------------------------------------------------
 // Response rendering
@@ -38,9 +38,13 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
     // mapping (which collapses canonical `"stop"` to `end_turn`). The
     // matched_stop_sequence is populated by Anthropic-shape egresses
     // from the wire `stop_sequence` field, and by the openai-compat
-    // egress via a suffix-match / single-stop heuristic.
+    // egress via a suffix-match / single-stop heuristic. A reply that
+    // shows refusal text stops with `refusal`, whatever the finish was.
     let first_choice = resp.choices.first();
     let (stop_reason, stop_sequence_value) = match first_choice {
+        Some(c) if refusal_text(&c.message).is_some() => {
+            (Some(REFUSAL_STOP_REASON.to_string()), Value::Null)
+        }
         Some(c) if c.matched_stop_sequence.is_some() => (
             Some("stop_sequence".to_string()),
             c.matched_stop_sequence
@@ -131,6 +135,7 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
 /// `Message`. Order: thinking blocks (in detail-index order), then the
 /// message content (text, or typed parts in their own order), then a
 /// tool_use block for each tool_call the parts do not already hold.
+/// Refusal text is a text block of its own right before the first tool_use.
 /// Text goes before the calls because the Anthropic-family egresses drop
 /// text that follows the last tool_use when the client sends the turn back.
 /// `carries_unknowns`, set for a reply parsed from a Messages body, adds each
@@ -231,6 +236,12 @@ fn build_content_array(
         _ => {}
     }
 
+    if let Some(refusal) = refusal_text(msg) {
+        let first_call = blocks.iter().position(|block| block["type"] == "tool_use");
+        let block = json!({"type": "text", "text": refusal});
+        blocks.insert(first_call.unwrap_or(blocks.len()), block);
+    }
+
     // Pre-scan `msg.content` for ToolUse parts and collect their ids.
     // Some egresses populate BOTH the OpenAI-shape `msg.tool_calls`
     // AND the typed `ContentPart::ToolUse` part for the same upstream
@@ -308,6 +319,11 @@ fn build_content_array(
     }
 
     blocks
+}
+
+/// The refusal text `msg` holds; an empty one is not a refusal.
+fn refusal_text(msg: &Message) -> Option<&str> {
+    msg.refusal.as_deref().filter(|text| !text.is_empty())
 }
 
 /// Whether `part` is a text part with no text, citations or members.

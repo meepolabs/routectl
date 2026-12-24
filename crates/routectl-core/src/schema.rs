@@ -1468,6 +1468,11 @@ pub struct ChunkDelta {
     /// Incremental text content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    /// Incremental refusal text, the streamed counterpart of
+    /// [`Message::refusal`]. Text a client is shown, not the evidence signal:
+    /// that is `UpstreamMeta::refused`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
     /// Upstream `reasoning_content` is coalesced here by the SSE chunk
     /// preprocessor; see `coalesce_reasoning_content` in openai_compat/sse.rs.
     #[serde(default, skip_serializing_if = "Option::is_none")]

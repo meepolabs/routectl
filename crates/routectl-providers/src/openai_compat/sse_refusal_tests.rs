@@ -49,6 +49,16 @@ fn a_delta_refusal_with_text_marks_its_choice_on_both_paths() {
             json!({"content": "x", "refusal": ""}),
             false,
         ),
+        (
+            "numeric refusal",
+            json!({"content": "x", "refusal": 7}),
+            false,
+        ),
+        (
+            "object refusal",
+            json!({"content": "x", "refusal": {"text": "can't help"}}),
+            false,
+        ),
         ("no refusal member", json!({"content": "x"}), false),
         ("role only", json!({"role": "assistant"}), false),
     ];

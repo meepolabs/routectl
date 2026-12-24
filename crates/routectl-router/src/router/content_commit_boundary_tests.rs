@@ -739,6 +739,13 @@ fn is_content_bearing_classifies_every_variant() {
         })),
         "plain reasoning text",
     );
+    assert!(
+        is_content_bearing(&delta_chunk(ChunkDelta {
+            refusal: Some("no".into()),
+            ..Default::default()
+        })),
+        "refusal text",
+    );
 
     // Content-free: metadata, terminal-only, and empty-value chunks.
     assert!(!is_content_bearing(&role_chunk("x")), "role-only");
@@ -789,6 +796,13 @@ fn is_content_bearing_classifies_every_variant() {
             ..Default::default()
         })),
         "empty reasoning string",
+    );
+    assert!(
+        !is_content_bearing(&delta_chunk(ChunkDelta {
+            refusal: Some(String::new()),
+            ..Default::default()
+        })),
+        "empty refusal string",
     );
     assert!(
         !is_content_bearing(&delta_chunk(ChunkDelta {
