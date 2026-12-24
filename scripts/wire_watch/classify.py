@@ -63,8 +63,9 @@ What a result keeps besides its outcome:
               the reader refused
   check_incomplete
               whether a wire check ended `incomplete` with a positive count
-              (a cut, cancelled or over-limit reply); None when that is not
-              known: the ledger decided the cell, or its evidence was refused
+              (for example a cut or cancelled reply, or a stream over the
+              size limit); None when that is not known: the ledger decided
+              the cell, or its evidence was refused
   rig_rc      client_result.json's capture rig exit, kept the same way;
               shown only: a non-zero rig_rc (the rig refused the fixture
               its shape check produced) changes no outcome

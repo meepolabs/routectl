@@ -38,8 +38,8 @@ one side sent with what the other received; it ends incomplete when there was no
 example because a reply was cut or cancelled. A session that failed, or that had such a check, is not covered,
 even when it showed a problem. A successful exit does not prove that every reply was complete.
 
-The table below was published under an earlier rule, which did not look at incomplete checks beside a finding: a
-FINDING cell with such a check could count as covered.
+The table below was published under an earlier rule, which looked only at the result: a FINDING cell whose harness
+did not exit successfully, or that had an incomplete check, could count as covered.
 
 A harness is TESTED when it ran in the release run at a named version, as the [support policy](SUPPORT.md)
 defines it; the verdicts say how much of each provider route the run covered for it, and why a row fell short is
