@@ -15,7 +15,8 @@
 //! (e.g. `web_search`, `computer_use`); `Other` holds only tool kinds
 //! routectl does not model, so a caller-executed function in any wire form
 //! (an OpenAI Chat function included) is a `ToolDef::Custom` and mints no
-//! tool-type key. The `structured_output` key is
+//! tool-type key. A Chat freeform tool rides `Other` but is caller-executed
+//! too, so it mints none either. The `structured_output` key is
 //! NOT tool-type-derived -- it is request-derived from three sources:
 //!
 //! - `provider_extras["output_config"]["format"]` set to a non-null
@@ -38,6 +39,7 @@
 use routectl_core::capability::COMPUTER_USE;
 pub use routectl_core::capability::FORCED_TOOL_CHOICE;
 use routectl_core::capability::STRUCTURED_OUTPUT as STRUCTURED_OUTPUT_KEY;
+use routectl_core::tool_def::is_chat_freeform_tool;
 use routectl_core::{ContentPart, Message, MessageContent, Role, ToolDef};
 use serde_json::Value;
 
@@ -48,8 +50,8 @@ use serde_json::Value;
 /// `web_search` and `computer_20250124` keys as `computer_use`. Returns a
 /// deduped list in first-seen order.
 ///
-/// Skips `ToolDef::Custom`, `Other` entries without a string `type`, and
-/// a `type` with any `.`-separated segment in the envelope-field or the
+/// Skips `ToolDef::Custom`, a Chat freeform tool, `Other` entries without a
+/// string `type`, and a `type` with any `.`-separated segment in the envelope-field or the
 /// beta-flag namespace for tool-type derivation. Additionally appends the request-derived
 /// `structured_output` key (after any tool-type keys) when the request
 /// needs constrained decoding -- see the module docs for the three
@@ -66,6 +68,7 @@ pub fn derive_feature_keys(
     for tool in tools {
         match tool {
             ToolDef::Custom(_) => continue,
+            ToolDef::Other(v) if is_chat_freeform_tool(v) => continue,
             ToolDef::Other(v) => {
                 let Some(type_str) = v.get("type").and_then(|t| t.as_str()) else {
                     continue;
@@ -645,6 +648,25 @@ mod tests {
             ToolDef::Other(json!({"type": "web_search_20250305", "name": "search"})),
         ];
         assert_eq!(derive_feature_keys(&tools, None, None), vec!["web_search"]);
+    }
+
+    #[test]
+    fn a_chat_freeform_tool_mints_no_key_and_a_flat_custom_kind_still_does() {
+        let nested = ToolDef::Other(json!({"type": "custom", "custom": {"name": "free"}}));
+        let flat = ToolDef::Other(json!({"type": "custom", "name": "free"}));
+
+        assert!(derive_feature_keys(&[nested], None, None).is_empty());
+        assert_eq!(derive_feature_keys(&[flat], None, None), vec!["custom"]);
+
+        let strict = |mut tool: Value| {
+            tool["strict"] = json!(true);
+            derive_feature_keys(&[ToolDef::Other(tool)], None, None)
+        };
+        assert!(strict(json!({"type": "custom", "custom": {"name": "free"}})).is_empty());
+        assert_eq!(
+            strict(json!({"type": "custom", "name": "free"})),
+            vec!["custom", "structured_output"]
+        );
     }
 
     #[test]

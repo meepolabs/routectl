@@ -256,6 +256,16 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   (`forwarded-bearer-missing`) ends instead: it is never retried on
   another target.
 
+- **A past Chat freeform call reaches only a Chat upstream.** An assistant
+  turn's `{type: "custom", custom: {name, input}}` entry in `tool_calls`
+  rides to openai-compat as written. Every other egress refuses the request
+  (`unrepresentable`, `refuse_past_freeform_calls` in
+  `crates/routectl-providers/src/tool_calls.rs`), declared tool or not: no
+  capture shows a Responses upstream accepting a `custom_tool_call` whose
+  tool is not declared, and the other wires have no slot for its raw input.
+  An entry typed `custom` with neither a `custom` body nor a named
+  `function` is refused too.
+
 - **A canonical field that duplicates a wire field creates a both-present
   case, and a translation arm written as "already handled elsewhere"
   deletes content when the elsewhere did not run.** `messages[]` accepts a

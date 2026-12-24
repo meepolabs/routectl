@@ -10,13 +10,15 @@
 //! the OpenAI Responses hosted tools: the hosted-MCP tool (`type: "mcp"`),
 //! whose credentials must not reach an Anthropic-shaped upstream, and the
 //! hosted web search tool (`type: "web_search"` and its preview and dated
-//! forms), whose type an Anthropic-format upstream rejects; a
-//! `tool_choice` naming one is withheld with it.
+//! forms), whose type an Anthropic-format upstream rejects. The OpenAI Chat
+//! freeform tool, which has no JSON schema and no Anthropic equivalent, is
+//! withheld the same way. A `tool_choice` naming one is withheld with it.
 //! `translate_tool_choice` maps OpenAI / Anthropic tool_choice shapes
 //! onto the Anthropic `{type:auto|any|tool}` form.
 
 use serde_json::{Value, json};
 
+use routectl_core::tool_def::is_chat_freeform_tool;
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
 use routectl_core::{CustomTool, ToolDef, TranslationKey};
 
@@ -66,7 +68,7 @@ const RESPONSES_HOSTED_WEB_SEARCH_TYPES: &[&str] = &[
     "web_search_preview_2025_03_11",
 ];
 
-/// A Responses hosted tool an Anthropic-shaped body withholds.
+/// A foreign tool an Anthropic-shaped body withholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HostedTool {
     /// Carries the caller's remote-server credentials; no Anthropic
@@ -74,6 +76,8 @@ enum HostedTool {
     Mcp,
     /// An Anthropic-format upstream refuses the whole request on its type.
     WebSearch,
+    /// The Chat freeform tool: free text input, no Anthropic equivalent.
+    ChatFreeform,
 }
 
 fn hosted_tool_of_type(tool_type: &str) -> Option<HostedTool> {
@@ -90,12 +94,18 @@ fn type_tag(v: &Value) -> Option<&str> {
     v.as_object()?.get("type")?.as_str()
 }
 
-fn responses_hosted_tool(td: &ToolDef) -> Option<(HostedTool, &str)> {
+/// The withheld tool `v`, a tool or a `tool_choice` naming one, stands for.
+fn withheld_kind(v: &Value) -> Option<(HostedTool, &str)> {
+    let tool_type = type_tag(v)?;
+    if is_chat_freeform_tool(v) {
+        return Some((HostedTool::ChatFreeform, tool_type));
+    }
+    hosted_tool_of_type(tool_type).map(|kind| (kind, tool_type))
+}
+
+fn withheld_tool(td: &ToolDef) -> Option<(HostedTool, &str)> {
     match td {
-        ToolDef::Other(v) => {
-            let tool_type = type_tag(v)?;
-            hosted_tool_of_type(tool_type).map(|kind| (kind, tool_type))
-        }
+        ToolDef::Other(v) => withheld_kind(v),
         ToolDef::Custom(_) => None,
     }
 }
@@ -113,8 +123,8 @@ impl WithheldCount {
     }
 }
 
-/// Per-request record of the Responses hosted tools withheld from an
-/// Anthropic-shaped body: the tools themselves and a `tool_choice` naming
+/// Per-request record of the Responses hosted and Chat freeform tools
+/// withheld from an Anthropic-shaped body: the tools themselves and a `tool_choice` naming
 /// one. Recorded by [`translate_tools`] and
 /// [`translate_tool_choice_withholding_hosted_tools`]; [`Self::warn`] emits
 /// the request's WARNs, and only the caller that owns the request's
@@ -124,6 +134,7 @@ impl WithheldCount {
 pub struct HostedToolWithholdTally {
     mcp: WithheldCount,
     web_search: WithheldCount,
+    chat_freeform: WithheldCount,
     web_search_types: Vec<TranslationKey>,
 }
 
@@ -134,6 +145,10 @@ impl HostedToolWithholdTally {
 
     pub const fn web_search_withheld(&self) -> bool {
         self.web_search.any()
+    }
+
+    pub const fn chat_freeform_withheld(&self) -> bool {
+        self.chat_freeform.any()
     }
 
     /// The capability key of each withheld web search type, first-seen order.
@@ -152,6 +167,7 @@ impl HostedToolWithholdTally {
                 }
                 &mut self.web_search
             }
+            HostedTool::ChatFreeform => &mut self.chat_freeform,
         };
         match site {
             Site::Tool => count.tools += 1,
@@ -182,6 +198,15 @@ impl HostedToolWithholdTally {
                  Anthropic Messages format has no tool of that type); the turn runs without it",
             );
         }
+        if self.chat_freeform.any() {
+            tracing::warn!(
+                provider = provider_id,
+                count = self.chat_freeform.tools,
+                tool_choice_withheld = self.chat_freeform.tool_choice,
+                "anthropic-shaped egress: Chat freeform tool withheld (no Anthropic equivalent); \
+                 the turn runs without it",
+            );
+        }
     }
 }
 
@@ -197,7 +222,8 @@ enum Site {
 /// builtins: a hosted-MCP tool carries the caller's remote-server
 /// credentials (`authorization`, `headers`) and has no Anthropic equivalent,
 /// and an Anthropic-format upstream rejects the whole request on the
-/// undated hosted web search type.
+/// undated hosted web search type. A Chat freeform tool is withheld because
+/// it has no Anthropic equivalent.
 pub(super) fn translate_tools(
     tools: &[ToolDef],
     tally: &mut HostedToolWithholdTally,
@@ -206,7 +232,7 @@ pub(super) fn translate_tools(
 ) -> Vec<AnthropicTool> {
     let mut out = Vec::with_capacity(tools.len());
     for (index, td) in tools.iter().enumerate() {
-        match responses_hosted_tool(td) {
+        match withheld_tool(td) {
             Some((kind, tool_type)) => {
                 tally.record(kind, tool_type, Site::Tool);
                 super::wire_edits::declare(
@@ -224,7 +250,7 @@ pub(super) fn translate_tools(
 
 /// The builtin tools an Anthropic-shaped body carries for `tools`, in request
 /// order: every [`translate_tools`] entry that is not a typed custom tool,
-/// with the Responses hosted tools withheld into `tally` exactly as that
+/// with the Responses hosted and Chat freeform tools withheld into `tally` exactly as that
 /// translation withholds them.
 #[cfg(feature = "bedrock")]
 pub fn translate_builtin_tools(
@@ -238,7 +264,8 @@ pub fn translate_builtin_tools(
         .collect()
 }
 
-/// [`translate_tool_choice`], except that a Responses hosted-tool choice
+/// [`translate_tool_choice`], except that a Chat freeform-tool choice
+/// (`{"type":"custom","custom":{"name":..}}`) or a Responses hosted-tool choice
 /// (`{"type":"mcp","server_label":..,"name":..}`, `{"type":"web_search_preview"}`
 /// and the other hosted web search types) names a tool [`translate_tools`]
 /// withheld. Forwarding it would force a tool the upstream never received
@@ -252,10 +279,7 @@ pub(super) fn translate_tool_choice_withholding_hosted_tools(
     tally: &mut HostedToolWithholdTally,
     tap: Option<&WireTap>,
 ) -> Option<Value> {
-    let hosted = tc
-        .and_then(type_tag)
-        .and_then(|tool_type| hosted_tool_of_type(tool_type).map(|kind| (kind, tool_type)));
-    let Some((kind, tool_type)) = hosted else {
+    let Some((kind, tool_type)) = tc.and_then(withheld_kind) else {
         return translate_tool_choice(tc, has_tools);
     };
     tally.record(kind, tool_type, Site::ToolChoice);

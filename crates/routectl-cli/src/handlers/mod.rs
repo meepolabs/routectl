@@ -25,6 +25,9 @@ pub mod usage_capture;
 #[path = "parallel_call_history_e2e_tests.rs"]
 mod parallel_call_history_e2e_tests;
 #[cfg(test)]
+#[path = "past_freeform_call_e2e_tests.rs"]
+mod past_freeform_call_e2e_tests;
+#[cfg(test)]
 #[path = "reply_content_e2e_tests.rs"]
 mod reply_content_e2e_tests;
 #[cfg(test)]

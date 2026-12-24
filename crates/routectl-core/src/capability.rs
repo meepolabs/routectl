@@ -400,7 +400,8 @@ fn is_field_namespace_key(raw: &str) -> bool {
 /// json (`json_schema` / `json_object`), an `output_config.format` set to a
 /// non-null value in `provider_extras`, or any strict tool
 /// (`ToolDef::Custom` with `strict == Some(true)`, or `ToolDef::Other`
-/// carrying `"strict": true`). A `{"type":"text"}` directive, a non-object,
+/// carrying `"strict": true`, a Chat freeform tool aside: it has no such
+/// member). A `{"type":"text"}` directive, a non-object,
 /// or an absent value is not a structured-output request.
 #[must_use]
 pub fn requests_structured_output(
@@ -424,7 +425,8 @@ pub fn requests_structured_output(
         || tools.iter().any(|tool| match tool {
             crate::ToolDef::Custom(c) => c.strict == Some(true),
             crate::ToolDef::Other(v) => {
-                v.get("strict").and_then(serde_json::Value::as_bool) == Some(true)
+                !crate::tool_def::is_chat_freeform_tool(v)
+                    && v.get("strict").and_then(serde_json::Value::as_bool) == Some(true)
             }
         })
 }

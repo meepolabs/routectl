@@ -277,14 +277,18 @@ pub(crate) mod tool_id;
 // blocks for another wire.
 pub(crate) mod tool_result_blocks;
 
-// Shared parse step for OpenAI-shape `Message.tool_calls` entries. The
+// Shared reading of OpenAI-shape `Message.tool_calls` entries. The
 // bedrock-converse and openai-responses egresses re-emit those calls as
 // their native tool-use items so a following tool_result turn is not
-// orphaned upstream; both consume this helper. Gated on those two
-// features so a lean build (openai-compat + anthropic-api only) doesn't
-// carry dead code -- the anthropic-api egress keeps its own inline parse
-// to stay byte-identical on the empty-id path.
-#[cfg(any(feature = "bedrock", feature = "openai-responses"))]
+// orphaned upstream; both consume its parse step, while the anthropic-api
+// and gemini egresses keep their own. All four refuse a past freeform call
+// through it; the openai-compat egress sends one as written.
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "bedrock",
+    feature = "gemini",
+    feature = "openai-responses"
+))]
 pub(crate) mod tool_calls;
 
 // Shared filter that drops the Claude Code billing/attribution system

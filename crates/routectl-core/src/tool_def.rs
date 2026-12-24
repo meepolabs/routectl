@@ -18,12 +18,16 @@
 //! - `ToolDef::Other(Value)` -- a tool kind routectl does not model:
 //!   Anthropic built-in tools (`bash_*`, `code_execution_*`,
 //!   `web_search_*`), server-side and hosted tools, namespace containers,
-//!   the Responses freeform `custom` tool, and future shapes, kept
+//!   the Responses freeform `custom` tool, the OpenAI Chat freeform tool
+//!   (`{type: "custom", custom: {name, ...}}`), and future shapes, kept
 //!   verbatim. The Anthropic and Bedrock-Invoke egresses re-emit this Value
-//!   as-is; OpenAI-compat egress drops with a `tracing::warn!`.
+//!   as-is; OpenAI-compat egress drops with a `tracing::warn!`. The Chat
+//!   freeform tool ([`is_chat_freeform_tool`]) is the reverse: only the
+//!   OpenAI-compat egress sends it, and every other egress leaves it out.
 //!
 //! Discrimination on the wire: the `type` field decides. Absent or
-//! `"custom"` -> `Custom`. `"function"` with a nested `function` object
+//! `"custom"` -> `Custom`, except that a Chat freeform tool -> `Other`.
+//! `"function"` with a nested `function` object
 //! carrying a string `name` -> `Custom`. Anything else -> `Other`, value
 //! unchanged. This avoids `name`-based heuristics that would falsely absorb
 //! builtin tools (which also carry `name`) into the typed variant. A legacy
@@ -31,8 +35,10 @@
 //! top-level `name`) is lifted into `Custom` rather than failing on the
 //! missing `name`.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::cache_control::CacheControl;
 use crate::member_slots::take_members_outside;
@@ -54,8 +60,9 @@ pub enum ToolDef {
     /// function.
     /// Preserved verbatim through Anthropic / Bedrock-Invoke egresses
     /// (except the OpenAI Responses hosted-MCP and hosted web search
-    /// tools, which they withhold);
-    /// OpenAI-compat egresses drop with a warn.
+    /// tools and the Chat freeform tool, which they withhold);
+    /// OpenAI-compat egresses drop with a warn, except the Chat freeform
+    /// tool of a request in their own dialect.
     Other(Value),
 }
 
@@ -292,6 +299,53 @@ pub fn responses_namespace_members(v: &Value) -> Option<(&str, impl Iterator<Ite
     Some((namespace, walk))
 }
 
+/// Whether `v` is an OpenAI Chat freeform tool: `type` is `"custom"`,
+/// `custom` is an object with a string `name`, and there is no top-level
+/// `name`, which an Anthropic custom tool and the flat Responses freeform
+/// tool both carry. A Chat `tool_choice` naming such a tool has the same
+/// shape.
+pub fn is_chat_freeform_tool(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else {
+        return false;
+    };
+    obj.get("type").and_then(Value::as_str) == Some("custom")
+        && !obj.contains_key("name")
+        && obj
+            .get("custom")
+            .and_then(Value::as_object)
+            .and_then(|custom| custom.get("name"))
+            .is_some_and(Value::is_string)
+}
+
+/// `req.tool_choice` as an egress that withholds Chat freeform tools reads
+/// it: a choice naming one, however spelled, becomes the Chat freeform
+/// choice, so it is withheld with the tool. A name another declared tool
+/// also carries is left as written.
+pub fn freeform_choice(req: &crate::ChatRequest) -> Option<Cow<'_, Value>> {
+    let choice = req.tool_choice.as_ref()?;
+    let tools = req.tools.as_deref().unwrap_or_default();
+    let is_name_of = |name: &str, freeform: bool| {
+        tools.iter().any(|tool| match tool {
+            ToolDef::Custom(c) => !freeform && c.name == name,
+            ToolDef::Other(v) => {
+                let at = if freeform { "/custom/name" } else { "/name" };
+                is_chat_freeform_tool(v) == freeform
+                    && v.pointer(at).and_then(Value::as_str) == Some(name)
+            }
+        })
+    };
+    let kind = choice.get("type").and_then(Value::as_str);
+    let withheld = ["", "/function/name", "/custom/name", "/tool/name", "/name"]
+        .iter()
+        .filter_map(|at| choice.pointer(at).and_then(Value::as_str))
+        .filter(|_| matches!(kind, None | Some("function" | "tool" | "custom")))
+        .filter(|name| !choice.is_string() || !matches!(*name, "auto" | "required" | "none"))
+        .find(|name| is_name_of(name, true) && !is_name_of(name, false));
+    Some(withheld.map_or(Cow::Borrowed(choice), |name| {
+        Cow::Owned(json!({"type": "custom", "custom": {"name": name}}))
+    }))
+}
+
 impl ToolDef {
     /// Cache_control if the tool def carries one. The validator uses this
     /// to count breakpoints. Owned because for the `Other` variant the
@@ -345,6 +399,7 @@ impl<'de> Deserialize<'de> for ToolDef {
             .and_then(|o| o.get("type"))
             .and_then(|t| t.as_str());
         match type_field {
+            Some("custom") if is_chat_freeform_tool(&value) => Ok(Self::Other(value)),
             // Absent or "custom" -> typed Custom variant, deserialized from
             // the same Value (rather than re-serialized). Members it does
             // not model are moved into `extras` first; a legacy `function`
@@ -731,14 +786,61 @@ mod tests {
     }
 
     #[test]
-    fn chat_freeform_custom_tool_takes_the_custom_arm_unchanged() {
-        // A Chat freeform tool has no top-level name, so the custom arm
-        // still refuses it; the function lift never sees `type: "custom"`.
-        let v = json!({"type": "custom", "custom": {"name": "free"}});
+    fn chat_freeform_custom_tool_stays_other_with_the_value_unchanged() {
+        for v in [
+            json!({"type": "custom", "custom": {"name": "free"}}),
+            json!({"type": "custom", "x_outer": 1, "custom": {"name": "free", "description": "d",
+                   "format": {"type": "grammar", "grammar": {"syntax": "regex",
+                              "definition": "caf\u{e9}+"}}, "x_inner": [null]}}),
+        ] {
+            // Act
+            let td: ToolDef = serde_json::from_value(v.clone()).unwrap();
 
-        let err = serde_json::from_value::<ToolDef>(v).unwrap_err();
+            // Assert
+            assert!(matches!(&td, ToolDef::Other(o) if *o == v), "{v}: {td:?}");
+        }
+    }
 
-        assert!(err.to_string().contains("missing field `name`"), "{err}");
+    #[test]
+    fn malformed_chat_freeform_tools_are_still_refused_for_the_missing_name() {
+        for v in [
+            json!({"type": "custom"}),
+            json!({"type": "custom", "custom": null}),
+            json!({"type": "custom", "custom": "free"}),
+            json!({"type": "custom", "custom": [{"name": "free"}]}),
+            json!({"type": "custom", "custom": {"description": "nameless"}}),
+            json!({"type": "custom", "custom": {"name": 7}}),
+            json!({"type": "custom", "custom": {"name": null}}),
+            json!({"type": "custom", "function": {"name": "f"}}),
+            json!({"custom": {"name": "untyped"}}),
+        ] {
+            // Act
+            let err = serde_json::from_value::<ToolDef>(v.clone()).unwrap_err();
+
+            // Assert
+            assert!(
+                err.to_string().contains("missing field `name`"),
+                "{v}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_top_level_name_beside_a_custom_object_keeps_the_custom_arm() {
+        // Act
+        let c = chat_custom(json!({"type": "custom", "name": "top", "custom": {"name": "inner"}}));
+        let null_name = serde_json::from_value::<ToolDef>(
+            json!({"type": "custom", "name": null, "custom": {"name": "inner"}}),
+        );
+
+        // Assert
+        assert_eq!(c.name, "top");
+        assert_eq!(
+            Value::Object(c.extras),
+            json!({"custom": {"name": "inner"}})
+        );
+        let err = null_name.unwrap_err();
+        assert!(err.to_string().contains("invalid type: null"), "{err}");
     }
 
     #[test]

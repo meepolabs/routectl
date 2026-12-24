@@ -836,17 +836,20 @@ fn check_dropped_anthropic_fields(id: &str, req: &ChatRequest) -> CanonicalField
         }
     }
     if let Some(tools) = &req.tools {
-        // A `ToolDef::Other` is dropped, warned and counted by
-        // wire_lift::tools::lift; no second warn here.
-        for t in tools {
-            if let ToolDef::Custom(c) = t
-                && c.cache_control.is_some()
-            {
+        // A `ToolDef::Other` this wire has no shape for is dropped, warned and
+        // counted by wire_lift::tools::lift; no second warn here.
+        for (index, t) in tools.iter().enumerate() {
+            if super::wire_lift::removes_cache_marker(req, t) {
                 // TRANSLATION-DROP: lane=openai-compat class=cache_control_unsupported test=a_tool_cache_control_is_absent_from_the_openai_compat_wire_and_counted
                 tally.cache_control = true;
+                let (name, tool_index) = match t {
+                    ToolDef::Custom(c) => (Some(sanitize_for_log(&c.name)), None),
+                    ToolDef::Other(_) => (None, Some(index)),
+                };
                 debug!(
                     provider = id,
-                    tool = %sanitize_for_log(&c.name),
+                    tool = name.map(tracing::field::display),
+                    tool_index,
                     "openai-compat egress: tool cache_control dropped (Anthropic-only)",
                 );
             }

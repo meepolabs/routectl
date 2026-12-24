@@ -47,6 +47,8 @@ mod tool_result;
 mod tool_use;
 mod tools;
 
+pub use tools::removes_cache_marker;
+
 pub(super) use content::passes_known_tag_through;
 
 use serde_json::Map;

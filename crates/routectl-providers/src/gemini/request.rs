@@ -179,6 +179,9 @@ pub fn translate(provider_id: &str, req: &ChatRequest) -> Result<GenerateContent
 /// withhold is reported there too, for the same reason.
 pub(super) fn provider_body(provider_id: &str, req: &ChatRequest) -> Result<Value> {
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
+    // The empty tally counts the refused request toward the lane's volume.
+    crate::tool_calls::refuse_past_freeform_calls(provider_id, &req.messages)
+        .inspect_err(|_| GeminiDropTally::default().flush(provider_id))?;
     let client_extras = client_extras_for(
         req,
         Dialect::Gemini,

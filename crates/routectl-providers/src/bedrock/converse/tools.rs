@@ -21,6 +21,7 @@ use routectl_core::{
     cache_control::CacheControl, sanitize_for_log,
 };
 
+use routectl_core::tool_def::freeform_choice;
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, forwards_unknowns};
 
 use crate::anthropic_api::request::{HostedToolWithholdTally, translate_builtin_tools};
@@ -114,7 +115,7 @@ pub(super) fn build_tool_config(
     // and the population that reaches those returns is precisely the
     // malformed-tool_choice-without-tools case. Counting only the with-tools half
     // made drop_rate() read low for the requests most likely to be broken.
-    let tool_choice = translate_tool_choice(id, req.tool_choice.as_ref());
+    let tool_choice = translate_tool_choice(id, freeform_choice(req).as_deref());
 
     if tools.is_empty() {
         if bag_carries_builtins && offers_bag_tools(req) {
@@ -299,7 +300,8 @@ pub(super) fn bag_carries_builtins(cfg: &BedrockConfig, req: &ChatRequest) -> bo
 ///
 /// Only when [`bag_carries_builtins`]; otherwise [`build_tool_config`]
 /// drops them. A `"none"` tool_choice ships no tools here either, as it
-/// ships no `toolConfig`. The Responses hosted tools are withheld as on the
+/// ships no `toolConfig`. The Responses hosted tools and the Chat freeform
+/// tool are withheld as on the
 /// Anthropic-shaped bodies and counted on this lane.
 pub(super) fn insert_builtin_tools(
     cfg: &BedrockConfig,
@@ -335,10 +337,11 @@ pub(super) fn insert_builtin_tools(
 /// The field-bag key the Anthropic-defined tools ride under.
 pub(super) const BAG_TOOLS_KEY: &str = "tools";
 
-/// Count and report this request's withheld Responses hosted tools on this
+/// Count and report this request's withheld hosted and Chat freeform tools on this
 /// lane, once per request per kind. A background probe records nothing.
 /// TRANSLATION-DROP: lane=bedrock-converse class=hosted_web_search_unrepresentable test=a_converse_hosted_web_search_withhold_counts_once_on_its_own_lane
 /// TRANSLATION-DROP: policy-action class=hosted_mcp_tool_withheld test=a_converse_hosted_mcp_withhold_counts_one_policy_action
+/// TRANSLATION-DROP: lane=bedrock-converse class=chat_freeform_tool_unrepresentable test=a_converse_freeform_withhold_counts_once
 fn flush_hosted_tool_withholds(req: &ChatRequest, hosted: &HostedToolWithholdTally) {
     if req.routectl_internal.background_probe {
         return;
@@ -349,6 +352,12 @@ fn flush_hosted_tool_withholds(req: &ChatRequest, hosted: &HostedToolWithholdTal
             "hosted_web_search_unrepresentable",
         );
         crate::anthropic_api::request::report_hosted_web_search_withheld(hosted, req);
+    }
+    if hosted.chat_freeform_withheld() {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "chat_freeform_tool_unrepresentable",
+        );
     }
     if hosted.mcp_withheld() {
         crate::translation_drop_metrics::record_translation_policy_action(

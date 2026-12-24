@@ -51,7 +51,7 @@ use crate::anthropic_api::resolve_max_tokens;
 
 use super::super::BedrockConfig;
 use super::extras::build_additional_fields;
-use super::messages::{SystemTurnPlacement, build_messages_counted};
+use super::messages::{SystemTurnPlacement, build_messages_counted, count_refused_request};
 use super::system::{
     build_system, count_dropped_marker_members, count_dropped_system_parts,
     count_lifted_turn_markers, declare_moved_system_turns,
@@ -99,6 +99,8 @@ pub(super) fn flush_fingerprint_tally(fingerprint: &ClientFingerprintStripTally)
 
 pub fn translate(cfg: &BedrockConfig, req: &ChatRequest) -> Result<ConverseRequest> {
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
+    crate::tool_calls::refuse_past_freeform_calls(&cfg.id, &req.messages)
+        .inspect_err(|_| count_refused_request(&cfg.id))?;
     let mut fingerprint = ClientFingerprintStripTally::default();
     let translated = translate_tallied(cfg, req, &mut fingerprint);
     // Flushed on BOTH arms and outside every fallible step of the translation:

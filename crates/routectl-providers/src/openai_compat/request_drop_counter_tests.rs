@@ -150,6 +150,69 @@ fn a_chat_tool_cache_control_is_absent_from_the_openai_compat_wire_and_counted_o
 }
 
 #[test]
+fn a_freeform_tool_cache_control_is_absent_from_the_openai_compat_wire_and_counted() {
+    for (marker, expected) in [
+        (serde_json::json!({"type": "ephemeral"}), 1),
+        (serde_json::Value::Null, 0),
+    ] {
+        // Arrange
+        let mut req = simple_req("m");
+        req.routectl_internal.provenance = RequestProvenance::OpenaiIngress;
+        req.tools = Some(
+            serde_json::from_value(serde_json::json!([
+                {"type": "custom", "custom": {"name": "free"}, "cache_control": marker}
+            ]))
+            .expect("a Chat freeform tool parses"),
+        );
+
+        // Act
+        let (rendered, delta) = wire_and_delta(&req, None, || {
+            compat_drop_count("cache_control_unsupported")
+        });
+
+        // Assert
+        assert!(!rendered.contains("ephemeral"), "{rendered}");
+        assert!(
+            rendered.contains("\"free\""),
+            "the tool survives: {rendered}"
+        );
+        assert_eq!(delta, expected, "{marker}");
+    }
+}
+
+#[test]
+fn a_removed_tool_cache_marker_logs_a_freeform_tool_by_index_only() {
+    // Arrange
+    let mut req = simple_req("m");
+    req.routectl_internal.provenance = RequestProvenance::OpenaiIngress;
+    let marker = serde_json::json!({"type": "ephemeral"});
+    req.tools = Some(
+        serde_json::from_value(serde_json::json!([
+            {"type": "function", "function": {"name": "lookup"}, "cache_control": marker},
+            {"type": "custom", "custom": {"name": "private_name"}, "cache_control": marker}
+        ]))
+        .expect("the tools parse"),
+    );
+
+    // Act
+    let events = routectl_testkit::capture_events(|| {
+        wire_and_delta(&req, None, || 0);
+    });
+
+    // Assert
+    let logged: Vec<_> = events
+        .iter()
+        .filter(|e| e.message.contains("tool cache_control dropped"))
+        .map(|e| (e.field("tool"), e.field("tool_index")))
+        .collect();
+    assert_eq!(logged, [(Some("lookup"), None), (None, Some("1"))]);
+    assert!(
+        !format!("{events:?}").contains("private_name"),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn a_message_part_cache_control_is_absent_from_the_openai_compat_wire_and_counted() {
     // Arrange
     let mut req = simple_req("m");

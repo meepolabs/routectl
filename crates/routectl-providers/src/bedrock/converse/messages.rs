@@ -132,6 +132,12 @@ pub(super) fn build_messages_counted(
     translated
 }
 
+/// Count a request refused before its messages are built toward this lane's
+/// request volume, as [`build_messages_counted`] counts every other one.
+pub(super) fn count_refused_request(id: &str) {
+    ReasoningSkipTally::new(id).flush();
+}
+
 /// Test-only shim: drive [`build_messages_counted`] without threading a
 /// fingerprint tally, for tests asserting message SHAPE only.
 #[cfg(test)]

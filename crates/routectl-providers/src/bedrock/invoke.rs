@@ -63,6 +63,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     // and the Err arm, ahead of the first fallible step: this lane's
     // request-volume DENOMINATOR. Exactly one call site per lane.
     crate::translation_drop_metrics::record_translation_lane_seen(LANE);
+    crate::tool_calls::refuse_past_freeform_calls(&cfg.id, &req.messages)?;
     count_plaintext_reasoning(&cfg.id, req);
     let mut response_format = crate::anthropic_api::request::ResponseFormatTally::default();
     let mut foreign = crate::anthropic_api::request::ForeignDialectExtraTally::default();
@@ -126,6 +127,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     flush_foreign_dialect_tally(&cfg.id, &foreign);
     flush_system_part_tally(&cfg.id, &system_parts);
     flush_hosted_web_search_tally(&hosted, req);
+    flush_chat_freeform_tally(&hosted, req);
     flush_marker_member_tally(&cfg.id, &marker_members);
     flush_tool_result_media_tally(&cfg.id, &tool_media);
     let (mut body, deferred, origins) = assembled?;
@@ -338,6 +340,21 @@ fn flush_hosted_web_search_tally(
             "hosted_web_search_unrepresentable",
         );
         crate::anthropic_api::request::report_hosted_web_search_withheld(tally, req);
+    }
+}
+
+/// Count this request's withheld Chat freeform tool on the Invoke lane. A
+/// background probe records nothing.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=chat_freeform_tool_unrepresentable test=an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane
+fn flush_chat_freeform_tally(
+    tally: &crate::anthropic_api::request::HostedToolWithholdTally,
+    req: &ChatRequest,
+) {
+    if tally.chat_freeform_withheld() && !req.routectl_internal.background_probe {
+        crate::translation_drop_metrics::record_translation_drop(
+            LANE,
+            "chat_freeform_tool_unrepresentable",
+        );
     }
 }
 

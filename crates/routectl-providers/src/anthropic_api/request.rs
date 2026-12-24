@@ -44,6 +44,7 @@ use std::borrow::Cow;
 use serde_json::Value;
 
 use routectl_core::cache_control::{self, BreakpointPosition};
+use routectl_core::tool_def::freeform_choice;
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, WireTap};
 use routectl_core::{
     ChatRequest, ContentPart, CoreHistoryReasoning, Error, Message, MessageContent, Result, Role,
@@ -160,6 +161,19 @@ fn flush_hosted_web_search_withheld(hosted: &HostedToolWithholdTally, req: &Chat
             "hosted_web_search_unrepresentable",
         );
         report_hosted_web_search_withheld(hosted, req);
+    }
+}
+
+/// Count this request's Chat freeform tool withhold on the anthropic lane. The
+/// Anthropic Messages format has no free-text tool. A background probe records
+/// nothing.
+/// TRANSLATION-DROP: lane=anthropic class=chat_freeform_tool_unrepresentable test=an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane
+fn flush_chat_freeform_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
+    if hosted.chat_freeform_withheld() && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "chat_freeform_tool_unrepresentable",
+        );
     }
 }
 
@@ -1331,7 +1345,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     let tool_choice = apply_parallel_tool_use(
         id,
         translate_tool_choice_withholding_hosted_tools(
-            req.tool_choice.as_ref(),
+            freeform_choice(req).as_deref(),
             has_tools,
             has_wire_tools,
             hosted,
@@ -1645,6 +1659,7 @@ pub(crate) fn normalize_for_lane(
     if super::is_client_traffic(req) {
         crate::translation_drop_metrics::record_translation_lane_seen(super::LANE);
     }
+    crate::tool_calls::refuse_past_freeform_calls(id, &req.messages)?;
     count_plaintext_reasoning(id, req);
     let mut fingerprint = ClientFingerprintStripTally::default();
     let mut hosted = HostedToolWithholdTally::default();
@@ -1681,6 +1696,7 @@ pub(crate) fn normalize_for_lane(
     flush_fingerprint_tally(&fingerprint, req);
     flush_hosted_mcp_withheld(&hosted, req);
     flush_hosted_web_search_withheld(&hosted, req);
+    flush_chat_freeform_withheld(&hosted, req);
     flush_response_format_tally(&response_format, req);
     flush_foreign_dialect_tally(&foreign, id, req);
     flush_system_part_tally(&system_parts, id, req);

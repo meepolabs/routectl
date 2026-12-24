@@ -3,7 +3,9 @@
 //!
 //! `ToolDef::Custom` -> flat Responses shape `{type, name, description?,
 //! parameters, strict?}`. `ToolDef::Other` passes through verbatim so
-//! Anthropic builtins / future shapes ride the egress without code edits.
+//! Anthropic builtins / future shapes ride the egress without code edits,
+//! except an OpenAI Chat freeform tool, whose nested shape the Responses
+//! format does not take: only a Responses client's own is sent.
 //!
 //! Bedrock Mantle receives the function tools alone: a `ToolDef::Other` or a
 //! namespace container may name a server or file it would reach under the
@@ -24,8 +26,9 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use routectl_core::schema::ResponsesNamespaces;
+use routectl_core::tool_def::is_chat_freeform_tool;
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
-use routectl_core::{ChatRequest, CustomTool, ToolDef, sanitize_for_log};
+use routectl_core::{ChatRequest, CustomTool, RequestProvenance, ToolDef, sanitize_for_log};
 
 use super::AuthKind;
 use super::extras::UnknownMemberWithheldTally;
@@ -195,7 +198,53 @@ pub(super) fn translate_tools(
     if auth_kind == AuthKind::BedrockMantle {
         return translate_mantle_tools(req, tap, withheld);
     }
+    withhold_chat_freeform_tools(req, tap, withheld);
     translate_first_party_tools(req, ToolMembers::of(req, auth_kind))
+}
+
+/// Whether the lane leaves a Chat freeform tool in `req` off the wire.
+pub(super) fn withholds_freeform_tools(req: &ChatRequest, auth_kind: AuthKind) -> bool {
+    auth_kind == AuthKind::BedrockMantle
+        || req.routectl_internal.provenance != RequestProvenance::ResponsesIngress
+}
+
+/// Whether `td` is a Chat freeform tool this wire has no shape for. A
+/// Responses client's value is its own dialect's and stays verbatim.
+fn is_foreign_freeform(req: &ChatRequest, td: &ToolDef) -> bool {
+    req.routectl_internal.provenance != RequestProvenance::ResponsesIngress
+        && matches!(td, ToolDef::Other(v) if is_chat_freeform_tool(v))
+}
+
+/// Count, log and declare the Chat freeform tools
+/// [`translate_first_party_tools`] leaves out.
+/// TRANSLATION-DROP: lane=openai-responses class=unknown_member_withheld test=the_responses_egress_withholds_counts_and_declares_a_chat_freeform_tool
+fn withhold_chat_freeform_tools(
+    req: &ChatRequest,
+    tap: Option<&WireTap>,
+    withheld: &mut UnknownMemberWithheldTally,
+) {
+    let mut count = 0_usize;
+    for (index, td) in req.tools.iter().flatten().enumerate() {
+        if is_foreign_freeform(req, td) {
+            count += 1;
+            if let Some(tap) = tap {
+                declare(
+                    tap,
+                    EditSite::DialectFieldStrip,
+                    format!("/tools/{index}"),
+                    EditKind::Remove,
+                );
+            }
+        }
+    }
+    if count > 0 {
+        withheld.record();
+        tracing::warn!(
+            count,
+            "openai-responses egress: dropping Chat freeform tools; the Responses format does \
+             not take their shape"
+        );
+    }
 }
 
 /// Tools an `additional_tools` input item already declares are omitted:
@@ -211,7 +260,9 @@ fn translate_first_party_tools(req: &ChatRequest, members: ToolMembers) -> Vec<R
     let declared = tools
         .iter()
         .zip(flattened)
-        .filter(|(td, is_member)| !is_member && !inline.declares(td))
+        .filter(|(td, is_member)| {
+            !is_member && !inline.declares(td) && !is_foreign_freeform(req, td)
+        })
         .map(|(td, _)| td);
     for td in declared {
         match td {

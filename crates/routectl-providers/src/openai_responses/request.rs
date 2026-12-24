@@ -12,7 +12,10 @@
 //! client's own boolean and otherwise defaults to `true`, matching codex's
 //! `ResponsesApiRequest` default.
 
+use std::borrow::Cow;
+
 use routectl_core::cache_control::{BreakpointPosition, CacheBreakpointSource};
+use routectl_core::tool_def::freeform_choice;
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
 use routectl_core::{
     ChatRequest, ContentPart, KnownContentPart, Message, MessageContent, RequestProvenance,
@@ -27,7 +30,7 @@ use super::messages::{
     withholds_user_file_url,
 };
 use super::system::{flush_fingerprint_tally, record_in_place_turn_withhold, translate_system};
-use super::tools::{translate_tool_choice, translate_tools};
+use super::tools::{translate_tool_choice, translate_tools, withholds_freeform_tools};
 use super::types::{ResponseInput, ResponseInputItem, ResponsesContentItem, ResponsesRequest};
 use super::{AuthKind, OpenAiResponsesConfig, extras};
 use crate::conversation_identity::Row;
@@ -67,6 +70,7 @@ pub fn translate_with_row(
     // omitted the failures would read low for exactly the requests that went
     // worst.
     record_translation_lane_seen(super::LANE);
+    crate::tool_calls::refuse_past_freeform_calls(&cfg.id, &req.messages)?;
     count_unmodeled_thinking_type(req);
     count_plaintext_reasoning(&cfg.id, cfg.auth_kind, req);
     withhold_foreign_extras(&cfg.id, cfg.auth_kind, req);
@@ -104,7 +108,12 @@ pub fn translate_with_row(
         }
     };
     let tools = translate_tools(req, cfg.auth_kind, tap, &mut member_withheld);
-    let tool_choice = translate_tool_choice(req.tool_choice.as_ref());
+    let choice = if withholds_freeform_tools(req, cfg.auth_kind) {
+        freeform_choice(req)
+    } else {
+        req.tool_choice.as_ref().map(Cow::Borrowed)
+    };
+    let tool_choice = translate_tool_choice(choice.as_deref());
 
     let mut request = ResponsesRequest {
         model: req.model.clone(),
