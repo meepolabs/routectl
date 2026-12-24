@@ -8,7 +8,9 @@
 //! A refused level is replaced by the nearest lower level the refusal listed,
 //! else the nearest higher one, never by a level the request already sent. A
 //! repaired level is learned only when the refusal cannot have depended on the
-//! request's thinking shape: the verdict keys on the effort field alone.
+//! request's thinking shape: the verdict keys on the effort field alone. For a
+//! request that omits thinking, that takes a refusal stating the model does
+//! not support the level it sent.
 
 use routectl_core::ChatRequest;
 use routectl_core::provider_kind::config as kind;
@@ -175,12 +177,13 @@ pub(super) fn sent_levels<'r>(rows: impl IntoIterator<Item = &'r FieldRepairRow>
 }
 
 /// Whether a ranked repair of a refusal drawn by an egress body whose thinking
-/// shape was `thinking` may be learned. Anthropic-family models refuse some
-/// levels only beside a disabled or between_tools thinking, and no capture
-/// says whether a body of theirs that omits `thinking` (`Absent`) refuses
-/// alike, so there only adaptive and enabled thinking learn. An egress whose
-/// body has no thinking object at all (`NoThinkingObject`) learns. A shape
-/// that could not be read learns nothing.
+/// shape was `thinking` may be learned whatever the refusal said.
+/// Anthropic-family models refuse some levels only beside a disabled or
+/// between_tools thinking, so there only adaptive and enabled thinking learn;
+/// a body of theirs that omits `thinking` (`Absent`) needs the refusal's own
+/// statement, see [`ranked_refusal_mints`]. An egress whose body has no
+/// thinking object at all (`NoThinkingObject`) learns. A shape that could not
+/// be read learns nothing.
 pub(super) const fn ranked_step_mints(thinking: ThinkingShape) -> bool {
     match thinking {
         ThinkingShape::Adaptive | ThinkingShape::Enabled | ThinkingShape::NoThinkingObject => true,
@@ -189,6 +192,19 @@ pub(super) const fn ranked_step_mints(thinking: ThinkingShape) -> bool {
         | ThinkingShape::Absent
         | ThinkingShape::Unknown => false,
     }
+}
+
+/// Whether the ranked repair of `row`, whose level the refused body sent beside
+/// `thinking`, may be learned. `stated` is the level the refusal itself says
+/// the model does not support: beside an omitted thinking it must be the
+/// row's own level, and beside any other shape it changes nothing.
+pub(super) fn ranked_refusal_mints(
+    row: &FieldRepairRow,
+    thinking: ThinkingShape,
+    stated: Option<EffortRank>,
+) -> bool {
+    ranked_step_mints(thinking)
+        || (thinking == ThinkingShape::Absent && stated.is_some() && stated == ranked_level(row))
 }
 
 impl Router {

@@ -777,8 +777,9 @@ fn every_pick_is_an_open_listed_level_nearest_on_its_side() {
     }
 }
 
-/// Only an adaptive or enabled thinking beside the effort, or a body with no
-/// thinking object at all, lets a ranked repair be learned.
+/// Only an adaptive or enabled thinking beside the effort, or an egress with
+/// no thinking object at all, lets a ranked repair be learned whatever the
+/// refusal said.
 ///
 /// Mutation check: make `Disabled` mintable in `ranked_step_mints` -> red.
 #[test]

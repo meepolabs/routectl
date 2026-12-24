@@ -33,6 +33,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **A refused effort level is remembered when the request leaves thinking out.** When a Claude model answers that
+  it does not support the effort level sent, routectl already retried at a level the model takes. For a request
+  with no `thinking` it now also remembers the answer for that provider entry and model, so later requests go
+  out at the supported level at once instead of being refused first. Any other refusal of such a request is
+  still repaired each time and not remembered.
 - **A Chat client's freeform tool reaches a Chat upstream.** A request to `/v1/chat/completions` that declared
   `{"type": "custom", "custom": {"name": ...}}` used to be refused with a 400 (``missing field `name` ``). An
   `openai-compat` provider now receives the tool as the client wrote it, in its place among the other tools

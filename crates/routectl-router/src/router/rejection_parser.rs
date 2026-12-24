@@ -43,7 +43,7 @@ use routectl_core::wire_check::{EgressKind, WirePath};
 use routectl_core::{ParsedErrorBody, is_safe_token, strip_converse_errors_prefix};
 
 use super::field_repair::{FieldRepairRow, FieldRepairTable, FieldTransform};
-use super::learn_engine::SentEffort;
+use super::learn_engine::{EffortRank, SentEffort};
 use crate::field_verdict_value::canonical_ceiling;
 
 #[path = "rejection_parser_beta.rs"]
@@ -371,6 +371,25 @@ pub(super) fn localized_field(
         identity: FieldIdentity::folded(localized.segments.iter().copied()),
         tier: localized.tier,
     })
+}
+
+/// The effort level a rejection states the model does not support, read only
+/// from the exact `Supported levels` refusal; `None` for every other refusal
+/// of an effort, which may hold only beside what else the request sent.
+pub(super) fn level_the_model_refuses(
+    provider_kind: &str,
+    status: u16,
+    parsed: Option<&ParsedErrorBody>,
+) -> Option<EffortRank> {
+    if !REJECTION_STATUSES.contains(&status) {
+        return None;
+    }
+    let message = match Dialect::of_kind(provider_kind)? {
+        Dialect::AnthropicApi => anthropic_message(parsed?)?,
+        Dialect::Bedrock => strip_converse_errors_prefix(bedrock_message(parsed?)?),
+        Dialect::OpenAi | Dialect::OpenAiResponses => return None,
+    };
+    EffortRank::of_token(unsupported_effort_level(message)?.echoed?)
 }
 
 /// The canonical path of a member a rejection refuses outright, whatever the

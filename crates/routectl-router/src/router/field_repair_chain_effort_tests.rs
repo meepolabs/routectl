@@ -1,6 +1,7 @@
 // Ranked effort repair through the dispatch walk on anthropic-api: a refused
 // level is retried at the level the refusal's list picks, and learned only
-// beside a thinking shape the refusal cannot have depended on; a refusal of
+// beside a thinking shape the refusal cannot have depended on, or beside no
+// thinking when the refusal states the level is unsupported; a refusal of
 // the effort field itself, or one the parser cannot attribute, repairs
 // nothing; an effort the egress injected is repaired like one the client
 // sent; and a refusal of the replacement is repaired again at a level not yet
@@ -201,11 +202,11 @@ async fn a_refused_level_is_retried_at_the_nearest_lower_listed_level_and_learne
     );
 }
 
-/// The thinking shape the refused body sent decides whether the repaired
-/// level is learned: adaptive and enabled learn; disabled, between_tools and
-/// an Anthropic body that omits `thinking` (the `Absent` shape) repair the
-/// attempt and commit nothing, since the refusal may hold only beside that
-/// shape. An egress with no thinking object at all (openai-responses) is not
+/// The thinking shape the refused body sent decides whether a level the
+/// upstream states is unsupported is learned: adaptive, enabled and an
+/// Anthropic body that omits `thinking` (the `Absent` shape) learn; disabled
+/// and between_tools repair the attempt and commit nothing, since the refusal
+/// may hold only beside that shape. An egress with no thinking object at all (openai-responses) is not
 /// a row here: it learns, and its rows are in the openai-responses chain
 /// fragment. The thinking object ships unchanged in every row.
 ///
@@ -226,7 +227,7 @@ async fn a_refused_level_is_learned_only_beside_a_thinking_shape_it_cannot_depen
             Some(json!({"type": "between_tools"})),
             false,
         ),
-        ("no thinking object", None, false),
+        ("thinking omitted", None, true),
     ];
 
     for (name, thinking, learns) in rows {
@@ -262,6 +263,74 @@ async fn a_refused_level_is_learned_only_beside_a_thinking_shape_it_cannot_depen
             vec![(XHIGH_PATH, true, learns)],
             "{name}",
         );
+    }
+}
+
+/// The captured opus-4-5 refusal of `xhigh` sent with thinking omitted.
+fn xhigh_refused_thinking_omitted() -> Error {
+    Error::upstream(
+        "chain-seat",
+        400,
+        disabled_fixture_body(include_str!(
+            "../../tests/fixtures/rejections/anthropic-api/effort-xhigh-unsupported-thinking-absent-opus-4-5.json"
+        )),
+    )
+}
+
+/// With thinking omitted, a refused `xhigh` is repaired and nothing is
+/// learned when the refusal is only a value list, when learning is off, or
+/// when the repaired retry fails: the next request sends `xhigh` again. The
+/// first row is the control that does learn.
+///
+/// Mutation checks: learn every absent-thinking step -> red on "a value
+/// list"; commit the pending steps on a failed retry -> red on "the retry
+/// fails".
+#[tokio::test]
+async fn with_thinking_omitted_a_repair_without_grounds_or_proof_is_not_remembered() {
+    let stated: Respond =
+        |body, _| (sent_effort(body) == Some("xhigh")).then(xhigh_refused_thinking_omitted);
+    let value_list: Respond = |body, _| {
+        (sent_effort(body) == Some("xhigh")).then(|| {
+            anthropic_rejection("output_config.effort: Input should be 'low', 'medium' or 'high'")
+        })
+    };
+    let retry_fails: Respond = |body, _| {
+        Some(if sent_effort(body) == Some("xhigh") {
+            xhigh_refused_thinking_omitted()
+        } else {
+            unavailable()
+        })
+    };
+    let rows: [(&str, Respond, bool, bool, &str); 4] = [
+        ("control", stated, true, true, "high"),
+        ("a value list", value_list, true, true, "xhigh"),
+        ("learning off", stated, false, true, "xhigh"),
+        ("the retry fails", retry_fails, true, false, "xhigh"),
+    ];
+
+    for (name, respond, learning, serves, next) in rows {
+        let seat = ChainSeat::new(Egress::Anthropic, respond);
+        let router = anthropic_router_learning(&seat, learning);
+
+        let first = router
+            .complete_with_options(effort_req("xhigh", None), RouterOptions::new())
+            .await;
+
+        assert_eq!(served(&first.result), serves, "{name}");
+        let bodies = seat.bodies();
+        assert_eq!(bodies.len(), 2, "{name}: one refused attempt, one retry");
+        assert!(bodies[0].get("thinking").is_none(), "{name}: premise");
+        assert_eq!(sent_effort(&bodies[1]), Some("high"), "{name}");
+        let learned = usize::from(next == "high");
+        assert_eq!(verdicts(&first.meta).len(), learned, "{name}");
+        assert_eq!(router.field_verdicts().snapshot_len(), learned, "{name}");
+
+        acknowledge(&router, &first);
+        let _ = router
+            .complete_with_options(effort_req("xhigh", None), RouterOptions::new())
+            .await;
+
+        assert_eq!(sent_effort(&seat.bodies()[2]), Some(next), "{name}");
     }
 }
 

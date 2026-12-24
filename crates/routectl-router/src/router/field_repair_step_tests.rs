@@ -399,8 +399,20 @@ fn apply_level(
     plan: &mut FieldRepairPlan<'_>,
     req: &mut ChatRequest,
     budget: &mut RepairBudget,
+    level: (&str, &[&str]),
+    thinking: ThinkingShape,
+) -> Option<u16> {
+    apply_level_answering(plan, req, budget, level, thinking, &rejection(400))
+}
+
+/// [`apply_level`], the refusal itself being `answer`.
+fn apply_level_answering(
+    plan: &mut FieldRepairPlan<'_>,
+    req: &mut ChatRequest,
+    budget: &mut RepairBudget,
     (refused, listed): (&str, &[&str]),
     thinking: ThinkingShape,
+    answer: &Error,
 ) -> Option<u16> {
     let row = FieldRepairTable::default()
         .row_for_path(&effort_path(refused))
@@ -421,7 +433,7 @@ fn apply_level(
         req,
         &mut DispatchMeta::for_alias("default"),
         budget,
-        &rejection(400),
+        answer,
     )
 }
 
@@ -521,6 +533,145 @@ fn each_ranked_step_commits_under_its_own_mintable_bit() {
         learned,
         vec![None, Some(Some(crate::VerdictValue::Shape("high")))]
     );
+}
+
+/// The body of a committed rejection capture.
+fn captured_body(fixture: &str) -> String {
+    let fixture: serde_json::Value = serde_json::from_str(fixture).expect("the fixture is JSON");
+    fixture["body"].as_str().expect("a body").to_string()
+}
+
+/// An anthropic-api error envelope of `kind` carrying `message`.
+fn envelope(kind: &str, message: &str) -> String {
+    serde_json::json!({"type": "error", "error": {"type": kind, "message": message}}).to_string()
+}
+
+const LEVEL_REFUSAL: &str =
+    "This model does not support effort level 'xhigh'. Supported levels: high, low, medium.";
+
+/// With thinking absent, a repaired `xhigh` may be learned only from a
+/// refusal stating that the model does not support `xhigh`; the statement
+/// changes nothing beside any other thinking shape. Every row is repaired
+/// alike.
+///
+/// Mutation checks: drop the refusal's reading from `ranked_refusal_mints`
+/// -> red on "captured, thinking absent"; learn every absent-thinking step ->
+/// red on each other absent row; ignore the quoted level -> red on "quotes
+/// another level".
+#[test]
+fn a_step_beside_absent_thinking_is_learnable_only_from_a_refusal_stating_its_level() {
+    use ThinkingShape::{
+        Absent, Adaptive, BetweenTools, Disabled, Enabled, NoThinkingObject, Unknown,
+    };
+    let captured = captured_body(include_str!(
+        "../../tests/fixtures/rejections/anthropic-api/effort-xhigh-unsupported-thinking-absent-opus-4-5.json"
+    ));
+    let thinking_refused = captured_body(include_str!(
+        "../../tests/fixtures/rejections/anthropic-api/effort-xhigh-thinking-disabled-opus-5-5.json"
+    ));
+    let invalid = |message: &str| envelope("invalid_request_error", message);
+    let rows = [
+        (
+            "captured, thinking absent",
+            Absent,
+            400,
+            captured.clone(),
+            true,
+        ),
+        ("captured, disabled", Disabled, 400, captured.clone(), false),
+        (
+            "captured, between_tools",
+            BetweenTools,
+            400,
+            captured.clone(),
+            false,
+        ),
+        (
+            "captured, unknown shape",
+            Unknown,
+            400,
+            captured.clone(),
+            false,
+        ),
+        ("captured, adaptive", Adaptive, 400, captured.clone(), true),
+        ("captured, enabled", Enabled, 400, captured.clone(), true),
+        (
+            "captured, no object",
+            NoThinkingObject,
+            400,
+            captured.clone(),
+            true,
+        ),
+        ("adaptive, unstated", Adaptive, 400, "{}".into(), true),
+        ("enabled, unstated", Enabled, 400, "{}".into(), true),
+        (
+            "no object, unstated",
+            NoThinkingObject,
+            400,
+            "{}".into(),
+            true,
+        ),
+        (
+            "quotes another level",
+            Absent,
+            400,
+            invalid(&LEVEL_REFUSAL.replace("xhigh", "max")),
+            false,
+        ),
+        (
+            "a value list",
+            Absent,
+            400,
+            invalid("output_config.effort: Input should be 'low', 'medium' or 'high'"),
+            false,
+        ),
+        (
+            "conditional on thinking",
+            Absent,
+            400,
+            invalid(&LEVEL_REFUSAL.replace("'xhigh'.", "'xhigh' without thinking.")),
+            false,
+        ),
+        (
+            "a condition after the levels",
+            Absent,
+            400,
+            invalid(&format!("{LEVEL_REFUSAL} Enable thinking to use it.")),
+            false,
+        ),
+        ("a thinking refusal", Absent, 400, thinking_refused, false),
+        (
+            "another error type",
+            Absent,
+            400,
+            envelope("api_error", LEVEL_REFUSAL),
+            false,
+        ),
+        ("another status", Absent, 500, captured, false),
+        ("not JSON", Absent, 400, LEVEL_REFUSAL.into(), false),
+        ("no message", Absent, 400, "{}".into(), false),
+    ];
+
+    for (name, thinking, status, body, mints) in rows {
+        let router = router();
+        let mut req = effort_req("xhigh");
+        let mut plan = plan(&router, &req, FieldSettlementMode::Settling);
+        let mut budget = RepairBudget::per_request();
+        let answer = Error::upstream("p1", status, body);
+
+        let applied = apply_level_answering(
+            &mut plan,
+            &mut req,
+            &mut budget,
+            ("xhigh", &["high", "low", "medium"]),
+            thinking,
+            &answer,
+        );
+
+        assert_eq!(applied, Some(status), "{name}: repaired either way");
+        assert_eq!(sent_level(&req), Some("high"), "{name}");
+        assert_eq!(plan.pending_mintable(), vec![mints], "{name}");
+    }
 }
 
 /// The replacement is never a level the request already sent: `medium`

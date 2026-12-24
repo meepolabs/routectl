@@ -47,9 +47,9 @@ use crate::field_verdict_value::VerdictValue;
 use crate::state_key::StateKey;
 
 use super::super::field_verdict_observability::ChainStepTally;
-use super::super::learn_engine::ThinkingShape;
+use super::super::learn_engine::{EffortRank, ThinkingShape};
 use super::super::rejection_parser::{
-    FieldIdentity, NamedRejection, RejectionKind, localized_field,
+    FieldIdentity, NamedRejection, RejectionKind, level_the_model_refuses, localized_field,
 };
 use super::super::repair_budget::RepairBudget;
 use super::super::{CapabilityClearedEvent, CapabilityLearnEvent, DispatchMeta};
@@ -373,7 +373,7 @@ impl<'a> FieldRepairPlan<'a> {
     /// Repair for a rejection already resolved to its closed-table row: the
     /// admitted candidate whose SURFACE that row names. `thinking` is the
     /// thinking shape the refused attempt's egress body sent, which decides
-    /// whether a ranked repair may be learned.
+    /// with `rejection` whether a ranked repair may be learned.
     ///
     /// A row whose field this target already committed is refused; one still
     /// pending is refused unless [`rerepairs_same_field`] holds for the row,
@@ -408,9 +408,22 @@ impl<'a> FieldRepairPlan<'a> {
             edit,
             kind: named.kind,
             tier: named.tier,
-            mintable: !super::effort::is_ranked(&row) || super::effort::ranked_step_mints(thinking),
+            mintable: !super::effort::is_ranked(&row)
+                || super::effort::ranked_refusal_mints(
+                    &row,
+                    thinking,
+                    self.stated_level(rejection),
+                ),
         };
         self.apply_candidate(idx, repair, attempt_req, meta, budget, rejection)
+    }
+
+    /// The effort level `rejection` states the model does not support. `None`
+    /// for a non-settling plan, which can learn nothing from it.
+    fn stated_level(&self, rejection: &Error) -> Option<EffortRank> {
+        let provider_kind = self.reclaim.as_ref()?.provider_kind;
+        let status = super::super::class_observe::upstream_facts(rejection).status?;
+        level_the_model_refuses(provider_kind, status, rejection.parsed_body())
     }
 
     /// The candidate whose SURFACE `row` names. A ranked row with none is
