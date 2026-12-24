@@ -282,3 +282,38 @@ fn a_chat_message_level_cache_control_member_is_withheld_and_declared_removed() 
     assert!(edits.contains(&marker), "{edits:?}");
     assert!(!control.contains(&marker), "{control:?}");
 }
+
+#[test]
+fn a_chat_history_is_sent_as_written_apart_from_cache_markers() {
+    // Arrange
+    let history = json!([
+        {"role": "user", "name": "alice", "content": [
+            {"type": "text", "text": "compare these"},
+            {"type": "image_url",
+             "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=", "detail": "high"}},
+        ]},
+        {"role": "assistant", "content": "checking both", "tool_calls": [
+            {"id": "call_b", "type": "function",
+             "function": {"name": "lookup", "arguments": "{\"city\": \"Oslo\"}"}},
+            {"id": "call_a", "type": "function",
+             "function": {"name": "lookup", "arguments": "{\"city\": \"Bergen\"}"}},
+        ]},
+        {"role": "tool", "tool_call_id": "call_b", "content": "rain"},
+        {"role": "tool", "tool_call_id": "call_a", "content": "sun"},
+        {"role": "assistant", "content": "partial", "refusal": "I cannot continue."},
+        {"role": "user", "content": "why?"},
+    ]);
+    let mut marked = history.clone();
+    marked[0]["content"][0]["cache_control"] = json!({"type": "ephemeral"});
+
+    for (name, sent) in [("as written", &history), ("with a cache marker", &marked)] {
+        let messages: Vec<Message> =
+            serde_json::from_value(sent.clone()).expect("fixture is a canonical history");
+
+        // Act
+        let body = wire(&request(RequestProvenance::OpenaiIngress, messages));
+
+        // Assert
+        assert_eq!(body["messages"], history, "{name}");
+    }
+}

@@ -493,3 +493,166 @@ mod scenario_other_passthrough_round_trip {
         assert_eq!(*emitted, json!({"video": video}), "got {body}");
     }
 }
+
+// =====================================================================
+// Request and reply content that must keep its value and its order
+// =====================================================================
+
+mod content_fidelity {
+    use super::*;
+    use routectl_core::ChatRequest;
+    use serde_json::{Value, json};
+
+    /// The `messages` array sent upstream for the canonical `messages`.
+    fn sent_messages(messages: Value) -> Value {
+        let req: ChatRequest = serde_json::from_value(json!({
+            "model": "anthropic.claude-haiku-4-5",
+            "messages": messages,
+        }))
+        .expect("fixture is a canonical request");
+        bedrock_converse_provider()
+            .normalize_request(&req)
+            .expect("bedrock_converse normalize")["messages"]
+            .clone()
+    }
+
+    #[test]
+    fn a_tool_result_carries_its_outcome_as_a_status_only_when_the_caller_gave_one() {
+        let sent = sent_messages(json!([
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "tu_failed", "name": "f", "input": {}},
+                {"type": "tool_use", "id": "tu_ok", "name": "f", "input": {}},
+                {"type": "tool_use", "id": "tu_unstated", "name": "f", "input": {}},
+            ]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tu_failed", "content": "no such file",
+                 "is_error": true},
+                {"type": "tool_result", "tool_use_id": "tu_ok", "content": "done",
+                 "is_error": false},
+                {"type": "tool_result", "tool_use_id": "tu_unstated", "content": "sunny"},
+            ]},
+        ]));
+
+        assert_eq!(
+            sent[1],
+            json!({"role": "user", "content": [
+                {"toolResult": {"toolUseId": "tu_failed", "status": "error",
+                                "content": [{"text": "no such file"}]}},
+                {"toolResult": {"toolUseId": "tu_ok", "status": "success",
+                                "content": [{"text": "done"}]}},
+                {"toolResult": {"toolUseId": "tu_unstated",
+                                "content": [{"text": "sunny"}]}},
+            ]})
+        );
+    }
+
+    #[test]
+    fn a_marked_user_text_part_is_followed_by_a_cache_point_with_its_ttl() {
+        let rows = [
+            ("1h", json!({"type": "ephemeral", "ttl": "1h"}), "1h"),
+            ("5m", json!({"type": "ephemeral", "ttl": "5m"}), "5m"),
+            ("no ttl", json!({"type": "ephemeral"}), "5m"),
+        ];
+        for (name, marker, ttl) in rows {
+            let sent = sent_messages(json!([
+                {"role": "user", "content": [
+                    {"type": "text", "text": "long context", "cache_control": marker},
+                    {"type": "text", "text": "question"},
+                ]},
+            ]));
+
+            assert_eq!(
+                sent,
+                json!([{"role": "user", "content": [
+                    {"text": "long context"},
+                    {"cachePoint": {"type": "default", "ttl": ttl}},
+                    {"text": "question"},
+                ]}]),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn replayed_signed_reasoning_is_sent_in_index_order_without_the_unsigned_block() {
+        // The caller's order is neither the index order nor its reverse.
+        let sent = sent_messages(json!([
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "answer", "reasoning_details": [
+                {"type": "reasoning.text", "format": "anthropic-claude-v1", "index": 2,
+                 "text": "third", "signature": "sig-third"},
+                {"type": "reasoning.text", "format": "anthropic-claude-v1", "index": 0,
+                 "text": "first", "signature": "sig-first"},
+                {"type": "reasoning.text", "format": "anthropic-claude-v1", "index": 3,
+                 "text": "unsigned"},
+                {"type": "reasoning.encrypted", "format": "anthropic-claude-v1", "index": 1,
+                 "data": "c2Vjb25k"},
+            ]},
+            {"role": "user", "content": "next"},
+        ]));
+
+        assert_eq!(
+            sent[1],
+            json!({"role": "assistant", "content": [
+                {"reasoningContent": {"reasoningText":
+                    {"text": "first", "signature": "sig-first"}}},
+                {"reasoningContent": {"redactedContent": "c2Vjb25k"}},
+                {"reasoningContent": {"reasoningText":
+                    {"text": "third", "signature": "sig-third"}}},
+                {"text": "answer"},
+            ]})
+        );
+    }
+
+    #[test]
+    fn a_whole_reply_keeps_call_order_and_numbers_each_reasoning_block() {
+        let reasoning = |n: usize| {
+            json!({"reasoningContent": {"reasoningText":
+                {"text": format!("step {n}"), "signature": format!("sig-{n}")}}})
+        };
+        let call = |n: usize| {
+            json!({"toolUse": {"toolUseId": format!("tu_{n}"), "name": format!("tool_{n}"),
+                               "input": {"n": n}}})
+        };
+        let rows = [
+            ("one of each", vec![reasoning(0), call(0)], 1),
+            (
+                "two of each",
+                vec![reasoning(0), call(0), reasoning(1), call(1)],
+                2,
+            ),
+        ];
+        for (name, content, count) in rows {
+            let reply = bedrock_converse_provider()
+                .normalize_response(json!({
+                    "output": {"message": {"role": "assistant", "content": content}},
+                    "stopReason": "tool_use",
+                }))
+                .expect("bedrock_converse normalize_response");
+
+            let mut message =
+                serde_json::to_value(&reply.choices[0].message).expect("message serializes");
+            for detail in message["reasoning_details"]
+                .as_array_mut()
+                .expect("reasoning details")
+            {
+                let id = detail.as_object_mut().and_then(|d| d.remove("id"));
+                assert!(id.is_some(), "{name}: each block gets a generated id");
+            }
+            let details: Vec<Value> = (0..count)
+                .map(|n| {
+                    json!({"type": "reasoning.text", "format": "anthropic-claude-v1", "index": n,
+                           "text": format!("step {n}"), "signature": format!("sig-{n}")})
+                })
+                .collect();
+            let calls: Vec<Value> = (0..count)
+                .map(|n| {
+                    json!({"id": format!("tu_{n}"), "type": "function", "function":
+                        {"name": format!("tool_{n}"), "arguments": format!("{{\"n\":{n}}}")}})
+                })
+                .collect();
+            assert_eq!(message["reasoning_details"], json!(details), "{name}");
+            assert_eq!(message["tool_calls"], json!(calls), "{name}");
+        }
+    }
+}

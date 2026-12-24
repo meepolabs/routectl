@@ -303,6 +303,34 @@ fn image_url_data_uri_with_empty_payload_forwards_as_empty_bytes() {
     );
 }
 
+/// Each data URI's payload rides under its own format, in the caller's part
+/// order; a location this wire cannot dereference leaves no block behind.
+#[test]
+fn image_url_data_uri_payloads_reach_the_body_in_part_order() {
+    // Arrange
+    let messages = vec![user_turn(vec![
+        text_part("before"),
+        image_url_part(json!({"url": "data:image/png;base64,iVBORw0KGgo="})),
+        image_url_part(json!({"url": "https://example.com/x.png"})),
+        text_part("between"),
+        image_url_part(json!({"url": "data:image/jpeg;base64,/9j/4AAQ"})),
+    ])];
+
+    // Act
+    let body = built_body(messages);
+
+    // Assert
+    assert_eq!(
+        body["messages"],
+        json!([{"role": "user", "content": [
+            {"text": "before"},
+            {"image": {"format": "png", "source": {"bytes": "iVBORw0KGgo="}}},
+            {"text": "between"},
+            {"image": {"format": "jpeg", "source": {"bytes": "/9j/4AAQ"}}},
+        ]}])
+    );
+}
+
 /// A nonempty unmapped media type still takes its drop when the payload is
 /// empty: the empty payload forwards, but there is no format to ride.
 #[test]

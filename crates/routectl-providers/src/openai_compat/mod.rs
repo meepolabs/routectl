@@ -2250,6 +2250,10 @@ mod mantle_usage_detail_tests;
 #[path = "stream_capture_tests.rs"]
 mod stream_capture_tests;
 
+#[cfg(test)]
+#[path = "reply_fidelity_tests.rs"]
+mod reply_fidelity_tests;
+
 #[cfg(all(test, feature = "bedrock"))]
 mod mantle_header_tests {
     use super::{OpenAiCompatConfig, OpenAiCompatProvider};
