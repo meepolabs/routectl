@@ -304,7 +304,7 @@ fn config_text(static_ref: &str) -> String {
 
 /// The upstream's answer, read as a stream by both modes: created, one text
 /// delta, completed.
-fn responses_stream() -> String {
+pub(super) fn responses_stream() -> String {
     let done = serde_json::json!({
         "id": "resp_identity", "object": "response", "created_at": 1_700_000_000_i64,
         "status": "completed", "model": "gpt-5-codex",

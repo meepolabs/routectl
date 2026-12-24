@@ -39,6 +39,8 @@
 //! the entry from a capture, and any drift in that reconstruction is itself a
 //! silent mutation.
 
+use routectl_core::capability::MODEL_ACCESS;
+
 use super::{CapabilityClearedEvent, Router};
 use crate::learned_capability::{PurgeLease, PurgePreparation};
 use crate::state_key::StateKey;
@@ -81,6 +83,13 @@ impl ReservedPurge {
     /// had no authority over.
     pub const fn generation_incarnation(&self) -> u64 {
         self.lease.incarnation()
+    }
+
+    /// Whether the entry is kept in memory only. No ledger row describes it,
+    /// so the caller finalizes at once and commits no settlement.
+    #[must_use]
+    pub fn is_memory_only(&self) -> bool {
+        self.capability_key == MODEL_ACCESS
     }
 
     /// The `cleared` settlement to commit durably before finalizing.
@@ -252,8 +261,9 @@ impl Router {
 
     /// Finalize a reserved purge: remove the entry and release the lease.
     ///
-    /// Called ONLY after the reservation's settlement has durably committed, so
-    /// from this instant the registry and the ledger agree. Emits the single
+    /// Called ONLY after the reservation's settlement has durably committed (or
+    /// at once for a [`ReservedPurge::is_memory_only`] entry), so from this
+    /// instant the registry and the ledger agree. Emits the single
     /// content-free audit record for the completed action -- after the commit, so
     /// the log cannot claim a removal the ledger never recorded.
     ///

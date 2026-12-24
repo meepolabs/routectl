@@ -179,7 +179,7 @@ pub(super) fn log_gate_refusal(
 /// entry is not identical in both. Entries are compared serialized, whole,
 /// so no field can be missed; an entry that fails to serialize counts as
 /// changed.
-fn changed_provider_entries<'a>(
+pub(super) fn changed_provider_entries<'a>(
     previous: &'a Config,
     next: &'a Config,
 ) -> impl Iterator<Item = &'a str> {

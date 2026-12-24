@@ -410,6 +410,7 @@ fn no_production_code_calls_the_ungated_registry_api() {
         ("router/cache_plan.rs", include_str!("cache_plan.rs")),
         ("router/class_observe.rs", include_str!("class_observe.rs")),
         ("router/outcome_rule.rs", include_str!("outcome_rule.rs")),
+        ("router/model_access.rs", include_str!("model_access.rs")),
         ("router/replay_repair.rs", include_str!("replay_repair.rs")),
         ("router/walk_state.rs", include_str!("walk_state.rs")),
         ("learned_replay.rs", include_str!("../learned_replay.rs")),
@@ -549,6 +550,13 @@ const UNSTAMPED_TEACHING_EXEMPT: &[(&str, &str, usize)] = &[
     // The owner sweep removes entries no configured provider owns any more.
     (
         "routectl-router/src/router/capability_owner_sweep.rs",
+        ".remove_recorded_in_generation(",
+        1,
+    ),
+    // A model restriction is forgotten when the login behind it changes, even
+    // with learning off: the fact described another login.
+    (
+        "routectl-router/src/router/model_access.rs",
         ".remove_recorded_in_generation(",
         1,
     ),

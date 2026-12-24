@@ -57,6 +57,7 @@ fn failure<'a>(err: &'a Error, class: &'a FailureClass, target: WalkTarget<'a>) 
         native_class: class,
         class,
         native_capability_typed: false,
+        account_refused_model: false,
         is_probe: false,
         surface: DispatchSurface::Complete,
         deadline_fired: false,
@@ -700,6 +701,7 @@ fn a_bad_request_is_model_scoped_only_on_a_resolver_hit() {
         let failure = Failure {
             native_class: &bad_request,
             native_capability_typed,
+            account_refused_model: false,
             ..failure(&err, remapped, target)
         };
 

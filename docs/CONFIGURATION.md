@@ -4331,6 +4331,43 @@ The `routectl doctor` capability matrix flags a verified capability as
 stale once it was last seen more than 14 days ago. The hint is fixed and
 display-only: it never affects routing.
 
+### A model one Codex account may not use (`model_access`)
+
+Codex can refuse a model for the ChatGPT account that asked:
+
+```
+The '<model>' model is not supported when using Codex with a ChatGPT account.
+```
+
+When a provider entry using a stored Codex login (`oauth://codex`) gets
+exactly this answer, routectl goes on to the next target, including another
+account on the same endpoint, and remembers the refusal under the capability
+key `model_access`.
+
+- **What it covers** -- one account and one model: the provider entry and the
+  upstream model that were refused. The account's other models and other
+  accounts are unaffected. In a pool, each member entry has its own.
+- **What it does** -- later requests try that target last, and the others keep
+  their order. It is never a refusal: when every target is restricted, each is
+  still tried in order and the client gets Codex's own answer.
+- **When it ends** -- after `decay_hours`, when the next request tries the
+  account in its usual place again; as soon as the account serves the model;
+  when a reload finds a new login behind the entry or a changed provider
+  entry; or at a restart. It is kept in memory only, and nothing about it or
+  the account is written to the usage database, so after a restart it is
+  learned again from the next refusal.
+- **What teaches nothing** -- any other answer, including a plain
+  `model_not_found`; a client's own forwarded credential; an API key; and an
+  entry whose `account_id_ref` names anything but its own login.
+- **A login replaced on disk before a reload** -- routectl can pick up the new
+  login when the old one is rejected. Until the next reload the account is
+  still tried last for that model.
+
+`routectl doctor` lists the current ones from the running daemon under
+`[Model access]` with the lane, action, age and expiry, and the dashboard's
+Models and Doctor tabs show them. `routectl capability purge <lane>
+model_access` drops one, and `[capability.overrides]` accepts the key.
+
 ### Global essential capabilities (`essential`)
 
 Some capabilities routectl knows how to **strip**: when a target only
@@ -4520,6 +4557,8 @@ What it does and does not do:
   - **superseded** -- the entry changed while the command ran, so the
     daemon refused to delete a newer observation than the one you asked
     about. The clear was written, but nothing was removed.
+  A `model_access` entry is the exception: it is kept in memory only, so its
+  purge writes no row and does not need the usage database.
   Retrying is always safe: every one of those leaves the entry exactly as
   it was, and a purge of an already-purged key is a clean no-op rather
   than a second removal.
@@ -5257,7 +5296,8 @@ durable integration on the exact JSON shape.
 ```
 
 `doctor --json` carries the flat findings list plus the structured panels,
-and beside them the running router's needs-attention list as `attention`.
+and beside them the running router's needs-attention list as `attention` and
+its learned model restrictions as `model_access`.
 This example is the output for a config with no providers, no stored login,
 no usage data and no router running, with `schema_version` left out (read it
 off the payload) and `findings` cut to one entry:
@@ -5296,6 +5336,14 @@ off the payload) and `findings` cut to one entry:
     "source": "unavailable",
     "reason": "not_running",
     "address": "http://127.0.0.1:8787/status/attention",
+    "schema_version": null,
+    "as_of": null,
+    "data": null
+  },
+  "model_access": {
+    "source": "unavailable",
+    "reason": "not_running",
+    "address": "http://127.0.0.1:8787/status/health",
     "schema_version": null,
     "as_of": null,
     "data": null
@@ -5359,7 +5407,24 @@ null and `address`, `schema_version` (the route's own, 1), `as_of` and
 received. With `unavailable`, `reason` is set, `address` is the URL dialed
 (null when none was derived) and the rest are null.
 
-The reader follows one rule for this out-of-process contract: it refuses
+#### The `[Model access]` block and the `model_access` member
+
+Beside that read, and within the same 5 s, `routectl doctor` sends one
+`GET /status/health` to the same daemon and lists the models it has learned
+[one Codex account may not use](#a-model-one-codex-account-may-not-use-model_access):
+the lane, the action, how long ago it was learned and when it expires. With
+none learned nothing is printed. When the list cannot be read the block is
+one line with the reason, from the same closed set. It never changes the exit
+code.
+
+In `--json`, `model_access` is a top-level member with the shape of
+`attention`; it joined schema 33 without a version change. Its `data` is
+`{"restrictions": [...]}`, each with `lane`, `action`, `age_ms` and
+`expires_at_ms`, any of them null when the daemon did not send it. An answer
+with a newer `schema_version` than this build knows is refused as
+`unrecognized`; an older daemon lists none.
+
+The needs-attention reader follows one rule for its out-of-process contract: it refuses
 any `schema_version` but 1, tolerates kinds, tokens and fields it does not
 know (an unknown kind still prints with its subject, cause and raw token),
 and sanitizes every string it prints. An answer over 1 MiB or with more

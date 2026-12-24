@@ -493,9 +493,10 @@ pub(super) async fn handle_credentials_reload(
     // stored record, a refresh by another routectl process included; dropping
     // a reading only costs one extra poll. The lift forgets again once it has
     // started each seat's next credential generation.
-    router_swap
-        .load()
-        .forget_account_readings(changed_seats.iter().map(String::as_str));
+    let live = router_swap.load_full();
+    live.forget_account_readings(changed_seats.iter().map(String::as_str));
+    // A model one login may not use says nothing about the login replacing it.
+    live.forget_model_access_of_seats(changed_seats.iter().map(String::as_str));
 
     // Gate the Router rebuild on a real seat-set change or a changed
     // placeholder seat. A token-value-only refresh of built seats (same keys)
@@ -562,6 +563,7 @@ fn lift_changed_seat_parks(
     // poll fetched under the replaced login is refused from here on, and one
     // that merged before it is erased now.
     published.forget_account_readings(changed_seats.iter().map(String::as_str));
+    published.forget_model_access_of_seats(changed_seats.iter().map(String::as_str));
     log_lifted_parks(&resets, "credentials");
 }
 
@@ -698,12 +700,12 @@ pub(super) async fn handle_config_reload(
     // Only past the commit point: the candidate shares the live router's park
     // map from carry-over on, so lifting any earlier would lift the live parks
     // on a reload that is then rejected.
+    let published = router_swap.load_full();
     log_lifted_parks(
-        &router_swap
-            .load()
-            .lift_entry_credential_parks(&previous_router.config, &new_config),
+        &published.lift_entry_credential_parks(&previous_router.config, &new_config),
         "config",
     );
+    published.forget_model_access_of_changed_entries(&previous_router.config, &new_config);
 
     // The reduction master switch is the operator's live kill switch for the
     // dispatch-path minifier, so a reload that flipped it says so on the

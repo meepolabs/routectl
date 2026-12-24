@@ -1105,6 +1105,14 @@ fn skip_reason_cases() -> Vec<(&'static str, CapabilityEventRow, CapabilityRebui
             },
         ),
         (
+            "memory_only_key",
+            broken(1, base, routectl_core::capability::MODEL_ACCESS),
+            CapabilityRebuildSummary {
+                skipped_namespace: 1,
+                ..CapabilityRebuildSummary::default()
+            },
+        ),
+        (
             "unknown_source",
             row(
                 1,
@@ -1205,6 +1213,7 @@ fn each_skip_reason_logs_one_debug_event_and_bumps_its_counter() {
 
         // Assert
         assert_eq!(summary, expected, "{reason}: tally");
+        assert!(reg.snapshot().is_empty(), "{reason}: nothing resident");
         let skips: Vec<_> = events
             .iter()
             .filter(|e| e.field("event") == Some("rebuild_skip"))

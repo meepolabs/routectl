@@ -39,6 +39,11 @@ pub const REASONING_REPLAY: &str = "reasoning_replay";
 /// Feature key for a `tool_choice` that forces the model to call a tool.
 pub const FORCED_TOOL_CHOICE: &str = "forced_tool_choice";
 
+/// Capability key for a model the signed-in account may use. Not a request
+/// feature: the router adds it itself, and a client tool type never becomes
+/// it. A fact under it is kept in memory only, never in the usage ledger.
+pub const MODEL_ACCESS: &str = "model_access";
+
 /// All well-known capability keys. Not exhaustive: both `derive_feature_keys`
 /// and the catalog's capability map accept arbitrary tool-type strings
 /// beyond this list, which documents the ones routectl itself knows

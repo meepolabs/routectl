@@ -556,6 +556,14 @@ mod labels {
     }
 
     #[test]
+    fn the_model_key_reads_model_access() {
+        assert_eq!(
+            capability_label(routectl_core::capability::MODEL_ACCESS),
+            "Model access"
+        );
+    }
+
+    #[test]
     fn every_well_known_key_has_an_approved_sentence_case_label() {
         for key in WELL_KNOWN_CAPABILITY_KEYS {
             let label = capability_label(key);

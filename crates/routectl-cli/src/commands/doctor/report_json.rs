@@ -1,5 +1,6 @@
 //! The `doctor --json` document: the report plus the daemon's needs-attention
-//! list as a top-level `attention` member, written as pure-ASCII JSON.
+//! list as a top-level `attention` member and its model restrictions as
+//! `model_access`, written as pure-ASCII JSON.
 //!
 //! `attention.data` is the daemon's `data` exactly as received, and whatever
 //! answers on the configured port writes its strings. serde_json escapes only
@@ -15,44 +16,54 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::ser::{Formatter, PrettyFormatter};
 
-use super::AttentionRead;
+use super::daemon_attention::Unavailable;
+use super::daemon_model_access::RestrictionList;
+use super::{AttentionRead, ModelAccessRead};
 
 #[derive(Serialize)]
 struct DoctorJson<'a> {
     #[serde(flatten)]
     report: &'a DoctorReport,
-    attention: AttentionJson<'a>,
+    attention: DaemonJson<'a, Value>,
+    model_access: DaemonJson<'a, RestrictionList>,
 }
 
+/// One list read from the running daemon, or why it could not be read.
 #[derive(Serialize)]
-struct AttentionJson<'a> {
+struct DaemonJson<'a, T> {
     source: &'static str,
     reason: Option<&'static str>,
     address: Option<&'a str>,
     schema_version: Option<u64>,
     as_of: Option<&'a str>,
-    data: Option<&'a Value>,
+    data: Option<&'a T>,
 }
 
-impl<'a> AttentionJson<'a> {
-    fn of(attention: &'a AttentionRead) -> Self {
-        match attention {
-            Ok(served) => Self {
-                source: "daemon",
-                reason: None,
-                address: Some(&served.address),
-                schema_version: Some(served.schema_version),
-                as_of: Some(&served.as_of),
-                data: Some(&served.data),
-            },
-            Err(failure) => Self {
-                source: "unavailable",
-                reason: Some(failure.reason.as_str()),
-                address: failure.address.as_deref(),
-                schema_version: None,
-                as_of: None,
-                data: None,
-            },
+impl<'a, T> DaemonJson<'a, T> {
+    const fn served(
+        address: &'a str,
+        schema_version: u64,
+        as_of: Option<&'a str>,
+        data: &'a T,
+    ) -> Self {
+        Self {
+            source: "daemon",
+            reason: None,
+            address: Some(address),
+            schema_version: Some(schema_version),
+            as_of,
+            data: Some(data),
+        }
+    }
+
+    fn unavailable(failure: &'a Unavailable) -> Self {
+        Self {
+            source: "unavailable",
+            reason: Some(failure.reason.as_str()),
+            address: failure.address.as_deref(),
+            schema_version: None,
+            as_of: None,
+            data: None,
         }
     }
 }
@@ -61,10 +72,28 @@ impl<'a> AttentionJson<'a> {
 pub(super) fn to_ascii_json(
     report: &DoctorReport,
     attention: &AttentionRead,
+    model_access: &ModelAccessRead,
 ) -> serde_json::Result<String> {
     let document = DoctorJson {
         report,
-        attention: AttentionJson::of(attention),
+        attention: match attention {
+            Ok(read) => DaemonJson::served(
+                &read.address,
+                read.schema_version,
+                Some(&read.as_of),
+                &read.data,
+            ),
+            Err(failure) => DaemonJson::unavailable(failure),
+        },
+        model_access: match model_access {
+            Ok(read) => DaemonJson::served(
+                &read.address,
+                read.schema_version,
+                read.as_of.as_deref(),
+                &read.list,
+            ),
+            Err(failure) => DaemonJson::unavailable(failure),
+        },
     };
     let mut out = Vec::new();
     let mut serializer =

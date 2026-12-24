@@ -2129,7 +2129,7 @@ field, not on the human message string. The events share one unified
 field vocabulary: `event` names the kind, `state_key` names a target, and
 `capability_key` carries the normalized capability token. Which target
 `state_key` names depends on the event: on `clear`, `purge`,
-`purge_abandoned`, `expire_probe` and `evict` it is the learned lane
+`purge_abandoned`, `expire_probe`, `evict` and `model_access_clear` it is the learned lane
 (`provider_entry#upstream`) the registry keys on; on `learn`, `observe`,
 `route_away`, `count_tokens`, `strip` and `suppression` it is the dispatch
 target's runtime key (`nickname[#member]`), and `learn` and `observe` carry
@@ -2160,6 +2160,7 @@ Summary (grep the `event` field to isolate a kind):
 | `learn` | WARN | `routectl_router::router::capability_learn` | `learned-capability negative observed` |
 | `observe` | WARN | `routectl_router::router::capability_observe` / `routectl_router::router::beta_report_learn` | `response-evidence capability observation acted` / `beta re-probe accepted by the upstream; recorded as verified` |
 | `clear` | INFO | `routectl_router::learned_capability` | `learned-capability negative cleared by successful re-probe` |
+| `model_access_clear` | INFO | `routectl_router::router::model_access` | `model restriction cleared for one account and model` |
 | `purge` | INFO | `routectl_router::router::capability_purge` | `operator purged a learned-capability entry` |
 | `expire_probe` | INFO | `routectl_router::learned_capability` | `lapsed learned negative admitted for its single re-probe` |
 | `evict` | WARN | `routectl_router::learned_capability` | `learned-capability registry at capacity; evicted oldest entry` |
@@ -2357,6 +2358,20 @@ INFO routectl_router::learned_capability event=clear
   "learned-capability negative cleared by successful re-probe"
 ```
 
+### `model_access_clear` (INFO)
+
+Emitted once per learned model restriction (`capability_key=model_access`,
+see CONFIGURATION.md, "A model one Codex account may not use") that ends
+before its expiry other than by a purge. Learning one emits the ordinary
+`learn` event. No account id, login label or upstream text appears.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `event` | string | Always `model_access_clear`. |
+| `state_key` | string | The learned lane (`provider_entry#upstream`). |
+| `capability_key` | string | Always `model_access`. |
+| `reason` | string | `served`: the account served the model. `login_changed`: a reload found a new login behind the entry, or a changed provider entry. |
+
 ### `purge` (INFO)
 
 Emitted once per operator purge request the daemon accepts -- one line
@@ -2390,7 +2405,8 @@ A `removed=true` line is emitted only AFTER the `cleared` row has durably
 committed to the capability-event ledger -- that row is what stops the next
 boot's warm rebuild from replaying the negative, and the ordering is what
 makes the log trustworthy: a `removed=true` line can never describe a
-removal the ledger did not receive. A `removed=false` line writes no row.
+removal the ledger did not receive. A `removed=false` line writes no row,
+nor does a purge of `model_access`, which the ledger never holds.
 
 ### `purge_abandoned` (WARN)
 
@@ -2755,6 +2771,7 @@ history from a fully skipped one:
 | `skipped_vocab` | integer | Rows skipped whole before decoding because their stored vocabulary version is unknown to this build (for example a row a newer build wrote) or a vocabulary step retires one of their tokens. Stored rows are never rewritten; a known older vocabulary is mapped forward on read. Each skip also emits a `rebuild_skip` DEBUG event with `reason` `unknown_vocab_version` or `retired_vocab_token`. |
 | `skipped_lane` | integer | Rows skipped because their lane key does not parse as a learned lane (`provider_entry#upstream`), in any capability namespace: such a row names no provider entry to check ownership against. Checked before ownership and revision, so these rows count nowhere else. Each skip also emits a `rebuild_skip` DEBUG event with `reason` `unparseable_lane`. |
 | `skipped_owner` | integer | Lane-keyed rows skipped because the provider entry their lane names no longer owns them: the entry is absent from the current config, it now has a different `kind` than the row recorded, or the row recorded no kind. Each skip also emits a `rebuild_skip` DEBUG event with `reason` `owner_entry_removed`, `owner_kind_changed`, or `owner_kind_unrecorded`. A same-kind `base_url` change keeps ownership. |
+| `skipped_namespace` | integer | Rows skipped because their key is one no stored row may load: an envelope-field key field repair could not have written, or `model_access`, which is kept in memory only. Each `model_access` skip also emits a `rebuild_skip` DEBUG event with `reason` `memory_only_key`. |
 | `degraded_value` | integer | NOT a skip: envelope-field rows that replayed, but whose persisted value token (`upstream_token`, read only for a row whose repair transform writes a value) the strict decode refused. Each replays as a plain negative carrying no value, so pre-flight never applies it as a rewrite (`no_stored_value`). Each refusal also emits a `field_verdict_value_malformed` WARN. |
 
 ### `strip` (WARN)

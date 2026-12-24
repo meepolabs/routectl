@@ -13,6 +13,7 @@ use routectl_auth::SecretRef;
 use routectl_core::{AuthRecovery, Credential, CredentialIdentity, Result, TokenSource};
 
 use super::build::{BuildContext, missing_account_id};
+use crate::seat_pool::account_id_is_bearers_own;
 
 /// Where a request's ChatGPT account id comes from.
 #[derive(Debug, Clone)]
@@ -104,9 +105,10 @@ pub(super) fn with_login_identity(
         .as_deref()
         .map(SecretRef::parse)
         .transpose()?;
-    let account = match &explicit {
-        Some(named) if named != bearer => AccountSource::Fixed(built_account_id),
-        _ => AccountSource::BearerRecord,
+    let account = if account_id_is_bearers_own(bearer, explicit.as_ref()) {
+        AccountSource::BearerRecord
+    } else {
+        AccountSource::Fixed(built_account_id)
     };
     Ok(Arc::new(LoginIdentityToken {
         inner: auth,

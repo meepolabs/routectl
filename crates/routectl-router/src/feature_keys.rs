@@ -36,9 +36,9 @@
 //! `[capability.overrides]` entry steers these requests to a leg that DOES
 //! enforce it.
 
-use routectl_core::capability::COMPUTER_USE;
 pub use routectl_core::capability::FORCED_TOOL_CHOICE;
 use routectl_core::capability::STRUCTURED_OUTPUT as STRUCTURED_OUTPUT_KEY;
+use routectl_core::capability::{COMPUTER_USE, MODEL_ACCESS};
 use routectl_core::tool_def::is_chat_freeform_tool;
 use routectl_core::{ChatRequest, ContentPart, Message, MessageContent, Role, ToolDef};
 use routectl_providers::anthropic_api::is_hosted_search_type;
@@ -52,8 +52,10 @@ use serde_json::Value;
 /// deduped list in first-seen order.
 ///
 /// Skips `ToolDef::Custom`, a Chat freeform tool, `Other` entries without a
-/// string `type`, and a `type` with any `.`-separated segment in the envelope-field or the
-/// beta-flag namespace for tool-type derivation. Additionally appends the request-derived
+/// string `type`, and a `type` with any `.`-separated segment in the
+/// envelope-field or the beta-flag namespace, or one that names
+/// [`MODEL_ACCESS`], for tool-type derivation. Additionally appends the
+/// request-derived
 /// `structured_output` key (after any tool-type keys) when the request
 /// needs constrained decoding -- see the module docs for the three
 /// trigger sources (`output_config.format`, a strict tool, or the
@@ -84,6 +86,9 @@ pub fn derive_feature_keys(
                     continue;
                 }
                 let key = canonical_tool_key(type_str);
+                if key_reaches_model_access(key) {
+                    continue;
+                }
                 if seen.insert(key.to_string()) {
                     keys.push(key.to_string());
                 }
@@ -145,6 +150,12 @@ fn token_reaches_beta_namespace(token: &str) -> bool {
     token
         .split('.')
         .any(crate::beta_capability::capability_key_is_beta)
+}
+
+/// Whether a canonical tool key is, or can be reduced by Bedrock key
+/// normalization to, [`MODEL_ACCESS`], which only the router itself adds.
+fn key_reaches_model_access(key: &str) -> bool {
+    key.split('.').any(|segment| segment == MODEL_ACCESS)
 }
 
 /// True when the request needs constrained decoding; see

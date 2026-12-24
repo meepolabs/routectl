@@ -27,8 +27,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 use routectl_core::capability::{
-    BETA_ACCEPTED, EvidenceSource, FailurePhase, SignalTier, Verdict, is_known_evidence_class,
-    normalize_capability_key,
+    BETA_ACCEPTED, EvidenceSource, FailurePhase, MODEL_ACCESS, SignalTier, Verdict,
+    is_known_evidence_class, normalize_capability_key,
 };
 
 use crate::capability_owner::owner_decision;
@@ -272,7 +272,8 @@ pub struct CapabilityRebuildSummary {
     /// reaches the namespace only once the lane's key normalization runs, or
     /// the row's source is not live (a probe-sourced `cleared` row excepted).
     /// Replaying one would make a resident field verdict out of evidence the
-    /// field-repair guard never produced.
+    /// field-repair guard never produced. Also counts an event under
+    /// [`MODEL_ACCESS`], a key that is never persisted.
     pub skipped_namespace: usize,
     /// Field rows whose persisted value token was refused by the strict
     /// decode: each still replayed, as a plain negative carrying no value, so
@@ -414,6 +415,18 @@ pub fn rebuild_capabilities_with_values(
     rows.sort_by_key(|row| row.rowid);
 
     for row in &rows {
+        if normalize_capability_key(&row.capability, &row.provider_kind) == MODEL_ACCESS {
+            // The key is kept in memory only. A row under it can still be on
+            // disk: earlier builds learned under any tool type a client sent,
+            // this name included, and such a row is about that tool.
+            tracing::debug!(
+                event = "rebuild_skip",
+                reason = "memory_only_key",
+                "capability rebuild skipped a row under a key that is never persisted",
+            );
+            summary.skipped_namespace += 1;
+            continue;
+        }
         if let Some(reason) = field_namespace_skip(row) {
             tracing::warn!(
                 event = "rebuild_skip",

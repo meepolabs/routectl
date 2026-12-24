@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier};
+use routectl_core::capability::{EvidenceSource, FailurePhase, MODEL_ACCESS, SignalTier};
 use routectl_core::failure_class::{ClassifiedFailure, FailureClass};
 use routectl_core::{ChatRequest, Error};
 
@@ -927,29 +927,7 @@ impl Router {
         let Some(learned_key) = target.learned_key(&feature_key).map(str::to_string) else {
             return;
         };
-        // MASK: an operator `force_supported` override for this (target,
-        // feature) masks the learned negative. The act side already
-        // short-circuited both the routing verdict AND the probe admission
-        // for a masked cell, so it never claims a re-probe slot; here the
-        // learn is suppressed too -- a masked-cell rejection never refreshes
-        // or increments the resident entry (its `expires_at` is untouched, so
-        // wall-clock decay continues). Upstream still rejected the capability
-        // the operator forced on, so surface the contradiction exactly once
-        // per request (deduped) with a dedicated counter. Capability TOKEN and
-        // state_key only -- never a request body.
-        if self.override_forces_supported(target, &feature_key, provider_kind) {
-            if dedupe.insert(LearnDedupeKey::Capability {
-                learned_key,
-                feature_key: feature_key.clone(),
-            }) {
-                self.metrics.incr_mask_suppressed();
-                tracing::warn!(
-                    event = "suppression",
-                    state_key = %routectl_core::sanitize_for_log(&state_key),
-                    capability_key = %feature_key,
-                    "force_supported override contradicted: masked capability still rejected upstream",
-                );
-            }
+        if self.suppress_masked_learn(target, &learned_key, &feature_key, provider_kind, dedupe) {
             return;
         }
         // If this target was admitted as the single re-probe for this same
@@ -1013,6 +991,41 @@ impl Router {
         );
     }
 
+    /// Whether an operator `force_supported` override masks `feature_key` on
+    /// this target, so its rejection must not be learned. The act side already
+    /// short-circuits both the routing verdict and the probe admission for a
+    /// masked cell, so it never claims a re-probe slot; here the learn is
+    /// suppressed too, and the resident entry keeps decaying on its own clock.
+    ///
+    /// The upstream still rejected what the operator forced on, so the
+    /// contradiction is surfaced once per request with its own counter.
+    /// Capability token and state key only, never a request body.
+    pub(super) fn suppress_masked_learn(
+        &self,
+        target: &DispatchTarget,
+        learned_key: &str,
+        feature_key: &str,
+        provider_kind: &'static str,
+        dedupe: &mut HashSet<LearnDedupeKey>,
+    ) -> bool {
+        if !self.override_forces_supported(target, feature_key, provider_kind) {
+            return false;
+        }
+        if dedupe.insert(LearnDedupeKey::Capability {
+            learned_key: learned_key.to_string(),
+            feature_key: feature_key.to_string(),
+        }) {
+            self.metrics.incr_mask_suppressed();
+            tracing::warn!(
+                event = "suppression",
+                state_key = %routectl_core::sanitize_for_log(&target.state_key),
+                capability_key = %feature_key,
+                "force_supported override contradicted: masked capability still rejected upstream",
+            );
+        }
+        true
+    }
+
     /// Settle a rejection of `feature_key` against this target's held
     /// re-probe for the same capability. Returns `true` when the rejection
     /// was consumed by the probe (applied or stale) and the caller must not
@@ -1067,7 +1080,8 @@ impl Router {
     /// Record one learned negative through the generation barrier, deduped per
     /// request on `(learned key, capability)`, emit the structured learn WARN,
     /// and -- when the entry acts -- ride a [`CapabilityLearnEvent`] out on
-    /// `meta`. Every caller has already applied its own eligibility gates.
+    /// `meta`, except for [`MODEL_ACCESS`], which is kept in memory only. Every
+    /// caller has already applied its own eligibility gates.
     pub(super) fn mint_learned_negative(
         &self,
         mint: LearnedMint<'_>,
@@ -1213,6 +1227,9 @@ impl Router {
 
         if acting {
             self.metrics.incr_learned_negatives(phase);
+            if feature_key == MODEL_ACCESS {
+                return;
+            }
             meta.learned_capabilities.push(CapabilityLearnEvent {
                 persistence_generation,
                 incarnation,

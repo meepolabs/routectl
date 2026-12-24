@@ -223,8 +223,28 @@ pub async fn fetch_within(
     config: &Config,
     timeout: std::time::Duration,
 ) -> Result<DaemonAttention, Unavailable> {
-    let Some(url) =
-        daemon_client::control_url(&config.server.host, config.server.port, ATTENTION_PATH)
+    let (url, body) = read_route(config, ATTENTION_PATH, timeout).await?;
+    let parsed = parse(&body).map_err(|mut failure| {
+        failure.address = Some(url.clone());
+        failure
+    })?;
+    Ok(DaemonAttention {
+        address: url,
+        schema_version: parsed.schema_version,
+        as_of: parsed.as_of,
+        data: parsed.data,
+        list: parsed.list,
+    })
+}
+
+/// GET `path` from the configured daemon, `timeout` bounding the whole round
+/// trip: the URL dialed and the body, read only up to its cap.
+pub(super) async fn read_route(
+    config: &Config,
+    path: &str,
+    timeout: std::time::Duration,
+) -> Result<(String, Vec<u8>), Unavailable> {
+    let Some(url) = daemon_client::control_url(&config.server.host, config.server.port, path)
     else {
         return Err(Unavailable::new(Reason::NoLoopbackAddress, None));
     };
@@ -244,17 +264,7 @@ pub async fn fetch_within(
     let body = daemon_client::read_capped_body(response)
         .await
         .map_err(|e| Unavailable::at(body_failure(&e), &url))?;
-    let parsed = parse(&body).map_err(|mut failure| {
-        failure.address = Some(url.clone());
-        failure
-    })?;
-    Ok(DaemonAttention {
-        address: url,
-        schema_version: parsed.schema_version,
-        as_of: parsed.as_of,
-        data: parsed.data,
-        list: parsed.list,
-    })
+    Ok((url, body))
 }
 
 fn send_failure(error: &reqwest::Error) -> Reason {
@@ -394,7 +404,7 @@ pub fn render_unavailable(failure: &Unavailable) -> String {
     )
 }
 
-fn safe(raw: &str, cap: usize) -> String {
+pub(super) fn safe(raw: &str, cap: usize) -> String {
     sanitize_for_log_with_cap(raw, cap)
 }
 

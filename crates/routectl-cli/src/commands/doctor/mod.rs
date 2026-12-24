@@ -18,6 +18,7 @@
 pub mod attention;
 mod cache_section;
 pub mod daemon_attention;
+mod daemon_model_access;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod gather;
@@ -328,6 +329,8 @@ pub(crate) use self::served::{
 /// `[models.X.pricing]` block, never `the matching [registry] row`.
 ///
 /// v32, no bump: `panels.cache_markers` (the `cache markers` counts) joined.
+///
+/// v33, no bump: the CLI's `--json` gains the top-level `model_access` member.
 ///
 /// v32 -> v33: `panels.would_trim` leaves the report, and its block leaves the
 /// human output. Doctor no longer reads the ledger's advisory trim columns.
@@ -654,6 +657,9 @@ enum CapabilityMatrixSource {
 /// The daemon's needs-attention list, or why none could be read.
 type AttentionRead = Result<DaemonAttention, Unavailable>;
 
+/// The daemon's model restrictions, or why they could not be read.
+type ModelAccessRead = Result<daemon_model_access::DaemonModelAccess, Unavailable>;
+
 /// What one doctor run writes to stdout and the exit code it returns.
 struct RunOutput {
     stdout: String,
@@ -685,16 +691,16 @@ async fn run_within(
     json: bool,
     timeout: Duration,
 ) -> serde_json::Result<RunOutput> {
-    let (ctx, attention) = tokio::join!(
+    let (ctx, (attention, model_access)) = tokio::join!(
         gather_context(config_path, legacy_dirs),
-        read_daemon_attention(config_path, timeout),
+        read_daemon(config_path, timeout),
     );
     let report = build_report(&ctx);
 
     let mut stdout = if json {
-        report_json::to_ascii_json(&report, &attention)?
+        report_json::to_ascii_json(&report, &attention, &model_access)?
     } else {
-        render_human_with_attention(&report, &attention).join("\n")
+        render_human_with_attention(&report, &attention, &model_access).join("\n")
     };
     stdout.push('\n');
     Ok(RunOutput {
@@ -703,14 +709,19 @@ async fn run_within(
     })
 }
 
-/// Read the running daemon's list at the address `config_path` names. A
-/// config that does not load names no address, so it reads
-/// `config_unreadable`; its own Fail finding comes from the gather.
-async fn read_daemon_attention(config_path: &Path, timeout: Duration) -> AttentionRead {
-    match crate::server::parse_config_only(config_path) {
-        Ok(config) => daemon_attention::fetch_within(&config, timeout).await,
-        Err(_) => Err(Unavailable::new(Reason::ConfigUnreadable, None)),
-    }
+/// Read the running daemon's two lists at the address `config_path` names,
+/// side by side, so an unreachable daemon costs one timeout. A config that
+/// does not load names no address, so both read `config_unreadable`; its own
+/// Fail finding comes from the gather.
+async fn read_daemon(config_path: &Path, timeout: Duration) -> (AttentionRead, ModelAccessRead) {
+    let Ok(config) = crate::server::parse_config_only(config_path) else {
+        let unreadable = || Unavailable::new(Reason::ConfigUnreadable, None);
+        return (Err(unreadable()), Err(unreadable()));
+    };
+    tokio::join!(
+        daemon_attention::fetch_within(&config, timeout),
+        daemon_model_access::fetch_within(&config, timeout),
+    )
 }
 
 fn build_report(ctx: &DoctorContext) -> DoctorReport {

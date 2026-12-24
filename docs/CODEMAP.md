@@ -4173,6 +4173,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   token count: `anthropic-api`, or an Anthropic-family model on `bedrock`).
   The beta context comes from the per-target `attempt_req`. `&self` bookkeeping
   only: dials nothing, awaits nothing
+- `src/router/model_access.rs` -- a model one Codex account may not use:
+  `is_model_refusal` (whole-answer match), `can_learn_model_access` (own
+  stored login with its own account id), `learn_model_refusal` /
+  `clear_model_access_on_success` under `under_current_login`, and the
+  `forget_model_access_of_seats` / `_of_changed_entries` reload hooks;
+  memory only, no ledger row
 - `src/router/probe_seat.rs` -- `ProbeSeat`, `probe_seat_for`,
   `probe_entry_lane`, `probe_lane_carries`: which seat a probe
   identity's lane names (the first resolved model or pooled member egressing
@@ -9936,6 +9942,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `[Needs attention]` lines, every wire string through
   `sanitize_for_log_with_cap` at a module cap; never imports the builder's
   enums
+- `src/commands/doctor/daemon_model_access.rs` -- the running daemon's
+  learned model restrictions: `fetch_within` keeps only the `model_access`
+  rows of `GET /status/health` through `daemon_attention::read_route`;
+  `render` / `render_unavailable` build the `[Model access]` lines
 - `src/commands/doctor/matrix.rs` -- capability matrix panel builder:
   `build_capability_matrix_panel(&DoctorContext) -> CapabilityMatrixPanel`;
   `capability_columns(seed, lanes, entries, overrides)` is the column rule it

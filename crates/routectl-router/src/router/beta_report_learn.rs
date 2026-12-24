@@ -16,7 +16,9 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use routectl_core::capability::{BETA_ACCEPTED, EvidenceSource, FailurePhase, SignalTier};
+use routectl_core::capability::{
+    BETA_ACCEPTED, EvidenceSource, FailurePhase, MODEL_ACCESS, SignalTier,
+};
 use routectl_core::{BetaAssemblyReport, ChatRequest};
 
 use super::capability_learn::{LearnDedupeKey, LearnedMint};
@@ -76,8 +78,12 @@ impl Router {
         for admission in probe_guard.take_unreported_beta_admissions(&repaired_keys) {
             self.record_accepted_beta(&admission, req, meta);
         }
-        meta.cleared_capabilities
-            .extend(probe_guard.settle_success_except(|key| untranslated.names(key)));
+        // A model restriction still held here was not cleared by the walk, whose
+        // clear checks the login and writes no ledger row; the guard's drop
+        // releases it.
+        meta.cleared_capabilities.extend(
+            probe_guard.settle_success_except(|key| key == MODEL_ACCESS || untranslated.names(key)),
+        );
     }
 
     /// Record a held beta re-probe the upstream accepted as a verified

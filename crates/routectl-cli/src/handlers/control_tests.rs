@@ -9,7 +9,9 @@ use super::*;
 use arc_swap::ArcSwap;
 use axum::http::Request as HttpRequest;
 use axum::routing::post;
-use routectl_core::capability::{THINKING, WEB_SEARCH};
+use routectl_core::capability::{
+    EvidenceSource, FailurePhase, MODEL_ACCESS, SignalTier, THINKING, WEB_SEARCH,
+};
 use routectl_router::{
     CapabilityEventRow as ReplayRow, CapabilityLedgerReader, Config, ModelEntry, ProviderEntry,
     ReplayTombstone, Router,
@@ -773,6 +775,61 @@ async fn a_purge_persists_exactly_one_cleared_settlement_row() {
         "a removal must reach the ledger as exactly one cleared row, or the \
          warm rebuild resurrects the negative on the next boot"
     );
+}
+
+/// A model restriction is kept in memory only, so removing it is the whole
+/// purge: no row, and no need of a working ledger.
+#[tokio::test]
+async fn a_purged_model_restriction_is_removed_and_reported_without_a_ledger_row() {
+    const MODEL_LANE: &str = "codex#gpt-x";
+    for (writer, ledger_is_live) in [("live", true), ("closed", false)] {
+        // Arrange
+        let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
+        let (live, task) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+        let usage = if ledger_is_live {
+            live
+        } else {
+            routectl_usage::handle_with_closed_channel()
+        };
+        let mut config = Config::default();
+        config.providers.insert(
+            "codex".into(),
+            ProviderEntry::openai_responses("oauth://codex"),
+        );
+        let fixture = Fixture::with_router(Router::new(Arc::new(config)), usage, task, ledger);
+        let planted = fixture.router.load().observe_learned_capability(
+            routectl_router::LearnKey {
+                state_key: MODEL_LANE,
+                feature_key_raw: MODEL_ACCESS,
+                provider_kind: "openai-responses",
+            },
+            routectl_router::NegativeEvidence {
+                tier: SignalTier::SelfIdentifying,
+                phase: FailurePhase::F2,
+                source: EvidenceSource::Live,
+                evidence_class: None,
+            },
+            Instant::now(),
+        );
+        assert!(planted.value().is_some(), "premise: planted");
+        let body = body_for(MODEL_LANE, MODEL_ACCESS);
+
+        // Act
+        let (status, first) = fixture.call(loopback_peer(), &body).await;
+        let resident = fixture.resident(MODEL_LANE, MODEL_ACCESS);
+        let (_, second) = fixture.call(loopback_peer(), &body).await;
+
+        // Assert
+        assert_eq!(status, StatusCode::OK, "{writer}");
+        assert_eq!(first["purged"], true, "{writer}");
+        assert_eq!(first["state_key"], MODEL_LANE, "{writer}");
+        assert_eq!(first["capability_key"], MODEL_ACCESS, "{writer}");
+        assert!(!resident, "{writer}");
+        assert_eq!(second["purged"], false, "{writer}: nothing left to purge");
+        if ledger_is_live {
+            assert_eq!(fixture.persisted_cleared_rows().await, 0, "{writer}");
+        }
+    }
 }
 
 #[tokio::test]

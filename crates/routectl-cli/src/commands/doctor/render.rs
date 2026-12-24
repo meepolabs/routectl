@@ -5,8 +5,9 @@ use routectl_router::{DoctorReport, Finding, Status};
 use crate::commands::doctor_panels::render_capability_matrix_panel_for;
 
 use super::daemon_attention;
+use super::daemon_model_access;
 use super::sections::{POOLS_SECTION, reports_learning_off};
-use super::{AttentionRead, SECTIONS};
+use super::{AttentionRead, ModelAccessRead, SECTIONS};
 
 /// The report alone, with no attention block.
 #[cfg(test)]
@@ -20,11 +21,19 @@ pub(super) fn render_human(report: &DoctorReport) -> Vec<String> {
 pub(super) fn render_human_with_attention(
     report: &DoctorReport,
     attention: &AttentionRead,
+    model_access: &ModelAccessRead,
 ) -> Vec<String> {
-    let block = match attention {
+    let mut block = match attention {
         Ok(served) => daemon_attention::render(served),
         Err(failure) => vec![daemon_attention::render_unavailable(failure)],
     };
+    block.extend(match model_access {
+        Ok(served) => daemon_model_access::render(served),
+        Err(failure) => vec![daemon_model_access::render_unavailable(
+            failure,
+            attention.as_ref().err(),
+        )],
+    });
     render_with_block(report, block)
 }
 

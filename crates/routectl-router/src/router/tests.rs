@@ -38,6 +38,7 @@ fn decided(err: &Error, class: &FailureClass, policy: &RetryPolicy) -> Dispositi
         native_class: class,
         class,
         native_capability_typed: false,
+        account_refused_model: false,
         is_probe: false,
         surface: DispatchSurface::Complete,
         deadline_fired: false,

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use routectl_core::capability::MODEL_ACCESS;
 use routectl_core::{ChatRequest, EligibilityReason, Error, RequestObservation, Result};
 
 use crate::resolved::ResolvedModel;
@@ -399,7 +400,16 @@ impl Router {
         #[cfg(test)]
         let chain = self.detach_providers_for_tests(chain);
         let observation = req.routectl_internal.observation.as_ref();
-        let features = super::field_repair::request_feature_keys(self.field_repair_table(), req);
+        let mut features =
+            super::field_repair::request_feature_keys(self.field_repair_table(), req);
+        // Not a request feature, so it joins here and not in
+        // `request_feature_keys`, which also feeds evidence and ledger rows.
+        if chain
+            .iter()
+            .any(|target| self.can_learn_model_access(target))
+        {
+            features.push(MODEL_ACCESS.to_string());
+        }
         let facts = super::feature_filter::RequestFacts::of(req);
         let mut admissions = Vec::new();
         let before = observation.map(|_| tally_keys(&chain));

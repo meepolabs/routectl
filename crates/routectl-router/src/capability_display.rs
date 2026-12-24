@@ -77,8 +77,8 @@ pub fn capability_label(key: &str) -> String {
 
 fn well_known_label(key: &str) -> Option<&'static str> {
     use routectl_core::capability::{
-        COMPUTER_USE, FORCED_TOOL_CHOICE, PROMPT_CACHING, REASONING_REPLAY, STRUCTURED_OUTPUT,
-        THINKING, WEB_SEARCH,
+        COMPUTER_USE, FORCED_TOOL_CHOICE, MODEL_ACCESS, PROMPT_CACHING, REASONING_REPLAY,
+        STRUCTURED_OUTPUT, THINKING, WEB_SEARCH,
     };
     Some(match key {
         WEB_SEARCH => "Web search",
@@ -88,6 +88,7 @@ fn well_known_label(key: &str) -> Option<&'static str> {
         THINKING => "Extended thinking",
         REASONING_REPLAY => "Reasoning replay",
         FORCED_TOOL_CHOICE => "Forced tool choice",
+        MODEL_ACCESS => "Model access",
         _ => return None,
     })
 }

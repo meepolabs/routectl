@@ -739,6 +739,37 @@ impl<'a> AttemptLearning<'a> {
         );
     }
 
+    /// Learn that the target's account may not use its model, from an attempt
+    /// admitted under credential `generation`.
+    pub(super) fn settle_model_refused(
+        &mut self,
+        target: &DispatchTarget,
+        generation: u64,
+        dedupe: &mut HashSet<LearnDedupeKey>,
+        meta: &mut DispatchMeta,
+    ) {
+        self.router.learn_model_refusal(
+            target,
+            generation,
+            dedupe,
+            meta,
+            &mut self.learned_probe_guard,
+        );
+    }
+
+    /// Clear the model restriction a served attempt disproves, admitted under
+    /// credential `generation`.
+    pub(super) fn settle_model_served(&mut self, target: &DispatchTarget, generation: u64) {
+        if let Some(admission) = self.admission {
+            self.router.clear_model_access_on_success(
+                admission,
+                target,
+                generation,
+                &mut self.learned_probe_guard,
+            );
+        }
+    }
+
     /// Settle every learner on a successful attempt: the beta flags a repair
     /// withheld and the held re-probes first, then the replay carry, the
     /// field carry, and (on the complete surface) the canary. The count

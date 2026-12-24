@@ -159,6 +159,9 @@ pub(super) struct Failure<'a> {
     /// read with the target's provider kind against the native class. A
     /// native 400 or 422 it names is scoped to the model.
     pub(super) native_capability_typed: bool,
+    /// The upstream refused the target's model for the account that asked,
+    /// so another account on the endpoint may still serve it.
+    pub(super) account_refused_model: bool,
     /// The request is an availability probe (`max_tokens` at or under
     /// `probe_max_tokens`).
     pub(super) is_probe: bool,
@@ -249,7 +252,8 @@ impl Disposition {
 ///
 /// The scope comes from, in order: a recognized pattern; a typed credential
 /// reason (account scope, which the credential park already enforces); a
-/// native 400/422 (model scope when it names a limit of the model, see
+/// native 400/422 (the target alone when it refuses the model for one account,
+/// model scope when it names a limit of the model, see
 /// [`names_a_model_limit`], endpoint scope for any other);
 /// otherwise the failed target alone, retryable per its class. Only a
 /// retryable target-scoped failure may retry the same target, and only on a
@@ -307,7 +311,9 @@ fn scope_of(failure: &Failure<'_>) -> (FailureScope, bool) {
         return (FailureScope::Account, false);
     }
     if is_request_rejection(native_status(failure.err)) {
-        let scope = if names_a_model_limit(failure) {
+        let scope = if failure.account_refused_model {
+            FailureScope::Target
+        } else if names_a_model_limit(failure) {
             FailureScope::Model
         } else {
             FailureScope::Endpoint

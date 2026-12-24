@@ -312,6 +312,9 @@ async fn purge_durably(state: &AppState, purge: &ValidPurge) -> Response {
         // would just reproduce the same staleness.
         let router = state.router.load_full();
         match router.reserve_learned_capability_purge(&purge.lane, &purge.capability_key) {
+            PurgeOutcome::Reserved(reserved) if reserved.is_memory_only() => {
+                return purge_in_memory(&router, reserved);
+            }
             PurgeOutcome::Reserved(reserved) => {
                 return settle(state, &router, reserved.into()).await;
             }
@@ -380,6 +383,36 @@ async fn purge_durably(state: &AppState, purge: &ValidPurge) -> Response {
     // an unreachable!() so a future change to STALE_RETRIES cannot turn a
     // control-flow slip into a panic on an operator surface.
     refused(StatusCode::CONFLICT, PURGE_STALE)
+}
+
+/// Finalize a reservation whose entry the ledger never held: there is nothing
+/// to make durable, so the removal is the whole purge.
+fn purge_in_memory(
+    router: &routectl_router::Router,
+    reserved: Box<routectl_router::router::ReservedPurge>,
+) -> Response {
+    let state_key = reserved.state_key.clone();
+    let capability_key = reserved.capability_key.clone();
+    let generation = reserved.generation();
+    if !router.finalize_learned_capability_purge(reserved) {
+        return refused(StatusCode::CONFLICT, PURGE_SUPERSEDED);
+    }
+    purged(&state_key, &capability_key, generation)
+}
+
+/// The answer for an entry that was removed.
+fn purged(state_key: &str, capability_key: &str, generation: u64) -> Response {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "schema_version": SCHEMA_VERSION,
+            "purged": true,
+            "state_key": state_key,
+            "capability_key": capability_key,
+            "generation": generation,
+        })),
+    )
+        .into_response()
 }
 
 /// Admit the reservation's durable clear, hand the settlement to the DAEMON, and
@@ -454,17 +487,7 @@ async fn settle(
         .purge_settlements
         .settle(claim, Arc::clone(router), reserved, receipt);
     match waiter.await {
-        Ok(SettlementOutcome::Purged) => (
-            StatusCode::OK,
-            Json(json!({
-                "schema_version": SCHEMA_VERSION,
-                "purged": true,
-                "state_key": state_key,
-                "capability_key": capability_key,
-                "generation": generation,
-            })),
-        )
-            .into_response(),
+        Ok(SettlementOutcome::Purged) => purged(&state_key, &capability_key, generation),
         // `seed_lifted` is the one field a lift adds: nothing resident was
         // removed, but the seed no longer withholds the flag on this lane.
         Ok(SettlementOutcome::SeedLifted) => (

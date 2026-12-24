@@ -706,6 +706,7 @@ impl Router {
                             A::SURFACE.records_success_on_commit() || was_half_open_probe,
                             &probe_guard,
                         );
+                        learning.settle_model_served(target, probe_guard.credential_generation());
                         probe_guard.disarm();
                         sample_charge.keep();
                         self.check_request_wire(target, &attempt_req, wire_tap.as_ref());
@@ -905,6 +906,7 @@ impl Router {
                         let native_capability_typed = target
                             .provider_kind
                             .is_some_and(|kind| names_requested_capability(kind, &e, &cf));
+                        let account_refused_model = self.is_model_refusal(target, &e);
                         if let Some(body_free) =
                             replay_rejection_body_free(&e, &cf.class, provider_name)
                         {
@@ -921,6 +923,7 @@ impl Router {
                                 native_class: &original_class,
                                 class: &cf.class,
                                 native_capability_typed,
+                                account_refused_model,
                                 is_probe,
                                 surface: A::SURFACE,
                                 deadline_fired,
@@ -969,6 +972,14 @@ impl Router {
                                 refusal_origin: &refusal_origin,
                             },
                         );
+                        if account_refused_model {
+                            learning.settle_model_refused(
+                                target,
+                                probe_guard.credential_generation(),
+                                &mut learn_dedupe,
+                                meta,
+                            );
+                        }
                         learning.observe_generic(
                             &e,
                             &cf,

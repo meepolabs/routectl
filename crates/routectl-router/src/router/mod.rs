@@ -56,6 +56,7 @@ mod learn_proposers;
 mod learn_revert;
 mod learned_lanes;
 mod local_refusal;
+mod model_access;
 mod opening_lookup;
 mod outcome_rule;
 mod overlays;
@@ -3206,6 +3207,10 @@ use routectl_core::failure_class::classify;
 use routectl_core::{ChatRequest, Error};
 #[cfg(test)]
 use std::time::Instant;
+
+#[cfg(all(test, feature = "openai-responses"))]
+#[path = "model_access_tests.rs"]
+mod model_access_tests;
 
 #[cfg(test)]
 #[path = "credential_park_dispatch_tests.rs"]

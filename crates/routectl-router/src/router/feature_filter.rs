@@ -3,7 +3,7 @@
 use std::ops::ControlFlow;
 use std::time::Instant;
 
-use routectl_core::capability::normalize_capability_key;
+use routectl_core::capability::{MODEL_ACCESS, normalize_capability_key};
 use routectl_core::failure_class::MatchedBy;
 use routectl_core::{ChatRequest, Error, Result, sanitize_for_log};
 
@@ -113,6 +113,7 @@ impl Router {
         let mut supported: Vec<DispatchTarget> = Vec::with_capacity(chain.len());
         let mut learned_tail: Vec<DispatchTarget> = Vec::new();
         let mut route_aways: Vec<(String, String, FilterSource)> = Vec::new();
+        let mut model_access_dropped = false;
         for mut target in chain {
             let mut strip_keys: Vec<String> = Vec::new();
             match self.unsupported_feature_for_target_within(
@@ -138,9 +139,13 @@ impl Router {
                     // remains" (DEBUG) from "the request survives only on the
                     // tail" (WARN).
                     route_aways.push((target.state_key.clone(), feature, FilterSource::Learned));
+                    if !strip_keys.is_empty() {
+                        target.strip_capabilities = std::sync::Arc::from(strip_keys);
+                    }
                     learned_tail.push(target);
                 }
                 Some((feature, source)) => {
+                    model_access_dropped |= feature == MODEL_ACCESS;
                     tracing::debug!(
                         provider = %routectl_core::sanitize_for_log(&target.provider_name),
                         model = %routectl_core::sanitize_for_log(
@@ -156,7 +161,12 @@ impl Router {
         // NotImplemented fires ONLY when override `unsupported` entries
         // hard-dropped every entry (nothing survived, not even the de-prioritized tail).
         if supported.is_empty() && learned_tail.is_empty() {
-            let feature_list = features.join(", ");
+            let feature_list = features
+                .iter()
+                .filter(|feature| *feature != MODEL_ACCESS || model_access_dropped)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
             tracing::warn!(
                 alias = %sanitize_for_log(alias),
                 features = %sanitize_for_log(&feature_list),
@@ -222,7 +232,9 @@ impl Router {
     ///
     /// Mapping: a learned tail demotes the whole target with `strip_keys`
     /// left empty (a target is never half-stripped); otherwise every
-    /// strip-in-place feature lands in `strip_keys` (sorted, normalized).
+    /// strip-in-place feature lands in `strip_keys` (sorted, normalized). A
+    /// tail on [`MODEL_ACCESS`] alone keeps the strips: it says nothing about
+    /// what the request carries.
     ///
     /// A learned tail on the output-limit key is the one exception: when
     /// `limit` fits the target's own valid learned ceiling, that verdict says
@@ -320,7 +332,9 @@ impl Router {
     ) -> ControlFlow<&'f FeatureKey, Vec<(&'f FeatureKey, CellContext, OpenCell)>> {
         let mut open = Vec::with_capacity(features.len());
         for feature in features {
-            if !facts.needs(target, feature) {
+            if !facts.needs(target, feature)
+                || (feature == MODEL_ACCESS && !self.can_learn_model_access(target))
+            {
                 continue;
             }
             let (ctx, stage) = self.operator_cell(target, feature);
@@ -371,7 +385,8 @@ impl Router {
     /// count_tokens keeps the soft tail: it never fails here. Neither does an
     /// envelope-field key: a field negative is answered by repairing the
     /// field (the pre-flight and reactive repair paths), never by refusing
-    /// the request.
+    /// the request. Nor does a restricted model: an account whose plan changed
+    /// would stay refused until the restriction expires.
     fn refuse_if_excluded_everywhere(
         &self,
         chain: &[DispatchTarget],
@@ -385,7 +400,8 @@ impl Router {
         }
         let now = Instant::now();
         let Some(feature) = features.iter().find(|feature| {
-            !crate::field_capability::capability_key_is_field_verdict(feature)
+            *feature != MODEL_ACCESS
+                && !crate::field_capability::capability_key_is_field_verdict(feature)
                 && chain.iter().all(|target| {
                     facts.needs(target, feature) && self.cell_refuses_outright(target, feature, now)
                 })
@@ -740,11 +756,19 @@ fn map_resolutions(
     provider_kind: Option<&'static str>,
     strip_keys: &mut Vec<String>,
 ) -> Option<(FeatureKey, FilterSource)> {
-    if let Some((feature, _)) = resolved
+    let mut tails = resolved
         .iter()
-        .find(|(_, resolution)| resolution.routing() == Routing::Tail)
+        .filter(|(_, resolution)| resolution.routing() == Routing::Tail)
+        .map(|(feature, _)| *feature);
+    let demoted = tails
+        .next()
+        .map(|feature| (feature.clone(), FilterSource::Learned));
+    // The router adds the model key last, so it leads only when it is alone.
+    if demoted
+        .as_ref()
+        .is_some_and(|(feature, _)| feature != MODEL_ACCESS)
     {
-        return Some(((*feature).clone(), FilterSource::Learned));
+        return demoted;
     }
     let mut strip: Vec<String> = resolved
         .iter()
@@ -756,7 +780,7 @@ fn map_resolutions(
         strip.dedup();
         *strip_keys = strip;
     }
-    None
+    demoted
 }
 
 /// Emit the stable FeatureUnsupported observability event at a dispatch

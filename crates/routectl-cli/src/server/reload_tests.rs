@@ -2038,5 +2038,8 @@ mod forget_readings;
 #[path = "reload_identity_tests.rs"]
 mod identity;
 
+#[path = "reload_model_access_tests.rs"]
+mod model_access;
+
 #[path = "reload_rejected_login_tests.rs"]
 mod rejected_login;

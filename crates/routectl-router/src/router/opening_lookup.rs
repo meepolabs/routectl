@@ -66,6 +66,14 @@ impl Router {
         self.probe_incarnation()
     }
 
+    /// Whether no Router has been published after this one.
+    pub(super) fn is_published(&self) -> bool {
+        self.probe_incarnation()
+            == self
+                .probe_incarnation_ticket
+                .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// The route head for `model`, resolved without dispatching.
     ///
     /// Resolution order is dispatch's: exact-then-glob alias, direct

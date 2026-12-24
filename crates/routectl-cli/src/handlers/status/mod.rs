@@ -62,6 +62,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError as TryAcquire
 
 use crate::config_folder::LegacyConfigDir;
 
+pub use health::SCHEMA_VERSION as HEALTH_SCHEMA_VERSION;
 pub use types::{Panel, now_utc_rfc3339, utc_rfc3339, vocabulary};
 
 /// Re-exported for the assembled-daemon sidecar in `crate::server`, which drains
