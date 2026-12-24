@@ -37,10 +37,10 @@ pub struct FieldRepairCounters {
     /// limit lowered to the named ceiling. A drop of a field the lane does not
     /// take, and a lowered limit routectl filled in itself, are not lossy.
     ///
-    /// Read beside `verdicts_learned`: only the value-refused drop learns
-    /// nothing, so a lossy count rising with the attempted count while nothing
-    /// is learned is the steady state of a lane refusing a value, not a
-    /// fault, and without this count it reads as one.
+    /// Read beside `verdicts_learned`: a value-refused drop learns nothing, and
+    /// neither does any repair on a local target, so a lossy count rising with
+    /// the attempted count while nothing is learned is the steady state of such
+    /// a lane, not a fault, and without this count it reads as one.
     pub repair_lossy: u64,
     /// Cumulative fired repairs whose re-dispatch succeeded.
     pub repair_succeeded: u64,

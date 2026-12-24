@@ -340,7 +340,7 @@ pub(super) fn req_on(alias: &str) -> ChatRequest {
 /// independent. Each leg also has its own non-loopback origin: a rejection
 /// no repair takes excludes its whole endpoint for the rest of the request,
 /// so legs sharing one origin would end the walk at the first. A loopback
-/// base refuses every mint (its own test below, not the default).
+/// base is repaired but never mints (its own tests below, not the default).
 pub(super) fn chain_config(alias: &str, seats: usize) -> Config {
     let mut toml_text = String::new();
     let mut chain: Vec<String> = Vec::with_capacity(seats);
@@ -520,23 +520,29 @@ fn forwarded_seat_on(mut config: Config, answer: Answer) -> (Router, Arc<Observe
     (router, observed.remove(0), req)
 }
 
+const LOOPBACK_BASE: &str = "http://127.0.0.1:18080";
+
 /// A one-seat `anthropic-api` chain on a LOOPBACK base URL -- a local hop,
-/// which this stage must not attribute a rejection to at all.
+/// whose rejection is repaired for the request at hand and never learned.
 fn loopback_seat(answer: Answer) -> (Router, Arc<Observed>) {
-    let (router, observed, _) = loopback_seat_on(true, answer);
+    let (router, observed, _) = local_seat_on(LOOPBACK_BASE, true, answer);
     (router, observed)
 }
 
 /// [`loopback_seat`] answering `ServeRepaired`, with the learned-capability
 /// switch at `enabled`, and the request it is sent.
 fn loopback_seat_learning(enabled: bool) -> (Router, Arc<Observed>, ChatRequest) {
-    loopback_seat_on(enabled, Answer::ServeRepaired)
+    local_seat_on(LOOPBACK_BASE, enabled, Answer::ServeRepaired)
 }
 
-fn loopback_seat_on(enabled: bool, answer: Answer) -> (Router, Arc<Observed>, ChatRequest) {
-    let mut config: Config = toml::from_str(
-        "\n[providers.p0]\nformat = \"anthropic-messages\"\nbase_url = \"http://127.0.0.1:18080\"\ncredential = \"literal:k\"\nauth = \"x-api-key\"\n",
-    )
+fn local_seat_on(
+    base_url: &str,
+    enabled: bool,
+    answer: Answer,
+) -> (Router, Arc<Observed>, ChatRequest) {
+    let mut config: Config = toml::from_str(&format!(
+        "\n[providers.p0]\nformat = \"anthropic-messages\"\nbase_url = \"{base_url}\"\ncredential = \"literal:k\"\nauth = \"x-api-key\"\n",
+    ))
     .expect("valid test toml");
     config
         .aliases
@@ -1138,58 +1144,136 @@ async fn with_learning_off_a_refused_display_is_dropped_and_served_without_learn
     assert!(router.learned_capability_snapshot().is_empty());
 }
 
-/// The local-hop and forwarded-credential refusals hold with learning off:
-/// the request is sent once, unmodified, and the rejection stands.
+/// The forwarded-credential refusal holds with learning off: the request is
+/// sent once, unmodified, and the rejection stands.
 #[tokio::test]
-async fn with_learning_off_a_loopback_or_forwarded_target_still_performs_no_field_repair() {
+async fn with_learning_off_a_forwarded_target_still_performs_no_field_repair() {
     let _injection = provisional::inject(REJECTED_PATH);
-    let rows = [
-        ("loopback", loopback_seat_learning(false)),
-        ("forwarded", forwarded_seat_learning(false)),
-    ];
-    for (name, (router, seen, req)) in rows {
-        let dispatched = router
-            .complete_with_options(req, RouterOptions::new())
-            .await;
+    let (router, seen, req) = forwarded_seat_learning(false);
 
-        assert_eq!(seen.calls(), 1, "{name}: dispatched once, never repaired");
-        assert!(carries_field(&seen.attempt(0)), "{name}: untouched");
-        assert!(dispatched.meta.field_repairs.is_empty(), "{name}");
-        assert!(dispatched.result.is_err(), "{name}: the rejection stands");
+    let dispatched = router
+        .complete_with_options(req, RouterOptions::new())
+        .await;
+
+    assert_eq!(seen.calls(), 1, "dispatched once, never repaired");
+    assert!(carries_field(&seen.attempt(0)), "untouched");
+    assert!(dispatched.meta.field_repairs.is_empty());
+    assert!(dispatched.result.is_err(), "the rejection stands");
+}
+
+/// Send two requests to a local seat and require each to be refused as sent,
+/// repaired once and served, with nothing remembered in between or after.
+async fn assert_repaired_and_forgotten(
+    name: &str,
+    (router, seen, req): (Router, Arc<Observed>, ChatRequest),
+) {
+    for request in 1..=2 {
+        let (dispatched, events) = routectl_testkit::with_capture(Box::pin(
+            router.complete_with_options(req.clone(), RouterOptions::new()),
+        ))
+        .await;
+
+        assert!(
+            dispatched.result.is_ok(),
+            "{name}: request {request} serves"
+        );
+        assert_eq!(
+            seen.carried_per_attempt(),
+            [true, false].repeat(request),
+            "{name}: request {request} is sent as asked, then repaired once",
+        );
+        let [repair] = dispatched.meta.field_repairs.as_slice() else {
+            panic!("{name}: exactly one repair record");
+        };
+        assert!(repair.repair_attempted && repair.repair_succeeded, "{name}");
+        assert!(!repair.learned, "{name}: the record claims no learning");
+        assert!(dispatched.meta.learned_capabilities.is_empty(), "{name}");
+        assert!(dispatched.meta.cleared_capabilities.is_empty(), "{name}");
+        assert!(
+            dispatched.meta.field_preflight.iter().all(|row| !row.acted),
+            "{name}: nothing is dropped before sending",
+        );
+        assert!(router.learned_capability_snapshot().is_empty(), "{name}");
+        let warned: Vec<_> = events
+            .iter()
+            .filter(|event| event.message == "envelope_field_repaired")
+            .map(|event| event.field("learned"))
+            .collect();
+        assert_eq!(warned, [Some("false")], "{name}: one WARN, nothing learned");
+        assert!(
+            events
+                .iter()
+                .all(|event| !event.message.starts_with("field_verdict_commit")),
+            "{name}: no line reports a verdict",
+        );
+    }
+    let counters = router.field_repair_counters();
+    assert_eq!(
+        (counters.repair_attempted, counters.repair_succeeded),
+        (2, 2),
+        "{name}",
+    );
+    assert_eq!(counters.verdicts_learned, 0, "{name}");
+}
+
+/// Every base URL classified as local gets the repair and mints nothing: the
+/// loopback spellings, an unspecified address, and a stock hosts-file name.
+/// The last two are URLs no provider can be built from; they reach a send only
+/// because this fixture installs its seat past the factory.
+///
+/// Mutation checks: read the lane through `attributable_field_lane` in
+/// `plan_field_carry` -> red (one attempt); keep the caller's mode for a local
+/// lane there and drop the loopback check in `admit_provisional_as` -> red
+/// (the first request learns).
+#[tokio::test]
+async fn a_local_target_is_repaired_on_every_request_and_mints_nothing() {
+    let _injection = provisional::inject(REJECTED_PATH);
+    for base_url in [
+        LOOPBACK_BASE,
+        "http://localhost:18080",
+        "http://[::1]:18080",
+        "https://0.0.0.0:18080",
+        "https://ip6-localhost:18080",
+        "https://model.localhost:18080",
+        "ftp://model.example.test",
+        "not a url",
+    ] {
+        assert_repaired_and_forgotten(
+            base_url,
+            local_seat_on(base_url, true, Answer::ServeRepaired),
+        )
+        .await;
     }
 }
 
 #[tokio::test]
-async fn a_loopback_target_repairs_nothing_and_mints_nothing() {
-    // The suppression predicate this stage reuses, unchanged. A local hop's
-    // rejection is not attributable to the wire format that hop was
-    // configured with, so it must never mint -- and because minting is what
-    // the guard admits, such a target performs no repair at all rather than
-    // repairing unguarded.
+async fn with_learning_off_a_loopback_target_is_repaired_and_learns_nothing() {
     let _injection = provisional::inject(REJECTED_PATH);
-    let mut config: Config = toml::from_str(
-        "\n[providers.p0]\nformat = \"anthropic-messages\"\nbase_url = \"http://127.0.0.1:18080\"\ncredential = \"literal:k\"\nauth = \"x-api-key\"\n",
-    )
-    .expect("valid test toml");
-    config
-        .aliases
-        .insert(ALIAS.to_string(), AliasValue::Chain(vec!["m0".to_string()]));
-    let (router, observed, _mocks) = install(config, 1, Answer::ServeRepaired);
+    assert_repaired_and_forgotten("learning off", loopback_seat_learning(false)).await;
+}
+
+/// A loopback target that refuses the repaired request too gets no second
+/// repair of the field, and the rejection stands.
+#[tokio::test]
+async fn a_loopback_target_that_refuses_again_is_retried_once() {
+    let _injection = provisional::inject(REJECTED_PATH);
+    let (router, seen) = loopback_seat(Answer::AlwaysRejectField);
 
     let dispatched = router
         .complete_with_options(req_on(ALIAS), RouterOptions::new())
         .await;
 
+    assert_eq!(seen.carried_per_attempt(), vec![true, false]);
     assert!(
-        dispatched.meta.learned_capabilities.is_empty(),
-        "a loopback target can never mint an envelope-field verdict",
+        matches!(dispatched.result, Err(Error::Upstream { status: 400, .. })),
+        "the rejection stands: {:?}",
+        dispatched.result.as_ref().err(),
     );
-    assert_eq!(
-        observed[0].calls(),
-        1,
-        "and performs no repair, since the repair is what the guard admits",
-    );
-    assert!(dispatched.result.is_err(), "so the rejection stands");
+    let [repair] = dispatched.meta.field_repairs.as_slice() else {
+        panic!("exactly one repair record");
+    };
+    assert!(!repair.repair_succeeded && !repair.learned);
+    assert!(router.learned_capability_snapshot().is_empty());
 }
 
 /// A one-seat chain on a single provider entry spelled by `provider_toml`
@@ -1598,17 +1682,7 @@ async fn an_own_credential_target_on_the_same_lane_still_repairs() {
 }
 
 #[tokio::test]
-async fn a_loopback_target_refuses_the_repair_on_every_walk_including_result_only() {
-    // The suppression predicate applies to the PLAN, not just to the mint, and
-    // this is what makes that true for the result-only walk as well. Checking
-    // it only inside the guard's admission left a hole: a non-settling walk
-    // never reaches that admission, so it would have mutated the body, spent
-    // the shared allowance, and re-dispatched a target whose rejection this
-    // stage has decided it cannot attribute at all.
-    //
-    // A suppressed target is one routectl must not ACT on, not merely one it
-    // must not learn from -- so every walk dispatches it exactly once, with the
-    // field still on the request.
+async fn a_loopback_target_is_repaired_and_mints_nothing_on_every_walk() {
     let _injection = provisional::inject(REJECTED_PATH);
     for surface in [
         "complete",
@@ -1632,17 +1706,12 @@ async fn a_loopback_target_refuses_the_repair_on_every_walk_including_result_onl
             }
         }
         assert_eq!(
-            seen.calls(),
-            1,
-            "{surface}: a loopback target must be dispatched once and never repaired",
+            seen.carried_per_attempt(),
+            vec![true, false],
+            "{surface}: sent as asked, then repaired once",
         );
         assert!(
-            carries_field(&seen.attempt(0)),
-            "{surface}: and its body must be untouched -- the field is still on the attempt \
-             that went upstream, so no mutation preceded the refusal",
-        );
-        assert!(
-            !verdict_resident(&router, "m0"),
+            router.learned_capability_snapshot().is_empty(),
             "{surface}: and nothing may be minted for a local hop",
         );
     }
@@ -1650,9 +1719,8 @@ async fn a_loopback_target_refuses_the_repair_on_every_walk_including_result_onl
 
 #[tokio::test]
 async fn a_remote_target_on_the_same_lane_repairs_on_every_walk() {
-    // The positive control for the refusal above, per walk: the SAME fixture on
-    // a REMOTE base URL repairs everywhere. Without it, an arm that had simply
-    // stopped repairing would satisfy every loopback assertion.
+    // The remote side of the test above, per walk: the SAME fixture on a REMOTE
+    // base URL repairs everywhere, and mints on every walk that can settle.
     let _injection = provisional::inject(REJECTED_PATH);
     for surface in [
         "complete",
@@ -1675,11 +1743,12 @@ async fn a_remote_target_on_the_same_lane_repairs_on_every_walk() {
                 let _ = router.count_tokens(req_on(ALIAS)).await;
             }
         }
+        assert_eq!(seen.repairs(), 1, "{surface}: a remote target repairs");
         assert_eq!(
-            seen.repairs(),
-            1,
-            "{surface}: a remote target on the default Anthropic base DOES repair, so the \
-             loopback refusals are about the base URL and not about a dead arm",
+            verdict_resident(&router, "m0"),
+            surface != "count_tokens_result_only",
+            "{surface}: a remote target mints unless the walk discards its rows, so the \
+             empty registry of a loopback target is about the base URL",
         );
     }
 }

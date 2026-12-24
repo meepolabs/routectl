@@ -75,7 +75,7 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   when the body carries several. For `temperature`, `top_p`,
   `presence_penalty` and `frequency_penalty` the refusal resolves to a
   field-repair drop row: one retry without the parameter, learned for
-  the lane when the retry succeeds; a body carrying several refused
+  the lane when the retry succeeds (never for a loopback `base_url`); a body carrying several refused
   parameters is repaired one parameter per retry. Ids the OpenAI
   chat-lane rule matches never reach that refusal:
   `uses_modern_chat_shape` in `model_profile.rs` (the id, lowercased

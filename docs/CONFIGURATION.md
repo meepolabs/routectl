@@ -1931,9 +1931,10 @@ applies:
 by the `openai` and `deepseek` dialects, and the `deepseek` dialect keeps
 `max_tokens`.
 
-Learned field repair does not act on an `openai-chat` provider whose
-`base_url` names a loopback host; that refusal is lexical, so an `https://`
-name that resolves to a loopback address is treated as remote.
+On an `openai-chat` provider whose `base_url` names a loopback host, field
+repair retries the refused request but learns nothing; that check is lexical,
+so an `https://` name that resolves to a loopback address is treated as
+remote.
 
 Validation rejects a credential and `auth` outside the three pairings
 above and a `region` that is not a canonical AWS region identifier
@@ -3077,8 +3078,10 @@ resolved ceiling draws one 400 from the upstream's per-model validation.
 On a lane field repair acts on, routectl retries that request at the
 limit the 400 names and learns it, so later requests go out at the
 learned ceiling; `[models.X] max_output_tokens` saves even the first
-refusal. On a lane field repair does not act on (a loopback `base_url`; a
-forwarded client credential), set `max_output_tokens`. On a
+refusal. A server on this machine (a loopback `base_url`) gets the same
+retry but teaches nothing, so there every such request draws the 400 until
+you set `max_output_tokens`. With a forwarded client credential, field
+repair does not act at all: set `max_output_tokens`. On a
 Bedrock Mantle lane field repair acts on the rows a refusal captured on
 that sub-lane grounds: the `max_tokens` ceiling and the thinking type
 on the Anthropic lane; `top_p`, `presence_penalty` and `frequency_penalty` on the Chat
@@ -4309,6 +4312,13 @@ which features) and lets a negative decay back into a re-probe over time.
 The optional `[capability]` block is the **global** control surface for
 that subsystem: a kill switch plus the tempo knobs. A missing block keeps
 the defaults below.
+
+A refused request field is also repaired when the provider is a server on
+this machine, but nothing is learned from that refusal: the retry serves the
+one request, and the next one is sent as the client asked and repaired again.
+Local means a `base_url` whose host is a loopback address (`127.0.0.1`,
+`[::1]`), an unspecified address (`0.0.0.0`), `localhost` or a name under it,
+or a stock hosts-file name such as `ip6-localhost`. The name is not resolved.
 
 ```toml
 [capability]

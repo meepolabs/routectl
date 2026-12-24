@@ -662,8 +662,8 @@ struct RouterMetrics {
     /// two-phase learn's commits, admitted into the in-memory learned
     /// registry. Counts the in-memory admission, not the durable write, which
     /// can still be refused and is reported on the capability write counters.
-    /// Never exceeds the succeeded count: a suppressed (loopback) target
-    /// repairs nothing at all, so it cannot contribute a success either.
+    /// Never exceeds the succeeded count: a repair on a suppressed (loopback)
+    /// target counts as attempted and succeeded, and stages nothing.
     field_verdicts_learned_total: AtomicU64,
     /// Requests a PRE-FLIGHT rewrite modified before dispatch: one per acting
     /// pre-flight decision, counted where the rewrite is adopted.

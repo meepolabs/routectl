@@ -809,4 +809,6 @@ mod one_call {
             }
         }
     }
+
+    include!("preflight_daemon_local_server_tests.rs");
 }

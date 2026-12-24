@@ -37,6 +37,9 @@
 //!   mint. The rejection a local hop returns is not attributable to the wire
 //!   format that hop was configured with: the configured kind answers "what
 //!   dialect did the operator write", not "what actually rejected this".
+//!   The dispatch path still repairs such a rejection for the request that
+//!   drew it, through a plan that asks for no admission here; the refusal
+//!   below is what keeps any other caller from minting.
 //!   Suppression therefore keys on the base URL, never on the kind and never
 //!   on "the base differs from the kind default" -- a remote mirror on a
 //!   custom base does reject with its own envelope and is not suppressed.
@@ -988,8 +991,10 @@ impl FieldVerdictRegistry {
     /// [`FieldAdmission::Acting`] means a verdict already acts on the identity:
     /// the request may repair its own attempt but settles nothing, since the
     /// verdict is already resident. [`FieldAdmission::Refused`] means it may not
-    /// act on the identity at all: the target is loopback and can never mint,
-    /// or this generation may not read the key.
+    /// act on the identity at all: this generation may not read the key, or the
+    /// target is loopback and can never mint. The dispatch path repairs a
+    /// loopback target without asking for an admission, so there a refusal
+    /// always means the former.
     ///
     /// A lapsed verdict is admissible: exactly one caller gets the guard and
     /// re-verifies the field against live upstream behavior.
@@ -1288,8 +1293,9 @@ pub enum FieldAdmission<'a> {
     /// canary-suspended, or capability writes are not durable). This request
     /// may repair its own attempt from the same rejection, but commits nothing.
     Acting,
-    /// This request may not act on the identity: a loopback target, or a
-    /// generation (or purge lease) that may not read the key.
+    /// This request may not act on the identity: a generation (or purge lease)
+    /// that may not read the key, or a loopback target, which the dispatch path
+    /// repairs without asking for an admission.
     Refused,
 }
 

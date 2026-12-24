@@ -237,8 +237,14 @@ fn member_router(seat: &Arc<MemberSeat>) -> Router {
 
 /// [`member_router`] with the learned-capability switch at `enabled`.
 fn member_router_learning(seat: &Arc<MemberSeat>, enabled: bool) -> Router {
-    let toml_text = "[providers.p0]\nformat = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\ncredential = \"literal:k\"\nauth = \"x-api-key\"\n";
-    let mut config: Config = toml::from_str(toml_text).expect("valid test toml");
+    member_router_on("https://api.anthropic.com", seat, enabled)
+}
+
+fn member_router_on(base_url: &str, seat: &Arc<MemberSeat>, enabled: bool) -> Router {
+    let toml_text = format!(
+        "[providers.p0]\nformat = \"anthropic-messages\"\nbase_url = \"{base_url}\"\ncredential = \"literal:k\"\nauth = \"x-api-key\"\n"
+    );
+    let mut config: Config = toml::from_str(&toml_text).expect("valid test toml");
     config.retry.max_attempts = 1;
     config.capability.enabled = enabled;
     config
@@ -301,6 +307,32 @@ async fn a_refused_carried_member_retries_without_it_and_settles_that_member_onl
     assert_eq!(repair.field_path, super::FIELD_PATH_CARRIED_MEMBER);
     assert_eq!(repair.member_path.as_deref(), Some(CALLER_PATH));
     assert!(repair.repair_succeeded && repair.learned);
+}
+
+#[tokio::test]
+async fn a_loopback_target_drops_a_refused_member_on_every_request_and_learns_nothing() {
+    let seat = MemberSeat::new(REFUSED_CALLER);
+    let router = member_router_on("http://127.0.0.1:18080", &seat, true);
+
+    for request in 1..=2 {
+        let dispatched = Box::pin(
+            router.complete_with_options(caller_req(), crate::router::RouterOptions::new()),
+        )
+        .await;
+
+        assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());
+        let carried: Vec<bool> = seat
+            .bodies()
+            .iter()
+            .map(|body| sent_part(body).get("caller").is_some())
+            .collect();
+        assert_eq!(carried, [true, false].repeat(request), "request {request}");
+        assert_eq!(learned_keys(&dispatched.meta), Vec::<String>::new());
+        let repair = &dispatched.meta.field_repairs[0];
+        assert_eq!(repair.member_path.as_deref(), Some(CALLER_PATH));
+        assert!(repair.repair_succeeded && !repair.learned);
+        assert!(router.learned_capability_snapshot().is_empty());
+    }
 }
 
 /// Mutation check: make the removal clear the whole carrier -> red.

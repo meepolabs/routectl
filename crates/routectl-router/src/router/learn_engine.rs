@@ -810,6 +810,16 @@ impl<'a> AttemptLearning<'a> {
                 &mut self.learned_probe_guard,
             );
         }
+        // A re-probe settled as a success here would clear the verdict of a
+        // field the served body left out; a settling plan writes its own
+        // verdict after that clear, this one cannot.
+        if self
+            .field_plan
+            .as_ref()
+            .is_some_and(FieldRepairPlan::repaired_without_settling)
+        {
+            self.learned_probe_guard.release_fields();
+        }
         self.router.settle_attempt_success(
             repaired,
             untranslated,

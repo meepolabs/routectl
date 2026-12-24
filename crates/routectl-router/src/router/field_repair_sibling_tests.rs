@@ -17,6 +17,7 @@ use routectl_core::{ChatChunk, ChatRequest, ChatResponse, Error, Provider, Resul
 use serde_json::json;
 use tokio::sync::Barrier;
 
+use crate::config::Config;
 use crate::field_canary::CanaryOutcome;
 use crate::field_verdict::{FieldAdmission, FieldVerdictKey};
 use crate::learned_capability::{EntryVerdict, ExportedEntry};
@@ -107,7 +108,11 @@ impl Provider for FieldGateSeat {
 /// A one-seat `anthropic-api` chain on the remote default base, answered by
 /// `seat`.
 fn router_on(seat: &Arc<FieldGateSeat>) -> Router {
-    let mut router = Router::new(Arc::new(chain_config(ALIAS, 1)));
+    router_over(chain_config(ALIAS, 1), seat)
+}
+
+fn router_over(config: Config, seat: &Arc<FieldGateSeat>) -> Router {
+    let mut router = Router::new(Arc::new(config));
     let mut models: BTreeMap<String, Arc<ResolvedModel>> = BTreeMap::new();
     models.insert(
         "m0".to_string(),
@@ -312,6 +317,46 @@ async fn racing_siblings_all_succeed_and_exactly_one_commits() {
         .filter(|&(_, _, learned)| learned)
         .count();
     assert_eq!(learned_records, 1, "one repair record reports the commit");
+}
+
+/// The same race on a loopback base: every request is repaired and served,
+/// none commits, and none holds the identity's slot while it is refused.
+#[tokio::test]
+async fn racing_siblings_on_a_loopback_target_all_succeed_and_none_commits() {
+    // Arrange
+    let _injection = provisional::inject(REJECTED_PATH);
+    let seat = FieldGateSeat::new(Some(SIBLINGS));
+    let mut config = chain_config(ALIAS, 1);
+    let entry = config.providers.remove("p0").expect("the fixture entry");
+    config.providers.insert(
+        "p0".to_string(),
+        entry.with_base_url("http://127.0.0.1:18080"),
+    );
+    let router = router_over(config, &seat);
+
+    // Act
+    let dispatches =
+        (0..SIBLINGS).map(|_| router.complete_with_options(req_on(ALIAS), RouterOptions::new()));
+    let dispatched = tokio::time::timeout(RACE_TIMEOUT, join_all(dispatches))
+        .await
+        .expect("every sibling reaches the rendezvous");
+
+    // Assert
+    for (idx, sibling) in dispatched.iter().enumerate() {
+        assert!(sibling.result.is_ok(), "sibling {idx} serves");
+        assert_eq!(
+            repairs(&sibling.meta),
+            vec![(true, true, false)],
+            "sibling {idx} is repaired once and learns nothing",
+        );
+        assert!(sibling.meta.learned_capabilities.is_empty(), "{idx}");
+    }
+    assert_eq!(
+        seat.calls(),
+        2 * SIBLINGS,
+        "one refusal and one repair each"
+    );
+    assert!(router.learned_capability_snapshot().is_empty());
 }
 
 /// A resident verdict's state that keeps pre-flight from dropping the field.

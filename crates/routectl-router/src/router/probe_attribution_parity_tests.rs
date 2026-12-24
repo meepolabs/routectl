@@ -9,7 +9,9 @@
 //!
 //! Pinned BEHAVIORALLY, as a parity table: one row per attributability-relevant
 //! provider shape, each driven through all four stages, each stage required to
-//! reach the same verdict.
+//! reach the same verdict. The reactive stage's verdict is whether it CLAIMS
+//! the identity it may settle: a loopback target is still repaired, with
+//! nothing claimed, and that is asserted on its own.
 //!
 //! WHAT THIS CATCHES, exactly: a stage that narrows or widens its verdict on one
 //! of the facts the table VARIES -- base URL, credential source, entry presence,
@@ -263,8 +265,9 @@ fn fixture_with(shape: &Shape, provider: Arc<dyn Provider>) -> (Router, Dispatch
     (router, target)
 }
 
-/// Whether the REACTIVE admission would act on this target.
-fn reactive_admits(shape: &Shape, req: &ChatRequest) -> bool {
+/// The rows the REACTIVE admission claims on this target, or `None` when it
+/// plans no repair there.
+fn reactive_claims(shape: &Shape, req: &ChatRequest) -> Option<Vec<&'static str>> {
     let (router, target) = fixture(shape);
     router
         .plan_field_carry(
@@ -274,7 +277,12 @@ fn reactive_admits(shape: &Shape, req: &ChatRequest) -> bool {
             Instant::now(),
             &[],
         )
-        .is_some()
+        .map(|plan| plan.claimed_paths())
+}
+
+/// Whether the REACTIVE admission may settle a verdict on this target.
+fn reactive_admits(shape: &Shape, req: &ChatRequest) -> bool {
+    reactive_claims(shape, req).is_some_and(|claimed| !claimed.is_empty())
 }
 
 /// Whether the PRE-FLIGHT planner got PAST its attribution gate.
@@ -440,6 +448,17 @@ fn every_field_stage_reaches_the_same_attributability_verdict() {
                 shape.name
             );
         }
+    }
+}
+
+/// Of the shapes no stage may learn from, the loopback one alone is still
+/// repaired, and its plan claims no identity.
+#[test]
+fn only_the_loopback_shape_is_repaired_without_a_claim() {
+    let req = parity_request();
+    for shape in SHAPES.iter().filter(|shape| !shape.attributable) {
+        let expected = (shape.name == "a loopback base URL").then(Vec::new);
+        assert_eq!(reactive_claims(shape, &req), expected, "{}", shape.name);
     }
 }
 

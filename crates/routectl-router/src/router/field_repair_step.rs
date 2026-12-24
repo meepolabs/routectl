@@ -280,6 +280,11 @@ impl<'a> FieldRepairPlan<'a> {
         self.applied
     }
 
+    /// Whether this plan repaired a field and can settle no verdict on it.
+    pub(in crate::router) const fn repaired_without_settling(&self) -> bool {
+        self.applied && self.reclaim.is_none()
+    }
+
     /// Whether `rejection` of a repaired retry proves every pending step: its
     /// NATIVE class can name a field, it names one self-identifyingly, and
     /// that field is none a pending step repaired. The upstream then read

@@ -14,7 +14,8 @@
 //! commits a verdict. A refused value on a drop row is repaired for this
 //! attempt alone and recorded as a lossy repair, because a learned drop
 //! would strip every valid value of that field from every later request on
-//! the lane.
+//! the lane. On a target whose base URL names a local destination every repair
+//! is of that kind: it serves the attempt and teaches nothing.
 //!
 //! # Why the table is closed, and what "closed" buys
 //!
@@ -1567,6 +1568,12 @@ pub(super) struct AttributableLane<'a> {
 }
 
 impl AttributableLane<'_> {
+    /// Whether this lane's base URL names a local destination, whose
+    /// rejections teach nothing.
+    fn is_local(&self) -> bool {
+        crate::field_verdict::loopback_target_suppresses_minting(&self.base_url)
+    }
+
     /// Whether a dispatch target expanded as `target_kind` sending with
     /// `target_egress` is still this lane. A reload may re-kind an entry, or
     /// repoint it between a Mantle sub-lane and its direct sibling under the
@@ -1582,12 +1589,30 @@ impl AttributableLane<'_> {
     }
 }
 
-/// THE single attributability decision every field stage makes: the reactive
-/// `plan_field_carry`, the pre-flight planner, the fidelity status read,
-/// probe activation, and the probe's pre-dial recheck (the two probe stages
-/// further narrow the answer to a kind and upstream with a free token count:
-/// `anthropic-api`, and `bedrock` on an Anthropic-family model -- see
-/// `count_tokens::seat_can_count_tokens`).
+/// THE single attributability decision of every field stage that reads or
+/// writes a verdict: the pre-flight planner, the clears of an accepted value,
+/// the fidelity status read, probe activation, and the probe's pre-dial recheck
+/// (the two probe stages further narrow the answer to a kind and upstream with
+/// a free token count: `anthropic-api`, and `bedrock` on an Anthropic-family
+/// model -- see `count_tokens::seat_can_count_tokens`). The reactive
+/// `plan_field_carry` repairs wherever [`repairable_field_lane`] answers and
+/// settles a verdict only where this one does.
+///
+/// Answers `Some` only when [`repairable_field_lane`] does and that lane's
+/// base URL does not name a LOCAL destination
+/// ([`AttributableLane::is_local`]).
+pub(super) fn attributable_field_lane<'a>(
+    config: &'a crate::config::Config,
+    provider_name: &str,
+    use_forwarded_credential: bool,
+) -> Option<AttributableLane<'a>> {
+    repairable_field_lane(config, provider_name, use_forwarded_credential)
+        .filter(|lane| !lane.is_local())
+}
+
+/// The lane on which a rejection may be repaired for the request that drew it,
+/// a local one included. Whether it may also teach is
+/// [`attributable_field_lane`]'s answer.
 ///
 /// Answers `Some` only when ALL of:
 ///
@@ -1600,8 +1625,7 @@ impl AttributableLane<'_> {
 /// - the entry's effective egress is classifiable from its configured fields
 ///   (`ProviderEntry::classifiable_egress_base_url`). A Mantle sub-lane
 ///   answers the endpoint its region derives, not its configured base URL,
-///   and a region that names no endpoint answers nothing;
-/// - that base URL does not name a LOOPBACK destination.
+///   and a region that names no endpoint answers nothing.
 ///
 /// The forwarded fact is a PARAMETER rather than a per-site check because its
 /// two sources differ -- the dispatch arms read a target's own
@@ -1614,7 +1638,7 @@ impl AttributableLane<'_> {
 /// Read from the operator's entry rather than from a dispatch target because
 /// the suppression predicate keys on the configured base URL, which no target
 /// carries.
-pub(super) fn attributable_field_lane<'a>(
+fn repairable_field_lane<'a>(
     config: &'a crate::config::Config,
     provider_name: &str,
     use_forwarded_credential: bool,
@@ -1627,14 +1651,10 @@ pub(super) fn attributable_field_lane<'a>(
     if !field_repair_admits_kind(provider_kind) {
         return None;
     }
-    let base_url = entry.classifiable_egress_base_url()?;
-    if crate::field_verdict::loopback_target_suppresses_minting(&base_url) {
-        return None;
-    }
     Some(AttributableLane {
         provider_kind,
         egress: entry.egress_kind(),
-        base_url,
+        base_url: entry.classifiable_egress_base_url()?,
     })
 }
 
@@ -1919,7 +1939,8 @@ pub(super) enum FieldSettlementMode {
     Settling,
     /// The caller discards the dispatch metadata, so this walk must not touch
     /// resident state: it computes and may repair for the answer it returns,
-    /// and learns nothing either way.
+    /// and learns nothing either way. Every walk on a local target is planned
+    /// this way too, whatever its caller can settle.
     NonSettling,
 }
 
@@ -1973,16 +1994,19 @@ impl Router {
     /// repair of a rejection. Such a plan reads no resident verdict, claims no
     /// slot, and holds no guard to commit or clear through.
     ///
+    /// A target whose base URL names a local destination is planned the same
+    /// way: its rejection still says what to change for the request at hand,
+    /// but not what the configured wire format accepts, so every request is
+    /// sent as asked and repaired again.
+    ///
     /// Every refusal is a refusal to ACT, checked before any state is claimed:
     ///
-    /// - the caller cannot SETTLE (`mode`): a walk whose settlement rows have
-    ///   nowhere to go must not claim a slot it cannot resolve;
     /// - the target's provider kind is not one field repair acts on;
     /// - the target authenticates with a FORWARDED client credential;
     /// - the attempt carries no field in the closed table, so no L0 drop could
     ///   change what goes upstream;
-    /// - the target's base URL names a local destination, or the lane would
-    ///   rewrite the minted key, so no verdict may be minted for it;
+    /// - the lane would rewrite the minted key, so no verdict may be minted for
+    ///   it;
     /// - for a given row, pre-flight already handled its acting verdict, or the
     ///   admission is refused (a purge lease, a stale read) -- which drops that
     ///   ROW from the plan, leaving its siblings admitted. A row whose slot a
@@ -2031,19 +2055,10 @@ impl Router {
         // for the kinds this stage acts on, so every other kind fails closed
         // here as well as at the kind check above.
         //
-        // Loopback suppression is folded into the SAME shared read, so it
-        // applies to EVERY walk. The guard's own admission also refuses a
-        // local target, but only a settling walk reaches that admission --
-        // leaving the check there alone let a result-only walk mutate the
-        // body, spend the shared allowance, and re-dispatch a target whose
-        // rejection this stage has decided it cannot attribute at all. A
-        // suppressed target is one routectl must not act on, not merely one
-        // it must not learn from, so the refusal belongs to the plan rather
-        // than to the settlement.
         // The forwarded fact comes from the TARGET here -- the chain derived it
         // for this dispatch -- and the rest of the refusal set lives in the
         // shared decision.
-        let lane = attributable_field_lane(
+        let lane = repairable_field_lane(
             &self.config,
             &target.provider_name,
             target.use_forwarded_credential,
@@ -2051,6 +2066,14 @@ impl Router {
         if !lane.matches_target(provider_kind, target.egress_kind) {
             return None;
         }
+        // Decided before any admission is asked for: a guardless plan cannot
+        // hold a slot, so a local target neither learns nor keeps a sibling
+        // request from repairing.
+        let mode = if lane.is_local() {
+            FieldSettlementMode::NonSettling
+        } else {
+            mode
+        };
         // The identities come from the CLOSED TABLE plus the request, never
         // from upstream text: every row whose surface this attempt actually
         // carries, in table source order.
