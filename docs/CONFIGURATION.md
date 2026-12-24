@@ -4336,9 +4336,16 @@ essential = []
   deadline: only that re-check, once its clear is durable, retracts it. A
   fixed 48h backstop past the decay deadline bounds this; a negative the
   re-check has not retracted by then lapses into the ordinary re-probe.
+  A config reload that changes this value applies it to what is learned or
+  refused again from then on. An entry already stored keeps its deadline
+  until routectl restarts, which recalculates it with the new value.
 - **`inferred_window_hours`** (u64, default 1) -- how long a pending
   single-observation inferred signal waits for a confirming second
   observation before it resets.
+  A config reload that changes this value applies it to every second
+  observation that arrives from then on. A signal already confirmed or
+  reset keeps that result until routectl restarts, which decides it again
+  with the new value.
 
 The `routectl doctor` capability matrix flags a verified capability as
 stale once it was last seen more than 14 days ago. The hint is fixed and
