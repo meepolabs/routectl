@@ -353,6 +353,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
   message `upstream response could not be processed`, as OpenAI-compatible providers already did. The request
   is not sent to a fallback, as before. A Gemini Cloud Code sign-up step answered with a success status other
   than 200 is also a 502 now.
+- **A client's request for one tool call at a time reaches Chat and Responses providers.** A Messages client writes it
+  as `disable_parallel_tool_use` in `tool_choice`, a Chat or Responses client as `parallel_tool_calls: false`. Routed to
+  a provider of another format it used to be lost, and a Responses provider was even told `parallel_tool_calls: true`.
+  A Responses provider now gets the client's choice, and `true` only when the client made none. A Chat provider gets
+  `parallel_tool_calls: false` when the request offers tools. Claude providers on the Messages format already got it.
+  routectl does not carry the setting to Bedrock Converse or Gemini: the request still goes out, the reply may hold
+  several calls, and the request counts once as `one_tool_call_not_carried`. Requests without the setting are sent as
+  before.
 - **A Responses client's history keeps its order on a Responses provider.** The reasoning, message and tool call
   items of one assistant turn were sent grouped by kind, so `reasoning, call, reasoning, call` went out as both
   reasoning items and then both calls. They now go out in the order the client sent them, on every sign-in type

@@ -34,6 +34,7 @@ use crate::managed_keys::{
     ClientExtras, Dialect, ForeignDialectExtraTally, MatchingIngress, client_extras_for,
     declare_foreign_keys, is_managed_key, withhold_carried_members,
 };
+use crate::parallel_tools;
 use crate::translation_drop_metrics::ClientFingerprintStripTally;
 
 /// `source` value passed to [`merge_extras`] for operator-config-supplied
@@ -248,6 +249,7 @@ pub(super) fn normalize_for_upstream(
         merge_extras(id, obj, extras, PROVIDER_EXTRAS_SOURCE, &mut withheld, tap);
     }
     withheld.flush();
+    write_parallel_choice(req, obj, payload_extras);
     declare_stripped_keys(tap, obj, &stripped);
     declare_effort_withheld(tap, obj, req);
     drop_credential_bearing_fields(id, obj, tap);
@@ -257,6 +259,40 @@ pub(super) fn normalize_for_upstream(
     );
 
     Ok(body)
+}
+
+/// Write `parallel_tool_calls: false` when the client asked for one tool call
+/// at a time and the body leaves it several. Runs after the extras merge, so
+/// a Chat client's own field is already there; a value from `config_extras`,
+/// the operator's, stands. With no tool the model may call there is nothing
+/// to limit, and strict hosts refuse the field without `tools`, so none is
+/// added. Several calls allowed is this wire's default and adds nothing.
+fn write_parallel_choice(
+    req: &ChatRequest,
+    obj: &mut serde_json::Map<String, Value>,
+    config_extras: Option<&Value>,
+) {
+    let key = parallel_tools::PARALLEL_TOOL_CALLS_KEY;
+    let operator_set = config_extras.is_some_and(|extras| extras.get(key).is_some());
+    let one_call = parallel_tools::parallel_calls_allowed(req) == Some(false);
+    if one_call && !operator_set && offers_callable_tools(obj) {
+        obj.insert(key.to_owned(), Value::Bool(false));
+        if let Some(kind) = parallel_tools::written_edit(req, false) {
+            let tap = crate::wire_declare::tap(req);
+            declare_member(tap, EditSite::ParallelToolCallsProjection, key, kind);
+        }
+    } else if !obj.contains_key(key) {
+        parallel_tools::declare_choice_removed(req, None);
+    }
+}
+
+/// Whether the finished body lets the model call a tool.
+fn offers_callable_tools(obj: &serde_json::Map<String, Value>) -> bool {
+    let offered = obj
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| !tools.is_empty());
+    offered && obj.get("tool_choice").and_then(Value::as_str) != Some("none")
 }
 
 /// Body fields never sent to an openai-compat host, whichever writer put
@@ -627,7 +663,7 @@ fn select_client_extras<'a>(
     req: &'a ChatRequest,
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> ClientExtras<'a> {
-    let client_extras = client_extras_for(
+    let mut client_extras = client_extras_for(
         req,
         Dialect::OpenAiCompat,
         // The Mantle lane shares this assembly and sends the same wire
@@ -635,6 +671,7 @@ fn select_client_extras<'a>(
         MatchingIngress::SameDialect(EgressKind::OpenaiCompat),
         &TRANSLATED_EXTRAS_KEYS,
     );
+    parallel_tools::claim_foreign_key(req, &mut client_extras.foreign_keys);
     let (metadata, foreign): (Vec<&str>, Vec<&str>) = client_extras
         .foreign_keys
         .iter()

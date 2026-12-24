@@ -420,13 +420,13 @@ pub fn forcing_type(choice: &Value) -> Option<&'static str> {
 /// `provider_extras` on the Anthropic egress (never a canonical
 /// `ChatRequest` field) and is consumed here into the Anthropic-native
 /// `disable_parallel_tool_use` toggle. See `apply_parallel_tool_use`.
-pub const PARALLEL_TOOL_CALLS_KEY: &str = "parallel_tool_calls";
+pub use crate::parallel_tools::PARALLEL_TOOL_CALLS_KEY;
 
 /// Read the OpenAI-dialect `parallel_tool_calls` toggle (a JSON bool)
 /// out of `provider_extras`. Returns `None` when the key is absent or
 /// not a bool -- the two cases that must NOT drive the inversion.
 pub(super) fn parallel_tool_calls_extra(extras: Option<&Value>) -> Option<bool> {
-    extras?.as_object()?.get(PARALLEL_TOOL_CALLS_KEY)?.as_bool()
+    crate::parallel_tools::carried_choice(extras)
 }
 
 /// Declare the client's bool `parallel_tool_calls` consumed: it rides the

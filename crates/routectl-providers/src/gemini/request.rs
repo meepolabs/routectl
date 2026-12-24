@@ -191,12 +191,13 @@ pub(super) fn provider_body(provider_id: &str, req: &ChatRequest) -> Result<Valu
     // The empty tally counts the refused request toward the lane's volume.
     crate::tool_calls::refuse_past_freeform_calls(provider_id, &req.messages)
         .inspect_err(|_| GeminiDropTally::default().flush(provider_id))?;
-    let client_extras = client_extras_for(
+    let mut client_extras = client_extras_for(
         req,
         Dialect::Gemini,
         MatchingIngress::LibraryOnly,
         &[CLIENT_METADATA_KEY],
     );
+    crate::parallel_tools::claim_foreign_key(req, &mut client_extras.foreign_keys);
     let mut fingerprint = ClientFingerprintStripTally::default();
     let body = assemble_provider_body(
         provider_id,
@@ -209,12 +210,31 @@ pub(super) fn provider_body(provider_id: &str, req: &ChatRequest) -> Result<Valu
     declare_foreign_keys(crate::wire_declare::tap(req), &client_extras.foreign_keys);
     withhold_foreign_carried_members(provider_id, req);
     if let Ok(body) = body.as_ref() {
+        count_one_call_loss(provider_id, req, body);
         crate::withheld_capability::report_withheld(
             req,
             crate::withheld_capability::ShippedControls::gemini(body),
         );
     }
     body
+}
+
+/// Declare the client's parallel-calls choice removed, which routectl does
+/// not carry to Gemini, and count it once when the client asked for one tool
+/// call at a time and the model may call a tool. The request goes out as it
+/// would without the choice.
+/// TRANSLATION-DROP: lane=gemini class=one_tool_call_not_carried test=a_one_call_request_goes_out_unchanged_and_counts_once_where_it_is_not_carried
+fn count_one_call_loss(provider_id: &str, req: &ChatRequest, body: &Value) {
+    let mode = body.pointer("/toolConfig/functionCallingConfig/mode");
+    let callable = body.get("tools").is_some() && mode.and_then(Value::as_str) != Some("NONE");
+    if crate::parallel_tools::account_uncarried_choice(req, Some(body), callable) {
+        record_translation_drop(LANE, "one_tool_call_not_carried");
+        tracing::debug!(
+            provider = %provider_id,
+            "gemini egress: the client's one-tool-call-at-a-time setting was not sent; the \
+             reply may hold several calls",
+        );
+    }
 }
 
 /// Withhold the members an HTTP client carried on its messages, parts, tools

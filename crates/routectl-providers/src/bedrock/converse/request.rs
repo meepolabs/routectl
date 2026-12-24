@@ -56,8 +56,12 @@ use super::system::{
     build_system, count_dropped_marker_members, count_dropped_system_parts,
     count_lifted_turn_markers, declare_moved_system_turns,
 };
-use super::tools::{bag_carries_builtins, build_tool_config};
-use super::types::{ConverseRequest, ConverseToolChoice, InferenceConfig};
+use super::tools::{
+    BAG_TOOLS_KEY, HISTORY_COMPAT_TOOL_NAME, bag_carries_builtins, build_tool_config,
+};
+use super::types::{
+    ConverseRequest, ConverseToolChoice, ConverseToolDef, InferenceConfig, ToolConfig,
+};
 
 /// JSON Pointer paths lifted out of the model-specific response bag
 /// onto `additionalModelResponseFields`. AWS silently ignores absent
@@ -145,6 +149,12 @@ fn translate_tallied(
         build_additional_fields(cfg, req, tool_choice, fingerprint);
     repair_output_schema(cfg, additional_model_request_fields.as_mut())?;
     count_reasoning_remainder(&cfg.id, req, additional_model_request_fields.as_ref());
+    count_one_call_loss(
+        &cfg.id,
+        req,
+        tool_config.as_ref(),
+        additional_model_request_fields.as_ref(),
+    );
 
     // The sampling clamp reads the thinking type the final bag carries:
     // build_additional_fields strips active thinking when toolChoice forces
@@ -216,6 +226,40 @@ fn count_reasoning_remainder(provider_id: &str, req: &ChatRequest, bag: Option<&
              slot for them",
         );
     }
+}
+
+/// Declare the client's parallel-calls choice removed, which routectl does
+/// not carry to Converse, and count it once when the client asked for one
+/// tool call at a time and the model may call one of its tools. The request
+/// goes out as it would without the choice.
+/// TRANSLATION-DROP: lane=bedrock-converse class=one_tool_call_not_carried test=a_one_call_request_goes_out_unchanged_and_counts_once_where_it_is_not_carried
+fn count_one_call_loss(
+    provider_id: &str,
+    req: &ChatRequest,
+    tool_config: Option<&ToolConfig>,
+    bag: Option<&Value>,
+) {
+    let callable = tool_config.is_some_and(offers_client_tool)
+        || bag.is_some_and(|bag| bag.get(BAG_TOOLS_KEY).is_some());
+    if crate::parallel_tools::account_uncarried_choice(req, bag, callable) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "one_tool_call_not_carried",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-converse egress: the client's one-tool-call-at-a-time setting was not \
+             sent; the reply may hold several calls",
+        );
+    }
+}
+
+/// Whether `config` offers a tool other than the reserved history one.
+fn offers_client_tool(config: &ToolConfig) -> bool {
+    config.tools.iter().any(|tool| match tool {
+        ConverseToolDef::Spec { tool_spec } => tool_spec.name != HISTORY_COMPAT_TOOL_NAME,
+        ConverseToolDef::CachePoint { .. } => false,
+    })
 }
 
 /// Remove this request's plain-text prior-turn reasoning, which Converse

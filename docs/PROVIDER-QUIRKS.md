@@ -838,6 +838,22 @@ mapping, and the `usageMetadata` cached-content + thoughts token
 accounting all behave identically -- the cloud-code mode only changes
 the outer transport.
 
+## One tool call at a time
+
+A client that can handle only one tool call per reply says so in its own format: `"disable_parallel_tool_use": true` inside `tool_choice` (Messages), or `"parallel_tool_calls": false` (Chat Completions, Responses). routectl reads either form from any client:
+
+| Provider | What it receives |
+|---|---|
+| `anthropic-messages` (Bedrock Mantle included), Bedrock Invoke | `tool_choice.disable_parallel_tool_use: true` |
+| `openai-responses` on every sign-in type | the client's choice in `parallel_tool_calls`, `true` as well as `false`; `true` when the client made none |
+| `openai-chat` (Bedrock Mantle included) | `parallel_tool_calls: false`, only when the request offers tools and `tool_choice` is not `none`. A Chat client's own field is forwarded as sent |
+| Bedrock Converse, Gemini (under development, not ready to use) | nothing: routectl does not carry the setting there. The request still goes out, and the reply may hold several calls. Counted once per request as `one_tool_call_not_carried` |
+
+- routectl does not hold back, reorder or drop calls itself. Whether the model keeps to one call is up to the provider.
+- A request that holds both forms and disagrees with itself asks for one call.
+- On `openai-chat` and `openai-responses`, `parallel_tool_calls` in the provider's or model's `payload_extras` replaces the client's choice.
+- Some OpenAI reasoning models may refuse the setting; this is not verified. Turning the setting off in the client avoids it. On `openai-responses`, `payload_extras = { parallel_tool_calls = true }` on the model sends what a request without the setting sends.
+
 ## Cross-cutting timing notes
 
 ### `stream_first_byte_timeout_ms`

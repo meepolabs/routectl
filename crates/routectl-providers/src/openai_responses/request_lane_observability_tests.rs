@@ -515,9 +515,9 @@ fn no_sampling_warn_when_no_sampling_field_set() {
 }
 
 // ---------------------------------------------------------------------------
-// parallel_tool_calls: a Responses client's boolean is its own field and is
-// forwarded; any other carrier is pinned `true`. The body and the declared
-// edit come from one resolver, so each row checks both.
+// parallel_tool_calls: a client's boolean is forwarded whatever its format;
+// without one the field is pinned `true`. The body and the declared edit come
+// from one resolver, so each row checks both.
 // ---------------------------------------------------------------------------
 
 /// One `parallel_tool_calls` case: what the request carried under which
@@ -531,7 +531,7 @@ struct ParallelRow {
 }
 
 #[test]
-fn parallel_tool_calls_body_and_declaration_follow_provenance() {
+fn parallel_tool_calls_body_and_declaration_follow_the_client_choice() {
     use routectl_core::RequestProvenance as P;
     use routectl_core::wire_check::{EditKind, EditSite};
 
@@ -572,11 +572,11 @@ fn parallel_tool_calls_body_and_declaration_follow_provenance() {
             Some(EditKind::Rewrite),
         ),
         row(
-            "chat false pinned",
+            "chat false forwarded",
             P::OpenaiIngress,
             Some(json!(false)),
-            true,
-            Some(EditKind::Rewrite),
+            false,
+            None,
         ),
         row(
             "chat true unchanged",

@@ -200,12 +200,13 @@ fn insert_provider_extras(
     foreign: &mut ForeignDialectExtraTally,
 ) -> ProviderExtrasPolicyActions {
     let mut actions = ProviderExtrasPolicyActions::default();
-    let client_extras = client_extras_for(
+    let mut client_extras = client_extras_for(
         req,
         Dialect::BedrockConverse,
         MatchingIngress::Http(RequestProvenance::AnthropicIngress),
         &[crate::bedrock::CLIENT_FINGERPRINT_METADATA_KEY],
     );
+    crate::parallel_tools::claim_foreign_key(req, &mut client_extras.foreign_keys);
     foreign.record(&client_extras.foreign_keys);
     crate::managed_keys::declare_foreign_keys(
         crate::anthropic_api::wire_edits::tap_of(req),

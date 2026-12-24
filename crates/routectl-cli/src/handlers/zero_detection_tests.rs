@@ -45,7 +45,7 @@ use crate::server::AppState;
 
 pub(super) const ALIAS: &str = "zero-detection";
 const NICKNAME: &str = "m";
-const PROVIDER: &str = "p";
+pub(super) const PROVIDER: &str = "p";
 pub(super) const UPSTREAM: &str = "upstream";
 
 /// A finding the harness tolerates, keyed by lane, leg and the path the
@@ -346,7 +346,7 @@ fn anthropic_complete_without_stop_sequence() -> ResponseTemplate {
     }))
 }
 
-fn chat_complete() -> ResponseTemplate {
+pub(super) fn chat_complete() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "id": "c1", "object": "chat.completion", "created": 1_700_000_000_i64,
         "model": UPSTREAM, "system_fingerprint": null,
@@ -3200,6 +3200,14 @@ async fn walk(case: Case) -> (Case, WireCheckSnapshot) {
 /// Send `case` through the ingress against its own mock upstream; return
 /// the router it ran on and the body its client received.
 pub(super) async fn serve(case: &Case) -> (Arc<arc_swap::ArcSwap<Router>>, Bytes) {
+    let (swap, client, _upstream) = serve_recording(case).await;
+    (swap, client)
+}
+
+/// [`serve`], also returning each body the upstream received, as sent.
+pub(super) async fn serve_recording(
+    case: &Case,
+) -> (Arc<arc_swap::ArcSwap<Router>>, Bytes, Vec<Vec<u8>>) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(case.upstream.clone())
@@ -3233,7 +3241,8 @@ pub(super) async fn serve(case: &Case) -> (Arc<arc_swap::ArcSwap<Router>>, Bytes
         case.name,
         String::from_utf8_lossy(&bytes)
     );
-    (swap, bytes)
+    let sent = server.received_requests().await.expect("recorded requests");
+    (swap, bytes, sent.into_iter().map(|r| r.body).collect())
 }
 
 /// The wire-check state once `legs` checks have recorded: a stream's

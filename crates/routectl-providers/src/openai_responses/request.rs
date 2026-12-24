@@ -8,9 +8,9 @@
 //! `reasoning` + the 8-key provider_extras allowlist.
 //!
 //! `store` is `false` on every request; no `provider_extras["store"]` value
-//! changes it. `parallel_tool_calls` forwards a Responses
-//! client's own boolean and otherwise defaults to `true`, matching codex's
-//! `ResponsesApiRequest` default.
+//! changes it. `parallel_tool_calls` carries the client's own choice, from
+//! whichever format it came in, and otherwise defaults to `true`, matching
+//! codex's `ResponsesApiRequest` default.
 
 use routectl_core::cache_control::{BreakpointPosition, CacheBreakpointSource};
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
@@ -35,6 +35,7 @@ use crate::conversation_identity::Row;
 use crate::managed_keys::{
     ForeignDialectExtraTally, declare_foreign_keys, withhold_carried_members,
 };
+use crate::parallel_tools;
 use crate::translation_drop_metrics::{
     ClientFingerprintStripTally, record_translation_drop, record_translation_lane_seen,
 };
@@ -475,28 +476,25 @@ fn declare_instructions(
 /// request's own value).
 struct ParallelToolCalls {
     value: bool,
-    edit: Option<EditKind>,
+    edit: Option<(EditSite, EditKind)>,
 }
 
-/// Resolve `parallel_tool_calls` for the body and its declaration alike. A
-/// Responses-ingress boolean is the client's own field in this dialect and
-/// is forwarded as sent. The key stays off the extras allowlist: from any
-/// other ingress it spelled another dialect's toggle, so the field is
-/// pinned `true` there and the difference declared.
+/// Resolve `parallel_tool_calls` for the body and its declaration alike: the
+/// client's choice in whichever form it was written, else the `true` this
+/// egress always sent. The field goes out with or without tools, as the
+/// default does.
 fn resolve_parallel_tool_calls(req: &ChatRequest) -> ParallelToolCalls {
-    let carried = req
-        .provider_extras
-        .as_ref()
-        .and_then(|v| v.as_object())
-        .and_then(|o| o.get("parallel_tool_calls"));
-    let is_responses = req.routectl_internal.provenance == RequestProvenance::ResponsesIngress;
-    let (value, edit) = match carried {
-        None => (true, Some(EditKind::Add)),
-        Some(Value::Bool(sent)) if is_responses => (*sent, None),
-        Some(Value::Bool(true)) => (true, None),
-        Some(_) => (true, Some(EditKind::Rewrite)),
+    let choice = parallel_tools::parallel_calls_allowed(req);
+    let site = if choice.is_some() {
+        EditSite::ParallelToolCallsProjection
+    } else {
+        EditSite::RequiredFieldDefault
     };
-    ParallelToolCalls { value, edit }
+    let value = choice.unwrap_or(true);
+    ParallelToolCalls {
+        value,
+        edit: parallel_tools::written_edit(req, value).map(|kind| (site, kind)),
+    }
 }
 
 /// Declare the fields this egress writes or withholds by lane, whatever the
@@ -509,7 +507,7 @@ fn declare_lane_gates(tap: &WireTap, auth_kind: AuthKind, req: &ChatRequest) {
     let site = EditSite::RequiredFieldDefault;
     crate::wire_declare::declare(tap, site, "/store", EditKind::Add);
     crate::wire_declare::declare(tap, site, "/store", EditKind::Rewrite);
-    if let Some(kind) = resolve_parallel_tool_calls(req).edit {
+    if let Some((site, kind)) = resolve_parallel_tool_calls(req).edit {
         crate::wire_declare::declare(tap, site, "/parallel_tool_calls", kind);
     }
     for (path, carried) in sampling_params(req) {

@@ -771,6 +771,11 @@ license.
   `declare_client_value_strip`: the client-identity withhold the Bedrock
   `metadata` seams and the Bedrock Mantle Responses `client_metadata`
   share
+- `src/parallel_tools.rs` -- `parallel_calls_allowed`: the client's choice
+  about parallel tool calls, read from `parallel_tool_calls` or the Anthropic
+  `tool_choice` member, which every egress asks; `account_uncarried_choice`
+  declares it removed and reports the loss Bedrock Converse and gemini count as
+  `one_tool_call_not_carried`
 - `src/plaintext_reasoning.rs` -- `strip_plaintext_reasoning`: declares the
   plain-text prior-turn reasoning (`Message.reasoning`) removed at each client
   key and index, and reports the loss that anthropic-api, Bedrock Invoke,

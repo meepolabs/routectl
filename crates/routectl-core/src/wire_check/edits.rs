@@ -150,8 +150,8 @@ pub enum EditSite {
     /// Provider: echoed assistant reasoning written under a field name other
     /// than the one the client used.
     HistoryReasoningRename,
-    /// Provider: `parallel_tool_calls` projected onto the upstream's own
-    /// tool-choice control.
+    /// Provider: the client's parallel-tool-calls choice written in the
+    /// upstream's own form, or left out where routectl does not carry it.
     ParallelToolCallsProjection,
     /// Provider: an empty value the upstream would reject or misread left
     /// out of the body. Response: a text block that holds nothing left out
