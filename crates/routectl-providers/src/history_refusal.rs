@@ -130,22 +130,21 @@ fn part_refusal(part: &ContentPart) -> Option<&str> {
 /// Make a refusal part a text part that keeps its other members and its
 /// cache marker. Any other part is left as it is.
 fn convert_part(part: &mut ContentPart) {
-    let Some(text) = part_refusal(part).map(str::to_owned) else {
+    if part_refusal(part).is_none() {
         return;
-    };
+    }
     if let ContentPart::Other {
         cache_control,
         extras,
         ..
     } = part
+        && let Some(Value::String(text)) = extras.remove(REFUSAL)
     {
-        let mut extras = std::mem::take(extras);
-        extras.remove(REFUSAL);
         *part = ContentPart::Known(KnownContentPart::Text {
             text,
             citations: None,
             cache_control: cache_control.take(),
-            extras,
+            extras: std::mem::take(extras),
         });
     }
 }

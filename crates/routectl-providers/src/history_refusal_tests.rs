@@ -81,7 +81,7 @@ fn a_refusal_part_becomes_text_in_its_own_place() {
     let text = |text: &str| json!({"type": "text", "text": text});
     let no = json!({"type": "refusal", "refusal": "no"});
     let never = json!({"type": "refusal", "refusal": "never"});
-    let empty = json!({"type": "refusal", "refusal": ""});
+    let empty = json!({"type": "refusal", "refusal": "", "note": 1});
     let object = json!({"type": "refusal", "refusal": {"text": "no"}});
     let bare = json!({"type": "refusal"});
     let other = json!({"type": "future_block", "refusal": "no"});
@@ -125,24 +125,41 @@ fn a_refusal_part_becomes_text_in_its_own_place() {
     }
 }
 
-/// The members a client wrote beside the text stay on the part, where each
-/// egress accounts for them as on any other text.
+/// The cache marker and the members a client wrote beside the text stay on
+/// the part, where each egress accounts for them as on any other text.
 #[test]
-fn a_converted_refusal_part_keeps_its_other_members() {
-    let turn = json!({"role": "assistant",
-                      "content": [{"type": "refusal", "refusal": "no", "note": 1}]});
+fn a_converted_refusal_part_keeps_its_cache_marker_and_other_members() {
+    let marker = json!({"type": "ephemeral", "ttl": "1h"});
+    let turn = json!({"role": "assistant", "content": [
+        {"type": "refusal", "refusal": "no", "cache_control": marker, "note": 1}]});
     let req = request(RequestProvenance::ResponsesIngress, &turn);
 
-    let got = refusals_as_text(&req);
+    // Act
+    let sent = [
+        ("every form", refusals_as_text(&req)),
+        ("parts only", refusal_parts_as_text(&req)),
+        (
+            "Responses on Mantle",
+            refusals_as_text_for_responses(&req, AuthKind::BedrockMantle),
+        ),
+    ];
 
-    let MessageContent::Parts(parts) = &got.messages[0].content else {
-        panic!("parts");
-    };
-    let [ContentPart::Known(part)] = parts.as_slice() else {
-        panic!("one text part: {parts:?}");
-    };
-    let members: Vec<_> = part.forwardable_extras().collect();
-    assert_eq!(members, [(&"note".to_owned(), &json!(1))]);
+    // Assert
+    for (row, got) in sent {
+        assert_eq!(
+            serde_json::to_value(&got.messages[0].content).expect("content"),
+            json!([{"type": "text", "text": "no", "cache_control": marker}]),
+            "{row}"
+        );
+        let MessageContent::Parts(parts) = &got.messages[0].content else {
+            panic!("{row}: parts");
+        };
+        let [ContentPart::Known(part)] = parts.as_slice() else {
+            panic!("{row}: one text part: {parts:?}");
+        };
+        let members: Vec<_> = part.forwardable_extras().collect();
+        assert_eq!(members, [(&"note".to_owned(), &json!(1))], "{row}");
+    }
 }
 
 #[test]

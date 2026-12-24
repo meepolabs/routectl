@@ -776,7 +776,7 @@ license.
 - `src/history_refusal.rs` -- the refusals of past assistant turns as text, for
   an egress whose wire has no place for them. `refusals_as_text`: a
   `Message.refusal` after the turn's text and before its first tool call, and a
-  Responses client's `refusal` part in its place; a request from the Messages
+  Responses client's `refusal` part with text in its place; a request from the Messages
   ingress is left as it came. `refusal_parts_as_text` (openai-compat): the parts
   only. `refusals_as_text_for_responses`: a Responses client's parts stay as
   written on a native provider, and their conversion on Bedrock Mantle is
