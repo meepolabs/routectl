@@ -571,7 +571,7 @@ fn bedrock_key() -> String {
     ["stream", "identity", "key"].join("-")
 }
 
-fn converse_frame(event_type: &str, payload: &Value) -> Vec<u8> {
+pub(super) fn converse_frame(event_type: &str, payload: &Value) -> Vec<u8> {
     use aws_smithy_types::event_stream::{Header, HeaderValue as EsValue, Message};
     let message = Message::new(payload.to_string().into_bytes())
         .add_header(Header::new(

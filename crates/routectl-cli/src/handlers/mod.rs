@@ -22,6 +22,12 @@ pub mod stream_evidence_settle;
 pub mod usage_capture;
 
 #[cfg(test)]
+#[path = "parallel_call_history_e2e_tests.rs"]
+mod parallel_call_history_e2e_tests;
+#[cfg(test)]
+#[path = "reply_content_e2e_tests.rs"]
+mod reply_content_e2e_tests;
+#[cfg(test)]
 #[path = "stream_tool_identity_slot_tests.rs"]
 mod stream_tool_identity_slot_tests;
 #[cfg(test)]

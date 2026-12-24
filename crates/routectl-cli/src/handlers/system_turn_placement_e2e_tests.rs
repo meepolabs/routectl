@@ -112,21 +112,21 @@ pub(super) fn recorded(edits: &RecordedEdits) -> Vec<(EditSite, String, EditKind
         .collect()
 }
 
-const ALIAS: &str = "placement";
+pub(super) const ALIAS: &str = "placement";
 const NICKNAME: &str = "m";
 const PROVIDER: &str = "p";
 const UPSTREAM: &str = "upstream";
 const NOTICE: &str = "<model_switch>now on another model</model_switch>";
 
 #[derive(Clone, Copy, Debug)]
-enum Ingress {
+pub(super) enum Ingress {
     Anthropic,
     Chat,
     Responses,
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Egress {
+pub(super) enum Egress {
     AnthropicApi,
     OpenAiCompat,
     OpenAiResponses,
@@ -279,7 +279,7 @@ fn chatgpt_oauth_router(
 
 /// Send `body` through `ingress` to an `egress` mock and return the body the
 /// upstream received.
-async fn upstream_body(ingress: Ingress, egress: Egress, body: &Value) -> Value {
+pub(super) async fn upstream_body(ingress: Ingress, egress: Egress, body: &Value) -> Value {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(egress.reply())

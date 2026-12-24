@@ -43,10 +43,10 @@ use crate::ingress::openai::OpenAiIngress;
 use crate::ingress::openai_responses::ResponsesIngress;
 use crate::server::AppState;
 
-const ALIAS: &str = "zero-detection";
+pub(super) const ALIAS: &str = "zero-detection";
 const NICKNAME: &str = "m";
 const PROVIDER: &str = "p";
-const UPSTREAM: &str = "upstream";
+pub(super) const UPSTREAM: &str = "upstream";
 
 /// A finding the harness tolerates, keyed by lane, leg and the path the
 /// check names, with why it is not declared.
@@ -78,7 +78,7 @@ const KNOWN_UNDECLARED: &[KnownUndeclared] = &[KnownUndeclared {
 
 /// The client dialect a case speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ingress {
+pub(super) enum Ingress {
     Anthropic,
     Chat,
     Responses,
@@ -96,7 +96,7 @@ impl Ingress {
 
 /// The Bedrock API a case's provider speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BedrockShape {
+pub(super) enum BedrockShape {
     Invoke,
     Converse,
 }
@@ -129,9 +129,9 @@ enum Egress {
 
 /// One request through the harness: what the client sends, how the
 /// upstream answers, and the provider config the lane uses.
-struct Case {
+pub(super) struct Case {
     name: String,
-    ingress: Ingress,
+    pub(super) ingress: Ingress,
     headers: HeaderMap,
     body: Value,
     upstream: ResponseTemplate,
@@ -193,15 +193,15 @@ fn json_headers() -> HeaderMap {
     headers
 }
 
-fn anthropic_provider(base: &str) -> ProviderEntry {
+pub(super) fn anthropic_provider(base: &str) -> ProviderEntry {
     ProviderEntry::anthropic_api(crate::test_secret::file_ref("k")).with_base_url(base)
 }
 
-fn chat_provider(base: &str) -> ProviderEntry {
+pub(super) fn chat_provider(base: &str) -> ProviderEntry {
     ProviderEntry::openai_compat(base, crate::test_secret::file_ref("k"))
 }
 
-fn responses_provider(base: &str) -> ProviderEntry {
+pub(super) fn responses_provider(base: &str) -> ProviderEntry {
     ProviderEntry::openai_responses(crate::test_secret::file_ref("k"))
         .with_openai_responses_auth_kind(routectl_providers::openai_responses::AuthKind::ApiKey)
         .with_openai_responses_base_url(base)
@@ -215,7 +215,7 @@ fn plain_model() -> ModelEntry {
 // Upstream answers
 // ---------------------------------------------------------------------------
 
-fn sse(frames: &[(Option<&str>, Value)], done: bool) -> String {
+pub(super) fn sse(frames: &[(Option<&str>, Value)], done: bool) -> String {
     let mut wire = String::new();
     for (event, data) in frames {
         if let Some(event) = event {
@@ -229,7 +229,7 @@ fn sse(frames: &[(Option<&str>, Value)], done: bool) -> String {
     wire
 }
 
-fn sse_response(body: String) -> ResponseTemplate {
+pub(super) fn sse_response(body: String) -> ResponseTemplate {
     ResponseTemplate::new(200)
         .insert_header("content-type", "text/event-stream")
         .set_body_string(body)
@@ -1048,7 +1048,7 @@ fn driver_cases() -> Vec<Case> {
 // Representative traffic for the other FIDELITY lanes
 // ---------------------------------------------------------------------------
 
-fn case(
+pub(super) fn case(
     name: &str,
     ingress: Ingress,
     body: Value,
@@ -2510,7 +2510,12 @@ fn anthropic_cases() -> Vec<Case> {
 // Bedrock: Invoke on both legs, Converse on the request leg
 // ---------------------------------------------------------------------------
 
-fn bedrock_case(name: &str, shape: BedrockShape, body: Value, upstream: ResponseTemplate) -> Case {
+pub(super) fn bedrock_case(
+    name: &str,
+    shape: BedrockShape,
+    body: Value,
+    upstream: ResponseTemplate,
+) -> Case {
     Case {
         egress: Egress::Bedrock {
             shape,
@@ -3096,7 +3101,7 @@ async fn walk(case: Case) -> (Case, WireCheckSnapshot) {
 
 /// Send `case` through the ingress against its own mock upstream; return
 /// the router it ran on and the body its client received.
-async fn serve(case: &Case) -> (Arc<arc_swap::ArcSwap<Router>>, Bytes) {
+pub(super) async fn serve(case: &Case) -> (Arc<arc_swap::ArcSwap<Router>>, Bytes) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(case.upstream.clone())
@@ -4543,7 +4548,7 @@ async fn an_anthropic_client_on_a_responses_lane_gets_one_thinking_block_per_sum
 }
 
 /// The `data:` payloads of an SSE body, in order.
-fn event_payloads(body: &[u8]) -> Vec<Value> {
+pub(super) fn event_payloads(body: &[u8]) -> Vec<Value> {
     String::from_utf8_lossy(body)
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
