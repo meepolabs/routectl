@@ -13,12 +13,12 @@ use super::zero_detection_tests::{
     chat_provider, event_payloads, responses_provider, serve, sse, sse_response,
 };
 
-const TEXT: &str = "checking both";
-const THOUGHT: &str = "compare them";
-const PARIS: &str = "{\"city\":\"Paris\"}";
-const OSLO: &str = "{\"city\":\"Oslo\"}";
+pub(super) const TEXT: &str = "checking both";
+pub(super) const THOUGHT: &str = "compare them";
+pub(super) const PARIS: &str = "{\"city\":\"Paris\"}";
+pub(super) const OSLO: &str = "{\"city\":\"Oslo\"}";
 
-fn request(client: Ingress, streamed: bool) -> Value {
+pub(super) fn request(client: Ingress, streamed: bool) -> Value {
     let mut body = match client {
         Ingress::Anthropic | Ingress::Chat => json!({"model": ALIAS, "max_tokens": 64,
             "messages": [{"role": "user", "content": "hi"}]}),
@@ -30,7 +30,7 @@ fn request(client: Ingress, streamed: bool) -> Value {
     body
 }
 
-async fn received(case: &Case) -> Vec<u8> {
+pub(super) async fn received(case: &Case) -> Vec<u8> {
     let (_swap, client) = serve(case).await;
     client.to_vec()
 }
@@ -42,7 +42,7 @@ async fn received(case: &Case) -> Vec<u8> {
 /// A Messages reply: its content blocks, stop reason and final usage. A
 /// streamed one must open each block at the next index, fill only the open
 /// block, and close it before the next.
-fn messages_reply(client: &[u8], streamed: bool) -> (Vec<Value>, Value, Value) {
+pub(super) fn messages_reply(client: &[u8], streamed: bool) -> (Vec<Value>, Value, Value) {
     if !streamed {
         let body: Value = serde_json::from_slice(client).expect("message");
         let blocks = body["content"].as_array().expect("content").clone();
@@ -92,7 +92,7 @@ fn messages_reply(client: &[u8], streamed: bool) -> (Vec<Value>, Value, Value) {
 /// usage. A streamed one must open and close each item at the next index,
 /// stream the arguments its done item holds, and repeat every item in the
 /// completed response.
-fn responses_reply(client: &[u8], streamed: bool) -> (Vec<Value>, Value, Value) {
+pub(super) fn responses_reply(client: &[u8], streamed: bool) -> (Vec<Value>, Value, Value) {
     let response = if streamed {
         let events = event_payloads(client);
         let of = |kind: &str| -> Vec<Value> {
@@ -135,19 +135,19 @@ fn responses_reply(client: &[u8], streamed: bool) -> (Vec<Value>, Value, Value) 
 
 /// What a Chat client holds once the reply is over.
 #[derive(Debug, PartialEq)]
-struct ChatReply {
-    content: String,
+pub(super) struct ChatReply {
+    pub(super) content: String,
     /// The plain `reasoning` text.
-    reasoning: String,
+    pub(super) reasoning: String,
     /// `reasoning_details` without their minted ids.
-    details: Vec<Value>,
+    pub(super) details: Vec<Value>,
     /// (id, name, arguments) of each call.
-    calls: Vec<(String, String, String)>,
-    finish: Value,
-    usage: Value,
+    pub(super) calls: Vec<(String, String, String)>,
+    pub(super) finish: Value,
+    pub(super) usage: Value,
 }
 
-fn chat_reply(client: &[u8], streamed: bool) -> ChatReply {
+pub(super) fn chat_reply(client: &[u8], streamed: bool) -> ChatReply {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     let frames = if streamed {
         event_payloads(client)
@@ -207,14 +207,14 @@ fn chat_reply(client: &[u8], streamed: bool) -> ChatReply {
 // The reply's calls in each client's dialect
 // ---------------------------------------------------------------------------
 
-fn tool_use_blocks() -> [Value; 2] {
+pub(super) fn tool_use_blocks() -> [Value; 2] {
     [
         json!({"type": "tool_use", "id": "call_a", "name": "weather", "input": {"city": "Paris"}}),
         json!({"type": "tool_use", "id": "call_b", "name": "forecast", "input": {"city": "Oslo"}}),
     ]
 }
 
-fn function_call_items() -> [Value; 2] {
+pub(super) fn function_call_items() -> [Value; 2] {
     [
         json!({"type": "function_call", "call_id": "call_a", "name": "weather",
                "arguments": PARIS}),
@@ -223,7 +223,7 @@ fn function_call_items() -> [Value; 2] {
     ]
 }
 
-fn chat_calls() -> Vec<(String, String, String)> {
+pub(super) fn chat_calls() -> Vec<(String, String, String)> {
     [("call_a", "weather", PARIS), ("call_b", "forecast", OSLO)]
         .map(|(id, name, arguments)| (id.to_owned(), name.to_owned(), arguments.to_owned()))
         .to_vec()
@@ -232,16 +232,16 @@ fn chat_calls() -> Vec<(String, String, String)> {
 /// `blocks` with each type's entries side by side, their order within the
 /// type kept: a dialect may place text on either side of the calls, but call
 /// one stays before call two.
-fn grouped_by_type(mut blocks: Vec<Value>) -> Vec<Value> {
+pub(super) fn grouped_by_type(mut blocks: Vec<Value>) -> Vec<Value> {
     blocks.sort_by_key(|block| block["type"].as_str().unwrap_or_default().to_owned());
     blocks
 }
 
-fn text_block() -> Value {
+pub(super) fn text_block() -> Value {
     json!({"type": "text", "text": TEXT})
 }
 
-fn message_item() -> Value {
+pub(super) fn message_item() -> Value {
     json!({"type": "message", "role": "assistant", "status": "completed",
            "content": [{"type": "output_text", "text": TEXT, "annotations": []}]})
 }
@@ -250,7 +250,7 @@ fn message_item() -> Value {
 // Upstream replies
 // ---------------------------------------------------------------------------
 
-fn chat_chunk(delta: Value, finish: Option<&str>) -> (Option<&'static str>, Value) {
+pub(super) fn chat_chunk(delta: Value, finish: Option<&str>) -> (Option<&'static str>, Value) {
     (
         None,
         json!({"id": "c1", "object": "chat.completion.chunk", "created": 1_700_000_000_i64,
@@ -259,7 +259,7 @@ fn chat_chunk(delta: Value, finish: Option<&str>) -> (Option<&'static str>, Valu
     )
 }
 
-fn chat_whole(message: Value, finish: &str) -> ResponseTemplate {
+pub(super) fn chat_whole(message: Value, finish: &str) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "id": "c1", "object": "chat.completion", "created": 1_700_000_000_i64, "model": UPSTREAM,
         "choices": [{"index": 0, "finish_reason": finish, "message": message}],
@@ -333,7 +333,7 @@ fn messages_block_frames(blocks: &[Value]) -> Vec<Value> {
     frames
 }
 
-fn named_sse(frames: &[Value]) -> ResponseTemplate {
+pub(super) fn named_sse(frames: &[Value]) -> ResponseTemplate {
     let named: Vec<(Option<&str>, Value)> = frames
         .iter()
         .map(|frame| (frame["type"].as_str(), frame.clone()))
@@ -341,20 +341,31 @@ fn named_sse(frames: &[Value]) -> ResponseTemplate {
     sse_response(sse(&named, false))
 }
 
-fn messages_upstream(blocks: &[Value], streamed: bool) -> ResponseTemplate {
-    let usage = json!({"input_tokens": 3, "output_tokens": 9});
-    if !streamed {
-        return ResponseTemplate::new(200).set_body_json(json!({
-            "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
-            "content": blocks, "stop_reason": "tool_use", "stop_sequence": null,
-            "usage": usage}));
-    }
+/// A whole Messages body of `blocks`, ended by `stop`: the stop reason and
+/// stop sequence.
+pub(super) fn messages_body(blocks: &[Value], stop: (&str, Value)) -> Value {
+    json!({"id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
+           "content": blocks, "stop_reason": stop.0, "stop_sequence": stop.1,
+           "usage": {"input_tokens": 3, "output_tokens": 9}})
+}
+
+/// The stream frames of [`messages_body`].
+pub(super) fn messages_frames(blocks: &[Value], stop: (&str, Value)) -> Vec<Value> {
     let mut frames = messages_block_frames(blocks);
     frames.push(json!({"type": "message_delta",
-                       "delta": {"stop_reason": "tool_use", "stop_sequence": null},
-                       "usage": usage}));
+                       "delta": {"stop_reason": stop.0, "stop_sequence": stop.1},
+                       "usage": {"input_tokens": 3, "output_tokens": 9}}));
     frames.push(json!({"type": "message_stop"}));
-    named_sse(&frames)
+    frames
+}
+
+fn messages_upstream(blocks: &[Value], streamed: bool) -> ResponseTemplate {
+    let stop = ("tool_use", Value::Null);
+    if streamed {
+        named_sse(&messages_frames(blocks, stop))
+    } else {
+        ResponseTemplate::new(200).set_body_json(messages_body(blocks, stop))
+    }
 }
 
 /// A Converse reply of signed reasoning, text and two calls.

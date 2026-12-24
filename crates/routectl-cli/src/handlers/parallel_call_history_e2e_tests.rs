@@ -51,7 +51,10 @@ fn chat_history(oslo: &str) -> Value {
 
 /// The same history as Responses input items.
 fn responses_history() -> Value {
-    let message = |role: &str, kind: &str, text: &str| json!({"type": "message", "role": role, "content": [{"type": kind, "text": text}]});
+    let message = |role: &str, kind: &str, text: &str| {
+        json!({"type": "message", "role": role,
+               "content": [{"type": kind, "text": text}]})
+    };
     json!([
         message("user", "input_text", ASK),
         message("assistant", "output_text", PLAN),
@@ -159,8 +162,9 @@ async fn a_failed_result_stays_marked_beside_one_that_succeeded() {
     }
 }
 
-/// Text between two calls: the Messages API keeps it at its position; a Chat message holds text and calls in separate members, so
-/// both texts are parts of `content` and the calls keep their order.
+/// Text between two calls: the Messages API keeps it at its position; a Chat
+/// message holds text and calls in separate members, so both texts are parts
+/// of `content` and the calls keep their order.
 #[tokio::test]
 async fn text_between_two_calls_reaches_the_messages_and_chat_upstreams() {
     // Arrange

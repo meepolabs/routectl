@@ -1,6 +1,6 @@
-//! A whole reply carries its text and every call, the calls in upstream order,
-//! whether the terminal body lists the items or leaves them to the item done
-//! events.
+//! A whole reply keeps its text, and its calls keep their order among
+//! themselves, whether the terminal body lists the items or leaves them to
+//! the item done events.
 
 use routectl_core::{ChatRequest, Provider};
 use serde_json::{Value, json};
@@ -55,7 +55,7 @@ fn finished_stream(items: &[Value], body_output: &[Value]) -> String {
 }
 
 #[tokio::test]
-async fn a_whole_reply_keeps_its_text_and_its_calls_in_upstream_order() {
+async fn a_whole_reply_keeps_its_text_and_the_order_among_its_calls() {
     let items = output_items();
     // (row, the items the terminal body lists)
     let rows = [

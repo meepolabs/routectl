@@ -28,6 +28,9 @@ mod parallel_call_history_e2e_tests;
 #[path = "reply_content_e2e_tests.rs"]
 mod reply_content_e2e_tests;
 #[cfg(test)]
+#[path = "reply_lane_content_e2e_tests.rs"]
+mod reply_lane_content_e2e_tests;
+#[cfg(test)]
 #[path = "stream_tool_identity_slot_tests.rs"]
 mod stream_tool_identity_slot_tests;
 #[cfg(test)]

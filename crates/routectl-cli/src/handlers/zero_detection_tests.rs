@@ -136,7 +136,7 @@ pub(super) struct Case {
     body: Value,
     upstream: ResponseTemplate,
     egress: Egress,
-    model: fn() -> ModelEntry,
+    pub(super) model: fn() -> ModelEntry,
     /// A member the router's tap removes from the deposited egress body, so
     /// the check sees a body that lost it; `None` for real traffic.
     tap_drop: Option<&'static str>,
@@ -697,7 +697,7 @@ fn anthropic_stream_with_thinking_and_cache_write() -> ResponseTemplate {
     ))
 }
 
-fn deepseek_model() -> ModelEntry {
+pub(super) fn deepseek_model() -> ModelEntry {
     ModelEntry::new(PROVIDER, UPSTREAM)
         .with_reasoning_dialect(routectl_router::ReasoningDialect::Deepseek)
 }
