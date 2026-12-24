@@ -19,9 +19,11 @@
 //! that names no message item, or not clearly one, goes to one item of its
 //! own, with no id. A later copy is left out only when it equals text its part
 //! already emitted: text that may be new is emitted, even if the client then
-//! reads some of it twice.
+//! reads some of it twice. An id no message opened with does not make a copy
+//! new: an upstream may change an item's id between events.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 
 use serde_json::{Map, Value};
@@ -170,6 +172,8 @@ pub(super) struct RefusalPart {
     /// Where in `sent` the latest text that contradicted the earlier begins,
     /// and the digest of `sent` from there.
     latest: (usize, Digest),
+    /// The same for the deltas after the latest whole text.
+    tail: (usize, Digest),
     /// Where in `sent` each whole text an event gave for this part is, the
     /// first [`MAX_REMEMBERED_WHOLES`] of them.
     wholes: Vec<(Range<usize>, Digest)>,
@@ -186,6 +190,14 @@ impl RefusalPart {
         self.sent.push_str(text);
         self.digest = self.digest.then(text);
         self.latest.1 = self.latest.1.then(text);
+        self.tail.1 = self.tail.1.then(text);
+    }
+
+    /// The digest of each text [`Self::has_shown`] knows.
+    fn shown(&self) -> impl Iterator<Item = Digest> {
+        [self.digest, self.latest.1, self.tail.1]
+            .into_iter()
+            .chain(self.wholes.iter().map(|(_, digest)| *digest))
     }
 
     /// Whether the client has read `whole` as a whole text of this part.
@@ -196,6 +208,7 @@ impl RefusalPart {
         let end = self.sent.len();
         is(self.digest, 0..end)
             || is(self.latest.1, self.latest.0..end)
+            || is(self.tail.1, self.tail.0..end)
             || self
                 .wholes
                 .iter()
@@ -203,10 +216,10 @@ impl RefusalPart {
     }
 
     /// Add `whole` to the text and return what of it the client has not read:
-    /// the rest when it `continues` this part's own text, or the latest text,
-    /// else all of it.
+    /// the rest when it `continues` this part's own text, the latest text or
+    /// the deltas after it, else all of it.
     fn take_unread(&mut self, whole: Whole<'_>, continues: bool) -> String {
-        let begun = [(0, self.digest), self.latest];
+        let begun = [(0, self.digest), self.latest, self.tail];
         let extended = begun.into_iter().filter(|_| continues).find_map(|at| {
             let rest = whole.text.strip_prefix(&self.sent[at.0..])?;
             Some((at, rest))
@@ -214,6 +227,7 @@ impl RefusalPart {
         let (latest, rest) = extended.unwrap_or(((self.sent.len(), Digest::default()), whole.text));
         self.latest = latest;
         self.push(rest);
+        self.tail = (self.sent.len(), Digest::default());
         if self.wholes.len() < MAX_REMEMBERED_WHOLES {
             self.wholes.push((latest.0..self.sent.len(), whole.digest));
         }
@@ -221,35 +235,28 @@ impl RefusalPart {
     }
 }
 
-/// How an event names the part its refusal text belongs to, as far as it does.
+/// Where an event places its refusal text, as far as it does. Its id is no
+/// part of this: an upstream may give one item a new id on each event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Source {
     output_index: Option<u32>,
     content_index: Option<u32>,
-    item_id: Option<Digest>,
 }
 
 impl Source {
-    fn of(event: &ResponsesStreamEvent) -> Self {
+    const fn of(event: &ResponsesStreamEvent) -> Self {
         Self {
             output_index: event.output_index,
             content_index: event.content_index,
-            item_id: event_item_id(event).map(Digest::of),
         }
     }
 
-    /// Whether no member the two both have tells them apart.
+    /// Whether no index the two both have tells them apart.
     fn may_be(self, other: Self) -> bool {
-        fn agree<T: PartialEq>(one: Option<T>, other: Option<T>) -> bool {
-            one.is_none() || other.is_none() || one == other
-        }
+        let agree =
+            |one: Option<u32>, other: Option<u32>| one.is_none() || other.is_none() || one == other;
         agree(self.output_index, other.output_index)
             && agree(self.content_index, other.content_index)
-            && agree(self.item_id, other.item_id)
-    }
-
-    fn is_at(self, other: Self) -> bool {
-        (self.output_index, self.content_index) == (other.output_index, other.content_index)
     }
 }
 
@@ -270,6 +277,38 @@ struct UnopenedPart {
     index: u32,
     /// Set once a message item's whole copy repeated it.
     matched: bool,
+}
+
+/// The opened messages no message of a terminal body is paired with yet, by
+/// the position and digest of each text they have shown. A digest is enough to
+/// pair by: text that differs is shown whichever message it goes to.
+#[derive(Debug, Default)]
+struct Unpaired {
+    by_text: BTreeMap<(u32, Digest), BTreeSet<usize>>,
+    taken: BTreeSet<usize>,
+}
+
+impl Unpaired {
+    /// Take the message that has shown the most of `parts`, each at its own
+    /// position, if one has shown any.
+    fn take_same_text(&mut self, parts: &[(u32, String)]) -> Option<usize> {
+        let mut shown: BTreeMap<usize, usize> = BTreeMap::new();
+        for (index, text) in parts.iter().filter(|(_, text)| !text.is_empty()) {
+            let Some(holders) = self.by_text.get_mut(&(*index, Digest::of(text))) else {
+                continue;
+            };
+            holders.retain(|at| !self.taken.contains(at));
+            for at in holders.iter() {
+                *shown.entry(*at).or_default() += 1;
+            }
+        }
+        let most = shown
+            .into_iter()
+            .max_by_key(|(at, count)| (*count, Reverse(*at)));
+        let (same, _) = most?;
+        self.taken.insert(same);
+        Some(same)
+    }
 }
 
 /// The messages that opened under one name.
@@ -350,28 +389,9 @@ impl Refusals {
     }
 
     /// The index of the part of [`UNOPENED`] that `source` streams into, when
-    /// it has one. An event with no id continues the one part at its place;
-    /// the first id seen at a place takes over the part begun without one.
-    fn begun(&mut self, source: Source) -> Option<u32> {
-        if let Some(part) = self.unopened.get(&source) {
-            return Some(part.index);
-        }
-        let nameless = Source {
-            item_id: None,
-            ..source
-        };
-        if source.item_id.is_some() {
-            let part = self.unopened.remove(&nameless)?;
-            let index = part.index;
-            self.unopened.insert(source, part);
-            return Some(index);
-        }
-        let mut here = self
-            .unopened
-            .range(nameless..)
-            .take_while(|(other, _)| other.is_at(source));
-        let (_, part) = here.next()?;
-        here.next().is_none().then_some(part.index)
+    /// it has one.
+    fn begun(&self, source: Source) -> Option<u32> {
+        Some(self.unopened.get(&source)?.index)
     }
 
     /// The part of [`UNOPENED`] that `source` streams into, a new one if it
@@ -422,6 +442,31 @@ impl Refusals {
             || lead.is_some_and(|lead| {
                 whole.text.strip_prefix(lead.sent.as_str()) == Some(own.sent.as_str())
             })
+    }
+
+    /// What each message with refusal text has shown, for those that no
+    /// message of a terminal body is `paired` with.
+    fn unpaired(&self, paired: &[Option<usize>]) -> Unpaired {
+        let paired: BTreeSet<_> = paired.iter().flatten().collect();
+        let places: BTreeMap<_, _> = (0..self.messages.len())
+            .filter(|at| !paired.contains(at))
+            .map(|at| (&self.messages[at].1, at))
+            .collect();
+        let mut unpaired = Unpaired::default();
+        for ((key, index), part) in &self.parts {
+            let Some(at) = places.get(key) else {
+                continue;
+            };
+            let after_lead = part
+                .lead
+                .and_then(|lead| self.parts.get(&(UNOPENED, lead)))
+                .map(|lead| lead.digest.then(&part.sent));
+            for text in part.shown().chain(after_lead) {
+                let holders = unpaired.by_text.entry((*index, text)).or_default();
+                holders.insert(*at);
+            }
+        }
+        unpaired
     }
 
     /// What of the part's non-empty `whole` text the client has not read, now
@@ -588,7 +633,7 @@ impl ResponsesStreamState {
 
     /// The id and key of the message item `event` names; `None` when it names
     /// none, or not clearly one. Its id and its index must agree, but an id no
-    /// message opened with does not count against the open one at its index.
+    /// message opened with does not count against the one at its index.
     fn message_of(&self, event: &ResponsesStreamEvent) -> Option<(String, MessageItemKey)> {
         let id = event_item_id(event).map(Digest::of);
         let index = event.output_index;
@@ -603,7 +648,7 @@ impl ResponsesStreamState {
         {
             return Some((item_id.clone(), key.clone()));
         }
-        let names_it = known.is_some() || (id.is_none() && block.is_none());
+        let names_it = known.is_some() || block.is_none();
         let at = names_it.then(|| self.refusals.only(known, index))??;
         self.refusals.messages.get(at).cloned()
     }
@@ -697,7 +742,8 @@ impl ResponsesStreamState {
     }
 
     /// Settle the refusal parts of the terminal `body`, each message those of
-    /// the opened item it is, else of a new one.
+    /// the opened item it is, else of one that has shown the same text and is no
+    /// other message of the body, else of a new one.
     pub(super) fn settle_body_refusals(&mut self, body: &Value) -> Vec<ChatChunk> {
         if !self.carries_unmodeled() {
             return Vec::new();
@@ -714,6 +760,7 @@ impl ResponsesStreamState {
             .collect();
         let ids: Vec<_> = messages.iter().map(|(_, id)| *id).collect();
         let opened = pair_messages(&self.refusals.messages, &ids);
+        let mut unpaired = self.refusals.unpaired(&opened);
         let mut chunks = Vec::new();
         for ((item, id), at) in messages.into_iter().zip(opened) {
             let parts = refusal_parts(item.get("content"));
@@ -721,6 +768,7 @@ impl ResponsesStreamState {
                 continue;
             }
             let message = at
+                .or_else(|| unpaired.take_same_text(&parts))
                 .and_then(|at| self.refusals.messages.get(at).cloned())
                 .unwrap_or_else(|| (id.to_owned(), self.message_keys.next(id)));
             for (index, whole) in parts {

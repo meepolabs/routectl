@@ -428,3 +428,28 @@ fn every_contradicting_text_is_emitted_and_the_first_ones_are_remembered() {
         .collect();
     assert_eq!(refusal_deltas(&chunks), expected);
 }
+
+/// A whole text that repeats the deltas after an earlier whole text makes no
+/// refusal chunk, not even an empty one.
+#[test]
+fn a_repeat_of_the_deltas_after_a_done_event_emits_nothing() {
+    // Arrange
+    let done = |text: &str| {
+        json!({"type": "response.refusal.done", "output_index": 0,
+               "content_index": 0, "refusal": text})
+    };
+    let mut state = state(RequestProvenance::ResponsesIngress);
+    let events = [
+        message_added("msg_1"),
+        done("no"),
+        refusal_delta(0, "ne"),
+        refusal_delta(0, "ver"),
+        done("never"),
+    ];
+
+    // Act
+    let chunks = drive(&mut state, &events);
+
+    // Assert
+    assert_eq!(refusal_deltas(&chunks), ["no", "ne", "ver"]);
+}
