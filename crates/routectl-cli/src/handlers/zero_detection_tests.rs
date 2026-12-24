@@ -2278,7 +2278,21 @@ fn responses_mantle_cases() -> Vec<Case> {
             "responses-mantle/tool-output-text-member",
             tool_output_text_member_body(),
         ),
+        mantle("responses-mantle/past-refusal-part", past_refusal_body()),
     ]
+}
+
+/// A history whose assistant turn holds a refusal part between two texts,
+/// beside an answered call.
+fn past_refusal_body() -> Value {
+    json!({"model": ALIAS, "input": [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+        {"type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": "Here is", "annotations": []},
+            {"type": "refusal", "refusal": "I can't help with that."},
+            {"type": "output_text", "text": "Anything else?"}]},
+        {"type": "function_call", "call_id": "c1", "name": "look", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": "42"}]})
 }
 
 /// A codex-shaped request carrying every kind of member the Mantle surface

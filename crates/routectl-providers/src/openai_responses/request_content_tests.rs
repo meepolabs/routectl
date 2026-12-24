@@ -682,6 +682,36 @@ fn unknown_assistant_part_forwards_same_dialect_and_counts_otherwise() {
     }
 }
 
+/// On Bedrock Mantle a Responses client's past refusal is sent as text and
+/// is no drop; an unmodeled part beside it still is.
+#[test]
+fn mantle_sends_a_past_refusal_as_text_and_counts_only_its_unmodeled_neighbour() {
+    let refusal: ContentPart =
+        serde_json::from_value(json!({"type": "refusal", "refusal": "no"})).expect("part");
+    for (row, neighbour, drops) in [
+        ("refusal", None, 0),
+        ("beside an unmodeled part", Some(unknown_part()), 1),
+    ] {
+        // Arrange
+        let parts = std::iter::once(refusal.clone()).chain(neighbour).collect();
+        let mut req = req_with(vec![user_text("hi"), assistant_parts(parts)]);
+        req.routectl_internal.provenance = routectl_core::RequestProvenance::ResponsesIngress;
+
+        // Act
+        let before = responses_drop_count("content_part_unrepresentable");
+        let wire = translate_to_json(&cfg_bedrock_mantle(), &req);
+        let after = responses_drop_count("content_part_unrepresentable");
+
+        // Assert
+        assert_eq!(
+            wire["input"][1]["content"],
+            json!([{"type": "output_text", "text": "no"}]),
+            "{row}"
+        );
+        assert_eq!(after - before, drops, "{row}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // unrepresentable tool-result parts still warn-drop, and their neighbours
 // still ship

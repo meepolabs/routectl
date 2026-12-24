@@ -34,6 +34,7 @@ use super::zero_detection_tests::{
 use crate::ingress::IngressAdapter;
 use crate::ingress::anthropic::AnthropicIngress;
 use crate::ingress::openai::OpenAiIngress;
+use crate::ingress::openai_responses::ResponsesIngress;
 use crate::server::AppState;
 
 fn paris_call() -> Value {
@@ -216,6 +217,18 @@ impl Session {
             "tools": [{"type": "function", "function": {
                 "name": "look", "parameters": {"type": "object"}}}]});
         self.exchange(target, &body, OpenAiIngress).await
+    }
+
+    /// The bytes a Responses client gets for `input`, whole or streamed.
+    pub(super) async fn responses_client_bytes(
+        &self,
+        target: &str,
+        input: &Value,
+        streamed: bool,
+    ) -> Vec<u8> {
+        let body = json!({"model": target, "input": input, "stream": streamed,
+            "tools": [{"type": "function", "name": "look", "parameters": {"type": "object"}}]});
+        self.exchange(target, &body, ResponsesIngress).await
     }
 
     async fn exchange<A: IngressAdapter + 'static>(

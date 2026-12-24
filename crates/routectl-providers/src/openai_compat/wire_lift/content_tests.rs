@@ -221,6 +221,32 @@ fn user_turn_row(
     }
 }
 
+/// An assistant turn of text and a refusal part, with `lost` after them.
+fn past_refusal_row(name: &'static str, provenance: RequestProvenance, lost: Option<Value>) -> Row {
+    let refusal = json!({"type": "refusal", "refusal": "no"});
+    let sent = if provenance == RequestProvenance::ResponsesIngress {
+        text("no")
+    } else {
+        refusal.clone()
+    };
+    let drops = lost.is_some();
+    let input = [text("keep me"), refusal].into_iter().chain(lost).collect();
+    Row {
+        name,
+        provenance,
+        input: vec![turn(Role::Assistant, input)],
+        wire: json!([{"role": "assistant", "content": [text("keep me"), sent]}]),
+        dropped: if drops {
+            &[("input_audio_x", "message 0")]
+        } else {
+            &[]
+        },
+        drop_delta: u64::from(drops),
+        removed_messages: &[],
+        rewritten: false,
+    }
+}
+
 /// A user turn whose `block` the egress translates into `translated`.
 fn translated_row(
     name: &'static str,
@@ -327,6 +353,17 @@ fn rows() -> Vec<Row> {
             responses_audio_part(),
             &[("input_audio_x", "message 0")],
         ),
+        past_refusal_row(
+            "responses refusal in an assistant turn becomes text",
+            P::ResponsesIngress,
+            None,
+        ),
+        past_refusal_row(
+            "responses input_audio_x beside a refusal still drops",
+            P::ResponsesIngress,
+            Some(responses_audio_part()),
+        ),
+        past_refusal_row("chat refusal part forwards", P::OpenaiIngress, None),
         user_turn_row(
             "chat input_audio forwards",
             P::OpenaiIngress,

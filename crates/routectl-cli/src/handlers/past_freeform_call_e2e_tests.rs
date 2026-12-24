@@ -407,6 +407,18 @@ fn history(calls: &[Value]) -> Value {
     json!({"model": "a", "max_tokens": 64, "messages": messages})
 }
 
+/// `body` whose second turn also holds a refusal, as a content part.
+fn with_refusal_part(mut body: Value) -> Value {
+    body["messages"][1]["content"] = json!([{"type": "refusal", "refusal": "no"}]);
+    body
+}
+
+/// `body` whose second turn also holds a refusal, as the message's member.
+fn with_refusal_member(mut body: Value) -> Value {
+    body["messages"][1]["refusal"] = json!("no");
+    body
+}
+
 fn plain() -> Value {
     json!({"model": "a", "max_tokens": 64, "messages": [{"role": "user", "content": "hi"}]})
 }
@@ -429,6 +441,11 @@ fn freeform_requests() -> Vec<(String, bool, Value)> {
     let mut requests = Vec::new();
     for (name, body) in [
         ("undeclared", alone.clone()),
+        ("beside a refusal part", with_refusal_part(alone.clone())),
+        (
+            "beside a refusal member",
+            with_refusal_member(alone.clone()),
+        ),
         ("declared", declaring_tools(alone)),
         ("undeclared beside a function call", mixed.clone()),
         ("declared beside a function call", declaring_tools(mixed)),
@@ -527,30 +544,36 @@ async fn a_messages_client_gets_the_refusal_in_its_own_envelope() {
 #[tokio::test]
 async fn a_token_count_refuses_a_past_freeform_call_before_dialing() {
     for target in [Target::Anthropic, Target::Invoke, Target::Converse] {
-        let gateway = Gateway::new(&[(target, Answer::Serves)], false).await;
+        let kept: fn(Value) -> Value = |body| body;
+        for (row, dressed) in [
+            ("alone", kept),
+            ("beside a refusal part", with_refusal_part),
+            ("beside a refusal member", with_refusal_member),
+        ] {
+            let gateway = Gateway::new(&[(target, Answer::Serves)], false).await;
+            let refused = dressed(history(&[freeform_call()]));
 
-        let reply = gateway
-            .send(Client::AnthropicCount, &history(&[freeform_call()]))
-            .await;
+            let reply = gateway.send(Client::AnthropicCount, &refused).await;
 
-        assert_eq!(gateway.contacts().await, [0], "{target:?}: {}", reply.body);
-        assert_eq!(
-            reply.status,
-            StatusCode::BAD_REQUEST,
-            "{target:?}: {}",
-            reply.body
-        );
-        assert_eq!(
-            reply.json(),
-            json!({"type": "error",
-                   "error": {"type": "invalid_request_error", "message": DETAIL}}),
-            "{target:?}"
-        );
+            let row = format!("{target:?}, {row}");
+            assert_eq!(gateway.contacts().await, [0], "{row}: {}", reply.body);
+            assert_eq!(
+                reply.status,
+                StatusCode::BAD_REQUEST,
+                "{row}: {}",
+                reply.body
+            );
+            assert_eq!(
+                reply.json(),
+                json!({"type": "error",
+                       "error": {"type": "invalid_request_error", "message": DETAIL}}),
+                "{row}"
+            );
 
-        gateway
-            .send(Client::AnthropicCount, &history(&[function_call()]))
-            .await;
-        assert_eq!(gateway.contacts().await, [1], "control, {target:?}");
+            let control = dressed(history(&[function_call()]));
+            gateway.send(Client::AnthropicCount, &control).await;
+            assert_eq!(gateway.contacts().await, [1], "control, {row}");
+        }
     }
 }
 
@@ -558,37 +581,56 @@ async fn a_token_count_refuses_a_past_freeform_call_before_dialing() {
 /// formats drops and counts when the request is sent.
 #[tokio::test]
 async fn a_refused_request_counts_toward_its_lane_but_leaves_no_drop() {
+    let kept: fn(Value) -> Value = |body| body;
     for target in NOT_CHAT {
         let provider = target.provider("test:p", "http://127.0.0.1:9").await;
-        let build = |call: Value| {
-            let mut body = history(&[call]);
-            body["messages"][1]["reasoning"] = json!("thinking aloud");
-            let mut req: ChatRequest = serde_json::from_value(body).expect("a canonical request");
-            req.routectl_internal.provenance = RequestProvenance::OpenaiIngress;
-            let slot = RequestObservation::new();
-            req.routectl_internal.observation = Some(slot.clone());
-            (provider.normalize_request(&req), slot)
-        };
+        for (row, provenance, dressed) in [
+            ("alone", RequestProvenance::OpenaiIngress, kept),
+            (
+                "beside a refusal member",
+                RequestProvenance::OpenaiIngress,
+                with_refusal_member,
+            ),
+            (
+                "beside a refusal part",
+                RequestProvenance::OpenaiIngress,
+                with_refusal_part,
+            ),
+            (
+                "beside a Responses client's refusal part",
+                RequestProvenance::ResponsesIngress,
+                with_refusal_part,
+            ),
+        ] {
+            let row = format!("{target:?}, {row}");
+            let build = |call: Value| {
+                let mut body = dressed(history(&[call]));
+                body["messages"][1]["reasoning"] = json!("thinking aloud");
+                let mut req: ChatRequest =
+                    serde_json::from_value(body).expect("a canonical request");
+                req.routectl_internal.provenance = provenance;
+                let slot = RequestObservation::new();
+                req.routectl_internal.observation = Some(slot.clone());
+                (provider.normalize_request(&req), slot)
+            };
 
-        let (refused, refused_slot) = build(freeform_call());
-        let (sent, sent_slot) = build(function_call());
+            let (refused, refused_slot) = build(freeform_call());
+            let (sent, sent_slot) = build(function_call());
 
-        let err = refused.expect_err("refused");
-        assert_eq!(
-            err.refusal_reason(),
-            Some(RefusalReason::Unrepresentable),
-            "{target:?}"
-        );
-        assert_eq!(refused_slot.snapshot().translation_drops, 0, "{target:?}");
-        assert!(sent.is_ok(), "control, {target:?}: {sent:?}");
-        assert!(
-            sent_slot.snapshot().translation_drops > 0,
-            "control, {target:?}"
-        );
-        assert!(
-            !refused_slot.note_lane_seen(target.drop_lane()),
-            "{target:?}: the refused request is in the lane's volume"
-        );
+            let err = refused.expect_err("refused");
+            assert_eq!(
+                err.refusal_reason(),
+                Some(RefusalReason::Unrepresentable),
+                "{row}"
+            );
+            assert_eq!(refused_slot.snapshot().translation_drops, 0, "{row}");
+            assert!(sent.is_ok(), "control, {row}: {sent:?}");
+            assert!(sent_slot.snapshot().translation_drops > 0, "control, {row}");
+            assert!(
+                !refused_slot.note_lane_seen(target.drop_lane()),
+                "{row}: the refused request is in the lane's volume"
+            );
+        }
     }
 }
 
@@ -757,6 +799,85 @@ async fn a_past_call_that_is_not_freeform_is_sent_to_every_other_format() {
                 assert_eq!(results[0]["name"], kept.name, "{row}");
             }
         }
+    }
+}
+
+/// A Responses client's freeform call is an item of its own, which no target
+/// refuses, with or without a refusal in the turn before it. A Responses
+/// upstream that takes the call gets it after the refusal.
+#[tokio::test]
+async fn a_refusal_beside_a_responses_clients_freeform_call_is_served_before_it() {
+    let call = json!({"type": "custom_tool_call", "call_id": "call_1", "name": "run_query",
+                      "input": "x"});
+    let user = |text: &str| {
+        json!({"type": "message", "role": "user",
+               "content": [{"type": "input_text", "text": text}]})
+    };
+    let said = |part: Value| json!({"type": "message", "role": "assistant", "content": [part]});
+    let refusal = said(json!({"type": "refusal", "refusal": "no"}));
+    let as_text = said(json!({"type": "output_text", "text": "no"}));
+    for target in NOT_CHAT.into_iter().chain([Target::Compat]) {
+        for refused in [false, true] {
+            // Arrange
+            let gateway = Gateway::new(&[(target, Answer::Serves)], false).await;
+            let mut input = vec![user("go")];
+            input.extend(refused.then(|| refusal.clone()));
+            input.extend([
+                call.clone(),
+                json!({"type": "custom_tool_call_output", "call_id": "call_1", "output": "y"}),
+                user("next"),
+            ]);
+
+            // Act
+            let body = json!({"model": "a", "input": input});
+            let reply = gateway.send(Client::Responses, &body).await;
+
+            // Assert
+            let row = format!("{target:?}, refused={refused}");
+            assert_eq!(reply.status, StatusCode::OK, "{row}: {}", reply.body);
+            assert_eq!(gateway.refusals(), [], "{row}");
+            let received = gateway.received().await;
+            assert_eq!(received[0].len(), 1, "{row}");
+            let want = match target {
+                Target::Responses(AuthKind::BedrockMantle) => {
+                    let mut kept = vec![user("go")];
+                    kept.extend(refused.then(|| as_text.clone()));
+                    kept.push(user("next"));
+                    kept
+                }
+                Target::Responses(_) => input,
+                _ => continue,
+            };
+            assert_eq!(received[0][0]["input"], json!(want), "{row}");
+        }
+    }
+}
+
+/// openai-compat takes a freeform call: a Responses client's refusal is the
+/// text of the turn that makes it.
+#[tokio::test]
+async fn a_chat_body_holds_the_refusal_text_beside_a_freeform_call() {
+    let provider = Target::Compat
+        .provider("test:p", "http://127.0.0.1:9")
+        .await;
+    for (row, body, content) in [
+        ("control", history(&[freeform_call()]), Value::Null),
+        (
+            "refusal part",
+            with_refusal_part(history(&[freeform_call()])),
+            json!([{"type": "text", "text": "no"}]),
+        ),
+    ] {
+        let mut req: ChatRequest = serde_json::from_value(body).expect("a canonical request");
+        req.routectl_internal.provenance = RequestProvenance::ResponsesIngress;
+
+        let sent = provider.normalize_request(&req).expect("sent");
+
+        assert_eq!(
+            sent["messages"][1],
+            json!({"role": "assistant", "content": content, "tool_calls": [freeform_call()]}),
+            "{row}"
+        );
     }
 }
 

@@ -740,6 +740,44 @@ fn unknown_content_block_drop_bumps_the_counter_once_per_request() {
     assert_eq!(after - before, 1, "one counted drop for the request");
 }
 
+/// A Responses client's past refusal is sent as text and is no drop; an
+/// unmodeled block beside it still is.
+#[test]
+fn a_past_refusal_part_is_sent_as_text_and_only_its_unmodeled_neighbour_counts() {
+    for (row, neighbour, drops) in [
+        ("refusal", None, 0),
+        (
+            "beside an unmodeled block",
+            Some(json!({"type": "video_frame_ref"})),
+            1,
+        ),
+    ] {
+        // Arrange
+        let parts: Vec<Value> = std::iter::once(json!({"type": "refusal", "refusal": "no"}))
+            .chain(neighbour)
+            .collect();
+        let mut req: ChatRequest = serde_json::from_value(json!({
+            "model": "gemini-2.5-pro",
+            "messages": [{"role": "assistant", "content": parts}],
+        }))
+        .expect("request");
+        req.routectl_internal.provenance = routectl_core::RequestProvenance::ResponsesIngress;
+
+        // Act
+        let before = gemini_drop_count("unknown_content_block_unrepresentable");
+        let body = provider_body("gemini:test", &req).expect("body");
+        let after = gemini_drop_count("unknown_content_block_unrepresentable");
+
+        // Assert
+        assert_eq!(
+            body["contents"][0]["parts"],
+            json!([{"text": "no"}]),
+            "{row}"
+        );
+        assert_eq!(after - before, drops, "{row}");
+    }
+}
+
 /// POSITIVE CONTROL: a MODELED block type in the same position survives and
 /// counts nothing, proving the assertion above exercises the unknown-tag arm.
 #[test]

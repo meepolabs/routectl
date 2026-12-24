@@ -111,6 +111,7 @@ pub(super) fn normalize_for_upstream(
     payload_extras: Option<&Value>,
     upstream: Upstream,
 ) -> Result<Value> {
+    let req = &*crate::history_refusal::refusal_parts_as_text(req);
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
     // The one point every openai-compat egress request passes exactly
     // once, on both the Ok and the Err arm: it precedes the first

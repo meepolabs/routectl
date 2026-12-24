@@ -421,10 +421,11 @@ pub(crate) mod managed_keys;
 ))]
 pub(crate) mod plaintext_reasoning;
 
-// Prior-turn refusals, which every egress but openai-compat sends as text.
-// Bedrock implies `anthropic-api`.
+// Prior-turn refusals, which each egress sends as text when its wire has no
+// place for the form the client wrote. Bedrock implies `anthropic-api`.
 #[cfg(any(
     feature = "anthropic-api",
+    feature = "openai-compat",
     feature = "openai-responses",
     feature = "gemini"
 ))]

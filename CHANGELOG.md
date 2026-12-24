@@ -381,6 +381,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **A refusal an OpenAI Chat client sends back in its history reaches every provider kind.** The `refusal` of a past
   assistant message used to reach only `openai-compat` providers. Every other kind now gets it as assistant text of
   its own, after the message's text and before its tool calls. `openai-compat` still gets the `refusal` member.
+  A `refusal` part a Responses client sends back now reaches every provider kind too: as assistant text in its own
+  place, or as written on a Responses provider outside Bedrock Mantle.
 - **A learned refusal is checked again on time.** After an upstream refuses a capability, routectl tries that
   target last until `decay_hours` have passed, then lets one request test it again. A reply that only looked as
   if the capability had been ignored used to start that wait over. Now only a new refusal does, and such a

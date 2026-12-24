@@ -61,7 +61,7 @@ pub fn translate_with_row(
     row: Option<&Row>,
     req: &ChatRequest,
 ) -> Result<ResponsesRequest> {
-    let req = &*crate::history_refusal::refusals_as_text(req);
+    let req = &*crate::history_refusal::refusals_as_text_for_responses(req, cfg.auth_kind);
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
     // The ONE per-lane denominator site for `openai-responses`. Placed at the
     // top of the orchestrator rather than inside a sub-module: this is the
