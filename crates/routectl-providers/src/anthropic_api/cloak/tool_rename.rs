@@ -28,12 +28,13 @@ const MAX_TOOL_NAME_LEN: usize = 128;
 /// - starts with `mcp_` (single underscore) -> the prefix is doubled:
 ///   `mcp_x` -> `mcp__x` (NOT `mcp__mcp_x`).
 /// - any other (bare) name -> prefixed: `read_file` -> `mcp__read_file`.
+/// - the form is over [`MAX_TOOL_NAME_LEN`] -> its end is cut to fit.
 /// - the form is taken -> the first free numbered one: `mcp__x_2`.
 /// - an Anthropic builtin -> unchanged (no reverse entry).
 ///
-/// Distinct names can share a form (`x`, `mcp_x` and `mcp__x`), so each name
-/// is decided once, in a [`NamePlan`], and every path below uses that
-/// decision.
+/// Distinct names can share a form (`x`, `mcp_x` and `mcp__x`, or two that
+/// differ only past the cut), so each name is decided once, in a
+/// [`NamePlan`], and every path below uses that decision.
 ///
 /// Returns the per-request reverse map (renamed upstream name -> original
 /// client name) containing ONLY names actually renamed.
@@ -47,7 +48,7 @@ const MAX_TOOL_NAME_LEN: usize = 128;
 /// - nested `tool_result.content[]` entries of type `tool_reference`
 ///   (`.tool_name`)
 pub(super) fn normalize_tool_names_to_mcp(body: &mut Value) -> HashMap<String, String> {
-    let mut plan = NamePlan::reserving_declared_names(body);
+    let mut plan = NamePlan::of_declared_names(body);
     visit_tool_names(body, &mut |name| plan.decide(name));
     visit_tool_names(body, &mut |name| {
         if let Some(Some(upstream)) = plan.upstream.get(name.as_str()) {
@@ -71,15 +72,15 @@ fn renamed_to_mcp(name: &str) -> Option<String> {
     Some(format!("{MCP_DOUBLE_PREFIX}{name}"))
 }
 
-/// `form` with `number` appended. A form that fits the upstream's length
-/// limit still fits it numbered: its end makes room for the number.
+/// `form` cut at a character boundary to at most `limit` bytes.
+fn cut(form: &str, limit: usize) -> &str {
+    &form[..form.floor_char_boundary(limit)]
+}
+
+/// `form` with `number` appended, its end cut where the number needs room.
 fn numbered(form: &str, number: usize) -> String {
     let suffix = format!("_{number}");
-    let stem = if form.len() <= MAX_TOOL_NAME_LEN {
-        &form[..form.floor_char_boundary(MAX_TOOL_NAME_LEN - suffix.len())]
-    } else {
-        form
-    };
+    let stem = cut(form, MAX_TOOL_NAME_LEN - suffix.len());
     format!("{stem}{suffix}")
 }
 
@@ -98,35 +99,51 @@ struct NamePlan {
 }
 
 impl NamePlan {
-    /// A plan in which every builtin keeps its name, no rename can take a
-    /// name `tools[]` already declares, and each declared tool whose plain
-    /// form is free has it, so that no numbered form takes it first.
-    fn reserving_declared_names(body: &Value) -> Self {
+    /// A plan that settles every declared tool: a builtin keeps its name, and
+    /// no rename takes a name `tools[]` already declares. Names whose form
+    /// fits are settled before those whose form must be cut, and within each
+    /// group the plain forms are given out before the numbered ones.
+    fn of_declared_names(body: &Value) -> Self {
         let mut plan = Self::default();
         let tools = body.get("tools").and_then(Value::as_array);
-        let named = || {
-            tools
-                .into_iter()
-                .flatten()
-                .filter_map(|tool| Some((tool, tool.get("name")?.as_str()?)))
-        };
-        for (tool, name) in named() {
+        let mut renames = Vec::new();
+        for tool in tools.into_iter().flatten() {
+            let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                continue;
+            };
             plan.taken.insert(name.to_string());
             if tool_is_builtin(tool) {
                 plan.upstream.insert(name.to_string(), None);
+            } else if let Some(form) = renamed_to_mcp(name) {
+                renames.push((name, form));
             }
         }
-        for (_, name) in named() {
-            if plan.upstream.contains_key(name) {
-                continue;
-            }
-            if let Some(form) = renamed_to_mcp(name)
-                && plan.taken.insert(form.clone())
-            {
-                plan.upstream.insert(name.to_string(), Some(form));
-            }
-        }
+        let (fitting, too_long): (Vec<_>, Vec<_>) = renames
+            .into_iter()
+            .partition(|(_, form)| form.len() <= MAX_TOOL_NAME_LEN);
+        plan.settle_group(&fitting);
+        plan.settle_group(&too_long);
         plan
+    }
+
+    /// Settle each `(name, form)`: the plain forms that are free first, then
+    /// a numbered form for every name left.
+    fn settle_group(&mut self, renames: &[(&str, String)]) {
+        for (name, form) in renames {
+            self.give_plain_form(name, form);
+        }
+        for (name, _) in renames {
+            self.decide(name);
+        }
+    }
+
+    /// Settle `name` with its unnumbered form, if that form is free.
+    fn give_plain_form(&mut self, name: &str, form: &str) {
+        let form = cut(form, MAX_TOOL_NAME_LEN);
+        if !self.upstream.contains_key(name) && self.taken.insert(form.to_string()) {
+            self.upstream
+                .insert(name.to_string(), Some(form.to_string()));
+        }
     }
 
     /// Settle `name`, unless it is settled already.
@@ -134,20 +151,22 @@ impl NamePlan {
         if self.upstream.contains_key(name) {
             return;
         }
-        let upstream = renamed_to_mcp(name).map(|form| self.first_free(form));
+        let upstream = renamed_to_mcp(name).map(|form| self.first_free(&form));
         self.taken
             .insert(upstream.as_deref().unwrap_or(name).to_string());
         self.upstream.insert(name.to_string(), upstream);
     }
 
-    /// `form`, or the first numbered form of it no other name holds.
-    fn first_free(&self, form: String) -> String {
-        if !self.taken.contains(&form) {
-            return form;
+    /// `form` cut to fit, or the first numbered form of it no other name
+    /// holds.
+    fn first_free(&self, form: &str) -> String {
+        let plain = cut(form, MAX_TOOL_NAME_LEN);
+        if !self.taken.contains(plain) {
+            return plain.to_string();
         }
         let mut number = 2;
         loop {
-            let candidate = numbered(&form, number);
+            let candidate = numbered(form, number);
             if !self.taken.contains(&candidate) {
                 return candidate;
             }

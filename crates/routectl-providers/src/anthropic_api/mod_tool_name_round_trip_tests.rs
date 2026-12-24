@@ -146,7 +146,9 @@ fn custom(name: &str, description: &str) -> Value {
 #[tokio::test]
 async fn a_called_tool_reaches_the_client_under_the_name_it_declared() {
     let bash = json!({"type": "bash_20250124", "name": "bash"});
-    let rows: [(&str, Vec<Value>, &str); 9] = [
+    let long = "a".repeat(124);
+    let long_single = format!("mcp_{long}");
+    let rows: [(&str, Vec<Value>, &str); 11] = [
         ("lone bare name", vec![tool("foo", PICKED)], "foo"),
         (
             "second of two names with one form",
@@ -183,6 +185,12 @@ async fn a_called_tool_reaches_the_client_under_the_name_it_declared() {
             vec![tool("mcp_foo", "other"), custom("foo", PICKED)],
             "foo",
         ),
+        ("long name", vec![tool(&long, PICKED)], &long),
+        (
+            "second of two long names with one form",
+            vec![tool(&long, "other"), tool(&long_single, PICKED)],
+            &long_single,
+        ),
         ("builtin", vec![bash], "bash"),
     ];
     let mut wrong = Vec::new();
@@ -206,6 +214,9 @@ async fn a_called_tool_reaches_the_client_under_the_name_it_declared() {
                 wrong.push(format!(
                     "{row} stream={stream}: no prefix on one of {wire:?}"
                 ));
+            }
+            if wire.iter().any(|name| name.len() > 128) {
+                wrong.push(format!("{row} stream={stream}: over the limit: {wire:?}"));
             }
             if received.is_empty() || received.iter().any(|name| name != called) {
                 wrong.push(format!(

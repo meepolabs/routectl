@@ -1,6 +1,8 @@
 //! The upstream name each tool gets, and that every surface naming a tool
 //! uses that one name.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use super::normalize_tool_names_to_mcp;
@@ -335,26 +337,164 @@ fn declared_names_do_not_change_as_history_and_choice_do() {
     }
 }
 
+/// Client names of one request, each beside the upstream name it gets.
+struct LengthRow {
+    case: &'static str,
+    declared: Vec<(String, String)>,
+    /// Named by the history and the forced choice only.
+    undeclared: Option<(String, String)>,
+}
+
+fn length_rows() -> Vec<LengthRow> {
+    let a = |count: usize| "a".repeat(count);
+    let wide = |count: usize| "\u{fc}".repeat(count);
+    let row = |case, declared: Vec<(String, String)>| LengthRow {
+        case,
+        declared,
+        undeclared: None,
+    };
+    let plain = || format!("mcp__{}", a(123));
+    let second = || format!("mcp__{}_2", a(121));
+    let crowd = ('b'..='m')
+        .enumerate()
+        .map(|(index, letter)| {
+            let upstream = match index + 1 {
+                1 => plain(),
+                number @ 2..=9 => format!("mcp__{}_{number}", a(121)),
+                number => format!("mcp__{}_{number}", a(120)),
+            };
+            (format!("{}{letter}", a(123)), upstream)
+        })
+        .collect();
+    vec![
+        row("123 bytes fits whole", vec![(a(123), plain())]),
+        row("124 bytes is cut", vec![(a(124), plain())]),
+        row("128 bytes is cut", vec![(a(128), plain())]),
+        row(
+            "128 bytes with a single underscore is cut",
+            vec![(format!("mcp_{}", a(124)), plain())],
+        ),
+        row(
+            "pair whose form just fits",
+            vec![(a(123), plain()), (format!("mcp_{}", a(123)), second())],
+        ),
+        row(
+            "pair whose form is cut",
+            vec![(a(124), plain()), (format!("mcp_{}", a(124)), second())],
+        ),
+        row(
+            "names that differ only after the cut",
+            vec![
+                (format!("{}x", a(123)), plain()),
+                (format!("{}y", a(123)), second()),
+            ],
+        ),
+        row(
+            "form that fits is not lost to an earlier cut one",
+            vec![(a(124), second()), (a(123), plain())],
+        ),
+        row(
+            "pair that fits is not renumbered by earlier cut ones",
+            vec![
+                (format!("{}x", a(123)), format!("mcp__{}_3", a(121))),
+                (format!("{}_2x", a(121)), format!("mcp__{}_4", a(121))),
+                (a(123), plain()),
+                (format!("mcp_{}", a(123)), second()),
+            ],
+        ),
+        row(
+            "cut form is not lost to an earlier cut one's number",
+            vec![
+                (format!("{}x", a(123)), plain()),
+                (format!("{}y", a(123)), format!("mcp__{}_3", a(121))),
+                (format!("{}_2z", a(121)), second()),
+            ],
+        ),
+        row(
+            "multi-byte pair whose form just fits",
+            vec![
+                (wide(61), format!("mcp__{}", wide(61))),
+                (format!("mcp_{}", wide(61)), format!("mcp__{}_2", wide(60))),
+            ],
+        ),
+        row(
+            "multi-byte name is cut between characters",
+            vec![(wide(62), format!("mcp__{}", wide(61)))],
+        ),
+        row("twelve names cut to one form", crowd),
+        row(
+            "client's own prefixed names are kept, whatever their length",
+            vec![
+                (format!("mcp__{}", a(130)), format!("mcp__{}", a(130))),
+                (a(124), second()),
+                (plain(), plain()),
+            ],
+        ),
+        LengthRow {
+            case: "undeclared long name yields to a declared one",
+            declared: vec![(format!("{}x", a(123)), plain())],
+            undeclared: Some((format!("{}y", a(123)), second())),
+        },
+    ]
+}
+
 #[test]
-fn a_numbered_name_fits_the_length_limit_and_stays_distinct() {
-    let ascii = "a".repeat(123);
-    let wide = "\u{fc}".repeat(61);
-    for (case, stem) in [("at the limit", &ascii), ("multi-byte", &wide)] {
-        let first = stem.clone();
-        let second = format!("mcp_{stem}");
-        let mut sent = body(tools(&[&first, &second]), &[&second], Some(&second));
+fn a_made_name_fits_the_length_limit_and_stays_distinct() {
+    for row in length_rows() {
+        let clients: Vec<&str> = row.declared.iter().map(|(c, _)| c.as_str()).collect();
+        let upstreams: Vec<&str> = row.declared.iter().map(|(_, u)| u.as_str()).collect();
+        let all: Vec<&(String, String)> = row.declared.iter().chain(&row.undeclared).collect();
+        let history: Vec<&str> = all.iter().map(|(c, _)| c.as_str()).collect();
+        let want_history: Vec<&str> = all.iter().map(|(_, u)| u.as_str()).collect();
+        let (choice, want_choice) = (history.last().copied(), want_history.last().copied());
+        let turns = [
+            (&[][..], &[][..], None, None),
+            (&history[..], &want_history[..], None, None),
+            (&[][..], &[][..], choice, want_choice),
+            (&history[..], &want_history[..], choice, want_choice),
+        ];
+        for (turn, (named, want_named, choice, want_choice)) in turns.into_iter().enumerate() {
+            let case = format!("{}, turn {turn}", row.case);
+            let mut sent = body(tools(&clients), named, choice);
 
-        let reverse = normalize_tool_names_to_mcp(&mut sent);
+            let reverse = normalize_tool_names_to_mcp(&mut sent);
 
-        let numbered = sent["tools"][1]["name"].as_str().unwrap();
-        assert_eq!(sent["tools"][0]["name"], format!("mcp__{stem}"), "{case}");
-        assert!(numbered.len() <= 128, "{case}: {} bytes", numbered.len());
-        assert!(
-            numbered.starts_with("mcp__") && numbered.ends_with("_2"),
-            "{case}: {numbered}"
-        );
-        assert_eq!(sent["tool_choice"]["name"], numbered, "{case}");
-        assert_eq!(reverse.get(numbered), Some(&second), "{case}");
-        assert_eq!(reverse.len(), 2, "{case}");
+            let want = body(tools(&upstreams), want_named, want_choice);
+            assert_eq!(sent, want, "{case}");
+            let present = if turn == 0 {
+                row.declared.iter().collect()
+            } else {
+                all.clone()
+            };
+            let want_reverse: HashMap<String, String> = present
+                .into_iter()
+                .filter(|(client, upstream)| client != upstream)
+                .map(|(client, upstream)| (upstream.clone(), client.clone()))
+                .collect();
+            assert_eq!(reverse, want_reverse, "{case}");
+            for upstream in reverse.keys() {
+                assert!(upstream.len() <= 128, "{case}: {} bytes", upstream.len());
+            }
+            assert!(normalize_tool_names_to_mcp(&mut sent).is_empty(), "{case}");
+            assert_eq!(sent, want, "{case}: second pass");
+        }
+    }
+}
+
+#[test]
+fn an_undeclared_long_name_keeps_its_upstream_name_as_the_history_grows() {
+    let long = "a".repeat(124);
+    let fitting = "a".repeat(123);
+    let first = format!("mcp__{fitting}");
+    let second = format!("mcp__{}_2", "a".repeat(121));
+    let turns: [(&[&str], &[&str]); 2] = [
+        (&[&long], &[&first]),
+        (&[&long, &fitting], &[&first, &second]),
+    ];
+
+    for (history, want) in turns {
+        let mut sent = body(json!([]), history, None);
+        normalize_tool_names_to_mcp(&mut sent);
+        assert_eq!(sent, body(json!([]), want, None));
     }
 }

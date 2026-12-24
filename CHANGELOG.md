@@ -454,7 +454,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `mcp_foo` were both sent as `mcp__foo`, and a call to the second came back under the first one's name. Now
   both keep the prefix upstream under different names, `mcp__foo` and `mcp__foo_2`, and the client gets its
   own names back. `foo` next to a tool already named `mcp__foo` used to go out without the prefix and is now
-  sent as `mcp__foo_2`. A tool sent with `"type": "custom"` is now prefixed like one without a type, and a
+  sent as `mcp__foo_2`. A name that would pass 128 bytes with the prefix is cut to fit, and the client still
+  gets its full name back. A tool sent with `"type": "custom"` is now prefixed like one without a type, and a
   forced tool choice or earlier call that names a builtin such as `bash` keeps that name, as the builtin
   itself does.
 

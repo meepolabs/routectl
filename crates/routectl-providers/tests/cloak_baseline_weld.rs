@@ -173,8 +173,9 @@ const TIER_ONE: &[TierOneRow] = &[
         role: Role::Transform,
         gate: Gate::CloakPathAlways,
         reason: "prefixes every non-`mcp__` custom tool name so the request is not read as \
-                 first-party tool use, numbering a name whose prefixed form is taken; the \
-                 returned reverse map restores the client's names on the response",
+                 first-party tool use, cutting a form over the length limit and numbering one \
+                 that is taken; the returned reverse map restores the client's names on the \
+                 response",
         known_loss: None,
     },
     TierOneRow {
