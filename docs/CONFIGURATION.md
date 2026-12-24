@@ -4376,7 +4376,12 @@ key `model_access`.
 `[Model access]` with the lane, action, age and expiry, and the dashboard's
 Models tab shows them on the lane as a "Model access" capability. They are not
 counted among its model problems. `routectl capability purge <lane>
-model_access` drops one, and `[capability.overrides]` accepts the key.
+model_access` drops one.
+
+`[capability.overrides]` accepts the key, and it takes effect only on an entry
+that can learn the restriction, one using its own stored Codex login. On any
+other entry it does nothing, and `config check` does not report that. The key
+is reserved: it never applies to a client tool whose type is `model_access`.
 
 ### Global essential capabilities (`essential`)
 
