@@ -48,13 +48,26 @@ impl Fed {
         self.upstream.unbounded_send(item).expect("upstream open");
     }
 
-    /// The chunks there are without another item from the upstream.
-    fn ready(&mut self) -> Vec<ChatChunk> {
-        let mut chunks = Vec::new();
-        while let Some(Some(Ok(chunk))) = self.shown.next().now_or_never() {
-            chunks.push(chunk);
+    /// The items there are without another one from the upstream.
+    fn ready_items(&mut self) -> Vec<Result<ChatChunk>> {
+        let mut items = Vec::new();
+        while let Some(Some(item)) = self.shown.next().now_or_never() {
+            items.push(item);
         }
-        chunks
+        items
+    }
+
+    /// [`Self::ready_items`] of a stream that has not failed.
+    fn ready(&mut self) -> Vec<ChatChunk> {
+        let items = self.ready_items().into_iter();
+        items.map(|item| item.expect("no error")).collect()
+    }
+
+    /// The items left once the upstream ends, up to the end of the stream.
+    fn rest(self) -> Vec<Result<ChatChunk>> {
+        drop(self.upstream);
+        let rest = self.shown.collect::<Vec<_>>();
+        rest.now_or_never().expect("the stream ends")
     }
 }
 
@@ -88,8 +101,7 @@ fn a_stream_of_choice_0_passes_unchanged_as_it_arrives() {
             // Assert
             assert_eq!(whole(&fed.ready()), whole(&[chunk]));
         }
-        drop(fed.upstream);
-        assert!(fed.shown.next().now_or_never().expect("ended").is_none());
+        assert!(fed.rest().is_empty());
     }
 }
 
@@ -130,16 +142,15 @@ fn opaque_content_picks_choice_0() {
 
     // Act
     let mut shown = fed.ready();
-    drop(fed.upstream);
-    while let Some(Some(Ok(chunk))) = fed.shown.next().now_or_never() {
-        shown.push(chunk);
-    }
+    shown.extend(fed.rest().into_iter().map(|item| item.expect("no error")));
 
     // Assert
     let empty = ChatChunk::default;
     assert_eq!(whole(&shown), whole(&[empty(), opaque(), empty()]));
 }
 
+/// The held chunks, then the error, both as soon as the upstream fails, and
+/// nothing after it.
 #[test]
 fn an_error_follows_what_is_held() {
     // Arrange
@@ -149,12 +160,23 @@ fn an_error_follows_what_is_held() {
 
     // Act
     fed.send(Err(Error::Streaming("cut".into())));
-    let held = fed.ready();
+    let mut items = fed.ready_items();
+    let after_the_error = fed.rest();
 
     // Assert
+    let error = items
+        .pop()
+        .expect("an item")
+        .expect_err("the error is last");
+    assert!(matches!(error, Error::Streaming(message) if message == "cut"));
+    let held: Vec<ChatChunk> = items
+        .into_iter()
+        .map(|item| item.expect("one error"))
+        .collect();
     let mut finish = on(1, "", Some("stop"));
     finish.choices[0].delta = ChunkDelta::default();
     assert_eq!(whole(&held), whole(&[on(1, "One", None), finish]));
+    assert!(after_the_error.is_empty());
 }
 
 #[test]
