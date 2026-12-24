@@ -1991,6 +1991,10 @@ mod stream_refusal_delivery_tests;
 mod refusal_clients_tests;
 
 #[cfg(test)]
+#[path = "refusal_next_turn_tests.rs"]
+mod refusal_next_turn_tests;
+
+#[cfg(test)]
 #[path = "ingress_observation_tests.rs"]
 mod ingress_observation_tests;
 

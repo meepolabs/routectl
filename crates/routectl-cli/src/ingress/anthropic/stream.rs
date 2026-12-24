@@ -21,8 +21,8 @@ use super::stream_edits::{
 };
 use super::stream_opaque::replay_opaque_events;
 use super::{
-    AnthropicStreamState, OpenBlockKind, REFUSAL_STOP_REASON, ToolBlockState, cache_fields_into,
-    openai_finish_to_anthropic_stop, random_msg_id,
+    AnthropicStreamState, OpenBlockKind, ToolBlockState, cache_fields_into,
+    openai_finish_to_anthropic_stop, random_msg_id, refused_stop_reason,
 };
 
 /// SSE `event:` field name for Anthropic's terminal error event. Per
@@ -499,6 +499,7 @@ pub(super) fn flush_tool_blocks(state: &mut AnthropicStreamState, events: &mut V
         .filter(|b| !b.id.is_empty() || !b.name.is_empty())
     {
         close_open_block(state, events);
+        state.sent_call = true;
         let idx = state.next_index;
         state.next_index += 1;
         state.open = Some((idx, OpenBlockKind::ToolUse));
@@ -633,8 +634,8 @@ pub(super) fn push_block_delta(events: &mut Vec<SseEvent>, idx: usize, delta: Va
 }
 
 /// Emit the `message_delta` that closes the message, with what the upstream
-/// carried for it. A message that showed refusal text stops with `refusal`
-/// and no stop sequence, whatever the finish was.
+/// carried for it. A message that showed refusal text stops as
+/// [`refused_stop_reason`] says, with no stop sequence.
 pub(super) fn emit_closing_delta(
     state: &mut AnthropicStreamState,
     finish_reason: &str,
@@ -644,7 +645,8 @@ pub(super) fn emit_closing_delta(
     edits: &mut ResponseEdits,
 ) {
     let (finish_reason, matched_stop_sequence) = if state.refused {
-        (REFUSAL_STOP_REASON, None)
+        let stop_reason = refused_stop_reason(Some(finish_reason), state.sent_call);
+        (stop_reason, None)
     } else {
         (finish_reason, matched_stop_sequence)
     };

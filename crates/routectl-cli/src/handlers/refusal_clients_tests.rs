@@ -31,14 +31,14 @@ use crate::server::test_support::drain_usage_writer_strict;
 
 const CLIENTS: [Ingress; 3] = [Ingress::Anthropic, Ingress::Chat, Ingress::Responses];
 const FALLBACK_TEXT: &str = "fallback answer";
-const TEXT: &str = "Here is";
+pub(super) const TEXT: &str = "Here is";
 const THOUGHT: &str = "thinking";
 
 // --- the upstreams ------------------------------------------------------------
 
 /// How an upstream ends its reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ending {
+pub(super) enum Ending {
     Stop,
     Length,
     /// An in-band upstream failure in place of the finish.
@@ -46,7 +46,7 @@ enum Ending {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Upstream {
+pub(super) enum Upstream {
     Chat,
     Responses,
     /// A Responses upstream that sends its refusal only in the finished item
@@ -547,87 +547,147 @@ async fn an_upstream_error_after_a_refusal_keeps_the_error_ending() {
 
 // --- beside a tool call -----------------------------------------------------------
 
-/// A reply of text, a refusal and a tool call from `upstream`.
-fn refusal_beside_a_call(upstream: Upstream, streamed: bool) -> ResponseTemplate {
-    let function = json!({"name": "look", "arguments": r#"{"q":1}"#});
-    if upstream == Upstream::Chat {
-        let call = json!({"id": "call_1", "type": "function", "function": function});
-        if !streamed {
-            return ResponseTemplate::new(200).set_body_json(json!({
-                "id": "c", "object": "chat.completion", "created": 1, "model": "upstream",
-                "choices": [{"index": 0, "finish_reason": "tool_calls",
-                             "message": {"role": "assistant", "content": TEXT,
-                                         "refusal": REFUSAL, "tool_calls": [call]}}]}));
+/// Where an upstream reports the usage of a reply, which decides the render
+/// path that closes a streamed Messages reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Usage {
+    WithTheFinish,
+    AfterTheFinish,
+    Never,
+}
+
+impl Upstream {
+    /// The places this upstream can report usage in. A Responses upstream's
+    /// finish and usage share its terminal event.
+    const fn usages(self) -> &'static [Usage] {
+        match self {
+            Self::Chat => &[Usage::WithTheFinish, Usage::AfterTheFinish, Usage::Never],
+            Self::Responses | Self::ResponsesBodyOnly => &[Usage::WithTheFinish, Usage::Never],
         }
-        let mut indexed = call;
-        indexed["index"] = json!(0);
-        return sse_response(done_terminated(&[
-            compat_frame(&json!({"content": TEXT}), &Value::Null),
-            compat_frame(&json!({"refusal": REFUSAL}), &Value::Null),
-            compat_frame(&json!({"tool_calls": [indexed]}), &Value::Null),
-            compat_frame(&json!({}), &json!("tool_calls")),
-        ]));
     }
+}
+
+/// A reply of text, a refusal and a tool call from `upstream`.
+pub(super) fn refusal_beside_a_call(
+    upstream: Upstream,
+    ending: Ending,
+    usage: Usage,
+    streamed: bool,
+) -> ResponseTemplate {
+    if upstream != Upstream::Chat {
+        return responses_refusal_beside_a_call(upstream, ending, usage);
+    }
+    let finish = json!(if ending == Ending::Length {
+        "length"
+    } else {
+        "tool_calls"
+    });
+    let mut call = json!({"id": "call_1", "type": "function",
+                          "function": {"name": "look", "arguments": r#"{"q":1}"#}});
+    let counts = json!({"prompt_tokens": 40, "completion_tokens": 5, "total_tokens": 45});
+    if !streamed {
+        return ResponseTemplate::new(200).set_body_json(json!({
+            "id": "c", "object": "chat.completion", "created": 1, "model": "upstream",
+            "choices": [{"index": 0, "finish_reason": finish,
+                         "message": {"role": "assistant", "content": TEXT,
+                                     "refusal": REFUSAL, "tool_calls": [call]}}],
+            "usage": counts}));
+    }
+    call["index"] = json!(0);
+    let mut frames = vec![
+        compat_frame(&json!({"content": TEXT}), &Value::Null),
+        compat_frame(&json!({"refusal": REFUSAL}), &Value::Null),
+        compat_frame(&json!({"tool_calls": [call]}), &Value::Null),
+        compat_frame(&json!({}), &finish),
+    ];
+    match usage {
+        Usage::WithTheFinish => frames[3]["usage"] = counts,
+        Usage::AfterTheFinish => {
+            let mut last = compat_frame(&json!({}), &Value::Null);
+            last["choices"] = json!([]);
+            last["usage"] = counts;
+            frames.push(last);
+        }
+        Usage::Never => {}
+    }
+    sse_response(done_terminated(&frames))
+}
+
+fn responses_refusal_beside_a_call(
+    upstream: Upstream,
+    ending: Ending,
+    usage: Usage,
+) -> ResponseTemplate {
+    let arguments = json!(r#"{"q":1}"#);
     let mut call = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1",
                           "name": "look", "arguments": "", "status": "in_progress"});
-    let mut events = frames(&responses_wire(Reply {
+    let reply = Reply {
         refusal_events: upstream == Upstream::Responses,
         ..TEXT_THEN_REFUSAL
-    }));
-    let mut completed = events.pop().expect("a terminal event");
+    };
+    let mut events = frames(&responses_stream(reply, ending));
+    let mut last = events.pop().expect("a terminal event");
     events.push(json!({"type": "response.output_item.added", "output_index": 1, "item": call}));
     events.push(
         json!({"type": "response.function_call_arguments.delta", "output_index": 1,
-                       "item_id": "fc_1", "delta": function["arguments"]}),
+                       "item_id": "fc_1", "delta": arguments}),
     );
-    call["arguments"] = function["arguments"].clone();
+    call["arguments"] = arguments;
     call["status"] = json!("completed");
     events.push(json!({"type": "response.output_item.done", "output_index": 1, "item": call}));
-    let output = completed["response"]["output"].as_array_mut();
+    let output = last["response"]["output"].as_array_mut();
     output.expect("output").push(call);
-    events.push(completed);
+    if usage == Usage::Never {
+        let response = last["response"].as_object_mut();
+        response.expect("a response").remove("usage");
+    }
+    events.push(last);
     sse_response(data_lines(&events))
 }
 
-async fn beside_a_call(client: Ingress, upstream: Upstream, streamed: bool) -> Vec<u8> {
+async fn beside_a_call(
+    client: Ingress,
+    upstream: Upstream,
+    ending: Ending,
+    usage: Usage,
+    streamed: bool,
+) -> Vec<u8> {
     let body = request(client, streamed);
-    let answer = refusal_beside_a_call(upstream, streamed);
+    let answer = refusal_beside_a_call(upstream, ending, usage, streamed);
     let dialect = ReasoningDialect::Openai;
     Box::pin(exchange_of(client, &body, upstream, dialect, answer))
         .await
         .body
 }
 
-/// A refusal beside a tool call keeps both: a Messages client reads the text,
-/// the refusal and then the call.
+/// The blocks a Messages client reads of [`refusal_beside_a_call`].
+pub(super) fn blocks_beside_a_call() -> [Value; 3] {
+    [
+        json!({"type": "text", "text": TEXT}),
+        json!({"type": "text", "text": REFUSAL}),
+        json!({"type": "tool_use", "id": "call_1", "name": "look", "input": {"q": 1}}),
+    ]
+}
+
+/// A refusal beside a tool call keeps both for a Chat client.
 #[tokio::test]
-async fn a_refusal_beside_a_tool_call_comes_before_the_call() {
+async fn a_chat_client_gets_a_refusal_and_the_call_beside_it() {
     for upstream in UPSTREAMS {
         for streamed in [false, true] {
             // Act
-            let to_messages = beside_a_call(Ingress::Anthropic, upstream, streamed).await;
-            let to_chat = beside_a_call(Ingress::Chat, upstream, streamed).await;
+            let usage = Usage::Never;
+            let body = beside_a_call(Ingress::Chat, upstream, Ending::Stop, usage, streamed).await;
 
             // Assert
             let name = format!("{upstream:?}, streamed {streamed}");
-            assert_eq!(
-                messages_reply(&to_messages, streamed).0,
-                [
-                    json!({"type": "text", "text": TEXT}),
-                    json!({"type": "text", "text": REFUSAL}),
-                    json!({"type": "tool_use", "id": "call_1", "name": "look",
-                           "input": {"q": 1}}),
-                ],
-                "{name}"
-            );
-            let (said, _) = read(Ingress::Chat, &to_chat, streamed);
+            let (said, _) = read(Ingress::Chat, &body, streamed);
             assert_eq!(
                 said,
                 owed(Ingress::Chat, upstream, TEXT_THEN_REFUSAL),
                 "{name}"
             );
             assert_eq!(
-                chat_reply(&to_chat, streamed).calls,
+                chat_reply(&body, streamed).calls,
                 [(
                     "call_1".to_owned(),
                     "look".to_owned(),
@@ -639,19 +699,46 @@ async fn a_refusal_beside_a_tool_call_comes_before_the_call() {
     }
 }
 
-/// How a refusal beside a tool call closes a Messages reply.
+/// A Messages client reads the text, the refusal and then the call, each
+/// once, and is told to run the call, wherever the upstream reports its
+/// usage. After a length cut, which may have cut the call, the reply closes
+/// with `max_tokens`. The refusal without a call is the control.
 #[tokio::test]
-async fn a_refusal_beside_a_tool_call_stops_a_messages_reply_with_refusal() {
+async fn a_refusal_beside_a_tool_call_stops_a_messages_reply_with_tool_use() {
+    let client = Ingress::Anthropic;
+    let mut failures = Vec::new();
     for upstream in UPSTREAMS {
-        for streamed in [false, true] {
-            // Act
-            let body = beside_a_call(Ingress::Anthropic, upstream, streamed).await;
+        for (ending, stop) in [(Ending::Stop, "tool_use"), (Ending::Length, "max_tokens")] {
+            for streamed in [false, true] {
+                let usages = if streamed {
+                    upstream.usages()
+                } else {
+                    &[Usage::WithTheFinish]
+                };
+                for usage in usages {
+                    // Act
+                    let body = beside_a_call(client, upstream, ending, *usage, streamed).await;
 
-            // Assert
-            let stop = messages_reply(&body, streamed).1;
-            assert_eq!(stop, "refusal", "{upstream:?}, streamed {streamed}");
+                    // Assert
+                    let (blocks, got, _) = messages_reply(&body, streamed);
+                    if blocks != blocks_beside_a_call() || got != stop {
+                        failures.push(format!(
+                            "{upstream:?}, {ending:?}, streamed {streamed}, usage {usage:?}: \
+                             {got}, want {stop}, {blocks:?}"
+                        ));
+                    }
+                }
+                let control = exchange(client, upstream, TEXT_THEN_REFUSAL, ending, streamed).await;
+                let (_, got) = read(client, &control.body, streamed);
+                if got != "refusal" {
+                    failures.push(format!(
+                        "{upstream:?}, {ending:?}, streamed {streamed}, no call: {got}"
+                    ));
+                }
+            }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 // --- a Chat upstream ------------------------------------------------------------

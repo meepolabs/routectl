@@ -7,7 +7,7 @@ use routectl_core::{
 
 use crate::ingress::ResponseEdits;
 
-use super::{REFUSAL_STOP_REASON, cache_fields_into, openai_finish_to_anthropic_stop};
+use super::{cache_fields_into, openai_finish_to_anthropic_stop, refused_stop_reason};
 
 // ---------------------------------------------------------------------------
 // Response rendering
@@ -30,6 +30,7 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
         .first()
         .map(|c| build_content_array(&c.message, carries_unknowns, edits))
         .unwrap_or_default();
+    let has_call = content.iter().any(|block| block["type"] == "tool_use");
     body.insert("content".into(), Value::Array(content));
 
     // When the upstream surfaced a matched stop sequence, emit the
@@ -39,11 +40,12 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
     // matched_stop_sequence is populated by Anthropic-shape egresses
     // from the wire `stop_sequence` field, and by the openai-compat
     // egress via a suffix-match / single-stop heuristic. A reply that
-    // shows refusal text stops with `refusal`, whatever the finish was.
+    // shows refusal text stops as `refused_stop_reason` says.
     let first_choice = resp.choices.first();
     let (stop_reason, stop_sequence_value) = match first_choice {
         Some(c) if refusal_text(&c.message).is_some() => {
-            (Some(REFUSAL_STOP_REASON.to_string()), Value::Null)
+            let stop_reason = refused_stop_reason(c.finish_reason.as_deref(), has_call);
+            (Some(stop_reason.to_string()), Value::Null)
         }
         Some(c) if c.matched_stop_sequence.is_some() => (
             Some("stop_sequence".to_string()),

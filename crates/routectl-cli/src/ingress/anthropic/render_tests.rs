@@ -1303,13 +1303,15 @@ fn a_tool_call_missing_from_the_parts_follows_them() {
 }
 
 /// A refusal is a text block of its own after the text and before the first
-/// tool call, also when the calls sit among the typed parts. A reply with no
-/// refusal text keeps the order of its parts.
+/// tool call, also when the calls sit among the typed parts. Beside a call
+/// the reply stops with `tool_use`; a server tool is not one the client runs.
+/// A reply with no refusal text keeps the order of its parts.
 #[test]
 fn a_refusal_is_a_text_block_before_the_first_tool_use() {
     let text = json!({"type": "text", "text": "looking"});
     let no = json!({"type": "text", "text": "no"});
     let tool_use = |id: &str| json!({"type": "tool_use", "id": id, "name": "ls", "input": {}});
+    let server_tool = json!({"type": "server_tool_use", "id": "s", "name": "ls", "input": {}});
     let call = json!({"id": "b", "type": "function",
                       "function": {"name": "ls", "arguments": "{}"}});
     // (row, content, tool calls, refusal, rendered content, stop reason)
@@ -1320,7 +1322,7 @@ fn a_refusal_is_a_text_block_before_the_first_tool_use() {
             None,
             Some("no"),
             json!([text, no, tool_use("a"), text, tool_use("c")]),
-            "refusal",
+            "tool_use",
         ),
         (
             "a call beside the parts",
@@ -1328,6 +1330,14 @@ fn a_refusal_is_a_text_block_before_the_first_tool_use() {
             Some(vec![call]),
             Some("no"),
             json!([text, no, tool_use("b")]),
+            "tool_use",
+        ),
+        (
+            "a server tool",
+            json!([text, server_tool]),
+            None,
+            Some("no"),
+            json!([text, server_tool, no]),
             "refusal",
         ),
         (

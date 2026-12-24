@@ -10,6 +10,9 @@ use axum::body::{Bytes, to_bytes};
 use routectl_core::Provider;
 use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
 use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
+use routectl_providers::openai_responses::{
+    AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
+};
 use routectl_router::{Config, ResolvedModel, RetryPolicy, Router};
 use serde_json::{Value, json};
 use wiremock::matchers::method;
@@ -131,7 +134,7 @@ pub(super) struct Session {
 
 impl Session {
     pub(super) async fn start() -> Self {
-        let replies = [
+        Self::with([
             (
                 "chat",
                 chat_whole(
@@ -142,7 +145,14 @@ impl Session {
             ("anthropic-api", anthropic_complete()),
             ("invoke", anthropic_complete()),
             ("converse", converse_complete()),
-        ];
+        ])
+        .await
+    }
+
+    /// A gateway with one target per `(target, reply)`.
+    pub(super) async fn with(
+        replies: impl IntoIterator<Item = (&'static str, ResponseTemplate)>,
+    ) -> Self {
         let mut upstreams = BTreeMap::new();
         let mut models = BTreeMap::new();
         for (target, reply) in replies {
@@ -172,7 +182,19 @@ impl Session {
 
     /// What a Messages client gets for `messages` sent to `target`.
     pub(super) async fn reply(&self, target: &str, messages: Value) -> Value {
+        let client = self.client_bytes(target, messages, false).await;
+        serde_json::from_slice(&client).expect("message")
+    }
+
+    /// The bytes of the reply to `messages`, whole or streamed.
+    pub(super) async fn client_bytes(
+        &self,
+        target: &str,
+        messages: Value,
+        streamed: bool,
+    ) -> Vec<u8> {
         let body = json!({"model": target, "max_tokens": 64, "messages": messages,
+            "stream": streamed,
             "tools": [{"name": "weather", "input_schema": {"type": "object"}}]});
         let resp = ingress_handle(
             Arc::clone(&self.state),
@@ -191,7 +213,7 @@ impl Session {
             "{target}: {status} {}",
             String::from_utf8_lossy(&client)
         );
-        serde_json::from_slice(&client).expect("message")
+        client.to_vec()
     }
 
     /// The one body `target`'s upstream received.
@@ -205,13 +227,24 @@ impl Session {
     }
 }
 
-/// `target`'s real provider aimed at `origin`, and its upstream model id.
+/// `target`'s real provider aimed at `origin`, and its upstream model id. A
+/// target whose name starts with `refusing-` is another of the same kind.
 async fn provider(target: &str, origin: &str) -> (Arc<dyn Provider>, &'static str) {
     let bedrock = |shape| bedrock_provider(shape, BEDROCK_MODEL_ID, origin);
-    match target {
+    match target.trim_start_matches("refusing-") {
         "chat" => {
             let cfg = OpenAiCompatConfig::new(target, origin, "synthetic");
             (Arc::new(OpenAiCompatProvider::new(cfg)), UPSTREAM)
+        }
+        "responses" => {
+            let mut cfg = OpenAiResponsesConfig::new(target, "synthetic");
+            cfg.auth_kind = AuthKind::ApiKey;
+            cfg.base_url = origin.to_string();
+            cfg.persist_cookie_jar = false;
+            let scratch = tempfile::tempdir().expect("cookie scratch");
+            let jar = scratch.path().join("cookies.json");
+            let provider = OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, jar);
+            (Arc::new(provider), UPSTREAM)
         }
         "anthropic-api" => {
             let mut cfg = AnthropicApiConfig::new(target, "synthetic");

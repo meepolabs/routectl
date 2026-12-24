@@ -349,7 +349,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
   - An OpenAI Chat client gets it as `delta.refusal` in a stream, on the choice that refused, and as
     `message.refusal` in a whole reply. `finish_reason` stays what the provider sent.
   - A Messages client gets a text block of its own, before any tool call, and `stop_reason` is `refusal` with a
-    null `stop_sequence`, also when the provider reported a length limit, a stop sequence or a tool call.
+    null `stop_sequence`, also when the provider reported a length limit or a stop sequence. When the reply also
+    holds a tool call, `stop_reason` is `tool_use`, so the client runs the call, or `max_tokens` when the
+    provider reported a length limit, since the call may be incomplete.
   - A Responses client gets a `refusal` part of the message.
   - A streamed `refusal` member that is null, empty or not a string is ignored.
 - **A refusal from a Responses provider reaches OpenAI Chat and Messages clients in their own format.** Such a
@@ -359,8 +361,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   - A Chat client now reads the text in `message.refusal`, where it used to be a `refusal` part inside
     `content`. `content` is the reply's plain text, or null when there is none. Code that reads the old part
     must read `message.refusal` instead.
-  - A Messages client now gets a text block and `stop_reason` `refusal`, where it used to get a block of type
-    `refusal` and `end_turn`.
+  - A Messages client now gets a text block, where it used to get a block of type `refusal`. `stop_reason` is
+    `refusal` instead of `end_turn`; beside a tool call it stays `tool_use`, or `max_tokens` after a length limit.
 
 ## [0.10.0] - 2026-12-17
 

@@ -109,9 +109,12 @@ pub struct AnthropicStreamState {
     /// so the Anthropic wire `stop_sequence` field travels with the
     /// `stop_reason:"stop_sequence"` it correlates with.
     pending_matched_stop_sequence: Option<String>,
-    /// True once refusal text was sent, which makes the closing
-    /// `stop_reason` `refusal` whatever the finish reason is.
+    /// True once refusal text was sent, which makes [`refused_stop_reason`]
+    /// decide how the message closes.
     refused: bool,
+    /// True once a `tool_use` block was sent. A buffered call does not count
+    /// until it is flushed.
+    sent_call: bool,
     /// Opaque-block index mapping: upstream_index -> ingress_index.
     /// Anthropic egresses surface unknown `content_block` types
     /// via `chunk.opaque_events`; the ingress replays those events
@@ -250,6 +253,19 @@ fn openai_finish_to_anthropic_stop(fr: &str) -> &str {
         // gets squashed to "end_turn" and the caller's error handling
         // breaks.
         other => other,
+    }
+}
+
+/// The `stop_reason` of a reply that showed refusal text; its
+/// `stop_sequence` is null. `has_call` is whether the client was sent a
+/// `tool_use` block: a client that runs calls only on `tool_use` would
+/// otherwise send that call back with no result. A length cut may have left
+/// the call incomplete, so beside a call it keeps its own reason.
+fn refused_stop_reason(finish_reason: Option<&str>, has_call: bool) -> &'static str {
+    match finish_reason {
+        _ if !has_call => REFUSAL_STOP_REASON,
+        Some("length") => "max_tokens",
+        _ => "tool_use",
     }
 }
 

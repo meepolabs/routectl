@@ -2073,3 +2073,113 @@ async fn chat_and_messages_clients_get_a_refusal_once_however_it_is_spread() {
         }
     }
 }
+
+/// All the text a stream shows `client`, refusal text included.
+fn text_shown(client: Client, body: &str) -> String {
+    let texts = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .filter_map(|event| {
+            let delta = &event["choices"][0]["delta"];
+            let text = match client {
+                Client::Messages => event["delta"]["text"].as_str(),
+                Client::Chat => delta["refusal"].as_str().or(delta["content"].as_str()),
+                Client::Responses => ["response.output_text.delta", "response.refusal.delta"]
+                    .contains(&event["type"].as_str()?)
+                    .then(|| event["delta"].as_str())
+                    .flatten(),
+            };
+            text.map(str::to_owned)
+        });
+    texts.collect()
+}
+
+/// An upstream that changes a message's id on the way, in a later event or in
+/// its terminal body, still shows every client its refusal text once.
+#[tokio::test]
+async fn a_message_id_that_changes_does_not_repeat_the_refusal_for_any_client() {
+    let at = |index: u32, id: &str, event: Value| {
+        let mut event = with(event, "output_index", json!(index));
+        let holder = if event.get("item").is_some() {
+            &mut event["item"]["id"]
+        } else {
+            &mut event["item_id"]
+        };
+        *holder = json!(id);
+        event
+    };
+    let part = || json!([refusal("no way")]);
+    let named = |id: &str| with(message(part()), "id", json!(id));
+    let hello = json!([output_text("hello")]);
+    let text = message(hello.clone());
+    let text_then_refusal = vec![
+        at(0, "msg_1", item_added()),
+        at(0, "msg_1", delta("output_text", 0, "hello")),
+        at(0, "msg_1", item_done(hello)),
+        at(1, "msg_2", item_added()),
+        at(1, "msg_2", delta("refusal", 0, "no way")),
+        at(1, "msg_2", item_done(part())),
+    ];
+    let late_done = [
+        text_then_refusal.clone(),
+        vec![at(1, "msg_new", refusal_done(0, "no way"))],
+    ]
+    .concat();
+    let every_event = vec![
+        at(0, "msg_a", item_added()),
+        at(0, "msg_b", delta("refusal", 0, "no ")),
+        at(0, "msg_c", delta("refusal", 0, "way")),
+        at(0, "msg_d", refusal_done(0, "no way")),
+        at(0, "msg_e", item_done(part())),
+    ];
+    // (name, events, terminal output, text shown)
+    let rows = [
+        (
+            "one id throughout (control)",
+            text_then_refusal.clone(),
+            json!([text, named("msg_2")]),
+            "hellono way",
+        ),
+        (
+            "a new id in the body",
+            text_then_refusal.clone(),
+            json!([text, named("msg_new")]),
+            "hellono way",
+        ),
+        (
+            "a new id in a body that omits the text",
+            text_then_refusal,
+            json!([named("msg_new")]),
+            "hellono way",
+        ),
+        (
+            "a new id on a late done event",
+            late_done,
+            json!([text, named("msg_2")]),
+            "hellono way",
+        ),
+        (
+            "a new id on every event",
+            every_event,
+            json!([named("msg_f")]),
+            "no way",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, events, output, expected) in rows {
+        for client in [Client::Responses, Client::Chat, Client::Messages] {
+            // Act
+            let wire = wire(events.clone(), output.clone());
+            let got = Box::pin(exchange(client, true, wire)).await;
+
+            // Assert
+            assert_eq!(got.status, 200, "{client:?}, {name}");
+            let shown = text_shown(client, &got.body);
+            if shown != expected {
+                failures.push(format!("{client:?}, {name}: {shown:?}, want {expected:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
