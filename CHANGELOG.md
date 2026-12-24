@@ -384,8 +384,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **A learned refusal is checked again on time.** After an upstream refuses a capability, routectl tries that
   target last until `decay_hours` have passed, then lets one request test it again. A reply that only looked as
   if the capability had been ignored used to start that wait over. Now only a new refusal does, and such a
-  reply no longer logs an `observe` line for a target that already holds a refusal. The deadline is the same
-  after a config reload that leaves the setting alone and after a restart. For Rust users, `ObserveOutcome` gains
+  reply no longer logs an `observe` line for a target that already holds a refusal. Such a reply does not move
+  the deadline across a config reload or a restart either. For Rust users, `ObserveOutcome` gains
   `SuppressedByNegative`.
 
 ## [0.10.0] - 2026-12-17

@@ -957,8 +957,8 @@ async fn overlapped(world: &World, process: &Process, overlap: Overlap) -> Optio
     expected
 }
 
-/// However the rows of two overlapping requests land, a restart never restricts
-/// for longer than the live process. It reads the same count, deadline and
+/// In each of these write orders of two overlapping requests, a restart does not
+/// restrict for longer than the live process. It reads the same count, deadline and
 /// first target when the recheck was refused first, and an earlier deadline
 /// when the ordinary refusal was.
 #[test]
