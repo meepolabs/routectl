@@ -2,13 +2,13 @@
 
 use async_trait::async_trait;
 
-use routectl_core::{Error, Result};
+use routectl_core::{AuthRecovery, Error, Result};
 
 use crate::oauth::types::{seat_key, unix_now};
-use crate::oauth::{OAuthError, providers};
+use crate::oauth::{OAuthError, file_io, providers};
 use crate::{CredentialProbeFailure, SecretRef, SecretStore};
 
-use super::{OAuthStore, REFRESH_LEAD_SECS};
+use super::{OAuthStore, REFRESH_LEAD_SECS, sanitize_open_error};
 
 impl OAuthStore {
     /// The stored record `secret_ref` names, refreshed first when its access
@@ -55,6 +55,44 @@ impl OAuthStore {
                 .await;
         }
         Ok(rec)
+    }
+
+    /// Take `seat`'s record from the credentials file into the cache when it
+    /// carries another access token than the cached one, returning whether
+    /// the cache now holds a record taken this way. That stays true until the
+    /// next reload, so every request rejected with the replaced token gets
+    /// its retry, not only the one that read the file.
+    ///
+    /// The cache write guard is held across the read, in the order
+    /// `reload_from_disk` takes it. A file that cannot be read offers no
+    /// newer record.
+    async fn adopt_stored_record(&self, seat: &str) -> bool {
+        let mut cache = self.inner.file.write().await;
+        let stored = match file_io::load(&self.inner.path).await {
+            Ok(file) => file.get(seat).cloned(),
+            Err(err) => {
+                tracing::warn!(
+                    cause = %sanitize_open_error(&err),
+                    "could not re-read the credentials file after a rejected login"
+                );
+                None
+            }
+        };
+        let newer = stored.filter(|stored| {
+            cache
+                .get(seat)
+                .is_some_and(|cached| cached.access_token != stored.access_token)
+        });
+        let mut adopted = self
+            .inner
+            .adopted_seats
+            .lock()
+            .expect("adopted_seats mutex poisoned");
+        if let Some(newer) = newer {
+            cache.upsert(seat, newer);
+            adopted.insert(seat.to_string());
+        }
+        adopted.contains(seat)
     }
 }
 
@@ -149,6 +187,26 @@ impl SecretStore for OAuthStore {
         self.force_refresh_seat(provider, &seat_key(provider, label.as_deref()), false)
             .await
             .map(|_| ())
+    }
+
+    async fn on_credential_rejected(&self, secret_ref: &SecretRef) -> Result<AuthRecovery> {
+        if let SecretRef::OAuth { provider, label } = secret_ref {
+            let seat = seat_key(provider, label.as_deref());
+            let cannot_refresh = self
+                .read_record(&seat)
+                .await
+                .is_ok_and(|record| !record.has_refresh_token());
+            if cannot_refresh {
+                return Ok(if self.adopt_stored_record(&seat).await {
+                    AuthRecovery::Renewed
+                } else {
+                    AuthRecovery::NotRenewable
+                });
+            }
+        }
+        self.on_auth_failure(secret_ref)
+            .await
+            .map(|()| AuthRecovery::Renewed)
     }
 
     async fn account_id(&self, secret_ref: &SecretRef) -> Result<Option<String>> {

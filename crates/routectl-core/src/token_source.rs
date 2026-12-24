@@ -44,6 +44,16 @@ pub trait TokenSource: Send + Sync + std::fmt::Debug {
         Ok(())
     }
 
+    /// Notify the source that the upstream named its credential invalid, and
+    /// learn whether a retry can carry another one. A source whose stored
+    /// login may hold no refresh token overrides this to answer
+    /// [`AuthRecovery::NotRenewable`] instead of attempting a refresh that
+    /// cannot succeed. Default: [`Self::on_auth_failure`], whose success is
+    /// [`AuthRecovery::Renewed`].
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        self.on_auth_failure().await.map(|()| AuthRecovery::Renewed)
+    }
+
     /// The current token together with the login identity stored with it,
     /// read as one generation. Default: [`Self::token`] with no identity,
     /// for a source that has no stored login behind it. A managed-login
@@ -55,6 +65,18 @@ pub trait TokenSource: Send + Sync + std::fmt::Debug {
             identity: None,
         })
     }
+}
+
+/// What a credential source did about a credential the upstream named
+/// invalid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthRecovery {
+    /// The next request may carry another credential, so one retry is worth
+    /// making.
+    Renewed,
+    /// The stored login is still the rejected one and holds nothing to renew
+    /// it with. No refresh was attempted; the rejection stands.
+    NotRenewable,
 }
 
 /// One credential generation: the token to send and, for a managed login,

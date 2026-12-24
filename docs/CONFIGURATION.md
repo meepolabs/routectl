@@ -6232,7 +6232,11 @@ The `routectl serve` log should show one
 time.busy=N time.idle=N` line per request. routectl refreshes the
 `oauth://anthropic` token itself (see
 [Background refresh of managed logins](#background-refresh-of-managed-logins)),
-and on an upstream 401 it refreshes once and retries. A 401 that
+and on an upstream 401 it refreshes once and retries. A stored login
+with no refresh token cannot be refreshed: when the upstream names it
+invalid, routectl retries once if the credentials file holds a newer
+login, and otherwise sets the account aside (`account_parked`) and tests
+it again after an hour or when its login changes. A 401 that
 persists, or a `credential_unusable` refusal, means the stored login
 was refused: re-run `routectl login anthropic`.
 
@@ -7038,7 +7042,7 @@ from the client's request, the provider entry and the model entry; see
 | `/v1/messages` (sync + streaming) | works | full forward + headers union |
 | `/v1/messages/count_tokens` | works | sent to the first target in the chain that can count tokens (Anthropic-family targets only). It moves to the next such target when one cannot count, answers 501, or times out. A 429, a 5xx or a network failure is returned and does not move on |
 | `/v1/models` (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`) | works | glob alias keys and `default` skipped |
-| OAuth refresh on 401 | works | an upstream 401 forces one token refresh and one retry; the background seat driver also refreshes a due login; a refused refresh token names the seat in its error and needs a fresh login of that seat (`routectl login anthropic --label <label>`, or `routectl login anthropic` for the default seat) |
+| OAuth refresh on 401 | works | an upstream 401 forces one token refresh and one retry; a login with no refresh token that the upstream names invalid is set aside instead; the background seat driver also refreshes a due login; a refused refresh token names the seat in its error and needs a fresh login of that seat (`routectl login anthropic --label <label>`, or `routectl login anthropic` for the default seat) |
 | `WebSearch` tool on Bedrock | learned per provider | not checked against Bedrock for this release. When a Bedrock provider rejects claude-code's `web_search_<v>` tool, the router learns the rejection after the first miss for that provider and model and skips it for later web-search requests. Optionally declare `unsupported = ["web_search"]` under `[capability.overrides.<bedrock-provider>]` to skip even that first miss (see "Per-provider capability filter" above) |
 | Tool use + streaming | works | end-to-end SSE, multi-turn |
 | Subagent / agent-team dispatch | works | a subagent request that arrives on `/v1/messages` is routed like any other. Whether every subagent call uses that route is the client's behavior and was not checked for this release |

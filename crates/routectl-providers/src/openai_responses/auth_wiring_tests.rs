@@ -28,6 +28,10 @@ impl TokenSource for CountingTokenSource {
         self.on_auth_failure_calls.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
+
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        Ok(AuthRecovery::NotRenewable)
+    }
 }
 
 /// `Provider::on_auth_failure` must delegate to the underlying
@@ -53,6 +57,11 @@ async fn on_auth_failure_delegates_to_token_source() {
 
     // Assert: each Provider-level call reached the token source.
     assert_eq!(source.on_auth_failure_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        provider.on_credential_rejected().await.expect("answered"),
+        AuthRecovery::NotRenewable,
+        "the source's own answer about a rejected login comes back",
+    );
 }
 
 /// Debug for `OpenAiResponsesConfig` must redact the auth source:

@@ -13,8 +13,8 @@ use futures::stream::BoxStream;
 use parking_lot::Mutex;
 use routectl_core::schema::ForwardedBearer;
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, EligibilityReason, Error, Provider, TokenCount,
-    UpstreamReason,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, EligibilityReason, Error, Provider,
+    TokenCount, UpstreamReason,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -49,6 +49,7 @@ pub(super) struct ScriptedProvider {
     id: String,
     script: Mutex<VecDeque<Step>>,
     refresh_err: Option<RefreshErr>,
+    renewable: bool,
     pub(super) calls: AtomicUsize,
     pub(super) refreshes: AtomicUsize,
     hold: Option<Arc<Hold>>,
@@ -86,6 +87,7 @@ impl ScriptedProvider {
             id: id.into(),
             script: Mutex::new(script.iter().copied().collect()),
             refresh_err,
+            renewable: true,
             calls: AtomicUsize::new(0),
             refreshes: AtomicUsize::new(0),
             hold: None,
@@ -101,6 +103,16 @@ impl ScriptedProvider {
         let mut provider = Arc::into_inner(Self::with_refresh(id, script, refresh_err))
             .expect("freshly built provider is unshared");
         provider.hold = Some(hold);
+        Arc::new(provider)
+    }
+
+    /// A provider whose stored login holds no refresh token: told its
+    /// credential is invalid, it renews nothing.
+    pub(super) fn not_renewable(id: &str, script: &[Step], hold: Option<Arc<Hold>>) -> Arc<Self> {
+        let mut provider = Arc::into_inner(Self::with_refresh(id, script, Some(None)))
+            .expect("freshly built provider is unshared");
+        provider.renewable = false;
+        provider.hold = hold;
         Arc::new(provider)
     }
 
@@ -185,6 +197,13 @@ impl Provider for ScriptedProvider {
             }),
             Some(None) => Err(Error::Auth(format!("oauth refresh failed for {}", self.id))),
             None => Ok(()),
+        }
+    }
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        if self.renewable {
+            self.on_auth_failure().await.map(|()| AuthRecovery::Renewed)
+        } else {
+            Ok(AuthRecovery::NotRenewable)
         }
     }
 }

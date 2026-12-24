@@ -1,4 +1,7 @@
+use crate::oauth::store::PeekedAccessToken;
 use crate::oauth::store::test_support::*;
+use crate::oauth::types::SecretToken;
+use routectl_core::AuthRecovery;
 
 #[tokio::test]
 async fn get_returns_token_when_fresh() {
@@ -419,4 +422,155 @@ async fn probe_credential_on_a_degraded_store_is_unreadable_not_logged_out() {
 
     // Assert
     assert_eq!(probed, Err(crate::CredentialProbeFailure::Unreadable));
+}
+
+// ---- on_credential_rejected ----
+
+/// [`rec_no_refresh`] far from expiry with `access` as its access token.
+fn unrefreshable(access: &str) -> TokenRecord {
+    TokenRecord {
+        access_token: SecretToken::new(access),
+        ..rec_no_refresh(unix_now() + 3600)
+    }
+}
+
+/// What a store holding `cached` for the default seat did about a rejection
+/// of it, with `on_disk` written by another process meanwhile.
+async fn reject(cached: TokenRecord, on_disk: Option<TokenRecord>) -> (AuthRecovery, u32, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("creds.json");
+    let other = OAuthStore::open(&path).await.unwrap();
+    other.write_record("anthropic", cached).await.unwrap();
+    let flow = Arc::new(CountingFlow::new(ScriptedRefresh::Mint(
+        "tok-minted".into(),
+    )));
+    let store = open_with_flow(&path, flow.clone()).await;
+    if let Some(record) = on_disk {
+        other.write_record("anthropic", record).await.unwrap();
+    }
+
+    let recovery = store
+        .on_credential_rejected(&anthropic_ref())
+        .await
+        .expect("the store answers");
+
+    let now_served = store.get(&anthropic_ref()).await.unwrap();
+    (recovery, flow.call_count(), now_served)
+}
+
+#[tokio::test]
+async fn a_rejected_login_is_renewed_from_the_token_endpoint_or_from_the_file_or_not_at_all() {
+    use AuthRecovery::{NotRenewable, Renewed};
+    let rows = [
+        (
+            "refresh token stored",
+            rec_at(unix_now() + 3600),
+            None,
+            (Renewed, 1, "tok-minted"),
+        ),
+        (
+            "no refresh token",
+            unrefreshable("tok-old"),
+            None,
+            (NotRenewable, 0, "tok-old"),
+        ),
+        (
+            "no refresh token, same access token written again",
+            unrefreshable("tok-old"),
+            Some(rec_named("tok-old", unix_now() + 7200)),
+            (NotRenewable, 0, "tok-old"),
+        ),
+        (
+            "no refresh token, newer record without one",
+            unrefreshable("tok-old"),
+            Some(unrefreshable("tok-new")),
+            (Renewed, 0, "tok-new"),
+        ),
+        (
+            "no refresh token, newer record with one",
+            unrefreshable("tok-old"),
+            Some(rec_named("tok-new", unix_now() + 3600)),
+            (Renewed, 0, "tok-new"),
+        ),
+    ];
+    for (case, cached, on_disk, (recovery, posts, served)) in rows {
+        // Act
+        let outcome = reject(cached, on_disk).await;
+
+        // Assert
+        assert_eq!(outcome, (recovery, posts, served.to_string()), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_record_taken_from_the_file_renews_every_rejection_until_the_reload_that_reports_it() {
+    // Arrange: another process replaced both seats' logins.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("creds.json");
+    let other = OAuthStore::open(&path).await.unwrap();
+    for seat in ["anthropic", "anthropic#seat-b"] {
+        other
+            .write_record(seat, unrefreshable("tok-old"))
+            .await
+            .unwrap();
+    }
+    let store = OAuthStore::open(&path).await.unwrap();
+    for seat in ["anthropic", "anthropic#seat-b"] {
+        other
+            .write_record(seat, unrefreshable("tok-new"))
+            .await
+            .unwrap();
+    }
+
+    // Act: two requests come back rejected with the replaced token, then two
+    // reloads run.
+    let first = store
+        .on_credential_rejected(&anthropic_ref())
+        .await
+        .unwrap();
+    let second = store
+        .on_credential_rejected(&anthropic_ref())
+        .await
+        .unwrap();
+    let sibling = store.peek_access_token("anthropic#seat-b").await;
+    let reported = store.reload_from_disk().await.unwrap();
+    let reported_again = store.reload_from_disk().await.unwrap();
+    let after_the_reload = store
+        .on_credential_rejected(&anthropic_ref())
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!([first, second], [AuthRecovery::Renewed; 2]);
+    assert!(
+        sibling == PeekedAccessToken::Ready(SecretToken::new("tok-old")),
+        "only the rejected seat is taken from the file"
+    );
+    let both: Vec<&str> = reported.iter().map(String::as_str).collect();
+    assert_eq!(both, ["anthropic", "anthropic#seat-b"]);
+    assert!(reported_again.is_empty(), "a change is reported once");
+    assert_eq!(after_the_reload, AuthRecovery::NotRenewable);
+}
+
+#[tokio::test]
+async fn a_rejected_login_without_a_refresh_token_is_not_renewable_when_the_file_is_unreadable() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("creds.json");
+    let store = OAuthStore::open(&path).await.unwrap();
+    store
+        .write_record("anthropic", unrefreshable("tok-old"))
+        .await
+        .unwrap();
+    std::fs::write(&path, b"{ not json").unwrap();
+
+    // Act
+    let recovery = store
+        .on_credential_rejected(&anthropic_ref())
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!(recovery, AuthRecovery::NotRenewable);
+    assert_eq!(store.get(&anthropic_ref()).await.unwrap(), "tok-old");
 }

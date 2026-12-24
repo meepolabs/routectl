@@ -158,6 +158,7 @@ impl OAuthStore {
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
                 reload_gen: AtomicU64::new(0),
                 refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
+                adopted_seats: std::sync::Mutex::default(),
                 refresh_flow: Some(flow),
                 now_override: AtomicU64::new(0),
                 #[cfg(test)]

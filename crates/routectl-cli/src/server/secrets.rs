@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use routectl_auth::{
     CredentialProbeFailure, MemoryStore, OAuthStore, OpenOutcome, SecretRef, SecretStore,
 };
-use routectl_core::Result;
+use routectl_core::{AuthRecovery, Result};
 
 /// Composite resolver wired by `routectl serve` / `test` / `config`.
 /// Cheap to clone (both inner stores are Arc-shared internally).
@@ -181,6 +181,16 @@ impl SecretStore for CompositeStore {
             // trait's provided method; explicit dispatch here keeps the
             // shape symmetric and audit-readable.
             _ => self.fallback.on_auth_failure(secret_ref).await,
+        }
+    }
+
+    async fn on_credential_rejected(&self, secret_ref: &SecretRef) -> Result<AuthRecovery> {
+        match secret_ref {
+            SecretRef::OAuth { .. } => match &self.oauth {
+                Some(oauth) => oauth.on_credential_rejected(secret_ref).await,
+                None => Err(oauth_unavailable_err()),
+            },
+            _ => self.fallback.on_credential_rejected(secret_ref).await,
         }
     }
 
@@ -603,6 +613,39 @@ mod tests {
             .unwrap_err();
         let msg = err.to_string();
         assert_eq!(msg, "auth: no credentials for `anthropic`", "{msg}");
+    }
+
+    #[tokio::test]
+    async fn a_rejected_credential_is_answered_by_the_arm_that_holds_it() {
+        // Arrange: a stored login with no refresh token.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("creds.json");
+        let doc = serde_json::json!({"schema_version": 1, "providers": {"test-loopback": {
+            "access_token": "tok", "refresh_token": "",
+            "expires_at_unix": 9_999_999_999_u64, "obtained_at_unix": 0
+        }}});
+        std::fs::write(&path, doc.to_string()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let store = CompositeStore::open_at(&path).await.unwrap();
+        let login = SecretRef::OAuth {
+            provider: "test-loopback".into(),
+            label: None,
+        };
+
+        // Act
+        let stored = store.on_credential_rejected(&login).await.unwrap();
+        let env = store
+            .on_credential_rejected(&SecretRef::Env("X".into()))
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(stored, AuthRecovery::NotRenewable);
+        assert_eq!(env, AuthRecovery::Renewed);
     }
 
     use routectl_testkit::ScopedEnv;

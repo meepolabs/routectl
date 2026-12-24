@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::schema::{ChatChunk, ChatRequest, ChatResponse, TokenCount};
+use crate::token_source::AuthRecovery;
 
 /// Result of a `routectl doctor` reachability probe against a provider.
 /// Every variant is a display-safe discriminant or an operator-facing
@@ -99,6 +100,16 @@ pub trait Provider: Send + Sync {
     /// fallback chain would mask that).
     async fn on_auth_failure(&self) -> Result<()> {
         Ok(())
+    }
+
+    /// Notify the provider that the upstream named its credential invalid.
+    /// Providers with a token source delegate to
+    /// [`crate::TokenSource::on_credential_rejected`]. The router retries
+    /// once on [`AuthRecovery::Renewed`], settles the upstream's own
+    /// rejection on [`AuthRecovery::NotRenewable`], and treats an error as
+    /// one from [`Self::on_auth_failure`], which the default calls.
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        self.on_auth_failure().await.map(|()| AuthRecovery::Renewed)
     }
 
     /// Cheap reachability check for `routectl doctor`. Returns a display-safe

@@ -1002,6 +1002,10 @@ impl routectl_core::TokenSource for ManagedToken {
     async fn on_auth_failure(&self) -> Result<()> {
         self.store.on_auth_failure(&self.secret_ref).await
     }
+
+    async fn on_credential_rejected(&self) -> Result<routectl_core::AuthRecovery> {
+        self.store.on_credential_rejected(&self.secret_ref).await
+    }
 }
 
 /// Resolve the ChatGPT account id for an openai-responses provider.

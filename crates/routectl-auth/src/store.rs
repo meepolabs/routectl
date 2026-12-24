@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use routectl_core::Result;
+use routectl_core::{AuthRecovery, Result};
 
 use crate::SecretRef;
 
@@ -49,6 +49,18 @@ pub trait SecretStore: Send + Sync {
     /// request exactly once after `Ok(())`.
     async fn on_auth_failure(&self, _secret_ref: &SecretRef) -> Result<()> {
         Ok(())
+    }
+
+    /// Hook invoked by the router when an upstream names a credential
+    /// resolved from this store invalid. Default: [`Self::on_auth_failure`],
+    /// whose success is [`AuthRecovery::Renewed`]. The OAuth store overrides
+    /// this: a login with no refresh token is never sent to the token
+    /// endpoint. It is `Renewed` when a record with another access token has
+    /// been stored meanwhile, else [`AuthRecovery::NotRenewable`].
+    async fn on_credential_rejected(&self, secret_ref: &SecretRef) -> Result<AuthRecovery> {
+        self.on_auth_failure(secret_ref)
+            .await
+            .map(|()| AuthRecovery::Renewed)
     }
 
     /// Best-effort read of a stable account identifier associated with

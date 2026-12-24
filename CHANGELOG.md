@@ -287,6 +287,17 @@ standalone release tags; their changes are folded into the 0.4.0 and
   names no open message is delivered as a message of its own with no `id`; an exact repeat of it is normally left
   out. When a provider's refusal events contradict each other, some of the text can be left out. A reply carries
   at most 4096 refusal parts; later ones are left out, with one `warn` log line.
+- **A stored login that cannot be refreshed is set aside when the upstream names it invalid.** With no refresh
+  token stored, routectl used to ask the token endpoint for a refresh anyway. When that failed with anything but
+  a refused refresh token, the client got the refresh error, no other account was tried, and every later request
+  did the same. Now no refresh is attempted. If the credentials file already holds a newer login, the request is
+  retried once with it. Otherwise the account is parked and the request falls back, or the client gets the
+  upstream's own 401 when there is no fallback. A token count always gets that 401; later ones skip the account.
+  When the token endpoint did refuse the refresh, the account used to read `credential_unusable` until a new
+  login. It now reads `account_parked`, and one request per model tests it again after an hour. A new login
+  still brings it back at once. A 401 that does not name the credential invalid is handled as before. For Rust
+  users, `Provider`, `TokenSource` and `SecretStore` gain `on_credential_rejected` with a default, and
+  `routectl_core` gains `AuthRecovery`.
 
 ## [0.10.0] - 2026-12-17
 

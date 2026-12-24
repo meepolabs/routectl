@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use routectl_core::identity::antigravity::antigravity_user_agent;
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, CloudProjectCache, Error, Provider, Result, StaticToken,
-    TokenSource, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, CloudProjectCache, Error, Provider, Result,
+    StaticToken, TokenSource, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
     trace_upstream_success_body, upstream_message_or_excerpt,
 };
 
@@ -383,6 +383,10 @@ impl Provider for GeminiProvider {
 
     async fn on_auth_failure(&self) -> Result<()> {
         self.cfg.auth.on_auth_failure().await
+    }
+
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        self.cfg.auth.on_credential_rejected().await
     }
 }
 
@@ -1372,6 +1376,9 @@ mod e2e_tests {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             }
+            async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+                Ok(AuthRecovery::NotRenewable)
+            }
         }
 
         let src = Arc::new(CountingToken::default());
@@ -1382,6 +1389,10 @@ mod e2e_tests {
         provider.on_auth_failure().await.expect("ok");
         provider.on_auth_failure().await.expect("ok");
         assert_eq!(src.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            provider.on_credential_rejected().await.expect("ok"),
+            AuthRecovery::NotRenewable
+        );
     }
 
     // -----------------------------------------------------------------

@@ -44,8 +44,8 @@ use tracing::debug;
 
 use routectl_core::wire_check::{EgressKind, captures_stream_unknowns};
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, Error, Provider, Result, StaticToken, TokenSource,
-    UpstreamBody, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, Provider, Result, StaticToken,
+    TokenSource, UpstreamBody, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
     trace_upstream_success_body, upstream_message_or_excerpt,
 };
 
@@ -915,6 +915,10 @@ impl Provider for OpenAiCompatProvider {
     /// credential.
     async fn on_auth_failure(&self) -> Result<()> {
         self.cfg.auth.on_auth_failure().await
+    }
+
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        self.cfg.auth.on_credential_rejected().await
     }
 
     async fn probe(&self) -> routectl_core::ProbeOutcome {

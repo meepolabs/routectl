@@ -224,8 +224,13 @@ impl TokenRecord {
     /// renders two conflicting states across a report.
     pub fn is_locally_usable(&self, now_unix: u64) -> bool {
         let unexpired = self.expires_at_unix > now_unix;
-        let has_refresh = !self.refresh_token.expose().is_empty();
-        unexpired || has_refresh
+        unexpired || self.has_refresh_token()
+    }
+
+    /// Whether a refresh token is stored. A login minted without one keeps
+    /// an empty string.
+    pub(crate) fn has_refresh_token(&self) -> bool {
+        !self.refresh_token.expose().is_empty()
     }
 }
 

@@ -42,8 +42,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider, ReplayScheme, Result,
-    debug_upstream_error_body, sanitize_for_log, trace_outgoing_body, trace_upstream_success_body,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider,
+    ReplayScheme, Result, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
+    trace_upstream_success_body,
 };
 
 use crate::stream_completion::StreamCompletion;
@@ -622,6 +623,10 @@ impl Provider for OpenAiResponsesProvider {
     /// egress.
     async fn on_auth_failure(&self) -> Result<()> {
         self.cfg.auth.on_auth_failure().await
+    }
+
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        self.cfg.auth.on_credential_rejected().await
     }
 
     /// Free reachability probe: a single GET against `/models`.

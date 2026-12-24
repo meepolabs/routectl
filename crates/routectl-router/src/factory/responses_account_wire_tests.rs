@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use routectl_auth::{MemoryStore, OAuthStore, SecretRef, SecretStore};
-use routectl_core::{ChatRequest, Error, Message, MessageContent, Provider, Role};
+use routectl_core::{AuthRecovery, ChatRequest, Error, Message, MessageContent, Provider, Role};
 use routectl_providers::openai_responses::OpenAiResponsesConfig;
 use routectl_testkit::tls_front::TlsFront;
 use serde_json::json;
@@ -113,6 +113,9 @@ impl SecretStore for SeatStore {
             SecretRef::OAuth { .. } => self.oauth.credential(sr).await,
             _ => self.fallback.credential(sr).await,
         }
+    }
+    async fn on_credential_rejected(&self, sr: &SecretRef) -> routectl_core::Result<AuthRecovery> {
+        self.oauth.on_credential_rejected(sr).await
     }
 }
 
@@ -421,4 +424,21 @@ async fn a_missing_account_id_refuses_the_build_without_a_fallback_value() {
             row.case
         );
     }
+}
+
+#[tokio::test]
+async fn a_rejected_codex_login_without_a_refresh_token_is_reported_not_renewable() {
+    // Arrange
+    let mut login = seat(TOKEN_A, Some(ACCOUNT_A));
+    login["refresh_token"] = json!("");
+    let (_dir, store) = store_with(&[("codex#seat-a", login)]).await;
+    let cfg = config_for(&codex("oauth://codex#seat-a"), store)
+        .await
+        .expect("the factory builds the config");
+
+    // Act
+    let recovery = cfg.auth.on_credential_rejected().await.expect("answered");
+
+    // Assert
+    assert_eq!(recovery, AuthRecovery::NotRenewable);
 }

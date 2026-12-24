@@ -180,7 +180,9 @@ impl OAuthStore {
     /// or changed, compared against the cache it replaced. A seat this
     /// process refreshed itself is already in the cache with the value it
     /// persisted, so the reload its own write triggers reports no change for
-    /// it. Only key strings are returned; no token material.
+    /// it. A record a rejected request already took from the file is reported
+    /// by the first reload after it. Only key strings are returned; no token
+    /// material.
     ///
     /// Disk-first ordering invariant (matches `write_record`): the
     /// in-memory cache is only overwritten after a successful disk
@@ -203,7 +205,14 @@ impl OAuthStore {
         if let Some(gate) = &self.inner.reload_read_gate {
             gate.park().await;
         }
-        let changed = changed_seats(&guard, &cf);
+        let mut changed = changed_seats(&guard, &cf);
+        changed.append(
+            &mut self
+                .inner
+                .adopted_seats
+                .lock()
+                .expect("adopted_seats mutex poisoned"),
+        );
         *guard = cf;
         // A successful load clears any degrade marker: the file is
         // readable again, so the next request resolves normally instead of

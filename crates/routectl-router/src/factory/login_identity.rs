@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use routectl_auth::SecretRef;
-use routectl_core::{Credential, CredentialIdentity, Result, TokenSource};
+use routectl_core::{AuthRecovery, Credential, CredentialIdentity, Result, TokenSource};
 
 use super::build::{BuildContext, missing_account_id};
 
@@ -53,6 +53,10 @@ impl TokenSource for LoginIdentityToken {
 
     async fn on_auth_failure(&self) -> Result<()> {
         self.inner.on_auth_failure().await
+    }
+
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        self.inner.on_credential_rejected().await
     }
 
     async fn credential(&self) -> Result<Credential> {

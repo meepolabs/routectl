@@ -33,7 +33,7 @@
 //! The CLI login/whoami/refresh/logout path keeps using the fail-fast
 //! `open`/`open_default`, which hard-fail on a broken file by design.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -216,6 +216,11 @@ struct Inner {
     /// and any `reload_from_disk` clear it (the last clears the WHOLE
     /// map so file-watch recovery is never masked by a stale entry).
     refresh_cooldowns: std::sync::Mutex<BTreeMap<String, SeatCooldown>>,
+    /// Seats whose record a rejected request took from the file ahead of the
+    /// reload that would have (`adopt_stored_record`). The cache already
+    /// matches the file for them, so the next `reload_from_disk` reports them
+    /// changed from here and empties the set.
+    adopted_seats: std::sync::Mutex<BTreeSet<String>>,
     /// Test seam: when set, `refresh_under_lock` uses this flow instead
     /// of `providers::lookup`. Lets the unit tests inject a counting
     /// fake without standing up the real token endpoint. Compiled only
@@ -289,6 +294,7 @@ impl OAuthStore {
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
                 reload_gen: std::sync::atomic::AtomicU64::new(0),
                 refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
+                adopted_seats: std::sync::Mutex::default(),
                 #[cfg(any(test, feature = "test-utils"))]
                 refresh_flow: None,
                 #[cfg(any(test, feature = "test-utils"))]
@@ -323,6 +329,7 @@ impl OAuthStore {
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
                 reload_gen: std::sync::atomic::AtomicU64::new(0),
                 refresh_cooldowns: std::sync::Mutex::new(BTreeMap::new()),
+                adopted_seats: std::sync::Mutex::default(),
                 #[cfg(any(test, feature = "test-utils"))]
                 refresh_flow: None,
                 #[cfg(any(test, feature = "test-utils"))]

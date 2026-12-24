@@ -20,8 +20,8 @@ use routectl_core::context_reduction::{ReductionDelta, ReductionOutcome, apply_j
 use routectl_core::failure_class::{ClassifiedFailure, FailureClass};
 use routectl_core::wire_check::{IngressDialect, WireTap};
 use routectl_core::{
-    ChatRequest, EligibilityReason, Error, Provider, RefusalReason, RequestObservation, Result,
-    TranslationReport, UpstreamReason, WalkCounts, sanitize_for_log,
+    AuthRecovery, ChatRequest, EligibilityReason, Error, Provider, RefusalReason,
+    RequestObservation, Result, TranslationReport, UpstreamReason, WalkCounts, sanitize_for_log,
 };
 
 use crate::capability_matcher::names_requested_capability;
@@ -778,14 +778,23 @@ impl Router {
                         // 401 the upstream typed as an invalid credential
                         // skips the redial on a static key: no refresh
                         // revives a key that was never valid, so it falls
-                        // through to the terminal park. An OAuth seat
-                        // keeps its refresh: another client sharing the
-                        // login may have rotated the access token away.
-                        if !auth_retry_attempted
-                            && matches!(&e, Error::Upstream { status: 401, .. })
-                            && (target.seat.is_some()
-                                || e.upstream_reason() != Some(UpstreamReason::CredentialInvalid))
-                        {
+                        // through to the terminal park. An OAuth seat asks
+                        // its credential source: another client sharing the
+                        // login may have rotated the access token away. A
+                        // stored login the source cannot renew falls through
+                        // like a static key.
+                        let recovery = if auth_retry_attempted {
+                            None
+                        } else {
+                            self.recover_auth(
+                                target,
+                                provider.as_ref(),
+                                &e,
+                                probe_guard.credential_generation(),
+                            )
+                            .await
+                        };
+                        if let Some(recovered) = recovery {
                             auth_retry_attempted = true;
                             tracing::debug!(
                                 provider = provider_name,
@@ -801,7 +810,7 @@ impl Router {
                             // the unusable refusal later requests answer;
                             // any other refresh failure, or a refusal a
                             // reload has since overtaken, is surfaced.
-                            if let Err(refresh_err) = provider.on_auth_failure().await {
+                            if let Err(refresh_err) = recovered {
                                 let marked = self.mark_unusable_on_refused_refresh(
                                     target.account.as_deref(),
                                     &refresh_err,
@@ -1001,6 +1010,43 @@ impl Router {
             alias: &req.model,
             any_admitted,
         }))
+    }
+
+    /// Have `target`'s credential source recover from the upstream `rejection`
+    /// of an attempt admitted under credential `generation`. `Some` is a
+    /// recovery to act on: retry once on `Ok`, settle the refresh failure on
+    /// `Err`. `None` leaves the rejection to settle as it stands.
+    ///
+    /// Only a 401 typed as an invalid credential can find the stored login not
+    /// renewable, because only a typed rejection parks the account. A login
+    /// that is not renewable is still retried when a reload reset the account
+    /// while the attempt was in flight: the rejected token is not the one
+    /// stored now.
+    async fn recover_auth(
+        &self,
+        target: &DispatchTarget,
+        provider: &dyn Provider,
+        rejection: &Error,
+        generation: u64,
+    ) -> Option<Result<()>> {
+        if !matches!(rejection, Error::Upstream { status: 401, .. }) {
+            return None;
+        }
+        if rejection.upstream_reason() != Some(UpstreamReason::CredentialInvalid) {
+            return Some(provider.on_auth_failure().await);
+        }
+        target.seat.as_ref()?;
+        match provider.on_credential_rejected().await {
+            Ok(AuthRecovery::Renewed) => Some(Ok(())),
+            Ok(AuthRecovery::NotRenewable) => {
+                let replaced = target.account.as_deref().is_some_and(|account| {
+                    self.under_current_generation(account, generation, || ())
+                        .is_none()
+                });
+                replaced.then_some(Ok(()))
+            }
+            Err(refresh_err) => Some(Err(refresh_err)),
+        }
     }
 
     /// Whether the walk would still dial a chain entry after `index`: one the

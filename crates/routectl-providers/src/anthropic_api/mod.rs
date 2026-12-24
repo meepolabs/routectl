@@ -20,9 +20,9 @@ use serde_json::Value;
 use routectl_core::identity::anthropic::is_anthropic_api_host;
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, captures_stream_unknowns};
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider, Result, TokenCount,
-    debug_upstream_error_body, sanitize_for_log, trace_outgoing_body, trace_upstream_success_body,
-    upstream_text_for_log,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider, Result,
+    TokenCount, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
+    trace_upstream_success_body, upstream_text_for_log,
 };
 
 use crate::upstream_error::{CarriedBody, CredentialLane, UpstreamErrorRead};
@@ -904,6 +904,10 @@ impl Provider for AnthropicApiProvider {
     /// the fallback chain over a dead OAuth identity.
     async fn on_auth_failure(&self) -> Result<()> {
         self.cfg.auth.on_auth_failure().await
+    }
+
+    async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
+        self.cfg.auth.on_credential_rejected().await
     }
 
     /// Free reachability probe: a single GET against `/v1/models`.

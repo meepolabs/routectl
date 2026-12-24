@@ -1815,10 +1815,11 @@ the same expiry before its first cell: it shortens its deadline so every seat
 cell it admits can finish inside the token's life, refuses the whole run
 (exit 6) when the token cannot cover one cell, and records a cell that still
 hits exit 21 as `CAP_REACHED(seat-expiry)`, which leaves the run INCOMPLETE.
-The runner itself refuses (exit 2) a seat lane started without either value. An upstream 401 inside a cell still makes
-routectl attempt one refresh; with an empty refresh token the token endpoint
-refuses it, it cannot touch the seat, and the request fails as an auth
-failure.
+The runner itself refuses (exit 2) a seat lane started without either value. An upstream 401
+inside a cell that names the credential invalid sets the seat aside with no
+refresh attempt, because the refresh token is empty. Any other 401 still makes
+routectl attempt one refresh; the token endpoint refuses it, it cannot touch
+the seat, and the request fails as an auth failure.
 
 **Residual credential exposure in a cell.** The runner strips every
 upstream credential from the driven client's own environment, so no
