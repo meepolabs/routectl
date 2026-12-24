@@ -1186,3 +1186,6 @@ async fn a_forced_search_a_target_never_received_leaves_no_suspected_absence() {
 
 #[path = "freeform_routing_tests.rs"]
 mod freeform_routing_tests;
+
+#[path = "forced_choice_evidence_tests.rs"]
+mod forced_choice_evidence_tests;

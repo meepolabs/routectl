@@ -334,7 +334,7 @@ pub fn search_delivery(
 }
 
 /// The key [`derive_feature_keys`] gives a flat Responses freeform tool.
-const FREEFORM_TOOL: &str = "custom";
+pub const FREEFORM_TOOL: &str = "custom";
 
 /// The features [`freeform_withheld`] judges.
 pub const FREEFORM_KEYS: [&str; 2] = [FREEFORM_TOOL, FORCED_TOOL_CHOICE];

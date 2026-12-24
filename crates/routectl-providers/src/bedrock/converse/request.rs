@@ -57,7 +57,7 @@ use super::system::{
     count_lifted_turn_markers, declare_moved_system_turns,
 };
 use super::tools::{bag_carries_builtins, build_tool_config};
-use super::types::{ConverseRequest, InferenceConfig};
+use super::types::{ConverseRequest, ConverseToolChoice, InferenceConfig};
 
 /// JSON Pointer paths lifted out of the model-specific response bag
 /// onto `additionalModelResponseFields`. AWS silently ignores absent
@@ -157,7 +157,7 @@ fn translate_tallied(
     let inference_config = build_inference_config(req, thinking_type);
 
     validate_breakpoints(req)?;
-    report_withheld_controls(req, additional_model_request_fields.as_ref());
+    report_withheld_controls(req, additional_model_request_fields.as_ref(), tool_choice);
 
     Ok(ConverseRequest {
         messages,
@@ -174,14 +174,26 @@ fn translate_tallied(
     })
 }
 
-/// Report the thinking and structured-output controls the field bag went out
-/// without. Converse carries both only in the bag: its `toolSpec` has no
-/// `strict` member, so a strict tool alone asks for nothing this body carries.
-fn report_withheld_controls(req: &ChatRequest, bag: Option<&Value>) {
-    let shipped = bag.map_or_else(
+/// Report the controls this body went out without. Converse carries thinking
+/// and structured output only in the field bag: its `toolSpec` has no `strict`
+/// member, so a strict tool alone asks for nothing this body carries. It
+/// carries a forced choice only in `toolConfig`.
+fn report_withheld_controls(
+    req: &ChatRequest,
+    bag: Option<&Value>,
+    tool_choice: Option<&ConverseToolChoice>,
+) {
+    let in_bag = bag.map_or_else(
         crate::withheld_capability::ShippedControls::default,
         crate::withheld_capability::ShippedControls::anthropic_shape,
     );
+    let shipped = crate::withheld_capability::ShippedControls {
+        forced_choice: matches!(
+            tool_choice,
+            Some(ConverseToolChoice::Any { .. } | ConverseToolChoice::Tool { .. })
+        ),
+        ..in_bag
+    };
     crate::withheld_capability::report_withheld(req, shipped);
 }
 

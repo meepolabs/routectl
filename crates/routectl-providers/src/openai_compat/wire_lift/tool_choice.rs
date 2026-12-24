@@ -129,17 +129,20 @@ fn wire_tools_empty(obj: &serde_json::Map<String, Value>) -> bool {
     }
 }
 
-/// True when the (post-map) wire tool_choice forces a tool call:
-/// the bare string `"required"` or an OpenAI `{type:"function", ...}`
-/// object. `"auto"` / `"none"` are not forcing. `map_tool_choice` nests
-/// a named tool under `function`, so no forcing output carries a bare
-/// top-level `name` key.
-fn tool_choice_is_forcing(tc: Option<&Value>) -> bool {
+/// True when the (post-map) wire tool_choice forces a tool call: the bare
+/// string `"required"`, or an object typed `function`, `custom`, or
+/// `allowed_tools` with `mode: "required"`. Nothing else is forcing, a bare
+/// tool name included. `map_tool_choice` emits only the first two today.
+pub fn tool_choice_is_forcing(tc: Option<&Value>) -> bool {
     match tc {
         Some(Value::String(s)) => s == "required",
-        Some(Value::Object(o)) => {
-            matches!(o.get("type").and_then(|t| t.as_str()), Some("function"))
-        }
+        Some(choice @ Value::Object(o)) => match o.get("type").and_then(|t| t.as_str()) {
+            Some("function" | "custom") => true,
+            Some("allowed_tools") => choice
+                .pointer("/allowed_tools/mode")
+                .is_some_and(|mode| mode == "required"),
+            _ => false,
+        },
         _ => false,
     }
 }

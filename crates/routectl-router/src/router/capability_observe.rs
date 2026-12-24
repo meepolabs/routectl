@@ -36,7 +36,7 @@ use super::{DispatchTarget, Router};
 use crate::capability_detect::{
     self, CapabilityObservation, DetectorContext, ObservationDirection,
 };
-use crate::feature_keys::{SearchDelivery, ToolChoiceForce};
+use crate::feature_keys::{FREEFORM_TOOL, SearchDelivery, ToolChoiceForce};
 use crate::learned_capability::{
     GenerationOutcome, LearnKey, NegativeEvidence, ObserveOutcome, PositiveOutcome,
 };
@@ -55,7 +55,8 @@ pub(super) fn install_translation_report(attempt_req: &mut ChatRequest) -> Trans
 
 /// The capabilities one attempt's egress did not carry onto the wire, read
 /// once after the call returns: the tools it withheld or refused, and the
-/// request controls (thinking, structured output) its body went out without.
+/// request controls (thinking, structured output, a forced tool choice) its
+/// body went out without.
 /// The upstream answered a request without them, so that attempt's success or
 /// rejection is no evidence about them, and neither learner takes any.
 #[derive(Debug, Clone, Default)]
@@ -67,8 +68,8 @@ pub(super) struct UntranslatedCapabilities {
     /// the key over a reason naming one of them, and it speaks for an egress
     /// that drops a tool without reporting it.
     search: Vec<(String, bool)>,
-    /// The freeform-tool and forced-choice keys the body went out without.
-    freeform: Vec<&'static str>,
+    /// Whether the body went out without the freeform tools of the request.
+    freeform: bool,
 }
 
 impl UntranslatedCapabilities {
@@ -78,7 +79,7 @@ impl UntranslatedCapabilities {
             reasons: report.take(),
             withheld: report.take_withheld_capabilities(),
             search: Vec::new(),
-            freeform: Vec::new(),
+            freeform: false,
         }
     }
 
@@ -99,13 +100,9 @@ impl UntranslatedCapabilities {
             Some((key, delivery == SearchDelivery::Sent))
         })
         .collect();
-        let freeform = crate::feature_keys::FREEFORM_KEYS
-            .into_iter()
-            .filter(|key| target.withholds_freeform(sent, key))
-            .collect();
         Self {
             search,
-            freeform,
+            freeform: target.withholds_freeform(sent, FREEFORM_TOOL),
             ..Self::take_from(report)
         }
     }
@@ -120,7 +117,7 @@ impl UntranslatedCapabilities {
             | TranslationReason::TranslationRejected(key) => key.as_str() == capability_key,
         });
         reason_names
-            || self.freeform.contains(&capability_key)
+            || (self.freeform && capability_key == FREEFORM_TOOL)
             || self
                 .withheld
                 .iter()

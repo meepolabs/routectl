@@ -234,6 +234,10 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
             super::body_fields::FilterContext::InvokeBody,
         );
     }
+    crate::withheld_capability::report_withheld(
+        req,
+        crate::withheld_capability::ShippedControls::anthropic_shape(&body),
+    );
 
     Ok(body)
 }

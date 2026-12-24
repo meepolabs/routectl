@@ -276,6 +276,18 @@ pub(super) fn body_tool_choice(
     }
 }
 
+/// Whether the wire `tool_choice` `choice` forces a call: `"required"`, or an
+/// object typed `function`, `custom`, `mcp`, or `allowed_tools` with
+/// `mode: "required"`. [`body_tool_choice`] emits only the first three today.
+pub fn is_forcing(choice: &Value) -> bool {
+    match choice.get("type").and_then(Value::as_str) {
+        Some("function" | "custom" | "mcp") => true,
+        Some("allowed_tools") => choice.get("mode").is_some_and(|mode| mode == "required"),
+        Some(_) => false,
+        None => choice == "required",
+    }
+}
+
 /// Whether `td` is a Chat freeform tool this wire has no shape for. A
 /// Responses client's value is its own dialect's and stays verbatim.
 fn is_foreign_freeform(req: &ChatRequest, td: &ToolDef) -> bool {

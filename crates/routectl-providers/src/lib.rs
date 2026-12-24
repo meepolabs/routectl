@@ -136,8 +136,8 @@ pub mod translation_drop_metrics;
 // whatever provider features this crate was built with.
 pub mod stream_terminal_metrics;
 
-// What each egress tells the router about the thinking and structured-output
-// controls its finished body went out without.
+// What each egress tells the router about the thinking, structured-output and
+// forced-choice controls its finished body went out without.
 pub(crate) mod withheld_capability;
 pub use withheld_capability::{egress_carries_tool, egress_withholds_choice};
 

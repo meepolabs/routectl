@@ -2,20 +2,25 @@
 //! body went out without.
 //!
 //! Capability evidence reads a reply against what the request asked for. When
-//! the body an upstream received carries no thinking or structured-output
-//! control the request asked for, the reply cannot show whether the upstream
-//! supports that capability, so the egress records the capability's key on the
-//! attempt's [`routectl_core::TranslationReport`] and the router reads nothing
-//! about it from that reply. Each egress calls this once, after the last pass
-//! that can remove the control, with what its own body carries: it is the only
-//! place that knows.
+//! the body an upstream received carries no thinking, structured-output or
+//! forced-choice control the request asked for, the reply cannot show whether
+//! the upstream supports that capability, so the egress records the
+//! capability's key on the attempt's [`routectl_core::TranslationReport`] and
+//! the router reads nothing about it from that reply. Each egress calls this
+//! once, after the last pass that can remove the control, with what its own
+//! body carries: it is the only place that knows.
 //!
 //! The request-side predicates are the ones the router's detectors read
 //! ([`ReasoningConfig::requests_reasoning`],
 //! [`routectl_core::capability::requests_structured_output`]), so the two
-//! sides agree on what "asked for" means. A background probe records nothing.
+//! sides agree on what "asked for" means. A forced choice needs no predicate:
+//! it is recorded for any `tool_choice` whose body forces no call, and the
+//! router reads the key only for a choice it takes as forcing. A background
+//! probe records nothing.
 
-use routectl_core::capability::{STRUCTURED_OUTPUT, THINKING, requests_structured_output};
+use routectl_core::capability::{
+    FORCED_TOOL_CHOICE, STRUCTURED_OUTPUT, THINKING, requests_structured_output,
+};
 #[cfg(any(
     feature = "anthropic-api",
     feature = "gemini",
@@ -101,7 +106,7 @@ pub fn egress_withholds_choice(egress: EgressKind, upstream: &str, req: &ChatReq
     }
 }
 
-/// Log, once per request, what of the client's freeform tools an egress
+/// Log, once per body built, what of the client's freeform tools an egress
 /// without a form for them left out. Says which kinds of thing were lost,
 /// never a name, definition, input or result.
 #[cfg(any(
@@ -131,6 +136,10 @@ pub struct ShippedControls {
     /// The body asks the upstream for constrained output (a response format,
     /// an output schema, or a strict tool).
     pub structured_output: bool,
+    /// The body carries a tool choice in a form its own format defines as
+    /// forcing a call. Any other value, another format's spelling included,
+    /// is not one: a refusal then stays learned, which is the safe side.
+    pub forced_choice: bool,
 }
 
 /// Record on `req`'s translation report each capability `req` asks for that
@@ -158,6 +167,11 @@ pub fn report_withheld(req: &ChatRequest, shipped: ShippedControls) {
             shipped.structured_output,
             STRUCTURED_OUTPUT,
         ),
+        (
+            req.tool_choice.is_some(),
+            shipped.forced_choice,
+            FORCED_TOOL_CHOICE,
+        ),
     ] {
         if asked
             && !carried
@@ -171,8 +185,9 @@ pub fn report_withheld(req: &ChatRequest, shipped: ShippedControls) {
 impl ShippedControls {
     /// The controls an Anthropic-shaped object carries: the Messages body
     /// (anthropic-api, Bedrock Invoke, Bedrock Mantle) or the Converse field
-    /// bag. Reasoning is an active `thinking.type`; structured output is a
-    /// non-null `output_config.format` or a strict entry in `tools`.
+    /// bag, which never holds a `tool_choice`. Reasoning is an active
+    /// `thinking.type`; structured output is a non-null `output_config.format`
+    /// or a strict entry in `tools`.
     #[cfg(feature = "anthropic-api")]
     pub fn anthropic_shape(body: &Value) -> Self {
         let reasoning = body
@@ -185,6 +200,9 @@ impl ShippedControls {
         Self {
             reasoning,
             structured_output: format || carries_strict_tool(body.get("tools"), "/strict"),
+            forced_choice: body
+                .get("tool_choice")
+                .is_some_and(|choice| crate::anthropic_api::forcing_type(choice).is_some()),
         }
     }
 }
@@ -207,6 +225,9 @@ impl ShippedControls {
         Self {
             reasoning,
             structured_output: format || carries_strict_tool(body.get("tools"), "/function/strict"),
+            forced_choice: crate::openai_compat::wire_lift::tool_choice_is_forcing(
+                body.get("tool_choice"),
+            ),
         }
     }
 }
@@ -223,13 +244,17 @@ impl ShippedControls {
         Self {
             reasoning: body.get("reasoning").is_some_and(Value::is_object),
             structured_output: format || carries_strict_tool(body.get("tools"), "/strict"),
+            forced_choice: body
+                .get("tool_choice")
+                .is_some_and(crate::openai_responses::tools::is_forcing),
         }
     }
 
     /// The controls a Gemini `generateContent` body carries: a
     /// `thinkingConfig` that does not turn thinking off (a zero budget does),
-    /// and a JSON `responseMimeType`. Function declarations have no strict
-    /// member, so a strict tool alone asks for nothing this body carries.
+    /// a JSON `responseMimeType`, and function calling mode `ANY`. Function
+    /// declarations have no strict member, so a strict tool alone asks for
+    /// nothing this body carries.
     #[cfg(feature = "gemini")]
     pub fn gemini(body: &Value) -> Self {
         let reasoning = body
@@ -239,9 +264,11 @@ impl ShippedControls {
             .pointer("/generationConfig/responseMimeType")
             .and_then(Value::as_str)
             == Some("application/json");
+        let mode = body.pointer("/toolConfig/functionCallingConfig/mode");
         Self {
             reasoning,
             structured_output,
+            forced_choice: mode.and_then(Value::as_str) == Some("ANY"),
         }
     }
 }
@@ -267,7 +294,7 @@ mod tests {
 
     use super::{ShippedControls, report_withheld};
 
-    fn asking_both() -> (ChatRequest, TranslationReport) {
+    fn asking_all() -> (ChatRequest, TranslationReport) {
         let report = TranslationReport::default();
         let mut req = ChatRequest {
             reasoning: Some(ReasoningConfig {
@@ -275,6 +302,7 @@ mod tests {
                 ..Default::default()
             }),
             response_format: Some(json!({"type": "json_object"})),
+            tool_choice: Some(json!("required")),
             ..Default::default()
         };
         req.routectl_internal.translation_report = Some(report.clone());
@@ -292,24 +320,33 @@ mod tests {
     #[test]
     fn each_asked_control_the_body_lacks_is_reported_and_no_other() {
         let rows = [
-            ("both shipped", true, true, vec![]),
-            ("reasoning withheld", false, true, vec!["thinking"]),
-            ("format withheld", true, false, vec!["structured_output"]),
+            ("all shipped", [true, true, true], vec![]),
+            ("reasoning withheld", [false, true, true], vec!["thinking"]),
             (
-                "both withheld",
-                false,
-                false,
-                vec!["thinking", "structured_output"],
+                "format withheld",
+                [true, false, true],
+                vec!["structured_output"],
+            ),
+            (
+                "choice withheld",
+                [true, true, false],
+                vec!["forced_tool_choice"],
+            ),
+            (
+                "all withheld",
+                [false, false, false],
+                vec!["thinking", "structured_output", "forced_tool_choice"],
             ),
         ];
-        for (name, reasoning, structured_output, want) in rows {
-            let (req, report) = asking_both();
+        for (name, [reasoning, structured_output, forced_choice], want) in rows {
+            let (req, report) = asking_all();
 
             report_withheld(
                 &req,
                 ShippedControls {
                     reasoning,
                     structured_output,
+                    forced_choice,
                 },
             );
 
@@ -337,11 +374,73 @@ mod tests {
 
     #[test]
     fn a_background_probe_reports_nothing() {
-        let (mut req, report) = asking_both();
+        let (mut req, report) = asking_all();
         req.routectl_internal.background_probe = true;
 
         report_withheld(&req, ShippedControls::default());
 
         assert!(withheld(&report).is_empty());
+    }
+
+    /// Forms no serializer emits today are read all the same, so the table
+    /// feeds each reader a body rather than a request.
+    #[cfg(all(
+        feature = "anthropic-api",
+        feature = "openai-compat",
+        feature = "openai-responses"
+    ))]
+    #[test]
+    fn a_choice_forces_a_call_only_in_a_form_its_own_format_defines() {
+        let nested = |mode: &str| json!({"type": "allowed_tools", "allowed_tools": {"mode": mode}});
+        let flat = |mode: &str| json!({"type": "allowed_tools", "mode": mode});
+        // Per choice: whether it forces on Messages, Chat and Responses.
+        let rows = [
+            (json!("required"), [false, true, true]),
+            (json!({"type": "any"}), [true, false, false]),
+            (json!({"type": "tool", "name": "f"}), [true, false, false]),
+            (
+                json!({"type": "function", "function": {"name": "f"}}),
+                [false, true, true],
+            ),
+            (json!({"type": "custom", "name": "f"}), [false, true, true]),
+            (
+                json!({"type": "mcp", "server_label": "s"}),
+                [false, false, true],
+            ),
+            (nested("required"), [false, true, false]),
+            (nested("auto"), [false, false, false]),
+            (flat("required"), [false, false, true]),
+            (flat("auto"), [false, false, false]),
+            (json!({"type": "allowed_tools"}), [false, false, false]),
+            (json!({"type": "required"}), [false, false, false]),
+            (json!({"any": {}}), [false, false, false]),
+            (json!({"tool": {"name": "f"}}), [false, false, false]),
+            (json!({"type": "web_search"}), [false, false, false]),
+            (
+                json!({"type": "future", "name": "f"}),
+                [false, false, false],
+            ),
+            (json!({"name": "f"}), [false, false, false]),
+            (json!({"type": "auto"}), [false, false, false]),
+            (json!("auto"), [false, false, false]),
+            (json!("none"), [false, false, false]),
+            (json!("any"), [false, false, false]),
+            (json!("f"), [false, false, false]),
+            (json!(""), [false, false, false]),
+            (json!(7), [false, false, false]),
+            (json!(null), [false, false, false]),
+        ];
+        for (choice, forces) in rows {
+            let body = json!({"tool_choice": choice});
+
+            let read = [
+                ShippedControls::anthropic_shape(&body),
+                ShippedControls::chat_completions(&body),
+                ShippedControls::responses(&body),
+            ]
+            .map(|shipped| shipped.forced_choice);
+
+            assert_eq!(read, forces, "{choice}");
+        }
     }
 }

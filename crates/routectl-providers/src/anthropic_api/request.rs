@@ -1114,6 +1114,10 @@ const fn anthropic_tool_cache_control(t: &AnthropicTool) -> Option<&routectl_cor
 /// `foreign` for client extras withheld because
 /// another ingress dialect sent them.
 ///
+/// The caller reports the controls its finished body lacks
+/// ([`crate::withheld_capability::report_withheld`]): a seam may still remove
+/// one.
+///
 /// Also returns the index in `req.messages` each wire message started from,
 /// for a seam that edits the assembled `messages` and declares the edit where
 /// the client's body holds it.
@@ -1486,10 +1490,6 @@ pub(crate) fn normalize_deferring_format_key_warn(
     // `output_config` over the composed one.
     reconcile_output_config_effort(req, &mut body);
     super::wire_edits::declare_effort_edits(tap, req, &body);
-    crate::withheld_capability::report_withheld(
-        req,
-        crate::withheld_capability::ShippedControls::anthropic_shape(&body),
-    );
     Ok((
         body,
         DeferredOutputConfigDiagnostics {
@@ -1719,6 +1719,10 @@ pub(crate) fn normalize_for_lane(
         refuse_unforwardable_mantle_media(id, &body)?;
     }
     deferred.warn(id);
+    crate::withheld_capability::report_withheld(
+        req,
+        crate::withheld_capability::ShippedControls::anthropic_shape(&body),
+    );
     Ok((body, origins))
 }
 

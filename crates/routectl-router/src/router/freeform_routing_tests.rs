@@ -4,9 +4,9 @@
 use super::*;
 
 const CUSTOM: &str = "custom";
-const FORCED: &str = "forced_tool_choice";
+pub(super) const FORCED: &str = "forced_tool_choice";
 
-const EVERY_LANE: [Lane; 6] = [
+pub(super) const EVERY_LANE: [Lane; 6] = [
     Lane::Anthropic,
     Lane::Invoke,
     Lane::Converse,
@@ -129,6 +129,30 @@ async fn a_rejection_teaches_nothing_about_a_choice_the_target_was_not_sent() {
     }
 }
 
+/// A `custom` tool with a schema mints the same key and is sent.
+#[tokio::test]
+async fn a_rejection_teaches_nothing_about_a_freeform_tool_the_target_was_not_sent() {
+    let schema = ToolDef::Other(json!({
+        "type": "custom", "name": "sc", "input_schema": {"type": "object"}}));
+    for (tool, teaches) in [(flat_freeform_alone(), false), (schema, true)] {
+        let rejection = ResponseTemplate::new(400)
+            .insert_header("x-amzn-errortype", "ValidationException")
+            .set_body_json(json!({
+                "message": "tool type 'custom' is not supported for this model"}));
+        let open = [(Lane::Invoke, Restriction::None)];
+        let chain = Chain::restricting(CUSTOM, &open, vec![rejection]).await;
+        let row = format!("{tool:?}");
+
+        let out = chain
+            .complete(request(RequestProvenance::ResponsesIngress, vec![tool]))
+            .await;
+
+        assert!(out.result.is_err(), "{row}");
+        assert_eq!(chain.hits().await, [1], "{row}");
+        assert_eq!(chain.entry(CUSTOM).is_some(), teaches, "{row}");
+    }
+}
+
 /// A freeform tool that shares the name of a hosted one is the client's own.
 #[tokio::test]
 async fn a_choice_naming_a_flat_freeform_tool_called_web_search_requires_no_search() {
@@ -192,10 +216,13 @@ async fn a_demand_for_any_call_governs_only_a_target_left_with_a_tool() {
 #[tokio::test]
 async fn a_success_clears_a_forced_choice_only_where_the_demand_was_sent() {
     for lane in EVERY_LANE {
-        for choice in [json!("required"), json!({"any": {}})] {
+        for (choice, sent_beside, sent_alone) in [
+            (json!("required"), true, lane == Lane::Chat),
+            (json!({"any": {}}), lane == Lane::Converse, false),
+        ] {
             let alone = vec![nested_freeform()];
             let beside = vec![nested_freeform(), function_tool("shell")];
-            for (tools, clears) in [(alone, lane == Lane::Chat), (beside, true)] {
+            for (tools, clears) in [(alone, sent_alone), (beside, sent_beside)] {
                 let lapsed = [(lane, Restriction::Lapsed)];
                 let chain = Chain::restricting(FORCED, &lapsed, vec![lane.answer()]).await;
 
@@ -293,7 +320,7 @@ async fn a_restricted_target_yields_a_demand_it_drops_only_to_a_target_that_send
     }
 }
 
-fn flat_freeform_alone() -> ToolDef {
+pub(super) fn flat_freeform_alone() -> ToolDef {
     ToolDef::Other(json!({"type": "custom", "name": "free", "format": {"type": "text"}}))
 }
 
@@ -473,6 +500,49 @@ async fn a_restricted_target_serves_a_freeform_turn_no_other_target_can_take() {
                 let body = sent_body(&chain, 0).await;
                 assert!(!body.to_string().contains(r#""free""#), "{row}: {body}");
                 assert_eq!(body.get("tool_choice"), None, "{row}: {body}");
+            }
+        }
+    }
+}
+
+/// A restricted target passes the turn to the next target in the chain, even
+/// when only a later one would send the tool: the target in between serves the
+/// turn without it, and its success clears no refusal, its own included.
+#[tokio::test]
+async fn a_restricted_target_moves_a_freeform_turn_on_to_the_next_target_in_the_chain() {
+    let turn = || {
+        request(
+            RequestProvenance::ResponsesIngress,
+            vec![flat_freeform_alone()],
+        )
+    };
+    for restriction in RESTRICTIONS {
+        for between in [Restriction::None, Restriction::Lapsed] {
+            for (key, req) in [
+                (CUSTOM, turn()),
+                (FORCED, choosing(turn(), json!("required"))),
+                (FORCED, choosing(turn(), json!("any"))),
+            ] {
+                let row = format!("{key} {:?} {restriction:?} {between:?}", req.tool_choice);
+                let lanes = [
+                    (Lane::Anthropic, restriction),
+                    (Lane::Gemini, between),
+                    (Lane::Responses, Restriction::None),
+                ];
+                let answers = lanes.iter().map(|(lane, _)| lane.answer()).collect();
+                let chain = Chain::restricting(key, &lanes, answers).await;
+                let refusals = chain.router.learned_capabilities.export_entries().len();
+
+                let out = chain.complete(req).await;
+
+                assert!(out.result.is_ok(), "{row}: {:?}", out.result.err());
+                assert_eq!(chain.hits().await, [0, 1, 0], "{row}");
+                let body = sent_body(&chain, 1).await;
+                assert!(!body.to_string().contains(r#""free""#), "{row}: {body}");
+                assert_eq!(body.get("toolConfig"), None, "{row}: {body}");
+                assert!(out.meta.cleared_capabilities.is_empty(), "{row}");
+                let entries = chain.router.learned_capabilities.export_entries();
+                assert_eq!(entries.len(), refusals, "{row}: {entries:?}");
             }
         }
     }

@@ -1,6 +1,6 @@
-//! Every egress reports, on the attempt's translation report, the thinking and
-//! structured-output controls a request asked for that its finished body went
-//! out without, and reports nothing for a control the body carries.
+//! Every egress reports, on the attempt's translation report, the thinking,
+//! structured-output and forced-choice controls a request asked for that its
+//! finished body went out without, and reports nothing for a control the body carries.
 //!
 //! Each row builds the body through the lane's real assembly and reads the
 //! premise off that body, so a row whose control did ship cannot pass as a
@@ -25,6 +25,7 @@ type BodyOf<'a> = &'a dyn Fn(&ChatRequest) -> Value;
 /// `(lane, body builder, where the Anthropic fields sit in the body)`.
 type AnthropicLane<'a> = (&'static str, BodyOf<'a>, fn(&Value) -> &Value);
 const STRUCTURED: &str = "structured_output";
+const FORCED: &str = "forced_tool_choice";
 
 fn base_req(model: &str) -> ChatRequest {
     ChatRequest {
@@ -440,4 +441,186 @@ fn a_background_probe_reports_no_withheld_control() {
 
     assert!(body.get("thinking").is_none(), "premise");
     assert!(withheld.is_empty(), "{withheld:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Forced tool choice
+// ---------------------------------------------------------------------------
+
+/// A lane's name, body builder, choice slot, and rows of a client choice, the
+/// choice in the body, and whether that forces a call.
+#[cfg(all(
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+type ChoiceLane<'a> = (
+    &'static str,
+    BodyOf<'a>,
+    &'static str,
+    Vec<(Value, Value, bool)>,
+);
+
+/// Each lane reads the choice off its own slot of the finished body. Only a
+/// form that lane's format defines as forcing a call reports nothing; every
+/// other one, another format's spelling sent as written included, reports the
+/// forced choice withheld.
+#[cfg(all(
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+#[test]
+fn a_body_that_forces_no_call_reports_the_forced_choice_withheld() {
+    use crate::openai_compat::ReasoningDialect;
+    let native_responses = |req: &ChatRequest| {
+        let mut req = req.clone();
+        req.routectl_internal.provenance = routectl_core::RequestProvenance::ResponsesIngress;
+        responses(&req)
+    };
+    let left_out = |choice: Value| (choice, Value::Null, false);
+    let as_written = |choice: Value| (choice.clone(), choice, false);
+    let any = || json!({"type": "any"});
+    let named = || json!({"type": "function", "function": {"name": "lookup"}});
+    let tool = || json!({"type": "tool", "name": "lookup"});
+    let allowed = |mode: &str| json!({"type": "allowed_tools", "mode": mode, "tools": []});
+    let chat_allowed =
+        |mode: &str| json!({"type": "allowed_tools", "allowed_tools": {"mode": mode, "tools": []}});
+    let hosted = || json!({"type": "web_search"});
+    let unknown = || json!({"type": "future", "name": "lookup"});
+    let messages = || {
+        vec![
+            (any(), any(), true),
+            (json!("required"), any(), true),
+            (tool(), tool(), true),
+            (named(), tool(), true),
+            (json!("auto"), json!({"type": "auto"}), false),
+            as_written(json!({"type": "none"})),
+            left_out(json!("none")),
+            as_written(json!({"type": "required"})),
+            as_written(json!({"any": {}})),
+            as_written(json!({"tool": {"name": "lookup"}})),
+            as_written(allowed("auto")),
+            as_written(allowed("required")),
+            (hosted(), json!({"type": "auto"}), false),
+            as_written(json!({"name": "lookup"})),
+            as_written(unknown()),
+        ]
+    };
+    let gemini_named = json!({"mode": "ANY", "allowedFunctionNames": ["lookup"]});
+    let auto_mode = || json!({"mode": "AUTO"});
+    let lanes: [ChoiceLane<'_>; 7] = [
+        ("anthropic-api", &anthropic_api, "/tool_choice", messages()),
+        (
+            "bedrock-invoke",
+            &bedrock_invoke,
+            "/tool_choice",
+            messages(),
+        ),
+        (
+            "bedrock-converse",
+            &converse_on(CLAUDE),
+            "/toolConfig/toolChoice",
+            vec![
+                (any(), json!({"any": {}}), true),
+                (named(), json!({"tool": {"name": "lookup"}}), true),
+                (json!("auto"), json!({"auto": {}}), false),
+                left_out(json!("any")),
+                left_out(allowed("required")),
+                left_out(json!("")),
+                left_out(unknown()),
+            ],
+        ),
+        (
+            "openai-compat",
+            &chat_completions(ReasoningDialect::Passthrough),
+            "/tool_choice",
+            vec![
+                (any(), json!("required"), true),
+                (named(), named(), true),
+                as_written(json!("auto")),
+                as_written(json!("none")),
+                as_written(json!("any")),
+                as_written(json!("")),
+                left_out(json!({"type": "required"})),
+                left_out(json!({"any": {}})),
+                left_out(chat_allowed("auto")),
+                left_out(chat_allowed("required")),
+                left_out(hosted()),
+                left_out(json!({"name": "lookup"})),
+                left_out(unknown()),
+            ],
+        ),
+        (
+            "openai-responses",
+            &responses,
+            "/tool_choice",
+            vec![
+                (any(), json!("required"), true),
+                (json!({"type": "required"}), json!("required"), true),
+                (named(), json!({"type": "function", "name": "lookup"}), true),
+                as_written(json!("auto")),
+                as_written(json!("none")),
+                left_out(json!("any")),
+                left_out(json!("")),
+                left_out(json!({"any": {}})),
+                left_out(allowed("auto")),
+                left_out(allowed("required")),
+                left_out(hosted()),
+            ],
+        ),
+        (
+            "openai-responses, own client",
+            &native_responses,
+            "/tool_choice",
+            vec![(
+                json!({"type": "custom", "name": "lookup"}),
+                json!({"type": "custom", "name": "lookup"}),
+                true,
+            )],
+        ),
+        (
+            "gemini",
+            &gemini,
+            "/toolConfig/functionCallingConfig",
+            vec![
+                (json!("required"), json!({"mode": "ANY"}), true),
+                (named(), gemini_named, true),
+                (any(), auto_mode(), false),
+                (allowed("required"), auto_mode(), false),
+                (json!("none"), json!({"mode": "NONE"}), false),
+                left_out(json!({"type": "function", "function": {"name": "absent"}})),
+            ],
+        ),
+    ];
+    for (lane, body_of, slot, rows) in lanes {
+        for (choice, wire, forces) in rows {
+            let mut req = forcing_a_tool(base_req(CLAUDE));
+            req.tool_choice = Some(choice.clone());
+
+            let (body, withheld) = assembled(&req, body_of);
+
+            let row = format!("{lane} {choice}");
+            let sent = body.pointer(slot).unwrap_or(&Value::Null);
+            assert_eq!(sent, &wire, "{row}: premise");
+            let want: &[&str] = if forces { &[] } else { &[FORCED] };
+            assert_eq!(withheld, want, "{row}");
+        }
+    }
+}
+
+/// Invoke removes a choice with no tool to call after the shared assembly, so
+/// it reports from its own finished body; anthropic-api sends that choice.
+#[test]
+fn a_choice_invoke_removes_after_the_shared_assembly_is_reported_there_alone() {
+    let mut req = base_req(CLAUDE);
+    req.tool_choice = Some(json!({"type": "tool", "name": "lookup"}));
+
+    let (removed, withheld) = assembled(&req, bedrock_invoke);
+    let (sent, control) = assembled(&req, anthropic_api);
+
+    assert!(removed.get("tool_choice").is_none(), "premise");
+    assert_eq!(withheld, [FORCED]);
+    assert_eq!(sent["tool_choice"]["type"], "tool", "premise");
+    assert!(control.is_empty(), "{control:?}");
 }

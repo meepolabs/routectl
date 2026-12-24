@@ -403,7 +403,13 @@ fn map_tool_choice(tc: Option<&Value>) -> Option<Value> {
 /// Responses hosted-tool choice ships as `auto` or not at all, and
 /// `parallel_tool_calls` only adds a flag, so the mapping alone decides.
 pub(super) fn forced_tool_choice_type(tc: Option<&Value>) -> Option<&'static str> {
-    match map_tool_choice(tc)?.get("type").and_then(Value::as_str)? {
+    forcing_type(&map_tool_choice(tc)?)
+}
+
+/// The forcing type of the wire `tool_choice` object `choice`; `None` for any
+/// form the Messages format does not define as forcing tool use.
+pub fn forcing_type(choice: &Value) -> Option<&'static str> {
+    match type_tag(choice)? {
         TOOL_CHOICE_TYPE_ANY => Some(TOOL_CHOICE_TYPE_ANY),
         TOOL_CHOICE_TYPE_TOOL => Some(TOOL_CHOICE_TYPE_TOOL),
         _ => None,

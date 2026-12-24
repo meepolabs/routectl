@@ -1487,8 +1487,9 @@ fn build_tools_and_config(
     // names no `functionDeclarations`, so dropping the forcing keeps the rest
     // of the request working where forwarding would fail it outright. Not
     // separately counted -- the declaration drop that emptied the list is
-    // already counted as `tool_def_unnamed`, and counting the consequence
-    // again would double-report one loss.
+    // already counted as `tool_def_unnamed`, or for freeform tools as
+    // `freeform_tool_unrepresentable`, and counting the consequence again
+    // would double-report one loss.
     if declarations.is_empty() {
         // No usable declarations survive (e.g. every ToolDef was a nameless
         // hosted-tool shape). Emitting a `toolConfig` with no `tools` makes
