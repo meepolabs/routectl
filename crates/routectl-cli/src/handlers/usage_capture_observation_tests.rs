@@ -7,6 +7,7 @@
 use super::*;
 use routectl_core::{EligibilityReason, Message, MessageContent, Role, WalkCounts};
 use routectl_usage::{CHANNEL_CAPACITY, ShutdownOutcome, UsageWriter};
+use serde_json::json;
 
 const ROW_ID: &str = "observed-row";
 
@@ -428,5 +429,172 @@ fn an_unstamped_walk_persists_zero_walk_counts_not_null() {
     let dir = rig.persist_keeping_dir(finalize_ok);
 
     assert_eq!(read_walk(&db_path), [Some(0); 5]);
+    drop(dir);
+}
+
+/// The one persisted row's `translation_drops` and raw `extra` text.
+fn read_drops_and_extra(db_path: &std::path::Path) -> (Option<i64>, Option<String>) {
+    let conn = rusqlite::Connection::open(db_path).expect("read open");
+    conn.query_row(
+        "SELECT translation_drops, extra FROM requests WHERE request_id = ?1",
+        [ROW_ID],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .expect("exactly one persisted row")
+}
+
+/// How a request's capture ends.
+type Finish = fn(UsageCapture);
+
+fn cut_mid_stream(mut capture: UsageCapture) {
+    capture.mark_stream_stage(StreamStage::MidStream);
+    capture.finalize(Outcome::UpstreamError);
+}
+
+#[test]
+fn a_row_names_each_kind_of_lost_content_once_beside_its_other_extra_keys() {
+    type Kinds = &'static [(&'static str, &'static str)];
+    type Row = (&'static str, Kinds, Finish, i64, Value);
+    let two_lanes: Kinds = &[("lane-b", "class-a"), ("lane-a", "class-b")];
+    let rows: [Row; 5] = [
+        (
+            "one kind",
+            &[("lane-a", "class-a")],
+            finalize_ok,
+            1,
+            json!({"translation_kinds": {"dropped": ["lane-a/class-a"]}}),
+        ),
+        (
+            "seen again by a retry, noted out of order",
+            &[
+                ("lane-a", "class-b"),
+                ("lane-a", "class-a"),
+                ("lane-a", "class-b"),
+            ],
+            finalize_ok,
+            2,
+            json!({"translation_kinds": {"dropped": ["lane-a/class-a", "lane-a/class-b"]}}),
+        ),
+        (
+            "two lanes",
+            two_lanes,
+            finalize_ok,
+            2,
+            json!({"translation_kinds": {"dropped": ["lane-a/class-b", "lane-b/class-a"]}}),
+        ),
+        (
+            "a stream cut early",
+            two_lanes,
+            cut_mid_stream,
+            2,
+            json!({
+                "stream_stage": "mid_stream",
+                "translation_kinds": {"dropped": ["lane-a/class-b", "lane-b/class-a"]}
+            }),
+        ),
+        (
+            "a capture dropped unfinished",
+            two_lanes,
+            drop,
+            2,
+            json!({"translation_kinds": {"dropped": ["lane-a/class-b", "lane-b/class-a"]}}),
+        ),
+    ];
+    for (name, noted, finish, count, expected) in rows {
+        // Arrange
+        let rig = rig();
+        for (lane, class) in noted {
+            rig.slot.note_translation_drop(lane, class);
+        }
+        let db_path = rig.db_path.clone();
+
+        // Act
+        let dir = rig.persist_keeping_dir(finish);
+
+        // Assert
+        let (drops, extra) = read_drops_and_extra(&db_path);
+        let extra: Option<Value> =
+            extra.map(|text| serde_json::from_str(&text).expect("extra is JSON"));
+        assert_eq!((drops, extra), (Some(count), Some(expected)), "{name}");
+        drop(dir);
+    }
+}
+
+#[test]
+fn a_row_that_lost_nothing_keeps_the_extra_it_had() {
+    let rows: [(&str, Finish, Option<&str>); 3] = [
+        ("no other key", finalize_ok, None),
+        ("a capture dropped unfinished", drop, None),
+        (
+            "another key",
+            cut_mid_stream,
+            Some(r#"{"stream_stage":"mid_stream"}"#),
+        ),
+    ];
+    for (name, finish, expected) in rows {
+        // Arrange: a lane that was reached is not a loss.
+        let rig = rig();
+        rig.slot.note_lane_seen("lane-a");
+        let db_path = rig.db_path.clone();
+
+        // Act
+        let dir = rig.persist_keeping_dir(finish);
+
+        // Assert
+        let (drops, extra) = read_drops_and_extra(&db_path);
+        assert_eq!((drops, extra.as_deref()), (Some(0), expected), "{name}");
+        drop(dir);
+    }
+}
+
+#[test]
+fn kinds_are_countable_in_sql_beside_rows_that_only_hold_the_number() {
+    // Arrange: two rows as written before the kinds were saved, one of them
+    // with another `extra` key, and one row that names its kinds.
+    let rig = rig();
+    for (id, extra) in [
+        ("older-bare", None),
+        ("older-extra", Some(json!({"stream_stage": "mid_stream"}))),
+    ] {
+        rig.handle.try_send(UsageRecord {
+            request_id: id.to_string(),
+            translation_drops: 3,
+            extra,
+            ..UsageRecord::default()
+        });
+    }
+    rig.slot.note_translation_drop("lane-a", "class-a");
+    rig.slot.note_translation_drop("lane-b", "class-a");
+    let db_path = rig.db_path.clone();
+
+    // Act
+    let dir = rig.persist_keeping_dir(finalize_ok);
+
+    // Assert
+    let conn = rusqlite::Connection::open(&db_path).expect("read open");
+    let mut query = conn
+        .prepare(
+            "SELECT value, count(*) FROM requests, \
+             json_each(extra, '$.translation_kinds.dropped') GROUP BY value ORDER BY value",
+        )
+        .expect("prepare");
+    let kinds: Vec<(String, i64)> = query
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    let total: i64 = conn
+        .query_row("SELECT sum(translation_drops) FROM requests", [], |r| {
+            r.get(0)
+        })
+        .expect("sum");
+    assert_eq!(
+        kinds,
+        [
+            ("lane-a/class-a".to_string(), 1),
+            ("lane-b/class-a".to_string(), 1),
+        ]
+    );
+    assert_eq!(total, 8);
     drop(dir);
 }

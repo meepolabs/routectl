@@ -1366,7 +1366,7 @@ always present, in this order; a column the row leaves unset renders as `-`.
 | `attempt_count`, `fallback_count` | Dispatch attempts, and fallbacks past the first target. |
 | `latency_ms`, `ttfb_ms` | Total time, and time to the first byte. |
 | `input_tokens`, `output_tokens`, `cache_read` | Token columns as the row stores them (`input_tokens` is cache-exclusive). |
-| `wire_losses`, `translation_drops`, `local_refusals`, `field_repairs`, `missing_terminals` | The request's five per-request counts. |
+| `wire_losses`, `translation_drops`, `local_refusals`, `field_repairs`, `missing_terminals` | The request's five per-request counts. The kinds `translation_drops` counts are on the usage row, not on this line: see `translation_kinds` below. |
 
 Content-free: never a body, prompt, error detail, credential, session id or
 user-agent. The request id is the only header value the line carries: a
@@ -1461,6 +1461,26 @@ lowercase hex characters) in `session_id` and carries
 schema column). A row whose session came from the client has no
 `conversation_key_source` key. For example, `SELECT count(*) FROM requests
 WHERE json_extract(extra, '$.conversation_key_source') = 'derived-v1'`.
+
+A row whose `translation_drops` is above 0 names what was lost in the same
+`extra` JSON (no schema column), under `translation_kinds.dropped`: a sorted
+list of `<lane>/<drop class>` strings, each pair once however many attempts or
+fallback hops lost it, so the list is as long as the number. For example:
+
+```json
+{"translation_kinds":{"dropped":["anthropic/hosted_web_search_unrepresentable","openai-compat/non_custom_tool_unrepresentable"]}}
+```
+
+The lane is the provider format the content was lost in, which after a fallback
+need not be the one that served. Both halves are fixed names from routectl's
+source, never content, a tool name or a configured name. The `TRANSLATION-DROP:`
+markers in the provider sources are the inventory of the provider formats'
+classes (see [WIRE-DROP-AUDIT.md](WIRE-DROP-AUDIT.md)), and
+[Visibility moved to DEBUG](#visibility-moved-to-debug) describes many of
+them. A row that lost nothing has no `translation_kinds` key, and neither has a
+row written before routectl saved the kinds, whatever its number. To count
+requests by kind: `SELECT value, count(*) FROM requests, json_each(extra,
+'$.translation_kinds.dropped') GROUP BY value`.
 
 A request refused because every lane in its chain has a confirmed negative
 for a capability it needs records `error_class = capability_unsupported`

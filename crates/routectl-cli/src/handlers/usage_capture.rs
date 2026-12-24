@@ -14,6 +14,7 @@
 //! (`complete_response`, `stream_response`) and `render_checked_stream_task`
 //! stay in `ingress_handle.rs` and call into this module.
 
+use std::collections::BTreeSet;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use routectl_core::cache_decision::AUTO_EMITTED;
@@ -1327,12 +1328,14 @@ impl UsageCapture {
     }
 
     /// Copy the request's observation into the row: the five counts, the six
-    /// skip counts, the five walk counts and the probe flag always; the served identity only when
+    /// skip counts, the five walk counts and the probe flag always; the kinds
+    /// of lost content only when there are any; the served identity only when
     /// `observe_meta` never ran (a dispatch dropped mid-flight), so a row
     /// still names the last target tried.
     fn stamp_observation(&mut self, snapshot: ObservationSnapshot) {
         self.record.wire_losses = snapshot.wire_losses;
         self.record.translation_drops = snapshot.translation_drops;
+        self.stamp_translation_kinds(&snapshot.translation_drop_kinds);
         self.record.local_refusals = snapshot.local_refusals;
         self.record.field_repairs = snapshot.field_repairs;
         self.record.missing_terminals = snapshot.missing_terminals;
@@ -1353,6 +1356,23 @@ impl UsageCapture {
         {
             self.stamp_served_identity(target);
         }
+    }
+
+    /// Name the lost content under `extra.translation_kinds.dropped` as sorted
+    /// `lane/class` strings. Only losses belong under `dropped`: its length is
+    /// the row's `translation_drops`. A request that lost nothing gets no key.
+    fn stamp_translation_kinds(&mut self, dropped: &BTreeSet<(&'static str, &'static str)>) {
+        if dropped.is_empty() {
+            return;
+        }
+        let dropped: Vec<String> = dropped
+            .iter()
+            .map(|(lane, class)| format!("{lane}/{class}"))
+            .collect();
+        self.stamp_extra_value(
+            "translation_kinds",
+            serde_json::json!({ "dropped": dropped }),
+        );
     }
 
     fn stamp_served_identity(&mut self, target: ServedIdentity) {

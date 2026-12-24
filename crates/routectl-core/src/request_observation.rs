@@ -158,6 +158,8 @@ pub struct ObservationSnapshot {
     pub wire_losses: u64,
     /// Distinct `(lane, drop_class)` translation drops seen on this request.
     pub translation_drops: u64,
+    /// The pairs [`translation_drops`](Self::translation_drops) counts.
+    pub translation_drop_kinds: BTreeSet<(&'static str, &'static str)>,
     /// Requests routectl refused locally without contacting an upstream.
     pub local_refusals: u64,
     /// Field repairs applied to the dispatch, as last stamped.
@@ -267,6 +269,7 @@ impl RequestObservation {
         self.with_state(|s| ObservationSnapshot {
             wire_losses: s.wire_losses,
             translation_drops: u64::try_from(s.translation_drops.len()).unwrap_or(u64::MAX),
+            translation_drop_kinds: s.translation_drops.clone(),
             local_refusals: s.local_refusals,
             field_repairs: s.field_repairs,
             missing_terminals: s.missing_terminals,

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::{ObservationSnapshot, RequestObservation, ServedIdentity, SkipCounts, WalkCounts};
 use crate::EligibilityReason;
 
@@ -154,7 +156,16 @@ fn note_translation_drop_is_true_once_per_distinct_pair() {
         );
     }
 
-    assert_eq!(slot.snapshot().translation_drops, 3);
+    let snap = slot.snapshot();
+    assert_eq!(snap.translation_drops, 3);
+    assert_eq!(
+        snap.translation_drop_kinds,
+        BTreeSet::from([
+            ("lane-a", "class-a"),
+            ("lane-a", "class-b"),
+            ("lane-b", "class-a"),
+        ])
+    );
 }
 
 #[test]
