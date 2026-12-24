@@ -36,6 +36,7 @@ pub use dialect::ReasoningDialect;
 pub use response::COMPLETE_CHOICE_KEYS;
 pub use sse::{CHAT_CHUNK_KEYS, CHAT_CHUNK_MANAGED_KEYS, CHUNK_CHOICE_KEYS};
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -730,8 +731,8 @@ impl Provider for OpenAiCompatProvider {
             // never bleeds one choice's content into another choice's
             // suffix match.
             let mut accumulated_text: Vec<String> = Vec::new();
-            // Per-choice terminal-signal tracking for the no-`[DONE]` tail
-            // below, keyed by `choice.index`. Global tracking mis-handled
+            // Per-choice terminal-signal tracking for the end of the stream,
+            // keyed by `choice.index`. Global tracking mis-handled
             // `n > 1`: a sibling choice's `finish_reason` would mask a
             // different choice whose tool-call args were still in flight at
             // FIN, committing a truncated tool call as complete. Per-choice
@@ -767,6 +768,17 @@ impl Provider for OpenAiCompatProvider {
                     // parse as ChatChunk.
                     if let Some(flushed) = take_think_flush(dialect, &mut think_acc) {
                         yield Ok(flushed);
+                    }
+                    // The marker ends the transport; it does not make cut
+                    // tool-call arguments whole.
+                    if choice_tails.iter().any(ChoiceTail::has_cut_call) {
+                        tracing::warn!(
+                            provider = %provider_id,
+                            "openai-compat stream closed mid tool-call: [DONE] arrived with \
+                             no finish_reason and tool-call arguments that are not one \
+                             whole JSON value"
+                        );
+                        yield Err(truncated_tool_call(&provider_id));
                     }
                     return;
                 }
@@ -812,11 +824,13 @@ impl Provider for OpenAiCompatProvider {
                                 && let Some(t) = choice_tail_mut(&mut choice_tails, choice.index)
                             {
                                 t.saw_terminal = true;
+                                t.call_arguments.clear();
                             }
                             if choice_carries_tool_call_delta(choice)
                                 && let Some(t) = choice_tail_mut(&mut choice_tails, choice.index)
                             {
                                 t.saw_tool_call_delta = true;
+                                t.hold_arguments(choice);
                             }
                         }
                         // Only accumulate content text when stop-sequence
@@ -897,11 +911,7 @@ impl Provider for OpenAiCompatProvider {
                          signal ([DONE] or finish_reason); tool-call arguments are \
                          likely truncated"
                     );
-                    yield Err(Error::Streaming(format!(
-                        "provider `{provider_id}`: upstream closed the stream without a \
-                         terminal signal ([DONE] or finish_reason) while tool-call \
-                         arguments were still accumulating; the tool call is likely truncated"
-                    )));
+                    yield Err(truncated_tool_call(&provider_id));
                 }
             }
         };
@@ -1056,12 +1066,63 @@ enum StreamTail {
 
 /// Per-choice terminal-signal state accumulated across a stream, keyed by
 /// `choice.index` (the vec index). Tracks whether a choice saw its own
-/// terminal `finish_reason` and whether it was streaming tool-call
-/// argument deltas.
-#[derive(Debug, Default, Clone, Copy)]
+/// terminal `finish_reason`, whether it was streaming tool-call argument
+/// deltas, and the arguments of its calls until it finishes.
+#[derive(Debug, Default)]
 struct ChoiceTail {
     saw_terminal: bool,
     saw_tool_call_delta: bool,
+    call_arguments: BTreeMap<u64, String>,
+}
+
+/// The slot of the call a tool-call delta belongs to. A missing or unusable
+/// `index` is slot 0, as the Messages and Responses renderers read it, so a
+/// call is judged by the arguments those clients receive.
+fn call_slot(call: &Value) -> u64 {
+    call.get("index").and_then(Value::as_u64).unwrap_or(0)
+}
+
+impl ChoiceTail {
+    /// Append the argument text of `choice`'s tool-call deltas. Nothing is
+    /// held for a choice that has finished.
+    fn hold_arguments(&mut self, choice: &routectl_core::schema::ChunkChoice) {
+        if self.saw_terminal {
+            return;
+        }
+        for call in choice.delta.tool_calls.iter().flatten() {
+            if let Some(text) = call.pointer("/function/arguments").and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                self.call_arguments
+                    .entry(call_slot(call))
+                    .or_default()
+                    .push_str(text);
+            }
+        }
+    }
+
+    /// True when an unfinished choice holds arguments that are not one whole
+    /// JSON value. A call that sent no argument text does not show a cut.
+    fn has_cut_call(&self) -> bool {
+        self.call_arguments
+            .values()
+            .any(|text| !is_whole_json(text))
+    }
+}
+
+/// True when `text` is one JSON value, with nothing but whitespace around
+/// it. `IgnoredAny` builds no value and has no nesting limit, so a deeply
+/// nested value is whole too.
+fn is_whole_json(text: &str) -> bool {
+    serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
+}
+
+/// The error a stream ends with when it closed with a tool call still open.
+fn truncated_tool_call(provider_id: &str) -> Error {
+    Error::Streaming(format!(
+        "provider `{provider_id}`: the stream ended without a finish_reason \
+         while a tool call was still open; the tool call is likely truncated"
+    ))
 }
 
 /// Classify a no-`[DONE]` stream tail from PER-CHOICE terminal state. The
@@ -1245,12 +1306,14 @@ mod helper_tests {
         let terminated = [ChoiceTail {
             saw_terminal: true,
             saw_tool_call_delta: false,
+            ..ChoiceTail::default()
         }];
         assert_eq!(classify_stream_tail(&terminated), StreamTail::Terminated);
 
         let terminated_with_tc = [ChoiceTail {
             saw_terminal: true,
             saw_tool_call_delta: true,
+            ..ChoiceTail::default()
         }];
         assert_eq!(
             classify_stream_tail(&terminated_with_tc),
@@ -1267,6 +1330,7 @@ mod helper_tests {
         let tails = [ChoiceTail {
             saw_terminal: false,
             saw_tool_call_delta: true,
+            ..ChoiceTail::default()
         }];
         assert_eq!(classify_stream_tail(&tails), StreamTail::TruncatedToolCall);
     }
@@ -1278,6 +1342,7 @@ mod helper_tests {
         let tails = [ChoiceTail {
             saw_terminal: false,
             saw_tool_call_delta: false,
+            ..ChoiceTail::default()
         }];
         assert_eq!(classify_stream_tail(&tails), StreamTail::TruncatedText);
         assert_eq!(
@@ -1410,6 +1475,7 @@ mod helper_tests {
         let terminated = [ChoiceTail {
             saw_terminal: true,
             saw_tool_call_delta: true,
+            ..ChoiceTail::default()
         }];
         assert_eq!(
             classify_stream_tail(&terminated),
@@ -1421,6 +1487,7 @@ mod helper_tests {
         let truncated = [ChoiceTail {
             saw_terminal: false,
             saw_tool_call_delta: true,
+            ..ChoiceTail::default()
         }];
         assert_eq!(
             classify_stream_tail(&truncated),

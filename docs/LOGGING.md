@@ -782,10 +782,15 @@ lane decides the stream was cut, in two places: the request's
 router metrics snapshot (DEBUG, target `routectl_router::router::metrics`), a
 process-wide total since start with no labels; the WARN names the lane.
 openai-responses counts on the stream path and on `complete()`, which reads
-the same stream. Not counted: an openai-compat stream that closes mid
-tool-call (it ends with its own truncated tool-call error), a stream the
-client or a caller stops reading before the end, and a stream that ends with
-its own upstream or decode error.
+the same stream. On openai-compat, `[DONE]` does not end a stream cleanly
+while a tool call is unfinished: when a choice has no `finish_reason` and the
+arguments of one of its calls are neither empty nor one whole JSON value, the
+stream ends with the same truncated tool-call error as a stream cut there
+without `[DONE]`. A delta with a missing or unusable `index` belongs to call 0,
+as Messages and Responses clients receive it. Not counted: an openai-compat
+stream that closes mid tool-call, with or without `[DONE]` (it ends with that
+truncated tool-call error), a stream the client or a caller stops reading
+before the end, and a stream that ends with its own upstream or decode error.
 
 ### Rejected routectl edit WARN (`routectl_router::router::learn_revert`)
 

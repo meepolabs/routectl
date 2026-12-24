@@ -2,7 +2,8 @@
 //! a stream that ends without it exactly once, on the request's observation
 //! slot and on the process total, through the real `stream()` against a mock
 //! upstream. A terminated stream, a stream its consumer drops before the end,
-//! and an openai-compat stream cut mid tool-call count nothing.
+//! and an openai-compat stream cut mid tool-call, with or without `[DONE]`,
+//! count nothing.
 //!
 //! The unit-test total is per thread and these `current_thread` tests poll
 //! every stream on the test's own thread, so each delta is exactly what the
@@ -455,20 +456,22 @@ async fn an_openai_compat_stream_cut_mid_tool_call_is_not_a_counted_missing_term
         "index": 0, "id": "call_1", "type": "function",
         "function": {"name": "get_weather", "arguments": "{\"city\":"}
     }]});
-    let slot = RequestObservation::new();
-    let before = missing_terminal_total();
+    for ending in ["", "data: [DONE]\n\n"] {
+        let slot = RequestObservation::new();
+        let before = missing_terminal_total();
+        let mut body = sse(&[compat_chunk(&tool_delta, None)]);
+        body.extend_from_slice(ending.as_bytes());
 
-    let items =
-        drain(open_compat_body(request(&slot), sse(&[compat_chunk(&tool_delta, None)])).await)
-            .await;
+        let items = drain(open_compat_body(request(&slot), body).await).await;
 
-    match items.last() {
-        Some(Err(Error::Streaming(message))) => assert!(
-            message.contains("tool call is likely truncated"),
-            "unexpected message: {message}"
-        ),
-        other => panic!("expected the truncated tool-call error, got {other:?}"),
+        match items.last() {
+            Some(Err(Error::Streaming(message))) => assert!(
+                message.contains("tool call is likely truncated"),
+                "{ending:?}: unexpected message: {message}"
+            ),
+            other => panic!("{ending:?}: expected the truncated tool-call error, got {other:?}"),
+        }
+        assert_eq!(slot.snapshot().missing_terminals, 0, "{ending:?} slot");
+        assert_eq!(missing_terminal_total() - before, 0, "{ending:?} total");
     }
-    assert_eq!(slot.snapshot().missing_terminals, 0, "slot");
-    assert_eq!(missing_terminal_total() - before, 0, "total");
 }

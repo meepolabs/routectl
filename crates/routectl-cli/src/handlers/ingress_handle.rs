@@ -1995,6 +1995,10 @@ mod refusal_clients_tests;
 mod refusal_next_turn_tests;
 
 #[cfg(test)]
+#[path = "cut_tool_call_e2e_tests.rs"]
+mod cut_tool_call_e2e_tests;
+
+#[cfg(test)]
 #[path = "ingress_observation_tests.rs"]
 mod ingress_observation_tests;
 

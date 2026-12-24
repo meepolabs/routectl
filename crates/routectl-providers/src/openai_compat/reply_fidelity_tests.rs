@@ -41,12 +41,23 @@ async fn whole_choices(dialect: ReasoningDialect, choices: Value) -> Value {
     serde_json::to_value(reply.choices).expect("choices serialize")
 }
 
+const DONE: &str = "data: [DONE]\n\n";
+
 /// Every item a stream of `frames`, closed by `[DONE]`, delivers.
 async fn stream_items(dialect: ReasoningDialect, frames: &[Value]) -> Vec<Result<ChatChunk>> {
+    stream_items_ending(dialect, frames, DONE).await
+}
+
+/// Every item a stream of `frames`, then the raw `ending`, delivers.
+async fn stream_items_ending(
+    dialect: ReasoningDialect,
+    frames: &[Value],
+    ending: &str,
+) -> Vec<Result<ChatChunk>> {
     let body: String = frames
         .iter()
         .map(|frame| format!("data: {frame}\n\n"))
-        .chain(std::iter::once("data: [DONE]\n\n".to_owned()))
+        .chain(std::iter::once(ending.to_owned()))
         .collect();
     let answer = ResponseTemplate::new(200)
         .insert_header("content-type", "text/event-stream")
@@ -314,4 +325,357 @@ async fn an_error_object_after_text_ends_the_stream_with_the_upstream_error() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// `[DONE]` while a tool call is open
+// ---------------------------------------------------------------------------
+
+/// A chunk of choice `choice` with one tool-call delta: the members of `call`
+/// over `index`.
+fn call_frame(choice: u32, index: u32, call: Value) -> Value {
+    let mut entry = json!({"index": index});
+    for (name, value) in call.as_object().expect("members") {
+        entry[name] = value.clone();
+    }
+    frame(json!([{"index": choice, "delta": {"tool_calls": [entry]}, "finish_reason": null}]))
+}
+
+/// The delta that opens a call named by `id`, with empty arguments.
+fn open_call(choice: u32, index: u32, id: &str) -> Value {
+    call_frame(
+        choice,
+        index,
+        json!({"id": id, "type": "function", "function": {"name": "lookup", "arguments": ""}}),
+    )
+}
+
+fn arguments(choice: u32, index: u32, text: &str) -> Value {
+    call_frame(choice, index, json!({"function": {"arguments": text}}))
+}
+
+/// A call that states no `index`, whose arguments are all in one delta.
+fn call_without_index(id: &str, text: &str) -> Value {
+    delta(json!({"tool_calls": [{"id": id, "type": "function",
+                                 "function": {"name": "lookup", "arguments": text}}]}))
+}
+
+/// [`call_without_index`] with `index` as sent.
+fn call_at(index: Value, id: &str, text: &str) -> Value {
+    let mut frame = call_without_index(id, text);
+    frame["choices"][0]["delta"]["tool_calls"][0]["index"] = index;
+    frame
+}
+
+/// The items as comparable values: each chunk, and each error's text.
+fn comparable(items: &[Result<ChatChunk>]) -> Vec<Value> {
+    items
+        .iter()
+        .map(|item| match item {
+            Ok(chunk) => serde_json::to_value(chunk).expect("chunk serializes"),
+            Err(err) => json!({"stream_error": err.to_string()}),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_call_cut_before_the_end_marker_ends_in_the_truncated_call_error() {
+    let rows = [
+        (
+            "inside a string",
+            vec![open_call(0, 0, "call_a"), arguments(0, 0, "{\"city\":\"Os")],
+        ),
+        (
+            "after a whole nested object",
+            vec![
+                open_call(0, 0, "call_a"),
+                arguments(0, 0, "{\"at\":{\"x\":1}"),
+            ],
+        ),
+        (
+            "after one whole value and the start of another",
+            vec![open_call(0, 0, "call_a"), arguments(0, 0, "{}{")],
+        ),
+        (
+            "whitespace alone",
+            vec![open_call(0, 0, "call_a"), arguments(0, 0, " ")],
+        ),
+        (
+            "the first of two calls",
+            vec![
+                open_call(0, 0, "call_a"),
+                open_call(0, 1, "call_b"),
+                arguments(0, 0, "{\"x\":"),
+                arguments(0, 1, "{\"y\":2}"),
+            ],
+        ),
+        (
+            "the second of two calls",
+            vec![
+                open_call(0, 0, "call_a"),
+                arguments(0, 0, "{\"x\":1}"),
+                open_call(0, 1, "call_b"),
+                arguments(0, 1, "{\"y\":"),
+            ],
+        ),
+        (
+            "two calls whose arguments only join into one value",
+            vec![
+                open_call(0, 0, "call_a"),
+                arguments(0, 0, "{\"x\":"),
+                open_call(0, 1, "call_b"),
+                arguments(0, 1, "1}"),
+            ],
+        ),
+        (
+            "one call named by its id, then by index 1",
+            vec![
+                call_without_index("call_a", "{\"x\":"),
+                arguments(0, 1, "1}"),
+            ],
+        ),
+        (
+            "an index too large for a u32 beside index 0",
+            vec![
+                call_at(json!(4_294_967_296_u64), "call_a", "{\"x\":"),
+                arguments(0, 0, "1}"),
+            ],
+        ),
+        (
+            "two whole calls without an index, which share a slot",
+            vec![
+                call_without_index("call_a", "{\"x\":1}"),
+                call_without_index("call_b", "{\"y\":2}"),
+            ],
+        ),
+        (
+            "one of two calls without an index",
+            vec![
+                call_without_index("call_a", "{}"),
+                call_without_index("call_b", "{\"y\":"),
+            ],
+        ),
+        (
+            "beside a choice that finished",
+            vec![
+                open_call(0, 0, "call_a"),
+                open_call(1, 0, "call_b"),
+                arguments(0, 0, "{\"x\":1}"),
+                arguments(1, 0, "{\"y\":"),
+                finish("tool_calls"),
+            ],
+        ),
+        (
+            "beside a choice whose call is whole",
+            vec![
+                open_call(0, 0, "call_a"),
+                open_call(1, 0, "call_b"),
+                arguments(1, 0, "{\"y\":2}"),
+                arguments(0, 0, "{\"x\":"),
+            ],
+        ),
+    ];
+    for dialect in [ReasoningDialect::OpenAi, ReasoningDialect::RawThinkTag] {
+        for (name, frames) in &rows {
+            // Act
+            let items = stream_items(dialect, frames).await;
+
+            // Assert: every chunk is delivered, then the one error the same
+            // cut has without the marker.
+            assert_eq!(
+                items.len(),
+                frames.len() + 1,
+                "{dialect:?} {name}: {items:?}"
+            );
+            match items.last() {
+                Some(Err(Error::Streaming(message))) => assert!(
+                    message.contains("tool call is likely truncated"),
+                    "{dialect:?} {name}: {message}"
+                ),
+                other => panic!("{dialect:?} {name}: no truncated call error: {other:?}"),
+            }
+            let without_marker = stream_items_ending(dialect, frames, "").await;
+            assert_eq!(
+                comparable(&items),
+                comparable(&without_marker),
+                "{dialect:?} {name}"
+            );
+        }
+    }
+}
+
+/// Empty arguments do not show a cut, so they end as cleanly as whole ones.
+#[tokio::test]
+async fn a_reply_with_no_sign_of_a_cut_call_ends_cleanly_at_the_end_marker() {
+    // Past the depth at which serde_json refuses to build a value.
+    let nested = format!("{}{}", "[".repeat(500), "]".repeat(500));
+    assert!(serde_json::from_str::<Value>(&nested).is_err());
+    let rows = [
+        (
+            "whole arguments nested past the parser's depth limit",
+            vec![open_call(0, 0, "call_a"), arguments(0, 0, &nested)],
+        ),
+        (
+            "whole arguments split inside an escape",
+            vec![
+                open_call(0, 0, "call_a"),
+                arguments(0, 0, "{\"city\":\"a\\"),
+                arguments(0, 0, "\"}\\u00"),
+                arguments(0, 0, "e9\"} "),
+            ],
+        ),
+        (
+            "whole arguments that are not an object",
+            vec![open_call(0, 0, "call_a"), arguments(0, 0, "null")],
+        ),
+        (
+            "two whole calls in alternating deltas",
+            vec![
+                open_call(0, 0, "call_a"),
+                open_call(0, 1, "call_b"),
+                arguments(0, 0, "{\"x\":"),
+                arguments(0, 1, "{\"y\":"),
+                arguments(0, 0, "1}"),
+                arguments(0, 1, "2}"),
+            ],
+        ),
+        (
+            "one call named by its id on both deltas",
+            vec![
+                call_without_index("call_a", "{\"x\":"),
+                call_without_index("call_a", "1}"),
+            ],
+        ),
+        (
+            "one call named by its id, then by index 0",
+            vec![
+                call_without_index("call_a", "{\"x\":"),
+                arguments(0, 0, "1}"),
+            ],
+        ),
+        (
+            "one call with a negative index, then index 0",
+            vec![
+                call_at(json!(-1), "call_a", "{\"x\":"),
+                arguments(0, 0, "1}"),
+            ],
+        ),
+        (
+            "one call with a text index, then index 0",
+            vec![
+                call_at(json!("1"), "call_a", "{\"x\":"),
+                arguments(0, 0, "1}"),
+            ],
+        ),
+        (
+            "two whole calls without an index and a finish reason",
+            vec![
+                call_without_index("call_a", "{\"x\":1}"),
+                call_without_index("call_b", "{\"y\":2}"),
+                finish("tool_calls"),
+            ],
+        ),
+        (
+            "whole calls in two choices",
+            vec![
+                open_call(0, 0, "call_a"),
+                open_call(1, 0, "call_b"),
+                arguments(0, 0, "{\"x\":"),
+                arguments(1, 0, "{\"y\":2}"),
+                arguments(0, 0, "1}"),
+            ],
+        ),
+        ("empty arguments", vec![open_call(0, 0, "call_a")]),
+        (
+            "no arguments member",
+            vec![call_frame(
+                0,
+                0,
+                json!({"id": "call_a", "type": "function", "function": {"name": "lookup"}}),
+            )],
+        ),
+        (
+            "null arguments",
+            vec![call_frame(
+                0,
+                0,
+                json!({"id": "call_a", "function": {"name": "lookup", "arguments": null}}),
+            )],
+        ),
+        (
+            "arguments sent as an object",
+            vec![call_frame(
+                0,
+                0,
+                json!({"id": "call_a", "function": {"name": "lookup", "arguments": {"x": 1}}}),
+            )],
+        ),
+        (
+            "a custom tool call",
+            vec![call_frame(
+                0,
+                0,
+                json!({"id": "call_a", "type": "custom",
+                       "custom": {"name": "patch", "input": "*** Begin"}}),
+            )],
+        ),
+        (
+            "a legacy function_call delta",
+            vec![
+                delta(json!({"content": "ok"})),
+                delta(json!({"function_call": {"name": "lookup", "arguments": "{\"x\":"}})),
+            ],
+        ),
+        (
+            "cut arguments the choice's finish reason accounts for",
+            vec![
+                open_call(0, 0, "call_a"),
+                arguments(0, 0, "{\"x\":"),
+                finish("length"),
+            ],
+        ),
+        (
+            "cut arguments that arrive after the choice finished",
+            vec![
+                open_call(0, 0, "call_a"),
+                finish("length"),
+                arguments(0, 0, "{\"x\":"),
+            ],
+        ),
+        (
+            "text without a finish reason",
+            vec![delta(json!({"content": "{\"x\":"}))],
+        ),
+    ];
+    for dialect in [ReasoningDialect::OpenAi, ReasoningDialect::RawThinkTag] {
+        for (name, frames) in &rows {
+            let items = stream_items(dialect, frames).await;
+
+            assert!(
+                items.iter().all(Result::is_ok),
+                "{dialect:?} {name}: {items:?}"
+            );
+            assert_eq!(items.len(), frames.len(), "{dialect:?} {name}: {items:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn text_held_back_as_a_think_tag_arrives_before_the_truncated_call_error() {
+    let frames = [
+        delta(json!({"content": "hello<thi"})),
+        open_call(0, 0, "call_a"),
+        arguments(0, 0, "{\"x\":"),
+    ];
+
+    let items = stream_items(ReasoningDialect::RawThinkTag, &frames).await;
+
+    let [_, _, _, Ok(held), Err(Error::Streaming(message))] = items.as_slice() else {
+        panic!("three chunks, the held text, then the error: {items:?}");
+    };
+    assert_eq!(held.choices[0].delta.content.as_deref(), Some("<thi"));
+    assert!(
+        message.contains("tool call is likely truncated"),
+        "{message}"
+    );
 }
