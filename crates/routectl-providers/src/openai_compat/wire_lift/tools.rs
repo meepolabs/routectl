@@ -17,10 +17,16 @@ use routectl_core::{ChatRequest, CustomTool, Result, ToolDef};
 
 use super::drop_unrepresentable;
 
-/// Whether a Chat Completions body carries `td`: only a function tool has a
-/// Chat wire shape.
-pub const fn carries_tool(td: &ToolDef) -> bool {
-    matches!(td, ToolDef::Custom(_))
+/// Whether the Chat Completions body for `req` carries `td`: every function
+/// tool, and a Chat freeform tool when `req` speaks this wire's dialect. No
+/// other tool kind has a Chat wire shape.
+pub fn carries_tool(req: &ChatRequest, td: &ToolDef) -> bool {
+    match td {
+        ToolDef::Custom(_) => true,
+        ToolDef::Other(v) => {
+            super::super::carriers::emits_carriers(req) && is_chat_freeform_tool(v)
+        }
+    }
 }
 
 pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatRequest) -> Result<()> {
@@ -44,7 +50,7 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
                 let replayed = emit_carriers.then(|| c.chat_function_value()).flatten();
                 lifted.push(replayed.unwrap_or_else(|| custom_to_openai(c)));
             }
-            ToolDef::Other(v) if emit_carriers && is_chat_freeform_tool(v) => {
+            ToolDef::Other(v) if carries_tool(req, tool) => {
                 if has_cache_marker(v) {
                     declare_tool_cache_marker_removed(req, index);
                 }
@@ -111,11 +117,7 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
 pub fn removes_cache_marker(req: &ChatRequest, tool: &ToolDef) -> bool {
     match tool {
         ToolDef::Custom(c) => c.cache_control.is_some(),
-        ToolDef::Other(v) => {
-            super::super::carriers::emits_carriers(req)
-                && is_chat_freeform_tool(v)
-                && has_cache_marker(v)
-        }
+        ToolDef::Other(v) => carries_tool(req, tool) && has_cache_marker(v),
     }
 }
 

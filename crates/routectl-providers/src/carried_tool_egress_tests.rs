@@ -1,6 +1,6 @@
 //! [`crate::egress_carries_tool`] says before a body exists whether a tool
 //! will be in it. Each row builds the real body for every egress kind and
-//! compares the tools it holds with that answer.
+//! compares which tools it holds with that answer.
 
 use routectl_core::wire_check::EgressKind;
 use routectl_core::{
@@ -52,9 +52,10 @@ fn responses(auth_kind: AuthKind) -> Box<dyn Provider> {
     Box::new(provider_with_scratch_jar(cfg))
 }
 
-/// The real egress of each kind, or `None` for the kind that sends nothing.
-fn provider_of(egress: EgressKind, model_id: &str) -> Option<Box<dyn Provider>> {
-    Some(match egress {
+/// The real egresses of a kind, one per login its rule could differ by. Empty
+/// for the kind that sends nothing.
+fn providers_of(egress: EgressKind, model_id: &str) -> Vec<Box<dyn Provider>> {
+    vec![match egress {
         EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle => {
             let mut cfg = AnthropicApiConfig::new("anthropic:test", "k");
             cfg.mantle = (egress == EgressKind::AnthropicApiMantle).then(mantle);
@@ -67,18 +68,47 @@ fn provider_of(egress: EgressKind, model_id: &str) -> Option<Box<dyn Provider>> 
             cfg.mantle = (egress == EgressKind::OpenaiCompatMantle).then(mantle);
             Box::new(OpenAiCompatProvider::new(cfg))
         }
-        EgressKind::OpenaiResponses => responses(AuthKind::ApiKey),
+        EgressKind::OpenaiResponses => {
+            return vec![
+                responses(AuthKind::ApiKey),
+                responses(AuthKind::ChatgptOauth),
+            ];
+        }
         EgressKind::OpenaiResponsesMantle => responses(AuthKind::BedrockMantle),
         EgressKind::Gemini => Box::new(GeminiProvider::new(GeminiConfig::new("gemini:test", "k"))),
-        EgressKind::Local => return None,
-    })
+        EgressKind::Local => return Vec::new(),
+    }]
 }
 
-/// How many tools `body` holds, over every slot a wire keeps tools in.
-fn tools_on_wire(body: &Value) -> usize {
+/// What tells a tool apart on any wire that carries it: its name, else its
+/// type.
+fn identity(tool: &Value) -> String {
+    [
+        "/name",
+        "/function/name",
+        "/custom/name",
+        "/toolSpec/name",
+        "/type",
+    ]
+    .iter()
+    .find_map(|at| tool.pointer(at).and_then(Value::as_str))
+    .expect("a tool has a name or a type")
+    .to_string()
+}
+
+fn identity_of(td: &ToolDef) -> String {
+    match td {
+        ToolDef::Custom(c) => c.name.clone(),
+        ToolDef::Other(v) => identity(v),
+    }
+}
+
+/// The identity of each tool `body` holds, sorted, over every slot a wire
+/// keeps tools in.
+fn tools_on_wire(body: &Value) -> Vec<String> {
     let gemini = body.pointer("/tools/0/functionDeclarations");
     let top_level = body.get("tools").filter(|_| gemini.is_none());
-    [
+    let mut held: Vec<String> = [
         top_level,
         gemini,
         body.pointer("/toolConfig/tools"),
@@ -87,8 +117,11 @@ fn tools_on_wire(body: &Value) -> usize {
     .into_iter()
     .flatten()
     .filter_map(Value::as_array)
-    .map(Vec::len)
-    .sum()
+    .flatten()
+    .map(identity)
+    .collect();
+    held.sort_unstable();
+    held
 }
 
 fn function_tool(name: &str) -> ToolDef {
@@ -129,6 +162,20 @@ fn request(tools: Vec<ToolDef>, choice: Option<Value>, from: RequestProvenance) 
     req
 }
 
+/// A Chat client's freeform tool.
+fn freeform_tool() -> ToolDef {
+    ToolDef::Other(json!({"type": "custom", "custom": {"name": "free"}}))
+}
+
+/// A `custom` object beside a top-level name, which is not a freeform tool.
+fn named_custom_object_tool() -> ToolDef {
+    serde_json::from_value(json!({
+        "type": "custom", "name": "outer", "custom": {"name": "inner_marker"}
+    }))
+    .expect("a custom tool")
+}
+
+/// Each candidate's [`identity`] is its own.
 fn candidates() -> Vec<(&'static str, ToolDef)> {
     let other = |value: Value| ToolDef::Other(value);
     vec![
@@ -150,17 +197,23 @@ fn candidates() -> Vec<(&'static str, ToolDef)> {
         ),
         (
             "named web_search",
-            other(json!({"type": "web_search", "name": "web_search"})),
+            other(json!({"type": "web_search", "name": "named_search"})),
         ),
         (
             "dated",
-            other(json!({"type": "web_search_20250305", "name": "web_search"})),
+            other(json!({"type": "web_search_20250305", "name": "dated_search"})),
         ),
         (
             "later dated",
-            other(json!({"type": "web_search_20260209", "name": "web_search"})),
+            other(json!({"type": "web_search_20260209", "name": "later_dated_search"})),
         ),
         ("function", function_tool("lookup")),
+        ("freeform", freeform_tool()),
+        (
+            "flat freeform",
+            other(json!({"type": "custom", "name": "flat"})),
+        ),
+        ("name beside a custom object", named_custom_object_tool()),
     ]
 }
 
@@ -174,46 +227,91 @@ fn the_carried_tool_rule_matches_the_body_every_egress_builds() {
         Some(json!("required")),
         Some(json!({"type": "web_search"})),
     ];
+    let clients = [
+        RequestProvenance::Library,
+        RequestProvenance::AnthropicIngress,
+        RequestProvenance::OpenaiIngress,
+        RequestProvenance::ResponsesIngress,
+    ];
     let mut built = 0;
     for egress in EgressKind::ALL {
         for model_id in [CLAUDE, NON_CLAUDE] {
-            let Some(provider) = provider_of(egress, model_id) else {
-                assert_eq!(egress, EgressKind::Local, "only Local sends nothing");
-                continue;
-            };
-            for from in [
-                RequestProvenance::Library,
-                RequestProvenance::AnthropicIngress,
-                RequestProvenance::OpenaiIngress,
-                RequestProvenance::ResponsesIngress,
-            ] {
-                for choice in &choices {
-                    for (name, tool) in candidates() {
-                        // Arrange
-                        let tools = vec![function_tool("before"), tool, function_tool("after")];
-                        let req = request(tools.clone(), choice.clone(), from);
+            let providers = providers_of(egress, model_id);
+            assert_eq!(providers.is_empty(), egress == EgressKind::Local);
+            for (login, provider) in providers.iter().enumerate() {
+                for from in clients {
+                    for choice in &choices {
+                        for (name, tool) in candidates() {
+                            // Arrange
+                            let tools = vec![function_tool("before"), tool, function_tool("after")];
+                            let req = request(tools.clone(), choice.clone(), from);
 
-                        // Act
-                        let body = provider.normalize_request(&req).expect("body assembles");
-                        let carried = tools
-                            .iter()
-                            .filter(|td| egress_carries_tool(egress, model_id, &req, td))
-                            .count();
+                            // Act
+                            let body = provider.normalize_request(&req).expect("body assembles");
+                            let mut carried: Vec<String> = tools
+                                .iter()
+                                .filter(|td| egress_carries_tool(egress, model_id, &req, td))
+                                .map(identity_of)
+                                .collect();
+                            carried.sort_unstable();
 
-                        // Assert
-                        assert_eq!(
-                            carried,
-                            tools_on_wire(&body),
-                            "{} {model_id} {from:?} {choice:?} {name}: {body}",
-                            egress.label()
-                        );
-                        built += 1;
+                            // Assert
+                            assert_eq!(
+                                carried,
+                                tools_on_wire(&body),
+                                "{} login {login} {model_id} {from:?} {choice:?} {name}: {body}",
+                                egress.label()
+                            );
+                            built += 1;
+                        }
                     }
                 }
             }
         }
     }
-    assert_eq!(built, 9 * 2 * 4 * 6 * 8, "every row ran");
+    assert_eq!(built, 10 * 2 * 4 * 6 * 11, "every row ran");
+}
+
+#[test]
+fn a_freeform_tool_reaches_only_a_wire_that_speaks_its_clients_dialect() {
+    const CHAT: &[&str] = &["openai-compat", "openai-compat-mantle"];
+    for (from, want) in [
+        (RequestProvenance::OpenaiIngress, CHAT),
+        (RequestProvenance::Library, CHAT),
+        (RequestProvenance::ResponsesIngress, &["openai-responses"]),
+        (RequestProvenance::AnthropicIngress, &[]),
+    ] {
+        let freeform = freeform_tool();
+        let req = request(vec![freeform.clone()], None, from);
+
+        let carrying: Vec<&str> = EgressKind::ALL
+            .into_iter()
+            .filter(|egress| *egress != EgressKind::Local)
+            .filter(|egress| egress_carries_tool(*egress, CLAUDE, &req, &freeform))
+            .map(EgressKind::label)
+            .collect();
+
+        assert_eq!(carrying, want, "{from:?}");
+    }
+}
+
+#[test]
+fn a_chat_body_sends_a_named_tool_without_the_custom_object_beside_the_name() {
+    for egress in [EgressKind::OpenaiCompat, EgressKind::OpenaiCompatMantle] {
+        let req = request(
+            vec![named_custom_object_tool()],
+            None,
+            RequestProvenance::OpenaiIngress,
+        );
+
+        let body = providers_of(egress, CLAUDE)[0]
+            .normalize_request(&req)
+            .expect("body assembles");
+
+        assert_eq!(body["tools"][0]["type"], "function", "{body}");
+        assert_eq!(body["tools"][0]["function"]["name"], "outer", "{body}");
+        assert!(!body.to_string().contains("inner_marker"), "{body}");
+    }
 }
 
 #[test]

@@ -622,15 +622,12 @@ type RequiredRow = (&'static str, Vec<ToolDef>, Value, bool);
 
 /// Send each row to a restricted target that withholds hosted search: it
 /// refuses the turn exactly when the row requires search.
-async fn assert_required(rows: Vec<RequiredRow>) {
+async fn assert_required(lane: Lane, client: RequestProvenance, rows: Vec<RequiredRow>) {
     for (name, tools, choice, required) in rows {
         for restriction in [Restriction::Configured, Restriction::Learned] {
             // Arrange
-            let chain = Chain::start(&[(Lane::Anthropic, restriction)]).await;
-            let req = choosing(
-                request(RequestProvenance::ResponsesIngress, tools.clone()),
-                choice.clone(),
-            );
+            let chain = Chain::start(&[(lane, restriction)]).await;
+            let req = choosing(request(client, tools.clone()), choice.clone());
 
             // Act
             let out = chain.complete(req).await;
@@ -639,13 +636,13 @@ async fn assert_required(rows: Vec<RequiredRow>) {
             assert_eq!(
                 out.result.is_err(),
                 required,
-                "{name} {restriction:?}: {:?}",
+                "{name} {lane:?} {restriction:?}: {:?}",
                 out.result
             );
             assert_eq!(
                 chain.hits().await,
                 [usize::from(!required)],
-                "{name} {restriction:?}"
+                "{name} {lane:?} {restriction:?}"
             );
         }
     }
@@ -742,7 +739,7 @@ async fn a_required_search_keeps_the_restriction_on_a_target_that_withholds_it()
         ("auto", only(), json!("auto"), false),
         ("none", only(), json!("none"), false),
     ];
-    assert_required(rows).await;
+    assert_required(Lane::Anthropic, RequestProvenance::ResponsesIngress, rows).await;
 }
 
 #[tokio::test]
@@ -755,108 +752,210 @@ async fn an_allowed_tools_list_requires_search_only_when_nothing_else_it_allows_
     let chat_function = |name: &str| json!({"type": "function", "function": {"name": name}});
     let flat = |mode: &str, tools: Vec<Value>| json!({"type": "allowed_tools", "mode": mode, "tools": tools});
     let chat = |mode: &str, tools: Vec<Value>| json!({"type": "allowed_tools", "allowed_tools": {"mode": mode, "tools": tools}});
-    assert_required(vec![
-        (
-            "allowed list, auto",
-            shell(),
-            flat("auto", vec![function("shell"), search()]),
-            false,
-        ),
-        (
-            "allowed list, auto, search alone",
-            shell(),
-            flat("auto", vec![search()]),
-            false,
-        ),
-        (
-            "chat allowed list, auto",
-            shell(),
-            chat("auto", vec![search()]),
-            false,
-        ),
-        (
-            "no mode",
-            shell(),
-            json!({"type": "allowed_tools", "tools": [search()]}),
-            false,
-        ),
-        (
-            "chat, no mode",
-            shell(),
-            json!({"type": "allowed_tools", "allowed_tools": {"tools": [search()]}}),
-            false,
-        ),
-        (
-            "required, search alone",
-            shell(),
-            flat("required", vec![search()]),
-            true,
-        ),
-        (
-            "chat required, search alone",
-            shell(),
-            chat("required", vec![search()]),
-            true,
-        ),
-        (
-            "required, search by name",
-            shell(),
-            flat("required", vec![function("web_search")]),
-            true,
-        ),
-        (
-            "required, search and a function",
-            shell(),
-            flat("required", vec![search(), function("shell")]),
-            false,
-        ),
-        (
-            "chat required, search and a function",
-            shell(),
-            chat("required", vec![search(), chat_function("shell")]),
-            false,
-        ),
-        (
-            "required, search and an undeclared function",
-            shell(),
-            flat("required", vec![search(), function("absent")]),
-            true,
-        ),
-        (
-            "chat required, search and an undeclared function",
-            shell(),
-            chat("required", vec![search(), chat_function("absent")]),
-            true,
-        ),
-        (
-            "required, search and a tool withheld too",
-            shell(),
-            flat(
-                "required",
-                vec![search(), json!({"type": "mcp", "server_label": "s"})],
+    assert_required(
+        Lane::Anthropic,
+        RequestProvenance::ResponsesIngress,
+        vec![
+            (
+                "allowed list, auto",
+                shell(),
+                flat("auto", vec![function("shell"), search()]),
+                false,
             ),
+            (
+                "allowed list, auto, search alone",
+                shell(),
+                flat("auto", vec![search()]),
+                false,
+            ),
+            (
+                "chat allowed list, auto",
+                shell(),
+                chat("auto", vec![search()]),
+                false,
+            ),
+            (
+                "no mode",
+                shell(),
+                json!({"type": "allowed_tools", "tools": [search()]}),
+                false,
+            ),
+            (
+                "chat, no mode",
+                shell(),
+                json!({"type": "allowed_tools", "allowed_tools": {"tools": [search()]}}),
+                false,
+            ),
+            (
+                "required, search alone",
+                shell(),
+                flat("required", vec![search()]),
+                true,
+            ),
+            (
+                "chat required, search alone",
+                shell(),
+                chat("required", vec![search()]),
+                true,
+            ),
+            (
+                "required, search by name",
+                shell(),
+                flat("required", vec![function("web_search")]),
+                true,
+            ),
+            (
+                "required, search and a function",
+                shell(),
+                flat("required", vec![search(), function("shell")]),
+                false,
+            ),
+            (
+                "chat required, search and a function",
+                shell(),
+                chat("required", vec![search(), chat_function("shell")]),
+                false,
+            ),
+            (
+                "required, search and an undeclared function",
+                shell(),
+                flat("required", vec![search(), function("absent")]),
+                true,
+            ),
+            (
+                "chat required, search and an undeclared function",
+                shell(),
+                chat("required", vec![search(), chat_function("absent")]),
+                true,
+            ),
+            (
+                "required, search and a tool withheld too",
+                shell(),
+                flat(
+                    "required",
+                    vec![search(), json!({"type": "mcp", "server_label": "s"})],
+                ),
+                true,
+            ),
+            (
+                "required, the client's own function named web_search",
+                own(),
+                flat("required", vec![function("web_search")]),
+                false,
+            ),
+            (
+                "required, without search",
+                shell(),
+                flat("required", vec![function("shell")]),
+                false,
+            ),
+            (
+                "required, without search or a reachable tool",
+                shell(),
+                flat("required", vec![function("absent")]),
+                false,
+            ),
+        ],
+    )
+    .await;
+}
+
+/// A freeform tool is the client's own, like a function, and a Chat target is
+/// sent a Chat client's while an Anthropic one is not.
+#[tokio::test]
+async fn a_freeform_tool_stands_in_for_search_only_on_a_target_that_is_sent_it() {
+    let freeform = |name: &str| json!({"type": "custom", "custom": {"name": name}});
+    let tools = |name: &str| vec![ToolDef::Other(freeform(name)), hosted()];
+    let list = |entries: Vec<Value>| {
+        json!({"type": "allowed_tools",
+               "allowed_tools": {"mode": "required", "tools": entries}})
+    };
+    let search = || json!({"type": "web_search"});
+    let function = json!({"type": "function", "function": {"name": "web_search"}});
+    // The last two: whether search is required on a target that is not sent
+    // the freeform tool, and on one that is.
+    let rows: Vec<(&'static str, Vec<ToolDef>, Value, bool, bool)> = vec![
+        ("required", tools("free"), json!("required"), true, false),
+        ("any", tools("free"), json!({"type": "any"}), true, false),
+        (
+            "required list",
+            tools("free"),
+            list(vec![search(), freeform("free")]),
+            true,
+            false,
+        ),
+        (
+            "required list, undeclared freeform",
+            tools("free"),
+            list(vec![search(), freeform("absent")]),
+            true,
             true,
         ),
         (
-            "required, the client's own function named web_search",
-            own(),
-            flat("required", vec![function("web_search")]),
+            "required list, search alone",
+            tools("free"),
+            list(vec![search()]),
+            true,
+            true,
+        ),
+        (
+            "bare name it shares with search",
+            tools("web_search"),
+            json!("web_search"),
+            false,
             false,
         ),
         (
-            "required, without search",
-            shell(),
-            flat("required", vec![function("shell")]),
+            "function shape naming it",
+            tools("web_search"),
+            function,
+            false,
             false,
         ),
         (
-            "required, without search or a reachable tool",
-            shell(),
-            flat("required", vec![function("absent")]),
+            "freeform shape naming it",
+            tools("web_search"),
+            freeform("web_search"),
+            false,
             false,
         ),
-    ])
-    .await;
+        (
+            "required list naming it",
+            tools("web_search"),
+            list(vec![freeform("web_search")]),
+            false,
+            false,
+        ),
+        (
+            "search type beside it",
+            tools("web_search"),
+            search(),
+            true,
+            true,
+        ),
+        (
+            "freeform shape naming search alone",
+            vec![hosted()],
+            freeform("web_search"),
+            true,
+            true,
+        ),
+    ];
+    let on = |sent: bool| {
+        rows.iter()
+            .map(|(name, tools, choice, unsent_required, sent_required)| {
+                let required = if sent {
+                    *sent_required
+                } else {
+                    *unsent_required
+                };
+                (*name, tools.clone(), choice.clone(), required)
+            })
+            .collect()
+    };
+    let client = RequestProvenance::OpenaiIngress;
+    assert_required(Lane::Anthropic, client, on(false)).await;
+    assert_required(Lane::Chat, client, on(true)).await;
 }
 
 #[tokio::test]

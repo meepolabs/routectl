@@ -186,10 +186,15 @@ fn function_tool(c: &CustomTool, members: ToolMembers) -> ResponsesTool {
     }
 }
 
-/// Whether a Responses body for the lane `mantle` names carries `td`. The
-/// Bedrock Mantle lane receives function tools alone.
-pub const fn carries_tool(td: &ToolDef, mantle: bool) -> bool {
-    !mantle || matches!(td, ToolDef::Custom(_))
+/// Whether the Responses body for `req` carries `td`. The Bedrock Mantle lane
+/// receives function tools alone; the others receive every tool but a foreign
+/// freeform one.
+pub fn carries_tool(req: &ChatRequest, td: &ToolDef, mantle: bool) -> bool {
+    if mantle {
+        matches!(td, ToolDef::Custom(_))
+    } else {
+        !is_foreign_freeform(req, td)
+    }
 }
 
 /// Translate `req.tools` into the Responses `tools` array for the lane
@@ -267,7 +272,7 @@ fn translate_first_party_tools(req: &ChatRequest, members: ToolMembers) -> Vec<R
         .iter()
         .zip(flattened)
         .filter(|(td, is_member)| {
-            !is_member && !inline.declares(td) && !is_foreign_freeform(req, td)
+            !is_member && !inline.declares(td) && carries_tool(req, td, false)
         })
         .map(|(td, _)| td);
     for td in declared {
@@ -312,7 +317,10 @@ fn translate_mantle_tools(
     withheld: &mut UnknownMemberWithheldTally,
 ) -> Vec<ResponsesTool> {
     let tools = req.tools.as_deref().unwrap_or_default();
-    let unmodeled = tools.iter().filter(|td| !carries_tool(td, true)).count();
+    let unmodeled = tools
+        .iter()
+        .filter(|td| !carries_tool(req, td, true))
+        .count();
     let containers = req.routectl_internal.responses_namespaces.containers.len();
     let tool_members = withheld_tool_members(req, tools);
     if unmodeled + containers + tool_members > 0 {

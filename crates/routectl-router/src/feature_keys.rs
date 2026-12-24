@@ -193,13 +193,11 @@ pub fn tool_choice_force(tool_choice: Option<&Value>) -> Option<ToolChoiceForce<
 
 /// Whether `tool_choice`, or one entry of its allowed-tools list, names a
 /// hosted web search tool: by its type, or by a tool name in any dialect's
-/// shape. A name one of the client's own functions holds means that function.
+/// shape. A name one of the client's own tools, a function or a Chat freeform
+/// tool, holds means that tool.
 fn names_search(choice: &Value, tools: &[ToolDef]) -> bool {
     let is_search_name = |name: &str| {
-        let is_function = tools
-            .iter()
-            .any(|td| matches!(td, ToolDef::Custom(c) if c.name == name));
-        !is_function
+        !tools.iter().any(|td| client_tool_name(td) == Some(name))
             && (is_hosted_search_type(name)
                 || tools.iter().any(|td| {
                     hosted_search_key(td).is_some()
@@ -219,9 +217,21 @@ fn names_search_type(choice: &Value) -> bool {
         .is_some_and(is_hosted_search_type)
 }
 
+/// The name of a tool the client runs itself: a function or a Chat freeform
+/// tool.
+fn client_tool_name(td: &ToolDef) -> Option<&str> {
+    match td {
+        ToolDef::Custom(c) => Some(&c.name),
+        ToolDef::Other(v) if is_chat_freeform_tool(v) => {
+            v.pointer("/custom/name").and_then(Value::as_str)
+        }
+        ToolDef::Other(_) => None,
+    }
+}
+
 /// The tool name a `tool_choice` object or an allowed-tools entry carries.
 fn named_tool(choice: &Value) -> Option<&str> {
-    ["/name", "/function/name", "/tool/name"]
+    ["/name", "/function/name", "/custom/name", "/tool/name"]
         .iter()
         .find_map(|path| choice.pointer(path).and_then(Value::as_str))
 }
@@ -229,9 +239,12 @@ fn named_tool(choice: &Value) -> Option<&str> {
 /// Whether the allowed-tools entry `entry` allows `td`: by name when it
 /// carries one, else by type.
 fn entry_allows(entry: &Value, td: &ToolDef) -> bool {
-    match (td, named_tool(entry)) {
-        (ToolDef::Custom(c), Some(name)) => c.name == name && !names_search_type(entry),
-        (ToolDef::Custom(_), None) => false,
+    let named = named_tool(entry);
+    if let Some(own) = client_tool_name(td) {
+        return named == Some(own) && !names_search_type(entry);
+    }
+    match (td, named) {
+        (ToolDef::Custom(_), _) => false,
         (ToolDef::Other(v), Some(name)) => v.get("name").and_then(Value::as_str) == Some(name),
         (ToolDef::Other(v), None) => v.get("type").is_some_and(|t| entry.get("type") == Some(t)),
     }

@@ -29,9 +29,6 @@ use serde_json::Value;
 /// left out.
 #[must_use]
 #[cfg_attr(not(feature = "bedrock"), allow(unused_variables))]
-// Only the Anthropic-shaped rules are not `const`, so a build without them
-// could be.
-#[cfg_attr(not(feature = "anthropic-api"), allow(clippy::missing_const_for_fn))]
 pub fn egress_carries_tool(
     egress: EgressKind,
     upstream: &str,
@@ -49,11 +46,12 @@ pub fn egress_carries_tool(
         }
         #[cfg(feature = "openai-compat")]
         EgressKind::OpenaiCompat | EgressKind::OpenaiCompatMantle => {
-            crate::openai_compat::wire_lift::tools::carries_tool(td)
+            crate::openai_compat::wire_lift::tools::carries_tool(req, td)
         }
         #[cfg(feature = "openai-responses")]
         EgressKind::OpenaiResponses | EgressKind::OpenaiResponsesMantle => {
             crate::openai_responses::tools::carries_tool(
+                req,
                 td,
                 matches!(egress, EgressKind::OpenaiResponsesMantle),
             )
