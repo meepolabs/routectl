@@ -60,7 +60,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
     and now counted.
   - A `tool_choice` that demands some tool call (`required`, `any`) is not sent when no tool is left to call, now on
     Bedrock Mantle too and for the Chat form on every `openai-responses` provider. `anthropic-api` and
-    `bedrock-invoke` then keep the request's thinking, which a forced choice removes.
+    `bedrock-invoke` then keep the request's thinking, which a forced choice removes. This also applies when the
+    only tools are functions left out because two namespaces hold the same name.
   - `anthropic-api` is no longer sent any `tool_choice` when a Responses client's only tools are an empty namespace
     or hosted ones in an `additional_tools` item.
   - `bedrock-converse` reads the `type` of a `tool_choice` that has one before a Converse key beside it. This matters
@@ -72,17 +73,23 @@ standalone release tags; their changes are folded into the 0.4.0 and
     routectl sends it as `AUTO`.
   - `openai-compat`, `anthropic-api`, `bedrock-invoke`, `bedrock-converse` and `gemini` count all of this once per
     request as the new drop class `freeform_tool_unrepresentable`. It replaces, for freeform tools only,
-    `non_custom_tool_unrepresentable` on `openai-compat` and `builtin_tool_unrepresentable` on `bedrock-converse`.
+    `non_custom_tool_unrepresentable` on `openai-compat` and `builtin_tool_unrepresentable` on `bedrock-converse`,
+    and for a choice in the freeform form `tool_choice_shape_unrepresentable` on both, unless that choice names a
+    function that is sent.
     `openai-responses` keeps `unknown_member_withheld`.
-  - A capability restriction on `custom` or `forced_tool_choice` no longer applies to a target that leaves out the
-    freeform tool, or the choice along with it, when no other target in the chain would send it. If another target
-    would, and is not itself restricted, the restriction applies and the request goes there.
-  - A reply to a request sent without the freeform tool, without a choice naming it, or without a demand for a call
-    that was left out because no tool was left to call, no longer changes what routectl has learned about them. Such a
-    request does not use up the re-check of an expired refusal either.
-- **A Responses client's `tool_choice` naming a freeform tool reaches the OpenAI API and ChatGPT as written.** It used
-  to be sent as a function choice. Bedrock Mantle, which is not sent the tool, is no longer sent the choice. It also
-  drops a choice typed `custom` that names another tool.
+  - A capability restriction on `custom` no longer applies to a target that leaves out the freeform tool, unless it
+    is sent another tool typed `custom`. One on `forced_tool_choice` no longer applies to a target that leaves out a
+    freeform tool and with it a choice that names the tool, or that demands some call (`required`,
+    `{"type": "any"}`) when no tool is left. Both still apply when another target in the chain would send the tool or
+    the choice and is not itself restricted: the request then moves on to the next target in the chain, which may
+    leave the tool out too.
+  - A reply to a request sent without the freeform tool, or any other tool typed `custom`, no longer changes what
+    routectl has learned about `custom`. Nor does one to a request whose body forces no call, with or without a
+    freeform tool, change what it has learned about `forced_tool_choice`: a success does not clear a refusal, and a
+    rejection does not renew one.
+- **A Responses client's `{"type": "custom", "name": ...}` `tool_choice` reaches the OpenAI API and ChatGPT as
+  written.** It used to be sent as a function choice. Bedrock Mantle, which is not sent freeform tools, is no longer
+  sent a choice naming one, nor a choice typed `custom` that names no tool it is sent.
 - **A request whose history holds a Chat freeform tool call is refused by every provider kind but
   `openai-compat`.** A past `{"type": "custom", "custom": {"name": ..., "input": ...}}` call used to reach the other
   kinds without its name and input, or not at all, when the request did not declare the tool; a request that did got

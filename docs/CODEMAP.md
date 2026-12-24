@@ -790,9 +790,10 @@ license.
   loss they count as `reasoning_controls_unrepresentable` (a summary shipped
   as `thinking.display = "summarized"` is not a loss)
 - `src/withheld_capability.rs` -- `report_withheld` / `ShippedControls`:
-  each egress records on the attempt's translation report the thinking and
-  structured-output controls the request asked for that its finished body
-  went out without, so the router reads no evidence about them from the reply;
+  each egress records on the attempt's translation report the thinking,
+  structured-output and forced-choice controls the request asked for that its
+  finished body went out without, so the router reads no evidence about them
+  from the reply;
   `egress_carries_tool` answers, before a body exists, whether an egress's
   body carries a given tool, by that egress's own `carries_tool`, and
   `egress_withholds_choice` whether it leaves out the `tool_choice`, by its
@@ -3974,10 +3975,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `feature_filter.rs`: a hosted web search restriction applies to a target
   that is sent the tool or when the client requires search, over real egresses
   on mock upstreams; also re-probe claims and what a rejection teaches
+- `src/router/forced_choice_evidence_tests.rs` -- `#[path]` sidecar: a reply
+  clears (every provider kind, whole and streamed) or renews (the kinds whose
+  refusal routectl recognizes) a learned `forced_tool_choice` refusal only when
+  the body forced a call in its own format
 - `src/router/freeform_routing_tests.rs` -- `#[path]` sidecar: a restriction on
-  freeform tools or forced choices yields the turn to a target that sends them,
-  is set aside when none does, and neither teaches nor clears on what was not
-  sent
+  freeform tools or forced choices moves the turn on to the next target when
+  one in the chain sends them, is set aside when none does, and neither teaches
+  nor clears on what was not sent
 - `src/router/capability_precedence_walk_tests.rs` -- one row per precedence
   tier driving `filter_chain_by_features` and asserting the walk's routing,
   strip and re-probe outcome equals the seam `Resolution` for inputs gathered
@@ -4518,8 +4523,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   from the client's `req`, `DetectorContext` from the `sent` request, and
   `UntranslatedCapabilities` folding both the tool reasons and the egress's
   withheld controls (`take_withheld_capabilities`) out of detection, and
-  (`of_attempt`) each hosted web search, freeform tool and forced choice key
-  by whether the body carried it;
+  (`of_attempt`) each hosted web search and freeform tool key by whether the
+  body carried it;
   `Router::observe_response_evidence(scope, resp, EvidencePolicy { admit_suspect
   }, events) -> bool` reads a response against it (`false` when this
   Router's config refuses the scope). `CapabilityObserveEvent` (the additive

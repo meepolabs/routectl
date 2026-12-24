@@ -1885,8 +1885,10 @@ Responses lane removes. From any other client it withholds the carried
 members (see
 [Client extras follow the client's dialect](#client-extras-follow-the-clients-dialect))
 and a Chat freeform tool (`{"type": "custom", "custom": {...}}`). A
-`tool_choice` naming a freeform tool is sent as a Responses client wrote
-it, and withheld wherever the tool is.
+Responses client's `{"type": "custom", "name": ...}` `tool_choice` is
+sent as written; with another `type` it goes out as a function choice,
+and a bare tool name is not sent. Wherever a freeform tool is withheld,
+so is a `tool_choice` naming it.
 
 A client's `client_metadata` object (Codex sends its installation id
 there) is withheld on this lane. Only the operator's own `client_metadata`
@@ -2176,13 +2178,20 @@ keys as `computer_use`, while `computer_toolset_*` keeps its own
 features: <keys>`.
 
 An OpenAI Responses client's freeform tool (`type: "custom"`) keys as
-`custom`, and a forced `tool_choice` as `forced_tool_choice`. A target
-whose format has no form for the freeform tool is sent neither the tool
-nor a choice that needs it. If another target in the chain would send it
-and is not itself restricted on that key, a restriction on the first
-target applies as usual, so the request goes to the one that can honor
-it. If no other target would, the restriction is set aside and the
-request runs without the tool or the choice.
+`custom`, unless it is declared directly in an `additional_tools` input
+item, which gives it no key. A forced `tool_choice` keys as
+`forced_tool_choice`, except one typed `custom`: to move such a request,
+restrict `custom`. A target whose format has no form for the freeform
+tool is sent neither the tool nor a choice that needs it. If another
+target in the chain would send it and is not itself restricted on that
+key, a restriction on the first target applies as usual, and the request
+moves on to the next target in the chain. That one may leave the tool out
+too, so list a target that takes it next. If no other target would send
+it, the restriction is set aside and the request runs without the tool or
+the choice. A restriction on `custom` stays in force for a target that is
+sent another tool typed `custom` (one with an `input_schema`), and one on
+`forced_tool_choice` for the choices named
+[below](#capabilityoverrides-is-the-durable-decision-surface).
 
 A hosted web search tool counts per target, and only when that target
 would be sent one or the client requires search. An OpenAI Responses
@@ -4537,11 +4546,17 @@ force_supported = [
 Besides the tool-type and well-known keys, the request side derives
 `forced_tool_choice` whenever `tool_choice` forces a tool call (Anthropic
 `any` / a named `tool`, OpenAI `required` / a named `function`, Converse
-`any` / a named `tool`; never `auto` or `none`). Listing it under
-`unsupported` routes forced requests away from that target before dispatch
-while leaving every other request on it. The key always routes away and is
-never stripped: routectl does not remove a forced `tool_choice` to make a
-target accept the request.
+`any` / a named `tool`; never `auto` or `none`, nor a choice typed
+`custom`). Listing it under `unsupported` routes forced requests away from
+that target before dispatch while leaving every other request on it. The
+key routes away and is never stripped: routectl does not remove a forced
+`tool_choice` to make a target accept the request. One exception is a
+target that leaves out a freeform tool its format has no form for. It
+still serves the request, without the choice, when the choice names that
+tool, or demands some call (`required`, `{"type": "any"}`) and no tool is
+left, and no other usable target in the chain would send the choice. A
+bare `"any"`, or a choice naming a tool the client did not declare, stays
+restricted.
 
 ### Dropping ONE learned observation (`routectl capability purge`)
 
