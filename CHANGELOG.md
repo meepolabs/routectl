@@ -287,6 +287,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   refusal or `unsupported = ["web_search"]` still moved such a provider to the end of the chain or refused the
   request. Each provider is now judged by what it would be sent. The restriction still applies when a search
   tool is sent, or when `tool_choice` requires web search.
+- **An unusable reply from an Anthropic or Bedrock provider is now an HTTP 502.** When a provider answered with
+  a success status but the body was not valid JSON, or the connection closed before the whole body arrived,
+  the client got the error message under HTTP 200. Whole replies and token counts now fail with 502 and the
+  message `upstream response could not be processed`, as OpenAI-compatible providers already did. The request
+  is not sent to a fallback, as before. A Gemini Cloud Code sign-up step answered with a success status other
+  than 200 is also a 502 now.
 - **NVIDIA NIM's reason for refusing a request reaches the client.** NIM answers some requests with a flat body,
   `{"code": 400, "message": "...", "type": "..."}`, and the client used to read only `upstream error (HTTP 400)`.
   On an OpenAI-compatible provider the message now follows, in whole replies and in streams, with the same

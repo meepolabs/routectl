@@ -353,7 +353,7 @@ impl Provider for AnthropicApiProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::upstream(&self.cfg.id, status, e.to_string()))?;
+                .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,
@@ -364,7 +364,7 @@ impl Provider for AnthropicApiProvider {
         }
         let body_bytes = crate::wire_declare::deposit_response(&req, body_bytes);
         let raw_body: Value =
-            crate::upstream_error::map_success_body(&self.cfg.id, status, &body_bytes, hit_cap)?;
+            crate::upstream_error::map_success_body(&self.cfg.id, &body_bytes, hit_cap)?;
         // Trace upstream success body pre-normalize.
         trace_upstream_success_body(PROVIDER_KIND, &self.cfg.id, &raw_body);
         // Clone the raw body before normalize consumes it. Only pay the
@@ -879,7 +879,7 @@ impl Provider for AnthropicApiProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::upstream(&self.cfg.id, status, e.to_string()))?;
+                .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,
@@ -889,7 +889,7 @@ impl Provider for AnthropicApiProvider {
             );
         }
         let raw_body: Value =
-            crate::upstream_error::map_success_body(&self.cfg.id, status, &body_bytes, hit_cap)?;
+            crate::upstream_error::map_success_body(&self.cfg.id, &body_bytes, hit_cap)?;
         trace_upstream_success_body(PROVIDER_KIND, &self.cfg.id, &raw_body);
         let token_count: TokenCount = serde_json::from_value(raw_body).map_err(|e| {
             Error::normalize_response(&self.cfg.id, format!("count_tokens response parse: {e}"))

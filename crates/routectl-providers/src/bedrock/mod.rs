@@ -398,7 +398,7 @@ impl BedrockProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::upstream(&self.cfg.id, status, e.to_string()))?;
+                .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,
@@ -409,7 +409,7 @@ impl BedrockProvider {
         }
         let body_bytes = crate::wire_declare::deposit_response(req, body_bytes);
         let raw_body: Value =
-            crate::upstream_error::map_success_body(&self.cfg.id, status, &body_bytes, hit_cap)?;
+            crate::upstream_error::map_success_body(&self.cfg.id, &body_bytes, hit_cap)?;
         // Trace upstream success body pre-normalize. Distinct
         // provider_kind per shape so operators can grep
         // `provider_kind=bedrock-invoke` vs `bedrock-converse`.
@@ -560,7 +560,7 @@ impl BedrockProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::upstream(&self.cfg.id, status, e.to_string()))?;
+                .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,
@@ -570,7 +570,7 @@ impl BedrockProvider {
             );
         }
         let raw_body: Value =
-            crate::upstream_error::map_success_body(&self.cfg.id, status, &body_bytes, hit_cap)?;
+            crate::upstream_error::map_success_body(&self.cfg.id, &body_bytes, hit_cap)?;
         routectl_core::trace_upstream_success_body(
             self.cfg.api_shape.provider_kind_str(),
             &self.cfg.id,

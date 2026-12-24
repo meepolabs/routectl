@@ -283,6 +283,10 @@ mod responses_store_daemon_tests;
 mod bedrock_denial_detail_daemon_tests;
 
 #[cfg(test)]
+#[path = "malformed_success_reply_daemon_tests.rs"]
+mod malformed_success_reply_daemon_tests;
+
+#[cfg(test)]
 #[path = "mantle_credential_park_daemon_tests.rs"]
 mod mantle_credential_park_daemon_tests;
 

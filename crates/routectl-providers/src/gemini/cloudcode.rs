@@ -500,7 +500,9 @@ pub async fn load_code_assist(
 /// POST `onboardUser` (polled up to `ONBOARD_MAX_ATTEMPTS`) and return the
 /// resolved project id. On a 200 with `done == true`, reads the id from the
 /// nested `response` object; otherwise sleeps `poll_interval` and retries.
-/// A non-200 is a hard error; exhausting the attempts is a hard error.
+/// A non-200 is a hard error; a 2xx other than 200 is
+/// `Error::NormalizeResponse`, so its status never reaches the client.
+/// Exhausting the attempts is a hard error.
 pub async fn onboard_user(
     client: &Client,
     token: &str,
@@ -532,6 +534,12 @@ pub async fn onboard_user(
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
             return Err(crate::http_client::redirect_not_followed_error(provider_id));
+        }
+        if (201..300).contains(&status) {
+            return Err(Error::normalize_response(
+                provider_id,
+                format!("onboardUser answered HTTP {status}, expected 200"),
+            ));
         }
         let headers = resp.headers().clone();
         let content_length = resp.content_length();
@@ -1268,6 +1276,33 @@ mod tests {
                 .any(|e| e.message == "failed to read upstream error body"),
             "the error-body read failure must emit the shared WARN"
         );
+    }
+
+    #[tokio::test]
+    async fn onboard_user_never_reports_a_success_status_as_the_error_status() {
+        for status in [201, 202, 204, 299] {
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .respond_with(wiremock::ResponseTemplate::new(status))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let result = onboard_user(
+                &Client::new(),
+                "tok",
+                &server.uri(),
+                "free-tier",
+                Duration::from_millis(0),
+                "gemini-cc",
+            )
+            .await;
+
+            match result.expect_err("only a 200 completes onboarding") {
+                Error::NormalizeResponse(provider, _) => assert_eq!(provider, "gemini-cc"),
+                other => panic!("HTTP {status}: expected Error::NormalizeResponse, got {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]

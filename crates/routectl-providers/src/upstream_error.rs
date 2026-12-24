@@ -88,11 +88,13 @@ pub fn lift_nested_status_tokens(v: &Value) -> (Option<String>, Option<String>) 
 /// response, an invalid upstream protocol result: it maps to a 502
 /// `Error::upstream`, which classifies as a ServerError (debits the
 /// breaker, retries/fallbacks) like any other upstream protocol failure.
-/// Otherwise the buffered bytes are parsed once.
+///
+/// Otherwise the buffered bytes are parsed once. A body that is not JSON is
+/// `Error::NormalizeResponse`: the client gets a 502, and the request is
+/// neither retried nor sent to a fallback.
 #[cfg(feature = "anthropic-api")]
 pub fn map_success_body(
     provider_id: &str,
-    status: u16,
     bytes: &[u8],
     hit_cap: bool,
 ) -> routectl_core::Result<Value> {
@@ -103,7 +105,7 @@ pub fn map_success_body(
             crate::http_client::body_cap_exceeded_message(),
         ));
     }
-    serde_json::from_slice(bytes).map_err(|e| Error::upstream(provider_id, status, e.to_string()))
+    serde_json::from_slice(bytes).map_err(|e| Error::normalize_response(provider_id, e.to_string()))
 }
 
 /// The error shape a credential row is recorded in: which status, which

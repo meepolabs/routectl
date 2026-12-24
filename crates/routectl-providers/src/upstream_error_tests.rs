@@ -213,7 +213,7 @@ mod success_body {
 
     #[test]
     fn over_cap_maps_to_502_with_the_fixed_message() {
-        let err = map_success_body("prov", 200, b"partial-json", true)
+        let err = map_success_body("prov", b"partial-json", true)
             .expect_err("a capped 2xx body must be an error");
 
         match err {
@@ -233,7 +233,7 @@ mod success_body {
 
     #[test]
     fn under_cap_parses_json() {
-        let value = map_success_body("prov", 200, br#"{"ok":true,"n":7}"#, false)
+        let value = map_success_body("prov", br#"{"ok":true,"n":7}"#, false)
             .expect("valid json must parse");
 
         assert_eq!(value["ok"], serde_json::json!(true));
@@ -241,13 +241,13 @@ mod success_body {
     }
 
     #[test]
-    fn under_cap_invalid_json_keeps_the_success_status() {
+    fn under_cap_invalid_json_is_a_response_normalization_error() {
         let err =
-            map_success_body("prov", 200, b"not json", false).expect_err("invalid json must error");
+            map_success_body("prov", b"not json", false).expect_err("invalid json must error");
 
         match err {
-            Error::Upstream { status, .. } => assert_eq!(status, 200),
-            other => panic!("expected Error::Upstream, got {other:?}"),
+            Error::NormalizeResponse(provider, _) => assert_eq!(provider, "prov"),
+            other => panic!("expected Error::NormalizeResponse, got {other:?}"),
         }
     }
 }

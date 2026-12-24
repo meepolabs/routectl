@@ -478,10 +478,10 @@ async fn a_provider_complete_failure_reports_its_class_only() {
     );
 }
 
-/// An upstream body that is not JSON at all fails inside the egress with
-/// the response status; the line carries the class and that status.
+/// An upstream body that is not JSON at all is a response the egress cannot
+/// normalize; the line carries the class alone.
 #[tokio::test]
-async fn a_non_json_upstream_body_reports_the_upstream_class_and_status() {
+async fn a_non_json_upstream_body_reports_its_class_only() {
     let tmp = tempdir().unwrap();
     plant(
         tmp.path(),
@@ -501,7 +501,7 @@ async fn a_non_json_upstream_body_reports_the_upstream_class_and_status() {
 
     assert_eq!(
         only_failure(&outcome),
-        "fixture `<fixture #1 len=1>`: provider.complete failed: upstream(status=200)"
+        "fixture `<fixture #1 len=1>`: provider.complete failed: normalize-response"
     );
 }
 
