@@ -98,16 +98,16 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("bedrock/invoke.rs", 9),
     ("gemini/cloudcode.rs", 2),
     ("gemini/mod.rs", 1),
-    ("gemini/request.rs", 26),
+    ("gemini/request.rs", 27),
     ("gemini/schema.rs", 7),
     ("openai_compat/request.rs", 19),
     ("openai_compat/wire_lift/content.rs", 9),
     ("openai_compat/wire_lift/response_format.rs", 4),
     ("openai_compat/wire_lift/thinking.rs", 3),
-    ("openai_compat/wire_lift/tool_choice.rs", 5),
+    ("openai_compat/wire_lift/tool_choice.rs", 6),
     ("openai_compat/wire_lift/tool_result.rs", 14),
     ("openai_compat/wire_lift/tool_use.rs", 2),
-    ("openai_compat/wire_lift/tools.rs", 1),
+    ("openai_compat/wire_lift/tools.rs", 2),
     ("openai_responses/document.rs", 3),
     ("openai_responses/extras.rs", 8),
     ("openai_responses/item_members.rs", 1),
@@ -118,14 +118,14 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("openai_responses/response.rs", 1),
     ("openai_responses/sse.rs", 3),
     ("openai_responses/system.rs", 4),
-    ("openai_responses/tools.rs", 6),
+    ("openai_responses/tools.rs", 7),
 ];
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 140;
+const EXPECTED_LANE_MARKERS: usize = 143;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 30;
-const EXPECTED_STRUCTURAL_MARKERS: usize = 54;
+const EXPECTED_STRUCTURAL_MARKERS: usize = 55;
 
 /// The `fidelity-risk` register: a same-dialect-reachable candidate, which is
 /// a worse defect to be FILED rather than an accepted drop. Pinned by CONTENT

@@ -909,7 +909,7 @@ fn top_level_namespace_body() -> Value {
 }
 
 #[tokio::test]
-async fn namespaced_tools_reach_an_anthropic_upstream_under_their_bare_names() {
+async fn namespaced_functions_reach_an_anthropic_upstream_under_their_bare_names() {
     // Arrange
     let upstream = MockServer::start().await;
     Mock::given(method("POST"))
@@ -952,10 +952,11 @@ async fn namespaced_tools_reach_an_anthropic_upstream_under_their_bare_names() {
         .collect();
     assert_eq!(
         names,
-        ["exec", "alpha_wait", "beta_read", "beta_list"],
+        ["alpha_wait", "beta_read", "beta_list"],
         "{upstream_body}"
     );
     let rendered = upstream_body.to_string();
+    assert!(!rendered.contains("exec"), "the freeform tool: {rendered}");
     assert!(!rendered.contains(r#""namespace""#), "{rendered}");
     assert!(!rendered.contains("ns_alpha"), "{rendered}");
     assert!(!rendered.contains("ns_beta"), "{rendered}");

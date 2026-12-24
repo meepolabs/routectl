@@ -21,11 +21,11 @@
 //!   the Responses freeform `custom` tool, the OpenAI Chat freeform tool
 //!   (`{type: "custom", custom: {name, ...}}`), and future shapes, kept
 //!   verbatim. The Anthropic and Bedrock-Invoke egresses re-emit this Value
-//!   as-is; OpenAI-compat egress drops with a `tracing::warn!`. The Chat
-//!   freeform tool ([`is_chat_freeform_tool`]) differs: the OpenAI-compat
-//!   egress sends a Chat client's or library caller's, the OpenAI Responses
-//!   egress sends a Responses client's (except to Bedrock Mantle), and it is
-//!   left out everywhere else.
+//!   as-is; OpenAI-compat egress drops with a `tracing::warn!`. A
+//!   freeform tool ([`is_freeform_tool`]) differs: the OpenAI-compat egress
+//!   sends the nested form a Chat client or library caller declared, the
+//!   OpenAI Responses egress sends a Responses client's (except to Bedrock
+//!   Mantle), and it is left out everywhere else ([`FreeformLoss`]).
 //!
 //! Discrimination on the wire: the `type` field decides. Absent or
 //! `"custom"` -> `Custom`, except that a Chat freeform tool -> `Other`.
@@ -37,11 +37,10 @@
 //! top-level `name`) is lifted into `Custom` rather than failing on the
 //! missing `name`.
 
-use std::borrow::Cow;
-
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
+use crate::ChatRequest;
 use crate::cache_control::CacheControl;
 use crate::member_slots::take_members_outside;
 
@@ -62,7 +61,7 @@ pub enum ToolDef {
     /// function.
     /// Preserved verbatim through Anthropic / Bedrock-Invoke egresses
     /// (except the OpenAI Responses hosted-MCP and hosted web search
-    /// tools and the Chat freeform tool, which they withhold);
+    /// tools and a freeform tool, which they withhold);
     /// OpenAI-compat egresses drop with a warn, except the Chat freeform
     /// tool of a request in their own dialect.
     Other(Value),
@@ -303,15 +302,15 @@ pub fn responses_namespace_members(v: &Value) -> Option<(&str, impl Iterator<Ite
 
 /// Whether `v` is an OpenAI Chat freeform tool: `type` is `"custom"`,
 /// `custom` is an object with a string `name`, and there is no top-level
-/// `name`, which an Anthropic custom tool and the flat Responses freeform
-/// tool both carry. A Chat `tool_choice` naming such a tool has the same
+/// `name` (a null one counts as none), which an Anthropic custom tool and the
+/// flat Responses freeform tool both carry. A Chat `tool_choice` naming such a tool has the same
 /// shape.
 pub fn is_chat_freeform_tool(v: &Value) -> bool {
     let Some(obj) = v.as_object() else {
         return false;
     };
     obj.get("type").and_then(Value::as_str) == Some("custom")
-        && !obj.contains_key("name")
+        && obj.get("name").is_none_or(Value::is_null)
         && obj
             .get("custom")
             .and_then(Value::as_object)
@@ -319,35 +318,194 @@ pub fn is_chat_freeform_tool(v: &Value) -> bool {
             .is_some_and(Value::is_string)
 }
 
-/// `req.tool_choice` as an egress that withholds Chat freeform tools reads
-/// it: a choice naming one, as a bare string or in an object that is untyped
-/// or typed `function`, `tool` or `custom`, becomes the Chat freeform choice,
-/// so it is withheld with the tool. A bare mode word (`auto`, `required`,
-/// `none`), a choice of any other `type`, and a name another declared tool
-/// also carries are left as written.
-pub fn freeform_choice(req: &crate::ChatRequest) -> Option<Cow<'_, Value>> {
-    let choice = req.tool_choice.as_ref()?;
-    let tools = req.tools.as_deref().unwrap_or_default();
-    let is_name_of = |name: &str, freeform: bool| {
-        tools.iter().any(|tool| match tool {
-            ToolDef::Custom(c) => !freeform && c.name == name,
-            ToolDef::Other(v) => {
-                let at = if freeform { "/custom/name" } else { "/name" };
-                is_chat_freeform_tool(v) == freeform
-                    && v.pointer(at).and_then(Value::as_str) == Some(name)
-            }
-        })
+/// Whether `v`, a [`ToolDef::Other`] value, is a freeform tool: one whose
+/// input is free text, in the nested Chat form ([`is_chat_freeform_tool`]) or
+/// the flat Responses one (`{type: "custom", name, format?}`). A `custom`
+/// tool that declares a JSON Schema and no `format` is a function instead.
+pub fn is_freeform_tool(v: &Value) -> bool {
+    let has = |member: &str| v.get(member).is_some_and(|m| !m.is_null());
+    is_chat_freeform_tool(v)
+        || (v.get("type").and_then(Value::as_str) == Some("custom")
+            && (has("format") || !(has("input_schema") || has("inputSchema"))))
+}
+
+/// The name a freeform tool declares; `None` for any other tool.
+pub fn freeform_tool_name(v: &Value) -> Option<&str> {
+    let at = if is_chat_freeform_tool(v) {
+        "/custom/name"
+    } else {
+        "/name"
+    };
+    is_freeform_tool(v)
+        .then(|| v.pointer(at).and_then(Value::as_str))
+        .flatten()
+}
+
+/// Whether `declared`, a [`ToolDef::Other`] value, is a freeform tool or a
+/// namespace container that holds one. An egress whose format has none leaves
+/// out either whole.
+pub fn holds_freeform_tool(declared: &Value) -> bool {
+    holds_freeform(declared, &|_| true)
+}
+
+/// Whether `declared`, a tool or a namespace container at any depth, is or
+/// holds a freeform tool `matches` accepts.
+pub fn holds_freeform(declared: &Value, matches: &impl Fn(&Value) -> bool) -> bool {
+    if declared.get("type").and_then(Value::as_str) == Some(RESPONSES_NAMESPACE_TYPE) {
+        let members = declared.get("tools").and_then(Value::as_array);
+        return members
+            .into_iter()
+            .flatten()
+            .any(|member| holds_freeform(member, matches));
+    }
+    is_freeform_tool(declared) && matches(declared)
+}
+
+/// The declarations a Responses client made outside `req.tools`: those in an
+/// `additional_tools` input item, and the top-level namespace containers,
+/// whose members are not all in `req.tools`.
+fn declared_outside_tools(req: &ChatRequest) -> impl Iterator<Item = &Value> {
+    let internal = &req.routectl_internal;
+    let inline = internal
+        .responses_input_passthrough
+        .iter()
+        .filter(|p| p.item.get("type").and_then(Value::as_str) == Some("additional_tools"))
+        .filter_map(|p| p.item.get("tools").and_then(Value::as_array))
+        .flatten();
+    let containers = internal.responses_namespaces.containers.iter();
+    inline.chain(containers.map(|container| &container.raw))
+}
+
+/// Whether `req` declares a freeform tool that `matches` accepts and the body
+/// leaves out. `carries` is the egress's own rule for a tool in `req.tools`;
+/// what a client declared elsewhere counts as left out.
+fn leaves_out_freeform(
+    req: &ChatRequest,
+    carries: &impl Fn(&ToolDef) -> bool,
+    matches: &impl Fn(&Value) -> bool,
+) -> bool {
+    req.tools
+        .iter()
+        .flatten()
+        .any(|td| matches!(td, ToolDef::Other(v) if holds_freeform(v, matches)) && !carries(td))
+        || declared_outside_tools(req).any(|declared| holds_freeform(declared, matches))
+}
+
+/// Whether the client declared any tool, in `req.tools` or beside it.
+pub fn declares_tools(req: &ChatRequest) -> bool {
+    req.tools.as_deref().is_some_and(|tools| !tools.is_empty())
+        || declared_outside_tools(req).next().is_some()
+}
+
+/// Whether `choice` forbids every tool call: `"none"`, or an object of that
+/// `type`.
+pub fn choice_forbids_calls(choice: Option<&Value>) -> bool {
+    choice.is_some_and(|c| c == "none" || c.get("type").is_some_and(|kind| kind == "none"))
+}
+
+/// Whether `choice` demands some tool call, whichever tool: OpenAI's
+/// `"required"`, Anthropic's `{type: "any"}` or Converse's `{any: {}}`.
+pub fn demands_some_call(choice: &Value) -> bool {
+    match choice.get("type").and_then(Value::as_str) {
+        Some(kind) => matches!(kind, "any" | "required"),
+        None => choice == "required" || choice.get("any").is_some(),
+    }
+}
+
+/// Whether `req.tool_choice` demands some tool call, whichever tool, of a body
+/// with no tool to call; `carries` says which of `req.tools` it holds.
+pub fn demands_a_call_without_tools(req: &ChatRequest, carries: impl Fn(&ToolDef) -> bool) -> bool {
+    req.tool_choice.as_ref().is_some_and(demands_some_call)
+        && !req.tools.iter().flatten().any(carries)
+}
+
+/// Whether `req.tool_choice` names a freeform tool the body leaves out, so
+/// the choice is left out with it; `carries` as in [`FreeformLoss::of`].
+///
+/// It does as a bare string, or in an object of any `type` that is not a mode
+/// or another kind of selector. A name the body still has a tool for keeps
+/// the choice, except in one typed `custom`: that form means a freeform tool,
+/// so it is left out unless it names only tools that are sent.
+pub fn choice_names_left_out_freeform(
+    req: &ChatRequest,
+    carries: impl Fn(&ToolDef) -> bool,
+) -> bool {
+    let Some(choice) = req.tool_choice.as_ref() else {
+        return false;
     };
     let kind = choice.get("type").and_then(Value::as_str);
-    let withheld = ["", "/function/name", "/custom/name", "/tool/name", "/name"]
+    if matches!(
+        kind,
+        Some("auto" | "any" | "required" | "none" | "allowed_tools" | "mcp")
+    ) {
+        return false;
+    }
+    let named: Vec<&str> = ["", "/function/name", "/custom/name", "/tool/name", "/name"]
         .iter()
         .filter_map(|at| choice.pointer(at).and_then(Value::as_str))
-        .filter(|_| matches!(kind, None | Some("function" | "tool" | "custom")))
         .filter(|name| !choice.is_string() || !matches!(*name, "auto" | "required" | "none"))
-        .find(|name| is_name_of(name, true) && !is_name_of(name, false));
-    Some(withheld.map_or(Cow::Borrowed(choice), |name| {
-        Cow::Owned(json!({"type": "custom", "custom": {"name": name}}))
-    }))
+        .collect();
+    let is_named = |name: Option<&str>| name.is_some_and(|name| named.contains(&name));
+    let names_left_out = leaves_out_freeform(req, &carries, &|v| is_named(freeform_tool_name(v)));
+    let names_another = req.tools.iter().flatten().any(|td| match td {
+        ToolDef::Custom(c) => is_named(Some(&c.name)),
+        ToolDef::Other(v) => {
+            let name = freeform_tool_name(v).or_else(|| v.get("name").and_then(Value::as_str));
+            is_named(name) && carries(td)
+        }
+    });
+    if kind == Some("custom") {
+        names_left_out || !names_another
+    } else {
+        names_left_out && !names_another
+    }
+}
+
+/// What an egress whose format has no form for a freeform tool leaves out of
+/// a request. Holds no caller value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FreeformLoss {
+    /// A declared tool, wherever the client declared it.
+    pub tools: bool,
+    /// A `tool_choice` naming one.
+    pub tool_choice: bool,
+    /// A Responses client's past `custom_tool_call` or its result.
+    pub past_items: bool,
+}
+
+impl FreeformLoss {
+    /// The loss in `req` for an egress that sends the tools `carries` accepts.
+    /// With `offers_tools` false the body has no tools because the client
+    /// forbade calls, so only past items are lost.
+    pub fn of(req: &ChatRequest, offers_tools: bool, carries: impl Fn(&ToolDef) -> bool) -> Self {
+        let past = &req.routectl_internal.responses_input_passthrough;
+        Self {
+            tools: offers_tools && leaves_out_freeform(req, &carries, &|_| true),
+            tool_choice: offers_tools && choice_names_left_out_freeform(req, &carries),
+            past_items: past.iter().any(|p| {
+                matches!(
+                    p.item.get("type").and_then(Value::as_str),
+                    Some("custom_tool_call" | "custom_tool_call_output")
+                )
+            }),
+        }
+    }
+
+    /// The loss to log and count: none for a background probe, routectl's own
+    /// traffic.
+    #[must_use]
+    pub fn reported(self, req: &ChatRequest) -> Self {
+        if req.routectl_internal.background_probe {
+            Self::default()
+        } else {
+            self
+        }
+    }
+
+    /// Whether anything is lost.
+    pub const fn any(self) -> bool {
+        self.tools || self.tool_choice || self.past_items
+    }
 }
 
 impl ToolDef {
@@ -806,6 +964,48 @@ mod tests {
     }
 
     #[test]
+    fn a_freeform_tool_is_told_from_a_function_and_from_other_kinds() {
+        for (v, want) in [
+            (
+                json!({"type": "custom", "custom": {"name": "f"}}),
+                Some("f"),
+            ),
+            (
+                json!({"type": "custom", "name": null, "custom": {"name": "f"}, "input_schema": {}}),
+                Some("f"),
+            ),
+            (json!({"type": "custom", "name": "f"}), Some("f")),
+            (
+                json!({"type": "custom", "name": "f", "format": {"type": "text"}}),
+                Some("f"),
+            ),
+            (
+                json!({"type": "custom", "name": "f", "format": {}, "input_schema": {}}),
+                Some("f"),
+            ),
+            (
+                json!({"type": "custom", "name": "f", "input_schema": null}),
+                Some("f"),
+            ),
+            (
+                json!({"type": "custom", "name": "f", "input_schema": {}}),
+                None,
+            ),
+            (
+                json!({"type": "custom", "name": "f", "inputSchema": {}}),
+                None,
+            ),
+            (json!({"type": "function", "name": "f"}), None),
+            (json!({"type": "bash_20250124", "name": "f"}), None),
+            (json!({"name": "f"}), None),
+            (json!("custom"), None),
+        ] {
+            assert_eq!(freeform_tool_name(&v), want, "{v}");
+        }
+        assert!(is_freeform_tool(&json!({"type": "custom"})), "nameless");
+    }
+
+    #[test]
     fn malformed_chat_freeform_tools_are_still_refused_for_the_missing_name() {
         for v in [
             json!({"type": "custom"}),
@@ -830,12 +1030,11 @@ mod tests {
     }
 
     #[test]
-    fn a_top_level_name_beside_a_custom_object_keeps_the_custom_arm() {
+    fn a_top_level_name_beside_a_custom_object_keeps_the_custom_arm_and_a_null_one_does_not() {
         // Act
         let c = chat_custom(json!({"type": "custom", "name": "top", "custom": {"name": "inner"}}));
-        let null_name = serde_json::from_value::<ToolDef>(
-            json!({"type": "custom", "name": null, "custom": {"name": "inner"}}),
-        );
+        let unnamed = json!({"type": "custom", "name": null, "custom": {"name": "inner"}});
+        let null_name = serde_json::from_value::<ToolDef>(unnamed.clone()).unwrap();
 
         // Assert
         assert_eq!(c.name, "top");
@@ -843,8 +1042,7 @@ mod tests {
             Value::Object(c.extras),
             json!({"custom": {"name": "inner"}})
         );
-        let err = null_name.unwrap_err();
-        assert!(err.to_string().contains("invalid type: null"), "{err}");
+        assert!(matches!(&null_name, ToolDef::Other(v) if *v == unnamed));
     }
 
     #[test]

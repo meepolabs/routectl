@@ -21,7 +21,10 @@ use routectl_core::{
     cache_control::CacheControl, sanitize_for_log,
 };
 
-use routectl_core::tool_def::freeform_choice;
+use routectl_core::tool_def::{
+    FreeformLoss, choice_forbids_calls, choice_names_left_out_freeform,
+    demands_a_call_without_tools, holds_freeform_tool,
+};
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, forwards_unknowns};
 
 use crate::anthropic_api::request::{HostedToolWithholdTally, translate_builtin_tools};
@@ -76,8 +79,11 @@ pub(super) fn build_tool_config(
     // present, so emitting tools-without-toolChoice would let the
     // model call tools the caller forbade. A `"none"` caller explicitly
     // forbade tools, so the dummy backfill never runs under it.
+    let forbids_tools = choice_forbids_calls(req.tool_choice.as_ref());
+    let freeform = FreeformLoss::of(req, !forbids_tools, |_| false);
+    count_freeform_loss(id, freeform.reported(req));
     // TRANSLATION-DROP: structural -- a "none" tool_choice is the caller forbidding tool use, so omitting toolConfig delivers their instruction rather than losing it
-    if is_tool_choice_none(req.tool_choice.as_ref()) {
+    if forbids_tools {
         return Ok(None);
     }
 
@@ -115,7 +121,8 @@ pub(super) fn build_tool_config(
     // and the population that reaches those returns is precisely the
     // malformed-tool_choice-without-tools case. Counting only the with-tools half
     // made drop_rate() read low for the requests most likely to be broken.
-    let tool_choice = translate_tool_choice(id, freeform_choice(req).as_deref());
+    let choice = req.tool_choice.as_ref().filter(|_| !freeform.tool_choice);
+    let tool_choice = translate_tool_choice(id, choice);
 
     if tools.is_empty() {
         if bag_carries_builtins && offers_bag_tools(req) {
@@ -141,6 +148,19 @@ pub(super) fn build_tool_config(
         return Ok(None);
     }
     Ok(Some(ToolConfig { tools, tool_choice }))
+}
+
+/// Count and log this request's freeform tools, which neither `toolConfig`
+/// nor the field bag has a form for.
+/// TRANSLATION-DROP: lane=bedrock-converse class=freeform_tool_unrepresentable test=a_converse_freeform_withhold_counts_once
+fn count_freeform_loss(id: &str, loss: FreeformLoss) {
+    crate::withheld_capability::warn_freeform_loss(id, loss);
+    if loss.any() {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "freeform_tool_unrepresentable",
+        );
+    }
 }
 
 fn offers_bag_tools(req: &ChatRequest) -> bool {
@@ -223,25 +243,13 @@ fn dummy_tool_config() -> ToolConfig {
     }
 }
 
-/// True when the caller's tool_choice means "do not call tools" --
-/// either bare-string `"none"` (OpenAI) or the Anthropic-object form
-/// `{"type":"none"}`. Both shapes must suppress the entire toolConfig
-/// because Converse has no native "none" mode and ships its own
-/// auto-default when `toolChoice` is missing but `tools` is present.
-fn is_tool_choice_none(tc: Option<&Value>) -> bool {
-    match tc {
-        Some(Value::String(s)) => s == "none",
-        Some(Value::Object(map)) => map.get("type").and_then(|v| v.as_str()) == Some("none"),
-        _ => false,
-    }
-}
-
 /// Append a translated tool spec, then optionally a sibling
 /// `{cachePoint}` block. Per AWS docs, `toolConfig.tools` is a union of
 /// `{toolSpec}` and `{cachePoint}` entries -- emitting two adjacent
 /// items is the wire-correct way to mark a cached tool.
 ///
-/// A `ToolDef::Other` appends nothing: it rides the field bag when
+/// A `ToolDef::Other` appends nothing: a freeform tool is counted by
+/// [`count_freeform_loss`], and any other rides the field bag when
 /// `bag_carries_builtins`, and is otherwise discarded with
 /// `builtin_dropped` set, so the caller can bump the drop counter once for
 /// the whole request rather than once per dropped tool. The dropped tool's
@@ -262,11 +270,11 @@ fn append_tool_with_cache_point(
             }
             return;
         }
-        ToolDef::Other(_) if bag_carries_builtins => return,
+        ToolDef::Other(v) if bag_carries_builtins || holds_freeform_tool(v) => return,
         ToolDef::Other(v) => v,
     };
-    // A tool kind another ingress dialect defines (a Responses freeform,
-    // shell or file-search tool, ...) or one a non-Claude model would be
+    // A tool kind another ingress dialect defines (a Responses shell or
+    // file-search tool, ...) or one a non-Claude model would be
     // handed: Converse's `toolConfig.tools` union models only `{toolSpec}`
     // and `{cachePoint}`, and the field bag reaches the model as Anthropic
     // body fields, where only Anthropic's own tool kinds are measured to be
@@ -298,7 +306,7 @@ fn model_carries_builtins(model_id: &str, req: &ChatRequest) -> bool {
 /// Whether the Converse body for `req` on `model_id` carries `td`, in
 /// `toolConfig` or in the field bag.
 pub fn carries_tool(model_id: &str, req: &ChatRequest, td: &ToolDef) -> bool {
-    if is_tool_choice_none(req.tool_choice.as_ref()) {
+    if choice_forbids_calls(req.tool_choice.as_ref()) {
         return false;
     }
     match td {
@@ -310,6 +318,14 @@ pub fn carries_tool(model_id: &str, req: &ChatRequest, td: &ToolDef) -> bool {
     }
 }
 
+/// Whether the Converse body leaves out `req.tool_choice` because it names a
+/// freeform tool, or demands a call and no tool ships in `toolConfig`, the
+/// only place a choice can go.
+pub fn withholds_choice(model_id: &str, req: &ChatRequest) -> bool {
+    choice_names_left_out_freeform(req, |td| carries_tool(model_id, req, td))
+        || demands_a_call_without_tools(req, |td| matches!(td, ToolDef::Custom(_)))
+}
+
 /// Put the request's Anthropic-defined tools (`bash`, `memory`, the text
 /// editor, server tools, ...) in the field bag's `tools`, each exactly as
 /// the Anthropic egress writes it. Converse's `toolConfig.tools` union has
@@ -319,15 +335,14 @@ pub fn carries_tool(model_id: &str, req: &ChatRequest, td: &ToolDef) -> bool {
 ///
 /// Only when [`bag_carries_builtins`]; otherwise [`build_tool_config`]
 /// drops them. A `"none"` tool_choice ships no tools here either, as it
-/// ships no `toolConfig`. The Responses hosted tools and the Chat freeform
-/// tool are withheld as on the
+/// ships no `toolConfig`. The Responses hosted tools are withheld as on the
 /// Anthropic-shaped bodies and counted on this lane.
 pub(super) fn insert_builtin_tools(
     cfg: &BedrockConfig,
     req: &ChatRequest,
     bag: &mut Map<String, Value>,
 ) {
-    if !bag_carries_builtins(cfg, req) || is_tool_choice_none(req.tool_choice.as_ref()) {
+    if !bag_carries_builtins(cfg, req) || choice_forbids_calls(req.tool_choice.as_ref()) {
         return;
     }
     let id = cfg.id.as_str();
@@ -356,11 +371,10 @@ pub(super) fn insert_builtin_tools(
 /// The field-bag key the Anthropic-defined tools ride under.
 pub(super) const BAG_TOOLS_KEY: &str = "tools";
 
-/// Count and report this request's withheld hosted and Chat freeform tools on this
-/// lane, once per request per kind. A background probe records nothing.
+/// Count and report this request's withheld hosted tools on this lane, once
+/// per request per kind. A background probe records nothing.
 /// TRANSLATION-DROP: lane=bedrock-converse class=hosted_web_search_unrepresentable test=a_converse_hosted_web_search_withhold_counts_once_on_its_own_lane
 /// TRANSLATION-DROP: policy-action class=hosted_mcp_tool_withheld test=a_converse_hosted_mcp_withhold_counts_one_policy_action
-/// TRANSLATION-DROP: lane=bedrock-converse class=chat_freeform_tool_unrepresentable test=a_converse_freeform_withhold_counts_once
 fn flush_hosted_tool_withholds(req: &ChatRequest, hosted: &HostedToolWithholdTally) {
     if req.routectl_internal.background_probe {
         return;
@@ -371,12 +385,6 @@ fn flush_hosted_tool_withholds(req: &ChatRequest, hosted: &HostedToolWithholdTal
             "hosted_web_search_unrepresentable",
         );
         crate::anthropic_api::request::report_hosted_web_search_withheld(hosted, req);
-    }
-    if hosted.chat_freeform_withheld() {
-        crate::translation_drop_metrics::record_translation_drop(
-            super::LANE,
-            "chat_freeform_tool_unrepresentable",
-        );
     }
     if hosted.mcp_withheld() {
         crate::translation_drop_metrics::record_translation_policy_action(
@@ -597,7 +605,12 @@ fn translate_tool_choice_object(
     map: &serde_json::Map<String, Value>,
     tally: &mut ToolChoiceDropTally,
 ) -> Option<ConverseToolChoice> {
-    // Converse-shape passthrough first: {"auto":{}} | {"any":{}} |
+    // A typed object that is complete says what it means, whatever Converse
+    // key it also holds: the tools withheld were judged by its `type`.
+    if is_complete_typed_choice(map) {
+        return translate_typed_tool_choice(id, map, tally);
+    }
+    // Converse-shape passthrough: {"auto":{}} | {"any":{}} |
     // {"tool":{"name":"X"}} -- detect via top-level keys.
     match passthrough_converse_tool_choice(id, map, tally) {
         ConversePassthrough::Translated(c) => Some(c),
@@ -608,6 +621,21 @@ fn translate_tool_choice_object(
         // second, different loss for the one lost tool_choice.
         ConversePassthrough::NameMissing => None,
         ConversePassthrough::NotConverseShape => translate_typed_tool_choice(id, map, tally),
+    }
+}
+
+/// Whether `map` has a `type` [`translate_typed_tool_choice`] reads and the
+/// name that type needs.
+fn is_complete_typed_choice(map: &serde_json::Map<String, Value>) -> bool {
+    let is_name = |name: Option<&Value>| {
+        name.and_then(Value::as_str)
+            .is_some_and(|name| !name.is_empty())
+    };
+    match map.get("type").and_then(Value::as_str) {
+        Some("auto" | "any" | "required") => true,
+        Some("tool") => is_name(map.get("name")),
+        Some("function") => is_name(map.get("function").and_then(|f| f.get("name"))),
+        _ => false,
     }
 }
 
@@ -1024,11 +1052,10 @@ mod tests {
     // drop reports, and a substring match on rendered output cannot see it.
     // -----------------------------------------------------------------
 
-    /// A Responses client's freeform tool: a tool kind of another dialect,
-    /// which the field bag does not carry.
+    /// A tool kind of another dialect, which the field bag does not carry.
     fn foreign_tool() -> ToolDef {
         ToolDef::Other(json!({
-            "type": "custom",
+            "type": "local_shell",
             "name": "sentinel_foreign_tool",
         }))
     }

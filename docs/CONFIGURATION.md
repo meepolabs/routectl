@@ -1884,7 +1884,9 @@ them, except a `cache_control` member on a non-function tool, which every
 Responses lane removes. From any other client it withholds the carried
 members (see
 [Client extras follow the client's dialect](#client-extras-follow-the-clients-dialect))
-and a Chat freeform tool (`{"type": "custom", "custom": {...}}`).
+and a Chat freeform tool (`{"type": "custom", "custom": {...}}`). A
+`tool_choice` naming a freeform tool is sent as a Responses client wrote
+it, and withheld wherever the tool is.
 
 A client's `client_metadata` object (Codex sends its installation id
 there) is withheld on this lane. Only the operator's own `client_metadata`
@@ -2172,6 +2174,15 @@ keys as `computer_use`, while `computer_toolset_*` keeps its own
 `computer_toolset` key; user-defined custom tools contribute no key. If every chain entry is skipped this way, the router returns
 `501 not_implemented` with the message `no provider in chain supports
 features: <keys>`.
+
+An OpenAI Responses client's freeform tool (`type: "custom"`) keys as
+`custom`, and a forced `tool_choice` as `forced_tool_choice`. A target
+whose format has no form for the freeform tool is sent neither the tool
+nor a choice that needs it. If another target in the chain would send it
+and is not itself restricted on that key, a restriction on the first
+target applies as usual, so the request goes to the one that can honor
+it. If no other target would, the restriction is set aside and the
+request runs without the tool or the choice.
 
 A hosted web search tool counts per target, and only when that target
 would be sent one or the client requires search. An OpenAI Responses

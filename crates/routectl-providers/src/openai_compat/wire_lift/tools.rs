@@ -7,11 +7,14 @@
 //! omitted `parameters`, null members) when the request's carried members
 //! may reach this wire, and so is a Chat freeform tool. Every other
 //! `ToolDef::Other` is a tool kind with no Chat wire shape, so it is dropped
-//! and counted.
+//! and counted, a freeform one as `freeform_tool_unrepresentable`.
 
 use serde_json::Value;
 
-use routectl_core::tool_def::is_chat_freeform_tool;
+use routectl_core::tool_def::{
+    FreeformLoss, choice_forbids_calls, choice_names_left_out_freeform,
+    demands_a_call_without_tools, holds_freeform_tool, is_chat_freeform_tool,
+};
 use routectl_core::wire_check::{EditKind, EditSite};
 use routectl_core::{ChatRequest, CustomTool, Result, ToolDef};
 
@@ -29,7 +32,48 @@ pub fn carries_tool(req: &ChatRequest, td: &ToolDef) -> bool {
     }
 }
 
+/// Whether the body leaves out `req.tool_choice` because it names a freeform
+/// tool: one the body does not carry, or, in the `custom` form this egress
+/// never sends, any.
+pub(super) fn withholds_freeform_choice(req: &ChatRequest) -> bool {
+    let kind = req.tool_choice.as_ref().and_then(|c| c.get("type"));
+    let is_custom_form = kind.is_some_and(|kind| kind == "custom");
+    choice_names_left_out_freeform(req, |td| !is_custom_form && carries_tool(req, td))
+}
+
+/// Whether the body leaves out `req.tool_choice` because it names a freeform
+/// tool, or demands a call and the body carries no tool.
+pub fn withholds_choice(req: &ChatRequest) -> bool {
+    withholds_freeform_choice(req) || demands_a_call_without_tools(req, |td| carries_tool(req, td))
+}
+
+/// Whether the client declared a freeform tool the body does not carry.
+pub(super) fn leaves_out_freeform_tool(req: &ChatRequest) -> bool {
+    FreeformLoss::of(req, true, |td| carries_tool(req, td)).tools
+}
+
+/// Count and log what this wire leaves out of the request's freeform tools,
+/// once per request.
+/// TRANSLATION-DROP: lane=openai-compat class=freeform_tool_unrepresentable test=a_chat_freeform_tool_is_sent_only_for_a_request_in_this_dialect
+fn count_freeform_loss(id: &str, req: &ChatRequest) {
+    let loss = FreeformLoss {
+        tool_choice: withholds_freeform_choice(req),
+        ..FreeformLoss::of(req, !choice_forbids_calls(req.tool_choice.as_ref()), |td| {
+            carries_tool(req, td)
+        })
+    }
+    .reported(req);
+    crate::withheld_capability::warn_freeform_loss(id, loss);
+    if loss.any() {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::super::LANE,
+            "freeform_tool_unrepresentable",
+        );
+    }
+}
+
 pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatRequest) -> Result<()> {
+    count_freeform_loss(id, req);
     let tools = match req.tools.as_ref() {
         Some(t) if !t.is_empty() => t,
         _ => {
@@ -56,6 +100,7 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
                 }
                 lifted.push(without_cache_marker(v));
             }
+            ToolDef::Other(v) if holds_freeform_tool(v) => declare_tool_removed(req, index),
             ToolDef::Other(v) => {
                 // Cross-dialect translation lane: an Anthropic builtin
                 // (`web_search_*`, `bash_*`, `code_execution_*`) or an
@@ -597,9 +642,9 @@ mod tests {
             let req = with_provenance(vec![ToolDef::Other(freeform("free"))], provenance);
 
             // Act
-            let before = drop_count("non_custom_tool_unrepresentable");
+            let before = drop_count("freeform_tool_unrepresentable");
             let obj = lift_with(&req);
-            let dropped = drop_count("non_custom_tool_unrepresentable") - before;
+            let dropped = drop_count("freeform_tool_unrepresentable") - before;
 
             // Assert
             let expected = is_sent.then(|| json!([freeform("free")]));

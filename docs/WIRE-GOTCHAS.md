@@ -266,6 +266,18 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   An entry typed `custom` with neither a `custom` body nor a named
   `function` is refused too.
 
+- **A freeform tool reaches only an upstream of its own dialect.** The nested
+  Chat form goes to openai-compat, the flat Responses form
+  (`{type: "custom", name, format?}`) to openai-responses except on Bedrock
+  Mantle. No other format has a member for a grammar, so every other egress
+  leaves the tool out, with a `tool_choice` naming it, and never sends it as
+  a function (`FreeformLoss` in `crates/routectl-core/src/tool_def.rs`). A
+  Responses client's past `custom_tool_call` and the
+  `custom_tool_call_output` that answers it are left out together rather than
+  refused: a refusal would end every such conversation on another format. A
+  choice that demands some call (`required`, `any`) is left out when no tool
+  is left; openai-responses keeps `auto` and `none`, which demand none.
+
 - **A canonical field that duplicates a wire field creates a both-present
   case, and a translation arm written as "already handled elsewhere"
   deletes content when the elsewhere did not run.** `messages[]` accepts a
@@ -967,12 +979,12 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   the tool like a custom one. So for an Anthropic-dialect or library
   request on a Claude target, `bedrock/converse/tools.rs` writes each
   `ToolDef::Other` into the bag as the anthropic-api egress serializes it
-  (the Responses hosted tools and the Chat freeform tool withheld as
-  there), leaves `toolConfig` to the custom tools, and sends no
+  (the Responses hosted tools and any freeform tool withheld as there), leaves `toolConfig` to the custom tools, and sends no
   `toolConfig` when none ship and the transcript carries no
   `toolResult`. Other dialects' non-function tools and any tool on a
   non-Claude target still drop, counted as
-  `builtin_tool_unrepresentable`. Unmeasured: a `tool_choice` naming a
+  `builtin_tool_unrepresentable`, a freeform one as
+  `freeform_tool_unrepresentable`. Unmeasured: a `tool_choice` naming a
   bag tool; it maps onto `toolConfig.toolChoice` only when a custom tool
   ships a `toolConfig`. With bag tools only, a forcing choice has no
   carrier and is not sent, counted as `forcing_tool_choice_without_tools`.

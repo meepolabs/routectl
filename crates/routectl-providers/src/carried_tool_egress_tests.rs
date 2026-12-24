@@ -167,6 +167,12 @@ fn freeform_tool() -> ToolDef {
     ToolDef::Other(json!({"type": "custom", "custom": {"name": "free"}}))
 }
 
+/// A Responses client's freeform tool.
+fn flat_freeform_tool() -> ToolDef {
+    ToolDef::Other(json!({"type": "custom", "name": "flat", "description": "d",
+        "format": {"type": "grammar", "syntax": "lark", "definition": "start: /a/"}}))
+}
+
 /// A `custom` object beside a top-level name, which is not a freeform tool.
 fn named_custom_object_tool() -> ToolDef {
     serde_json::from_value(json!({
@@ -209,9 +215,10 @@ fn candidates() -> Vec<(&'static str, ToolDef)> {
         ),
         ("function", function_tool("lookup")),
         ("freeform", freeform_tool()),
+        ("flat freeform", flat_freeform_tool()),
         (
-            "flat freeform",
-            other(json!({"type": "custom", "name": "flat"})),
+            "flat freeform with a schema",
+            other(json!({"type": "custom", "name": "schemed", "input_schema": {"type": "object"}})),
         ),
         ("name beside a custom object", named_custom_object_tool()),
     ]
@@ -269,19 +276,29 @@ fn the_carried_tool_rule_matches_the_body_every_egress_builds() {
             }
         }
     }
-    assert_eq!(built, 10 * 2 * 4 * 6 * 11, "every row ran");
+    assert_eq!(built, 10 * 2 * 4 * 6 * 12, "every row ran");
 }
 
 #[test]
 fn a_freeform_tool_reaches_only_a_wire_that_speaks_its_clients_dialect() {
     const CHAT: &[&str] = &["openai-compat", "openai-compat-mantle"];
-    for (from, want) in [
-        (RequestProvenance::OpenaiIngress, CHAT),
-        (RequestProvenance::Library, CHAT),
-        (RequestProvenance::ResponsesIngress, &["openai-responses"]),
-        (RequestProvenance::AnthropicIngress, &[]),
+    const RESPONSES: &[&str] = &["openai-responses"];
+    for (from, freeform, want) in [
+        (RequestProvenance::OpenaiIngress, freeform_tool(), CHAT),
+        (RequestProvenance::Library, freeform_tool(), CHAT),
+        (
+            RequestProvenance::ResponsesIngress,
+            freeform_tool(),
+            RESPONSES,
+        ),
+        (RequestProvenance::AnthropicIngress, freeform_tool(), &[]),
+        (
+            RequestProvenance::ResponsesIngress,
+            flat_freeform_tool(),
+            RESPONSES,
+        ),
+        (RequestProvenance::Library, flat_freeform_tool(), RESPONSES),
     ] {
-        let freeform = freeform_tool();
         let req = request(vec![freeform.clone()], None, from);
 
         let carrying: Vec<&str> = EgressKind::ALL
@@ -291,7 +308,7 @@ fn a_freeform_tool_reaches_only_a_wire_that_speaks_its_clients_dialect() {
             .map(EgressKind::label)
             .collect();
 
-        assert_eq!(carrying, want, "{from:?}");
+        assert_eq!(carrying, want, "{from:?}, {freeform:?}");
     }
 }
 
@@ -355,4 +372,137 @@ fn every_hosted_search_type_is_recognized_and_nothing_near_one_is() {
             "{tool_type}"
         );
     }
+}
+
+/// The body's own choice, in whichever slot its wire keeps one.
+fn choice_names(body: &Value, name: &str) -> bool {
+    [
+        "/tool_choice",
+        "/toolConfig/toolChoice",
+        "/toolConfig/functionCallingConfig",
+    ]
+    .iter()
+    .filter_map(|at| body.pointer(at))
+    .any(|choice| choice.to_string().contains(name))
+}
+
+/// Every forced choice either reaches the body by name or is one the rule
+/// says the egress withholds.
+#[test]
+fn the_withheld_choice_rule_matches_the_body_every_egress_builds() {
+    let spelled = |name: &str| {
+        [
+            json!({"type": "function", "function": {"name": name}}),
+            json!({"type": "tool", "name": name}),
+        ]
+    };
+    let mut withheld_rows = 0;
+    for egress in EgressKind::ALL {
+        for provider in providers_of(egress, CLAUDE) {
+            for from in [
+                RequestProvenance::Library,
+                RequestProvenance::AnthropicIngress,
+                RequestProvenance::OpenaiIngress,
+                RequestProvenance::ResponsesIngress,
+            ] {
+                for (tool, name) in [(freeform_tool(), "free"), (flat_freeform_tool(), "flat")] {
+                    for choice in spelled(name).into_iter().chain(spelled("before")) {
+                        // Gemini has no form for the Anthropic spelling.
+                        if egress == EgressKind::Gemini && choice["type"] == "tool" {
+                            continue;
+                        }
+                        let tools = vec![function_tool("before"), tool.clone()];
+                        let req = request(tools, Some(choice.clone()), from);
+
+                        let withheld = crate::egress_withholds_choice(egress, CLAUDE, &req);
+                        let body = provider.normalize_request(&req).expect("body assembles");
+
+                        let is_named = choice_names(&body, name) || choice_names(&body, "before");
+                        assert_eq!(
+                            withheld,
+                            !is_named,
+                            "{} {from:?} {choice}: {body}",
+                            egress.label()
+                        );
+                        withheld_rows += usize::from(withheld);
+                    }
+                }
+            }
+        }
+    }
+    assert!(withheld_rows > 0, "some row withholds");
+}
+
+/// Whether the body forces some tool call.
+fn forces_any(body: &Value) -> bool {
+    [
+        "/tool_choice",
+        "/tool_choice/type",
+        "/toolConfig/functionCallingConfig/mode",
+    ]
+    .iter()
+    .filter_map(|at| body.pointer(at).and_then(Value::as_str))
+    .any(|mode| matches!(mode, "required" | "any" | "ANY"))
+        || body.pointer("/toolConfig/toolChoice/any").is_some()
+}
+
+/// A demand for some tool call is sent unless the rule says it is withheld,
+/// whatever tools the request leaves the body with.
+#[test]
+fn the_withheld_choice_rule_matches_a_general_force_on_every_body() {
+    let other = |value: Value| ToolDef::Other(value);
+    let lists = [
+        vec![],
+        vec![function_tool("before")],
+        vec![freeform_tool()],
+        vec![flat_freeform_tool()],
+        vec![other(json!({"type": "web_search"}))],
+        vec![other(json!({"type": "bash_20250124", "name": "bash"}))],
+        vec![flat_freeform_tool(), freeform_tool()],
+        vec![flat_freeform_tool(), function_tool("before")],
+    ];
+    let (mut withheld_rows, mut sent_rows) = (0, 0);
+    for egress in EgressKind::ALL {
+        for model_id in [CLAUDE, NON_CLAUDE] {
+            for provider in providers_of(egress, model_id) {
+                for from in [
+                    RequestProvenance::Library,
+                    RequestProvenance::AnthropicIngress,
+                    RequestProvenance::OpenaiIngress,
+                    RequestProvenance::ResponsesIngress,
+                ] {
+                    for tools in &lists {
+                        for choice in [json!("required"), json!({"type": "any"})] {
+                            // Gemini has no form for the Anthropic spelling.
+                            if egress == EgressKind::Gemini && choice.is_object() {
+                                continue;
+                            }
+                            let req = request(tools.clone(), Some(choice.clone()), from);
+
+                            let withheld = crate::egress_withholds_choice(egress, model_id, &req);
+                            let body = provider.normalize_request(&req).expect("body assembles");
+
+                            assert_eq!(
+                                withheld,
+                                !forces_any(&body),
+                                "{} {model_id} {from:?} {choice} {tools:?}: {body}",
+                                egress.label()
+                            );
+                            let converse_form =
+                                request(tools.clone(), Some(json!({"any": {}})), from);
+                            assert_eq!(
+                                crate::egress_withholds_choice(egress, model_id, &converse_form),
+                                withheld,
+                                "{} {model_id} {from:?} {tools:?}: one reading of a demand",
+                                egress.label()
+                            );
+                            withheld_rows += usize::from(withheld);
+                            sent_rows += usize::from(!withheld);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(withheld_rows > 0 && sent_rows > 0, "both answers occur");
 }

@@ -15,6 +15,9 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use routectl_core::cache_control::{BreakpointPosition, CacheBreakpointSource};
+use routectl_core::tool_def::{
+    FreeformLoss, choice_names_left_out_freeform, demands_a_call_without_tools, holds_freeform_tool,
+};
 use routectl_core::wire_check::EgressKind;
 use routectl_core::{ChatRequest, ReasoningDetail, RefusalReason, Result, sanitize_for_log};
 use routectl_core::{ContentPart, KnownContentPart, Message, MessageContent, Role, ToolDef};
@@ -74,6 +77,7 @@ struct GeminiDropTally {
     unknown_content_block_unrepresentable: bool,
     tool_call_no_function_object: bool,
     tool_def_unnamed: bool,
+    freeform_tool_unrepresentable: bool,
     response_format_unrepresentable: bool,
     schema_keyword_unsupported: bool,
     reasoning_effort_unrecognized: bool,
@@ -132,6 +136,10 @@ impl GeminiDropTally {
                 "tool_call_no_function_object",
             ),
             (self.tool_def_unnamed, "tool_def_unnamed"),
+            (
+                self.freeform_tool_unrepresentable,
+                "freeform_tool_unrepresentable",
+            ),
             (
                 self.response_format_unrepresentable,
                 "response_format_unrepresentable",
@@ -1362,8 +1370,36 @@ fn unmodeled_tool_name(tool: &Value) -> &str {
 pub fn carries_tool(td: &ToolDef) -> bool {
     match td {
         ToolDef::Custom(_) => true,
-        ToolDef::Other(v) => !unmodeled_tool_name(v).is_empty(),
+        ToolDef::Other(v) => !holds_freeform_tool(v) && !unmodeled_tool_name(v).is_empty(),
     }
+}
+
+/// Note and log this request's freeform tools: a function declaration takes
+/// JSON arguments and has no member for a grammar, so none is sent.
+/// TRANSLATION-DROP: lane=gemini class=freeform_tool_unrepresentable test=a_gemini_freeform_withhold_counts_once
+fn note_freeform_loss(
+    provider_id: &str,
+    req: &ChatRequest,
+    tally: &mut GeminiDropTally,
+) -> FreeformLoss {
+    let loss = FreeformLoss::of(req, !forbids_calls(req), carries_tool);
+    let reported = loss.reported(req);
+    tally.freeform_tool_unrepresentable = reported.any();
+    crate::withheld_capability::warn_freeform_loss(provider_id, reported);
+    loss
+}
+
+/// Whether the client forbade tool calls in the one spelling
+/// [`build_tool_config`] turns into `NONE`.
+fn forbids_calls(req: &ChatRequest) -> bool {
+    req.tool_choice.as_ref().is_some_and(|c| c == "none")
+}
+
+/// Whether the Gemini body leaves out `req.tool_choice` because it names a
+/// freeform tool, or demands a call and no declaration is sent.
+pub fn withholds_choice(req: &ChatRequest) -> bool {
+    choice_names_left_out_freeform(req, carries_tool)
+        || demands_a_call_without_tools(req, carries_tool)
 }
 
 fn build_tools_and_config(
@@ -1372,6 +1408,7 @@ fn build_tools_and_config(
     tally: &mut GeminiDropTally,
     budget: &mut SchemaBudget,
 ) -> Result<(Option<Vec<GeminiTool>>, Option<ToolConfig>)> {
+    let freeform = note_freeform_loss(provider_id, req, tally);
     let tool_defs = match &req.tools {
         Some(t) if !t.is_empty() => t,
         _ => return Ok((None, None)),
@@ -1393,6 +1430,7 @@ fn build_tools_and_config(
                     parameters,
                 });
             }
+            ToolDef::Other(v) if holds_freeform_tool(v) => {}
             ToolDef::Other(v) => {
                 // An unmodeled kind with a top-level `name` becomes a
                 // declaration from its top-level members; a Chat function
@@ -1457,7 +1495,7 @@ fn build_tools_and_config(
         // Gemini reject the request ("Function calling config is set without
         // function_declarations"), so omit BOTH. Warn only when a tool_choice
         // was set, since that is the intent being dropped.
-        if req.tool_choice.is_some() {
+        if req.tool_choice.is_some() && !freeform.tool_choice && !forbids_calls(req) {
             tracing::warn!(
                 provider = %provider_id,
                 "gemini: no tool declarations survived; dropping tool_choice \
@@ -1469,7 +1507,13 @@ fn build_tools_and_config(
 
     // Reconcile the choice against the declarations that actually survived.
     let surviving_names: Vec<&str> = declarations.iter().map(|d| d.name.as_str()).collect();
-    let tool_config = build_tool_config(provider_id, req.tool_choice.as_ref(), &surviving_names);
+    let auto = Value::from("auto");
+    let choice = if freeform.tool_choice {
+        Some(&auto)
+    } else {
+        req.tool_choice.as_ref()
+    };
+    let tool_config = build_tool_config(provider_id, choice, &surviving_names);
     let tools = Some(vec![GeminiTool {
         function_declarations: declarations,
     }]);
@@ -2792,11 +2836,6 @@ mod tests {
                 "anthropic builtin",
                 json!({"type": "bash_20250124", "name": "bash"}),
                 json!({"name": "bash"}),
-            ),
-            (
-                "responses freeform custom tool",
-                json!({"type": "custom", "name": "apply_patch", "description": "edit files"}),
-                json!({"name": "apply_patch", "description": "edit files"}),
             ),
             (
                 "top-level parameters",

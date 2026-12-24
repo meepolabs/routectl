@@ -41,22 +41,48 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **A Chat client's freeform tool reaches a Chat upstream.** A request to `/v1/chat/completions` that declared
   `{"type": "custom", "custom": {"name": ...}}` used to be refused with a 400 (``missing field `name` ``). An
   `openai-compat` provider now receives the tool as the client wrote it, in its place among the other tools
-  (a `cache_control` marker aside). routectl does not translate it to any other format, so every other provider
-  kind leaves the tool out and counts it as a translation drop, and the request goes on without it. Each logs a
-  WARN, except `openai-responses` on Bedrock Mantle, which logs at DEBUG.
-  - A `tool_choice` naming a left-out freeform tool, in any of the usual spellings, is not sent either.
-    `openai-responses` and `bedrock-converse` leave it out with a WARN. `anthropic-api` and `bedrock-invoke` send
-    `auto` instead, or nothing when no tool is left, with a WARN. `gemini` lets the model choose, with a WARN
-    about the choice only when it is written `{"type": "function", "function": {"name": ...}}` or no tool is left;
-    one written `{"type": "function", "name": ...}` still makes it call one of the tools that are left.
-  - `openai-compat` still leaves out a `tool_choice` in the Chat freeform shape, with a WARN. An `allowed_tools`
-    choice that names such a tool is still sent as written by `anthropic-api` and `bedrock-invoke` while another
-    tool is left, and not sent when none is.
+  (a `cache_control` marker aside).
   - A custom tool with a top-level `name` still reaches `openai-compat` as a function. A `custom` body beside the
     name, a `defer_loading` hint and any member routectl does not know are left out, and a request that loses one
     now always counts as `foreign_dialect_extra`.
-  - Not counted yet: some freeform tools and past freeform calls of a Responses client that do not reach a
-    provider of another format.
+- **A freeform tool is no longer sent to a provider whose format has none.** routectl does not translate a freeform
+  tool, so it leaves one out, logs it once per target tried without its name or content, and the request goes on
+  without it. This covers the Chat form and the OpenAI Responses form (`{"type": "custom", "name": ...}`, Codex's main tool
+  in some modes), wherever the client declared it. `anthropic-api` and `bedrock-invoke` used to receive the Responses
+  form raw, and `gemini` as a function without its grammar. **If you rely on such a tool, route that client to a
+  provider that speaks its own format.**
+  - A `tool_choice` naming a left-out tool, in any spelling, is not sent either. `anthropic-api` and
+    `bedrock-invoke` send `auto` instead, `gemini` lets the model choose, and the others send none. When no tool is
+    left, no choice is sent. `anthropic-api` and `bedrock-invoke` send `auto` for every choice typed `custom`, also
+    one that names a function. An `allowed_tools` choice that names such a tool is unchanged. `openai-compat` still
+    sends no choice in the freeform form.
+  - A Responses client's past `custom_tool_call` and its `custom_tool_call_output` are left out together, as before,
+    and now counted.
+  - A `tool_choice` that demands some tool call (`required`, `any`) is not sent when no tool is left to call, now on
+    Bedrock Mantle too and for the Chat form on every `openai-responses` provider. `anthropic-api` and
+    `bedrock-invoke` then keep the request's thinking, which a forced choice removes.
+  - `anthropic-api` is no longer sent any `tool_choice` when a Responses client's only tools are an empty namespace
+    or hosted ones in an `additional_tools` item.
+  - `bedrock-converse` reads the `type` of a `tool_choice` that has one before a Converse key beside it. This matters
+    only for a choice that says two things.
+  - A freeform tool whose top-level `name` is null, with its name in `custom`, is accepted. It used to be refused with
+    a 400 from a Chat or Messages client.
+  - A request that forbids tool calls (`none`) loses nothing with its freeform tools, so they are neither counted nor
+    logged. Two exceptions: Bedrock Mantle still counts them, and so does `gemini` for `{"type": "none"}`, which
+    routectl sends it as `AUTO`.
+  - `openai-compat`, `anthropic-api`, `bedrock-invoke`, `bedrock-converse` and `gemini` count all of this once per
+    request as the new drop class `freeform_tool_unrepresentable`. It replaces, for freeform tools only,
+    `non_custom_tool_unrepresentable` on `openai-compat` and `builtin_tool_unrepresentable` on `bedrock-converse`.
+    `openai-responses` keeps `unknown_member_withheld`.
+  - A capability restriction on `custom` or `forced_tool_choice` no longer applies to a target that leaves out the
+    freeform tool, or the choice along with it, when no other target in the chain would send it. If another target
+    would, and is not itself restricted, the restriction applies and the request goes there.
+  - A reply to a request sent without the freeform tool, without a choice naming it, or without a demand for a call
+    that was left out because no tool was left to call, no longer changes what routectl has learned about them. Such a
+    request does not use up the re-check of an expired refusal either.
+- **A Responses client's `tool_choice` naming a freeform tool reaches the OpenAI API and ChatGPT as written.** It used
+  to be sent as a function choice. Bedrock Mantle, which is not sent the tool, is no longer sent the choice. It also
+  drops a choice typed `custom` that names another tool.
 - **A request whose history holds a Chat freeform tool call is refused by every provider kind but
   `openai-compat`.** A past `{"type": "custom", "custom": {"name": ..., "input": ...}}` call used to reach the other
   kinds without its name and input, or not at all, when the request did not declare the tool; a request that did got

@@ -208,6 +208,7 @@ fn a_responses_request_keeps_the_counted_drop_for_its_non_function_tools() {
         ],
     );
     let before = drop_count("builtin_tool_unrepresentable");
+    let before_freeform = drop_count("freeform_tool_unrepresentable");
 
     // Act
     let body = normalize_request(&cfg(), &req).expect("translate");
@@ -230,6 +231,10 @@ fn a_responses_request_keeps_the_counted_drop_for_its_non_function_tools() {
     assert!(!rendered.contains("sentinel_freeform"), "{rendered}");
     assert!(!rendered.contains("local_shell"), "{rendered}");
     assert_eq!(drop_count("builtin_tool_unrepresentable") - before, 1);
+    assert_eq!(
+        drop_count("freeform_tool_unrepresentable") - before_freeform,
+        1
+    );
 }
 
 /// A Chat client's builtin is another dialect's request too: dropped and

@@ -202,6 +202,15 @@ impl Chain {
     }
 
     async fn answering(lanes: &[(Lane, Restriction)], answers: Vec<ResponseTemplate>) -> Self {
+        Self::restricting(WEB_SEARCH, lanes, answers).await
+    }
+
+    /// [`Self::answering`] with the restrictions on the feature `key`.
+    async fn restricting(
+        key: &str,
+        lanes: &[(Lane, Restriction)],
+        answers: Vec<ResponseTemplate>,
+    ) -> Self {
         use std::fmt::Write as _;
         // Dropping a `MockServer` blocks on a tokio lock, which never resolves
         // once the task has spent its cooperative budget. A refused row makes
@@ -217,7 +226,7 @@ impl Chain {
             if *restriction == Restriction::Configured {
                 write!(
                     toml_text,
-                    "[capability.overrides.p{i}]\nunsupported = [\"web_search\"]\n"
+                    "[capability.overrides.p{i}]\nunsupported = [\"{key}\"]\n"
                 )
                 .expect("write");
             }
@@ -254,7 +263,7 @@ impl Chain {
         }
         router.install_resolved_models(models);
         for (i, (_, restriction)) in lanes.iter().enumerate() {
-            seed(&router, i, *restriction);
+            seed(&router, i, key, *restriction);
         }
         Self {
             router,
@@ -311,15 +320,19 @@ impl Chain {
     }
 
     fn search_entry(&self) -> Option<ExportedEntry> {
+        self.entry(WEB_SEARCH)
+    }
+
+    fn entry(&self, key: &str) -> Option<ExportedEntry> {
         self.router
             .learned_capabilities
             .export_entries()
             .into_iter()
-            .find(|entry| entry.feature_key == WEB_SEARCH)
+            .find(|entry| entry.feature_key == key)
     }
 }
 
-fn seed(router: &Router, target: usize, restriction: Restriction) {
+fn seed(router: &Router, target: usize, key: &str, restriction: Restriction) {
     let now = Instant::now();
     let expires_at = match restriction {
         Restriction::None | Restriction::Configured => return,
@@ -333,7 +346,7 @@ fn seed(router: &Router, target: usize, restriction: Restriction) {
         .import_entries(vec![ExportedEntry {
             provider_kind: kind.into(),
             state_key: format!("{provider}#{WIRE}"),
-            feature_key: WEB_SEARCH.into(),
+            feature_key: key.into(),
             verdict: EntryVerdict::Negative,
             signal: SignalTier::SelfIdentifying,
             observations: 1,
@@ -349,7 +362,7 @@ fn seed(router: &Router, target: usize, restriction: Restriction) {
     if restriction == Restriction::LapsedHeld {
         let claimed = router.learned_capabilities.acting_negative_for(
             &format!("{provider}#{WIRE}"),
-            WEB_SEARCH,
+            key,
             kind,
             Instant::now(),
         );
@@ -1170,3 +1183,6 @@ async fn a_forced_search_a_target_never_received_leaves_no_suspected_absence() {
         assert_eq!(chain.search_entry().is_some(), suspected, "{name}");
     }
 }
+
+#[path = "freeform_routing_tests.rs"]
+mod freeform_routing_tests;

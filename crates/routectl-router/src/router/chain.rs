@@ -416,7 +416,7 @@ impl Router {
         let filtered = self.filter_chain_for_request(
             chain,
             &features,
-            &facts,
+            facts,
             &req.model,
             surface,
             &mut admissions,

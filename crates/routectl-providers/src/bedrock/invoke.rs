@@ -127,7 +127,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     flush_foreign_dialect_tally(&cfg.id, &foreign);
     flush_system_part_tally(&cfg.id, &system_parts);
     flush_hosted_web_search_tally(&hosted, req);
-    flush_chat_freeform_tally(&hosted, req);
+    flush_freeform_tally(&hosted);
     flush_marker_member_tally(&cfg.id, &marker_members);
     flush_tool_result_media_tally(&cfg.id, &tool_media);
     let (mut body, deferred, origins) = assembled?;
@@ -343,17 +343,24 @@ fn flush_hosted_web_search_tally(
     }
 }
 
-/// Count this request's withheld Chat freeform tool on the Invoke lane. A
-/// background probe records nothing.
-/// TRANSLATION-DROP: lane=bedrock-invoke class=chat_freeform_tool_unrepresentable test=an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane
-fn flush_chat_freeform_tally(
-    tally: &crate::anthropic_api::request::HostedToolWithholdTally,
-    req: &ChatRequest,
-) {
-    if tally.chat_freeform_withheld() && !req.routectl_internal.background_probe {
+/// Whether the Invoke body leaves out `req.tool_choice`: by the rule of the
+/// Anthropic-shaped body it is built from, or as a demand for a call with no
+/// tool at all, which this lane removes even when the client declared none.
+pub fn withholds_choice(req: &ChatRequest) -> bool {
+    let choice = req.tool_choice.as_ref();
+    crate::anthropic_api::request::withholds_choice(req)
+        || routectl_core::tool_def::demands_a_call_without_tools(req, |td| {
+            crate::anthropic_api::request::carries_tool(td, choice)
+        })
+}
+
+/// Count this request's withheld freeform tool on the Invoke lane.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=freeform_tool_unrepresentable test=an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane
+fn flush_freeform_tally(tally: &crate::anthropic_api::request::HostedToolWithholdTally) {
+    if tally.freeform_withheld() {
         crate::translation_drop_metrics::record_translation_drop(
             LANE,
-            "chat_freeform_tool_unrepresentable",
+            "freeform_tool_unrepresentable",
         );
     }
 }

@@ -67,6 +67,8 @@ pub(super) struct UntranslatedCapabilities {
     /// the key over a reason naming one of them, and it speaks for an egress
     /// that drops a tool without reporting it.
     search: Vec<(String, bool)>,
+    /// The freeform-tool and forced-choice keys the body went out without.
+    freeform: Vec<&'static str>,
 }
 
 impl UntranslatedCapabilities {
@@ -76,6 +78,7 @@ impl UntranslatedCapabilities {
             reasons: report.take(),
             withheld: report.take_withheld_capabilities(),
             search: Vec::new(),
+            freeform: Vec::new(),
         }
     }
 
@@ -96,8 +99,13 @@ impl UntranslatedCapabilities {
             Some((key, delivery == SearchDelivery::Sent))
         })
         .collect();
+        let freeform = crate::feature_keys::FREEFORM_KEYS
+            .into_iter()
+            .filter(|key| target.withholds_freeform(sent, key))
+            .collect();
         Self {
             search,
+            freeform,
             ..Self::take_from(report)
         }
     }
@@ -112,6 +120,7 @@ impl UntranslatedCapabilities {
             | TranslationReason::TranslationRejected(key) => key.as_str() == capability_key,
         });
         reason_names
+            || self.freeform.contains(&capability_key)
             || self
                 .withheld
                 .iter()
@@ -270,7 +279,10 @@ impl Router {
         let table = self.field_repair_table();
         let request_features = super::field_repair::request_feature_keys(table, req);
         let sent_features = super::field_repair::request_feature_keys(table, sent);
-        let detector_context = detector_context(sent, &sent_features);
+        let mut detector_context = detector_context(sent, &sent_features);
+        // A choice the egress left out forced no search.
+        detector_context.forced_web_search &=
+            !untranslated.names(crate::feature_keys::FORCED_TOOL_CHOICE);
         let learned_keys = capability_detect::DETECTABLE_CAPABILITIES
             .iter()
             .filter_map(|&key| target.learned_key(key).map(|lane| (key, lane.to_string())))

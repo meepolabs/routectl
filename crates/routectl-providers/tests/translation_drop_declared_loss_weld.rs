@@ -567,6 +567,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "warn_on_cache_control_loss",
         1,
     ),
+    ("openai_responses/tools.rs", "body_tool_choice", 1),
     ("openai_responses/tools.rs", "translate_mantle_tools", 1),
     (
         "openai_responses/tools.rs",
@@ -595,6 +596,13 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
 /// instead of one per dropped block. The counter and the log are at the
 /// flush; the verdict is at the arm, which is where the grammar puts it.
 const EXPECTED_UNDECLARED_LOSS_MARKERS: &[(&str, &str, &str, &str)] = &[
+    (
+        "gemini/request.rs",
+        "note_freeform_loss",
+        "freeform_tool_unrepresentable",
+        "sets a flag on the lane's drop tally, whose flush counts it once per request; the WARN \
+         is the shared freeform one",
+    ),
     (
         "bedrock/converse/messages.rs",
         "emit_reasoning_blocks_converse",

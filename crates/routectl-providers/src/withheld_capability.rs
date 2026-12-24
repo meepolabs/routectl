@@ -16,6 +16,12 @@
 //! sides agree on what "asked for" means. A background probe records nothing.
 
 use routectl_core::capability::{STRUCTURED_OUTPUT, THINKING, requests_structured_output};
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "gemini",
+    feature = "openai-compat"
+))]
+use routectl_core::tool_def::FreeformLoss;
 use routectl_core::wire_check::EgressKind;
 use routectl_core::{ChatRequest, ReasoningConfig, ToolDef, TranslationKey};
 use serde_json::Value;
@@ -59,6 +65,60 @@ pub fn egress_carries_tool(
         #[cfg(feature = "gemini")]
         EgressKind::Gemini => crate::gemini::request::carries_tool(td),
         _ => true,
+    }
+}
+
+/// Whether the body `egress` builds for `req` on the wire model `upstream`
+/// leaves out `req.tool_choice` because it names a freeform tool that is not
+/// sent, or demands a call of a body without tools. Each arm asks the rule
+/// that egress's own serializer applies; `false` where there is none to ask.
+#[must_use]
+#[cfg_attr(not(feature = "bedrock"), allow(unused_variables))]
+pub fn egress_withholds_choice(egress: EgressKind, upstream: &str, req: &ChatRequest) -> bool {
+    match egress {
+        #[cfg(feature = "anthropic-api")]
+        EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle => {
+            crate::anthropic_api::request::withholds_choice(req)
+        }
+        #[cfg(feature = "bedrock")]
+        EgressKind::BedrockInvoke => crate::bedrock::invoke::withholds_choice(req),
+        #[cfg(feature = "bedrock")]
+        EgressKind::BedrockConverse => {
+            crate::bedrock::converse::tools::withholds_choice(upstream, req)
+        }
+        #[cfg(feature = "openai-compat")]
+        EgressKind::OpenaiCompat | EgressKind::OpenaiCompatMantle => {
+            crate::openai_compat::wire_lift::tools::withholds_choice(req)
+        }
+        #[cfg(feature = "openai-responses")]
+        EgressKind::OpenaiResponses | EgressKind::OpenaiResponsesMantle => {
+            let mantle = matches!(egress, EgressKind::OpenaiResponsesMantle);
+            crate::openai_responses::tools::withholds_choice(req, mantle)
+        }
+        #[cfg(feature = "gemini")]
+        EgressKind::Gemini => crate::gemini::request::withholds_choice(req),
+        _ => false,
+    }
+}
+
+/// Log, once per request, what of the client's freeform tools an egress
+/// without a form for them left out. Says which kinds of thing were lost,
+/// never a name, definition, input or result.
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "gemini",
+    feature = "openai-compat"
+))]
+pub fn warn_freeform_loss(provider_id: &str, loss: FreeformLoss) {
+    if loss.any() {
+        tracing::warn!(
+            provider = provider_id,
+            tools = loss.tools,
+            tool_choice = loss.tool_choice,
+            past_items = loss.past_items,
+            "freeform tool, choice or past call left out: this provider's format has no form for \
+             it, and the turn runs without it",
+        );
     }
 }
 

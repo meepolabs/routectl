@@ -607,9 +607,10 @@ pub struct RoutectlInternal {
     /// on replay. This is the item-level analogue of
     /// `ContentPart::Other`, which preserves unmodeled CONTENT blocks.
     ///
-    /// Preserve-and-passthrough only: ONLY the Responses egress reads
-    /// this, and it forwards the raw JSON verbatim -- no cross-dialect
-    /// translation. Every other egress ignores the field, so a
+    /// Preserve-and-passthrough only: ONLY the Responses egress sends
+    /// these, the raw JSON verbatim -- no cross-dialect translation. Every
+    /// other egress reads the field only to count the freeform tools, calls
+    /// and results it leaves out ([`crate::tool_def::FreeformLoss`]), so a
     /// codex-only kind never corrupts a non-Responses upstream body.
     /// Each entry carries the count of MODELED input items that preceded
     /// it inbound (`modeled_prefix`), so the egress splices it back into

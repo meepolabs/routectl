@@ -5,14 +5,15 @@ use std::time::Instant;
 
 use routectl_core::capability::{MODEL_ACCESS, normalize_capability_key};
 use routectl_core::failure_class::MatchedBy;
-use routectl_core::{ChatRequest, Error, Result, sanitize_for_log};
+use routectl_core::tool_def::FreeformLoss;
+use routectl_core::{ChatRequest, Error, Result, ToolDef, sanitize_for_log};
 
 use crate::capability_precedence::{
     CellContext, LearnedInput, OpenCell, Resolution, Routing, Stage, Wire, resolve_open,
     resolve_operator,
 };
 use crate::capability_strip::{Outcome, RequestInterceptor, StripContext, StripInterceptor};
-use crate::feature_keys::{SearchDelivery, search_delivery};
+use crate::feature_keys::{FREEFORM_KEYS, SearchDelivery, freeform_withheld, search_delivery};
 use crate::learned_capability::{BetaLaneReading, ProbeClaim};
 
 use crate::field_verdict_value::VerdictValue;
@@ -92,12 +93,13 @@ impl Router {
     /// `facts` is what the request says beyond its feature keys: a learned
     /// output ceiling its explicit limit fits leaves the target in place (see
     /// [`ExplicitLimit`]), and an optional hosted web search a target's body
-    /// leaves out is not a feature that target must support.
+    /// leaves out is not a feature that target must support. Neither is a
+    /// freeform tool, or the choice lost with it, that no usable target sends.
     pub(super) fn filter_chain_for_request(
         &self,
         chain: Vec<DispatchTarget>,
         features: &[String],
-        facts: &RequestFacts<'_>,
+        mut facts: RequestFacts<'_>,
         alias: &str,
         surface: DispatchSurface,
         admissions: &mut Vec<ProbeAdmission>,
@@ -105,6 +107,8 @@ impl Router {
         if features.is_empty() || chain.is_empty() {
             return Ok(chain);
         }
+        facts.freeform_sent = self.freeform_keys_sent(&chain, features, &facts);
+        let facts = &facts;
         self.refuse_if_excluded_everywhere(&chain, features, facts, alias, surface)?;
         // SOFT-DROP: an override `unsupported` match hard-drops the
         // target; a learned match moves it to a de-prioritized tail. The
@@ -245,7 +249,8 @@ impl Router {
     /// A hosted web search key the target's body does not carry is skipped
     /// when the turn can run without search. When the client requires search
     /// the key still resolves, from a read that claims no re-probe: this
-    /// target's answer could not settle one.
+    /// target's answer could not settle one. A freeform tool or a forced
+    /// choice the body leaves out is read the same way.
     fn unsupported_feature_for_target_within(
         &self,
         target: &DispatchTarget,
@@ -262,9 +267,7 @@ impl Router {
         let resolved: Vec<(&FeatureKey, Resolution)> = open
             .into_iter()
             .map(|(feature, ctx, cell)| {
-                let learned = if facts.search_delivery(target, feature)
-                    == Some(SearchDelivery::RequiredButWithheld)
-                {
+                let learned = if facts.leaves_out(target, feature) {
                     self.peeked_learned_input(target, feature, cell, now)
                 } else {
                     self.learned_input_for(target, feature, ctx, cell, admissions, now)
@@ -319,6 +322,39 @@ impl Router {
             }
             _ => false,
         }
+    }
+
+    /// The [`FREEFORM_KEYS`] among `features` that some target of `chain` both
+    /// sends and is not refused outright for.
+    fn freeform_keys_sent(
+        &self,
+        chain: &[DispatchTarget],
+        features: &[FeatureKey],
+        facts: &RequestFacts<'_>,
+    ) -> Vec<&'static str> {
+        let Some(req) = facts.req else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        FREEFORM_KEYS
+            .into_iter()
+            .filter(|key| features.iter().any(|feature| feature == key))
+            .filter(|key| {
+                chain.iter().any(|target| {
+                    !target.withholds_freeform(req, key) && self.is_usable_for(target, key, now)
+                })
+            })
+            .collect()
+    }
+
+    /// Whether neither an override nor a learned verdict refuses `feature` on
+    /// this target outright.
+    fn is_usable_for(&self, target: &DispatchTarget, feature: &str, now: Instant) -> bool {
+        let dropped = matches!(
+            self.operator_cell(target, feature).1,
+            Stage::Decided(decided) if decided.routing() == Routing::Drop
+        );
+        !dropped && !self.cell_refuses_outright(target, feature, now)
     }
 
     /// The operator stage for every feature the target must support: `Break`
@@ -644,7 +680,7 @@ impl Router {
         self.filter_chain_for_request(
             chain,
             features,
-            &RequestFacts::default(),
+            RequestFacts::default(),
             alias,
             surface,
             admissions,
@@ -675,6 +711,9 @@ impl Router {
 pub(super) struct RequestFacts<'r> {
     limit: Option<ExplicitLimit>,
     req: Option<&'r ChatRequest>,
+    /// The freeform keys a usable target of the chain sends; see
+    /// [`Router::freeform_keys_sent`].
+    freeform_sent: Vec<&'static str>,
 }
 
 impl<'r> RequestFacts<'r> {
@@ -682,6 +721,7 @@ impl<'r> RequestFacts<'r> {
         Self {
             limit: ExplicitLimit::of(req),
             req: Some(req),
+            freeform_sent: Vec::new(),
         }
     }
 
@@ -689,9 +729,24 @@ impl<'r> RequestFacts<'r> {
         target.search_delivery(self.req?, feature)
     }
 
-    /// Whether `target` must support `feature` to serve the request.
+    /// Whether `target` must support `feature` to serve the request. A
+    /// freeform tool it leaves out, or a choice left out with one, is not
+    /// needed unless another target of the chain would send it.
     fn needs(&self, target: &DispatchTarget, feature: &str) -> bool {
         self.search_delivery(target, feature) != Some(SearchDelivery::OptionalAndWithheld)
+            && (self.freeform_sent.contains(&feature)
+                || !self.req.is_some_and(|req| {
+                    target.withholds_freeform(req, feature) && target.loses_freeform_tool(req)
+                }))
+    }
+
+    /// Whether `target` is not sent what `feature` stands for, so its answer
+    /// cannot settle a re-probe.
+    fn leaves_out(&self, target: &DispatchTarget, feature: &str) -> bool {
+        self.search_delivery(target, feature) == Some(SearchDelivery::RequiredButWithheld)
+            || self
+                .req
+                .is_some_and(|req| target.withholds_freeform(req, feature))
     }
 }
 
@@ -704,10 +759,33 @@ impl DispatchTarget {
         req: &ChatRequest,
         feature: &str,
     ) -> Option<SearchDelivery> {
-        search_delivery(req, feature, |td| {
-            self.egress_kind.is_none_or(|egress| {
-                routectl_providers::egress_carries_tool(egress, &self.upstream, req, td)
+        search_delivery(req, feature, |td| self.carries_tool(req, td))
+    }
+
+    /// Whether this target's body leaves out the freeform tools, or the
+    /// `tool_choice` naming one, behind `feature`; see [`freeform_withheld`].
+    pub(super) fn withholds_freeform(&self, req: &ChatRequest, feature: &str) -> bool {
+        let withholds_choice = || {
+            self.egress_kind.is_some_and(|egress| {
+                routectl_providers::egress_withholds_choice(egress, &self.upstream, req)
             })
+        };
+        freeform_withheld(
+            req,
+            feature,
+            |td| self.carries_tool(req, td),
+            withholds_choice,
+        )
+    }
+
+    /// Whether this target's body leaves out a freeform tool.
+    fn loses_freeform_tool(&self, req: &ChatRequest) -> bool {
+        FreeformLoss::of(req, true, |td| self.carries_tool(req, td)).tools
+    }
+
+    fn carries_tool(&self, req: &ChatRequest, td: &ToolDef) -> bool {
+        self.egress_kind.is_none_or(|egress| {
+            routectl_providers::egress_carries_tool(egress, &self.upstream, req, td)
         })
     }
 }

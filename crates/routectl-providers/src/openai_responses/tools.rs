@@ -14,6 +14,8 @@
 //! flat instead.
 //!
 //! tool_choice mapping:
+//!   - a Responses client's `{"type":"custom","name":"X"}` -> as written,
+//!     except on Bedrock Mantle, which is not sent the tool
 //!   - `"auto"` / `"required"` / `"none"` -> bare-string passthrough
 //!   - named function (OpenAI object shape, Anthropic-shape, or any
 //!     `{"name"}`-bearing object) -> flat Responses shape
@@ -26,7 +28,10 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use routectl_core::schema::ResponsesNamespaces;
-use routectl_core::tool_def::is_chat_freeform_tool;
+use routectl_core::tool_def::{
+    choice_forbids_calls, choice_names_left_out_freeform, declares_tools,
+    demands_a_call_without_tools, holds_freeform, is_chat_freeform_tool,
+};
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
 use routectl_core::{ChatRequest, CustomTool, RequestProvenance, ToolDef, sanitize_for_log};
 
@@ -213,21 +218,73 @@ pub(super) fn translate_tools(
     translate_first_party_tools(req, ToolMembers::of(req, auth_kind))
 }
 
-/// Whether the lane leaves a Chat freeform tool in `req` off the wire.
-pub(super) fn withholds_freeform_tools(req: &ChatRequest, auth_kind: AuthKind) -> bool {
-    auth_kind == AuthKind::BedrockMantle
-        || req.routectl_internal.provenance != RequestProvenance::ResponsesIngress
+/// Whether the body leaves out `req.tool_choice` because it names a freeform
+/// tool the lane does not send, or demands a call and none of the client's
+/// tools is sent. A Responses client's own choice reaches the API-key and
+/// ChatGPT lanes, as its tools do, wherever it declared them.
+pub fn withholds_choice(req: &ChatRequest, mantle: bool) -> bool {
+    let carries = |td: &ToolDef| carries_tool(req, td, mantle);
+    !is_native(req, mantle)
+        && (choice_names_left_out_freeform(req, carries)
+            || (declares_tools(req) && demands_a_call_without_tools(req, carries)))
+}
+
+/// Whether the lane sends a Responses client its own dialect in full.
+fn is_native(req: &ChatRequest, mantle: bool) -> bool {
+    !mantle && req.routectl_internal.provenance == RequestProvenance::ResponsesIngress
+}
+
+/// The `tool_choice` of the Responses body. One a Responses client typed
+/// `custom` is sent as written where its freeform tools are; one
+/// [`withholds_choice`] names is left out, recorded on `withheld`. `auto` and
+/// `none` stay without a tool: neither demands one.
+/// TRANSLATION-DROP: lane=openai-responses class=unknown_member_withheld test=a_responses_lane_withholds_and_counts_a_choice_with_its_freeform_tool
+pub(super) fn body_tool_choice(
+    req: &ChatRequest,
+    auth_kind: AuthKind,
+    tap: Option<&WireTap>,
+    withheld: &mut UnknownMemberWithheldTally,
+) -> Option<Value> {
+    let mantle = auth_kind == AuthKind::BedrockMantle;
+    if withholds_choice(req, mantle) {
+        withheld.record();
+        if !req.routectl_internal.background_probe {
+            tracing::warn!(
+                "openai-responses egress: dropping a tool_choice that names a freeform tool or \
+                 demands a call; this lane is not sent the tool"
+            );
+        }
+        if let Some(tap) = tap {
+            let site = if mantle {
+                EditSite::AuthSurfaceGate
+            } else {
+                EditSite::DialectFieldStrip
+            };
+            declare(tap, site, "/tool_choice", EditKind::Remove);
+        }
+        return None;
+    }
+    let choice = req.tool_choice.as_ref();
+    let is_freeform = |choice: &&Value| {
+        let name = choice.get("name").and_then(Value::as_str);
+        choice.get("type").and_then(Value::as_str) == Some("custom")
+            && name.is_some_and(|name| !name.is_empty())
+    };
+    match choice.filter(is_freeform) {
+        Some(native) if is_native(req, mantle) => Some(native.clone()),
+        _ => translate_tool_choice(choice),
+    }
 }
 
 /// Whether `td` is a Chat freeform tool this wire has no shape for. A
 /// Responses client's value is its own dialect's and stays verbatim.
 fn is_foreign_freeform(req: &ChatRequest, td: &ToolDef) -> bool {
     req.routectl_internal.provenance != RequestProvenance::ResponsesIngress
-        && matches!(td, ToolDef::Other(v) if is_chat_freeform_tool(v))
+        && matches!(td, ToolDef::Other(v) if holds_freeform(v, &is_chat_freeform_tool))
 }
 
-/// Count, log and declare the Chat freeform tools
-/// [`translate_first_party_tools`] leaves out.
+/// Declare the Chat freeform tools [`translate_first_party_tools`] leaves
+/// out, and count and log them unless the client forbade calling them.
 /// TRANSLATION-DROP: lane=openai-responses class=unknown_member_withheld test=the_responses_egress_withholds_counts_and_declares_a_chat_freeform_tool
 fn withhold_chat_freeform_tools(
     req: &ChatRequest,
@@ -248,8 +305,11 @@ fn withhold_chat_freeform_tools(
             }
         }
     }
-    if count > 0 {
-        withheld.record();
+    if count == 0 || choice_forbids_calls(req.tool_choice.as_ref()) {
+        return;
+    }
+    withheld.record();
+    if !req.routectl_internal.background_probe {
         tracing::warn!(
             count,
             "openai-responses egress: dropping Chat freeform tools; the Responses format does \
@@ -471,7 +531,7 @@ impl ToolChoiceDropTally {
 /// request's tool_choice passes through exactly once, and nothing below it
 /// is fallible, so the flush cannot be skipped by an early `?` the way a
 /// flush placed further out could be.
-pub(super) fn translate_tool_choice(tc: Option<&Value>) -> Option<Value> {
+fn translate_tool_choice(tc: Option<&Value>) -> Option<Value> {
     let mut tally = ToolChoiceDropTally::default();
     let out = translate_tool_choice_tallied(tc, &mut tally);
     tally.flush();

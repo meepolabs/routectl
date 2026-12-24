@@ -541,7 +541,7 @@ pub(super) fn build_input(
     let out = build_input_with(id, policy, messages, tap, cache_withheld, &mut Vec::new());
     let mut member_withheld = UnknownMemberWithheldTally::default();
     withheld.flush(id, tap, &mut member_withheld);
-    member_withheld.flush();
+    member_withheld.flush(&routectl_core::ChatRequest::default());
     out
 }
 

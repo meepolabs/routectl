@@ -31,9 +31,8 @@ use routectl_core::{
 use crate::effort::{budget_from_level, wire_effort};
 use crate::managed_keys::{Dialect, is_managed_key};
 
-use super::tools::forced_tool_choice_type;
+use super::tools::{forced_tool_choice_type, withholds_choice};
 use super::types::{OutputConfig, ThinkingConfig, WireThinking};
-use routectl_core::tool_def::freeform_choice;
 
 /// Hardcoded baseline `max_tokens` value injected on outbound
 /// Anthropic-shape requests when the caller omits the field AND the
@@ -409,7 +408,10 @@ fn shipped_thinking_with(
     let is_active = composed
         .thinking_type()
         .is_some_and(is_active_thinking_type);
-    if is_active && let Some(forced) = forced_tool_choice_type(freeform_choice(req).as_deref()) {
+    if is_active
+        && let Some(forced) = forced_tool_choice_type(req.tool_choice.as_ref())
+        && !withholds_choice(req)
+    {
         return (None, Some(ThinkingStrip::ForcedToolUse(forced)));
     }
     (Some(composed), None)

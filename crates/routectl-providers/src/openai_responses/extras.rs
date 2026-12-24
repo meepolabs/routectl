@@ -441,10 +441,11 @@ impl UnknownMemberWithheldTally {
         self.withheld = true;
     }
 
-    /// Count the request's withhold, if any, once.
+    /// Count the request's withhold, if any, once. A background probe counts
+    /// nothing.
     /// TRANSLATION-DROP: lane=openai-responses class=unknown_member_withheld test=top_level_members_outside_the_forwarded_set_are_withheld_declared_and_counted_once
-    pub(super) fn flush(&self) {
-        if self.withheld {
+    pub(super) fn flush(&self, req: &ChatRequest) {
+        if self.withheld && !req.routectl_internal.background_probe {
             record_translation_drop(super::LANE, "unknown_member_withheld");
         }
     }

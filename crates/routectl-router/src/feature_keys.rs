@@ -39,7 +39,7 @@
 pub use routectl_core::capability::FORCED_TOOL_CHOICE;
 use routectl_core::capability::STRUCTURED_OUTPUT as STRUCTURED_OUTPUT_KEY;
 use routectl_core::capability::{COMPUTER_USE, MODEL_ACCESS};
-use routectl_core::tool_def::is_chat_freeform_tool;
+use routectl_core::tool_def::{demands_some_call, freeform_tool_name, is_chat_freeform_tool};
 use routectl_core::{ChatRequest, ContentPart, Message, MessageContent, Role, ToolDef};
 use routectl_providers::anthropic_api::is_hosted_search_type;
 use serde_json::Value;
@@ -186,16 +186,16 @@ pub enum ToolChoiceForce<'a> {
 /// and Converse (`{any:{}}`, `{tool:{name}}`). `auto`, `none`, a named force
 /// with no usable name, and any unrecognized shape force nothing.
 pub fn tool_choice_force(tool_choice: Option<&Value>) -> Option<ToolChoiceForce<'_>> {
-    match tool_choice? {
-        Value::String(s) => {
-            matches!(s.as_str(), "required" | "any").then_some(ToolChoiceForce::AnyTool)
-        }
+    let choice = tool_choice?;
+    if demands_some_call(choice) {
+        return Some(ToolChoiceForce::AnyTool);
+    }
+    match choice {
+        Value::String(s) => (s == "any").then_some(ToolChoiceForce::AnyTool),
         Value::Object(map) => match map.get("type").and_then(Value::as_str) {
-            Some("any" | "required") => Some(ToolChoiceForce::AnyTool),
             Some("tool") => named_force(map.get("name")),
             Some("function") => named_force(map.get("function").and_then(|f| f.get("name"))),
             Some(_) => None,
-            None if map.contains_key("any") => Some(ToolChoiceForce::AnyTool),
             None => named_force(map.get("tool").and_then(|t| t.get("name"))),
         },
         _ => None,
@@ -204,8 +204,8 @@ pub fn tool_choice_force(tool_choice: Option<&Value>) -> Option<ToolChoiceForce<
 
 /// Whether `tool_choice`, or one entry of its allowed-tools list, names a
 /// hosted web search tool: by its type, or by a tool name in any dialect's
-/// shape. A name one of the client's own tools, a function or a Chat freeform
-/// tool, holds means that tool.
+/// shape. A name one of the client's own tools, a function or a freeform tool,
+/// holds means that tool.
 fn names_search(choice: &Value, tools: &[ToolDef]) -> bool {
     let is_search_name = |name: &str| {
         !tools.iter().any(|td| client_tool_name(td) == Some(name))
@@ -228,15 +228,11 @@ fn names_search_type(choice: &Value) -> bool {
         .is_some_and(is_hosted_search_type)
 }
 
-/// The name of a tool the client runs itself: a function or a Chat freeform
-/// tool.
+/// The name of a tool the client runs itself: a function or a freeform tool.
 fn client_tool_name(td: &ToolDef) -> Option<&str> {
     match td {
         ToolDef::Custom(c) => Some(&c.name),
-        ToolDef::Other(v) if is_chat_freeform_tool(v) => {
-            v.pointer("/custom/name").and_then(Value::as_str)
-        }
-        ToolDef::Other(_) => None,
+        ToolDef::Other(v) => freeform_tool_name(v),
     }
 }
 
@@ -335,6 +331,38 @@ pub fn search_delivery(
     } else {
         SearchDelivery::OptionalAndWithheld
     })
+}
+
+/// The key [`derive_feature_keys`] gives a flat Responses freeform tool.
+const FREEFORM_TOOL: &str = "custom";
+
+/// The features [`freeform_withheld`] judges.
+pub const FREEFORM_KEYS: [&str; 2] = [FREEFORM_TOOL, FORCED_TOOL_CHOICE];
+
+/// Whether a target's body leaves out what `feature` stands for because it is
+/// a freeform tool, or a `tool_choice` that names one or has no tool left to
+/// call, that the target is not sent. The turn runs without it, so the
+/// target's answer says nothing about the feature. `carries` is as in
+/// [`search_delivery`].
+pub fn freeform_withheld(
+    req: &ChatRequest,
+    feature: &str,
+    carries: impl Fn(&ToolDef) -> bool,
+    withholds_choice: impl FnOnce() -> bool,
+) -> bool {
+    let tools = req.tools.as_deref().unwrap_or(&[]);
+    let mints_key = |td: &&ToolDef| {
+        matches!(td, ToolDef::Other(v) if !is_chat_freeform_tool(v)
+            && v.get("type").and_then(Value::as_str) == Some(FREEFORM_TOOL))
+    };
+    match feature {
+        FREEFORM_TOOL => {
+            let mut freeform = tools.iter().filter(mints_key).peekable();
+            freeform.peek().is_some() && !freeform.any(carries)
+        }
+        FORCED_TOOL_CHOICE => withholds_choice(),
+        _ => false,
+    }
 }
 
 fn named_force(name: Option<&Value>) -> Option<ToolChoiceForce<'_>> {

@@ -533,10 +533,11 @@ fn no_translating_body_carries_a_chat_freeform_tool_or_a_choice_naming_it() {
     }
 }
 
-/// Every builder that withholds a freeform tool and translates a choice by
-/// the name it carries.
-fn choice_naming_builders() -> [(&'static str, Builder, &'static str); 6] {
+/// Every builder that withholds a Chat client's freeform tool, with the
+/// pointer of the choice its body holds.
+fn choice_naming_builders() -> [(&'static str, Builder, &'static str); 7] {
     [
+        ("gemini", gemini_body, "/toolConfig/functionCallingConfig"),
         ("anthropic-api", anthropic_api_body, "/tool_choice"),
         ("bedrock-invoke", invoke_body, "/tool_choice"),
         ("bedrock-converse", converse_body, "/toolConfig/toolChoice"),
@@ -569,6 +570,9 @@ fn a_choice_naming_a_withheld_freeform_tool_is_not_sent_however_it_is_spelled() 
         json!({"type": "tool", "name": FREEFORM_NAME}),
         json!({"type": "custom", "name": FREEFORM_NAME}),
         json!({"tool": {"name": FREEFORM_NAME}}),
+        json!({"type": "future", "name": FREEFORM_NAME}),
+        json!({"type": "future", "tool": {"name": FREEFORM_NAME}}),
+        json!({"type": "function", "function": {"name": "absent"}, "name": FREEFORM_NAME}),
     ];
     let mut failures = Vec::new();
     for alone in [false, true] {
@@ -581,7 +585,12 @@ fn a_choice_naming_a_withheld_freeform_tool_is_not_sent_however_it_is_spelled() 
         for (egress, build, pointer) in choice_naming_builders() {
             let as_freeform = build(&canonical(&client, RequestProvenance::OpenaiIngress));
             let is_anthropic = matches!(egress, "anthropic-api" | "bedrock-invoke");
-            let expected = (is_anthropic && !alone).then(|| json!({"type": "auto"}));
+            let expected = match egress {
+                _ if alone => None,
+                "anthropic-api" | "bedrock-invoke" => Some(json!({"type": "auto"})),
+                "gemini" => Some(json!({"mode": "AUTO"})),
+                _ => None,
+            };
             assert_eq!(
                 as_freeform.pointer(pointer),
                 expected.as_ref(),
@@ -612,20 +621,113 @@ fn a_choice_naming_a_withheld_freeform_tool_is_not_sent_however_it_is_spelled() 
     assert_eq!(failures, Vec::<String>::new());
 }
 
+/// A choice that names a function the body holds selects it, whatever other
+/// name it carries.
 #[test]
-fn a_choice_naming_a_function_that_shares_a_freeform_tools_name_is_sent() {
-    let mut client = freeform_client_body();
-    client["tools"][1]["function"]["name"] = json!(FREEFORM_NAME);
-    client["tool_choice"] = json!({"type": "function", "function": {"name": FREEFORM_NAME}});
-    for (egress, build, pointer) in choice_naming_builders() {
-        let sent = build(&canonical(&client, RequestProvenance::OpenaiIngress));
+fn a_choice_naming_a_declared_function_is_sent() {
+    let shared = json!({"type": "function", "function": {"name": FREEFORM_NAME}});
+    let both = json!({"type": "function", "function": {"name": "get_weather"},
+                      "name": FREEFORM_NAME});
+    for (name, choice) in [(FREEFORM_NAME, shared), ("get_weather", both)] {
+        let mut client = freeform_client_body();
+        client["tools"][1]["function"]["name"] = json!(name);
+        client["tool_choice"] = choice;
+        for (egress, build, pointer) in choice_naming_builders() {
+            let sent = build(&canonical(&client, RequestProvenance::OpenaiIngress));
 
-        let expected = match egress {
-            "anthropic-api" | "bedrock-invoke" => json!({"type": "tool", "name": FREEFORM_NAME}),
-            "bedrock-converse" => json!({"tool": {"name": FREEFORM_NAME}}),
-            _ => json!({"type": "function", "name": FREEFORM_NAME}),
-        };
-        assert_eq!(sent.pointer(pointer), Some(&expected), "{egress}: {sent}");
+            let expected = match egress {
+                "anthropic-api" | "bedrock-invoke" => json!({"type": "tool", "name": name}),
+                "bedrock-converse" => json!({"tool": {"name": name}}),
+                "gemini" => json!({"mode": "ANY", "allowedFunctionNames": [name]}),
+                _ => json!({"type": "function", "name": name}),
+            };
+            assert_eq!(sent.pointer(pointer), Some(&expected), "{egress}: {sent}");
+        }
+    }
+}
+
+/// openai-compat leaves out an Anthropic client's nested freeform tool, and
+/// with it a choice naming the tool; a Chat client's reaches it with both.
+#[test]
+fn openai_compat_sends_a_choice_naming_a_freeform_tool_only_with_the_tool() {
+    for (provenance, is_sent) in [
+        (RequestProvenance::AnthropicIngress, false),
+        (RequestProvenance::ResponsesIngress, false),
+        (RequestProvenance::OpenaiIngress, true),
+    ] {
+        for choice in [
+            json!({"type": "function", "function": {"name": FREEFORM_NAME}}),
+            json!({"type": "tool", "name": FREEFORM_NAME}),
+        ] {
+            let mut client = freeform_client_body();
+            client["tool_choice"] = choice.clone();
+
+            let sent = compat_body(&canonical(&client, provenance));
+
+            let named = json!({"type": "function", "function": {"name": FREEFORM_NAME}});
+            let expected = is_sent.then_some(&named);
+            assert_eq!(
+                sent.get("tool_choice"),
+                expected,
+                "{provenance:?}, {choice}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_responses_lane_withholds_and_counts_a_choice_with_its_freeform_tool() {
+    let flat = json!({"type": "custom", "name": "flat", "format": {"type": "text"}});
+    let nested = freeform_tool();
+    for (provenance, auth_kind, tool, choice) in [
+        (
+            RequestProvenance::ResponsesIngress,
+            AuthKind::BedrockMantle,
+            Some(&flat),
+            json!({"type": "custom", "name": "flat"}),
+        ),
+        (
+            RequestProvenance::OpenaiIngress,
+            AuthKind::ApiKey,
+            Some(&nested),
+            json!({"type": "function", "function": {"name": FREEFORM_NAME}}),
+        ),
+        (
+            RequestProvenance::OpenaiIngress,
+            AuthKind::ApiKey,
+            None,
+            json!({"type": "custom", "custom": {"name": FREEFORM_NAME}}),
+        ),
+    ] {
+        // Arrange
+        let mut req = canonical(&chat_client_body(), provenance);
+        req.tools
+            .as_mut()
+            .expect("tools")
+            .extend(tool.cloned().map(ToolDef::Other));
+        req.tool_choice = Some(choice);
+        let tap = WireTap::admitted();
+        req.routectl_internal.wire_tap = Some(tap.clone());
+        let lane = crate::openai_responses::LANE;
+        let before = lane_drops(lane, "unknown_member_withheld");
+
+        // Act
+        let mut sent = Value::Null;
+        let events = routectl_testkit::capture_events(|| sent = responses_body(&req, auth_kind));
+
+        // Assert
+        assert!(sent.get("tool_choice").is_none(), "{auth_kind:?}: {sent}");
+        assert_eq!(lane_drops(lane, "unknown_member_withheld") - before, 1);
+        let warned = events
+            .iter()
+            .any(|e| e.level == tracing::Level::WARN && e.message.contains("tool_choice"));
+        assert!(warned, "{auth_kind:?}: {events:?}");
+        let declared = tap
+            .take_request()
+            .edits(Leg::Request)
+            .iter()
+            .any(|e| e.path() == "/tool_choice");
+        assert!(declared, "{auth_kind:?}");
     }
 }
 
@@ -647,9 +749,9 @@ fn an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane() {
         req.routectl_internal.wire_tap = Some(tap.clone());
 
         // Act
-        let before = lane_drops(lane, "chat_freeform_tool_unrepresentable");
+        let before = lane_drops(lane, "freeform_tool_unrepresentable");
         let sent = build(&req);
-        let after = lane_drops(lane, "chat_freeform_tool_unrepresentable");
+        let after = lane_drops(lane, "freeform_tool_unrepresentable");
 
         // Assert
         assert_eq!(after - before, 1, "{lane}");
@@ -665,54 +767,137 @@ fn an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane() {
     }
 }
 
+/// A probe is routectl's own traffic, so a loss in one is no client's.
 #[test]
-fn a_background_probe_withholds_a_freeform_tool_without_counting_it() {
-    let rows: [(&str, Builder); 3] = [
-        (crate::anthropic_api::LANE, anthropic_api_body),
-        (crate::bedrock::invoke::LANE, invoke_body),
-        (crate::bedrock::converse::LANE, converse_body),
+fn a_background_probe_withholds_a_freeform_tool_without_a_sign() {
+    const FREEFORM: &str = "freeform_tool_unrepresentable";
+    const MEMBER: &str = "unknown_member_withheld";
+    let responses = crate::openai_responses::LANE;
+    let rows: [(&str, &str, Builder); 8] = [
+        ("openai-compat", FREEFORM, compat_body),
+        (crate::anthropic_api::LANE, FREEFORM, anthropic_api_body),
+        (crate::bedrock::invoke::LANE, FREEFORM, invoke_body),
+        (crate::bedrock::converse::LANE, FREEFORM, converse_body),
+        ("gemini", FREEFORM, gemini_body),
+        (responses, MEMBER, |req| {
+            responses_body(req, AuthKind::ApiKey)
+        }),
+        (responses, MEMBER, |req| {
+            responses_body(req, AuthKind::ChatgptOauth)
+        }),
+        (responses, MEMBER, |req| {
+            responses_body(req, AuthKind::BedrockMantle)
+        }),
     ];
-    for (lane, build) in rows {
-        // Arrange
-        let mut req = canonical(&freeform_client_body(), RequestProvenance::Library);
-        req.routectl_internal.background_probe = true;
+    for (row, (lane, class, build)) in rows.into_iter().enumerate() {
+        for is_probe in [true, false] {
+            // Arrange
+            let mut req = canonical(&freeform_client_body(), RequestProvenance::AnthropicIngress);
+            req.routectl_internal.background_probe = is_probe;
 
-        // Act
-        let before = lane_drops(lane, "chat_freeform_tool_unrepresentable");
-        let sent = build(&req).to_string();
-        let after = lane_drops(lane, "chat_freeform_tool_unrepresentable");
+            // Act
+            let before = lane_drops(lane, class);
+            let mut sent = String::new();
+            let events = routectl_testkit::capture_events(|| sent = build(&req).to_string());
 
-        // Assert
-        assert!(!sent.contains(FREEFORM_NAME), "{lane}: {sent}");
-        assert_eq!(after, before, "{lane}");
+            // Assert
+            assert!(!sent.contains(FREEFORM_NAME), "{lane} {row}: {sent}");
+            let counted = lane_drops(lane, class) - before;
+            assert_eq!(counted, u64::from(!is_probe), "{lane} {row}");
+            let warned = events
+                .iter()
+                .any(|e| e.level == tracing::Level::WARN && e.message.contains("freeform"));
+            assert_eq!(warned, !is_probe, "{lane} {row}: {events:?}");
+        }
     }
 }
 
-/// A Converse request whose builtins ride the field bag takes the
-/// Anthropic-shaped withhold; a Chat client's takes the lane's own drop.
+/// The Messages format has no choice typed `custom`, whichever tool one names.
+#[test]
+fn an_anthropic_shaped_body_never_holds_a_choice_typed_custom() {
+    for choice in [
+        json!({"type": "custom", "custom": {"name": "get_weather"}}),
+        json!({"type": "custom", "name": "get_weather"}),
+        json!({"type": "custom"}),
+    ] {
+        for body in [chat_client_body(), freeform_client_body()] {
+            for (lane, build) in [
+                ("anthropic-api", anthropic_api_body as Builder),
+                ("bedrock-invoke", invoke_body),
+            ] {
+                let mut client = body.clone();
+                client["tool_choice"] = choice.clone();
+
+                let sent = build(&canonical(&client, RequestProvenance::OpenaiIngress));
+
+                assert_eq!(
+                    sent["tool_choice"],
+                    json!({"type": "auto"}),
+                    "{lane}, {choice}"
+                );
+            }
+        }
+    }
+}
+
+/// Thinking goes only for a forced choice that is sent.
+#[test]
+fn a_demand_for_a_call_removes_thinking_only_where_a_tool_is_left_to_call() {
+    let function = chat_client_body()["tools"][0].clone();
+    for (tools, is_kept) in [
+        (json!([freeform_tool()]), true),
+        (json!([freeform_tool(), function]), false),
+    ] {
+        for build in [anthropic_api_body as Builder, invoke_body] {
+            let mut client = freeform_client_body();
+            client["max_tokens"] = json!(4096);
+            client["reasoning"] = json!({"effort": "high"});
+            client["tool_choice"] = json!("required");
+            client["tools"] = tools.clone();
+
+            let sent = build(&canonical(&client, RequestProvenance::OpenaiIngress));
+
+            assert_eq!(sent.get("thinking").is_some(), is_kept, "{sent}");
+            assert_eq!(sent.get("tool_choice").is_none(), is_kept, "{sent}");
+        }
+    }
+}
+
 #[test]
 fn a_converse_freeform_withhold_counts_once() {
-    for (provenance, class) in [
-        (
-            RequestProvenance::Library,
-            "chat_freeform_tool_unrepresentable",
-        ),
-        (
-            RequestProvenance::OpenaiIngress,
-            "builtin_tool_unrepresentable",
-        ),
-    ] {
+    for provenance in [RequestProvenance::Library, RequestProvenance::OpenaiIngress] {
         // Arrange
         let req = canonical(&freeform_client_body(), provenance);
+        let count = |class| lane_drops(crate::bedrock::converse::LANE, class);
 
         // Act
-        let before = lane_drops(crate::bedrock::converse::LANE, class);
+        let before = count("freeform_tool_unrepresentable");
+        let before_builtin = count("builtin_tool_unrepresentable");
         let _ = converse_body(&req);
-        let after = lane_drops(crate::bedrock::converse::LANE, class);
 
         // Assert
-        assert_eq!(after - before, 1, "{provenance:?}");
+        assert_eq!(
+            count("freeform_tool_unrepresentable") - before,
+            1,
+            "{provenance:?}"
+        );
+        assert_eq!(count("builtin_tool_unrepresentable"), before_builtin);
     }
+}
+
+#[test]
+fn a_gemini_freeform_withhold_counts_once() {
+    let req = canonical(&freeform_client_body(), RequestProvenance::OpenaiIngress);
+    let before = lane_drops("gemini", "freeform_tool_unrepresentable");
+    let before_unnamed = lane_drops("gemini", "tool_def_unnamed");
+
+    let _ = gemini_body(&req);
+
+    assert_eq!(
+        lane_drops("gemini", "freeform_tool_unrepresentable") - before,
+        1
+    );
+    assert_eq!(lane_drops("gemini", "tool_def_unnamed"), before_unnamed);
 }
 
 #[test]

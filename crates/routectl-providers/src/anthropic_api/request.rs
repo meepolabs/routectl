@@ -44,7 +44,7 @@ use std::borrow::Cow;
 use serde_json::Value;
 
 use routectl_core::cache_control::{self, BreakpointPosition};
-use routectl_core::tool_def::freeform_choice;
+use routectl_core::tool_def::{FreeformLoss, choice_forbids_calls, declares_tools};
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, WireTap};
 use routectl_core::{
     ChatRequest, ContentPart, CoreHistoryReasoning, Error, Message, MessageContent, Result, Role,
@@ -76,7 +76,7 @@ use super::messages::{
 };
 use super::tools::{
     apply_parallel_tool_use, declare_parallel_tool_calls_consumed, parallel_tool_calls_extra,
-    translate_tool_choice_withholding_hosted_tools, translate_tools,
+    translate_tool_choice_withholding_hosted_tools, translate_tools, withholds_freeform_choice,
 };
 
 // Re-exports for callers outside this module. The Bedrock egress reuses
@@ -119,7 +119,7 @@ use super::extras::effort_ratio;
 // system turns. The two system-field surfaces are exclusive in one assembly
 // today -- the lift runs only when no canonical system survives -- but the
 // class is counted per request, not per branch.
-pub(crate) use super::tools::{HostedToolWithholdTally, carries_tool};
+pub(crate) use super::tools::{HostedToolWithholdTally, carries_tool, withholds_choice};
 #[cfg(feature = "bedrock")]
 pub(crate) use super::tools::{RESPONSES_HOSTED_MCP_TYPE, translate_builtin_tools};
 pub(crate) use crate::managed_keys::ForeignDialectExtraTally;
@@ -164,15 +164,15 @@ fn flush_hosted_web_search_withheld(hosted: &HostedToolWithholdTally, req: &Chat
     }
 }
 
-/// Count this request's Chat freeform tool withhold on the anthropic lane. The
+/// Count this request's freeform tool withhold on the anthropic lane. The
 /// Anthropic Messages format has no free-text tool. A background probe records
 /// nothing.
-/// TRANSLATION-DROP: lane=anthropic class=chat_freeform_tool_unrepresentable test=an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane
-fn flush_chat_freeform_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
-    if hosted.chat_freeform_withheld() && super::is_client_traffic(req) {
+/// TRANSLATION-DROP: lane=anthropic class=freeform_tool_unrepresentable test=an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane
+fn flush_freeform_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
+    if hosted.freeform_withheld() && super::is_client_traffic(req) {
         crate::translation_drop_metrics::record_translation_drop(
             super::LANE,
-            "chat_freeform_tool_unrepresentable",
+            "freeform_tool_unrepresentable",
         );
     }
 }
@@ -1312,6 +1312,14 @@ pub(crate) fn normalize_deferring_format_key_warn(
     // object form passes through above and Anthropic suppresses tool
     // use server-side, so it doesn't need the extra strip.
     let suppress_tools = super::tools::choice_suppresses_tools(req.tool_choice.as_ref());
+    let choice = req.tool_choice.as_ref();
+    let freeform = FreeformLoss {
+        tool_choice: withholds_freeform_choice(req),
+        ..FreeformLoss::of(req, !choice_forbids_calls(choice), |td| {
+            carries_tool(td, choice)
+        })
+    };
+    hosted.note_freeform(freeform.reported(req));
     let has_tools = req.tools.as_ref().is_some_and(|t| !t.is_empty());
     let tools = if suppress_tools {
         None
@@ -1343,7 +1351,8 @@ pub(crate) fn normalize_deferring_format_key_warn(
     let tool_choice = apply_parallel_tool_use(
         id,
         translate_tool_choice_withholding_hosted_tools(
-            freeform_choice(req).as_deref(),
+            req.tool_choice.as_ref(),
+            freeform.tool_choice,
             has_tools,
             has_wire_tools,
             hosted,
@@ -1354,7 +1363,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     );
     // A choice left over once the withholds emptied the list has no tool to
     // select, so it is withheld with them.
-    let tool_choice = if has_tools && !suppress_tools && !has_wire_tools {
+    let tool_choice = if declares_tools(req) && !suppress_tools && !has_wire_tools {
         if tool_choice.is_some() {
             super::wire_edits::declare(
                 tap,
@@ -1694,7 +1703,7 @@ pub(crate) fn normalize_for_lane(
     flush_fingerprint_tally(&fingerprint, req);
     flush_hosted_mcp_withheld(&hosted, req);
     flush_hosted_web_search_withheld(&hosted, req);
-    flush_chat_freeform_withheld(&hosted, req);
+    flush_freeform_withheld(&hosted, req);
     flush_response_format_tally(&response_format, req);
     flush_foreign_dialect_tally(&foreign, id, req);
     flush_system_part_tally(&system_parts, id, req);

@@ -42,7 +42,7 @@ const DETAIL: &str = "upstream error (HTTP 400): routectl refused the request be
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Target {
+pub(super) enum Target {
     Compat,
     Anthropic,
     Invoke,
@@ -64,7 +64,7 @@ const NOT_CHAT: [Target; 7] = [
 ];
 
 impl Target {
-    const fn upstream(self) -> &'static str {
+    pub(super) const fn upstream(self) -> &'static str {
         match self {
             Self::Compat => "chat-model",
             Self::Anthropic => "claude-haiku-4-5",
@@ -86,7 +86,7 @@ impl Target {
     }
 
     /// The lane this target's translation counters use.
-    const fn drop_lane(self) -> &'static str {
+    pub(super) const fn drop_lane(self) -> &'static str {
         match self {
             Self::Compat => "openai-compat",
             Self::Anthropic => "anthropic",
@@ -118,7 +118,7 @@ impl Target {
         )
     }
 
-    async fn provider(self, id: &str, base: &str) -> Arc<dyn Provider> {
+    pub(super) async fn provider(self, id: &str, base: &str) -> Arc<dyn Provider> {
         match self {
             Self::Compat => Arc::new(OpenAiCompatProvider::new(OpenAiCompatConfig::new(
                 id, base, "k",
@@ -231,13 +231,15 @@ fn sse(frames: &[Value]) -> ResponseTemplate {
 
 /// How a chain entry's upstream answers.
 #[derive(Clone, Copy, Debug)]
-enum Answer {
+pub(super) enum Answer {
     Serves,
     Fails(u16),
+    /// With what the function builds for the target, whole or streamed.
+    Sends(fn(Target, bool) -> ResponseTemplate),
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Client {
+pub(super) enum Client {
     Anthropic,
     /// A Messages client asking for a token count.
     AnthropicCount,
@@ -245,9 +247,9 @@ enum Client {
     Responses,
 }
 
-struct Reply {
-    status: StatusCode,
-    body: String,
+pub(super) struct Reply {
+    pub(super) status: StatusCode,
+    pub(super) body: String,
 }
 
 impl Reply {
@@ -257,13 +259,13 @@ impl Reply {
 }
 
 /// A gateway whose alias `a` walks one stubbed upstream per chain entry.
-struct Gateway {
+pub(super) struct Gateway {
     router: Arc<arc_swap::ArcSwap<Router>>,
     upstreams: Vec<MockServer>,
 }
 
 impl Gateway {
-    async fn new(chain: &[(Target, Answer)], stream: bool) -> Self {
+    pub(super) async fn new(chain: &[(Target, Answer)], stream: bool) -> Self {
         // A refused request never waits on IO, so a long table would spend the
         // task's cooperative budget, and a stub's drop then blocks forever.
         tokio::task::yield_now().await;
@@ -274,6 +276,7 @@ impl Gateway {
         for (i, (target, answer)) in chain.iter().enumerate() {
             let template = match answer {
                 Answer::Serves => target.reply(stream),
+                Answer::Sends(reply) => reply(*target, stream),
                 Answer::Fails(status) => ResponseTemplate::new(*status).set_body_json(json!({
                     "error": {"message": "the first target's own words",
                               "type": "invalid_request_error"}})),
@@ -312,7 +315,7 @@ impl Gateway {
         }
     }
 
-    async fn send(&self, client: Client, body: &Value) -> Reply {
+    pub(super) async fn send(&self, client: Client, body: &Value) -> Reply {
         let state = AppState::for_test(Arc::clone(&self.router));
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -343,7 +346,7 @@ impl Gateway {
     }
 
     /// The JSON bodies each upstream received, in chain order.
-    async fn received(&self) -> Vec<Vec<Value>> {
+    pub(super) async fn received(&self) -> Vec<Vec<Value>> {
         let mut all = Vec::new();
         for server in &self.upstreams {
             let requests = server.received_requests().await.expect("recording is on");
@@ -438,8 +441,14 @@ fn declaring_tools(mut body: Value) -> Value {
 fn freeform_requests() -> Vec<(String, bool, Value)> {
     let alone = history(&[freeform_call()]);
     let mixed = history(&[function_call(), freeform_call()]);
+    let mut refused = alone.clone();
+    refused["messages"][1]["refusal"] = json!("I will not say why.");
+    let mut refused_after_text = refused.clone();
+    refused_after_text["messages"][1]["content"] = json!("Let me look.");
     let mut requests = Vec::new();
     for (name, body) in [
+        ("beside a refusal", refused),
+        ("beside text and a refusal", refused_after_text),
         ("undeclared", alone.clone()),
         ("beside a refusal part", with_refusal_part(alone.clone())),
         (
