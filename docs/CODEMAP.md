@@ -1653,7 +1653,9 @@ license.
   cap; a finished message item's part members ride
   their own chunk; an unmodeled item rides one
   `OpaqueSseEvent::OutputItem` chunk (`Passthrough` block), and the codex
-  lane holds back a filterable call for the `EmptyOptionalFilter`.
+  lane holds back a filterable call for the `EmptyOptionalFilter`;
+  `call_chunks` names each open lower call to a Chat client before a later
+  call's first chunk.
   `is_terminal_event`
   (completed / incomplete / failed / cancelled) is the lane's
   `StreamCompletion` predicate for both `complete()` and `stream()`
@@ -7553,6 +7555,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/reply_block_order_e2e_tests.rs` -- the order of the content
   blocks a Messages client gets, whole and streamed, and the next upstream's
   body when that reply comes back as history
+- `src/handlers/reply_call_order_e2e_tests.rs` -- the parallel calls a Chat
+  client that places them by arrival holds of a Responses upstream, when a
+  later call's arguments come first, at every ending
 - `src/handlers/reply_citations_e2e_tests.rs` -- the text blocks, citations and
   server tool counts of a Messages upstream reply as each client receives them,
   and as the next upstream gets them back
