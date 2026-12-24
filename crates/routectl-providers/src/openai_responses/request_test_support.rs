@@ -98,8 +98,7 @@ fn translate_err(cfg: &OpenAiResponsesConfig, req: &ChatRequest) -> String {
     }
 }
 
-/// A non-chatgpt-oauth config (api-key path) where store stays false by
-/// default. Used to exercise the store override + include-forcing logic.
+/// An api-key config, for the lane rules that differ from chatgpt-oauth.
 fn cfg_api_key() -> OpenAiResponsesConfig {
     let mut c = OpenAiResponsesConfig::new("openai-responses:test", "literal:test");
     c.auth_kind = AuthKind::ApiKey;

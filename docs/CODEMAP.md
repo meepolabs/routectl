@@ -161,7 +161,8 @@ license.
   failed, cancelled and error fail the stream
 - `src/schema_opaque.rs` -- transport-internal `OpaqueSseEvent` carrier for
   upstream stream events the canonical chunk does not model: Anthropic-API
-  `ContentBlock*` raw bytes, and whole Responses `OutputItem` JSON values;
+  `ContentBlock*` raw bytes, whole Responses `OutputItem` JSON values, and
+  Responses refusal text (`RefusalDelta`);
   carriage variants `UnknownEvent`, `UnknownBlockDelta` and `KnownEventExtras`
   for same-dialect stream events and members
 - `src/upstream_meta.rs` -- transport-internal `UpstreamMeta` carrier
@@ -173,7 +174,8 @@ license.
   `OpenAiChatEnvelope` (`openai_chat`: fingerprint plus unmodeled chunk and
   per-choice members), `ResponsesEnvelope`
   (`openai_responses`: the upstream `message` item id and `created_at` a
-  Responses ingress echoes, the `message_part` a text belongs to (read via
+  Responses ingress echoes, the `message_part` a text or streamed refusal
+  belongs to (read via
   `responses_message_part`), its unmodeled top-level `extras` and
   `ResponsesItemMembers` by item id / call_id plus `output_text` part members,
   field-wise `merge`), `MessageItemKey` / `MessageItemKeys` (the parser's
@@ -526,7 +528,9 @@ license.
   per-attempt deadline fires, marked so only the classifier tells it apart), plus
   `with_upstream_reason` / `upstream_reason()` for the typed
   `UpstreamReason` and `with_scope_row` / `scope_row()` for the recognized
-  `ScopeRow` (the request id, parse, reason, scope row and deadline marker
+  `ScopeRow`, and `with_client_detail` / `client_detail()` for a lane-recognized
+  rejection text, raw and for the client message only (the request id, parse,
+  reason, scope row, client detail and deadline marker
   share the boxed `UpstreamExtras`, unallocated when all are absent, and each
   `with_*` rebuild keeps the others); `Debug` is
   hand-written (not derived)
@@ -826,7 +830,9 @@ license.
   `recognize_upstream_reason` (the credential `UpstreamReason` table), and
   `lift_nested_error_tokens` / `lift_nested_status_tokens` for the in-band
   and SSE error readers; `from_parts` parses a raw body, `from_body` takes an
-  `UpstreamBody` that already carries its parse; `upstream_log_text` /
+  `UpstreamBody` that already carries its parse; `flat_rejection_message`
+  reads the message of a flat `{"code","message","type"}` rejection for the
+  openai-compat lane; `upstream_log_text` /
   `non_envelope_log_text` are the uncut text the upstream-failure WARN renders
 - `src/upstream_scope.rs` -- the closed `ScopeRow` table read by
   `UpstreamErrorRead::into_error_with_tokens`: `ScopeLane` (set by the
@@ -1256,6 +1262,9 @@ license.
 - `src/openai_compat/reply_fidelity_tests.rs` -- a Chat upstream's parallel calls
   and reasoning arrive in order, whole and streamed; streamed usage and finish
   reason arrive once each, and an in-band error ends the stream
+- `src/openai_compat/flat_rejection_tests.rs` -- `#[path]` sidecar of `mod.rs`:
+  which flat rejection bodies yield a client detail, and that a credential in
+  it reaches no log event or error rendering
 - `src/openai_compat/response.rs` -- response normalization; lifts
   `reasoning_content` into `reasoning_details`, lifts usage detail counts
   (`lift_usage_extras`, the detail objects stay on `Usage.extras`), strips
@@ -1514,7 +1523,8 @@ license.
   shape (`translate_tools`, which omits flattened namespace members and
   splices their top-level containers back) and `tool_choice` mapping
 - `src/openai_responses/extras.rs` -- reasoning translation + 8-key
-  provider_extras allowlist; ChatgptOauth + BedrockMantle `store=false` lock.
+  provider_extras allowlist; ignores a merged `store` value on every auth
+  surface (`store: false` is always sent).
   `PromptCacheField::admission` is the exhaustive per-auth-surface table
   (`Admission::{Verbatim, Validated, Withheld}`) for the prompt-cache fields
   (`prompt_cache_options`, `prompt_cache_retention`, per-block breakpoints,
@@ -1573,7 +1583,9 @@ license.
   and, on the first text chunk of each `output_text` part, the item's
   non-empty id and the part's `message_part` (item key from
   `MessageItemKeys`, tracked by `last_text_part`, so interleaved items and
-  parts keep their own identity); a finished message item's part members ride
+  parts keep their own identity); refusal events go to `sse_carriage.rs` on a
+  capturing stream, and `report_refusal_cap` logs and counts parts past the
+  cap; a finished message item's part members ride
   their own chunk; an unmodeled item rides one
   `OpaqueSseEvent::OutputItem` chunk (`Passthrough` block), and the codex
   lane holds back a filterable call for the `EmptyOptionalFilter`.
@@ -1585,7 +1597,10 @@ license.
   (`OpaqueSseEvent::UnknownEvent`)
   and the unmodeled members of a modeled event (`KnownEventExtras`, managed
   keys stripped) on that event's own chunk; every `output_item.added`
-  carries its item identity so the ingress can map upstream indexes
+  carries its item identity so the ingress can map upstream indexes. Also
+  carries refusal text as `OpaqueSseEvent::RefusalDelta`, read from the refusal
+  events, the finished item or the terminal body (`Refusals` tracks what each
+  part already emitted)
 - `src/openai_responses/quota_headers.rs` -- tolerant parser for the
   `x-codex-*` quota response-header family (`parse_codex_quota` ->
   `CodexQuota`; None when absent, non-UTF8 values skipped, only
@@ -1933,7 +1948,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `LANES`
 - `tests/contract_egress_openai_responses.rs` -- canonical -> OpenAI Responses
   body snapshots; pins flat tool/tool_choice shapes, the api-key
-  `max_output_tokens` passthrough, and the bedrock-mantle store lock
+  `max_output_tokens` passthrough, and the store lock on the bedrock-mantle
+  and api-key lanes
 - `tests/contract_response_egress.rs` -- canned upstream body -> canonical
   `ChatResponse` (Anthropic + openai-compat)
 - `tests/contract_stream_egress.rs` -- canned SSE bodies through `stream()`
@@ -6730,6 +6746,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   writes on the ledger row (complete and streamed, anthropic-api and
   openai-responses), over a seeded schema-20 file migrated at boot and read
   back after a restart; declared from `server/mod.rs`
+- `src/server/responses_store_daemon_tests.rs` -- assembled-daemon `store` and
+  `include` members in the body an openai-responses upstream receives, per
+  ingress, auth surface and config layer; declared from `server/mod.rs`
 - `src/server/capability_boundary.rs` -- `boundary_batch`, the rows that move
   the capability replay boundary (fresh tombstone, seed-clear rows, survivor
   restatements), used by the boot restatement in `capability_rebuild.rs`; plus
@@ -7348,6 +7367,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/reply_lane_content_e2e_tests.rs` -- the reply shapes only some
   upstream dialects have, as clients receive them: several signed thinking
   blocks, stop sequences, interleaved items, incomplete and in-band error endings
+- `src/handlers/stream_refusal_delivery_tests.rs` -- what Chat, Messages and
+  Responses clients receive, streamed and whole, when an openai-responses
+  upstream refuses, with the ledger outcome and the fallback walk
 - `src/handlers/ingress_wire.rs` -- `capture_ingress_wire`: right after parse,
   attaches the posted body (refcount), its dialect (from `provenance`) and the
   client version (stable Claude CLI version, else the first safe
@@ -8925,8 +8947,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   early-frame shown opening only when its attempt did not serve
 - `src/ingress/openai_responses/mod.rs` -- `ResponsesIngress` impl (`POST
   /v1/responses`, OpenAI Responses dialect / Codex client) + streaming state
-  types (`ResponsesStreamState`, `OpenOutputItem`, `ToolCallBuffer`); inverse
-  of the openai-responses egress; the stream state carries the request's
+  types (`ResponsesStreamState`, `OpenOutputItem`, `ToolCallBuffer`,
+  `MessageText` / `StreamedPart` for a message item's text and refusal parts);
+  inverse of the openai-responses egress; the stream state carries the request's
   `tool_namespaces`
 - `src/ingress/openai_responses/parse.rs` -- Responses body -> canonical
   `ChatRequest`: `input[]` items, `instructions`, tools (via `tools.rs`),
@@ -8967,11 +8990,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Responses event-named SSE state machine (`response.created` ...
   `response.completed`, or `response.failed` on an error finish_reason) with
   monotonic `sequence_number`; echoes the upstream `created_at` (until the
-  stream has started) and opens a separate message item, with its own text
+  stream has started) and opens a separate message item, with its own content
   accumulator, for each upstream message item the parser keyed
-  (`capture_message_source`), its text part taking a sole upstream part's
-  carried members; streams each reasoning part with its own part added /
-  done events (a summary part cut by a failure closes `incomplete`);
+  (`capture_message_source`), a text part taking a sole upstream part's
+  carried members; streams `OpaqueSseEvent::RefusalDelta` text as a `refusal`
+  part of its message item (`emit_part_delta`); streams each reasoning part
+  with its own part added / done events (a summary part cut by a failure
+  closes `incomplete`);
   re-emits each
   `OpaqueSseEvent::OutputItem` as its own output item and stamps buffered
   calls' namespaces
@@ -10457,7 +10482,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `tests/long_tool_request_ledger_e2e.rs` -- a long tool-heavy conversation
   through a real server and mock anthropic-api upstream (complete, stream,
   fallback): every message arrives whole, the row's ten trim columns are NULL,
-  and the calibration, reduction, cache-decision and prefix-epoch columns hold
+  and the calibration, reduction, cache-decision and prefix-epoch columns hold;
+  a caller's cache marker keeps its place when a later tool result is minified
 - `tests/served_provider_wire_absence.rs` -- no ingress puts
   `routectl_provider` on the client body, while the ledger row still records
   the served provider

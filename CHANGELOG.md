@@ -218,13 +218,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `routectl_router::WouldTrimPanel` and the field `DoctorPanels::would_trim` are removed, so drop the field from
   any `DoctorPanels` literal.
 - **A `store` override on an API-key Responses provider no longer takes effect.** Every request to an
-  `openai-responses` provider is now sent with `store: false`, and a `store` setting from any source is ignored,
-  with a `debug` log line on each such request. Before, `store = true` in the `payload_extras` of a provider or
-  model using an API key was sent as written. A config with the key still loads there, so you can delete it. If
-  you fetch responses from the provider by id, that stops working for requests sent through routectl. Those
-  requests now also ask for `reasoning.encrypted_content`, unless an `include` array is set; that array is sent
-  as before. ChatGPT logins and Bedrock Mantle already worked this way. `store` is a request parameter, not a
-  promise about what a provider keeps. See [payload_extras merge](docs/CONFIGURATION.md#payload_extras-merge).
+  `openai-responses` provider is now sent with `store: false`, and a `store` setting from any source is ignored.
+  One from `payload_extras`, a Chat Completions client or an Anthropic Messages client is noted in a `debug` log
+  line on each such request. Before, `store = true` in the `payload_extras` of a provider or model using an API
+  key was sent as written. A config with the key still loads there, so you can delete it. If you fetch responses
+  from the provider by id, that stops working for requests sent through routectl. Those requests now also ask for
+  `reasoning.encrypted_content`, unless an `include` array is set; that array is sent as before. ChatGPT logins
+  and Bedrock Mantle already worked this way. `store` is a request parameter, not a promise about what a provider
+  keeps. See [payload_extras merge](docs/CONFIGURATION.md#payload_extras-merge).
 - **Past usage is no longer priced through a provider of another kind that took over its provider's name.**
   Cost estimates in `routectl usage`, `/status/query` and the dashboard read the price table through the current
   provider entry only while its kind matches the kind recorded with the request. Otherwise the request is
@@ -249,7 +250,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   the final body when it followed text. A refusal the upstream sends only in its final body is delivered too,
   where one with no other content used to count as an empty stream and fall back or fail. Refusal text that
   names no open message is delivered as a message of its own with no `id`; an exact repeat of it is normally left
-  out. A reply carries at most 4096 refusal parts; later ones are left out, with one `warn` log line.
+  out. When a provider's refusal events contradict each other, some of the text can be left out. A reply carries
+  at most 4096 refusal parts; later ones are left out, with one `warn` log line.
 
 ## [0.10.0] - 2026-12-17
 
