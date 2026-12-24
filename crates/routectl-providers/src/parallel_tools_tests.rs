@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::parallel_calls_allowed;
 use crate::bedrock::{BedrockApiShape, BedrockConfig, BedrockCreds};
+use crate::openai_responses::AuthKind;
 use crate::translation_drop_metrics::translation_drop_snapshot;
 
 const LOST: &str = "one_tool_call_not_carried";
@@ -91,11 +92,26 @@ fn with_operator_value(mut req: ChatRequest, parallel: bool) -> ChatRequest {
 // Lanes
 // ---------------------------------------------------------------------------
 
+fn bedrock(api_shape: BedrockApiShape) -> BedrockConfig {
+    BedrockConfig {
+        id: "p".into(),
+        region: "us-west-2".into(),
+        model_id: "anthropic.claude-sonnet-4-5".into(),
+        api_shape,
+        creds: BedrockCreds::BearerKey { key: "k".into() },
+        user_agent: None,
+        header_extras: Vec::new(),
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Lane {
     Anthropic,
+    Invoke,
     Chat,
     Responses,
+    ResponsesChatgptOauth,
+    ResponsesMantle,
     Converse,
     Gemini,
 }
@@ -104,8 +120,11 @@ impl Lane {
     const fn token(self) -> &'static str {
         match self {
             Self::Anthropic => "anthropic",
+            Self::Invoke => "bedrock-invoke",
             Self::Chat => "openai-compat",
-            Self::Responses => "openai-responses",
+            Self::Responses | Self::ResponsesChatgptOauth | Self::ResponsesMantle => {
+                "openai-responses"
+            }
             Self::Converse => "bedrock-converse",
             Self::Gemini => "gemini",
         }
@@ -124,23 +143,23 @@ impl Lane {
                 HistoryReasoning::Auto,
                 None,
             ),
-            Self::Responses => {
-                let cfg = crate::openai_responses::OpenAiResponsesConfig::new("p", "k");
+            Self::Responses | Self::ResponsesChatgptOauth | Self::ResponsesMantle => {
+                let mut cfg = crate::openai_responses::OpenAiResponsesConfig::new("p", "k");
+                cfg.auth_kind = match self {
+                    Self::ResponsesChatgptOauth => AuthKind::ChatgptOauth,
+                    Self::ResponsesMantle => AuthKind::BedrockMantle,
+                    _ => AuthKind::ApiKey,
+                };
                 crate::openai_responses::request::translate(&cfg, req)
                     .map(|body| serde_json::to_value(body).expect("serializes"))
             }
-            Self::Converse => {
-                let cfg = BedrockConfig {
-                    id: "p".into(),
-                    region: "us-west-2".into(),
-                    model_id: "anthropic.claude-sonnet-4-5".into(),
-                    api_shape: BedrockApiShape::Converse,
-                    creds: BedrockCreds::BearerKey { key: "k".into() },
-                    user_agent: None,
-                    header_extras: Vec::new(),
-                };
-                crate::bedrock::converse::normalize_request(&cfg, req)
+            Self::Invoke => {
+                crate::bedrock::invoke::normalize_request(&bedrock(BedrockApiShape::Invoke), req)
             }
+            Self::Converse => crate::bedrock::converse::normalize_request(
+                &bedrock(BedrockApiShape::Converse),
+                req,
+            ),
             Self::Gemini => {
                 let cfg = crate::gemini::GeminiConfig::new("p", "k");
                 crate::gemini::GeminiProvider::new(cfg).normalize_request(req)
@@ -628,26 +647,116 @@ fn an_operator_value_replaces_the_client_choice_where_it_is_carried() {
     }
 }
 
+/// The Chat freeform tool these requests force.
+fn chat_freeform() -> Value {
+    json!({"type": "custom", "custom": {"name": "patch"}})
+}
+
+/// A Chat client that forces its freeform tool, one call at a time, beside
+/// `others`.
+fn forcing_freeform(mut others: Vec<ToolDef>) -> ChatRequest {
+    others.push(ToolDef::Other(chat_freeform()));
+    let req = request(From::OpenaiIngress, others, Some(chat_freeform()));
+    with_setting(&req, &json!(true))
+}
+
+const TOOL_MEMBERS: [&str; 3] = ["tools", "tool_choice", "parallel_tool_calls"];
+
+/// The members of `body` that say which tools the model may call and how.
+fn tool_members(body: &Value) -> Value {
+    let present = TOOL_MEMBERS
+        .iter()
+        .filter_map(|key| Some(((*key).to_string(), body.get(key)?.clone())));
+    Value::Object(present.collect())
+}
+
 /// The setting is read from the client's own request, so it survives a
-/// forced choice the egress replaces or withholds with the tool it names.
+/// forced choice withheld with the tool it names. An Anthropic-shaped body
+/// needs a choice to carry it, so `auto` takes the withheld one's place; the
+/// others leave the choice out.
 #[test]
 fn a_forced_chat_freeform_choice_keeps_the_one_call_setting() {
-    // Arrange
-    let freeform = json!({"type": "custom", "custom": {"name": "patch"}});
-    let tools = vec![function_tool("lookup"), ToolDef::Other(freeform.clone())];
-    let req = request(From::OpenaiIngress, tools, Some(freeform));
-    let req = with_setting(&req, &json!(true));
+    let anthropic = json!({
+        "tools": [{"name": "lookup", "input_schema": {"type": "object"}}],
+        "tool_choice": {"type": "auto", "disable_parallel_tool_use": true}
+    });
+    let responses = json!({
+        "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}],
+        "parallel_tool_calls": false
+    });
+    let chat = json!({
+        "tools": [
+            {"type": "function",
+             "function": {"name": "lookup", "parameters": {"type": "object"}}},
+            chat_freeform()
+        ],
+        "parallel_tool_calls": false
+    });
     let rows = [
-        (Lane::Anthropic, SETTING_IN_CHOICE, true),
-        (Lane::Responses, SETTING_IN_EXTRAS, false),
-        (Lane::Chat, SETTING_IN_EXTRAS, false),
+        (Lane::Anthropic, &anthropic),
+        (Lane::Invoke, &anthropic),
+        (Lane::Responses, &responses),
+        (Lane::ResponsesChatgptOauth, &responses),
+        (Lane::ResponsesMantle, &responses),
+        (Lane::Chat, &chat),
     ];
-    for (lane, path, want) in rows {
+    let req = forcing_freeform(vec![function_tool("lookup")]);
+    for (lane, want) in rows {
         // Act
         let body = send(lane, &req).body;
 
         // Assert
-        assert_eq!(body.pointer(path), Some(&json!(want)), "{lane:?}: {body}");
+        assert_eq!(&tool_members(&body), want, "{lane:?}");
+    }
+}
+
+/// With the freeform tool gone no tool is left to limit. Responses always
+/// sends the field, and a Chat upstream is sent the freeform tool itself.
+#[test]
+fn a_forced_chat_freeform_tool_alone_leaves_no_one_call_setting_without_a_tool() {
+    let anthropic = json!({"tools": []});
+    let responses = json!({"parallel_tool_calls": false});
+    let chat = json!({"tools": [chat_freeform()], "parallel_tool_calls": false});
+    let rows = [
+        (Lane::Anthropic, &anthropic),
+        (Lane::Invoke, &anthropic),
+        (Lane::Responses, &responses),
+        (Lane::ResponsesChatgptOauth, &responses),
+        (Lane::ResponsesMantle, &responses),
+        (Lane::Chat, &chat),
+    ];
+    let req = forcing_freeform(vec![]);
+    for (lane, want) in rows {
+        // Act
+        let body = send(lane, &req).body;
+
+        // Assert
+        assert_eq!(&tool_members(&body), want, "{lane:?}");
+    }
+}
+
+#[test]
+fn a_withheld_freeform_tool_counts_a_lost_setting_only_beside_a_callable_tool() {
+    for lane in [Lane::Converse, Lane::Gemini] {
+        for (others, lost) in [(vec![function_tool("lookup")], 1), (vec![], 0)] {
+            // Arrange
+            let req = forcing_freeform(others);
+
+            // Act
+            let sent = send(lane, &req);
+
+            // Assert
+            let offers = ["toolConfig", "tools"]
+                .iter()
+                .any(|key| sent.body.get(key).is_some());
+            assert_eq!(
+                (offers, sent.lost),
+                (lost == 1, lost),
+                "{lane:?}: {}",
+                sent.body
+            );
+            assert_eq!(sent.edits, removed(From::OpenaiIngress), "{lane:?}");
+        }
     }
 }
 

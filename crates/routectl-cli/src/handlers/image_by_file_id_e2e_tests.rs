@@ -427,3 +427,53 @@ async fn a_chat_clients_image_by_file_id_reaches_a_responses_provider_and_no_oth
         assert_refused(lane, &got, "in a user message");
     }
 }
+
+/// A Chat conversation that made `call` and then shows an image by file id.
+fn chat_case_after_call(egress: Egress, call: &Value) -> Case {
+    let image_url = json!({"file_id": FILE_ID, "detail": "low"});
+    let mut probe = chat_case(egress, &image_url, ResponseTemplate::new(500));
+    let shown = probe.body["messages"][0].take();
+    probe.body["messages"] = json!([
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": null, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "3 rows"},
+        shown
+    ]);
+    probe
+}
+
+/// Where neither can be sent, the client is told of the past freeform call.
+/// The same conversation with a function call shows the image is refused too.
+#[tokio::test]
+async fn a_past_freeform_call_is_named_before_an_image_by_file_id_where_neither_can_be_sent() {
+    let freeform = json!({"id": "call_1", "type": "custom",
+                          "custom": {"name": "run_query", "input": "x"}});
+    let function = json!({"id": "call_1", "type": "function",
+                          "function": {"name": "lookup", "arguments": "{}"}});
+    let refusing_both = OTHER_LANES
+        .into_iter()
+        .filter(|(lane, _)| !lane.starts_with("openai-compat"));
+    for (lane, egress) in refusing_both {
+        // Act
+        let both = exchange(&chat_case_after_call(egress, &freeform)).await;
+        let image_only = exchange(&chat_case_after_call(egress, &function)).await;
+
+        // Assert
+        let error: Value = serde_json::from_str(&both.client).expect("error body is JSON");
+        assert_eq!(
+            (both.status, both.upstream.len(), both.refusals),
+            (StatusCode::BAD_REQUEST, 0, vec![("unrepresentable", 1)]),
+            "{lane}: {error}"
+        );
+        assert_eq!(
+            error["error"],
+            json!({"message": "upstream error (HTTP 400): routectl refused the request before \
+                               egress: a past freeform tool call cannot be sent in this \
+                               provider's format",
+                   "type": "invalid_request_error", "param": null,
+                   "code": "invalid_request_error"}),
+            "{lane}"
+        );
+        assert_refused(lane, &image_only, "in a user message");
+    }
+}

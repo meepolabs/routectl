@@ -1055,3 +1055,51 @@ async fn a_refusal_leaves_the_refusing_targets_breaker_closed() {
     gateway.send(Client::Chat, &plain()).await;
     assert_eq!(gateway.contacts().await, [1, 2], "control: an open breaker");
 }
+
+/// Every format but Chat refuses the freeform call, and all but Responses
+/// the image as well; the walk still ends at the Chat target, which takes
+/// both as written.
+#[tokio::test]
+async fn a_walk_reaches_the_chat_target_with_a_freeform_call_and_an_image_by_file_id() {
+    for stream in [false, true] {
+        // Arrange
+        let mut body = history(&[freeform_call()]);
+        body["stream"] = json!(stream);
+        body["messages"][3]["content"] = json!([
+            {"type": "text", "text": "look"},
+            {"type": "image_url", "image_url": {"file_id": "file-synthetic-1", "detail": "low"}}
+        ]);
+        let chain: Vec<_> = NOT_CHAT[..5]
+            .iter()
+            .chain([&Target::Compat])
+            .map(|target| (*target, Answer::Serves))
+            .collect();
+        let gateway = Gateway::new(&chain, stream).await;
+
+        // Act
+        let reply = gateway.send(Client::Chat, &body).await;
+
+        // Assert
+        assert_eq!(
+            reply.status,
+            StatusCode::OK,
+            "stream={stream}: {}",
+            reply.body
+        );
+        let received = gateway.received().await;
+        let dialed: Vec<usize> = received.iter().map(Vec::len).collect();
+        assert_eq!(dialed, [0, 0, 0, 0, 0, 1], "stream={stream}");
+        assert_eq!(
+            received[5][0]["messages"], body["messages"],
+            "stream={stream}"
+        );
+        let mut refused = gateway.refusals();
+        refused.sort_unstable();
+        let mut want: Vec<_> = NOT_CHAT[..5]
+            .iter()
+            .map(|target| (target.lane(), "unrepresentable", 1))
+            .collect();
+        want.sort_unstable();
+        assert_eq!(refused, want, "stream={stream}");
+    }
+}
