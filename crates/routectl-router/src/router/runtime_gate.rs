@@ -699,6 +699,41 @@ impl LearnedProbeGuard {
         taken
     }
 
+    /// Let go of the held admission for `feature` after a served attempt whose
+    /// caller already cleared the entry itself, or found none. Changes nothing
+    /// in the registry: the claim went with the entry.
+    pub(super) fn release_served(&mut self, feature: &str) {
+        if let Some(probe) = self.take_held(feature) {
+            emit_probe_settlement(&probe, self.surface, "success", true, "success");
+        }
+    }
+
+    /// Let go of the held admission for `feature` when the caller refused to
+    /// settle it as `attempted`. Frees the slot of an entry that is still
+    /// there, so a later request re-probes, and records nothing else.
+    pub(super) fn release_refused(&mut self, feature: &str, attempted: &str) {
+        let Some(probe) = self.take_held(feature) else {
+            return;
+        };
+        if let Some(registry) = &self.registry {
+            let _ = registry.record_probe_outcome_admitted(
+                probe.admission,
+                probe.claim,
+                &probe.learned_key,
+                &probe.feature,
+                probe.provider_kind,
+                crate::learned_capability::ProbeOutcome::OtherError,
+                Instant::now(),
+            );
+        }
+        emit_refused_probe_settlement(&probe, self.surface, attempted);
+    }
+
+    fn take_held(&mut self, feature: &str) -> Option<ProbeAdmission> {
+        let held = self.probes.iter().position(|p| p.feature == feature)?;
+        Some(self.probes.remove(held))
+    }
+
     /// The dispatch hit the same capability rejection for one held probe:
     /// refresh that entry with capped backoff and drop it from the held set.
     /// Returns `true` when a held probe matched.
@@ -884,6 +919,19 @@ fn emit_stale_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted:
         capability_key = %probe.feature,
         attempted_outcome = attempted,
         "probe settlement refused: its admission predates the live capability generation"
+    );
+}
+
+/// Record that a settlement was refused because what the attempt was admitted
+/// under no longer stands, though the capability generation may.
+fn emit_refused_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted: &str) {
+    tracing::debug!(
+        event = "probe_settlement_stale",
+        surface,
+        state_key = %routectl_core::sanitize_for_log(&probe.state_key),
+        capability_key = %probe.feature,
+        attempted_outcome = attempted,
+        "probe settlement refused: its login or configuration was replaced, or a purge holds the entry"
     );
 }
 

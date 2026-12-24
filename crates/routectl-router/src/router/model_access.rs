@@ -146,7 +146,7 @@ impl Router {
         if self.suppress_masked_learn(target, lane, MODEL_ACCESS, provider_kind, dedupe) {
             return;
         }
-        let _ = self.under_current_login(target, generation, || {
+        let settled = self.under_current_login(target, generation, || {
             if self.settle_probe_rejection(lane, MODEL_ACCESS, provider_kind, dedupe, probe_guard) {
                 return;
             }
@@ -169,6 +169,9 @@ impl Router {
                 meta,
             );
         });
+        if settled.is_none() {
+            probe_guard.release_refused(MODEL_ACCESS, "same_capability");
+        }
     }
 
     /// Clear the restriction on `target`'s account and model after an attempt
@@ -180,6 +183,7 @@ impl Router {
         admission: LearningAdmission,
         target: &DispatchTarget,
         generation: u64,
+        probe_guard: &mut LearnedProbeGuard,
     ) {
         if !self.can_learn_model_access(target) {
             return;
@@ -189,7 +193,7 @@ impl Router {
         else {
             return;
         };
-        let removed = self.under_current_login(target, generation, || {
+        let served = self.under_current_login(target, generation, || {
             let resident = self.learned_capabilities.negative_state_in_generation(
                 self.registry_generation(),
                 lane,
@@ -199,18 +203,25 @@ impl Router {
             );
             // The removal reserves a version of the key, so a target with
             // nothing to clear never reaches it.
-            !matches!(resident, None | Some((NegativeState::Absent, _)))
-                && matches!(
-                    self.learned_capabilities.remove_keyed_admitted(
-                        admission,
-                        lane,
-                        MODEL_ACCESS,
-                        provider_kind,
-                    ),
-                    Ok(GenerationOutcome::Applied { value: true, .. })
-                )
+            if matches!(resident, Some((NegativeState::Absent, _))) {
+                return Some(false);
+            }
+            match self.learned_capabilities.remove_keyed_admitted(
+                admission,
+                lane,
+                MODEL_ACCESS,
+                provider_kind,
+            ) {
+                Ok(GenerationOutcome::Applied { value, .. }) => Some(value),
+                _ => None,
+            }
         });
-        if removed == Some(true) {
+        let Some(is_removed) = served.flatten() else {
+            probe_guard.release_refused(MODEL_ACCESS, "success");
+            return;
+        };
+        probe_guard.release_served(MODEL_ACCESS);
+        if is_removed {
             log_cleared(lane, "served");
         }
     }

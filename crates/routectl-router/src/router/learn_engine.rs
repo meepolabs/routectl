@@ -758,11 +758,16 @@ impl<'a> AttemptLearning<'a> {
     }
 
     /// Clear the model restriction a served attempt disproves, admitted under
-    /// credential `generation`.
-    pub(super) fn settle_model_served(&self, target: &DispatchTarget, generation: u64) {
+    /// credential `generation`. Runs before [`Self::on_success`], which would
+    /// clear a held re-probe without the login check and report a ledger row.
+    pub(super) fn settle_model_served(&mut self, target: &DispatchTarget, generation: u64) {
         if let Some(admission) = self.admission {
-            self.router
-                .clear_model_access_on_success(admission, target, generation);
+            self.router.clear_model_access_on_success(
+                admission,
+                target,
+                generation,
+                &mut self.learned_probe_guard,
+            );
         }
     }
 

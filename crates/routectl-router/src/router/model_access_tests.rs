@@ -22,7 +22,7 @@ use routectl_testkit::{CapturedEvent, capture_events, with_capture};
 use super::class_observe::DispatchSurface;
 use super::scripted_provider_test_support::{content_chunk, ok_response};
 use super::status::account_readings_tests::LockProbe;
-use super::{Router, RouterOptions};
+use super::{DispatchMeta, Router, RouterOptions};
 use crate::config::{AliasValue, Config, PoolEntry, ProviderEntry};
 use crate::feature_keys::derive_feature_keys;
 use crate::learned_capability::{LearnKey, NegativeEvidence};
@@ -251,21 +251,26 @@ fn request(model: &str) -> ChatRequest {
 
 /// Send one request, reading a stream to its end.
 async fn send(router: &Router, model: &str, mode: Mode) -> Result<()> {
+    send_with_meta(router, model, mode).await.0
+}
+
+async fn send_with_meta(router: &Router, model: &str, mode: Mode) -> (Result<()>, DispatchMeta) {
     match mode {
-        Mode::Whole => router
-            .complete_with_options(request(model), RouterOptions::new())
-            .await
-            .result
-            .map(|_| ()),
+        Mode::Whole => {
+            let done = router
+                .complete_with_options(request(model), RouterOptions::new())
+                .await;
+            (done.result.map(|_| ()), done.meta)
+        }
         Mode::Stream => {
-            let mut chunks = router
+            let done = router
                 .stream_with_options(request(model), RouterOptions::new())
-                .await
-                .result?;
-            while let Some(chunk) = chunks.next().await {
-                chunk?;
-            }
-            Ok(())
+                .await;
+            let read = match done.result {
+                Ok(chunks) => chunks.map(|chunk| chunk.map(|_| ())).collect().await,
+                Err(err) => vec![Err(err)],
+            };
+            (read.into_iter().collect(), done.meta)
         }
     }
 }
@@ -702,12 +707,23 @@ async fn a_served_recheck_clears_the_restriction_and_reports_no_ledger_row() {
         upstream.lift(ENTRY_A, MODEL_X);
 
         // Act
-        send(&router, "x", mode).await.expect("served");
+        let ((recheck, meta), events) =
+            with_capture(Box::pin(send_with_meta(&router, "x", mode))).await;
         send(&router, "x", mode).await.expect("served");
 
         // Assert
+        recheck.expect("served");
         assert_eq!(upstream.take_dials(), ["acct-a/gpt-x"; 2], "{mode:?}");
         assert!(restricted_lanes(&router).is_empty(), "{mode:?}");
+        assert!(
+            meta.cleared_capabilities.is_empty(),
+            "{mode:?}: no ledger row"
+        );
+        assert_eq!(
+            settlements(&events),
+            ["probe_settlement success"],
+            "{mode:?}"
+        );
     }
 }
 
@@ -762,12 +778,82 @@ async fn a_served_request_clears_only_its_own_account_and_model_before_expiry() 
     }
 }
 
+/// Every settlement line of a model re-probe, as `event outcome`.
+fn settlements(events: &[CapturedEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter(|event| event.field("capability_key") == Some(MODEL_ACCESS))
+        .filter_map(|event| {
+            let kind = event.field("event")?;
+            let outcome = event
+                .field("outcome")
+                .or_else(|| event.field("attempted_outcome"));
+            kind.starts_with("probe_settlement")
+                .then(|| format!("{kind} {}", outcome.unwrap_or("absent")))
+        })
+        .collect()
+}
+
+/// A recheck answered after its login or configuration was replaced settles
+/// nothing, says so, and leaves no slot taken: where the restriction is still
+/// there, the next request rechecks it.
+#[tokio::test]
+async fn a_recheck_answering_across_a_reload_says_it_settled_nothing_and_frees_its_slot() {
+    for mode in MODES {
+        for (is_served, outcome) in [(true, "success"), (false, "same_capability")] {
+            for (change, kind, is_kept) in [
+                (Change::Nothing, "probe_settlement", !is_served),
+                (Change::CredentialsReload, "probe_settlement_stale", false),
+                (Change::ConfigReload, "probe_settlement_stale", false),
+                (Change::OtherEntryReload, "probe_settlement_stale", true),
+            ] {
+                // Arrange
+                let case = format!("{mode:?} {outcome} {change:?}");
+                let (upstream, router) = learned_rig(base_config(), mode).await;
+                lapse(&router);
+                if is_served {
+                    upstream.lift(ENTRY_A, MODEL_X);
+                }
+
+                // Act
+                let (current, events) = with_capture(Box::pin(answered_across(
+                    change,
+                    &upstream,
+                    router,
+                    mode,
+                    |_| {},
+                )))
+                .await;
+
+                // Assert
+                assert_eq!(
+                    settlements(&events),
+                    [format!("{kind} {outcome}")],
+                    "{case}"
+                );
+                assert_eq!(!restricted_lanes(&current).is_empty(), is_kept, "{case}");
+                if matches!(change, Change::OtherEntryReload) {
+                    upstream.take_dials();
+                    let _ = send(&current, "x", mode).await;
+                    assert_eq!(
+                        upstream.take_dials().first().map(String::as_str),
+                        Some("acct-a/gpt-x"),
+                        "{case}: rechecked by the next request"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// What replaces account A's login while an attempt is in flight.
 #[derive(Clone, Copy, Debug)]
 enum Change {
     Nothing,
     CredentialsReload,
     ConfigReload,
+    /// A config reload that leaves account A's entry as it was.
+    OtherEntryReload,
 }
 
 /// Dispatch to account A alone while `change` lands during the dial, then
@@ -786,6 +872,9 @@ async fn answered_across(
         match change {
             Change::Nothing => {}
             Change::CredentialsReload => reload_login_of_a(&held),
+            Change::OtherEntryReload => {
+                *slot.lock() = reload_config(&held, &dialed, with_claude(base_config()));
+            }
             Change::ConfigReload => {
                 let generation = held.credential_generation_for_tests("x-a");
                 *slot.lock() = reload_config(&held, &dialed, repointed_config());
@@ -1302,7 +1391,15 @@ async fn the_account_refusal_is_returned_when_no_other_target_was_dialed() {
     ];
     for (name, prepare) in others {
         for mode in MODES {
-            for alias in ["x-then-c", "c-then-x"] {
+            for (alias, source) in [
+                // A gate refusal logs no line of its own, so a walk it ends
+                // has no exhausted-chain WARN.
+                (
+                    "x-then-c",
+                    (name == "refused before dialing").then_some("earlier_attempt"),
+                ),
+                ("c-then-x", Some("this_attempt")),
+            ] {
                 // Arrange
                 let (upstream, router) = restricted_rig(one_attempt(with_claude(base_config())));
                 let router = prepare(router);
@@ -1314,10 +1411,11 @@ async fn the_account_refusal_is_returned_when_no_other_target_was_dialed() {
                 let case = format!("{name} {mode:?} {alias}");
                 assert_eq!(status, 400, "{case}");
                 assert_eq!(upstream.take_dials(), ["acct-a/gpt-x"], "{case}");
-                assert!(
-                    warned.iter().all(|(status, _)| status == "Some(400)"),
-                    "{case}: {warned:?}"
-                );
+                let expected: Vec<_> = source
+                    .map(|source| ("Some(400)".to_string(), source.to_string()))
+                    .into_iter()
+                    .collect();
+                assert_eq!(warned, expected, "{case}");
             }
         }
     }
