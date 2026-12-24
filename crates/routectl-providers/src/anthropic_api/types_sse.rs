@@ -184,9 +184,7 @@ impl<'de> Deserialize<'de> for SseEvent {
 #[derive(Debug)]
 pub enum SseContentBlockStart {
     Text {
-        // Field captured for forward-compat replay; the state machine
-        // matches via `Text { .. }` and only reads the outer `index`.
-        #[allow(dead_code)]
+        /// Text the block opens with; empty when it all arrives in deltas.
         text: String,
         /// The block's members beyond its `type` and typed fields.
         extras: Map<String, Value>,
@@ -203,6 +201,9 @@ pub enum SseContentBlockStart {
     ToolUse {
         id: String,
         name: String,
+        /// Input the block opens with, null when absent. An upstream that
+        /// streams the input sends `{}` here.
+        input: Value,
         /// The block's members beyond its `type` and typed fields.
         extras: Map<String, Value>,
     },
@@ -226,10 +227,21 @@ impl<'de> Deserialize<'de> for SseContentBlockStart {
         #[derive(Deserialize)]
         #[serde(tag = "type", rename_all = "snake_case")]
         enum Known {
-            Text { text: String },
-            Thinking { thinking: String },
-            ToolUse { id: String, name: String },
-            RedactedThinking { data: String },
+            Text {
+                text: String,
+            },
+            Thinking {
+                thinking: String,
+            },
+            ToolUse {
+                id: String,
+                name: String,
+                #[serde(default)]
+                input: Value,
+            },
+            RedactedThinking {
+                data: String,
+            },
         }
 
         const KNOWN_TAGS: &[&str] = &["text", "thinking", "tool_use", "redacted_thinking"];
@@ -264,9 +276,10 @@ impl<'de> Deserialize<'de> for SseContentBlockStart {
                 thinking,
                 extras: unmodeled(&v, THINKING_START_KEYS),
             },
-            Known::ToolUse { id, name } => Self::ToolUse {
+            Known::ToolUse { id, name, input } => Self::ToolUse {
                 id,
                 name,
+                input,
                 extras: unmodeled(&v, TOOL_USE_START_KEYS),
             },
             Known::RedactedThinking { data } => Self::RedactedThinking {
@@ -286,8 +299,8 @@ const TEXT_START_KEYS: &[&str] = &["type", "text"];
 /// The members of a `thinking` block start the render writes itself; the
 /// signature arrives as its own delta.
 const THINKING_START_KEYS: &[&str] = &["type", "thinking", "signature"];
-/// The members of a `tool_use` block start the render writes itself; the
-/// input arrives as `input_json_delta` fragments.
+/// The members of a `tool_use` block start the render writes itself; it
+/// sends the input as an `input_json_delta`.
 const TOOL_USE_START_KEYS: &[&str] = &["type", "id", "name", "input"];
 /// The members of a `redacted_thinking` block start the render writes
 /// itself.

@@ -451,3 +451,256 @@ fn sse_zero_argument_tool_use_carries_reversed_name() {
         )]
     );
 }
+
+// ---------------------------------------------------------------------------
+// Content inside `content_block_start`
+// ---------------------------------------------------------------------------
+
+/// The non-empty deltas of every chunk `events` parse to, each with the type
+/// of the event it came from. Every chunk must hold one choice.
+fn deltas_by_event(events: &[Value]) -> Vec<(String, Value)> {
+    let mut state = routectl_providers::anthropic_api::sse::SseState::default();
+    events
+        .iter()
+        .filter_map(|event| {
+            let chunk = state.parse_event("test", &event.to_string()).unwrap()?;
+            let chunk = serde_json::to_value(chunk).unwrap();
+            let choices = chunk["choices"].as_array().unwrap();
+            assert_eq!(choices.len(), 1, "{chunk}");
+            let kind = event["type"].as_str().unwrap().to_owned();
+            Some((kind, choices[0]["delta"].clone()))
+        })
+        .collect()
+}
+
+fn block_start(index: u32, content_block: Value) -> Value {
+    json!({"type": "content_block_start", "index": index, "content_block": content_block})
+}
+
+fn block_delta(index: u32, delta: Value) -> Value {
+    json!({"type": "content_block_delta", "index": index, "delta": delta})
+}
+
+fn block_stop(index: u32) -> Value {
+    json!({"type": "content_block_stop", "index": index})
+}
+
+fn at(kind: &str, delta: Value) -> (String, Value) {
+    (kind.to_owned(), delta)
+}
+
+#[test]
+fn text_in_the_block_start_is_sent_once_before_the_deltas() {
+    let rows = [
+        ("no delta", "caf\u{e9} ", vec![]),
+        ("deltas follow", "one ", vec!["two ", "three"]),
+        ("a delta repeats it", "ha", vec!["ha"]),
+        ("empty start", "", vec!["two"]),
+        ("empty block", "", vec![]),
+    ];
+    for (row, opening, deltas) in rows {
+        // Arrange
+        let mut events = vec![block_start(0, json!({"type": "text", "text": opening}))];
+        events.extend(
+            deltas
+                .iter()
+                .map(|text| block_delta(0, json!({"type": "text_delta", "text": text}))),
+        );
+        events.push(block_stop(0));
+
+        // Act
+        let sent = deltas_by_event(&events);
+
+        // Assert
+        let mut expected = Vec::new();
+        if !opening.is_empty() {
+            expected.push(at("content_block_start", json!({"content": opening})));
+        }
+        expected.extend(
+            deltas
+                .iter()
+                .map(|text| at("content_block_delta", json!({"content": text}))),
+        );
+        assert_eq!(sent, expected, "{row}");
+    }
+}
+
+/// The delta of the call at `index`, named `lookup`, with `arguments`.
+fn call_delta(index: u32, arguments: &str) -> Value {
+    json!({"tool_calls": [{"index": index, "id": format!("toolu_{index}"), "type": "function",
+                           "function": {"name": "lookup", "arguments": arguments}}]})
+}
+
+fn call_start(index: u32, input: Option<&Value>) -> Value {
+    let mut block = json!({"type": "tool_use", "id": format!("toolu_{index}"), "name": "lookup"});
+    if let Some(input) = input {
+        block["input"] = input.clone();
+    }
+    block_start(index, block)
+}
+
+fn input_delta(index: u32, partial_json: &str) -> Value {
+    block_delta(
+        index,
+        json!({"type": "input_json_delta", "partial_json": partial_json}),
+    )
+}
+
+#[test]
+fn tool_input_in_the_block_start_is_sent_at_the_stop_only_when_no_delta_carried_input() {
+    let paris = json!({"city": "Paris"});
+    let nested = json!({"a": [1, {"b": null}], "city": "Orl\u{e9}ans \"q\""});
+    let rows = [
+        ("no delta", Some(&paris), vec![], true),
+        ("nested and non-ASCII", Some(&nested), vec![], true),
+        ("only empty deltas", Some(&paris), vec!["", ""], true),
+        (
+            "a delta follows",
+            Some(&paris),
+            vec!["{\"city\":", "\"Oslo\"}"],
+            false,
+        ),
+        (
+            "an empty delta first",
+            Some(&paris),
+            vec!["", "{\"city\":\"Oslo\"}"],
+            false,
+        ),
+        (
+            "an empty delta last",
+            Some(&paris),
+            vec!["{\"city\":\"Oslo\"}", ""],
+            false,
+        ),
+        (
+            "the same input follows",
+            Some(&paris),
+            vec!["{\"city\":\"Paris\"}"],
+            false,
+        ),
+        ("an empty object follows", Some(&paris), vec!["{}"], false),
+    ];
+    for (row, input, deltas, used) in rows {
+        // Arrange
+        let mut events = vec![call_start(0, input)];
+        events.extend(deltas.iter().map(|part| input_delta(0, part)));
+        events.push(block_stop(0));
+
+        // Act
+        let sent = deltas_by_event(&events);
+
+        // Assert
+        let mut expected = vec![at("content_block_start", call_delta(0, ""))];
+        expected.extend(
+            deltas
+                .iter()
+                .map(|part| at("content_block_delta", call_delta(0, part))),
+        );
+        if used {
+            let arguments = input.unwrap().to_string();
+            expected.push(at("content_block_stop", call_delta(0, &arguments)));
+        }
+        assert_eq!(sent, expected, "{row}");
+    }
+}
+
+/// A start input that holds nothing adds nothing to the stream; any other
+/// non-object value is sent as the JSON it is, as in a whole reply.
+#[test]
+fn a_start_input_without_members_adds_nothing_and_a_non_object_is_sent_as_is() {
+    let rows = [
+        (None, None),
+        (Some(json!({})), None),
+        (Some(Value::Null), None),
+        (Some(json!("")), None),
+        (Some(json!([])), None),
+        (Some(json!("Paris")), Some("\"Paris\"")),
+        (Some(json!(["Paris"])), Some("[\"Paris\"]")),
+        (Some(json!(0)), Some("0")),
+        (Some(json!(false)), Some("false")),
+    ];
+    for (input, arguments) in rows {
+        // Arrange
+        let events = [call_start(0, input.as_ref()), block_stop(0)];
+
+        // Act
+        let sent = deltas_by_event(&events);
+
+        // Assert
+        let mut expected = vec![at("content_block_start", call_delta(0, ""))];
+        expected.extend(arguments.map(|a| at("content_block_stop", call_delta(0, a))));
+        assert_eq!(sent, expected, "{input:?}");
+    }
+}
+
+#[test]
+fn each_call_keeps_the_input_of_its_own_block_start() {
+    // Arrange
+    let events = [
+        call_start(0, Some(&json!({"n": 0}))),
+        block_stop(0),
+        call_start(1, Some(&json!({"n": 1}))),
+        input_delta(1, "{\"n\":10}"),
+        block_stop(1),
+        call_start(2, Some(&json!({}))),
+        block_stop(2),
+        call_start(3, Some(&json!({"n": 3}))),
+        // Another block's stop and delta do not decide this one.
+        input_delta(9, "{\"n\":9}"),
+        block_stop(9),
+        block_stop(3),
+        block_stop(3),
+    ];
+
+    // Act
+    let sent = deltas_by_event(&events);
+
+    // Assert
+    let start = |index| at("content_block_start", call_delta(index, ""));
+    let stop = |index, arguments| at("content_block_stop", call_delta(index, arguments));
+    assert_eq!(
+        sent,
+        [
+            start(0),
+            stop(0, "{\"n\":0}"),
+            start(1),
+            at("content_block_delta", call_delta(1, "{\"n\":10}")),
+            start(2),
+            start(3),
+            stop(3, "{\"n\":3}"),
+        ]
+    );
+}
+
+/// Input held for a block whose stop never came is not sent, whether the
+/// message ends or another block opens.
+#[test]
+fn start_input_of_a_block_that_never_stopped_is_not_sent() {
+    let ending = json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}});
+    let message_stop = json!({"type": "message_stop"});
+    let rows = [
+        (
+            "the message ends",
+            vec![ending, message_stop],
+            vec![at("message_delta", json!({}))],
+        ),
+        (
+            "another block opens",
+            vec![call_start(1, None), block_stop(1)],
+            vec![at("content_block_start", call_delta(1, ""))],
+        ),
+    ];
+    for (row, rest, rest_sent) in rows {
+        // Arrange
+        let mut events = vec![call_start(0, Some(&json!({"city": "Paris"})))];
+        events.extend(rest);
+
+        // Act
+        let sent = deltas_by_event(&events);
+
+        // Assert
+        let mut expected = vec![at("content_block_start", call_delta(0, ""))];
+        expected.extend(rest_sent);
+        assert_eq!(sent, expected, "{row}");
+    }
+}

@@ -74,6 +74,10 @@ pub enum OpenBlockKind {
         name: String,
         /// Index in the tool_calls array being built.
         call_index: u32,
+        /// Input the block start carried, serialized. Held until the block's
+        /// stop, and cleared by the first `input_json_delta` with content:
+        /// the deltas are then the whole input.
+        start_input: Option<String>,
     },
     /// Forward-compat: a `content_block.type` value that is not in the
     /// known typed set (e.g. `server_tool_use`,
@@ -113,6 +117,20 @@ pub(crate) fn decode_event(data: &str) -> Result<SseEvent> {
 /// so a body that ends after it was still cut.
 pub(crate) const fn is_terminal_event(event: &SseEvent) -> bool {
     matches!(event, SseEvent::MessageStop)
+}
+
+/// The input a `tool_use` block start carried, as the JSON it is. None when
+/// it holds nothing: absent, null, or empty. A non-empty value that is not an
+/// object is kept, as a whole reply keeps it.
+fn start_input(input: &Value) -> Option<String> {
+    let is_empty = match input {
+        Value::Null => true,
+        Value::Object(members) => members.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::String(text) => text.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    };
+    (!is_empty).then(|| input.to_string())
 }
 
 /// Persistent state across SSE events for one streaming response.
@@ -383,11 +401,14 @@ impl SseState {
             } => {
                 use super::types::SseContentBlockStart;
                 match content_block {
-                    SseContentBlockStart::Text { extras, .. } => {
+                    SseContentBlockStart::Text { text, extras } => {
                         self.carry_block_start_members(provider_id, index, "text", extras)?;
                         self.open_block = Some(OpenBlockKind::Text {
                             upstream_index: index,
                         });
+                        if !text.is_empty() {
+                            return Ok(Some(self.make_text_chunk(text)));
+                        }
                     }
                     SseContentBlockStart::Thinking { extras, .. } => {
                         self.carry_block_start_members(provider_id, index, "thinking", extras)?;
@@ -402,7 +423,12 @@ impl SseState {
                             detail_index: di,
                         });
                     }
-                    SseContentBlockStart::ToolUse { id, name, extras } => {
+                    SseContentBlockStart::ToolUse {
+                        id,
+                        name,
+                        input,
+                        extras,
+                    } => {
                         self.carry_block_start_members(provider_id, index, "tool_use", extras)?;
                         let ci = self.next_call_index;
                         self.next_call_index += 1;
@@ -429,6 +455,7 @@ impl SseState {
                             id,
                             name,
                             call_index: ci,
+                            start_input: start_input(&input),
                         });
                         // Emit the call at block open: an upstream may close
                         // a zero-argument tool_use with no input_json_delta
@@ -525,6 +552,12 @@ impl SseState {
                         Ok(None)
                     }
                     SseDelta::InputJsonDelta { partial_json } => {
+                        if !partial_json.is_empty()
+                            && let Some(OpenBlockKind::ToolUse { start_input, .. }) =
+                                &mut self.open_block
+                        {
+                            *start_input = None;
+                        }
                         Ok(Some(self.make_tool_delta_chunk(partial_json)))
                     }
                     SseDelta::Other(delta) => self.carry_unknown_delta(provider_id, index, delta),
@@ -540,6 +573,15 @@ impl SseState {
                 }
                 if !matches!(self.open_block, Some(OpenBlockKind::Unknown { .. })) {
                     self.carry_block_stop(provider_id, index)?;
+                }
+                let held_input = match &mut self.open_block {
+                    Some(OpenBlockKind::ToolUse { start_input, .. }) => start_input.take(),
+                    _ => None,
+                };
+                if let Some(input) = held_input {
+                    let chunk = self.make_tool_delta_chunk(input);
+                    self.open_block = None;
+                    return Ok(Some(chunk));
                 }
                 // Strategy A terminal: emit ONE aggregated structured
                 // detail per thinking block carrying both text and

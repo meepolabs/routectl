@@ -11,7 +11,7 @@ use crate::ingress::{
 };
 
 use super::stream_carriage::{
-    MessageDeltaCarriage, complete_block_start, flush_unbound, merge_carried,
+    MessageDeltaCarriage, carries_block_stop, complete_block_start, flush_unbound, merge_carried,
     merge_thinking_delta_members, merge_top_level, merge_usage_members, take_start_members,
     withhold_start_usage,
 };
@@ -148,6 +148,17 @@ fn render_chunk_events(
         state.started = true;
     } else if let Some(members) = start_members.as_ref() {
         state.carried.hold_late_start_members(members);
+    }
+
+    // A tool call's input can ride the chunk of its own block's stop. The
+    // replay below flushes the block at that stop, so the input goes in first.
+    if carries_block_stop(&chunk.opaque_events)
+        && let Some(choice) = chunk.choices.first_mut()
+        && let Some(calls) = choice.delta.tool_calls.take()
+    {
+        for call in &calls {
+            apply_tool_call_delta(call, state, &mut events)?;
+        }
     }
 
     // Replay opaque SSE events FIRST. The egress attaches them at

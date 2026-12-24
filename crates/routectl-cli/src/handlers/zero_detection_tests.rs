@@ -2470,6 +2470,13 @@ fn anthropic_cases() -> Vec<Case> {
             anthropic_provider,
         ),
         case(
+            "anthropic/stream-block-start-content",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            super::reply_content_e2e_tests::named_sse(&anthropic_frames_with_block_start_content()),
+            anthropic_provider,
+        ),
+        case(
             "anthropic/stream-unmodeled-members",
             Ingress::Anthropic,
             json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
@@ -2618,6 +2625,30 @@ fn invoke_stream_of(events: &[Value]) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_raw(body, "application/vnd.amazon.eventstream")
 }
 
+/// An Anthropic stream whose text and tool input arrive inside their
+/// `content_block_start`, the text's tail in a delta.
+fn anthropic_frames_with_block_start_content() -> Vec<Value> {
+    vec![
+        json!({"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
+            "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 3, "output_tokens": 0}}}),
+        json!({"type": "content_block_start", "index": 0,
+               "content_block": {"type": "text", "text": "caf"}}),
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "text_delta", "text": "\u{e9}"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "content_block_start", "index": 1,
+               "content_block": {"type": "tool_use", "id": "toolu_1", "name": "lookup",
+                                 "input": {"city": "Paris"}}}),
+        json!({"type": "content_block_stop", "index": 1}),
+        json!({"type": "message_delta",
+               "delta": {"stop_reason": "tool_use", "stop_sequence": null},
+               "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ]
+}
+
 /// An Anthropic stream whose message_start message, message_delta event,
 /// its delta and its usage each carry members no canonical field models, as
 /// Claude Code's upstream sends them on Invoke. The opening usage carries
@@ -2703,6 +2734,13 @@ fn bedrock_invoke_cases() -> Vec<Case> {
             upstream: invoke_stream(),
             ..invoke(
                 "bedrock-invoke/stream",
+                json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            )
+        },
+        Case {
+            upstream: invoke_stream_of(&anthropic_frames_with_block_start_content()),
+            ..invoke(
+                "bedrock-invoke/stream-block-start-content",
                 json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
             )
         },
