@@ -307,6 +307,8 @@ impl Provider for OpenAiResponsesProvider {
         //   response.cancelled  -> Err::upstream (cancellation surfaces
         //                          as an explicit error, not silent
         //                          success; clients can retry).
+        // A stream with none of them that sent an `error` event with a code
+        // ends as `response.failed` does (`HeldErrorEvent`).
         //
         // The chatgpt-oauth backend ships the actual model output via
         // `response.output_item.done` events and ships
@@ -332,16 +334,23 @@ impl Provider for OpenAiResponsesProvider {
         let mut completion = StreamCompletion::new(PROVIDER_KIND, sse::is_terminal_event)
             .with_observation(req.routectl_internal.observation.clone());
         let mut accumulated_items: Vec<Value> = Vec::new();
+        let mut held_error = sse::HeldErrorEvent::default();
         while let Some(result) = event_stream.next().await {
-            let event = result.map_err(|e| Error::Streaming(e.to_string()))?;
+            let event = result
+                .map_err(|e| held_error.take_or(&self.cfg.id, Error::Streaming(e.to_string())))?;
             crate::wire_declare::push_frame(response_tap.as_ref(), &event.event, &event.data);
             if event.data.is_empty() {
                 continue;
             }
-            let parsed: Value = serde_json::from_str(&event.data)
-                .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+            let parsed: Value = serde_json::from_str(&event.data).map_err(|e| {
+                held_error.take_or(
+                    &self.cfg.id,
+                    Error::upstream(&self.cfg.id, 0, e.to_string()),
+                )
+            })?;
             let kind = parsed.get("type").and_then(|v| v.as_str()).unwrap_or("");
             completion.observe(kind);
+            held_error.observe(kind, &event.data);
             match kind {
                 "response.output_item.done" => {
                     if let Some(item) = parsed.get("item") {
@@ -371,6 +380,9 @@ impl Provider for OpenAiResponsesProvider {
                 }
                 _ => {}
             }
+        }
+        if let Some(e) = held_error.take(&self.cfg.id) {
+            return Err(e);
         }
         completion.end_of_stream(&self.cfg.id)?;
 
@@ -546,12 +558,13 @@ impl Provider for OpenAiResponsesProvider {
             let mut pending_upstream_meta = upstream_meta;
             let mut completion = StreamCompletion::new(PROVIDER_KIND, sse::is_terminal_event)
                 .with_observation(observation);
+            let mut held_error = sse::HeldErrorEvent::default();
             futures::pin_mut!(event_stream);
             while let Some(result) = event_stream.next().await {
                 match result {
                     Err(e) => {
                         state.report_removed_empty_optionals(&provider_id);
-                        yield Err(Error::Streaming(e.to_string()));
+                        yield Err(held_error.take_or(&provider_id, Error::Streaming(e.to_string())));
                         return;
                     }
                     Ok(event) => {
@@ -570,11 +583,14 @@ impl Provider for OpenAiResponsesProvider {
                             Ok(p) => p,
                             Err(e) => {
                                 state.report_removed_empty_optionals(&provider_id);
-                                yield Err(e);
+                                yield Err(held_error.take_or(&provider_id, e));
                                 return;
                             }
                         };
                         completion.observe(parsed.kind.as_str());
+                        if held_error.observe(&parsed.kind, &event.data) {
+                            continue;
+                        }
                         match state.parse_event(&provider_id, parsed) {
                             Err(e) => {
                                 yield Err(e);
@@ -601,6 +617,10 @@ impl Provider for OpenAiResponsesProvider {
                 }
             }
             state.report_removed_empty_optionals(&provider_id);
+            if let Some(e) = held_error.take(&provider_id) {
+                yield Err(e);
+                return;
+            }
             if let Err(e) = completion.end_of_stream(&provider_id) {
                 tracing::warn!(
                     provider = %provider_id,

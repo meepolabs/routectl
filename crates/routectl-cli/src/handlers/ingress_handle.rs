@@ -1991,6 +1991,10 @@ mod stream_refusal_settle_tests;
 mod stream_refusal_delivery_tests;
 
 #[cfg(test)]
+#[path = "stream_error_event_e2e_tests.rs"]
+mod stream_error_event_e2e_tests;
+
+#[cfg(test)]
 #[path = "refusal_clients_tests.rs"]
 mod refusal_clients_tests;
 

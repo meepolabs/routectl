@@ -1145,7 +1145,14 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   one that reports an exceeded context window (code `context_length_exceeded`,
   or, with no code, Bedrock Mantle's "Your input exceeds the context window
   of this model" wording), which becomes a 400 with that code so the router
-  treats it as a context-window failure. The streaming tests
+  treats it as a context-window failure. A stream that ends with none of
+  those four events after a bare `error` event ends as `response.failed`
+  with the same error does, when the event carries a non-empty string code:
+  `{"type":"error","code":...,"message":...}` or
+  `{"type":"error","error":{...}}`. The first such event counts, and a
+  terminal event anywhere in the stream overrides it (`HeldErrorEvent` in
+  `openai_responses/sse.rs`). An `error` event without such a code is
+  skipped. The streaming tests
   in `mod.rs::e2e_tests` use a wiremock that returns an SSE
   `response.completed` event rather than a plain JSON body.
 

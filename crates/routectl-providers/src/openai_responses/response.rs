@@ -741,9 +741,14 @@ const CONTEXT_WINDOW_MESSAGE_PREFIX: &str = "Your input exceeds the context wind
 /// request fault a 400 reports, so it is rebuilt as a 400 with code
 /// `context_length_exceeded` and the error envelope as its body.
 pub fn upstream_error_from_failed(provider_id: &str, body: &ResponsesResponse) -> Error {
-    // `body.error` is the bare error object (`{type, message, ...}`); the
-    // shared readers expect it nested under `/error`, so wrap it.
-    let envelope = body.error.as_ref().map(|e| json!({ "error": e }));
+    upstream_error_from_object(provider_id, body.error.as_ref())
+}
+
+/// [`upstream_error_from_failed`] for the bare error object
+/// (`{type, code, message, ...}`) itself.
+pub(super) fn upstream_error_from_object(provider_id: &str, error: Option<&Value>) -> Error {
+    // The shared readers expect the object nested under `/error`.
+    let envelope = error.map(|e| json!({ "error": e }));
     let (upstream_type, upstream_code) = envelope
         .as_ref()
         .map(crate::upstream_error::lift_nested_error_tokens)

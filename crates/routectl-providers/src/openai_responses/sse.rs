@@ -62,7 +62,9 @@ const BLOCK_TAG_PASSTHROUGH: &str = "passthrough";
 pub(super) const MAX_OUTPUT_BLOCKS: usize = 4096;
 
 use super::empty_optional::EmptyOptionalFilter;
-use super::response::{cache_details, map_finish_reason, upstream_error_from_failed};
+use super::response::{
+    cache_details, map_finish_reason, upstream_error_from_failed, upstream_error_from_object,
+};
 use super::response_types::{
     OUTPUT_FUNCTION_CALL_ITEM_KEYS, OUTPUT_MESSAGE_ITEM_KEYS, ResponsesResponse,
     ResponsesStreamEvent, item_members, output_text_part_members, reasoning_item_members,
@@ -1509,6 +1511,70 @@ pub fn is_terminal_event(kind: &str) -> bool {
         kind,
         "response.completed" | "response.incomplete" | "response.failed" | "response.cancelled"
     )
+}
+
+/// The first bare `error` event of a stream that carries a code, kept until
+/// the stream ends. Only a stream with no terminal event ends in it: a
+/// terminal event before or after it decides the ending alone.
+#[derive(Debug, Default)]
+pub struct HeldErrorEvent {
+    error: Option<Value>,
+    terminated: bool,
+}
+
+impl HeldErrorEvent {
+    /// Record one event of type `kind` with payload `data`. Returns whether
+    /// it is the error event now held.
+    pub fn observe(&mut self, kind: &str, data: &str) -> bool {
+        if is_terminal_event(kind) {
+            self.terminated = true;
+            self.error = None;
+        }
+        if kind != "error" || self.terminated || self.error.is_some() {
+            return false;
+        }
+        self.error = serde_json::from_str(data)
+            .ok()
+            .and_then(|event| coded_error(&event));
+        self.error.is_some()
+    }
+
+    /// The error a stream that closed ends in, if one is held: the one
+    /// `response.failed` with the same error object gives.
+    pub fn take(&mut self, provider_id: &str) -> Option<Error> {
+        let error = self.error.take()?;
+        Some(upstream_error_from_object(provider_id, Some(&error)))
+    }
+
+    /// The error a stream that broke with `broken` ends in: the held one,
+    /// with `broken` logged, else `broken`.
+    pub fn take_or(&mut self, provider_id: &str, broken: Error) -> Error {
+        let Some(held) = self.take(provider_id) else {
+            return broken;
+        };
+        tracing::warn!(
+            provider = provider_id,
+            error = ?broken,
+            "openai-responses: stream broke off after an error event"
+        );
+        held
+    }
+}
+
+/// The error object of an `error` event that carries a non-empty string
+/// code, either nested under `error` or as the event's own `code` and
+/// `message`.
+fn coded_error(event: &Value) -> Option<Value> {
+    let has_code = |v: &Value| {
+        v.get("code")
+            .and_then(Value::as_str)
+            .is_some_and(|code| !code.is_empty())
+    };
+    if let Some(nested) = event.get("error").filter(|e| has_code(e)) {
+        return Some(nested.clone());
+    }
+    // The event's own `type` names the event, not the error.
+    has_code(event).then(|| json!({"code": event["code"], "message": event["message"]}))
 }
 
 /// Parse one raw `data:` SSE payload into a typed event. A parse error

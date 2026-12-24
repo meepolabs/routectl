@@ -2367,7 +2367,8 @@ chain target it would hit the same way, for the rest of that request:
   strictly larger than the failed entry's; when either entry declares
   none, the variant is skipped too. An OpenAI Responses upstream that
   reports an exceeded context window as an in-stream `response.failed`
-  event is treated as this 400.
+  event, or as an `error` event with code `context_length_exceeded` that
+  ends the stream, is treated as this 400.
 - A native 400 or 422 the classifier types as an unsupported feature,
   or whose message the capability matcher recognizes as naming a
   capability the model lacks (a Bedrock `ValidationException` naming a
