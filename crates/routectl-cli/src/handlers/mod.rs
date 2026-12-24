@@ -31,6 +31,9 @@ mod past_freeform_call_e2e_tests;
 #[path = "reply_block_order_e2e_tests.rs"]
 mod reply_block_order_e2e_tests;
 #[cfg(test)]
+#[path = "reply_citations_e2e_tests.rs"]
+mod reply_citations_e2e_tests;
+#[cfg(test)]
 #[path = "reply_content_e2e_tests.rs"]
 mod reply_content_e2e_tests;
 #[cfg(test)]

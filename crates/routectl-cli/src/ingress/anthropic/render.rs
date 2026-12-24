@@ -1,7 +1,9 @@
 use serde_json::{Map, Value, json};
 
-use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
-use routectl_core::{ChatResponse, ContentPart, Message, MessageContent, renders_unknowns};
+use routectl_core::wire_check::{EditKind, EditSite, IngressDialect, WirePath};
+use routectl_core::{
+    ChatResponse, ContentPart, KnownContentPart, Message, MessageContent, renders_unknowns,
+};
 
 use crate::ingress::ResponseEdits;
 
@@ -26,7 +28,7 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
     let content = resp
         .choices
         .first()
-        .map(|c| build_content_array(&c.message, carries_unknowns))
+        .map(|c| build_content_array(&c.message, carries_unknowns, edits))
         .unwrap_or_default();
     body.insert("content".into(), Value::Array(content));
 
@@ -84,6 +86,9 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
             u.cache_read_input_tokens,
             u.cache_creation.as_ref(),
         );
+        if let Some(server_tool_use) = &u.server_tool_use {
+            usage_map.insert("server_tool_use".into(), server_tool_use.clone());
+        }
         // Unknown usage members (e.g. `service_tier`) parsed from an
         // Anthropic body. Typed fields above win on key conflict.
         if carries_unknowns {
@@ -128,9 +133,14 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
 /// tool_use block for each tool_call the parts do not already hold.
 /// Text goes before the calls because the Anthropic-family egresses drop
 /// text that follows the last tool_use when the client sends the turn back.
-/// `carries_unknowns` adds each typed part's carried members after its
-/// typed members.
-fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
+/// `carries_unknowns`, set for a reply parsed from a Messages body, adds each
+/// typed part's carried members after its typed members, and leaves out a
+/// text block that holds nothing, as the stream render does.
+fn build_content_array(
+    msg: &Message,
+    carries_unknowns: bool,
+    edits: &mut ResponseEdits,
+) -> Vec<Value> {
     let mut blocks: Vec<Value> = Vec::new();
 
     // Thinking + redacted_thinking blocks from reasoning_details.
@@ -199,7 +209,16 @@ fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
             blocks.push(json!({"type": "text", "text": t}));
         }
         MessageContent::Parts(parts) => {
-            for p in parts {
+            let first_part = blocks.len();
+            for (offset, p) in parts.iter().enumerate() {
+                if carries_unknowns && is_empty_plain_text(p) {
+                    edits.declare_at(
+                        EditSite::EmptyValueOmit,
+                        || WirePath::root().child("content").index(first_part + offset),
+                        EditKind::Remove,
+                    );
+                    continue;
+                }
                 if let Ok(v) = serde_json::to_value(p) {
                     blocks.push(if carries_unknowns {
                         with_carried_members(v, p)
@@ -289,6 +308,15 @@ fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
     }
 
     blocks
+}
+
+/// Whether `part` is a text part with no text, citations or members.
+fn is_empty_plain_text(part: &ContentPart) -> bool {
+    matches!(
+        part,
+        ContentPart::Known(KnownContentPart::Text { text, citations: None, extras, .. })
+            if text.is_empty() && extras.is_empty()
+    )
 }
 
 /// `block` with each member `part` carries added where `block` has no

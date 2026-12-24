@@ -306,6 +306,25 @@ fn anthropic_complete_text_with_block_member() -> ResponseTemplate {
     }))
 }
 
+/// A complete Anthropic answer of thinking, then plain, empty and cited text
+/// blocks, whose usage counts a server tool.
+fn anthropic_complete_cited() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
+        "content": [{"type": "thinking", "thinking": "h", "signature": "sig"},
+                    {"type": "text", "text": "a"}, {"type": "text", "text": ""},
+                    {"type": "text", "text": "b"},
+                    {"type": "text", "text": "c", "citations": [
+                        {"type": "web_search_result_location", "cited_text": "caf\u{e9}",
+                         "url": "https://example.com/a", "title": "t",
+                         "encrypted_index": "aW5kZXg="}]},
+                    {"type": "text", "text": "d", "citations": null}],
+        "stop_reason": "end_turn", "stop_sequence": null,
+        "usage": {"input_tokens": 3, "output_tokens": 1,
+                  "server_tool_use": {"web_search_requests": 2}}
+    }))
+}
+
 /// A complete Anthropic answer whose top level and usage each carry a member
 /// no canonical field models.
 fn anthropic_complete_with_top_level_and_usage_members() -> ResponseTemplate {
@@ -2386,6 +2405,13 @@ fn anthropic_cases() -> Vec<Case> {
             anthropic_provider,
         ),
         case(
+            "anthropic/cited-text-blocks",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
+            anthropic_complete_cited(),
+            anthropic_provider,
+        ),
+        case(
             "anthropic/stream",
             Ingress::Anthropic,
             json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
@@ -2612,6 +2638,13 @@ fn bedrock_invoke_cases() -> Vec<Case> {
             upstream: anthropic_complete_text_with_block_member(),
             ..invoke(
                 "bedrock-invoke/text-only-block-member",
+                json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
+            )
+        },
+        Case {
+            upstream: anthropic_complete_cited(),
+            ..invoke(
+                "bedrock-invoke/cited-text-blocks",
                 json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
             )
         },

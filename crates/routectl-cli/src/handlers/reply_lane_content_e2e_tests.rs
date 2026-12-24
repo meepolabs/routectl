@@ -27,32 +27,39 @@ const CLIENTS: [Ingress; 3] = [Ingress::Anthropic, Ingress::Chat, Ingress::Respo
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug)]
-enum MessagesLane {
+pub(super) enum MessagesLane {
     AnthropicApi,
     BedrockInvoke,
 }
 
 impl MessagesLane {
-    const ALL: [Self; 2] = [Self::AnthropicApi, Self::BedrockInvoke];
+    pub(super) const ALL: [Self; 2] = [Self::AnthropicApi, Self::BedrockInvoke];
 
     /// `client` asking this lane, which answers `blocks` ended by `stop`.
     fn case(self, client: Ingress, streamed: bool, blocks: &[Value], stop: (&str, Value)) -> Case {
-        let whole =
-            || ResponseTemplate::new(200).set_body_json(messages_body(blocks, stop.clone()));
-        let frames = || messages_frames(blocks, stop.clone());
+        let whole = messages_body(blocks, stop.clone());
+        self.answering(client, streamed, &whole, &messages_frames(blocks, stop))
+    }
+
+    /// `client` asking this lane, which answers `whole`, or `frames` when
+    /// `streamed`.
+    pub(super) fn answering(
+        self,
+        client: Ingress,
+        streamed: bool,
+        whole: &Value,
+        frames: &[Value],
+    ) -> Case {
+        let whole = || ResponseTemplate::new(200).set_body_json(whole);
         let body = request(client, streamed);
         match self {
             Self::AnthropicApi => {
-                let upstream = if streamed {
-                    named_sse(&frames())
-                } else {
-                    whole()
-                };
+                let upstream = if streamed { named_sse(frames) } else { whole() };
                 case("anthropic-api", client, body, upstream, anthropic_provider)
             }
             Self::BedrockInvoke => {
                 let upstream = if streamed {
-                    let wire: Vec<u8> = frames().iter().flat_map(invoke_chunk).collect();
+                    let wire: Vec<u8> = frames.iter().flat_map(invoke_chunk).collect();
                     ResponseTemplate::new(200)
                         .set_body_raw(wire, "application/vnd.amazon.eventstream")
                 } else {

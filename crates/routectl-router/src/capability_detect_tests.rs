@@ -227,6 +227,25 @@ fn structured_output_prose_with_no_declared_required_keys_is_still_suspect() {
     );
 }
 
+/// A JSON body the upstream split across text parts reads as one body.
+#[test]
+fn structured_output_verified_when_the_body_is_split_across_text_parts() {
+    let resp = chat_response(json!({
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "{\"name\":"},
+                {"type": "text", "text": "\"x\"}", "citations": [{"cited_text": "c"}]}
+            ]},
+            "finish_reason": "stop"
+        }]
+    }));
+    assert_eq!(
+        detect(&strict_ctx(&["name"]), &resp),
+        vec![verified_obs(STRUCTURED_OUTPUT, SCHEMA_PARSE)]
+    );
+}
+
 #[test]
 fn structured_output_suspect_on_missing_required_key() {
     let resp = chat_response(json!({

@@ -124,13 +124,13 @@ async fn a_whole_messages_upstream_reply_keeps_its_own_block_order() {
 
 /// One running gateway state with a target per upstream dialect, each on a
 /// mock of its own.
-struct Session {
+pub(super) struct Session {
     state: Arc<AppState>,
     upstreams: BTreeMap<&'static str, MockServer>,
 }
 
 impl Session {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let replies = [
             (
                 "chat",
@@ -171,7 +171,7 @@ impl Session {
     }
 
     /// What a Messages client gets for `messages` sent to `target`.
-    async fn reply(&self, target: &str, messages: Value) -> Value {
+    pub(super) async fn reply(&self, target: &str, messages: Value) -> Value {
         let body = json!({"model": target, "max_tokens": 64, "messages": messages,
             "tools": [{"name": "weather", "input_schema": {"type": "object"}}]});
         let resp = ingress_handle(
@@ -195,7 +195,7 @@ impl Session {
     }
 
     /// The one body `target`'s upstream received.
-    async fn upstream_body(&self, target: &str) -> Value {
+    pub(super) async fn upstream_body(&self, target: &str) -> Value {
         let received = self.upstreams[target]
             .received_requests()
             .await

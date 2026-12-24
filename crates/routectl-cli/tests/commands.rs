@@ -357,6 +357,58 @@ async fn test_command_runs_completion_through_router() {
         .expect("test command ok");
 }
 
+/// An answer the upstream split into several text blocks prints as the one
+/// text it reads as.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_prints_a_split_text_answer_as_one_text() {
+    // Arrange
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "split "},
+                        {"type": "text", "text": "answer", "citations": [{"cited_text": "c"}]}],
+            "stop_reason": "end_turn", "stop_sequence": null,
+            "usage": {"input_tokens": 3, "output_tokens": 1}
+        })))
+        .mount(&mock)
+        .await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "version = {CURRENT}\n\
+             [providers.p]\n\
+             format = \"anthropic-messages\"\n\
+             base_url = \"{}\"\n\
+             credential = \"{}\"\n\
+             auth = \"x-api-key\"\n\
+             [models.m]\n\
+             provider = \"p\"\n\
+             upstream = \"claude-haiku-4-5\"\n",
+            mock.uri(),
+            common::file_ref("test-key"),
+        ),
+    )
+    .expect("write config");
+
+    // Act
+    let (code, stdout, stderr) = tokio::task::spawn_blocking(move || {
+        let config = config_path.to_str().expect("utf-8 path").to_owned();
+        run_routectl_with_xdg(tmp.path(), &["--config", &config, "test", "m"])
+    })
+    .await
+    .expect("command thread");
+
+    // Assert
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.lines().any(|line| line == "split answer"),
+        "{stdout}"
+    );
+}
+
 #[tokio::test]
 async fn test_command_propagates_upstream_error() {
     let mock = MockServer::start().await;

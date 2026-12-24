@@ -154,7 +154,8 @@ pub enum EditSite {
     /// tool-choice control.
     ParallelToolCallsProjection,
     /// Provider: an empty value the upstream would reject or misread left
-    /// out of the body.
+    /// out of the body. Response: a text block that holds nothing left out
+    /// of a Messages reply.
     EmptyValueOmit,
     /// Provider: Responses input items rewritten into their explicit typed
     /// form.

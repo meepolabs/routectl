@@ -26,9 +26,9 @@ use routectl_core::{
 };
 use serde_json::{Map, Value};
 
+use super::join_text_kept_apart;
 use super::normalize_client_betas;
 use super::openai_tool_identity::ToolCallIdentity;
-use super::text_kept_apart_for_members;
 use super::{
     ErrorEnvelopeShape, IngressAdapter, IngressStreamState, RenderContext, ResponseEdits, SseEvent,
     StreamErrorClass, StreamRequestContext, read_alias_header,
@@ -447,18 +447,14 @@ fn render_openai_response_value(resp: ChatResponse, edits: &mut ResponseEdits) -
 
 /// `resp` without its unknown top-level and usage members, which canonical
 /// serde would otherwise flatten onto the Chat body whatever dialect they
-/// were parsed from. Text parts kept apart only for their members become
-/// the plain `content` string a Chat client gets for a text answer.
+/// were parsed from. Text parts kept apart for a render of their own dialect
+/// become the plain `content` string a Chat client gets for a text answer.
 fn withhold_unknown_members(mut resp: ChatResponse) -> ChatResponse {
     resp.extras.clear();
     if let Some(usage) = resp.usage.as_mut() {
         usage.extras.clear();
     }
-    for choice in &mut resp.choices {
-        if let Some(text) = text_kept_apart_for_members(&choice.message.content) {
-            choice.message.content = MessageContent::Text(text);
-        }
-    }
+    join_text_kept_apart(&mut resp);
     resp
 }
 

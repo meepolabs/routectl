@@ -130,19 +130,26 @@ fn a_bedrock_invoke_response_is_stamped_with_the_anthropic_dialect() {
 }
 
 #[test]
-fn a_text_only_answer_is_flat_text_unless_a_block_carries_a_member() {
+fn a_text_only_answer_is_flat_text_only_when_one_plain_block_holds_it() {
+    let cited = json!({"type": "text", "text": "ok", "citations": [{"cited_text": "c"}]});
+    let unlisted = json!({"type": "text", "text": "ok", "citations": []});
+    let two = json!([{"type": "text", "text": "o"}, {"type": "text", "text": "k"}]);
     // (row, content blocks, expected content)
     let rows = [
+        ("no block", json!([]), json!("")),
         (
-            "no member",
-            json!([{"type": "text", "text": "o"}, {"type": "text", "text": "k"}]),
+            "one plain block",
+            json!([{"type": "text", "text": "ok"}]),
             json!("ok"),
         ),
+        ("two plain blocks", two.clone(), two.clone()),
+        ("one cited block", json!([cited]), json!([cited])),
+        ("empty citations", json!([unlisted]), json!([unlisted])),
         (
             "member on one block",
             json!([{"type": "text", "text": "o", "zz_block_future": 1},
                    {"type": "text", "text": "k"}]),
-            json!([{"type": "text", "text": "o"}, {"type": "text", "text": "k"}]),
+            two,
         ),
     ];
     for (row, content, expected) in rows {
@@ -150,13 +157,12 @@ fn a_text_only_answer_is_flat_text_unless_a_block_carries_a_member() {
         let resp = normalize("test", response_with_blocks(content)).expect("normalizes");
 
         // Assert
-        let content = &resp.choices[0].message.content;
         assert_eq!(
-            serde_json::to_value(content).expect("serializes"),
+            serde_json::to_value(&resp.choices[0].message.content).expect("serializes"),
             expected,
             "{row}"
         );
-        if let MessageContent::Parts(_) = content {
+        if row == "member on one block" {
             assert_eq!(
                 part_members(&resp),
                 vec![

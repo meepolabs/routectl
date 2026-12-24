@@ -334,6 +334,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   when a client sent that turn back and the next request went to an Anthropic or Bedrock provider, the
   assistant's text was left out of the history. Replies from other providers keep their text and calls in the
   order the provider sent them.
+- **A whole Messages reply from an Anthropic or Bedrock Invoke provider keeps its citations and server tool counts.**
+  Its text blocks stay separate, each with its own `citations`, and `usage.server_tool_use` is included, as in a
+  streamed reply. The blocks used to be joined into one without citations when the reply held only text. An
+  empty text block that carries nothing is left out, also as in a streamed reply. OpenAI Chat and Responses
+  clients still get plain text.
 
 ## [0.10.0] - 2026-12-17
 

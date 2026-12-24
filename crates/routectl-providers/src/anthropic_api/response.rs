@@ -186,24 +186,25 @@ pub(crate) fn walk_content_blocks(
     Ok((text, reasoning_details, tool_calls_opt, parts))
 }
 
-/// Choose between `MessageContent::Text(joined)` and
-/// `MessageContent::Parts(parts)`. When the response only contained Text
-/// blocks and none of them carries an unmodeled member, collapse to flat
-/// Text for OpenAI-ingress wire stability. Otherwise emit Parts so
-/// multimodal/forward-compat blocks, and the members a text block carries,
-/// ride through to ingresses that preserve them: a flat string has nowhere
-/// to keep a block's members. Thinking/RedactedThinking aren't in `parts`
-/// -- they surface via reasoning_details -- so a response with only text +
-/// thinking still collapses cleanly to Text here, while text + image
-/// emits Parts.
+/// Choose between `MessageContent::Text(text)` and
+/// `MessageContent::Parts(parts)`. A reply of at most one text block that
+/// carries neither `citations` nor an unmodeled member is flat Text. Any
+/// other reply is Parts, because a flat string has nowhere to keep the
+/// boundaries between text blocks, their citations and members, or a block
+/// that is not text; a render whose dialect wants one string joins them.
+/// Thinking/RedactedThinking aren't in `parts` -- they surface via
+/// reasoning_details -- so one text block beside thinking is still Text.
 fn select_message_content(text: String, parts: Vec<ContentPart>) -> MessageContent {
-    let only_plain_text = parts.iter().all(|p| {
-        matches!(
-            p,
-            ContentPart::Known(KnownContentPart::Text { extras, .. }) if extras.is_empty()
-        )
-    });
-    if only_plain_text {
+    let is_flat = match parts.as_slice() {
+        [] => true,
+        [
+            ContentPart::Known(KnownContentPart::Text {
+                citations, extras, ..
+            }),
+        ] => citations.is_none() && extras.is_empty(),
+        _ => false,
+    };
+    if is_flat {
         MessageContent::Text(text)
     } else {
         MessageContent::Parts(parts)
@@ -770,16 +771,13 @@ mod tests {
 
     #[test]
     fn text_only_response_collapses_to_message_content_text() {
-        // OpenAI-ingress wire stability: when the response is purely
-        // Text blocks (the common path), keep emitting flat
-        // MessageContent::Text so existing OpenAI clients see the
-        // same shape they always have.
+        // One plain text block, the common path, is flat
+        // MessageContent::Text.
         let raw = json!({
             "id": "msg_05",
             "model": "claude-opus-4-7",
             "content": [
-                {"type": "text", "text": "hello "},
-                {"type": "text", "text": "world"}
+                {"type": "text", "text": "hello world"}
             ],
             "stop_reason": "end_turn"
         });

@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, HashSet};
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, ContentPart, Error, KnownContentPart, Message,
-    MessageContent, RefusalReason, Result, Role, SystemBlock, SystemContent,
+    MessageContent, RefusalReason, Result, Role, SystemBlock, SystemContent, renders_unknowns,
 };
 use routectl_providers::{is_billing_attribution_block, is_client_safe_token};
 use serde_json::Value;
@@ -371,16 +371,28 @@ pub(crate) fn lift_system_messages(req: &mut ChatRequest) -> LiftedSystem {
     lifted
 }
 
-/// The joined text of a response `content` made only of text parts, at
-/// least one of which carries members: a parser keeps such parts apart only
-/// so a same-dialect render can return those members. A render that does
-/// not return them gives the client the single text it gets for any text
-/// answer.
-pub(crate) fn text_kept_apart_for_members(content: &MessageContent) -> Option<String> {
+/// Join each choice's text answer into the single text a client of another
+/// dialect gets for it. The Messages parser keeps text blocks apart so a
+/// Messages render can return their boundaries, citations and members;
+/// other parsers keep them apart only for members. Text parts another
+/// upstream sent apart with no members, and content with any other part,
+/// stay as they are.
+pub(crate) fn join_text_kept_apart(resp: &mut ChatResponse) {
+    let from_messages = renders_unknowns(IngressDialect::Anthropic, resp.upstream_meta.as_ref());
+    for choice in &mut resp.choices {
+        if let Some(text) = text_kept_apart(&choice.message.content, from_messages) {
+            choice.message.content = MessageContent::Text(text);
+        }
+    }
+}
+
+/// The joined text of a `content` made only of text parts, when they come
+/// from a Messages upstream or at least one carries members.
+fn text_kept_apart(content: &MessageContent, from_messages: bool) -> Option<String> {
     let MessageContent::Parts(parts) = content else {
         return None;
     };
-    let mut carries_members = false;
+    let mut kept_apart = from_messages;
     let mut text = String::new();
     for part in parts {
         let ContentPart::Known(KnownContentPart::Text {
@@ -391,10 +403,10 @@ pub(crate) fn text_kept_apart_for_members(content: &MessageContent) -> Option<St
         else {
             return None;
         };
-        carries_members |= !extras.is_empty();
+        kept_apart |= !extras.is_empty();
         text.push_str(piece);
     }
-    carries_members.then_some(text)
+    kept_apart.then_some(text)
 }
 
 /// Whether [`lift_system_messages`] may move `m` into `req.system` when it

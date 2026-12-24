@@ -67,6 +67,10 @@ pub(super) fn messages_reply(client: &[u8], streamed: bool) -> (Vec<Value>, Valu
                         block[member] = json!(format!("{held}{more}"));
                     }
                 }
+                if event["delta"]["type"] == "citations_delta" {
+                    let held = block["citations"].as_array_mut().expect("citations list");
+                    held.push(event["delta"]["citation"].clone());
+                }
                 input.push_str(event["delta"]["partial_json"].as_str().unwrap_or_default());
             }
             "content_block_stop" => {
@@ -292,8 +296,9 @@ fn chat_calls_stream(fragments: &[(u64, &str)]) -> ResponseTemplate {
 }
 
 /// The Messages stream frames that deliver `blocks`, each block's content
-/// in one delta (thinking adds one for its signature), up to the last
-/// block's stop.
+/// in one delta (thinking adds one for its signature, and cited text opens
+/// with an empty list and adds one per citation), up to the last block's
+/// stop.
 fn messages_block_frames(blocks: &[Value]) -> Vec<Value> {
     let mut frames = vec![json!({"type": "message_start", "message": {
         "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
@@ -304,7 +309,16 @@ fn messages_block_frames(blocks: &[Value]) -> Vec<Value> {
         let deltas = match block["type"].as_str().unwrap_or_default() {
             "text" => {
                 opening["text"] = json!("");
-                vec![json!({"type": "text_delta", "text": block["text"]})]
+                let citations = block["citations"].as_array();
+                if citations.is_some() {
+                    opening["citations"] = json!([]);
+                }
+                citations
+                    .into_iter()
+                    .flatten()
+                    .map(|citation| json!({"type": "citations_delta", "citation": citation}))
+                    .chain([json!({"type": "text_delta", "text": block["text"]})])
+                    .collect()
             }
             "thinking" => {
                 opening["thinking"] = json!("");

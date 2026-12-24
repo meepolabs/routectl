@@ -76,7 +76,7 @@ use routectl_providers::openai_responses::{
 };
 
 use super::claude_reasoning;
-use crate::ingress::{ResponseEdits, text_kept_apart_for_members};
+use crate::ingress::{ResponseEdits, join_text_kept_apart};
 
 /// Render a canonical `ChatResponse` into a Responses `response` object.
 #[cfg(test)]
@@ -89,10 +89,11 @@ pub(super) fn render_responses_response(resp: ChatResponse) -> Result<Value> {
 /// and declaring into `edits` every response edit the render makes on
 /// purpose.
 pub(super) fn render_responses_response_declared(
-    resp: ChatResponse,
+    mut resp: ChatResponse,
     tool_namespaces: &BTreeMap<String, String>,
     edits: &mut ResponseEdits,
 ) -> Result<Value> {
+    join_text_kept_apart(&mut resp);
     let message_item_id = resp
         .upstream_meta
         .as_ref()
@@ -493,9 +494,6 @@ pub(super) fn message_item(id: Option<&str>, status: &str, content: Vec<Value>) 
 }
 
 fn build_content_blocks(content: &MessageContent) -> Vec<Value> {
-    if let Some(text) = text_kept_apart_for_members(content) {
-        return text_blocks(&text);
-    }
     match content {
         MessageContent::Text(t) => text_blocks(t),
         MessageContent::Null => Vec::new(),

@@ -83,7 +83,8 @@ pub async fn run(config: Config, target: &str, prompt: &str) -> Result<()> {
         ..Default::default()
     };
 
-    let resp = router.complete(req).await?;
+    let mut resp = router.complete(req).await?;
+    crate::ingress::join_text_kept_apart(&mut resp);
     print_response(&resp);
     Ok(())
 }
