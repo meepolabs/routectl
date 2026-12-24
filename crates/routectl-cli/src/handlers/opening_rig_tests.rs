@@ -91,7 +91,8 @@ struct Scripts {
     /// path -> (body marker, script); the first matching marker wins, and
     /// an empty marker matches every body.
     by_path: BTreeMap<String, Vec<(String, Script)>>,
-    hits: Vec<String>,
+    /// (path, body) of every request, in arrival order.
+    requests: Vec<(String, String)>,
 }
 
 /// The scripted upstream server.
@@ -133,12 +134,18 @@ impl Upstream {
 
     /// How many requests reached `path`.
     pub(super) fn hits(&self, path: &str) -> usize {
+        self.bodies(path).len()
+    }
+
+    /// The body of every request that reached `path`, in arrival order.
+    pub(super) fn bodies(&self, path: &str) -> Vec<String> {
         self.scripts
             .lock()
-            .hits
+            .requests
             .iter()
-            .filter(|hit| *hit == path)
-            .count()
+            .filter(|(hit, _)| hit == path)
+            .map(|(_, body)| body.clone())
+            .collect()
     }
 }
 
@@ -162,7 +169,7 @@ async fn serve_script(
     let text = String::from_utf8_lossy(&body).into_owned();
     let script = {
         let mut scripts = scripts.lock();
-        scripts.hits.push(path.clone());
+        scripts.requests.push((path.clone(), text.clone()));
         scripts.by_path.get(&path).and_then(|entries| {
             entries
                 .iter()

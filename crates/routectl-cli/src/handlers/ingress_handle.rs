@@ -1877,6 +1877,10 @@ pub(crate) mod opening_rig;
 mod opening_e2e_tests;
 
 #[cfg(test)]
+#[path = "later_attempt_e2e_tests.rs"]
+mod later_attempt_e2e_tests;
+
+#[cfg(test)]
 #[path = "opening_anchor_e2e_tests.rs"]
 mod opening_anchor_e2e_tests;
 
