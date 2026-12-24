@@ -771,7 +771,9 @@ fn joined_text(parts: &[routectl_core::ContentPart]) -> Option<String> {
 /// unless the client speaks Responses, whose own message holds such parts.
 /// The message then holds the refusal in that one place: what is left of its
 /// content is plain text when it is text alone, and null when there is none.
-/// Runs after the unmodeled items are gone, so they do not count as left.
+/// The reply is marked refused, since a part with empty text leaves no other
+/// trace of the refusal. Runs after the unmodeled items are gone, so they do
+/// not count as left.
 fn move_refusal_text(req: &ChatRequest, resp: &mut ChatResponse) {
     use routectl_core::{ContentPart, MessageContent};
     if client_carries_unmodeled_items(req.routectl_internal.provenance) {
@@ -796,6 +798,8 @@ fn move_refusal_text(req: &ChatRequest, resp: &mut ChatResponse) {
         if parts.len() == before {
             continue;
         }
+        let meta = resp.upstream_meta.take().unwrap_or_default();
+        resp.upstream_meta = Some(meta.merge(routectl_core::UpstreamMeta::refusal()));
         if parts.is_empty() {
             message.content = MessageContent::Null;
         } else if let Some(text) = joined_text(parts) {

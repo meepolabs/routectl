@@ -788,6 +788,72 @@ async fn a_refusal_member_that_holds_no_text_is_not_a_refusal() {
     }
 }
 
+/// A Chat stream may end with no finish reason. A refusal then still closes a
+/// Messages reply as one, unless a call beside it may be cut: that reply, like
+/// a plain one, names no stop reason.
+#[tokio::test]
+async fn a_chat_stream_with_no_finish_reason_closes_a_refused_messages_reply() {
+    let call = json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                      "function": {"name": "look", "arguments": r#"{"q":1}"#}}]});
+    let text = json!({"content": TEXT});
+    let refusal = json!({"refusal": REFUSAL});
+    let refused = json!({"stop_reason": "refusal", "stop_sequence": null});
+    let [text_block, refusal_block, call_block] = blocks_beside_a_call();
+    let rows = [
+        (
+            "a refusal",
+            vec![&text, &refusal],
+            vec![&text_block, &refusal_block],
+            vec![refused],
+        ),
+        (
+            "a refusal beside a call",
+            vec![&text, &refusal, &call],
+            vec![&text_block, &refusal_block, &call_block],
+            vec![],
+        ),
+        (
+            "plain text (control)",
+            vec![&text],
+            vec![&text_block],
+            vec![],
+        ),
+    ];
+    for (row, deltas, blocks, closing) in rows {
+        // Arrange
+        let frames: Vec<Value> = deltas
+            .into_iter()
+            .map(|delta| compat_frame(delta, &Value::Null))
+            .collect();
+        let answer = sse_response(done_terminated(&frames));
+        let body = request(Ingress::Anthropic, true);
+
+        // Act
+        let dialect = ReasoningDialect::Openai;
+        let got = Box::pin(exchange_of(
+            Ingress::Anthropic,
+            &body,
+            Upstream::Chat,
+            dialect,
+            answer,
+        ))
+        .await;
+
+        // Assert
+        assert_eq!((got.recorded, got.calls), answered(), "{row}");
+        let shown = messages_reply(&got.body, true).0;
+        assert_eq!(shown.iter().collect::<Vec<_>>(), blocks, "{row}");
+        let events = event_payloads(&got.body);
+        let sent: Vec<Value> = events
+            .iter()
+            .filter(|event| event["type"] == "message_delta")
+            .map(|event| event["delta"].clone())
+            .collect();
+        assert_eq!(sent, closing, "{row}");
+        assert_eq!(events.last().expect("events")["type"], "message_stop");
+    }
+}
+
 /// With two choices of which only the second refuses, a Chat client gets the
 /// refusal text on that choice alone, also when each choice comes in a frame
 /// of its own.

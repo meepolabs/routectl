@@ -11,8 +11,9 @@
 //! entry and every breaker debit is attributable to `m1`.
 //!
 //! Lanes: Chat ingress over openai-compat (fidelity), Responses ingress over
-//! openai-responses (fidelity), and Chat ingress over openai-responses
-//! (translation). The refusal text rides to the client on each.
+//! openai-responses (fidelity), and Chat and Messages ingress over
+//! openai-responses (translation). The refusal text rides to the client on
+//! each.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -49,6 +50,7 @@ enum Lane {
     ChatOverCompat,
     ResponsesOverResponses,
     ChatOverResponses,
+    MessagesOverResponses,
 }
 
 impl Lane {
@@ -56,6 +58,7 @@ impl Lane {
         match self {
             Self::ChatOverCompat | Self::ChatOverResponses => RequestProvenance::OpenaiIngress,
             Self::ResponsesOverResponses => RequestProvenance::ResponsesIngress,
+            Self::MessagesOverResponses => RequestProvenance::AnthropicIngress,
         }
     }
 
@@ -826,6 +829,54 @@ async fn a_refusal_carried_one_way_only_never_verifies() {
             let verified = rig.verified_entries();
             if !verified.is_empty() {
                 failures.push(format!("{name}: verified {verified:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A refusal part in a Responses reply gates it for every client, whole and
+/// streamed, also when its text is empty and the client is shown nothing of
+/// it. The same reply without the part verifies.
+#[tokio::test]
+async fn a_refusal_part_gates_a_responses_reply_even_when_empty() {
+    let mut failures = Vec::new();
+    for lane in [
+        Lane::ChatOverResponses,
+        Lane::MessagesOverResponses,
+        Lane::ResponsesOverResponses,
+    ] {
+        for (part, refusal, verified) in [
+            ("no refusal part (control)", None, 1),
+            ("an empty refusal part", Some(""), 0),
+            ("a refusal part", Some(REFUSAL_TEXT), 0),
+        ] {
+            for streamed in [false, true] {
+                // Arrange
+                let reply = Reply { refusal, ..CLEAN };
+                let upstream = carried_upstream(reply, RefusalCarriage::BodyOnly).await;
+                let rig = rig_over(lane, upstream).await;
+
+                // Act
+                let served = if streamed {
+                    stream(&rig, lane, Consume::ToEnd).await.meta.served_model
+                } else {
+                    let dispatched = rig
+                        .router
+                        .complete_with_options(request(lane, false), RouterOptions::default())
+                        .await;
+                    dispatched.result.expect("the reply is served");
+                    dispatched.meta.served_model
+                };
+
+                // Assert
+                let name = format!("{lane:?} / {part} / streamed {streamed}");
+                assert_eq!(served.as_deref(), Some("m1"), "{name}");
+                let got = rig.verified_entries();
+                let want: Vec<_> = (0..verified).map(|_| lane_key()).collect();
+                if got != want {
+                    failures.push(format!("{name}: verified {got:?}, want {want:?}"));
+                }
             }
         }
     }

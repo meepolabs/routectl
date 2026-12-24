@@ -460,8 +460,14 @@ impl IngressAdapter for AnthropicIngress {
             close_open_block(s, &mut events);
             stream_carriage::flush_unbound(s, &mut events);
             close_lingering_opaque_blocks(s, &mut events);
-            // Flush a deferred finish_reason (no usage chunk arrived).
-            if let Some(fr) = s.pending_finish_reason.take() {
+            // Flush a deferred finish_reason (no usage chunk arrived). A
+            // refusal closes as one without it, except beside a call: the
+            // call may be cut, so nothing tells the client to run it.
+            let finish_reason = s
+                .pending_finish_reason
+                .take()
+                .or_else(|| (s.refused && !s.sent_call).then(|| REFUSAL_STOP_REASON.to_string()));
+            if let Some(fr) = finish_reason {
                 let matched = s.pending_matched_stop_sequence.take();
                 emit_closing_delta(s, &fr, matched.as_deref(), None, &mut events, edits);
             }

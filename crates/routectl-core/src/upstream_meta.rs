@@ -95,7 +95,7 @@ pub struct UpstreamMeta {
     /// stamp it, which a render must treat as a foreign dialect. Not a
     /// quota family.
     pub wire_dialect: Option<IngressDialect>,
-    /// Whether the upstream marked this chunk's reply as a refusal. Read
+    /// Whether the upstream marked this response or chunk as a refusal. Read
     /// only to keep a refused turn from counting as capability evidence;
     /// never rendered. See [`Self::refused`].
     refused: bool,
@@ -245,7 +245,7 @@ impl UpstreamMeta {
     }
 
     /// A carrier holding only the mark that the upstream refused this
-    /// chunk's reply.
+    /// response or chunk.
     #[must_use]
     pub fn refusal() -> Self {
         Self {
@@ -254,9 +254,9 @@ impl UpstreamMeta {
         }
     }
 
-    /// Whether the upstream marked this chunk's reply as a refusal. Sticky
-    /// across [`Self::merge`]. A reader of capability evidence treats a
-    /// stream with any refused chunk as refused; nothing renders it.
+    /// Whether the upstream marked this response or chunk as a refusal.
+    /// Sticky across [`Self::merge`]. A reader of capability evidence treats
+    /// a stream with any refused chunk as refused; nothing renders it.
     pub const fn refused(&self) -> bool {
         self.refused
     }

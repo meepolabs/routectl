@@ -5,11 +5,10 @@
 //! Each detector reads STRUCTURAL evidence from the canonical response --
 //! never "no error occurred" -- and emits a [`CapabilityObservation`]. A
 //! shared clean-stop gate runs FIRST and fails closed: unless the response
-//! is an unambiguous clean success (exactly one choice, no refusal field or
-//! refusal content block, a finish_reason in the explicit allow set), every
-//! detector is skipped and
-//! `detect` returns an empty vector. New or degraded stop vocabulary can
-//! never misclassify.
+//! is an unambiguous clean success (exactly one choice, no refusal mark,
+//! refusal field or refusal content block, a finish_reason in the explicit
+//! allow set), every detector is skipped and `detect` returns an empty
+//! vector. New or degraded stop vocabulary can never misclassify.
 //!
 //! The module carries no clock, no I/O, and no config or registry access:
 //! `now` and admission belong to stage two (the caller), so this stage is
@@ -28,7 +27,8 @@ use routectl_core::capability::{
     STRUCTURED_OUTPUT, SignalTier, THINKING, THINKING_BLOCKS, WEB_SEARCH,
 };
 use routectl_core::{
-    ChatResponse, Choice, ContentPart, KnownContentPart, Message, MessageContent, Usage,
+    ChatResponse, Choice, ContentPart, KnownContentPart, Message, MessageContent, UpstreamMeta,
+    Usage,
 };
 use serde_json::Value;
 
@@ -147,8 +147,8 @@ pub fn detect(ctx: &DetectorContext, resp: &ChatResponse) -> Vec<CapabilityObser
 
 /// The single clean-stop choice, or `None` when the gate rejects. Requires
 /// exactly one choice, a finish_reason in the allow set, and no refusal,
-/// whether carried as the message's refusal field or as a refusal content
-/// block.
+/// whether carried as the provider's refusal mark, as the message's refusal
+/// field or as a refusal content block.
 fn clean_stop_choice(resp: &ChatResponse) -> Option<&Choice> {
     let [choice] = resp.choices.as_slice() else {
         return None;
@@ -157,7 +157,11 @@ fn clean_stop_choice(resp: &ChatResponse) -> Option<&Choice> {
     if !CLEAN_STOP_ALLOW.contains(&reason) {
         return None;
     }
-    if choice.message.refusal.is_some() || has_refusal_block(&choice.message) {
+    let is_marked = resp
+        .upstream_meta
+        .as_ref()
+        .is_some_and(UpstreamMeta::refused);
+    if is_marked || choice.message.refusal.is_some() || has_refusal_block(&choice.message) {
         return None;
     }
     Some(choice)

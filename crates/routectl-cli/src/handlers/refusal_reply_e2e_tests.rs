@@ -430,93 +430,109 @@ async fn a_messages_stream_shows_refusal_text_in_its_own_block() {
 /// The blocks a Messages stream sent decide how it closes once it showed
 /// refusal text, wherever its usage came: `tool_use` when a call is among
 /// them, else `refusal`, with no stop sequence and whatever the finish was.
-/// Only a length cut beside a call is read from the finish. The same stream
-/// without refusal text keeps its own reason.
+/// Only a length cut beside a call is read from the finish. With no finish
+/// reason a call may be cut, so the client is not told to run it. The same
+/// stream without refusal text keeps its own reason, or none.
 #[tokio::test]
 async fn a_messages_stream_with_refusal_text_closes_by_the_blocks_it_sent() {
     let [paris, _] = tool_use_blocks();
     let nothing = || (vec![], vec![]);
     let a_call = || (vec![call()], vec![paris.clone()]);
     let own_tool = (vec![server_tool()], vec![server_tool_block()]);
+    let no_finish = || on_choice(0, ChunkDelta::default());
     // (row, (chunks, blocks) after the text, finish, closing without a
-    // refusal, stop reason with one)
+    // refusal, stop reason with one); null and `None` are no closing delta
     let rows = [
         (
             "stop",
             nothing(),
             finish("stop"),
             json!(["end_turn", null]),
-            "refusal",
+            Some("refusal"),
         ),
         (
             "length",
             nothing(),
             finish("length"),
             json!(["max_tokens", null]),
-            "refusal",
+            Some("refusal"),
         ),
         (
             "a matched stop sequence",
             nothing(),
             matched_stop(),
             json!(["stop_sequence", "END"]),
-            "refusal",
+            Some("refusal"),
         ),
         (
             "a content filter",
             nothing(),
             finish("content_filter"),
             json!(["refusal", null]),
-            "refusal",
+            Some("refusal"),
         ),
         (
             "tool_calls without a call",
             nothing(),
             finish("tool_calls"),
             json!(["tool_use", null]),
-            "refusal",
+            Some("refusal"),
         ),
         (
             "a server tool",
             own_tool,
             finish("stop"),
             json!(["end_turn", null]),
-            "refusal",
+            Some("refusal"),
         ),
         (
             "a call",
             a_call(),
             finish("tool_calls"),
             json!(["tool_use", null]),
-            "tool_use",
+            Some("tool_use"),
         ),
         (
             "a call, stop",
             a_call(),
             finish("stop"),
             json!(["end_turn", null]),
-            "tool_use",
+            Some("tool_use"),
         ),
         (
             "a call, a matched stop sequence",
             a_call(),
             matched_stop(),
             json!(["stop_sequence", "END"]),
-            "tool_use",
+            Some("tool_use"),
         ),
         (
             "a call, a content filter",
             a_call(),
             finish("content_filter"),
             json!(["refusal", null]),
-            "tool_use",
+            Some("tool_use"),
         ),
         (
             "a call, length",
             a_call(),
             finish("length"),
             json!(["max_tokens", null]),
-            "max_tokens",
+            Some("max_tokens"),
+        ),
+        (
+            "no finish reason",
+            nothing(),
+            no_finish(),
+            Value::Null,
+            Some("refusal"),
+        ),
+        (
+            "a call, no finish reason",
+            a_call(),
+            no_finish(),
+            Value::Null,
+            None,
         ),
     ];
     for (row, (after, after_blocks), finish, plain, with_refusal) in rows {
@@ -527,11 +543,17 @@ async fn a_messages_stream_with_refusal_text_closes_by_the_blocks_it_sent() {
                     (
                         refusal(REFUSAL),
                         refusal_block(),
-                        json!([with_refusal, null]),
+                        with_refusal.map_or(Value::Null, |stop| json!([stop, null])),
                     )
                 } else {
                     (text(TEXT), text_block(), plain.clone())
                 };
+                let is_unfinished = finish.choices[0].finish_reason.is_none();
+                let interim = (is_unfinished && matches!(usage, Usage::AfterTheFinish))
+                    .then(|| json!({"stop_reason": null, "stop_sequence": null}));
+                let last = (!closing.is_null())
+                    .then(|| json!({"stop_reason": closing[0], "stop_sequence": closing[1]}));
+                let deltas: Vec<Value> = interim.into_iter().chain(last).collect();
                 let chunks = [vec![said], after.clone(), usage.close(finish.clone())].concat();
 
                 // Act
@@ -539,11 +561,7 @@ async fn a_messages_stream_with_refusal_text_closes_by_the_blocks_it_sent() {
 
                 // Assert
                 let name = format!("{row}, usage {usage:?}, refused {refused}");
-                assert_eq!(
-                    message_deltas(&got.body),
-                    [json!({"stop_reason": closing[0], "stop_sequence": closing[1]})],
-                    "{name}"
-                );
+                assert_eq!(message_deltas(&got.body), deltas, "{name}");
                 let blocks = [vec![block], after_blocks.clone()].concat();
                 assert_eq!(messages_reply(&got.body, true).0, blocks, "{name}");
             }
