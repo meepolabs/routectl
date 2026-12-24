@@ -99,6 +99,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
   serves the request, the client can get a 400 that says a past freeform tool call cannot be sent in this
   provider's format, or the error another target answered with. **If you relied on such a conversation continuing
   on another provider kind, keep it on an `openai-compat` target.** Function calls are unchanged.
+- **An image a client gives by file id is sent, or the request is refused.** A Responses client can name an uploaded
+  image by `file_id` instead of `image_url`. routectl used to leave such an image out, so the request seemed to work
+  and the model answered without seeing it. An `openai-responses` provider now receives the `file_id` and `detail` as
+  sent, in messages and in tool outputs. Every other provider kind cannot use the id, so a request that used to get
+  an answer there now fails with a 400 that says where the image is and to send it as a URL or a data URI. In a
+  fallback chain, a later `openai-responses` entry still gets the request. An image by file id in an assistant
+  message is refused by every provider; send it in a user message. A Chat Completions client's `image_url` object
+  that holds a `file_id` and no `url` follows the same rules, except that an `openai-chat` provider outside Bedrock
+  Mantle still receives it unchanged. Images given by URL or data URI are not affected.
 - **The usage database moves to schema 24, and its upgrade is safer.** Schema 24 changes only an index, so that
   one index serves the usage reports split by credential source; no column, row or answer changes.
   - Stop every other routectl that uses the database before the first start. While another process has it

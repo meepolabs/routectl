@@ -59,8 +59,8 @@ use routectl_core::{
 };
 
 use routectl_providers::openai_responses::{
-    FUNCTION_CALL_OUTPUT_ITEM_KEYS, INPUT_IMAGE_KEYS, INPUT_TEXT_KEYS, MESSAGE_ITEM_KEYS,
-    OUTPUT_TEXT_KEYS, TOOL_OUTPUT_TEXT_KEYS,
+    FUNCTION_CALL_OUTPUT_ITEM_KEYS, INPUT_IMAGE_FILE_KEYS, INPUT_IMAGE_KEYS, INPUT_TEXT_KEYS,
+    MESSAGE_ITEM_KEYS, OUTPUT_TEXT_KEYS, TOOL_OUTPUT_TEXT_KEYS,
 };
 
 use super::breakpoints::BREAKPOINT_KEY;
@@ -97,6 +97,10 @@ const TEXT_BLOCK_MEMBERS: &[&[&str]] = &[
 /// Members of an `input_image` block the canonical image part models, plus
 /// the per-block cache breakpoint.
 const IMAGE_BLOCK_MEMBERS: &[&[&str]] = &[INPUT_IMAGE_KEYS, &[BREAKPOINT_KEY]];
+
+/// As [`IMAGE_BLOCK_MEMBERS`], for a block that names its image by file id.
+const FILE_IMAGE_BLOCK_MEMBERS: &[&[&str]] =
+    &[INPUT_IMAGE_KEYS, INPUT_IMAGE_FILE_KEYS, &[BREAKPOINT_KEY]];
 
 /// Top-level Responses request fields handled explicitly below. Anything
 /// NOT in this set is swept into `provider_extras` so a future Responses
@@ -628,8 +632,9 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
 /// is written with its `type`; a string message content is rebuilt as a
 /// content array; empty reasoning content is left out; a reasoning item
 /// restored to Claude thinking is foreign to the Responses egress, which
-/// drops it whole. Nothing is declared for an empty message content: the
-/// egress drops the whole item, which stays visible.
+/// drops it whole; an image by file id loses its null members. Nothing is
+/// declared for an empty message content: the egress drops the whole item,
+/// which stays visible.
 fn item_normalize_edits(index: usize, item: &Value) -> Vec<DeclaredEdit> {
     let kind = item.get("type").and_then(Value::as_str);
     let implicit = kind.is_none() && item.get("role").is_some();
@@ -640,6 +645,9 @@ fn item_normalize_edits(index: usize, item: &Value) -> Vec<DeclaredEdit> {
             edits.push(edit);
         }
     };
+    for member in null_members_of_images_by_file_id(item) {
+        declare(EditSite::EmptyValueOmit, &member, EditKind::Remove);
+    }
     if implicit || kind == Some("message") {
         if content.is_some_and(|c| c.as_str().is_some_and(|s| !s.is_empty())) {
             declare(
@@ -663,6 +671,33 @@ fn item_normalize_edits(index: usize, item: &Value) -> Vec<DeclaredEdit> {
         declare(EditSite::EmptyValueOmit, "content", EditKind::Remove);
     }
     edits
+}
+
+/// The item-relative path of each null `image_url` or `detail` on an image
+/// `item` names by file id. The rebuilt block leaves a null member out.
+fn null_members_of_images_by_file_id(item: &Value) -> Vec<String> {
+    let field = match item.get("type").and_then(Value::as_str) {
+        Some("function_call_output") => "output",
+        Some("message") | None => "content",
+        Some(_) => return Vec::new(),
+    };
+    let blocks = item.get(field).and_then(Value::as_array);
+    blocks
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, block)| {
+            block.get("type").and_then(Value::as_str) == Some("input_image")
+                && block.get("file_id").is_some_and(Value::is_string)
+                && !block.get("image_url").is_some_and(Value::is_string)
+        })
+        .flat_map(|(index, block)| {
+            ["image_url", "detail"]
+                .into_iter()
+                .filter(|member| block.get(*member).is_some_and(Value::is_null))
+                .map(move |member| format!("{field}/{index}/{member}"))
+        })
+        .collect()
 }
 
 /// `[]`, `null` or `""`.
@@ -810,29 +845,31 @@ fn parse_content_block(block: &Value) -> Option<ContentPart> {
             }))
         }
         "input_image" => {
-            // Responses ships the image as a flat `image_url` (a data: URI
-            // or https URL) plus optional `detail`. Canonical's
-            // OpenAI-shape ImageUrl carries a nested `image_url` object. A
-            // block missing the url is malformed; warn + drop (mirrors the
-            // egress, keeping ingress/egress behavior symmetric) rather
-            // than dropping silently and leaving no triage evidence.
-            let url = if let Some(u) = block.get("image_url").and_then(Value::as_str) {
-                u
+            // Responses names the image by a flat `image_url` (a data: URI
+            // or https URL) or by an uploaded file's `file_id`, plus optional
+            // `detail`. Canonical's OpenAI-shape ImageUrl carries them in a
+            // nested `image_url` object, as `url` or `file_id`. A block with
+            // neither names no image; it drops with a WARN.
+            let string_member = |key: &str| block.get(key).and_then(Value::as_str);
+            let (key, reference, members) = if let Some(url) = string_member("image_url") {
+                ("url", url, IMAGE_BLOCK_MEMBERS)
+            } else if let Some(file_id) = string_member("file_id") {
+                ("file_id", file_id, FILE_IMAGE_BLOCK_MEMBERS)
             } else {
                 tracing::warn!(
-                    "openai-responses ingress: input_image block missing image_url; dropping"
+                    "openai-responses ingress: input_image block has neither image_url nor file_id; dropping"
                 );
                 return None;
             };
             let mut image_url = Map::new();
-            image_url.insert("url".into(), Value::String(url.to_string()));
+            image_url.insert(key.into(), Value::String(reference.to_string()));
             if let Some(detail) = block.get("detail").and_then(Value::as_str) {
                 image_url.insert("detail".into(), Value::String(detail.to_string()));
             }
             Some(ContentPart::Known(KnownContentPart::ImageUrl {
                 image_url: Value::Object(image_url),
                 cache_control: None,
-                extras: members_outside(block, IMAGE_BLOCK_MEMBERS),
+                extras: members_outside(block, members),
             }))
         }
         // Unknown / future block type: preserve verbatim as Other so the

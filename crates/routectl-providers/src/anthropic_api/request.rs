@@ -1151,6 +1151,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     // Mantle and Bedrock Invoke share this assembly and send the same wire
     // dialect, so the direct kind decides for all three.
     account_carried_members(req, foreign);
+    crate::tool_result_blocks::refuse_images_by_file_id(id, &req.messages)?;
 
     // Prefer canonical req.system; fall back to lifting Role::System
     // messages for direct callers that bypass an ingress.

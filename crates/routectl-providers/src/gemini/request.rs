@@ -399,6 +399,7 @@ fn build_body(
         HONORED_SAMPLING_FIELDS,
     );
     note_dropped_system_parts(provider_id, req, tally);
+    crate::tool_result_blocks::refuse_images_by_file_id(provider_id, &req.messages)?;
     let mut placement = SystemTurnPlacement::default();
     let contents = build_contents(provider_id, req, tally, &mut placement, fingerprint);
     // Built before the contents result is unwrapped, so a request whose

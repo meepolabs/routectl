@@ -29,12 +29,14 @@
 //!   `file_url` is refused on that lane after translation.
 //! - REFUSED (`unrepresentable`): no slot can hold the value -- an
 //!   `image_url` that is not an object, an image `data` / `url` that is
-//!   not a string, or a file part whose only carriers are not strings.
+//!   not a string, a file part whose only carriers are not strings, or an
+//!   image named by file id in an assistant message.
 //!   A user file whose only carrier is `file_url` is refused on Bedrock
 //!   Mantle too, though the slot exists (see `translate_file_part`); so is
 //!   an unmodeled `input_file` part of that shape from the Responses
 //!   dialect, which that lane rebuilds as a modeled file part.
-//!   The request FAILS with a `normalize_request` error that names the
+//!   The request FAILS with a `normalize_request` error (a `LocalRefusal`,
+//!   whose text the client reads, for the image by file id) that names the
 //!   offending field and content location, and never echoes a
 //!   caller-controlled type tag or any raw content value.
 //! - DROPPED: the part is well-formed but this egress has no slot for it (a
@@ -91,8 +93,8 @@ use serde_json::Value;
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
 use routectl_core::{
     ChatRequest, ContentPart, Error, KnownContentPart, Message, MessageContent, Replayability,
-    RequestProvenance, ResponsesTurnItems, Result, Role, is_replayable, is_responses_family,
-    reasoning_envelope, sanitize_for_log, scheme_of,
+    RequestProvenance, ResponsesTurnItems, Result, Role, image_file_id, is_replayable,
+    is_responses_family, reasoning_envelope, sanitize_for_log, scheme_of,
 };
 use serde_json::Map;
 
@@ -104,9 +106,9 @@ use super::item_order::{self, Placement, TurnReasoning};
 use super::mantle_guard::{ITEM_MEMBER, PART_MEMBER, TOOL_OUTPUT_PART_MEMBER, WithheldCarriers};
 use super::types::{
     CarriedMembers, FUNCTION_CALL_OUTPUT_ITEM_KEYS, FunctionCallOutputBody,
-    FunctionCallOutputContentItem, INPUT_IMAGE_KEYS, INPUT_TEXT_KEYS, MESSAGE_ITEM_KEYS,
-    OUTPUT_TEXT_KEYS, ReasoningContentItem, ReasoningSummaryItem, ResponseInputItem,
-    ResponsesContentItem, TOOL_OUTPUT_TEXT_KEYS,
+    FunctionCallOutputContentItem, INPUT_TEXT_KEYS, ImageRef, MESSAGE_ITEM_KEYS, OUTPUT_TEXT_KEYS,
+    ReasoningContentItem, ReasoningSummaryItem, ResponseInputItem, ResponsesContentItem,
+    TOOL_OUTPUT_TEXT_KEYS,
 };
 use super::{AuthKind, lane_scheme};
 use crate::tool_result_blocks;
@@ -1443,12 +1445,13 @@ fn build_user_content(
                         }
                     }
                     ContentPart::Known(known @ KnownContentPart::ImageUrl { image_url, .. }) => {
-                        let (image_url, detail) =
+                        let (image, detail) =
                             read_image_url(id, image_url, PartLocation::UserMessage)?;
+                        let carried = policy.part_carried(known, image.block_keys());
                         out.push(ResponsesContentItem::InputImage {
-                            image_url,
+                            image,
                             detail,
-                            carried: policy.part_carried(known, INPUT_IMAGE_KEYS),
+                            carried,
                         });
                     }
                     ContentPart::Known(KnownContentPart::ToolResult { .. }) => {
@@ -1593,6 +1596,13 @@ fn walk_assistant_part(
                 namespace: None,
                 carried: CarriedMembers::default(),
             });
+        }
+        KnownContentPart::ImageUrl { image_url, .. } if image_file_id(image_url).is_some() => {
+            return Err(tool_result_blocks::image_by_file_id_refusal(
+                id,
+                "an image given by file id cannot be sent in an assistant message: \
+                 send it in a user message",
+            ));
         }
         other => {
             tracing::warn!(
@@ -1956,15 +1966,16 @@ fn str_slot<'a>(
     }
 }
 
-/// Read an OpenAI-shape `image_url` object into the wire's url and
-/// optional `detail`. An absent or empty url forwards as `""`. An
+/// Read an OpenAI-shape `image_url` object into the wire's image reference
+/// and optional `detail`. An object naming its image by file id keeps the
+/// id; otherwise an absent or empty url forwards as `""`. An
 /// `image_url` that is not an object has no url field to read, so it fails
 /// the request.
 fn read_image_url(
     id: &str,
     image_url: &Value,
     at: PartLocation,
-) -> Result<(String, Option<String>)> {
+) -> Result<(ImageRef, Option<String>)> {
     if !image_url.is_object() {
         return Err(Error::normalize_request(
             id,
@@ -1972,12 +1983,15 @@ fn read_image_url(
             RefusalReason::Unrepresentable,
         ));
     }
-    let url = string_slot(id, image_url, "url", at, "image")?;
+    let image = match image_file_id(image_url) {
+        Some(file_id) => ImageRef::FileId(file_id.to_string()),
+        None => ImageRef::Url(string_slot(id, image_url, "url", at, "image")?),
+    };
     let detail = image_url
         .get("detail")
         .and_then(|d| d.as_str())
         .map(str::to_string);
-    Ok((url, detail))
+    Ok((image, detail))
 }
 
 /// Translate a canonical `Image` source block to a
@@ -2009,7 +2023,7 @@ fn translate_image_source(
                 .unwrap_or("application/octet-stream");
             let data = str_slot(id, source, "data", PartLocation::UserMessage, "image")?;
             Ok(Some(ResponsesContentItem::InputImage {
-                image_url: format!("data:{media_type};base64,{data}"),
+                image: ImageRef::Url(format!("data:{media_type};base64,{data}")),
                 detail: None,
                 carried: CarriedMembers::default(),
             }))
@@ -2017,7 +2031,7 @@ fn translate_image_source(
         "url" => {
             let url = string_slot(id, source, "url", PartLocation::UserMessage, "image")?;
             Ok(Some(ResponsesContentItem::InputImage {
-                image_url: url,
+                image: ImageRef::Url(url),
                 detail: None,
                 carried: CarriedMembers::default(),
             }))
@@ -2169,8 +2183,8 @@ fn media_omitted_item(part: &ContentPart) -> Option<FunctionCallOutputContentIte
 
 /// Translate an OpenAI-shape `image_url` object inside a tool result.
 fn translate_tool_image_url(id: &str, image_url: &Value) -> Result<FunctionCallOutputContentItem> {
-    let (image_url, detail) = read_image_url(id, image_url, PartLocation::ToolResult)?;
-    Ok(FunctionCallOutputContentItem::InputImage { image_url, detail })
+    let (image, detail) = read_image_url(id, image_url, PartLocation::ToolResult)?;
+    Ok(FunctionCallOutputContentItem::InputImage { image, detail })
 }
 
 /// Translate an Anthropic-shape image source inside a tool result to a
@@ -2199,14 +2213,14 @@ fn translate_tool_image_source(
                 .unwrap_or("application/octet-stream");
             let data = str_slot(id, source, "data", PartLocation::ToolResult, "image")?;
             Ok(Some(FunctionCallOutputContentItem::InputImage {
-                image_url: format!("data:{media_type};base64,{data}"),
+                image: ImageRef::Url(format!("data:{media_type};base64,{data}")),
                 detail: None,
             }))
         }
         "url" => {
             let url = string_slot(id, source, "url", PartLocation::ToolResult, "image")?;
             Ok(Some(FunctionCallOutputContentItem::InputImage {
-                image_url: url,
+                image: ImageRef::Url(url),
                 detail: None,
             }))
         }

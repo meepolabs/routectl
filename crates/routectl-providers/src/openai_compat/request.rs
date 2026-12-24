@@ -142,6 +142,12 @@ pub(super) fn normalize_for_upstream(
     // failed translation still counts.
     check_dropped_anthropic_fields(id, req).flush();
 
+    // A request written for this wire keeps its image parts as the client
+    // wrote them.
+    if !super::carriers::emits_carriers(req) {
+        crate::tool_result_blocks::refuse_images_by_file_id(id, &req.messages)?;
+    }
+
     let mut body = serde_json::to_value(req)
         .map_err(|e| Error::Internal(format!("provider `{id}`: serialize request: {e}")))?;
 

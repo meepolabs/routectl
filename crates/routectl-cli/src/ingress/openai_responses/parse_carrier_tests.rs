@@ -303,8 +303,9 @@ fn first_part_extras(req: &ChatRequest, message: usize) -> Map<String, Value> {
 #[test]
 fn names_the_responses_egress_writes_never_enter_a_carrier() {
     use routectl_providers::openai_responses::{
-        FUNCTION_CALL_ITEM_KEYS, FUNCTION_CALL_OUTPUT_ITEM_KEYS, INPUT_IMAGE_KEYS, INPUT_TEXT_KEYS,
-        MESSAGE_ITEM_KEYS, OUTPUT_TEXT_KEYS, REASONING_ITEM_KEYS, TOOL_OUTPUT_TEXT_KEYS,
+        FUNCTION_CALL_ITEM_KEYS, FUNCTION_CALL_OUTPUT_ITEM_KEYS, INPUT_IMAGE_FILE_KEYS,
+        INPUT_IMAGE_KEYS, INPUT_TEXT_KEYS, MESSAGE_ITEM_KEYS, OUTPUT_TEXT_KEYS,
+        REASONING_ITEM_KEYS, TOOL_OUTPUT_TEXT_KEYS,
     };
     type Extras = fn(&ChatRequest) -> Map<String, Value>;
     let message: Extras = |req| req.messages[0].extras.clone();
@@ -325,7 +326,7 @@ fn names_the_responses_egress_writes_never_enter_a_carrier() {
         "content": [{"type": "output_text", "text": "hi"}]});
     let tool_output_text = json!({"type": "function_call_output", "call_id": "c1",
         "output": [{"type": "input_text", "text": "hi"}]});
-    let rows: [(&str, Value, &str, &[&str], Extras); 8] = [
+    let rows: [(&str, Value, &str, &[&str], Extras); 9] = [
         (
             "message",
             json!({"type": "message", "role": "user", "content": "hi"}),
@@ -367,6 +368,14 @@ fn names_the_responses_egress_writes_never_enter_a_carrier() {
                 {"type": "input_image", "image_url": "https://example.com/a.png"}]}),
             "/content/0",
             INPUT_IMAGE_KEYS,
+            first_part,
+        ),
+        (
+            "input_image by file id",
+            json!({"type": "message", "role": "user", "content": [
+                {"type": "input_image", "file_id": "f_1", "image_url": null}]}),
+            "/content/0",
+            INPUT_IMAGE_FILE_KEYS,
             first_part,
         ),
         (

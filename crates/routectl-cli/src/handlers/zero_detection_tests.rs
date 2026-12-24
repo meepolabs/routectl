@@ -105,7 +105,7 @@ pub(super) enum BedrockShape {
 /// builds aimed at the mock, or a real Bedrock provider whose transport is
 /// aimed at the mock (a Bedrock entry derives its host from its region).
 #[derive(Clone, Copy)]
-enum Egress {
+pub(super) enum Egress {
     Entry(fn(&str) -> ProviderEntry),
     Bedrock {
         shape: BedrockShape,
@@ -132,10 +132,10 @@ enum Egress {
 pub(super) struct Case {
     name: String,
     pub(super) ingress: Ingress,
-    headers: HeaderMap,
-    body: Value,
-    upstream: ResponseTemplate,
-    egress: Egress,
+    pub(super) headers: HeaderMap,
+    pub(super) body: Value,
+    pub(super) upstream: ResponseTemplate,
+    pub(super) egress: Egress,
     pub(super) model: fn() -> ModelEntry,
     /// A member the router's tap removes from the deposited egress body, so
     /// the check sees a body that lost it; `None` for real traffic.
@@ -935,7 +935,7 @@ fn responses_document() -> Value {
 }
 
 /// The Responses egress reads every answer as a stream.
-fn responses_stream() -> ResponseTemplate {
+pub(super) fn responses_stream() -> ResponseTemplate {
     responses_stream_of(responses_document())
 }
 
@@ -2142,7 +2142,40 @@ fn responses_carrier_cases() -> Vec<Case> {
                 responses_provider,
             )
         },
+        case(
+            "responses/images-by-file-id",
+            Ingress::Responses,
+            images_by_file_id_body(),
+            responses_stream(),
+            responses_provider,
+        ),
+        Case {
+            egress: Egress::ResponsesChatgptOauth,
+            ..case(
+                "responses-chatgpt-oauth/images-by-file-id",
+                Ingress::Responses,
+                images_by_file_id_body(),
+                responses_stream(),
+                responses_provider,
+            )
+        },
     ]
+}
+
+/// A Responses request naming images by file id in a message and in a tool
+/// output, one spelling its unused members as null and one carrying a member
+/// the block does not type.
+fn images_by_file_id_body() -> Value {
+    json!({"model": ALIAS, "input": [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": "look"},
+            {"type": "input_image", "file_id": "file-synthetic-1", "detail": "low",
+             "zz_part_future": 1},
+            {"type": "input_image", "file_id": "file-synthetic-2", "image_url": null,
+             "detail": null}]},
+        {"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": [
+            {"type": "input_image", "file_id": "file-synthetic-3", "image_url": null}]}]})
 }
 
 /// A Responses request whose `function_call_output` returns two text items,
@@ -2279,6 +2312,10 @@ fn responses_mantle_cases() -> Vec<Case> {
             tool_output_text_member_body(),
         ),
         mantle("responses-mantle/past-refusal-part", past_refusal_body()),
+        mantle(
+            "responses-mantle/images-by-file-id",
+            images_by_file_id_body(),
+        ),
     ]
 }
 
@@ -2807,7 +2844,7 @@ fn bedrock_converse_cases() -> Vec<Case> {
 // ---------------------------------------------------------------------------
 
 /// Checks every request on each leg its lane compares.
-async fn router_for(case: &Case, base: &str) -> Router {
+pub(super) async fn router_for(case: &Case, base: &str) -> Router {
     let provider = match case.egress {
         Egress::Entry(provider) | Egress::Translation { provider, .. } => provider,
         Egress::Bedrock { shape, model_id } => return bedrock_router(shape, model_id, base).await,

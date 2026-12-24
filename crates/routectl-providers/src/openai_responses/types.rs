@@ -265,11 +265,32 @@ pub const INPUT_TEXT_KEYS: &[&str] = &["type", "text", "prompt_cache_breakpoint"
 pub const OUTPUT_TEXT_KEYS: &[&str] = &["type", "text"];
 /// Member names an `input_text` item of a tool output writes.
 pub const TOOL_OUTPUT_TEXT_KEYS: &[&str] = &["type", "text"];
-/// Member names an `input_image` block writes.
+/// Member names an `input_image` block that names its image by url writes.
 pub const INPUT_IMAGE_KEYS: &[&str] = &["type", "image_url", "detail"];
+/// Member names an `input_image` block that names its image by file id writes.
+pub const INPUT_IMAGE_FILE_KEYS: &[&str] = &["type", "file_id", "detail"];
 /// Member names a function tool declaration writes: exactly the members
 /// the Responses ingress reads into a canonical function tool.
 pub const FUNCTION_TOOL_KEYS: &[&str] = &routectl_core::tool_def::RESPONSES_FUNCTION_MEMBERS;
+
+/// How an `input_image` names its image, as the one member it writes.
+#[derive(Debug, Serialize)]
+pub enum ImageRef {
+    #[serde(rename = "image_url")]
+    Url(String),
+    #[serde(rename = "file_id")]
+    FileId(String),
+}
+
+impl ImageRef {
+    /// Member names the `input_image` holding this reference writes.
+    pub const fn block_keys(&self) -> &'static [&'static str] {
+        match self {
+            Self::Url(_) => INPUT_IMAGE_KEYS,
+            Self::FileId(_) => INPUT_IMAGE_FILE_KEYS,
+        }
+    }
+}
 
 /// The `output` field of a `function_call_output` item. When all tool
 /// result parts are plain text the body collapses to a flat string
@@ -300,7 +321,8 @@ pub enum FunctionCallOutputContentItem {
         carried: CarriedMembers,
     },
     InputImage {
-        image_url: String,
+        #[serde(flatten)]
+        image: ImageRef,
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
@@ -321,7 +343,8 @@ pub enum FunctionCallOutputContentItem {
 /// One block inside `Message.content`. Discriminated by `type`:
 /// `input_text` for user / system content, `output_text` for assistant
 /// content, `input_image` for user image parts (base64 data URL or
-/// external URL, forwarded verbatim in the `image_url` field).
+/// external URL in the `image_url` field, or an uploaded file's id in the
+/// `file_id` field, each forwarded verbatim).
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponsesContentItem {
@@ -339,13 +362,14 @@ pub enum ResponsesContentItem {
         #[serde(flatten)]
         carried: CarriedMembers,
     },
-    /// Image block on a user message. `image_url` is either a
+    /// Image block on a user message. `image` writes `image_url`, either a
     /// `data:<media_type>;base64,<data>` URI (for base64 sources) or an
-    /// https URL (for url sources). `detail` is forwarded verbatim when
-    /// present; "auto" is the Responses API default and is omitted rather
-    /// than serialized to keep the wire shape minimal.
+    /// https URL (for url sources), or `file_id`. `detail` is forwarded
+    /// verbatim when present; "auto" is the Responses API default and is
+    /// omitted rather than serialized to keep the wire shape minimal.
     InputImage {
-        image_url: String,
+        #[serde(flatten)]
+        image: ImageRef,
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
         #[serde(flatten)]
@@ -629,7 +653,7 @@ mod tests {
                     carried: CarriedMembers::default(),
                 },
                 FunctionCallOutputContentItem::InputImage {
-                    image_url: "data:image/png;base64,AAAA".into(),
+                    image: ImageRef::Url("data:image/png;base64,AAAA".into()),
                     detail: None,
                 },
             ]),
@@ -778,7 +802,7 @@ mod tests {
     /// Each wire node's reserved list names exactly the members it writes.
     #[test]
     fn reserved_node_members_match_what_each_node_writes() {
-        let rows: [(&str, Value, &[&str]); 9] = [
+        let rows: [(&str, Value, &[&str]); 10] = [
             (
                 "function tool",
                 serde_json::to_value(ResponsesTool::Function {
@@ -869,12 +893,22 @@ mod tests {
             (
                 "input_image",
                 serde_json::to_value(ResponsesContentItem::InputImage {
-                    image_url: String::new(),
+                    image: ImageRef::Url(String::new()),
                     detail: Some("low".into()),
                     carried: CarriedMembers::default(),
                 })
                 .unwrap(),
                 INPUT_IMAGE_KEYS,
+            ),
+            (
+                "input_image by file id",
+                serde_json::to_value(ResponsesContentItem::InputImage {
+                    image: ImageRef::FileId(String::new()),
+                    detail: Some("low".into()),
+                    carried: CarriedMembers::default(),
+                })
+                .unwrap(),
+                INPUT_IMAGE_FILE_KEYS,
             ),
         ];
         for (row, value, reserved) in rows {

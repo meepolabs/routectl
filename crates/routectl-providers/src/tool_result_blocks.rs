@@ -6,7 +6,17 @@
 //! prose costs hundreds of thousands of tokens and carries no image.
 //! [`carries_inline_media`] names that class once so every lane tests for it
 //! the same way.
+//!
+//! An image named by an uploaded file's id is refused here too, in a message
+//! as in a tool result: only a Responses upstream can resolve the id.
 
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "gemini"
+))]
+use routectl_core::{ContentPart, KnownContentPart, Message, MessageContent, Role, image_file_id};
+use routectl_core::{Error, RefusalReason};
 use serde_json::{Map, Value};
 
 /// The text a lane leaves where it dropped media it cannot carry, so the
@@ -33,6 +43,86 @@ pub fn tool_reference_text(block: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|name| !name.trim().is_empty())?;
     Some(format!("Tool reference: {name}"))
+}
+
+/// The refusal of an image named by an uploaded file's id. A
+/// [`Error::LocalRefusal`], because the client reads its `detail`; `detail`
+/// never holds the id.
+pub fn image_by_file_id_refusal(provider_id: &str, detail: impl Into<String>) -> Error {
+    Error::LocalRefusal {
+        provider: provider_id.to_string(),
+        detail: detail.into(),
+        reason: RefusalReason::Unrepresentable,
+    }
+}
+
+/// Refuse `messages` when any holds an image named by an uploaded file's id,
+/// for an egress whose upstream cannot resolve one.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "gemini"
+))]
+pub fn refuse_images_by_file_id(
+    provider_id: &str,
+    messages: &[Message],
+) -> routectl_core::Result<()> {
+    let Some(location) = messages.iter().find_map(image_by_file_id_location) else {
+        return Ok(());
+    };
+    Err(image_by_file_id_refusal(
+        provider_id,
+        format!(
+            "an image {location} is given by file id, which this provider cannot use: \
+             send the image as a URL or a data URI"
+        ),
+    ))
+}
+
+/// Where `message` holds an image named by file id, if it does.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "gemini"
+))]
+fn image_by_file_id_location(message: &Message) -> Option<&'static str> {
+    const TOOL_RESULT: &str = "in a tool result";
+    let MessageContent::Parts(parts) = &message.content else {
+        return None;
+    };
+    parts.iter().find_map(|part| match part {
+        ContentPart::Known(KnownContentPart::ImageUrl { image_url, .. }) => {
+            image_file_id(image_url).map(|_| match message.role {
+                Role::System => "in a system or developer message",
+                Role::User => "in a user message",
+                Role::Assistant => "in an assistant message",
+                Role::Tool => TOOL_RESULT,
+                Role::Other(_) => "in a message",
+            })
+        }
+        ContentPart::Known(KnownContentPart::ToolResult { content, .. }) => {
+            holds_image_by_file_id(content).then_some(TOOL_RESULT)
+        }
+        _ => None,
+    })
+}
+
+/// Whether a `tool_result.content` value is, or lists, an `image_url` block
+/// naming its image by file id.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "gemini"
+))]
+fn holds_image_by_file_id(content: &Value) -> bool {
+    match content {
+        Value::Array(blocks) => blocks.iter().any(holds_image_by_file_id),
+        Value::Object(block) => {
+            block.get("type").and_then(Value::as_str) == Some("image_url")
+                && block.get("image_url").and_then(image_file_id).is_some()
+        }
+        _ => false,
+    }
 }
 
 /// Whether `value` holds inline media bytes anywhere: a base64 `data:` URI,
@@ -302,6 +392,59 @@ mod tests {
         ];
         for (name, value) in rows {
             assert!(!carries_inline_media(&value), "{name}");
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    any(
+        feature = "openai-compat",
+        feature = "anthropic-api",
+        feature = "gemini"
+    )
+))]
+mod image_by_file_id_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// An Anthropic-shape `tool_result` holds its blocks as raw JSON, so an
+    /// image by file id there is found by its block shape.
+    #[test]
+    fn an_image_by_file_id_nested_in_a_tool_result_part_is_refused() {
+        let by_id = json!({"type": "image_url", "image_url": {"file_id": "file-planted"}});
+        let by_url = json!({"type": "image_url", "image_url": {"url": "https://e/a.png"}});
+        let text = json!({"type": "text", "text": "shot"});
+        let rows = [
+            ("listed", json!([text, by_id]), true),
+            ("bare block", by_id, true),
+            ("by url", json!([text, by_url]), false),
+            ("text naming an id", json!("file_id: file-planted"), false),
+        ];
+        for (row, content, refused) in rows {
+            let message: Message = serde_json::from_value(json!({
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": content}]
+            }))
+            .expect("message");
+
+            let got = refuse_images_by_file_id("p", &[message]);
+
+            let detail = match got {
+                Ok(()) => None,
+                Err(Error::LocalRefusal {
+                    detail,
+                    reason: RefusalReason::Unrepresentable,
+                    ..
+                }) => Some(detail),
+                Err(other) => panic!("{row}: unexpected error {other:?}"),
+            };
+            assert_eq!(detail.is_some(), refused, "{row}: {detail:?}");
+            if let Some(detail) = detail {
+                assert!(detail.contains("in a tool result"), "{row}: {detail}");
+                assert!(!detail.contains("file-planted"), "{row}: {detail}");
+            }
         }
     }
 }

@@ -81,7 +81,7 @@ pub use capability::{
 };
 pub use carrier_projection::{Projectable, RequestPrefix, projection_bytes, write_projection};
 pub use cloud_project::{CloudProjectCache, InMemoryProjectCache};
-pub use content_part::{ContentPart, KnownContentPart};
+pub use content_part::{ContentPart, KnownContentPart, image_file_id};
 pub use context_reduction::{
     ReductionDelta, ReductionOutcome, apply_json_minify, minify_json_whitespace,
 };

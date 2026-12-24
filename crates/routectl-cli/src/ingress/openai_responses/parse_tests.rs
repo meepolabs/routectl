@@ -3244,3 +3244,52 @@ fn the_responses_egress_helper_keeps_off_an_overriding_cookie_file() {
         },
     );
 }
+
+/// An `input_image` block is an image by url when it has a string
+/// `image_url`, else an image by file id when it has a string `file_id`; one
+/// with neither names no image and is left out.
+#[test]
+fn an_input_image_names_its_image_by_url_or_by_file_id() {
+    let rows = [
+        (
+            "file id",
+            json!({"file_id": "f_1"}),
+            Some(json!({"file_id": "f_1"})),
+        ),
+        (
+            "file id, detail and a null url",
+            json!({"file_id": "f_1", "detail": "low", "image_url": null}),
+            Some(json!({"file_id": "f_1", "detail": "low"})),
+        ),
+        (
+            "both",
+            json!({"file_id": "f_1", "image_url": "https://e/a.png"}),
+            Some(json!({"url": "https://e/a.png"})),
+        ),
+        ("neither", json!({"detail": "low"}), None),
+        ("non-string file id", json!({"file_id": 7}), None),
+    ];
+    for (row, mut block, expected) in rows {
+        block["type"] = json!("input_image");
+        let input = json!([
+            {"type": "message", "role": "user", "content": [block]},
+            {"type": "function_call_output", "call_id": "c1", "output": [block]}
+        ]);
+
+        let req = parse(json!({"model": "m", "input": input}));
+
+        for message in req.messages.iter() {
+            let got = match &message.content {
+                MessageContent::Parts(parts) => match &parts[..] {
+                    [ContentPart::Known(KnownContentPart::ImageUrl { image_url, .. })] => {
+                        Some(image_url.clone())
+                    }
+                    other => panic!("{row}: expected one image, got {other:?}"),
+                },
+                MessageContent::Null => None,
+                MessageContent::Text(text) => panic!("{row}: unexpected text {text:?}"),
+            };
+            assert_eq!(got, expected, "{row}, {:?}", message.role);
+        }
+    }
+}

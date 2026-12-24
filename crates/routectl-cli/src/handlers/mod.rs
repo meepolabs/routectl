@@ -28,6 +28,10 @@ mod freeform_cross_format_tests;
 #[path = "freeform_reply_e2e_tests.rs"]
 mod freeform_reply_e2e_tests;
 #[cfg(test)]
+#[cfg(test)]
+#[path = "image_by_file_id_e2e_tests.rs"]
+mod image_by_file_id_e2e_tests;
+#[cfg(test)]
 #[path = "parallel_call_history_e2e_tests.rs"]
 mod parallel_call_history_e2e_tests;
 #[cfg(test)]

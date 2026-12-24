@@ -1108,6 +1108,12 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   whose only carrier is `file_url` (`translate_file_part`): the Mantle lane
   forwards no client-supplied file url, so a file must arrive inline or by
   file id; beside `file_data` or `file_id` the url is left off the wire.
+  An image named by `file_id` ships as `input_image {file_id, detail}` on
+  every Responses surface, and is refused in an assistant message and by
+  every other egress (`refuse_images_by_file_id` in
+  `crates/routectl-providers/src/tool_result_blocks.rs`), except that
+  openai-compat outside Bedrock Mantle forwards a Chat client's own part
+  verbatim.
   Pinned by `an_absent_or_empty_tool_output_id_reaches_the_body_as_an_empty_call_id`,
   `user_image_url_part_with_empty_or_absent_url_forwards_an_empty_image_url`,
   `user_file_with_no_carrier_forwards_as_a_bare_input_file`,

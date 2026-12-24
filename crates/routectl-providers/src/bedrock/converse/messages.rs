@@ -159,6 +159,7 @@ fn translate_messages(
     placement: &mut SystemTurnPlacement,
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> Result<Vec<ConverseMessage>> {
+    crate::tool_result_blocks::refuse_images_by_file_id(id, messages)?;
     let mut out: Vec<ConverseMessage> = Vec::with_capacity(messages.len());
     let leading = routectl_core::leading_system_turn_count(messages);
     for (i, msg) in messages.iter().enumerate() {

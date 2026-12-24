@@ -479,6 +479,15 @@ reasoning_dialect = "openai"
 
 **Conversation id**: on `api.openai.com`, both an `openai-chat` and an `openai-responses` entry send the body field `prompt_cache_key`, set to the lowercase hex SHA-256 of the request's conversation key, only when the request has one (a key routectl derives from the conversation's opening counts) and neither the client nor `payload_extras` already set `prompt_cache_key`. An `openai-responses` API-key entry on any other host gets no such field added. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
 
+### Images given by file id
+
+A Responses client can name an uploaded image by `file_id` instead of `image_url`. Only the upstream that holds the file can resolve the id.
+
+- **`openai-responses`** (API key, ChatGPT login, Bedrock Mantle): the `input_image` goes out with the `file_id` and `detail` the client sent, in messages and in tool outputs. routectl does not check that the upstream knows the id: an id uploaded to another account or vendor is that upstream's error to report. An image by file id in an assistant message is refused: send it in a user message.
+- **`anthropic-messages`, `bedrock-invoke`, `bedrock-converse`, `openai-chat` and `gemini`** (the last under development, not ready to use): routectl refuses the request with a 400 that says where the image is, and does not call the provider. Send the image as a URL or a data URI. The refusal is per target, so a fallback chain goes on to its next entry, and it counts under `unrepresentable` in `rc_request_refused_local_total`.
+
+A Chat Completions client's own `image_url` object is forwarded unchanged to an `openai-chat` provider, whatever it holds. The Bedrock Mantle surface is the exception: it refuses an `image_url` object with no https or data URL.
+
 ### chatgpt-oauth (`openai-responses` provider, `chatgpt.com/backend-api/codex` surface)
 
 The chatgpt-oauth lane is an `openai-responses` entry whose `base_url` is on `chatgpt.com`; that destination selects the ChatGPT request shape. The provider **mimics the codex CLI client header contract** only when its credential is routectl's own codex login (`oauth://codex`) on that host. Any other Responses provider (an api-key entry on another host, Bedrock Mantle, or a `chatgpt.com` entry carrying an `env://` / `file://` token) sends no codex identity headers and no codex User-Agent; a `chatgpt.com` entry with such a token still speaks the ChatGPT request shape. routectl matches that contract on requests to the Codex / ChatGPT-Pro responses API: the User-Agent literal, the `originator` value, the per-process identity headers, and the OAuth refresh client's own header set are the ones the codex CLI sends. If any of these values drift, the upstream may reject requests or require re-authentication (vendor behavior, not re-verified for this release).
