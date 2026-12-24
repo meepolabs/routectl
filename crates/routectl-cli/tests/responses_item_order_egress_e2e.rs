@@ -12,7 +12,7 @@ use axum::http::HeaderMap;
 use routectl_cli::ingress::IngressAdapter;
 use routectl_cli::ingress::openai_responses::ResponsesIngress;
 use routectl_core::wire_check::{EditKind, LaneClass, Leg, WireTap, diff};
-use routectl_core::{ChatRequest, Message, MessageContent, Provider, Role};
+use routectl_core::{ChatRequest, Message, MessageContent, Provider, RequestProvenance, Role};
 use routectl_providers::openai_responses::{
     AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
 };
@@ -118,6 +118,7 @@ fn send_changed(
     let mut req = ResponsesIngress
         .parse_request(&HeaderMap::new(), &bytes)
         .expect("responses ingress parse");
+    req.routectl_internal.provenance = RequestProvenance::ResponsesIngress;
     change(&mut req);
     let tap = WireTap::admitted();
     req.routectl_internal.wire_tap = Some(tap.clone());
@@ -447,6 +448,154 @@ fn an_unmodeled_item_stays_between_its_neighbors_when_an_item_before_it_does_not
                 "{name} on {lane:?}: {findings:?}"
             );
         }
+    }
+}
+
+fn answered(parts: &Value) -> Value {
+    json!({"type": "message", "role": "assistant", "content": parts})
+}
+
+fn part(kind: &str, text: &str) -> Value {
+    let member = if kind == "refusal" { "refusal" } else { "text" };
+    json!({"type": kind, member: text})
+}
+
+/// `item` as Bedrock Mantle, which has no refusal part, is sent it: a refusal
+/// as text in its place, one without text left out, and no item for a
+/// message left with nothing.
+fn on_mantle(mut item: Value) -> Option<Value> {
+    if item["role"] != "assistant" {
+        return Some(item);
+    }
+    let parts = item["content"].as_array().expect("parts");
+    let sent: Vec<Value> = parts
+        .iter()
+        .filter(|p| p["refusal"] != "")
+        .map(|p| match p["refusal"].as_str() {
+            Some(text) => part("output_text", text),
+            None => p.clone(),
+        })
+        .collect();
+    item["content"] = json!(sent);
+    (!sent.is_empty()).then_some(item)
+}
+
+#[test]
+fn a_refused_message_keeps_its_place_between_the_items_around_it() {
+    let refused = || part("refusal", "I cannot");
+    let between = |parts: Value| {
+        vec![
+            user("q"),
+            reasoning("rs_1"),
+            answered(&parts),
+            reasoning("rs_2"),
+            user("next"),
+        ]
+    };
+    let rows: Vec<(&str, Vec<Value>)> = vec![
+        ("refusal alone", between(json!([refused()]))),
+        (
+            "text and refusal in one message",
+            between(json!([part("output_text", "partly"), refused()])),
+        ),
+        (
+            "refusal, then a call",
+            vec![
+                user("q"),
+                reasoning("rs_1"),
+                answered(&json!([refused()])),
+                reasoning("rs_2"),
+                call("a"),
+                output("a"),
+            ],
+        ),
+        (
+            "nothing after the refusal",
+            vec![
+                user("q"),
+                reasoning("rs_1"),
+                answered(&json!([refused()])),
+                user("next"),
+            ],
+        ),
+        (
+            "two reasoning items before the refusal",
+            vec![
+                user("q"),
+                reasoning("rs_1"),
+                reasoning("rs_2"),
+                answered(&json!([refused()])),
+                reasoning("rs_3"),
+                user("next"),
+            ],
+        ),
+        (
+            "a refusal without text",
+            between(json!([part("refusal", "")])),
+        ),
+        (
+            "text and a refusal without text",
+            between(json!([part("output_text", "partly"), part("refusal", "")])),
+        ),
+    ];
+    for (name, input) in rows {
+        for lane in LANES {
+            // Arrange
+            let expected: Vec<Value> = if lane == AuthKind::BedrockMantle {
+                input.iter().cloned().filter_map(on_mantle).collect()
+            } else {
+                input.clone()
+            };
+
+            // Act
+            let (sent, findings) = send(&request(&input), lane);
+
+            // Assert
+            assert_eq!(sent["input"], json!(expected), "{name} on {lane:?}");
+            assert!(
+                !findings.iter().any(|f| f.starts_with("moved")),
+                "{name} on {lane:?}: {findings:?}"
+            );
+        }
+    }
+}
+
+/// Bedrock Mantle is sent no freeform item; the rest keeps the client's
+/// order there.
+#[test]
+fn a_past_freeform_call_keeps_its_place_and_leaves_no_trace_where_it_is_left_out() {
+    // Arrange
+    let input = [
+        user("q"),
+        reasoning("rs_1"),
+        custom_call("x"),
+        reasoning("rs_2"),
+        call("a"),
+        custom_output("x"),
+        output("a"),
+        reasoning("rs_3"),
+        custom_call("y"),
+        custom_output("y"),
+        assistant("done"),
+        user("next"),
+    ];
+    let is_freeform = |item: &Value| {
+        item["type"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("custom_tool_call"))
+    };
+    for lane in LANES {
+        let expected: Vec<&Value> = input
+            .iter()
+            .filter(|item| lane != AuthKind::BedrockMantle || !is_freeform(item))
+            .collect();
+
+        // Act
+        let (sent, findings) = send(&request(&input), lane);
+
+        // Assert
+        assert_eq!(sent["input"], json!(expected), "{lane:?}");
+        assert!(findings.is_empty(), "{lane:?}: {findings:?}");
     }
 }
 

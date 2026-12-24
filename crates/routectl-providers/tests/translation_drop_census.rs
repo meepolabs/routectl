@@ -98,7 +98,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("bedrock/invoke.rs", 9),
     ("gemini/cloudcode.rs", 2),
     ("gemini/mod.rs", 1),
-    ("gemini/request.rs", 27),
+    ("gemini/request.rs", 28),
     ("gemini/schema.rs", 7),
     ("openai_compat/request.rs", 19),
     ("openai_compat/wire_lift/content.rs", 9),

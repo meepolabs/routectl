@@ -597,6 +597,44 @@ async fn a_conversation_with_past_freeform_calls_is_served_by_another_format() {
     }
 }
 
+/// Freeform items between the parts of a turn neither split it nor move what
+/// is around them.
+#[tokio::test]
+async fn left_out_past_freeform_calls_leave_the_rest_of_the_history_in_order() {
+    let call = |n: u8| {
+        json!({"type": "function_call", "call_id": format!("call_{n}"), "name": "lookup",
+               "arguments": format!("{{\"q\":\"arg_{n}\"}}")})
+    };
+    let output = |n: u8| {
+        json!({"type": "function_call_output", "call_id": format!("call_{n}"),
+               "output": format!("out_{n}")})
+    };
+    let said = |text: &str| {
+        json!({"type": "message", "role": "assistant",
+               "content": [{"type": "output_text", "text": text}]})
+    };
+    let kept = [said("said_1"), call(1), call(2), output(1), output(2)];
+    let mut mixed = kept.to_vec();
+    mixed.insert(4, past_result());
+    mixed.insert(2, past_call());
+    mixed.extend([past_call(), past_result(), said("said_2")]);
+    let plain = [&kept[..], &[said("said_2")]].concat();
+    for target in OTHER_FORMATS {
+        let control = build(Client::Responses, target, &history(&plain)).await;
+
+        let out = build(Client::Responses, target, &history(&mixed)).await;
+
+        assert_eq!(out.sent, control.sent, "{target:?}");
+        let wire = out.sent.to_string();
+        let order = ["said_1", "arg_1", "arg_2", "out_1", "out_2", "said_2"];
+        let found: Vec<_> = order.iter().map(|text| wire.find(text)).collect();
+        assert!(
+            found.iter().all(Option::is_some) && found.is_sorted(),
+            "{target:?}: {found:?} in {wire}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // On a Responses upstream
 // ---------------------------------------------------------------------------

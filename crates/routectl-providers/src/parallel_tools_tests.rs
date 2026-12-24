@@ -8,7 +8,7 @@ use std::sync::Arc;
 use routectl_core::wire_check::{EditKind, EditSite, LaneClass, Leg, WireTap, diff};
 use routectl_core::{
     ChatRequest, CustomTool, Message, MessageContent, Provider, RequestProvenance as From, Role,
-    ToolDef,
+    ToolDef, TranslationReport,
 };
 use serde_json::{Value, json};
 
@@ -104,11 +104,22 @@ fn bedrock(api_shape: BedrockApiShape) -> BedrockConfig {
     }
 }
 
+fn mantle_auth() -> crate::mantle::MantleAuth {
+    let creds = BedrockCreds::BearerKey { key: "k".into() };
+    let resolved = crate::bedrock::auth::resolve(&creds, "us-west-2");
+    crate::mantle::MantleAuth {
+        region: "us-west-2".into(),
+        creds: futures::executor::block_on(resolved).expect("bearer creds"),
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Lane {
     Anthropic,
+    AnthropicMantle,
     Invoke,
     Chat,
+    ChatMantle,
     Responses,
     ResponsesChatgptOauth,
     ResponsesMantle,
@@ -119,9 +130,9 @@ enum Lane {
 impl Lane {
     const fn token(self) -> &'static str {
         match self {
-            Self::Anthropic => "anthropic",
+            Self::Anthropic | Self::AnthropicMantle => "anthropic",
             Self::Invoke => "bedrock-invoke",
-            Self::Chat => "openai-compat",
+            Self::Chat | Self::ChatMantle => "openai-compat",
             Self::Responses | Self::ResponsesChatgptOauth | Self::ResponsesMantle => {
                 "openai-responses"
             }
@@ -131,18 +142,20 @@ impl Lane {
     }
 
     fn body(self, req: &ChatRequest) -> Value {
-        use crate::openai_compat::{HistoryReasoning, ReasoningDialect};
         match self {
-            Self::Anthropic => {
-                crate::anthropic_api::request::normalize("p", req, false, None, false, true, false)
+            Self::Anthropic | Self::AnthropicMantle => {
+                let mantle = matches!(self, Self::AnthropicMantle);
+                crate::anthropic_api::request::normalize("p", req, false, None, false, true, mantle)
             }
-            Self::Chat => crate::openai_compat::request::normalize(
-                "p",
-                req,
-                ReasoningDialect::OpenAi,
-                HistoryReasoning::Auto,
-                None,
-            ),
+            Self::Chat | Self::ChatMantle => {
+                let mut cfg = crate::openai_compat::OpenAiCompatConfig::new(
+                    "p",
+                    "https://example.invalid/v1",
+                    "k",
+                );
+                cfg.mantle = matches!(self, Self::ChatMantle).then(mantle_auth);
+                crate::openai_compat::OpenAiCompatProvider::new(cfg).normalize_request(req)
+            }
             Self::Responses | Self::ResponsesChatgptOauth | Self::ResponsesMantle => {
                 let mut cfg = crate::openai_responses::OpenAiResponsesConfig::new("p", "k");
                 cfg.auth_kind = match self {
@@ -150,8 +163,13 @@ impl Lane {
                     Self::ResponsesMantle => AuthKind::BedrockMantle,
                     _ => AuthKind::ApiKey,
                 };
-                crate::openai_responses::request::translate(&cfg, req)
-                    .map(|body| serde_json::to_value(body).expect("serializes"))
+                cfg.persist_cookie_jar = false;
+                let scratch = tempfile::tempdir().expect("cookie scratch");
+                crate::openai_responses::OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+                    cfg,
+                    scratch.path().join("cookies.json"),
+                )
+                .normalize_request(req)
             }
             Self::Invoke => {
                 crate::bedrock::invoke::normalize_request(&bedrock(BedrockApiShape::Invoke), req)
@@ -176,10 +194,12 @@ impl Lane {
     }
 }
 
-/// What one translation did: the body, the count per class of interest, and
-/// the declared edits of the setting.
+/// What one translation did: the body, the count per class of interest, the
+/// capabilities it told the router the body went out without, and the
+/// declared edits of the setting.
 struct Sent {
     body: Value,
+    withheld: Vec<String>,
     lost: u64,
     foreign: u64,
     edits: Vec<(EditSite, String, EditKind)>,
@@ -190,12 +210,19 @@ fn send(lane: Lane, req: &ChatRequest) -> Sent {
     let mut req = req.clone();
     let tap = WireTap::admitted();
     req.routectl_internal.wire_tap = Some(tap.clone());
+    let report = TranslationReport::default();
+    req.routectl_internal.translation_report = Some(report.clone());
     let before = (lane.drops(LOST), lane.drops("foreign_dialect_extra"));
     let body = lane.body(&req);
     let after = (lane.drops(LOST), lane.drops("foreign_dialect_extra"));
     let declared = tap.take_request().edits(Leg::Request).to_vec();
     let extras = req.provider_extras.clone().unwrap_or(json!({}));
     Sent {
+        withheld: report
+            .take_withheld_capabilities()
+            .iter()
+            .map(|key| key.as_str().to_string())
+            .collect(),
         lost: after.0 - before.0,
         foreign: after.1 - before.1,
         findings: diff(&extras, &body, LaneClass::Translation, &declared)
@@ -660,7 +687,7 @@ fn forcing_freeform(mut others: Vec<ToolDef>) -> ChatRequest {
     with_setting(&req, &json!(true))
 }
 
-const TOOL_MEMBERS: [&str; 3] = ["tools", "tool_choice", "parallel_tool_calls"];
+const TOOL_MEMBERS: [&str; 4] = ["tools", "toolConfig", "tool_choice", "parallel_tool_calls"];
 
 /// The members of `body` that say which tools the model may call and how.
 fn tool_members(body: &Value) -> Value {
@@ -756,6 +783,154 @@ fn a_withheld_freeform_tool_counts_a_lost_setting_only_beside_a_callable_tool() 
                 sent.body
             );
             assert_eq!(sent.edits, removed(From::OpenaiIngress), "{lane:?}");
+        }
+    }
+}
+
+const EVERY_LANE: [Lane; 10] = [
+    Lane::Anthropic,
+    Lane::AnthropicMantle,
+    Lane::Invoke,
+    Lane::Chat,
+    Lane::ChatMantle,
+    Lane::Responses,
+    Lane::ResponsesChatgptOauth,
+    Lane::ResponsesMantle,
+    Lane::Converse,
+    Lane::Gemini,
+];
+
+const fn carries_freeform(lane: Lane) -> bool {
+    matches!(lane, Lane::Responses | Lane::ResponsesChatgptOauth)
+}
+
+/// The members `lane` sends for a Responses client's one-call request with a
+/// freeform tool, beside a function when `function`, that demands a call
+/// when `demanded`.
+fn freeform_members(lane: Lane, function: bool, demanded: bool) -> Value {
+    let schema = json!({"type": "object"});
+    let mut want = json!({});
+    match lane {
+        Lane::Anthropic | Lane::AnthropicMantle | Lane::Invoke => {
+            want["tools"] = json!([]);
+            if function {
+                let choice = if demanded { "any" } else { "auto" };
+                want["tools"] = json!([{"name": "lookup", "input_schema": schema}]);
+                want["tool_choice"] = json!({"type": choice, "disable_parallel_tool_use": true});
+            }
+        }
+        Lane::Chat | Lane::ChatMantle => {
+            if function {
+                want["tools"] = json!([{"type": "function",
+                    "function": {"name": "lookup", "parameters": schema}}]);
+                want["parallel_tool_calls"] = json!(false);
+            }
+            if function && demanded {
+                want["tool_choice"] = json!("required");
+            }
+        }
+        Lane::Responses | Lane::ResponsesChatgptOauth | Lane::ResponsesMantle => {
+            let own = json!({"type": "function", "name": "lookup", "parameters": schema});
+            let freeform = json!({"type": "custom", "name": "patch"});
+            let tools: Vec<Value> = [(function, own), (carries_freeform(lane), freeform)]
+                .into_iter()
+                .filter_map(|(sent, tool)| sent.then_some(tool))
+                .collect();
+            if demanded && !tools.is_empty() {
+                want["tool_choice"] = json!("required");
+            }
+            if !tools.is_empty() {
+                want["tools"] = json!(tools);
+            }
+            want["parallel_tool_calls"] = json!(false);
+        }
+        Lane::Converse => {
+            if function {
+                want["toolConfig"]["tools"] = json!([{"toolSpec":
+                    {"name": "lookup", "inputSchema": {"json": schema}}}]);
+            }
+            if function && demanded {
+                want["toolConfig"]["toolChoice"] = json!({"any": {}});
+            }
+        }
+        Lane::Gemini => {
+            if function {
+                want["tools"] = json!([{"functionDeclarations":
+                    [{"name": "lookup", "parameters": {"type": "OBJECT"}}]}]);
+            }
+            if function && demanded {
+                want["toolConfig"] = json!({"functionCallingConfig": {"mode": "ANY"}});
+            }
+        }
+    }
+    want
+}
+
+/// Where the freeform tool is left out and no other is offered, there is no
+/// call to limit: nothing is added for the setting and nothing is lost.
+#[test]
+fn a_responses_client_with_a_freeform_tool_gets_one_call_only_where_a_tool_is_left() {
+    for lane in EVERY_LANE {
+        for function in [false, true] {
+            for demanded in [false, true] {
+                // Arrange
+                let mut tools = vec![freeform_tool()];
+                if function {
+                    tools.insert(0, function_tool("lookup"));
+                }
+                let choice = demanded.then(|| json!("required"));
+                let req = request(From::ResponsesIngress, tools, choice);
+
+                // Act
+                let sent = send(lane, &with_setting(&req, &json!(true)));
+
+                // Assert
+                let row = format!("{lane:?}, function {function}, demanded {demanded}");
+                let want = freeform_members(lane, function, demanded);
+                assert_eq!(tool_members(&sent.body), want, "{row}");
+                let lost = function && matches!(lane, Lane::Converse | Lane::Gemini);
+                assert_eq!(sent.lost, u64::from(lost), "{row}: count");
+            }
+        }
+    }
+}
+
+/// The router learns about forced choices from replies to bodies that forced
+/// one, so a choice added to carry the setting must neither pass for a
+/// forced one nor hide that the client's was left out.
+#[test]
+fn the_setting_changes_nothing_the_router_is_told_about_a_forced_choice() {
+    let both = || vec![function_tool("lookup"), freeform_tool()];
+    let named = json!({"type": "custom", "name": "patch"});
+    for lane in EVERY_LANE {
+        let left_out = !carries_freeform(lane);
+        let rows = [
+            ("no choice", both(), None, false),
+            ("a sent choice", both(), Some(json!("required")), false),
+            ("a left-out choice", both(), Some(named.clone()), left_out),
+            (
+                "a demand with no tool left",
+                vec![freeform_tool()],
+                Some(json!("required")),
+                left_out,
+            ),
+        ];
+        for (shape, tools, choice, reported) in rows {
+            // Arrange
+            let plain = request(From::ResponsesIngress, tools, choice);
+            let want = if reported {
+                vec!["forced_tool_choice"]
+            } else {
+                vec![]
+            };
+
+            // Act
+            let sent = send(lane, &with_setting(&plain, &json!(true)));
+
+            // Assert
+            assert_eq!(sent.withheld, want, "{lane:?}, {shape}: {}", sent.body);
+            let unstated = send(lane, &plain).withheld;
+            assert_eq!(unstated, want, "{lane:?}, {shape}: without the setting");
         }
     }
 }
