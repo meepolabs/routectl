@@ -41,8 +41,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **A provider that refuses the one-tool-call-at-a-time setting no longer fails every request.** Some Chat providers
   answer `parallel_tool_calls` with an error. routectl now retries once without the field, remembers the refusal for
   that provider entry and model, and leaves the field out from then on, for Messages, Responses and Chat clients. The
-  model may then make several calls in one reply, so leaving the field out is logged and counted for each provider it
-  happens on, also when a Chat client's own `false` is dropped, which was reported as no loss before. This covers
+  model may then make several calls in one reply, so leaving the field out is logged and counted for each provider
+  and model it happens on, also when a Chat client's own `false` is dropped, which was reported as no loss before. This covers
   `openai-chat` providers with a `base_url` and the refusal wordings listed in `docs/PROVIDER-QUIRKS.md` under "One
   tool call at a time". Chain order does not change. To notice a provider that starts accepting the setting, routectl
   sends it again on the first non-streaming request after a restart and on about one in 100 after that; if it is still
