@@ -1504,6 +1504,11 @@ license.
   client's `function_call` and `reasoning` input items back on the items
   emitted under the same `call_id` / `id`; withholds, declares and counts
   (`unknown_member_withheld`) any entry with no emitted item to land on
+- `src/openai_responses/item_order.rs` -- emits each assistant turn's items in
+  the Responses client's order from `RoutectlInternal::responses_item_order`,
+  matched by id; `Placement` maps each emitted item to its client `input[]`
+  index for the passthrough splice and the item members, and is empty when the
+  record no longer fits the messages
 - `src/openai_responses/system.rs` -- canonical `system` and the leading
   `Role::System` run -> Responses `instructions` string (`translate_system`);
   `record_in_place_turn_withhold` records the fingerprint withheld from
@@ -9140,6 +9145,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   members of `function_call` (by raw `call_id`) and `reasoning` (by `id`)
   input items with their `/input/N`, into
   `RoutectlInternal::responses_item_members`
+- `src/ingress/openai_responses/item_order.rs` -- `ItemOrder`: records which
+  client `input[]` items each canonical message was folded from, in order, into
+  `RoutectlInternal::responses_item_order`
 - `src/ingress/openai_responses/render.rs` -- canonical `ChatResponse` ->
   Responses response body (`object:"response"`, `status`, `output[]` of
   message / function_call / reasoning items, plus one top-level item per
@@ -10646,6 +10654,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   replay through the `/v1/responses` ingress, asserted on the upstream bytes:
   a signed reasoning item ships byte-for-byte, a summary-only item ships its
   summary with neither id nor signature
+- `tests/responses_item_order_egress_e2e.rs` -- the order of a Responses
+  client's `input[]` items from the ingress to the upstream body, on every auth
+  surface and across a fallback; Anthropic and Chat upstreams get the folded turn
 - `tests/anthropic_thinking_tokens_ledger_e2e.rs` -- Anthropic thinking tokens
   (`usage.output_tokens_details.thinking_tokens`, buffered and on the closing
   `message_delta`) reach the usage ledger's `reasoning_tokens` column through

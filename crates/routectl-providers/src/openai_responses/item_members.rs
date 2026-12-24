@@ -1,7 +1,9 @@
 //! The members of the client's `function_call` and `reasoning` input items
 //! that canonical does not model, put back on the items this egress emits
 //! under the same identity: a `function_call` under its sanitized
-//! `call_id`, a `reasoning` item under the `id` it ships with.
+//! `call_id`, a `reasoning` item under the `id` it ships with. Where the
+//! client's position of each emitted item is known it must match too, which
+//! tells apart items that repeat an id.
 //!
 //! An entry with no emitted item to land on (a reasoning item that ships
 //! without its id because it carries no signature, a call the request no
@@ -16,6 +18,7 @@ use routectl_core::wire_check::{EditKind, EditSite, WireTap};
 use routectl_core::{ResponsesInputItemMembers, ResponsesItemMemberEntry};
 
 use super::extras::UnknownMemberWithheldTally;
+use super::item_order::Placement;
 use super::mantle_guard::WithheldCarriers;
 use super::types::{
     CarriedMembers, FUNCTION_CALL_ITEM_KEYS, REASONING_ITEM_KEYS, ResponseInputItem,
@@ -29,6 +32,7 @@ pub(super) fn emit(
     id: &str,
     items: &mut [ResponseInputItem],
     record: &ResponsesInputItemMembers,
+    placement: &Placement<'_>,
     tap: Option<&WireTap>,
     withheld: &mut UnknownMemberWithheldTally,
 ) {
@@ -38,12 +42,18 @@ pub(super) fn emit(
     let calls = calls_by_wire_id(record);
     let mut placed_calls: BTreeSet<&str> = BTreeSet::new();
     let mut placed_reasoning: BTreeSet<&str> = BTreeSet::new();
-    for item in items.iter_mut() {
+    for (position, item) in items.iter_mut().enumerate() {
+        let came_from = |entry: &ResponsesItemMemberEntry| {
+            placement
+                .client_index(position)
+                .is_none_or(|index| entry.client_pointer == format!("/input/{index}"))
+        };
         match item {
             ResponseInputItem::FunctionCall {
                 call_id, carried, ..
             } => {
                 if let Some((raw, entry)) = calls.get(call_id.as_str())
+                    && came_from(entry)
                     && placed_calls.insert(raw)
                 {
                     *carried = CarriedMembers::new(entry.members.iter(), FUNCTION_CALL_ITEM_KEYS);
@@ -55,6 +65,7 @@ pub(super) fn emit(
                 ..
             } => {
                 if let Some((key, entry)) = record.reasoning.get_key_value(reasoning_id.as_str())
+                    && came_from(entry)
                     && placed_reasoning.insert(key)
                 {
                     *carried = CarriedMembers::new(entry.members.iter(), REASONING_ITEM_KEYS);

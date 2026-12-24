@@ -64,6 +64,7 @@ use routectl_providers::openai_responses::{
 };
 
 use super::breakpoints::BREAKPOINT_KEY;
+use super::item_order::ItemOrder;
 use crate::ingress::read_alias_header;
 use crate::ingress::session_key::{first_session_header, resolve_session_key};
 use routectl_core::OPENAI_RESPONSES_V1;
@@ -163,6 +164,7 @@ pub(super) fn translate_request(headers: &HeaderMap, body: Value) -> Result<Chat
     let mut origins = InputOrigins::default();
     let mut breakpoint_sites = Vec::new();
     let mut item_edits = Vec::new();
+    let mut item_order = ItemOrder::default();
     let additional_tools: Vec<Value> = match obj.remove("input") {
         Some(input) => {
             breakpoint_sites = super::breakpoints::collect_sites(&input);
@@ -173,8 +175,10 @@ pub(super) fn translate_request(headers: &HeaderMap, body: Value) -> Result<Chat
                 origins: input_origins,
                 item_members,
                 item_edits: edits,
+                item_order: order,
             } = build_messages(input);
             item_edits = edits;
+            item_order = order;
             req.messages = messages.into();
             req.routectl_internal.responses_input_passthrough = passthrough;
             req.routectl_internal.responses_item_members = item_members;
@@ -193,6 +197,7 @@ pub(super) fn translate_request(headers: &HeaderMap, body: Value) -> Result<Chat
     req.routectl_internal
         .declared_edits
         .extend(kept_item_edits(item_edits, &lifted, &origins));
+    req.routectl_internal.responses_item_order = item_order.without(&lifted.indices);
     req.routectl_internal.responses_developer_turns = kept_developer_turns(&origins, &lifted);
     req.routectl_internal.responses_cache_breakpoints = super::breakpoints::resolve(
         breakpoint_sites,
@@ -411,6 +416,7 @@ struct ParsedInput {
     /// The normalization edits each item takes on the way back out, keyed
     /// by its `input[]` index.
     item_edits: Vec<(usize, DeclaredEdit)>,
+    item_order: ItemOrder,
 }
 
 /// Where each canonical message came from in the client's `input[]`. Items
@@ -495,6 +501,7 @@ fn build_messages(input: Value) -> ParsedInput {
             origins: InputOrigins::default(),
             item_members: ResponsesInputItemMembers::default(),
             item_edits: Vec::new(),
+            item_order: ItemOrder::default(),
         },
         Value::Array(items) => build_messages_from_items(items),
         // Any other shape is unusable as conversation input; degrade to
@@ -513,6 +520,7 @@ fn build_messages(input: Value) -> ParsedInput {
                 origins: InputOrigins::default(),
                 item_members: ResponsesInputItemMembers::default(),
                 item_edits: Vec::new(),
+                item_order: ItemOrder::default(),
             }
         }
     }
@@ -530,6 +538,7 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
     let mut origins = InputOrigins::default();
     let mut item_members = ResponsesInputItemMembers::default();
     let mut item_edits = Vec::new();
+    let mut item_order = ItemOrder::default();
     for (index, item) in items.into_iter().enumerate() {
         item_edits.extend(
             item_normalize_edits(index, &item)
@@ -548,24 +557,29 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
             // when it carries a role.
             "message" => {
                 push_message_item(&mut messages, &item);
+                item_order.message(&messages, index);
                 modeled_prefix += 1;
             }
             "" if item.get("role").is_some() => {
                 push_message_item(&mut messages, &item);
+                item_order.message(&messages, index);
                 modeled_prefix += 1;
             }
             "function_call" => {
                 super::item_members::capture_function_call(&mut item_members, index, &item);
                 attach_function_call(&mut messages, &item);
+                item_order.function_call(&messages, index);
                 modeled_prefix += 1;
             }
             "function_call_output" => {
                 messages.push(function_call_output_message(&item));
+                item_order.message(&messages, index);
                 modeled_prefix += 1;
             }
             "reasoning" => {
                 super::item_members::capture_reasoning(&mut item_members, index, &item);
                 attach_reasoning(&mut messages, &item);
+                item_order.reasoning(&messages, index, &item);
                 modeled_prefix += 1;
             }
             other => {
@@ -605,6 +619,7 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
         origins,
         item_members,
         item_edits,
+        item_order,
     }
 }
 

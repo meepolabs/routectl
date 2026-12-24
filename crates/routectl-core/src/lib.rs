@@ -128,8 +128,8 @@ pub use schema::{
     Choice, ChunkChoice, ChunkDelta, ForwardedBearer, Message, MessageContent, Reasoning,
     ReasoningConfig, ReasoningDetail, ReasoningDetailKind, RequestProvenance,
     ResponsesCacheBreakpoint, ResponsesInputItemMembers, ResponsesItemMemberEntry,
-    ResponsesPassthroughItem, Role, RoutectlInternal, ThinkingObject, TokenCount, Usage,
-    UsageDelta, leading_system_turn_count,
+    ResponsesPassthroughItem, ResponsesTurnItem, ResponsesTurnItemKind, ResponsesTurnItems, Role,
+    RoutectlInternal, ThinkingObject, TokenCount, Usage, UsageDelta, leading_system_turn_count,
 };
 pub use schema_opaque::OpaqueSseEvent;
 pub use system_content::{SystemBlock, SystemContent};

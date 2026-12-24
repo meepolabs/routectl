@@ -344,6 +344,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   message `upstream response could not be processed`, as OpenAI-compatible providers already did. The request
   is not sent to a fallback, as before. A Gemini Cloud Code sign-up step answered with a success status other
   than 200 is also a 502 now.
+- **A Responses client's history keeps its order on a Responses provider.** The reasoning, message and tool call
+  items of one assistant turn were sent grouped by kind, so `reasoning, call, reasoning, call` went out as both
+  reasoning items and then both calls. They now go out in the order the client sent them, on every sign-in type
+  and also after a fallback, and items routectl forwards unread, such as custom tool calls, stay between the same
+  neighbors. Reasoning items with no `id`, or sharing one, stay separate items instead of being joined. Other
+  providers receive what they did before. For Rust users, `RoutectlInternal` gains `responses_item_order`.
 - **NVIDIA NIM's reason for refusing a request reaches the client.** NIM answers some requests with a flat body,
   `{"code": 400, "message": "...", "type": "..."}`, and the client used to read only `upstream error (HTTP 400)`.
   On an OpenAI-compatible provider the message now follows, in whole replies and in streams, with the same

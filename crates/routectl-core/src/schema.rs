@@ -261,9 +261,11 @@ impl ChatReasoningKey {
 
 /// One preserved Responses `input[]` item plus the number of MODELED
 /// (non-passthrough) input items that preceded it in the inbound array.
-/// The Responses egress splices each entry back in after that many
-/// modeled egress items so a preserved codex-only item keeps its
-/// original conversation position instead of being shoved to the tail.
+/// With the entry's rank among the preserved items this gives the item's
+/// index in the client's `input[]`. The Responses egress splices each entry
+/// back in at that place among the items it emits, so a preserved
+/// codex-only item keeps its original conversation position instead of
+/// being shoved to the tail.
 #[derive(Debug, Clone)]
 pub struct ResponsesPassthroughItem {
     /// Count of modeled input items that appeared before this one in the
@@ -379,6 +381,50 @@ pub struct ResponsesItemMemberEntry {
     pub members: Map<String, Value>,
 }
 
+/// The client `input[]` items one canonical message was built from, in the
+/// client's order. An assistant turn folds its reasoning, message and call
+/// items into separate fields that keep no order between them; the
+/// Responses egress reads the order here. The identities let a reader tell
+/// which items are still there after the message changed.
+#[derive(Debug, Clone)]
+pub struct ResponsesTurnItems {
+    /// Role of the message the items were folded into.
+    pub role: Role,
+    /// The items, by ascending `index`. An item that left nothing in the
+    /// message (a `reasoning` item with no content) is absent.
+    pub items: Vec<ResponsesTurnItem>,
+}
+
+/// One client `input[]` item held by a canonical message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponsesTurnItem {
+    /// Position of the item in the client's `input[]`.
+    pub index: usize,
+    /// What the item is, and how to find it in the message.
+    pub kind: ResponsesTurnItemKind,
+}
+
+/// The kind and identity of a [`ResponsesTurnItem`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResponsesTurnItemKind {
+    /// A `message` or `function_call_output` item: the message's content.
+    Message,
+    /// A `reasoning` item: `details` consecutive `reasoning_details`
+    /// entries, each carrying `id`.
+    Reasoning {
+        /// The item's `id`.
+        id: Option<String>,
+        /// How many entries the item became.
+        details: usize,
+    },
+    /// A `function_call` item: the `tool_calls` entry with this `id`, empty
+    /// when the client sent none.
+    FunctionCall {
+        /// The entry's `id`.
+        call_id: String,
+    },
+}
+
 /// One per-block Responses `prompt_cache_breakpoint` the client sent,
 /// recorded by the Responses ingress so a same-dialect Responses egress can
 /// put it back on the `input_text` part it came from. The canonical content
@@ -429,7 +475,7 @@ pub struct ResponsesCacheBreakpoint {
 /// fields (`claude_code_headers`, `stainless_headers`,
 /// `responses_input_passthrough`, `responses_cache_breakpoints`,
 /// `responses_namespaces`, `responses_developer_turns`,
-/// `responses_item_members`, `inbound_session_key`,
+/// `responses_item_members`, `responses_item_order`, `inbound_session_key`,
 /// `inbound_session_key_derived`, `forwarded_bearer`, `provenance`, `anthropic_thinking_display`,
 /// `anthropic_thinking`, `chat_reasoning_keys`, `chat_reasoning_value_conflict`,
 /// `chat_message_indices`), which
@@ -649,6 +695,14 @@ pub struct RoutectlInternal {
     /// identity; a translation egress declares them removed. Empty for
     /// library consumers and for every non-Responses ingress.
     pub responses_item_members: ResponsesInputItemMembers,
+
+    /// The client `input[]` items each entry of `ChatRequest.messages` was
+    /// built from, recorded by the OpenAI Responses ingress, one entry per
+    /// message. Only the Responses egress reads it, to emit each turn's
+    /// items in the client's order; it ignores a record that no longer
+    /// matches the messages. Empty for library consumers and for every
+    /// non-Responses ingress.
+    pub responses_item_order: Vec<ResponsesTurnItems>,
 
     /// INBOUND per-conversation key captured by EVERY ingress dialect from
     /// a HEADER candidate first, a BODY candidate second. The Anthropic

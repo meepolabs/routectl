@@ -41,6 +41,7 @@ use super::{
 mod breakpoints;
 mod claude_reasoning;
 mod item_members;
+mod item_order;
 mod parse;
 #[cfg(test)]
 #[path = "parse_carrier_tests.rs"]

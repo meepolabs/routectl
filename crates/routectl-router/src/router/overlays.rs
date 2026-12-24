@@ -125,6 +125,10 @@ pub(super) fn apply_layered_overlays(
     // without the members the client wrote.
     let captured_responses_item_members =
         std::mem::take(&mut req.routectl_internal.responses_item_members);
+    // So is the client's order of input items: without it a Responses egress
+    // on any chain attempt sends each turn's items grouped by kind.
+    let captured_responses_item_order =
+        std::mem::take(&mut req.routectl_internal.responses_item_order);
     // Preserve the ingress-captured verbatim `thinking.display` string:
     // like `responses_input_passthrough`, it is inbound-request data (the
     // client's literal display vocabulary the Anthropic-API egress
@@ -194,6 +198,7 @@ pub(super) fn apply_layered_overlays(
     internal.responses_namespaces = captured_responses_namespaces;
     internal.responses_developer_turns = captured_responses_developer_turns;
     internal.responses_item_members = captured_responses_item_members;
+    internal.responses_item_order = captured_responses_item_order;
     internal.anthropic_thinking_display = captured_anthropic_thinking_display;
     internal.anthropic_thinking = captured_anthropic_thinking;
     internal.chat_reasoning_keys = captured_chat_reasoning_keys;

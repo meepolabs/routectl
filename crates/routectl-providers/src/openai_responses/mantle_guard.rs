@@ -193,6 +193,13 @@ pub(super) struct ForwardedItem<'a> {
     pub(super) item: &'a ResponsesPassthroughItem,
 }
 
+impl ForwardedItem<'_> {
+    /// The item's position in the client's `input[]`.
+    pub(super) const fn client_index(&self) -> usize {
+        self.item.modeled_prefix.saturating_add(self.ordinal)
+    }
+}
+
 /// The preserved items that forward on `auth_kind`, in inbound order. Each
 /// one withheld is declared as a Remove at its inbound `input[]` index, and
 /// the request is recorded once on `withheld`.
@@ -220,7 +227,7 @@ pub(super) fn forwarded_passthrough<'a>(
     );
     if let Some(tap) = tap {
         for f in &omitted {
-            let inbound = f.item.modeled_prefix.saturating_add(f.ordinal);
+            let inbound = f.client_index();
             declare(
                 tap,
                 EditSite::AuthSurfaceGate,

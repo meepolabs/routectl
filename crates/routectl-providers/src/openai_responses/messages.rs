@@ -91,8 +91,8 @@ use serde_json::Value;
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
 use routectl_core::{
     ChatRequest, ContentPart, Error, KnownContentPart, Message, MessageContent, Replayability,
-    RequestProvenance, Result, Role, is_replayable, is_responses_family, reasoning_envelope,
-    sanitize_for_log, scheme_of,
+    RequestProvenance, ResponsesTurnItems, Result, Role, is_replayable, is_responses_family,
+    reasoning_envelope, sanitize_for_log, scheme_of,
 };
 use serde_json::Map;
 
@@ -100,6 +100,7 @@ use crate::bounded_diagnostics::BoundedLogSample;
 use crate::skipped_format::render_skipped_format;
 
 use super::extras::{PromptCacheField, PromptCacheWithheldTally, UnknownMemberWithheldTally};
+use super::item_order::{self, Placement, TurnReasoning};
 use super::mantle_guard::{ITEM_MEMBER, PART_MEMBER, TOOL_OUTPUT_PART_MEMBER, WithheldCarriers};
 use super::types::{
     CarriedMembers, FUNCTION_CALL_OUTPUT_ITEM_KEYS, FunctionCallOutputBody,
@@ -439,7 +440,8 @@ impl InputPolicy<'_> {
 /// [`build_input`] for a whole request: its provenance, messages and the
 /// Responses ingress's record of which kept system turns were `developer`
 /// items. A carried member Bedrock Mantle withholds is declared and recorded
-/// on `member_withheld`, on the Ok and the Err arm alike.
+/// on `member_withheld`, on the Ok and the Err arm alike. `placement` learns
+/// the client's position of each item.
 pub(super) fn build_request_input(
     id: &str,
     auth_kind: AuthKind,
@@ -447,6 +449,7 @@ pub(super) fn build_request_input(
     tap: Option<&WireTap>,
     cache_withheld: &mut PromptCacheWithheldTally,
     member_withheld: &mut UnknownMemberWithheldTally,
+    placement: &mut Placement<'_>,
 ) -> Result<Vec<ResponseInputItem>> {
     let provenance = req.routectl_internal.provenance;
     let withheld = WithheldCarriers::default();
@@ -465,6 +468,7 @@ pub(super) fn build_request_input(
         tap,
         cache_withheld,
         &mut rewritten,
+        placement,
     );
     declare_system_role_rewrites(req, &rewritten);
     withheld.flush(id, tap, member_withheld);
@@ -474,10 +478,8 @@ pub(super) fn build_request_input(
 /// Declare the role rewrite of each system turn in `rewritten`, the
 /// canonical indices of the turns that went out as a `developer` item for
 /// the ChatGPT backend. Messages are named by the client's index; a
-/// Responses client's turns are `input[]` items, and this egress keeps no
-/// map from a canonical message to its item (calls and reasoning attach to
-/// messages, lifted items leave), so that rewrite is declared once under a
-/// wildcard item, only when some turn was rewritten.
+/// Responses client's turns are `input[]` items, so that rewrite is declared
+/// once under a wildcard item, only when some turn was rewritten.
 fn declare_system_role_rewrites(req: &ChatRequest, rewritten: &[usize]) {
     let Some(tap) = crate::wire_declare::tap(req) else {
         return;
@@ -510,7 +512,8 @@ fn declare_system_role_rewrites(req: &ChatRequest, rewritten: &[usize]) {
 /// (lifted into `instructions` by `system.rs`); a later system message rides
 /// in place; each non-system turn may produce
 /// 1+ input items (e.g. an assistant turn with both thinking and text
-/// emits `Reasoning` + `Message`).
+/// emits `Reasoning` + `Message`), in the client's order where it is known
+/// (see [`item_order`]).
 ///
 /// `auth_kind` names the lane this request is bound for: replay
 /// portability is a property of the (artifact lane, target lane) pair,
@@ -538,7 +541,15 @@ pub(super) fn build_input(
         developer_turns: &[],
         leading_system_turns: routectl_core::leading_system_turn_count(messages),
     };
-    let out = build_input_with(id, policy, messages, tap, cache_withheld, &mut Vec::new());
+    let out = build_input_with(
+        id,
+        policy,
+        messages,
+        tap,
+        cache_withheld,
+        &mut Vec::new(),
+        &mut Placement::default(),
+    );
     let mut member_withheld = UnknownMemberWithheldTally::default();
     withheld.flush(id, tap, &mut member_withheld);
     member_withheld.flush(&routectl_core::ChatRequest::default());
@@ -552,9 +563,10 @@ fn build_input_with(
     tap: Option<&WireTap>,
     cache_withheld: &mut PromptCacheWithheldTally,
     rewritten: &mut Vec<usize>,
+    placement: &mut Placement<'_>,
 ) -> Result<Vec<ResponseInputItem>> {
     let mut tally = ResponsesDropTally::default();
-    let out = build_input_tallied(id, policy, messages, &mut tally, rewritten);
+    let out = build_input_tallied(id, policy, messages, &mut tally, rewritten, placement);
     // Flushed before the `?`-free return so a request that FAILS after
     // dropping something still reports the drop it already made.
     tally.flush(tap, cache_withheld);
@@ -567,6 +579,7 @@ fn build_input_tallied(
     messages: &[Message],
     tally: &mut ResponsesDropTally,
     rewritten: &mut Vec<usize>,
+    placement: &mut Placement<'_>,
 ) -> Result<Vec<ResponseInputItem>> {
     let mut out: Vec<ResponseInputItem> = Vec::with_capacity(messages.len());
     for (index, msg) in messages.iter().enumerate() {
@@ -591,7 +604,8 @@ fn build_input_tallied(
             }
             Role::User => translate_user_message(id, policy, msg, &mut out, tally)?,
             Role::Assistant => {
-                translate_assistant_message(id, policy, msg, &mut out, tally)?;
+                let turn = placement.turn(index);
+                translate_assistant_message(id, policy, turn, msg, &mut out, tally, placement)?;
             }
             Role::Tool => translate_tool_message(id, policy, msg, &mut out, tally)?,
             // This function serves callers whose ingress dialect is
@@ -611,6 +625,7 @@ fn build_input_tallied(
                 translate_other_message(id, policy, tag, msg, &mut out, tally)?;
             }
         }
+        placement.fill(index, out.len());
     }
     Ok(out)
 }
@@ -907,9 +922,10 @@ fn opaque_part(block: &Value) -> ContentPart {
 
 /// Assistant turn translation. Walks each part, splitting into a
 /// reasoning-item stream + a message-content stream + a tool-call
-/// stream, then emits items in the order [reasoning?, message?,
-/// tool_calls...] so multi-turn replay preserves the original ordering
-/// the model sees.
+/// stream, then emits the items in the order a Responses client sent them
+/// (`turn`, see [`item_order`]). Without that record the order is
+/// [reasoning?, message?, tool_calls...], since no other dialect says how
+/// they interleaved.
 ///
 /// Reasoning replay (critical correctness path): the Responses-side
 /// canonical channel for prior-turn reasoning is
@@ -928,12 +944,14 @@ fn opaque_part(block: &Value) -> ContentPart {
 fn translate_assistant_message(
     id: &str,
     policy: InputPolicy<'_>,
+    turn: Option<&ResponsesTurnItems>,
     msg: &Message,
     out: &mut Vec<ResponseInputItem>,
     tally: &mut ResponsesDropTally,
+    placement: &mut Placement<'_>,
 ) -> Result<()> {
     let auth_kind = policy.auth_kind;
-    let mut reasoning_items: Vec<ResponseInputItem> = Vec::new();
+    let mut reasoning = TurnReasoning::default();
     let mut message_content: Vec<ResponsesContentItem> = Vec::new();
     let mut tool_calls: Vec<ResponseInputItem> = Vec::new();
 
@@ -941,13 +959,13 @@ fn translate_assistant_message(
     // Only entries tagged with a Responses-family format participate;
     // other formats (e.g. Anthropic) ride a different replay shape that
     // the canonical hub doesn't translate here.
-    lift_reasoning_details(
-        &msg.reasoning_details,
-        auth_kind,
-        &mut reasoning_items,
-        tally,
-    );
-    let suppress_thinking_parts = !reasoning_items.is_empty();
+    for run in item_order::reasoning_runs(turn, &msg.reasoning_details) {
+        let mut lifted = Vec::new();
+        lift_reasoning_details(&run.details, auth_kind, &mut lifted, tally);
+        reasoning.extend(run.index, lifted);
+    }
+    let suppress_thinking_parts = !reasoning.is_empty();
+    let mut thinking_items: Vec<ResponseInputItem> = Vec::new();
 
     let mut content_has_tool_use = false;
     match &msg.content {
@@ -975,7 +993,7 @@ fn translate_assistant_message(
                         policy,
                         known,
                         suppress_thinking_parts,
-                        &mut reasoning_items,
+                        &mut thinking_items,
                         &mut message_content,
                         &mut tool_calls,
                     )?,
@@ -1008,16 +1026,13 @@ fn translate_assistant_message(
     // non-empty string is sent as the client wrote it, never reparsed.
     append_function_calls_from_tool_calls(msg, content_has_tool_use, &mut tool_calls);
 
-    retain_replayable_reasoning(&mut reasoning_items);
-    out.extend(reasoning_items);
-    if !message_content.is_empty() {
-        out.push(ResponseInputItem::Message {
-            role: "assistant".into(),
-            content: message_content,
-            carried: policy.message_carried(msg, MESSAGE_ITEM_KEYS),
-        });
-    }
-    out.extend(tool_calls);
+    reasoning.extend(None, thinking_items);
+    let message = (!message_content.is_empty()).then(|| ResponseInputItem::Message {
+        role: "assistant".into(),
+        content: message_content,
+        carried: policy.message_carried(msg, MESSAGE_ITEM_KEYS),
+    });
+    item_order::emit_turn(turn, msg, reasoning, message, tool_calls, out, placement);
     Ok(())
 }
 

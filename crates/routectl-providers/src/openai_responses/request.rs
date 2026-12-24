@@ -21,6 +21,7 @@ use routectl_core::{
 use serde_json::Value;
 
 use super::item_members;
+use super::item_order::Placement;
 use super::mantle_guard::{self, ForwardedItem};
 use super::messages::{
     UnknownParts, build_request_input, restamp_namespaces, withholds_forwarded_file_url,
@@ -200,13 +201,10 @@ struct InputTallies<'t> {
 /// codex-only kinds (`local_shell_call`, `custom_tool_call(_output)`,
 /// `tool_search_call`, `agent_message`, ...) that no canonical field
 /// models; replaying them keeps a codex multi-turn conversation whole
-/// instead of dropping them. Each carries a `modeled_prefix` (the count
-/// of modeled INPUT items that preceded it inbound), so it is re-emitted
-/// after that many modeled EGRESS items -- preserving original source
-/// order rather than appending everything to the tail. Preserve-and-
-/// passthrough only: the raw JSON is forwarded unchanged, no cross-
-/// dialect translation. Empty for every request that did not enter
-/// through the Responses ingress.
+/// instead of dropping them. [`merge_passthrough`] places each at its
+/// original position. Preserve-and-passthrough only: the raw JSON is
+/// forwarded unchanged, no cross-dialect translation. Empty for every
+/// request that did not enter through the Responses ingress.
 fn build_input_with_passthrough(
     id: &str,
     auth_kind: AuthKind,
@@ -215,7 +213,16 @@ fn build_input_with_passthrough(
     tallies: &mut InputTallies<'_>,
 ) -> Result<Vec<ResponseInput>> {
     let provenance = req.routectl_internal.provenance;
-    let mut items = build_request_input(id, auth_kind, req, tap, tallies.cache, tallies.member);
+    let mut placement = Placement::for_request(req);
+    let mut items = build_request_input(
+        id,
+        auth_kind,
+        req,
+        tap,
+        tallies.cache,
+        tallies.member,
+        &mut placement,
+    );
     if provenance == RequestProvenance::ResponsesIngress {
         if let Ok(items) = items.as_mut() {
             let members = &req.routectl_internal.responses_namespaces.members;
@@ -229,7 +236,7 @@ fn build_input_with_passthrough(
             ) {
                 restamp_namespaces(items, members);
             }
-            place_item_members(id, auth_kind, items, req, tap, tallies.member);
+            place_item_members(id, auth_kind, items, req, &placement, tap, tallies.member);
         }
         place_cache_breakpoints(
             id,
@@ -250,8 +257,10 @@ fn build_input_with_passthrough(
     );
     let items = items?;
     let modeled: Vec<ResponseInput> = items.into_iter().map(ResponseInput::Item).collect();
-    let merged = merge_passthrough(modeled, &passthrough);
-    if let Some(tap) = tap {
+    let merged = merge_passthrough(modeled, &passthrough, &placement);
+    if let Some(tap) = tap
+        && !placement.follows_client()
+    {
         declare_passthrough_relocations(tap, &merged, &passthrough);
     }
     Ok(merged)
@@ -266,6 +275,7 @@ fn place_item_members(
     auth_kind: AuthKind,
     items: &mut [ResponseInputItem],
     req: &ChatRequest,
+    placement: &Placement<'_>,
     tap: Option<&WireTap>,
     withheld: &mut extras::UnknownMemberWithheldTally,
 ) {
@@ -276,7 +286,7 @@ fn place_item_members(
         carriers.flush(id, tap, withheld);
         return;
     }
-    item_members::emit(id, items, record, tap, withheld);
+    item_members::emit(id, items, record, placement, tap, withheld);
 }
 
 /// Put each client `prompt_cache_breakpoint` back on the `input_text` block
@@ -398,9 +408,10 @@ fn attach_matching_breakpoints(
 }
 
 /// Declare a Relocate for each spliced passthrough item that left at a
-/// different `input[]` index than it arrived at. Its inbound index is its
-/// modeled prefix plus the passthroughs before it, withheld ones included;
-/// a modeled item that expands to a different egress-item count shifts it.
+/// different `input[]` index than it arrived at, when the emitted items do
+/// not follow the client's order. Its inbound index is its modeled prefix
+/// plus the passthroughs before it, withheld ones included; a modeled item
+/// that expands to a different egress-item count shifts it.
 /// A shift by the withheld items before it alone is no move: each of those
 /// is declared a Remove.
 fn declare_passthrough_relocations(
@@ -414,10 +425,7 @@ fn declare_passthrough_relocations(
         .filter(|(_, item)| matches!(item, ResponseInput::Passthrough(_)))
         .map(|(position, _)| position);
     for (rank, (forwarded, egress)) in passthrough.iter().zip(egress_positions).enumerate() {
-        let inbound = forwarded
-            .item
-            .modeled_prefix
-            .saturating_add(forwarded.ordinal);
+        let inbound = forwarded.client_index();
         if forwarded.item.modeled_prefix.saturating_add(rank) == egress {
             continue;
         }
@@ -554,45 +562,41 @@ fn carries_user_file_url(req: &ChatRequest) -> bool {
 
 /// Splice preserved passthrough items back into the modeled egress
 /// `input[]` so each sits at its original inbound position instead of
-/// being appended after every modeled item. Each passthrough carries
-/// `modeled_prefix` = the count of modeled INPUT items that preceded it
-/// inbound; it is emitted after that many modeled EGRESS items.
-/// Passthroughs keep their mutual inbound order.
+/// being appended after every modeled item. Passthroughs keep their mutual
+/// inbound order.
 ///
-/// Residual limitation: the prefix counts INBOUND modeled items, while
-/// the splice indexes EGRESS modeled items. These match 1:1 for plain
-/// messages (the regression-tested case), but a single modeled inbound
-/// item can expand to a different egress-item count -- an assistant turn
-/// with tool_calls emits a message item PLUS one `function_call` item per
-/// call, and a `function_call` input item attaches to a prior turn rather
-/// than emitting its own message. When the counts diverge a passthrough
-/// lands at the best stable position (prefix-count splice, clamped to the
-/// tail) rather than its exact original slot -- still order-stable, never
-/// dropped.
+/// `placement` knows which client item each modeled item came from, so a
+/// passthrough goes ahead of the first one from a later client item, also
+/// when an item before it did not ship. Without it (the record of the
+/// client's order no longer fits the messages) a passthrough is emitted
+/// after as many modeled EGRESS items as modeled INPUT items preceded it
+/// (`modeled_prefix`), clamped to the tail: where an item did not ship or
+/// left in another place, that is near its original slot rather than at it.
 fn merge_passthrough(
     modeled: Vec<ResponseInput>,
     passthrough: &[ForwardedItem<'_>],
+    placement: &Placement<'_>,
 ) -> Vec<ResponseInput> {
     if passthrough.is_empty() {
         return modeled;
     }
     let mut out: Vec<ResponseInput> = Vec::with_capacity(modeled.len() + passthrough.len());
-    let mut next = passthrough.iter().map(|f| f.item).peekable();
+    let mut next = passthrough.iter().peekable();
     for (i, item) in modeled.into_iter().enumerate() {
-        while let Some(p) = next.peek() {
-            if p.modeled_prefix > i {
-                break;
-            }
-            out.push(ResponseInput::Passthrough(
-                next.next().expect("peeked").item.clone(),
-            ));
+        let precedes = |p: &ForwardedItem<'_>| {
+            placement
+                .client_index(i)
+                .map_or(p.item.modeled_prefix <= i, |at| p.client_index() < at)
+        };
+        while let Some(p) = next.next_if(|p| precedes(p)) {
+            out.push(ResponseInput::Passthrough(p.item.item.clone()));
         }
         out.push(item);
     }
     // Trailing passthroughs whose prefix exceeds the modeled egress count
     // (or that follow the last modeled item) land at the tail, in order.
     for p in next {
-        out.push(ResponseInput::Passthrough(p.item.clone()));
+        out.push(ResponseInput::Passthrough(p.item.item.clone()));
     }
     out
 }

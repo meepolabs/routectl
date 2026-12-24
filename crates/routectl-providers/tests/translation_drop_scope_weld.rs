@@ -83,6 +83,7 @@ const INSCOPE_FILES: &[&str] = &[
     "openai_responses/empty_optional.rs",
     "openai_responses/extras.rs",
     "openai_responses/item_members.rs",
+    "openai_responses/item_order.rs",
     "openai_responses/mantle_guard.rs",
     "openai_responses/messages.rs",
     "openai_responses/mod.rs",
