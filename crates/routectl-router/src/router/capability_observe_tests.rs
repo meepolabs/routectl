@@ -647,6 +647,71 @@ fn forced_search_absent_is_f3_and_needs_corroboration() {
     assert_eq!(observe_warns(&events).len(), 1);
 }
 
+/// A suspicion that lands on an explicit refusal changed nothing, so nothing
+/// announces it: no WARN, no metric and no row for the ledger. The same two
+/// replies on an empty lane are the control that they are suspicions.
+#[test]
+fn a_suspicion_on_an_explicit_refusal_is_neither_announced_nor_persisted() {
+    // (name, refused first, events per reply, metric, WARNs)
+    let rows = [
+        ("empty lane (control)", false, vec![1, 1], 1, 1),
+        ("explicit refusal", true, vec![0, 0], 0, 0),
+    ];
+    for (name, refused, want_events, want_metric, want_warns) in rows {
+        // Arrange
+        let router = router_with(OPENAI_P1, NoopProvider::new());
+        let target = openai_target(&router);
+        let req = structured_output_request(&["name"]);
+        let resp = clean_response(assistant_text("plain prose"), None);
+        let now = Instant::now();
+        if refused {
+            router.learned_capabilities.observe(
+                crate::learned_capability::LearnKey {
+                    state_key: "p1#wire-model",
+                    feature_key_raw: STRUCTURED_OUTPUT,
+                    provider_kind: "openai-compat",
+                },
+                NegativeEvidence {
+                    tier: SignalTier::SelfIdentifying,
+                    phase: FailurePhase::F1,
+                    source: EvidenceSource::Live,
+                    evidence_class: None,
+                },
+                now,
+            );
+        }
+
+        // Act
+        let mut events_per_reply = Vec::new();
+        let logged = capture_events(|| {
+            for _ in 0..2 {
+                let mut meta = DispatchMeta::for_alias("m1");
+                router.observe_capabilities(
+                    &req,
+                    &resp,
+                    &target,
+                    &UntranslatedCapabilities::default(),
+                    &mut meta,
+                    now,
+                );
+                events_per_reply.push(meta.capability_observations.len());
+            }
+        });
+
+        // Assert
+        assert_eq!(router.learned_capabilities.snapshot().len(), 1, "{name}");
+        assert_eq!(
+            (
+                events_per_reply,
+                router.metrics.f3_suspect_total(),
+                observe_warns(&logged).len(),
+            ),
+            (want_events, want_metric, want_warns),
+            "{name}",
+        );
+    }
+}
+
 // --- multiple capabilities, one event each -----------------------------
 
 #[test]

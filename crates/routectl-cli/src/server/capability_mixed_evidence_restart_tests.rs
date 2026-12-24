@@ -658,7 +658,15 @@ fn entry(router: &Router) -> Option<LearnedRegistryEntry> {
 
 /// Dispatch one live request and drain its capability events to the writer.
 async fn dispatch_and_drain(live: &Router, usage: &UsageHandle) {
-    let req = structured_output_request();
+    Box::pin(dispatch_request_and_drain(
+        live,
+        usage,
+        structured_output_request(),
+    ))
+    .await;
+}
+
+async fn dispatch_request_and_drain(live: &Router, usage: &UsageHandle, req: ChatRequest) {
     let dispatched = live
         .complete_with_options(req.clone(), RouterOptions::default())
         .await;
@@ -1316,4 +1324,175 @@ async fn persisting_a_pending_suspicion_adds_only_its_own_row() {
             vec![broken],
         ),
     );
+}
+
+// --- a refusal's re-check deadline across reload and restart -------------------
+
+/// How a refusal came to reside on the ledger before the suspicions.
+#[derive(Clone, Copy, Debug)]
+enum Refusal {
+    Explicit,
+    /// The explicit refusal's row restamped as a probe's. Nothing in the
+    /// daemon writes one, so it is planted in the shape a boundary restates.
+    ProbeConfirmed,
+}
+
+/// Move every capability row `age` further into the past, so the next boot
+/// reads the same history that much later.
+fn age_ledger(path: &Path, age: Duration) {
+    let conn = rusqlite::Connection::open(path).expect("age open");
+    let millis = i64::try_from(age.as_millis()).expect("a test age fits");
+    let aged = conn
+        .execute("UPDATE capability_events SET ts = ts - ?1", [millis])
+        .expect("age rows");
+    assert!(aged > 0, "premise: there are rows to age");
+}
+
+fn restamp_refusal_as_probe_confirmed(path: &Path) {
+    let conn = rusqlite::Connection::open(path).expect("restamp open");
+    let restamped = conn
+        .execute(
+            "UPDATE capability_events SET phase = 'f3', source = 'probe', \
+             evidence_class = 'schema_mismatch' WHERE verdict = 'broken'",
+            [],
+        )
+        .expect("restamp");
+    assert_eq!(restamped, 1, "premise: one refusal row");
+}
+
+/// Boot a router with no script on the ledger at `path`, read `inspect` off
+/// it, and shut down with the writer drained.
+async fn on_fresh_boot<T>(
+    path: &Path,
+    config: &Arc<Config>,
+    inspect: impl AsyncFnOnce(&Seated) -> T,
+) -> T {
+    let (usage, writer) = UsageWriter::start(path.to_path_buf(), CHANNEL_CAPACITY, 0);
+    let seated = router_with(config, &[]);
+    let report = warm_off_runtime(path, &seated.router, &usage);
+    assert_eq!(report.outcome, WarmOutcome::Replayed, "premise: replayed");
+    let seen = inspect(&seated).await;
+    drop(seated);
+    drop(usage);
+    drain_usage_writer_strict(writer).await;
+    seen
+}
+
+/// Serve one prose reply from the refused lane: the preferred seat sits behind
+/// the second one, which fails or, after enough failures, is skipped.
+async fn suspect_on_the_refused_lane(seated: &Seated, usage: &UsageHandle) {
+    seated.dials.lock().clear();
+    *seated.seats[0].steps.lock() = VecDeque::from([Step::Prose]);
+    let mut req = structured_output_request();
+    req.model = PAIR.into();
+    dispatch_request_and_drain(&seated.router, usage, req).await;
+    assert_eq!(
+        seated.dials.lock().last(),
+        Some(&PREFERRED),
+        "premise: the refused lane served the request",
+    );
+    assert!(
+        seated.seats[0].steps.lock().is_empty(),
+        "premise: with the prose reply",
+    );
+}
+
+/// An hour before a refusal's deadline, suspicions from replies the refused
+/// lane served leave the live entry, the ledger and every restarted entry as
+/// the refusal alone left them. The other seat is still tried first just
+/// before the original deadline, and the first request after it goes to the
+/// refused lane again.
+#[tokio::test]
+#[serial_test::serial]
+async fn suspicions_never_postpone_a_refusals_recheck_across_reload_or_restart() {
+    const MINUTE: Duration = Duration::from_mins(1);
+    let demoted: Route = (vec![FALLBACK], Some(FALLBACK.to_string()));
+    let rechecked: Route = (vec![PREFERRED], Some(PREFERRED.to_string()));
+    // (refusal, capability config, decay, suspicions)
+    let default_decay = Duration::from_hours(48);
+    let rows = [
+        (Refusal::Explicit, "", default_decay, 0),
+        (Refusal::Explicit, "", default_decay, 1),
+        (Refusal::Explicit, "", default_decay, 3),
+        (Refusal::ProbeConfirmed, "", default_decay, 1),
+        (
+            Refusal::Explicit,
+            "decay_hours = 6\n",
+            Duration::from_hours(6),
+            1,
+        ),
+    ];
+
+    for (refusal, extra, decay, suspicions) in rows {
+        for restart in RESTARTS {
+            let name =
+                format!("{refusal:?}, decay {decay:?}, {suspicions} suspicions, {restart:?}");
+            // Arrange: a refusal one hour short of its deadline.
+            let dir = tempfile::tempdir().expect("scratch ledger dir");
+            let db_path = dir.path().join("usage.db");
+            let config = config_with(&db_path, extra);
+            let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+            let first = router_with(&config, &[Step::RejectResponseFormat]);
+            warm_off_runtime(&db_path, &first.router, &usage);
+            dispatch_and_drain(&first.router, &usage).await;
+            drop(first);
+            drop(usage);
+            drain_usage_writer_strict(writer).await;
+            if matches!(refusal, Refusal::ProbeConfirmed) {
+                restamp_refusal_as_probe_confirmed(&db_path);
+            }
+            age_ledger(&db_path, decay.saturating_sub(MINUTE * 60));
+
+            let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+            let live = router_with(&config, &[]);
+            warm_off_runtime(&db_path, &live.router, &usage);
+            let refused = entry(&live.router).expect("premise: the refusal resides");
+            assert_eq!(
+                refused.expires_at,
+                refused.last_seen + decay,
+                "{name}: premise: the deadline runs from the refusal",
+            );
+
+            // Act: suspicions, then the reload or restart.
+            for _ in 0..suspicions {
+                suspect_on_the_refused_lane(&live, &usage).await;
+            }
+            assert_eq!(entry(&live.router), Some(refused.clone()), "{name}: live");
+            let live_state = resident(&live.router);
+            if matches!(restart, RestartArm::ReloadThenRestart) {
+                reload_through_production(dir.path(), extra, &config, live, &usage).await;
+            } else {
+                drop(live);
+            }
+            drop(usage);
+            drain_usage_writer_strict(writer).await;
+            let verdicts: Vec<String> = ledger_rows(&db_path).into_iter().map(|r| r.0).collect();
+            assert_eq!(verdicts, ["broken"], "{name}: rows the live session left");
+            if matches!(restart, RestartArm::UpgradeBootTwice) {
+                restamp_as_previous_build(&db_path);
+                boot_restating_past_the_previous_build(&db_path, &config, live_state).await;
+            }
+
+            // Assert: the restarted entry is due when the live one was.
+            let restarted = on_fresh_boot(&db_path, &config, async |seated| {
+                entry(&seated.router).expect("the refusal replays")
+            })
+            .await;
+            let drift = restarted
+                .expires_at
+                .max(refused.expires_at)
+                .duration_since(restarted.expires_at.min(refused.expires_at));
+            assert!(drift < MINUTE / 2, "{name}: deadline moved by {drift:?}");
+
+            age_ledger(&db_path, MINUTE * 58);
+            let before =
+                on_fresh_boot(&db_path, &config, async |seated| next_route(seated).await).await;
+            assert_eq!(before, demoted, "{name}: just before the deadline");
+
+            age_ledger(&db_path, MINUTE * 3);
+            let after =
+                on_fresh_boot(&db_path, &config, async |seated| next_route(seated).await).await;
+            assert_eq!(after, rechecked, "{name}: just after the deadline");
+        }
+    }
 }

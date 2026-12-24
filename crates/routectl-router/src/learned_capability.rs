@@ -336,6 +336,11 @@ pub enum ObserveOutcome {
     /// immediately; inferred on the confirming second observation within
     /// the window).
     Acting,
+    /// Nothing was stored: a learned negative with routing authority owns the
+    /// key and the observation is advisory only ([`negative_is_advisory`]).
+    /// The resident entry, its re-check deadline included, is as it was; a
+    /// guarded write still stamps it with the incarnation it reserved.
+    SuppressedByNegative,
     /// Nothing was stored: the key is a new beta flag on a lane already at
     /// [`MAX_BETA_ENTRIES_PER_LANE`] whose every resident beta entry is leased.
     Refused,
@@ -1672,8 +1677,18 @@ impl LearnedCapabilityRegistry {
                     *existing = entry;
                     outcome
                 }
-                // Otherwise a resident negative runs the normal observe path:
-                // corroboration, or a refresh that never weakens it.
+                // The reverse changes nothing: not even `last_seen`, which a
+                // boundary restatement stamps its row with, so moving it would
+                // renew the deadline at the next boot.
+                EntryVerdict::Negative
+                    if negative_is_advisory(phase, source)
+                        && !negative_is_advisory(existing.phase, existing.source) =>
+                {
+                    ObserveOutcome::SuppressedByNegative
+                }
+                // Otherwise the evidence is of the resident negative's own
+                // kind and runs the normal observe path: corroboration, or a
+                // refresh that never weakens it.
                 EntryVerdict::Negative => self.observe_existing(existing, tier, now),
                 // Recency (settled rule): only a SELF-IDENTIFYING negative
                 // supersedes a resident VerifiedWorking positive -- a directly
@@ -5801,6 +5816,10 @@ mod tests {
         assert_eq!(apply(t0), apply(t0));
     }
 }
+
+#[cfg(test)]
+#[path = "learned_capability_authority_tests.rs"]
+mod authority_tests;
 
 #[cfg(test)]
 #[path = "learned_capability_generation_tests.rs"]

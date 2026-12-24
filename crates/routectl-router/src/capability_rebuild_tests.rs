@@ -398,6 +398,63 @@ fn suspect_row_with_f3_phase_replays_as_a_negative() {
     assert_eq!(summary.skipped_unknown, 0);
 }
 
+/// A ledger may hold suspicions recorded after a refusal. Replaying them
+/// yields the entry the refusal alone yields, deadline included, so a restart
+/// does not depend on whether those rows were written.
+#[test]
+fn suspect_rows_after_a_refusal_replay_to_the_refusal_alone() {
+    let refused_at = Instant::now();
+    let capability = "structured_output";
+    let refusals: [(&str, CapabilityEventRow); 2] = [
+        ("explicit", broken(1, refused_at, capability)),
+        (
+            "probe-confirmed",
+            row(
+                1,
+                refused_at,
+                "broken",
+                Some("f3"),
+                "probe",
+                Some("self-identifying"),
+                Some("schema_mismatch"),
+                capability,
+            ),
+        ),
+    ];
+    for (name, refusal) in refusals {
+        let replay = |suspicions: i64| {
+            let mut rows = vec![refusal.clone()];
+            rows.extend((0..suspicions).map(|n| {
+                row(
+                    2 + n,
+                    refused_at + Duration::from_mins(59),
+                    "suspect",
+                    Some("f3"),
+                    "live",
+                    Some("inferred"),
+                    Some("schema_mismatch"),
+                    capability,
+                )
+            }));
+            let reader = FakeReader {
+                tombstone: Some(ReplayTombstone::new(0, CV, OV)),
+                rows,
+            };
+            let reg = registry();
+            let summary = rebuild_capabilities_into(&reader, &reg, &providers());
+            assert_eq!(summary.skipped_unknown, 0, "premise: every row replayed");
+            reg.snapshot()
+        };
+
+        let alone = replay(0);
+
+        assert_eq!(alone.len(), 1, "{name}: premise: the refusal resides");
+        assert_eq!(alone[0].expires_at, refused_at + registry().decay());
+        assert_eq!(replay(1), alone, "{name}: one suspicion");
+        assert_eq!(replay(3), alone, "{name}: three suspicions");
+    }
+}
+
 #[test]
 fn suspect_row_with_non_f3_phase_skips() {
     let base = Instant::now();

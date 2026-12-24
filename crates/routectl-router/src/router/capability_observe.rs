@@ -477,7 +477,8 @@ impl Router {
                     // A stored first suspicion acts on nothing, but its row is
                     // what lets a direct restart count it toward
                     // corroboration, so it is persisted without the WARN or
-                    // the metric. One a verified entry dropped is not.
+                    // the metric. One a verified entry dropped is not, nor is
+                    // one a negative with routing authority suppressed.
                     Ok(GenerationOutcome::Applied {
                         value: (ObserveOutcome::Pending, true),
                         generation,
