@@ -309,6 +309,8 @@ fn every_event_type_the_ingress_emits_is_known_to_the_carriage() {
         "response.content_part.done",
         "response.output_text.delta",
         "response.output_text.done",
+        "response.refusal.delta",
+        "response.refusal.done",
         "response.reasoning_summary_text.delta",
         "response.reasoning_text.delta",
         "response.function_call_arguments.delta",

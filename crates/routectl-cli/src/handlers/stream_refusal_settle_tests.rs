@@ -32,15 +32,15 @@ use crate::server::capability_rebuild::warm_capability_registry_from_ledger;
 use crate::server::test_support::drain_usage_writer_strict;
 
 const PROVIDER: &str = "p";
-const NICKNAME: &str = "m";
+pub(super) const NICKNAME: &str = "m";
 const LANE_KEY: &str = "p#upstream";
-const REFUSAL: &str = "I can't help with that.";
+pub(super) const REFUSAL: &str = "I can't help with that.";
 /// The client session every turn names, so its calibration sample is
 /// recorded under that session.
 const SESSION: &str = "refusal-parity-session";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lane {
+pub(super) enum Lane {
     ChatOverCompat,
     ResponsesOverResponses,
     ChatOverResponses,
@@ -63,35 +63,35 @@ impl Lane {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Reply {
-    text: Option<&'static str>,
-    reasoning: Option<&'static str>,
-    refusal: bool,
+pub(super) struct Reply {
+    pub(super) text: Option<&'static str>,
+    pub(super) reasoning: Option<&'static str>,
+    pub(super) refusal: bool,
     /// Whether a Responses upstream sends the refusal as
     /// `response.refusal.*` events, or only as a part of the message item
     /// and the terminal body.
-    refusal_events: bool,
+    pub(super) refusal_events: bool,
 }
 
-const CLEAN: Reply = Reply {
+pub(super) const CLEAN: Reply = Reply {
     text: Some("Here is"),
     reasoning: None,
     refusal: false,
     refusal_events: true,
 };
-const TEXT_THEN_REFUSAL: Reply = Reply {
+pub(super) const TEXT_THEN_REFUSAL: Reply = Reply {
     text: Some("Here is"),
     reasoning: None,
     refusal: true,
     refusal_events: true,
 };
-const REASONING_THEN_REFUSAL: Reply = Reply {
+pub(super) const REASONING_THEN_REFUSAL: Reply = Reply {
     text: None,
     reasoning: Some("thinking"),
     refusal: true,
     refusal_events: true,
 };
-const REFUSAL_ONLY: Reply = Reply {
+pub(super) const REFUSAL_ONLY: Reply = Reply {
     text: None,
     reasoning: None,
     refusal: true,
@@ -108,7 +108,7 @@ const fn body_only(reply: Reply) -> Reply {
 
 // --- upstream wire ----------------------------------------------------------
 
-fn data_lines(frames: &[Value]) -> String {
+pub(super) fn data_lines(frames: &[Value]) -> String {
     frames.iter().fold(String::new(), |mut wire, frame| {
         if let Some(kind) = frame.get("type").and_then(Value::as_str) {
             wire.push_str(&format!("event: {kind}\n"));
@@ -174,7 +174,7 @@ fn responses_output(reply: Reply) -> Vec<Value> {
     output
 }
 
-fn responses_body(reply: Reply, status: &str) -> Value {
+pub(super) fn responses_body(reply: Reply, status: &str) -> Value {
     let output = if status == "in_progress" {
         Vec::new()
     } else {
@@ -188,7 +188,7 @@ fn responses_body(reply: Reply, status: &str) -> Value {
     })
 }
 
-fn responses_wire(reply: Reply) -> String {
+pub(super) fn responses_wire(reply: Reply) -> String {
     let mut events = vec![json!({"type": "response.created",
                                  "response": responses_body(reply, "in_progress")})];
     let output = responses_output(reply);
@@ -259,7 +259,7 @@ async fn upstream(lane: Lane, reply: Reply) -> MockServer {
 
 // --- the daemon -------------------------------------------------------------
 
-fn config(lane: Lane, base: &str) -> Config {
+pub(super) fn config(lane: Lane, base: &str) -> Config {
     let entry = if lane.egress_is_responses() {
         ProviderEntry::openai_responses(crate::test_secret::file_ref("k"))
             .with_openai_responses_auth_kind(routectl_providers::openai_responses::AuthKind::ApiKey)
@@ -276,7 +276,7 @@ fn config(lane: Lane, base: &str) -> Config {
     config
 }
 
-async fn build_router(config: Config, cookies: &Path) -> Router {
+pub(super) async fn build_router(config: Config, cookies: &Path) -> Router {
     let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(routectl_auth::MemoryStore::new());
     crate::server::build_router_from_config_with_cookie_path_for_tests(
         Arc::new(config),
@@ -300,7 +300,7 @@ fn request_body(lane: Lane) -> Bytes {
     Bytes::from(serde_json::to_vec(&body).expect("request body"))
 }
 
-fn headers() -> HeaderMap {
+pub(super) fn headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -516,11 +516,10 @@ async fn a_clean_stream_persists_a_verified_cache_row_that_survives_restart() {
 }
 
 /// A refused turn that reaches its natural end persists nothing and
-/// nothing comes back after a restart. Beside it, the client output each
-/// row delivers today is pinned as a characterization of current behavior,
-/// not the intended product behavior: a Chat client receives no trace of
-/// the refusal, and a Responses client receives the refusal events only
-/// when the message item already carried text.
+/// nothing comes back after a restart. Beside it, each row pins whether the
+/// client receives the refusal text: a Responses client always does. That a
+/// Chat client does not is a characterization of current behavior, not the
+/// intended product behavior.
 #[tokio::test]
 async fn refused_stream_never_persists_a_verified_row_across_restart() {
     // (lane, name, reply, whether the client receives the refusal text)
@@ -547,13 +546,13 @@ async fn refused_stream_never_persists_a_verified_row_across_restart() {
             Lane::ResponsesOverResponses,
             "reasoning then refusal",
             REASONING_THEN_REFUSAL,
-            false,
+            true,
         ),
         (
             Lane::ResponsesOverResponses,
             "refusal alone",
             REFUSAL_ONLY,
-            false,
+            true,
         ),
         (
             Lane::ChatOverResponses,
@@ -571,13 +570,19 @@ async fn refused_stream_never_persists_a_verified_row_across_restart() {
             Lane::ResponsesOverResponses,
             "text then refusal, body only",
             body_only(TEXT_THEN_REFUSAL),
-            false,
+            true,
         ),
         (
             Lane::ResponsesOverResponses,
             "reasoning then refusal, body only",
             body_only(REASONING_THEN_REFUSAL),
-            false,
+            true,
+        ),
+        (
+            Lane::ResponsesOverResponses,
+            "refusal alone, body only",
+            body_only(REFUSAL_ONLY),
+            true,
         ),
         (
             Lane::ChatOverResponses,
@@ -598,7 +603,7 @@ async fn refused_stream_never_persists_a_verified_row_across_restart() {
         // Act
         let out = Box::pin(turn(lane, reply)).await;
 
-        // Assert: client output as delivered today.
+        // Assert
         let name = format!("{lane:?} / {name}");
         let seen = out.client_body.contains(REFUSAL);
         if seen != delivered {

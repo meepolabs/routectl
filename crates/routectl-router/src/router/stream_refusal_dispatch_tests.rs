@@ -11,9 +11,8 @@
 //! entry and every breaker debit is attributable to `m1`.
 //!
 //! Lanes: Chat ingress over openai-compat (fidelity), Responses ingress over
-//! openai-responses (fidelity: an event the parser does not model rides to
-//! the client whole), and Chat ingress over openai-responses (translation:
-//! such an event is dropped).
+//! openai-responses (fidelity: the refusal text rides to the client), and
+//! Chat ingress over openai-responses (translation: it is dropped).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -206,10 +205,9 @@ fn responses_wire_with(reply: Reply, tail: Tail, carriage: RefusalCarriage) -> S
             ]);
         }
         if tail == Tail::Stop {
-            let message = responses_output(body_reply)
-                .last()
-                .cloned()
-                .expect("message item");
+            let message = responses_output(body_reply).last().cloned().unwrap_or_else(
+                || json!({"type": "message", "id": "msg_1", "role": "assistant", "content": []}),
+            );
             events.push(
                 json!({"type": "response.output_item.done", "output_index": idx,
                                "item": message}),
@@ -523,7 +521,7 @@ fn committing_rows() -> Vec<Row> {
     rows.push(Row {
         refusal_delivered: true,
         ..row(
-            "refusal alone, carried whole to a Responses client",
+            "refusal alone, carried to a Responses client",
             Lane::ResponsesOverResponses,
             REFUSAL_ONLY,
         )
@@ -792,7 +790,8 @@ async fn the_complete_twin_of_each_reply_is_gated_only_when_refused() {
 /// A refusal the Responses upstream sends only one way, as a part of the
 /// message item and the terminal body with no refusal event, or as refusal
 /// events with no part, gates on both Responses lanes: each carriage alone
-/// is enough. With no event, no client receives the refusal text.
+/// is enough. A Responses client receives the text either way, so a refusal
+/// with no other content commits its target there.
 #[tokio::test]
 async fn a_refusal_carried_one_way_only_never_verifies() {
     let mut failures = Vec::new();
@@ -813,7 +812,13 @@ async fn a_refusal_carried_one_way_only_never_verifies() {
                 TEXT_THEN_REFUSAL,
                 RefusalCarriage::EventsOnly,
             ),
+            ("refusal alone", REFUSAL_ONLY, RefusalCarriage::BodyOnly),
+            ("refusal alone", REFUSAL_ONLY, RefusalCarriage::EventsOnly),
         ] {
+            let refusal_alone = reply.text.is_none() && reply.reasoning.is_none();
+            if refusal_alone && lane != Lane::ResponsesOverResponses {
+                continue;
+            }
             // Arrange
             let rig = rig_over(lane, carried_upstream(reply, carriage).await).await;
 
@@ -828,9 +833,11 @@ async fn a_refusal_carried_one_way_only_never_verifies() {
             assert_eq!(rig.failures("m1"), 0, "{name}: m1 breaker");
             assert_eq!(rig.primary_calls().await, 1, "{name}: one upstream call");
             let delivered = out.delivered.join("\n").contains(REFUSAL_TEXT);
-            let carried_event =
-                carriage == RefusalCarriage::EventsOnly && lane == Lane::ResponsesOverResponses;
-            assert_eq!(delivered, carried_event, "{name}: refusal text delivered");
+            assert_eq!(
+                delivered,
+                lane == Lane::ResponsesOverResponses,
+                "{name}: refusal text delivered"
+            );
             assert!(out.read, "{name}: the natural-end settle read the fold");
             let verified = rig.verified_entries();
             if !verified.is_empty() {

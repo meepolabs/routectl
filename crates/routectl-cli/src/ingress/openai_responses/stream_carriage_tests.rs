@@ -544,7 +544,7 @@ fn an_empty_reasoning_content_array_reaches_every_event_that_carries_the_item() 
     assert_eq!(completed["content"], json!([]), "{completed}");
 }
 
-/// Every event the real render writes, across a text item, a reasoning
+/// Every event the real render writes, across a text and refusal item, a reasoning
 /// summary and text item, a function call, and both terminal events.
 fn every_rendered_event() -> Vec<SseEvent> {
     let reasoning = |kind: ReasoningDetailKind| {
@@ -576,6 +576,7 @@ fn every_rendered_event() -> Vec<SseEvent> {
         reasoning(ReasoningDetailKind::Summary),
         reasoning(ReasoningDetailKind::Text),
         text("ok", Vec::new()),
+        carrier(vec![OpaqueSseEvent::RefusalDelta { delta: "no".into() }]),
         call,
         closing,
     ]);
@@ -614,7 +615,7 @@ fn each_events_managed_members_are_what_the_render_writes_on_that_event() {
 
     // Act + Assert
     assert!(
-        written.len() >= 14,
+        written.len() >= 16,
         "the drive reaches every rendered event: {written:?}"
     );
     for (event_type, keys) in &written {

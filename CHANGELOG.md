@@ -243,6 +243,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   redaction and length limit as any other provider message. Only that exact shape counts, with a `code` equal
   to the HTTP status; other bodies without an `error` object, and every 403, read as before. For Rust users,
   `routectl_core::Error` gains `with_client_detail` and `client_detail`.
+- **A streamed refusal from a Responses upstream now reaches a Responses client.** It arrives as a `refusal`
+  part of the message, with `response.refusal.delta` and `response.refusal.done` events between the part's
+  opening and closing events, and is in the final `response.completed` body, as in a reply that is not
+  streamed. The text used to be missing when the refusal came first or after reasoning, and was missing from
+  the final body when it followed text. A refusal the upstream sends only in its final body is delivered too,
+  where one with no other content used to count as an empty stream and fall back or fail.
 
 ## [0.10.0] - 2026-12-17
 

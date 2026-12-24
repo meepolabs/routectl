@@ -573,7 +573,8 @@ pub struct ResponsesEnvelope {
     /// message item's [`MessageItemKey`] and its position in the item's
     /// `content`. On a stream it rides on the first text chunk of each part
     /// and holds until the next one, so two message items stay apart
-    /// whatever their ids. On a complete response it is set only when the
+    /// whatever their ids. A chunk carrying refusal text names its
+    /// `refusal` part here the same way. On a complete response it is set only when the
     /// answer's text is exactly this one part, the one case where the
     /// part's members describe the text the render emits.
     pub message_part: Option<(MessageItemKey, u32)>,

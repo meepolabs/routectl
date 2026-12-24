@@ -4,7 +4,7 @@
 //! terminal body. The mark rides the chunk's transport carrier, beside the
 //! metadata already there, and is never serialized.
 
-use routectl_core::{ChatChunk, RequestProvenance, UpstreamMeta};
+use routectl_core::{ChatChunk, OpaqueSseEvent, RequestProvenance, UpstreamMeta};
 use serde_json::{Value, json};
 
 use super::ResponsesStreamState;
@@ -173,4 +173,67 @@ fn the_refusal_mark_is_never_serialized() {
     assert_eq!(terminal_marks(&chunks), vec![true], "premise: marked");
     let serialized = serde_json::to_string(&chunks).expect("chunks serialize");
     assert!(!serialized.contains("refused"), "{serialized}");
+}
+
+/// Text that returns to an earlier message item after a refusal in another
+/// one names its own item again, so a render never joins it to the refused
+/// item.
+#[test]
+fn text_after_a_refusal_in_another_item_names_its_own_item() {
+    // Arrange
+    let mut state = state(RequestProvenance::ResponsesIngress);
+    let added = |index: u32, id: &str| {
+        json!({"type": "response.output_item.added", "output_index": index,
+               "item": {"type": "message", "id": id, "role": "assistant", "content": []}})
+    };
+    let delta = |kind: &str, index: u32, text: &str| {
+        json!({"type": format!("response.{kind}.delta"), "output_index": index,
+               "content_index": 0, "delta": text})
+    };
+
+    // Act
+    let chunks = drive(
+        &mut state,
+        &[
+            added(0, "msg_1"),
+            added(1, "msg_2"),
+            delta("output_text", 0, "a"),
+            delta("refusal", 1, "no"),
+            delta("output_text", 0, "b"),
+        ],
+    );
+
+    // Assert
+    let named: Vec<_> = chunks
+        .iter()
+        .filter_map(|chunk| chunk.upstream_meta.as_ref()?.responses_message_item_id())
+        .collect();
+    assert_eq!(named, ["msg_1", "msg_2", "msg_1"]);
+}
+
+/// Only a client that can receive the text gets a refusal chunk.
+#[test]
+fn a_refusal_delta_is_emitted_only_for_a_responses_client() {
+    for (provenance, expected) in [
+        (RequestProvenance::ResponsesIngress, vec!["no"]),
+        (RequestProvenance::OpenaiIngress, vec![]),
+        (RequestProvenance::AnthropicIngress, vec![]),
+    ] {
+        // Arrange
+        let mut state = state(provenance);
+
+        // Act
+        let chunks = drive(&mut state, &events(true, true));
+
+        // Assert
+        let sent: Vec<_> = chunks
+            .iter()
+            .flat_map(|chunk| &chunk.opaque_events)
+            .filter_map(|event| match event {
+                OpaqueSseEvent::RefusalDelta { delta } => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, expected, "{provenance:?}");
+    }
 }

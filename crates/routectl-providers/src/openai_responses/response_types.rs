@@ -513,6 +513,10 @@ pub struct ResponsesStreamEvent {
     /// by the state machine only when no argument delta preceded it.
     #[serde(default)]
     pub(crate) arguments: Option<String>,
+    /// The whole refusal on `refusal.done`. Untyped, so a non-string member
+    /// of this name on another event does not fail the stream.
+    #[serde(default)]
+    pub(crate) refusal: Option<Value>,
     #[serde(default)]
     pub(crate) response: Option<Value>,
     /// The event's JSON text as the upstream sent it, kept by

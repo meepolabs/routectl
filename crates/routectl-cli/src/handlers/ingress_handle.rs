@@ -1983,6 +1983,10 @@ mod stream_evidence_settle_tests;
 mod stream_refusal_settle_tests;
 
 #[cfg(test)]
+#[path = "stream_refusal_delivery_tests.rs"]
+mod stream_refusal_delivery_tests;
+
+#[cfg(test)]
 #[path = "ingress_observation_tests.rs"]
 mod ingress_observation_tests;
 

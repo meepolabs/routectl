@@ -210,6 +210,8 @@ pub struct ResponsesStreamState {
     /// The request's wire tap, for declaring a removal on a compared
     /// response leg.
     wire_tap: Option<WireTap>,
+    /// The refusal text emitted so far, for a client that receives it.
+    refusals: carriage::Refusals,
     /// Sticky: set once a refusal event arrives, whether or not the event
     /// itself is carried to the client. Marks the terminal chunk's carrier
     /// refused.
@@ -287,6 +289,12 @@ impl ResponsesStreamState {
             "response.output_item.added" => Ok(self.handle_item_added(provider_id, &event)),
             "response.output_text.delta" => Ok(self.handle_text_delta(provider_id, &event)),
             "response.output_text.done" => Ok(Vec::new()),
+            "response.refusal.delta" if self.carries_unmodeled() => {
+                Ok(self.handle_refusal_delta(&event))
+            }
+            "response.refusal.done" if self.carries_unmodeled() => {
+                Ok(self.handle_refusal_done(&event))
+            }
             "response.reasoning_summary_text.delta" => {
                 Ok(self.handle_reasoning_summary_delta(&event))
             }
@@ -420,6 +428,7 @@ impl ResponsesStreamState {
         match item_type {
             "message" => {
                 let key = self.message_keys.next(&item_id);
+                self.note_message(&item_id, &key);
                 self.blocks.insert(idx, BlockState::Text { item_id, key });
             }
             "reasoning" => {
@@ -726,7 +735,7 @@ impl ResponsesStreamState {
         if matches!(self.blocks.get(&idx), Some(BlockState::Passthrough { .. })) {
             return self.settle_passthrough(provider_id, idx, event.item.as_ref());
         }
-        let mut chunks = Vec::new();
+        let mut chunks = self.settle_item_refusals(event);
         if matches!(self.blocks.get(&idx), Some(BlockState::ToolUse { .. })) {
             let final_args = match event.item.as_ref().and_then(|v| v.get("arguments")) {
                 Some(Value::String(s)) => s.as_str(),
@@ -950,7 +959,8 @@ impl ResponsesStreamState {
             self.model = resp.model;
         }
 
-        let mut chunks = self.flush_unsettled_calls(provider_id, &resp_value);
+        let mut chunks = self.settle_body_refusals(&resp_value);
+        chunks.extend(self.flush_unsettled_calls(provider_id, &resp_value));
         chunks.extend(unsettled_items);
         chunks.push(ChatChunk {
             id: self.response_id.clone(),
@@ -1389,8 +1399,8 @@ fn body_call_arguments(item: &Value, call_id: &str) -> Option<String> {
     })
 }
 
-/// The carrier of a text chunk that opens a message item or one of its
-/// `output_text` parts: the item's id, and the part's identity for the
+/// The carrier of a chunk that opens a message item or one of its text
+/// parts: the item's id, and the part's identity for the
 /// render to key the part's carried members by. `None` when it opens
 /// neither.
 fn text_part_meta(

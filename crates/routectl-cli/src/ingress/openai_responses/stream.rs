@@ -17,6 +17,8 @@
 //!             -> response.output_text.delta*
 //!        -> response.output_text.done
 //!        -> response.content_part.done
+//!        (a refusal part: the same bracket around response.refusal.delta*
+//!         and response.refusal.done)
 //!   -> response.output_item.done
 //!   ... (reasoning / function_call items) ...
 //! response.completed
@@ -34,8 +36,8 @@
 //!   the whole stream (Responses protocol requirement).
 //! - `output_index` is a dense per-item counter (message / reasoning /
 //!   each function_call gets the next value).
-//! - message text uses `content_index` 0 for its single `output_text`
-//!   part.
+//! - `content_index` counts the content parts of a message item. Text
+//!   joins one `output_text` part until a refusal part supersedes it.
 //!
 //! Completed-body parity: the renderer accumulates streamed text, Responses
 //! reasoning details, and tool calls, then builds their item shapes through the
@@ -47,9 +49,10 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use routectl_core::{
-    ChatChunk, ChatResponse, ChunkDelta, Message, MessageContent, MessageItemKey, OpaqueSseEvent,
-    ReasoningDetail, ReasoningDetailKind, ResponsesEnvelope, ResponsesItemMembers, Result, Role,
-    UpstreamMeta, Usage, UsageDelta, is_responses_family, renders_unknowns, schema::Choice,
+    ChatChunk, ChatResponse, ChunkDelta, ContentPart, KnownContentPart, Message, MessageContent,
+    MessageItemKey, OpaqueSseEvent, ReasoningDetail, ReasoningDetailKind, ResponsesEnvelope,
+    ResponsesItemMembers, Result, Role, UpstreamMeta, Usage, UsageDelta, is_responses_family,
+    renders_unknowns, schema::Choice,
 };
 
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
@@ -67,8 +70,8 @@ use super::stream_carriage::{
     merge_held_members, note_opened, replay_carried, replay_held, withhold_unplaced,
 };
 use super::{
-    MessageSource, MessageText, OpenOutputItem, OpenReasoningPart, ResponsesStreamState,
-    ToolCallBuffer, claude_reasoning,
+    MessageSource, MessageText, OpenOutputItem, OpenReasoningPart, PartKind, ResponsesStreamState,
+    StreamedPart, ToolCallBuffer, claude_reasoning,
 };
 
 /// Per-stream cap on the number of buffered function-call indices. A
@@ -294,7 +297,7 @@ fn emit_delta_events(
         && !text.is_empty()
     {
         release_claude_items(state, events);
-        emit_text_delta(text, state, events, edits);
+        emit_part_delta(PartKind::Text, text, state, events, edits);
     }
 
     for d in &delta.reasoning_details {
@@ -327,30 +330,59 @@ fn declare_buffered_namespace_stamps(state: &ResponsesStreamState, edits: &mut R
 }
 
 // ---------------------------------------------------------------------------
-// Text item lifecycle
+// Message item lifecycle
 // ---------------------------------------------------------------------------
 
-fn emit_text_delta(
+/// Stream `text` into the message item it belongs to, opening the item and
+/// the part of `kind` it extends when they are not open.
+fn emit_part_delta(
+    kind: PartKind,
     text: &str,
     state: &mut ResponsesStreamState,
     events: &mut Vec<SseEvent>,
     edits: &mut ResponseEdits,
 ) {
-    let output_index = ensure_text_item(state, events, edits);
-    accumulate_message_text(state, text);
-    state.current_text.push_str(text);
-    let part = state.message_part;
-    note_part(&mut state.current_parts, part);
+    let (output_index, opened) = ensure_message_item(state, events, edits);
+    accumulate_message_part(state, kind, text);
+    let open_parts = state.current_parts.len();
+    append_part(&mut state.current_parts, kind, state.message_part, text);
+    let content_index = state.current_parts.len() - 1;
     let item_id = state.message_source.id.clone();
+    if content_index == open_parts {
+        if let Some(superseded) = content_index.checked_sub(1) {
+            let source = state.message_source.clone();
+            close_message_part(output_index, &source, superseded, state, events);
+        }
+        push_event(
+            state,
+            events,
+            "response.content_part.added",
+            with_item_id(
+                item_id.as_deref(),
+                json!({
+                    "output_index": output_index,
+                    "content_index": content_index,
+                    "part": part_block(kind, ""),
+                }),
+            ),
+        );
+    }
+    if let Some(item) = opened {
+        replay_held(&item, state, events, edits);
+    }
+    let event_name = match kind {
+        PartKind::Text => "response.output_text.delta",
+        PartKind::Refusal => "response.refusal.delta",
+    };
     push_event(
         state,
         events,
-        "response.output_text.delta",
+        event_name,
         with_item_id(
             item_id.as_deref(),
             json!({
                 "output_index": output_index,
-                "content_index": 0,
+                "content_index": content_index,
                 "delta": text,
             }),
         ),
@@ -360,7 +392,7 @@ fn emit_text_delta(
 /// Append `text` to the completed-body accumulator of the upstream
 /// message item it belongs to, opening an entry the first time an item
 /// is seen.
-fn accumulate_message_text(state: &mut ResponsesStreamState, text: &str) {
+fn accumulate_message_part(state: &mut ResponsesStreamState, kind: PartKind, text: &str) {
     let part = state.message_part;
     let source = &state.message_source;
     let entry = match state
@@ -372,49 +404,134 @@ fn accumulate_message_text(state: &mut ResponsesStreamState, text: &str) {
         None => {
             state.message_texts.push(MessageText {
                 source: source.clone(),
-                text: String::new(),
                 parts: Vec::new(),
             });
             state.message_texts.last_mut().expect("just pushed")
         }
     };
-    entry.text.push_str(text);
-    note_part(&mut entry.parts, part);
+    append_part(&mut entry.parts, kind, part, text);
 }
 
-/// Whether `text` is all the text the upstream item `source` streamed: an
-/// item the render reopened after another one closes with only part of it.
-fn whole_item_text(state: &ResponsesStreamState, source: &MessageSource, text: &str) -> bool {
-    state
-        .message_texts
-        .iter()
-        .any(|entry| entry.source == *source && entry.text == text)
-}
-
-/// Record that text came from the upstream part at `part`, once.
-fn note_part(parts: &mut Vec<u32>, part: Option<u32>) {
-    if let Some(part) = part
-        && !parts.contains(&part)
+/// Append `text` from the upstream part at `upstream` to the last of
+/// `parts` when it continues that part, else as a new one. Text continues
+/// a text part whatever upstream part it came from, as the non-stream
+/// render joins it; a refusal continues only its own upstream part.
+fn append_part(parts: &mut Vec<StreamedPart>, kind: PartKind, upstream: Option<u32>, text: &str) {
+    let continues = parts.last().is_some_and(|last| {
+        last.kind == kind
+            && (kind == PartKind::Text || last.upstream.as_slice() == upstream.as_slice())
+    });
+    if !continues {
+        parts.push(StreamedPart {
+            kind,
+            text: String::new(),
+            upstream: Vec::new(),
+        });
+    }
+    let last = parts.last_mut().expect("a part to append to");
+    last.text.push_str(text);
+    if let Some(upstream) = upstream
+        && !last.upstream.contains(&upstream)
     {
-        parts.push(part);
+        last.upstream.push(upstream);
     }
 }
 
-/// Open a `message` item (+ its `output_text` content part) unless one for
-/// the current upstream message item is already open, closing any
-/// superseded item first. Returns the message item's `output_index`.
-fn ensure_text_item(
+/// Whether `part` is all the upstream item `source` streamed of that part:
+/// an item the render reopened after another one closes with only some of it.
+fn is_whole_part(
+    state: &ResponsesStreamState,
+    source: &MessageSource,
+    part: &StreamedPart,
+) -> bool {
+    state
+        .message_texts
+        .iter()
+        .any(|entry| entry.source == *source && entry.parts.contains(part))
+}
+
+/// The content block of a `kind` part holding `text`.
+fn part_block(kind: PartKind, text: &str) -> Value {
+    match kind {
+        PartKind::Text => output_text_block(text),
+        PartKind::Refusal => json!({"type": "refusal", "refusal": text}),
+    }
+}
+
+fn part_blocks(parts: &[StreamedPart]) -> Vec<Value> {
+    parts
+        .iter()
+        .map(|part| part_block(part.kind, &part.text))
+        .collect()
+}
+
+/// Close the open message item's part at `content_index`: its whole text,
+/// then the part itself.
+fn close_message_part(
+    output_index: u64,
+    source: &MessageSource,
+    content_index: usize,
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<SseEvent>,
+) {
+    let part = state.current_parts[content_index].clone();
+    let upstream = is_whole_part(state, source, &part)
+        .then(|| source.upstream_part(&part))
+        .flatten();
+    let done_part = with_part_members(
+        part_block(part.kind, &part.text),
+        content_index,
+        &finished_item_members(state),
+        upstream.as_ref(),
+    );
+    let (event_name, member) = match part.kind {
+        PartKind::Text => ("response.output_text.done", "text"),
+        PartKind::Refusal => ("response.refusal.done", "refusal"),
+    };
+    push_event(
+        state,
+        events,
+        event_name,
+        with_item_id(
+            source.id.as_deref(),
+            json!({
+                "output_index": output_index,
+                "content_index": content_index,
+                member: part.text,
+            }),
+        ),
+    );
+    push_event(
+        state,
+        events,
+        "response.content_part.done",
+        with_item_id(
+            source.id.as_deref(),
+            json!({
+                "output_index": output_index,
+                "content_index": content_index,
+                "part": done_part,
+            }),
+        ),
+    );
+}
+
+/// Open a `message` item unless one for the current upstream message item
+/// is already open, closing any superseded item first. Returns its
+/// `output_index`, and the item when this call opened it: the caller
+/// replays the events held for it once its first part is open.
+fn ensure_message_item(
     state: &mut ResponsesStreamState,
     events: &mut Vec<SseEvent>,
     edits: &mut ResponseEdits,
-) -> u64 {
+) -> (u64, Option<Value>) {
     if let Some(OpenOutputItem::Text {
         output_index,
         source,
     }) = &state.open
         && *source == state.message_source
     {
-        return *output_index;
+        return (*output_index, None);
     }
     close_open_item(state, events);
     let output_index = alloc_output_index(state);
@@ -428,12 +545,10 @@ fn ensure_text_item(
         None,
     );
     note_opened(&added, output_index, &mut state.carried);
-    let opened = added.clone();
     state.open = Some(OpenOutputItem::Text {
         output_index,
         source,
     });
-    state.current_text.clear();
     state.current_parts.clear();
     push_event(
         state,
@@ -441,25 +556,10 @@ fn ensure_text_item(
         "response.output_item.added",
         json!({
             "output_index": output_index,
-            "item": added,
+            "item": added.clone(),
         }),
     );
-    let item_id = source_id(&opened);
-    push_event(
-        state,
-        events,
-        "response.content_part.added",
-        with_item_id(
-            item_id.as_deref(),
-            json!({
-                "output_index": output_index,
-                "content_index": 0,
-                "part": output_text_block(""),
-            }),
-        ),
-    );
-    replay_held(&opened, state, events, edits);
-    output_index
+    (output_index, Some(added))
 }
 
 // ---------------------------------------------------------------------------
@@ -979,6 +1079,10 @@ fn emit_opaque_event(
         OpaqueSseEvent::KnownEventExtras { .. } | OpaqueSseEvent::UnknownEvent { .. } => {
             replay_carried(event, state, events, edits);
         }
+        OpaqueSseEvent::RefusalDelta { delta } => {
+            release_claude_items(state, events);
+            emit_part_delta(PartKind::Refusal, delta, state, events, edits);
+        }
         _ => tracing::debug!(
             "openai-responses ingress: skipping an opaque event with no Responses rendering"
         ),
@@ -1033,53 +1137,19 @@ fn close_open_item_as(
             output_index,
             source,
         }) => {
-            let text = std::mem::take(&mut state.current_text);
+            if let Some(last) = state.current_parts.len().checked_sub(1) {
+                close_message_part(output_index, &source, last, state, events);
+            }
             let parts = std::mem::take(&mut state.current_parts);
-            let sole_part = whole_item_text(state, &source, &text)
+            let sole_part = parts
+                .iter()
+                .all(|part| part.kind != PartKind::Text || is_whole_part(state, &source, part))
                 .then(|| source.sole_part(&parts))
                 .flatten();
-            let item_members = finished_item_members(state);
             let done_item = with_message_members(
-                message_item(
-                    source.id.as_deref(),
-                    "completed",
-                    vec![output_text_block(&text)],
-                ),
-                &item_members,
+                message_item(source.id.as_deref(), "completed", part_blocks(&parts)),
+                &finished_item_members(state),
                 sole_part.as_ref(),
-            );
-            let done_part = with_part_members(
-                output_text_block(&text),
-                0,
-                &item_members,
-                sole_part.as_ref(),
-            );
-            let item_id = source_id(&done_item);
-            push_event(
-                state,
-                events,
-                "response.output_text.done",
-                with_item_id(
-                    item_id.as_deref(),
-                    json!({
-                        "output_index": output_index,
-                        "content_index": 0,
-                        "text": text,
-                    }),
-                ),
-            );
-            push_event(
-                state,
-                events,
-                "response.content_part.done",
-                with_item_id(
-                    item_id.as_deref(),
-                    json!({
-                        "output_index": output_index,
-                        "content_index": 0,
-                        "part": done_part,
-                    }),
-                ),
             );
             push_event(
                 state,
@@ -1231,7 +1301,7 @@ fn completed_output(state: &ResponsesStreamState) -> Vec<Value> {
             message_item(
                 entry.source.id.as_deref(),
                 "completed",
-                vec![output_text_block(&entry.text)],
+                part_blocks(&entry.parts),
             ),
             &item_members,
             entry.source.sole_part(&entry.parts).as_ref(),
@@ -1267,16 +1337,49 @@ fn insert_streamed_items<'a>(
     }
 }
 
+/// `parts` as canonical content, shaped as the complete parser shapes it:
+/// text alone is `Text`, and a refusal is a `refusal` part.
+fn message_content(parts: &[StreamedPart]) -> MessageContent {
+    if let [
+        StreamedPart {
+            kind: PartKind::Text,
+            text,
+            ..
+        },
+    ] = parts
+    {
+        return MessageContent::Text(text.clone());
+    }
+    MessageContent::Parts(
+        parts
+            .iter()
+            .map(|part| match part.kind {
+                PartKind::Text => ContentPart::Known(KnownContentPart::Text {
+                    text: part.text.clone(),
+                    citations: None,
+                    cache_control: None,
+                    extras: Map::new(),
+                }),
+                PartKind::Refusal => ContentPart::Other {
+                    type_tag: "refusal".into(),
+                    cache_control: None,
+                    extras: Map::from_iter([(
+                        "refusal".to_owned(),
+                        Value::String(part.text.clone()),
+                    )]),
+                },
+            })
+            .collect(),
+    )
+}
+
 /// Reconstruct a canonical `ChatResponse` from the accumulated stream so
 /// the non-stream renderer produces the completed body. Tool calls become
 /// `message.tool_calls`; text becomes the message content; reasoning
 /// details ride on the message.
 fn accumulated_response(state: &ResponsesStreamState) -> ChatResponse {
     let first_message = state.message_texts.first();
-    let content = match first_message {
-        Some(entry) if !entry.text.is_empty() => MessageContent::Text(entry.text.clone()),
-        _ => MessageContent::Null,
-    };
+    let content = first_message.map_or(MessageContent::Null, |entry| message_content(&entry.parts));
     let tool_calls: Vec<Value> = state
         .tool_buffers
         .iter()

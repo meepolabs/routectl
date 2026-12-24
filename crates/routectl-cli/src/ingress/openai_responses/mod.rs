@@ -127,7 +127,7 @@ pub struct ResponsesStreamState {
     /// Accumulated usage from the terminal/usage chunk, rendered into
     /// the `response.completed` body.
     pending_usage: Option<routectl_core::UsageDelta>,
-    /// Accumulated assistant text per upstream message item, in
+    /// Accumulated assistant content per upstream message item, in
     /// first-seen order, replayed into the `response.completed` body as one
     /// message item each. A stream whose chunks identify no item
     /// accumulates into one entry, which renders exactly like the
@@ -136,15 +136,13 @@ pub struct ResponsesStreamState {
     /// The upstream message item the latest text chunk belonged to. A
     /// text chunk that identifies no item continues this one.
     message_source: MessageSource,
-    /// The `content` position of the upstream `output_text` part the
-    /// latest text chunk belonged to, when the parser named it.
+    /// The `content` position of the upstream part the latest text or
+    /// refusal chunk belonged to, when the parser named it.
     message_part: Option<u32>,
-    /// Text streamed into the CURRENT open message item, reset each time
-    /// a new message item opens. Drives the per-item `output_text.done`
-    /// body so a superseded item closes with only its own text.
-    current_text: String,
-    /// The upstream `output_text` parts [`Self::current_text`] came from.
-    current_parts: Vec<u32>,
+    /// The content parts streamed into the CURRENT open message item, the
+    /// last one still open; reset each time a new message item opens, so a
+    /// superseded item closes with only its own content.
+    current_parts: Vec<StreamedPart>,
     /// Accumulated reasoning details (summary / text / encrypted),
     /// replayed into the completed body's `reasoning` items.
     reasoning_accumulator: Vec<routectl_core::ReasoningDetail>,
@@ -176,11 +174,9 @@ pub struct ResponsesStreamState {
 /// feeding it, carrying the dense `output_index` it was allocated.
 #[derive(Debug, Clone)]
 enum OpenOutputItem {
-    /// An assistant `message` item streaming `output_text` deltas. The
-    /// message-level `output_index` and the `content_index` of its
-    /// single text part are tracked so deltas and the closing
-    /// `output_text.done` / `content_part.done` carry the right indices.
-    /// `source` is the upstream message item it renders.
+    /// An assistant `message` item streaming `output_text` and `refusal`
+    /// parts, which `ResponsesStreamState::current_parts` holds. `source`
+    /// is the upstream message item it renders.
     Text {
         output_index: u64,
         source: MessageSource,
@@ -229,25 +225,45 @@ struct MessageSource {
 }
 
 impl MessageSource {
-    /// The one upstream `output_text` part a text that came from `parts`
-    /// of this item is, when it is exactly one. Only then do that part's
-    /// carried members describe the text; a text joined from several
-    /// parts takes none.
-    fn sole_part(&self, parts: &[u32]) -> Option<(routectl_core::MessageItemKey, u32)> {
-        match (&self.key, parts) {
-            (Some(key), [index]) => Some((key.clone(), *index)),
+    /// The one upstream `output_text` part `part` of this item is, when it
+    /// is exactly one. Only then do that part's carried members describe
+    /// the text; a text joined from several parts takes none.
+    fn upstream_part(&self, part: &StreamedPart) -> Option<(routectl_core::MessageItemKey, u32)> {
+        match (&self.key, part.kind, part.upstream.as_slice()) {
+            (Some(key), PartKind::Text, [index]) => Some((key.clone(), *index)),
             _ => None,
         }
     }
+
+    /// [`Self::upstream_part`] of the only text part among `parts`.
+    fn sole_part(&self, parts: &[StreamedPart]) -> Option<(routectl_core::MessageItemKey, u32)> {
+        let mut texts = parts.iter().filter(|part| part.kind == PartKind::Text);
+        let sole = texts.next().filter(|_| texts.next().is_none())?;
+        self.upstream_part(sole)
+    }
 }
 
-/// The text streamed for one upstream message item and the `output_text`
-/// parts it came from.
+/// What a message item's content part holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartKind {
+    Text,
+    Refusal,
+}
+
+/// One content part streamed for a message item, with the upstream parts
+/// its text came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StreamedPart {
+    kind: PartKind,
+    text: String,
+    upstream: Vec<u32>,
+}
+
+/// The content streamed for one upstream message item.
 #[derive(Debug, Clone)]
 struct MessageText {
     source: MessageSource,
-    text: String,
-    parts: Vec<u32>,
+    parts: Vec<StreamedPart>,
 }
 
 /// Buffered function-call item under construction across argument
