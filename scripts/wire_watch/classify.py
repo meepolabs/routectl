@@ -44,12 +44,15 @@ Order, first that applies:
 
 Completion is separate from the outcome. A session completed only when its
 recorded driver exit is 0 (`completed`), and a cell covers its row only when
-it ended PASS or FINDING, its session completed and no wire check is known
-to have ended `incomplete` (`covers`). A FINDING whose driver failed, or
-that has such a check, keeps its outcome and findings and covers nothing. A
-check that ended `loss` or `budget`, and a refused or skipped shape check,
-change no coverage. A driver exit of 0 does not show that every reply was
-complete.
+it ended PASS or FINDING, its session completed and it is known that no wire
+check ended `incomplete` (`covers`). A FINDING whose driver failed, or that
+has such a check, keeps its outcome and findings and covers nothing. When
+only that last fact is missing, whether the cell covers is not known
+(`coverage_unknown`), and `covers` is false. A check that ended `loss` or
+`budget`, and a refused or skipped shape check, remove no coverage from a
+FINDING. With no finding, a check that ended `loss` or `budget` leaves the
+cell INCOMPLETE(wire-check) (step 11), because PASS needs every check clean.
+A driver exit of 0 does not show that every reply was complete.
 
 Step 11 is why an empty finding set is never read as clean: a cell whose
 daemon checked nothing proves nothing.
@@ -97,6 +100,9 @@ Public API
   covers(outcome, driver_rc, check_incomplete)
                                   whether a cell covers its row; the one
                                   definition of coverage
+  coverage_unknown(outcome, driver_rc, check_incomplete)
+                                  whether only the missing check fact keeps
+                                  that from being decided
   is_wire_path(path)              whether a path has the daemon's pointer shape
   LEGS, LEG_UNKNOWN, PATH_CLASSES, REJECTION_CLASS, PARSER_UNLOCALIZED, VERDICTS_LEARNED
   PROVENANCES, REFUSAL_REASONS, MARKER_*
@@ -235,9 +241,13 @@ def completed(driver_rc: Optional[int]) -> bool:
 
 
 def covers(outcome: Outcome, driver_rc: Optional[int], check_incomplete: Optional[bool]) -> bool:
-    """A check_incomplete of None removes no coverage: a caller that reads
-    records which may lack the fact tells that case apart itself."""
-    return outcome in COVERING and completed(driver_rc) and check_incomplete is not True
+    """False when check_incomplete is None: coverage is never assumed.
+    coverage_unknown tells that case from a cell known not to cover."""
+    return outcome in COVERING and completed(driver_rc) and check_incomplete is False
+
+
+def coverage_unknown(outcome: Outcome, driver_rc: Optional[int], check_incomplete: Optional[bool]) -> bool:
+    return outcome in COVERING and completed(driver_rc) and check_incomplete is None
 
 
 def _no_expiry(_key_dir: str, _name: str) -> Optional[datetime]:

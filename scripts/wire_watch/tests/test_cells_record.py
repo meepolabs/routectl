@@ -429,7 +429,7 @@ class EarlierSchemaTests(unittest.TestCase):
             "cut": ("INCOMPLETE", 0, None), "notrun": ("NOT_RUN", None, None),
         })
 
-    def test_its_records_are_this_writers_without_the_one_key(self) -> None:
+    def test_its_lines_have_this_writers_keys_without_the_one(self) -> None:
         earlier = [json.loads(line) for line in self.text.splitlines()]
         now = [json.loads(line) for line in writer_text().splitlines()]
 

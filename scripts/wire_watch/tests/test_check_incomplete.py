@@ -34,6 +34,7 @@ from test_report_use import table_rows  # noqa: E402
 from test_set_apart import health_with, recorded_rows, tool_rows  # noqa: E402
 
 import cells_record  # noqa: E402
+import classify  # noqa: E402
 import compare  # noqa: E402
 import lane_verdict  # noqa: E402
 import mdtext  # noqa: E402
@@ -91,6 +92,7 @@ def _plans() -> List[CellPlan]:
         plan("loss-check-budget", with_check(loss, "budget")),
         plan("loss-zero-count", with_check(loss, "incomplete", count=0)),
         plan("none-check-loss", with_check(CLEAN, "loss")),
+        plan("none-check-budget", with_check(CLEAN, "budget")),
         plan("none-refused", with_check(CLEAN, "incomplete"), errors=REFUSED),
         plan("none-unreadable", CLEAN, health_status="http 500"),
         plan("none-stopped", with_check(CLEAN, "incomplete"), state=CellState.TIMEOUT, stopped_evidence=True,
@@ -179,12 +181,25 @@ class ClassifyTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_a_cell_covers_only_when_it_is_known_that_no_check_ended_incomplete(self) -> None:
+        # (outcome, driver exit, check_incomplete, covers, coverage unknown)
+        rows = [
+            (Outcome.FINDING, 0, False, True, False), (Outcome.FINDING, 0, True, False, False),
+            (Outcome.FINDING, 0, None, False, True), (Outcome.PASS, 0, None, False, True),
+            (Outcome.FINDING, 1, None, False, False), (Outcome.FINDING, None, None, False, False),
+            (Outcome.INCOMPLETE, 0, None, False, False),
+        ]
+        for outcome, driver_rc, fact, covers, unknown in rows:
+            with self.subTest(outcome.value, driver_rc=driver_rc, check_incomplete=fact):
+                self.assertIs(classify.covers(outcome, driver_rc, fact), covers)
+                self.assertIs(classify.coverage_unknown(outcome, driver_rc, fact), unknown)
+
     def test_the_lane_verdict_covers_no_cell_with_an_incomplete_check(self) -> None:
         for kind in KINDS:
             with self.subTest(kind):
                 self.assertEqual((covered(f"{kind}-finished"), covered(f"{kind}-cut")), (1, 0))
 
-    def test_other_checks_and_the_shape_check_change_no_coverage(self) -> None:
+    def test_other_checks_and_the_shape_check_remove_no_coverage_from_a_finding(self) -> None:
         self.assertEqual(_Run.get().results["loss-shape-refused"].rig_rc, 1)
         self.assertEqual(_Run.get().results["loss-shape-skipped"].rig_skipped, SKIPPED)
         for name in ("loss-shape-refused", "loss-shape-skipped", "loss-check-loss", "loss-check-budget",
@@ -192,6 +207,12 @@ class CoverageTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(covered(name), 1)
                 self.assertEqual(compared(name, record("loss-finished")).newly_broken, ())
+
+    def test_a_budget_check_with_no_finding_is_incomplete_and_not_covered(self) -> None:
+        got = _Run.get().results["none-check-budget"]
+
+        self.assertEqual((got.outcome, got.reason, got.check_incomplete), (Outcome.INCOMPLETE, "wire-check", False))
+        self.assertEqual(covered("none-check-budget"), 0)
 
     def test_an_incomplete_check_is_lost_coverage_with_its_own_source(self) -> None:
         # (now, then, new items); the baseline covered the cell in every row.

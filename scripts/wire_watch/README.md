@@ -691,8 +691,9 @@ lane verdict, and never decides an outcome. A session completed only when
 its recorded driver exit is 0; a `FINDING` whose driver failed, or one of
 whose wire checks ended `incomplete` (a cut, cancelled or over-limit
 reply), keeps its outcome and findings, does not cover its row, and says so
-in the Cells table. A check that ended `loss` or `budget` changes no
-coverage. An exit of 0 does not show that every reply was complete. An unrepaired-rejection finding keeps the daemon's
+in the Cells table. A check that ended `loss` or `budget` removes no
+coverage from a `FINDING`; with no finding it leaves the cell
+`INCOMPLETE(wire-check)`, because `PASS` needs every check clean. An exit of 0 does not show that every reply was complete. An unrepaired-rejection finding keeps the daemon's
 provenance label (`client_unchanged`, `client_changed`, `routectl_added`,
 `unlocalized`, `n_a`): whether the rejected path came from the client or
 from routectl. A `FINDING` lists its causes that have no finding row as

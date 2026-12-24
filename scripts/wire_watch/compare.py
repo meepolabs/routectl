@@ -44,7 +44,8 @@ Covered is classify.covers on both sides: PASS or FINDING with a recorded
 driver exit of 0 and no wire check that ended incomplete. A cell covered in
 neither run is not lost coverage. A baseline FINDING with exit 0 whose
 record does not say whether a check ended incomplete (cells_record.SCHEMA_V1)
-is neither covered nor uncovered: its coverage is not known.
+is neither covered nor uncovered: its coverage is not known
+(classify.coverage_unknown).
 
 A cell whose (lane, nickname) is in `baseline_less` is compared as if the
 baseline did not hold it: every key is new, and it is never newly fixed
@@ -121,7 +122,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
 from cells_record import FindingRecord, Record
-from classify import COVERING, MARKER_LOCAL_REFUSAL, completed, covers
+from classify import COVERING, MARKER_LOCAL_REFUSAL, completed, coverage_unknown, covers
 from harness_summary import HARNESS_LABELS, PRESENTED_CLIENTS
 from ledger import CONNECTION_MODES, CompiledClients, HarnessPins, ModelRow, Outcome, RunInputs
 
@@ -366,13 +367,11 @@ def _marker_item(cell: str, marker: str) -> Item:
 
 
 def _covered(record: Record) -> bool:
-    return (covers(record.outcome, record.driver_rc, record.check_incomplete)
-            and record.check_incomplete is not None)
+    return covers(record.outcome, record.driver_rc, record.check_incomplete)
 
 
 def _coverage_unknown(record: Record) -> bool:
-    return (covers(record.outcome, record.driver_rc, record.check_incomplete)
-            and record.check_incomplete is None)
+    return coverage_unknown(record.outcome, record.driver_rc, record.check_incomplete)
 
 
 def cell_source(record: Record) -> str:

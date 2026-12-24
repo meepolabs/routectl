@@ -383,6 +383,9 @@ class Rig:
                     out[name[: -len(f".{kind}.json")]] = json.load(handle)
         return out
 
+    def start_recorded_time(self, cell: str) -> float:
+        return os.stat(os.path.join(self.stub_dir, "log", cell + ".start.json")).st_mtime
+
     def docker_log(self) -> List[str]:
         path = os.path.join(self.root, "docker.log")
         if not os.path.exists(path):
@@ -519,7 +522,6 @@ class TimeoutTests(RunTestCase):
             default={"full_evidence": {"reasoning_tokens": 0}},
         )
 
-        began = time.monotonic()
         try:
             done = self.rig.run(
                 [stalled, sibling], "--cell-timeout", str(cell_timeout), "--kill-grace", str(kill_grace),
@@ -527,11 +529,12 @@ class TimeoutTests(RunTestCase):
             )
         except subprocess.TimeoutExpired:
             self.fail(f"run.py was still running after the {outer_bound} s outer bound")
-        elapsed = time.monotonic() - began
+        ended = time.time()
 
         self.assertEqual(done.returncode, run.EXIT_INCOMPLETE, done.stderr)
-        self.assertGreaterEqual(elapsed, cell_timeout)
-        self.assertLess(elapsed, cell_timeout + kill_grace + margin, "the run did not end near the cell limit")
+        recorded = {cell: self.rig.start_recorded_time(cell) for cell in (stalled, sibling)}
+        self.assertGreaterEqual(ended - recorded[stalled], cell_timeout)
+        self.assertLess(ended - max(recorded.values()), cell_timeout + kill_grace + margin, "the run did not end near the cell limit")
         states = self.states()
         self.assertIs(states[stalled].state, CellState.TIMEOUT)
         self.assertEqual((states[sibling].state, states[sibling].rc), (CellState.EXITED, 0))
