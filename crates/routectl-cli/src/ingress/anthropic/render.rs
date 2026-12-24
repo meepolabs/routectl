@@ -123,8 +123,11 @@ pub(super) fn render_messages_response(resp: ChatResponse, edits: &mut ResponseE
 }
 
 /// Build the Anthropic `content[]` array from a canonical assistant
-/// `Message`. Order: thinking blocks (in detail-index order) first,
-/// then tool_use blocks (one per tool_call), then any text content.
+/// `Message`. Order: thinking blocks (in detail-index order), then the
+/// message content (text, or typed parts in their own order), then a
+/// tool_use block for each tool_call the parts do not already hold.
+/// Text goes before the calls because the Anthropic-family egresses drop
+/// text that follows the last tool_use when the client sends the turn back.
 /// `carries_unknowns` adds each typed part's carried members after its
 /// typed members.
 fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
@@ -191,11 +194,29 @@ fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
         }
     }
 
+    match &msg.content {
+        MessageContent::Text(t) if !t.is_empty() => {
+            blocks.push(json!({"type": "text", "text": t}));
+        }
+        MessageContent::Parts(parts) => {
+            for p in parts {
+                if let Ok(v) = serde_json::to_value(p) {
+                    blocks.push(if carries_unknowns {
+                        with_carried_members(v, p)
+                    } else {
+                        v
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+
     // Pre-scan `msg.content` for ToolUse parts and collect their ids.
     // Some egresses populate BOTH the OpenAI-shape `msg.tool_calls`
     // AND the typed `ContentPart::ToolUse` part for the same upstream
     // function_call (openai-responses, anthropic-api response paths).
-    // Without dedup, the renderer below would emit the same tool_use
+    // Without dedup, the renderer would emit the same tool_use
     // block twice in the Anthropic `content` array -- once from the
     // tool_calls loop, once from the parts iteration. cc and the
     // Anthropic SDK tolerate the dupes during streaming (where the
@@ -236,7 +257,7 @@ fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
 
     // Tool-use blocks from tool_calls (OpenAI shape). Skip any whose
     // id already appears as a ContentPart::ToolUse in `msg.content`
-    // (the parts iteration below will emit those in Anthropic-native
+    // (the parts iteration above emitted those in Anthropic-native
     // shape).
     if let Some(tcs) = msg.tool_calls.as_ref() {
         for tc in tcs {
@@ -265,26 +286,6 @@ fn build_content_array(msg: &Message, carries_unknowns: bool) -> Vec<Value> {
                 "input": args,
             }));
         }
-    }
-
-    // Text content -- last so it follows thinking + tool_use, matching
-    // Anthropic's natural ordering.
-    match &msg.content {
-        MessageContent::Text(t) if !t.is_empty() => {
-            blocks.push(json!({"type": "text", "text": t}));
-        }
-        MessageContent::Parts(parts) => {
-            for p in parts {
-                if let Ok(v) = serde_json::to_value(p) {
-                    blocks.push(if carries_unknowns {
-                        with_carried_members(v, p)
-                    } else {
-                        v
-                    });
-                }
-            }
-        }
-        _ => {}
     }
 
     blocks

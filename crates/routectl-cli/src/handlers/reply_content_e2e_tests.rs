@@ -481,9 +481,8 @@ async fn interleaved_streamed_arguments_reach_the_call_they_belong_to() {
     }
 }
 
-/// A whole Chat reply keeps its text and both calls in order. Where the
-/// text sits relative to the calls is not asserted: a Chat message states
-/// no order between the two.
+/// A whole Chat reply keeps its text and both calls in order; a Messages
+/// client gets the text before the calls.
 #[tokio::test]
 async fn a_whole_chat_reply_keeps_its_text_beside_both_calls_in_order() {
     let upstream = || {
@@ -513,7 +512,7 @@ async fn a_whole_chat_reply_keeps_its_text_beside_both_calls_in_order() {
     // Assert
     let (blocks, stop, _) = messages_reply(&to_messages, false);
     let [paris, oslo] = tool_use_blocks();
-    assert_eq!(grouped_by_type(blocks), [text_block(), paris, oslo]);
+    assert_eq!(blocks, [text_block(), paris, oslo]);
     assert_eq!(stop, "tool_use");
     let chat = chat_reply(&to_chat, false);
     assert_eq!((chat.content.as_str(), chat.calls), (TEXT, chat_calls()));

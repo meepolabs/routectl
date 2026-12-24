@@ -183,7 +183,7 @@ impl Case {
     }
 }
 
-fn json_headers() -> HeaderMap {
+pub(super) fn json_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -235,7 +235,7 @@ pub(super) fn sse_response(body: String) -> ResponseTemplate {
         .set_body_string(body)
 }
 
-fn anthropic_complete() -> ResponseTemplate {
+pub(super) fn anthropic_complete() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
         "content": [{"type": "text", "text": "ok"}],
@@ -2581,7 +2581,7 @@ const INVOKE_REPLY_MEMBERS: [&str; 7] = [
     "service_tier",
 ];
 
-fn converse_complete() -> ResponseTemplate {
+pub(super) fn converse_complete() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}},
         "stopReason": "end_turn",
@@ -2792,13 +2792,42 @@ async fn router_for(case: &Case, base: &str) -> Router {
 }
 
 const BEDROCK_REGION: &str = "us-east-1";
-const BEDROCK_MODEL_ID: &str = "us.anthropic.claude-sonnet-4-5";
+pub(super) const BEDROCK_MODEL_ID: &str = "us.anthropic.claude-sonnet-4-5";
 /// A model id outside the Anthropic family, whose Converse bag cannot carry
 /// `output_config`.
 const NON_CLAUDE_MODEL_ID: &str = "zz.zero-detection-test";
 
 fn bedrock_key() -> String {
     ["zero", "detection", "key"].join("-")
+}
+
+/// A real Bedrock provider of `shape` serving `model_id`, its transport aimed
+/// at `origin`.
+pub(super) async fn bedrock_provider(
+    shape: BedrockShape,
+    model_id: &str,
+    origin: &str,
+) -> BedrockProvider {
+    let api_shape = match shape {
+        BedrockShape::Invoke => BedrockApiShape::Invoke,
+        BedrockShape::Converse => BedrockApiShape::Converse,
+    };
+    let creds = BedrockCreds::BearerKey { key: bedrock_key() };
+    let cfg = BedrockConfig {
+        id: format!("bedrock:{PROVIDER}"),
+        region: BEDROCK_REGION.into(),
+        model_id: model_id.into(),
+        api_shape,
+        creds: creds.clone(),
+        user_agent: None,
+        header_extras: Vec::new(),
+    };
+    let resolved = auth::resolve(&creds, BEDROCK_REGION)
+        .await
+        .expect("bearer creds resolve");
+    BedrockProvider::new(cfg, resolved)
+        .expect("canonical region")
+        .with_runtime_origin_for_tests(origin)
 }
 
 /// A router whose one target is a real Bedrock provider of `shape` serving
@@ -2814,9 +2843,9 @@ async fn bedrock_router_wrapped(
     origin: &str,
     wrap: impl FnOnce(Arc<dyn Provider>) -> Arc<dyn Provider>,
 ) -> Router {
-    let (api_shape, format) = match shape {
-        BedrockShape::Invoke => (BedrockApiShape::Invoke, "bedrock-invoke"),
-        BedrockShape::Converse => (BedrockApiShape::Converse, "bedrock-converse"),
+    let format = match shape {
+        BedrockShape::Invoke => "bedrock-invoke",
+        BedrockShape::Converse => "bedrock-converse",
     };
     let text = format!(
         "version = {CURRENT_CONFIG_VERSION}\n\n\
@@ -2835,22 +2864,7 @@ async fn bedrock_router_wrapped(
         key_ref = crate::test_secret::file_ref(&bedrock_key()),
     );
     let config = parse_config(&text).expect("valid bedrock test config");
-    let creds = BedrockCreds::BearerKey { key: bedrock_key() };
-    let cfg = BedrockConfig {
-        id: format!("bedrock:{PROVIDER}"),
-        region: BEDROCK_REGION.into(),
-        model_id: model_id.into(),
-        api_shape,
-        creds: creds.clone(),
-        user_agent: None,
-        header_extras: Vec::new(),
-    };
-    let resolved = auth::resolve(&creds, BEDROCK_REGION)
-        .await
-        .expect("bearer creds resolve");
-    let provider = BedrockProvider::new(cfg, resolved)
-        .expect("canonical region")
-        .with_runtime_origin_for_tests(origin);
+    let provider = bedrock_provider(shape, model_id, origin).await;
     let mut router = check_every_request(Router::new(Arc::new(config)));
     router.install_resolved_models(BTreeMap::from([(
         NICKNAME.to_string(),

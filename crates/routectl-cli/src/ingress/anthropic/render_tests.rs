@@ -1258,3 +1258,46 @@ fn content_block_members_from_another_dialect_or_unstamped_are_not_rendered() {
         );
     }
 }
+
+/// Typed parts keep their order, and a tool call that is not among them
+/// follows them.
+#[test]
+fn a_tool_call_missing_from_the_parts_follows_them() {
+    let text = json!({"type": "text", "text": "looking"});
+    let tool_use = |id: &str| json!({"type": "tool_use", "id": id, "name": "ls", "input": {}});
+    let call = |id: &str| json!({"id": id, "type": "function", "function": {"name": "ls", "arguments": "{}"}});
+    // (row, parts, tool calls, rendered content)
+    let rows = [
+        (
+            "text part only",
+            json!([text]),
+            vec![call("b")],
+            json!([text, tool_use("b")]),
+        ),
+        (
+            "text before a listed call",
+            json!([text, tool_use("a")]),
+            vec![call("a"), call("b")],
+            json!([text, tool_use("a"), tool_use("b")]),
+        ),
+        (
+            "text after a listed call",
+            json!([tool_use("a"), text]),
+            vec![call("a"), call("b")],
+            json!([tool_use("a"), text, tool_use("b")]),
+        ),
+    ];
+    for (row, parts, calls, expected) in rows {
+        // Arrange
+        let mut resp = response_with_part_members(None, &json!({}));
+        let message = &mut resp.choices[0].message;
+        message.content = serde_json::from_value(parts).expect("typed parts");
+        message.tool_calls = Some(calls);
+
+        // Act
+        let v = AnthropicIngress.render_response_value(resp).unwrap();
+
+        // Assert
+        assert_eq!(v["content"], expected, "{row}");
+    }
+}

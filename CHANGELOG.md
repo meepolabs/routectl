@@ -323,6 +323,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   attempt was not sent. Which targets are called is unchanged, and a refusal is still returned when no target was
   called. The `chain exhausted` log line names the refusal in a new `refusal` field, and is now also written when
   routectl itself refused the last target.
+- **A whole Messages reply from an OpenAI-compatible or Gemini provider puts its text before its tool calls.** The
+  order is now thinking, text, tool calls, as in the usual streamed reply. Text used to come after the calls, so
+  when a client sent that turn back and the next request went to an Anthropic or Bedrock provider, the
+  assistant's text was left out of the history. Replies from other providers keep their text and calls in the
+  order the provider sent them.
 
 ## [0.10.0] - 2026-12-17
 
