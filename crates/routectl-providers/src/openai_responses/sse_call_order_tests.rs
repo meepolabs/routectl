@@ -514,6 +514,27 @@ fn a_stream_with_no_unsent_lower_call_gets_no_extra_chunk() {
             ..Row::default()
         },
         Row {
+            name: "first call resumed before the third starts",
+            lane: api,
+            tools: [NOW; 3],
+            events: vec![
+                open(0, 0, NOW),
+                open(1, 1, NOW),
+                open(2, 2, NOW),
+                args_delta(0, &ARGS_A[..8]),
+                args_delta(1, ARGS_B),
+                args_delta(0, &ARGS_A[8..]),
+                args_delta(2, ARGS_C),
+            ],
+            sent: vec![
+                (3, Args(0, &ARGS_A[..8])),
+                (4, Args(1, ARGS_B)),
+                (5, Args(0, &ARGS_A[8..])),
+                (6, Args(2, ARGS_C)),
+            ],
+            ..Row::default()
+        },
+        Row {
             name: "lower call opened with an empty delta",
             lane: api,
             tools: [NOW; 3],
