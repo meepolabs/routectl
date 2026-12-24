@@ -671,4 +671,6 @@ mod chain {
             daemon.shutdown().await;
         }
     }
+
+    include!("preflight_daemon_local_evidence_tests.rs");
 }

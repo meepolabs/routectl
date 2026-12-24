@@ -123,7 +123,7 @@ mod local {
     /// A repaired success says nothing about the field that was left out, so
     /// a lapsed verdict on it is not cleared.
     ///
-    /// Mutation check: drop the `release_fields` call in
+    /// Mutation check: keep the held re-probes of a repaired local attempt in
     /// `AttemptLearning::on_success` -> red (a `cleared` event rides out).
     #[tokio::test]
     async fn a_repaired_request_does_not_clear_a_lapsed_verdict_on_the_field_it_left_out() {
@@ -161,14 +161,12 @@ mod local {
             .collect()
     }
 
-    /// Letting go of held field re-probes changes no remote walk: one that can
-    /// settle still settles its re-probe as before and learns, and one that
-    /// cannot (learning off, a token count that discards its rows) repairs
-    /// holding none. The local walk is the one that holds a re-probe and lets
-    /// it go.
+    /// Only a repaired local walk lets a held re-probe go. A remote one that
+    /// can settle still settles it and learns, and one that cannot (learning
+    /// off, a token count that discards its rows) repairs holding none.
     ///
     /// Mutation checks: answer `self.applied` alone in
-    /// `repaired_without_settling` -> red on the settling row; return the
+    /// `repaired_local_target` -> red on the settling row; return the
     /// admissions from the count adapter's `settle_probe_admissions` -> red on
     /// the token-count row.
     #[tokio::test]
@@ -219,4 +217,6 @@ mod local {
             assert_eq!(rows, learned, "{name}");
         }
     }
+
+    include!("field_repair_local_forget_tests.rs");
 }

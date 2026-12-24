@@ -105,6 +105,8 @@ pub(in crate::router) struct FieldRepairPlan<'a> {
     /// request that reaches the upstream is not the unrepaired one, so its
     /// success can never prove the carried fields accepted.
     applied: bool,
+    /// Whether the target's base URL names a local destination.
+    local: bool,
     /// The wire dialect the attempt shares with its client, for declaring the
     /// repair's edit; `None` on a translation lane.
     wire: Option<IngressDialect>,
@@ -242,6 +244,7 @@ impl<'a> FieldRepairPlan<'a> {
             members: Vec::new(),
             committed: Vec::new(),
             applied: false,
+            local: false,
             wire,
             exits: match &reclaim {
                 Some(admission) => Some(admission.exits),
@@ -280,9 +283,15 @@ impl<'a> FieldRepairPlan<'a> {
         self.applied
     }
 
-    /// Whether this plan repaired a field and can settle no verdict on it.
-    pub(in crate::router) const fn repaired_without_settling(&self) -> bool {
-        self.applied && self.reclaim.is_none()
+    /// This plan, on a target whose base URL is local when `local`.
+    pub(super) const fn on_local_target(mut self, local: bool) -> Self {
+        self.local = local;
+        self
+    }
+
+    /// Whether this plan repaired a field on a local target.
+    pub(in crate::router) const fn repaired_local_target(&self) -> bool {
+        self.applied && self.local
     }
 
     /// Whether `rejection` of a repaired retry proves every pending step: its

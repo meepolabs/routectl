@@ -102,6 +102,9 @@ impl ChainSeat {
     }
 
     fn answer(&self, req: &ChatRequest) -> Result<()> {
+        if let Some(slot) = req.routectl_internal.beta_assembly.as_ref() {
+            slot.record(routectl_core::BetaAssembly::new(Vec::new(), Vec::new()));
+        }
         let body = self.body_of(req)?;
         let position = {
             let mut bodies = self.bodies.lock();

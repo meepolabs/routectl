@@ -609,3 +609,106 @@ fn on_success_yields_an_evidence_scope_only_where_response_evidence_may_be_read(
         assert_eq!(scope.is_some(), want_scope, "{name}");
     }
 }
+
+/// A replay strip in the same attempt as a field repair: on a local lane the
+/// success commits no replay negative and frees the slot, on a remote lane it
+/// commits one.
+#[cfg(feature = "openai-responses")]
+#[test]
+fn a_replay_strip_beside_a_local_field_repair_commits_nothing() {
+    use super::super::super::field_repair::provisional;
+    use super::super::super::rejection_parser::RejectionValue;
+
+    const EFFORT_PATH: &str = "output_config.effort.minimal";
+    let local = OPENAI_RESPONSES.replace("https://api.openai.com", "http://localhost:18080");
+    // The rank bit of `low`, the level next to the refused one.
+    let accepts_low = RejectionValue::Levels(1 << 1);
+    for (name, toml_text, field_repair, learns) in [
+        ("local, repaired", local.as_str(), true, false),
+        ("local, no field repair", local.as_str(), false, true),
+        ("remote, repaired", OPENAI_RESPONSES, true, true),
+    ] {
+        // Arrange
+        let router = router(toml_text, ReplayScheme::Mantle);
+        let mut req = request();
+        req.messages = vec![assistant_with_codex_artifact()].into();
+        req.reasoning = Some(routectl_core::ReasoningConfig {
+            effort: Some("minimal".into()),
+            max_tokens: None,
+            exclude: None,
+            enabled: None,
+        });
+        let target = target(&router, &req);
+        let mut learning = AttemptLearning::new(
+            &router,
+            DispatchSurface::Complete,
+            LearnedProbeGuard::inert(),
+        );
+        let mut meta = DispatchMeta::for_alias(NICKNAME);
+        let mut attempt_req = req.clone();
+        learning.admit_carries(
+            &target,
+            &mut attempt_req,
+            &mut meta,
+            FieldSettlementMode::Settling,
+            Instant::now(),
+        );
+        let mut budget = RepairBudget::per_request();
+        let mut reject = |learning: &mut AttemptLearning<'_>, body: &str| {
+            let err = Error::upstream("p1", 400, body);
+            let cf = learning.classify(&err, target.provider_kind);
+            let native = cf.class.clone();
+            let decision = learning.on_rejection(
+                Rejection {
+                    err: &err,
+                    class: &cf,
+                    native_class: &native,
+                    target: &target,
+                    client_req: &req,
+                    site: None,
+                    transcript_rejection: false,
+                    beta_assembly: None,
+                },
+                &mut attempt_req,
+                &mut meta,
+                &mut budget,
+            );
+            assert!(
+                matches!(decision, FailureDecision::Retry { .. }),
+                "{name}: premise: {body} is repaired"
+            );
+        };
+        if field_repair {
+            let _injection = provisional::inject_value(EFFORT_PATH, accepts_low);
+            reject(&mut learning, r#"{"error":{"message":"refused"}}"#);
+        }
+        reject(&mut learning, REPLAY_REJECT_BODY);
+
+        // Act
+        let scope = learning.on_success(
+            &UntranslatedCapabilities::default(),
+            &target,
+            &req,
+            &attempt_req,
+            &mut HashSet::new(),
+            &mut meta,
+        );
+
+        // Assert
+        assert_eq!(
+            meta.field_repairs.len(),
+            usize::from(field_repair),
+            "{name}"
+        );
+        assert_eq!(meta.replay_degradations.len(), 1, "{name}: one strip");
+        assert!(meta.replay_degradations[0].repair_succeeded, "{name}");
+        assert_eq!(meta.replay_degradations[0].learned, learns, "{name}");
+        assert_eq!(scope.is_some(), learns, "{name}");
+        assert_eq!(!meta.learned_capabilities.is_empty(), learns, "{name}");
+        assert_eq!(
+            !router.learned_capability_snapshot().is_empty(),
+            learns,
+            "{name}"
+        );
+    }
+}

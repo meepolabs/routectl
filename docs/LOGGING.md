@@ -579,8 +579,12 @@ value:
 | `member_path` | Member repairs only: the path of the member the client carried and the repair removed, with array indexes left out, sanitized because its segments are names the client chose. It is a key name, never a value. On such a line `field_path` is the fixed token `carried_member` and `action` is `field_drop_repair`. The member repair runs with `[capability] enabled = false` too, so the field can appear on that line with learning off (`learned=false`) |
 
 A repair on a server on this machine (a loopback `base_url`) reads the same
-except that `learned` is always `false`, whatever the `action`: nothing is
-learned from such a server, and the next request is repaired again.
+except that `learned` is always `false`, whatever the `action`: the refusal
+is not learned, and the next request is repaired again. Nor does such a
+request, once repaired, teach any other capability or settle a re-probe,
+however it ends. Its usage row, token counts and effect on the breaker are
+those of any request. A request that needed no repair can still teach, for
+example when the server refuses a capability by name.
 
 The three effort fields are rank tokens, never text read out of the
 rejection. A repair that is neither an effort rewrite nor a member repair

@@ -698,12 +698,27 @@ impl<'a> AttemptLearning<'a> {
         true
     }
 
+    /// Whether a field was repaired on this local target. The request then
+    /// got its answer only through that repair, so nothing it ends in teaches
+    /// and no re-probe it holds settles; the breaker still counts it.
+    fn repaired_locally(&self) -> bool {
+        self.field_plan
+            .as_ref()
+            .is_some_and(FieldRepairPlan::repaired_local_target)
+    }
+
+    /// Whether a success of this attempt is no evidence for any learner.
+    fn success_teaches_nothing(&self) -> bool {
+        self.count_surface || self.repaired_locally()
+    }
+
     /// The generic learned-capability observation for a rejection that took
     /// no repair, settling this target's re-probes against it. Applies only
     /// the capability proposal [`Self::on_rejection`] held; it resolves
     /// nothing itself. A rejection laid to the transcript learns nothing and
     /// counts only as one the field parser did not localize; on the count
-    /// surface no rejection learns, and one only counts when unlocalized.
+    /// surface no rejection learns, and one only counts when unlocalized. A
+    /// capability named after a repair on a local target counts the same way.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn observe_generic(
         &mut self,
@@ -720,7 +735,7 @@ impl<'a> AttemptLearning<'a> {
                 .observe_transcript_rejection(err, target, dedupe);
             return;
         }
-        if self.count_surface {
+        if self.count_surface || (self.repaired_locally() && self.pending_capability.is_some()) {
             self.pending_capability = None;
             self.router
                 .observe_unlocalized_field_rejection(err, cf, target, dedupe);
@@ -782,9 +797,13 @@ impl<'a> AttemptLearning<'a> {
     /// body that succeeded, whose effort level the field settlement reads and
     /// whose requested capabilities the response evidence is read against.
     ///
+    /// After a repair on a local target the held re-probes are let go and
+    /// nothing is learned or cleared; only the repair records settle.
+    ///
     /// Returns the scope the attempt's response evidence is read against, or
     /// `None` when none may be read: on the count surface (a token count
-    /// carries no response to read), and wherever
+    /// carries no response to read), after a repair on a local target, and
+    /// wherever
     /// [`Router::evidence_scope`] refuses.
     #[must_use]
     pub(super) fn on_success(
@@ -796,12 +815,16 @@ impl<'a> AttemptLearning<'a> {
         dedupe: &mut HashSet<LearnDedupeKey>,
         meta: &mut DispatchMeta,
     ) -> Option<EvidenceScope> {
-        let repaired = if self.count_surface {
+        let teaches_nothing = self.success_teaches_nothing();
+        if self.repaired_locally() {
+            self.learned_probe_guard = LearnedProbeGuard::inert();
+        }
+        let repaired = if teaches_nothing {
             &[][..]
         } else {
             self.repaired_betas.as_slice()
         };
-        if self.tool_changes_repaired && !self.count_surface {
+        if self.tool_changes_repaired && !teaches_nothing {
             self.router.learn_repaired_tool_changes(
                 target,
                 req,
@@ -809,16 +832,6 @@ impl<'a> AttemptLearning<'a> {
                 meta,
                 &mut self.learned_probe_guard,
             );
-        }
-        // A re-probe settled as a success here would clear the verdict of a
-        // field the served body left out; a settling plan writes its own
-        // verdict after that clear, this one cannot.
-        if self
-            .field_plan
-            .as_ref()
-            .is_some_and(FieldRepairPlan::repaired_without_settling)
-        {
-            self.learned_probe_guard.release_fields();
         }
         self.router.settle_attempt_success(
             repaired,
@@ -838,7 +851,7 @@ impl<'a> AttemptLearning<'a> {
         if self.canary_enabled {
             self.settle_canary_success(req, meta);
         }
-        if self.count_surface {
+        if teaches_nothing {
             return None;
         }
         self.router

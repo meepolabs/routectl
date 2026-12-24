@@ -707,21 +707,6 @@ impl LearnedProbeGuard {
         taken
     }
 
-    /// Let go of every held envelope-field re-probe as a transient: each slot
-    /// is freed and its entry left as it was, so a later request re-probes.
-    pub(super) fn release_fields(&mut self) {
-        let Some(registry) = self.registry.clone() else {
-            return;
-        };
-        let (fields, kept) = std::mem::take(&mut self.probes)
-            .into_iter()
-            .partition(|probe| {
-                crate::field_capability::capability_key_is_field_verdict(&probe.feature)
-            });
-        self.probes = kept;
-        drop(Self::armed(registry, fields, self.surface));
-    }
-
     /// Let go of the held admission for `feature` after a served attempt whose
     /// caller already cleared the entry itself, or found none. Changes nothing
     /// in the registry: the claim went with the entry.

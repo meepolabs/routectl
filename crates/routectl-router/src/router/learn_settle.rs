@@ -23,12 +23,13 @@ impl AttemptLearning<'_> {
     /// A token count settles by drop: dropping the plan releases its slots
     /// and leaves any resident entry as it was. A count success is not the
     /// optimistic probe the two-phase learn settles, so committing or
-    /// clearing off it would persist a conclusion nothing tested.
+    /// clearing off it would persist a conclusion nothing tested. A success
+    /// after a repair on a local target settles the same way.
     pub(super) fn settle_replay_success(&mut self, req: &ChatRequest, meta: &mut DispatchMeta) {
         let Some(plan) = self.replay_plan.take() else {
             return;
         };
-        if self.count_surface {
+        if self.success_teaches_nothing() {
             drop(plan);
             if let Some(repair) = self.replay_repair {
                 settle_replay_repair(meta, repair, false);

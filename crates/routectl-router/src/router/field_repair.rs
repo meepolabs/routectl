@@ -15,7 +15,8 @@
 //! attempt alone and recorded as a lossy repair, because a learned drop
 //! would strip every valid value of that field from every later request on
 //! the lane. On a target whose base URL names a local destination every repair
-//! is of that kind: it serves the attempt and teaches nothing.
+//! is of that kind, and nothing else is learned from a request once it was
+//! repaired there.
 //!
 //! # Why the table is closed, and what "closed" buys
 //!
@@ -1568,8 +1569,8 @@ pub(super) struct AttributableLane<'a> {
 }
 
 impl AttributableLane<'_> {
-    /// Whether this lane's base URL names a local destination, whose
-    /// rejections teach nothing.
+    /// Whether this lane's base URL names a local destination, where no field
+    /// verdict is learned.
     fn is_local(&self) -> bool {
         crate::field_verdict::loopback_target_suppresses_minting(&self.base_url)
     }
@@ -2069,7 +2070,8 @@ impl Router {
         // Decided before any admission is asked for: a guardless plan cannot
         // hold a slot, so a local target neither learns nor keeps a sibling
         // request from repairing.
-        let mode = if lane.is_local() {
+        let local = lane.is_local();
+        let mode = if local {
             FieldSettlementMode::NonSettling
         } else {
             mode
@@ -2137,11 +2139,9 @@ impl Router {
             }
             _ => None,
         };
-        Some(FieldRepairPlan::admitted(
-            candidates,
-            fidelity_dialect(target, attempt_req),
-            reclaim,
-        ))
+        let plan =
+            FieldRepairPlan::admitted(candidates, fidelity_dialect(target, attempt_req), reclaim);
+        Some(plan.on_local_target(local))
     }
 
     /// What the rejection `err`, natively classified as `native_class`,

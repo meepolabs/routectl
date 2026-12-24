@@ -2007,23 +2007,31 @@ async fn the_calibration_estimate_is_restamped_from_the_repaired_body() {
     // uncorrected stamp then describes bytes that were never sent -- which
     // biases the correction factor the window gate depends on.
     let _injection = provisional::inject(REJECTED_PATH);
-    let (router, seen) = single_seat(ALIAS, Answer::ServeRepaired);
+    for (name, (router, seen)) in [
+        ("remote", single_seat(ALIAS, Answer::ServeRepaired)),
+        ("loopback", loopback_seat(Answer::ServeRepaired)),
+    ] {
+        let dispatched = router
+            .complete_with_options(req_on(ALIAS), RouterOptions::new())
+            .await;
 
-    let dispatched = router
-        .complete_with_options(req_on(ALIAS), RouterOptions::new())
-        .await;
-
-    assert!(dispatched.result.is_ok(), "premise: the repair served");
-    let stamped = dispatched
-        .meta
-        .calib_estimated_tokens
-        .expect("every dispatched attempt stamps an estimate");
-    let repaired = crate::token_estimate::estimate_total_tokens(&seen.attempt(1));
-    assert_eq!(
-        stamped, repaired,
-        "the stamped estimate must describe the REPAIRED payload -- the one the upstream will \
-         price -- not the pre-repair request",
-    );
+        assert!(
+            dispatched.result.is_ok(),
+            "{name}: premise: the repair served"
+        );
+        let stamped = dispatched
+            .meta
+            .calib_estimated_tokens
+            .expect("every dispatched attempt stamps an estimate");
+        let estimate_of = |idx| crate::token_estimate::estimate_total_tokens(&seen.attempt(idx));
+        assert_ne!(estimate_of(0), estimate_of(1), "{name}: premise");
+        assert_eq!(
+            stamped,
+            estimate_of(1),
+            "{name}: the stamped estimate must describe the REPAIRED payload -- the one the \
+             upstream will price -- not the pre-repair request",
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
