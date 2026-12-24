@@ -9,6 +9,7 @@ use routectl_core::{
 };
 use serde_json::{Value, json};
 
+use super::carriage::MAX_REMEMBERED_WHOLES;
 use super::{MAX_OUTPUT_BLOCKS, ResponsesStreamState};
 use crate::openai_responses::AuthKind;
 
@@ -403,4 +404,30 @@ fn refusal_parts_past_the_cap_are_left_out_counted_and_logged_once() {
             );
         }
     }
+}
+
+/// However many texts contradict each other on one part, each is emitted. The
+/// part remembers a bounded number of them, so a copy of a later one may be
+/// emitted again and is never lost.
+#[test]
+fn every_contradicting_text_is_emitted_and_the_first_ones_are_remembered() {
+    // Arrange
+    let done = |at: usize| {
+        json!({"type": "response.refusal.done", "output_index": 0,
+               "content_index": 0, "refusal": format!("no {at}.")})
+    };
+    let mut state = state(RequestProvenance::ResponsesIngress);
+    let distinct = 2 * MAX_REMEMBERED_WHOLES;
+    let mut events = vec![message_added("msg_1")];
+    events.extend((0..distinct).chain(0..distinct).map(done));
+
+    // Act
+    let chunks = drive(&mut state, &events);
+
+    // Assert
+    let expected: Vec<_> = (0..distinct)
+        .chain(MAX_REMEMBERED_WHOLES..distinct)
+        .map(|at| format!("no {at}."))
+        .collect();
+    assert_eq!(refusal_deltas(&chunks), expected);
 }

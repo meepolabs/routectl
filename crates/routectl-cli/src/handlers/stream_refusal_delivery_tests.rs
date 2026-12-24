@@ -459,8 +459,8 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
                 ],
                 full.clone(),
             ),
-            full.clone(),
-            vec!["no way"],
+            json!([message(json!([refusal("no wayway")]))]),
+            vec!["no way", "way"],
         ),
         (
             "refusal then text",
@@ -509,8 +509,8 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
                 .concat(),
                 json!([message(json!([refusal("never")]))]),
             ),
-            full.clone(),
-            vec!["no ", "way"],
+            json!([message(json!([refusal("no waynever")]))]),
+            vec!["no ", "way", "never"],
         ),
         (
             "done event after the item closed",
@@ -584,10 +584,7 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
                 ],
                 json!([]),
             ),
-            json!([
-                message(json!([refusal("no ")])),
-                unnamed_message(json!([refusal("way")]))
-            ]),
+            full.clone(),
             vec!["no ", "way"],
         ),
         (
@@ -924,6 +921,15 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
             vec!["no way"],
         ),
     ];
+    assert_delivered(rows).await;
+}
+
+/// Check what a Responses client gets for each row of `(name, wire, the
+/// finished items the client is owed, refusal deltas)`, live and in the
+/// completed body.
+async fn assert_delivered(
+    rows: impl IntoIterator<Item = (&'static str, String, Value, Vec<&'static str>)>,
+) {
     let mut failures = Vec::new();
     for (name, wire, want, deltas) in rows {
         // Act
@@ -974,6 +980,492 @@ async fn a_refusal_is_delivered_once_however_the_upstream_spreads_it() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Refusal text that disagrees with what its part already said is shown after
+/// it. A whole text the part has shown before is not shown again.
+#[tokio::test]
+async fn contradicting_refusal_text_is_shown_and_an_exact_repeat_is_not() {
+    let part = |text: &str| json!([refusal(text)]);
+    let one = |text: &str| json!([message(part(text))]);
+    let unnamed = |event: Value| without(event, &["output_index", "item_id"]);
+    let rows = [
+        (
+            "done contradicts a delta, nothing after it",
+            wire(
+                vec![
+                    item_added(),
+                    delta("refusal", 0, "no "),
+                    refusal_done(0, "never"),
+                ],
+                json!([]),
+            ),
+            one("no never"),
+            vec!["no ", "never"],
+        ),
+        (
+            "two done events, nothing after them",
+            wire(
+                vec![
+                    item_added(),
+                    refusal_done(0, "first"),
+                    refusal_done(0, "second"),
+                ],
+                json!([]),
+            ),
+            one("firstsecond"),
+            vec!["first", "second"],
+        ),
+        (
+            "delta after the done, nothing after it",
+            wire(
+                vec![
+                    item_added(),
+                    refusal_done(0, "no"),
+                    delta("refusal", 0, " more"),
+                ],
+                json!([]),
+            ),
+            one("no more"),
+            vec!["no", " more"],
+        ),
+        (
+            "done contradicts a delta, item and body repeat the done",
+            wire(
+                vec![
+                    item_added(),
+                    delta("refusal", 0, "no "),
+                    refusal_done(0, "never"),
+                    item_done(part("never")),
+                ],
+                one("never"),
+            ),
+            one("no never"),
+            vec!["no ", "never"],
+        ),
+        (
+            "two done events, item repeats the first and body the second",
+            wire(
+                vec![
+                    item_added(),
+                    refusal_done(0, "first"),
+                    refusal_done(0, "second"),
+                    item_done(part("first")),
+                ],
+                one("second"),
+            ),
+            one("firstsecond"),
+            vec!["first", "second"],
+        ),
+        (
+            "delta after the done, item repeats the done and body all of it",
+            wire(
+                vec![
+                    item_added(),
+                    refusal_done(0, "no"),
+                    delta("refusal", 0, " more"),
+                    item_done(part("no")),
+                ],
+                one("no more"),
+            ),
+            one("no more"),
+            vec!["no", " more"],
+        ),
+        (
+            "delta after a second done, item repeats the two",
+            wire(
+                vec![
+                    item_added(),
+                    refusal_done(0, "first"),
+                    refusal_done(0, "second"),
+                    delta("refusal", 0, " more"),
+                    item_done(part("second more")),
+                ],
+                one("firstsecond more"),
+            ),
+            one("firstsecond more"),
+            vec!["first", "second", " more"],
+        ),
+        (
+            "body alone contradicts, non-ASCII",
+            wire(
+                vec![item_added(), delta("refusal", 0, "d\u{e9}sol\u{e9}")],
+                one("d\u{e8}s"),
+            ),
+            one("d\u{e9}sol\u{e9}d\u{e8}s"),
+            vec!["d\u{e9}sol\u{e9}", "d\u{e8}s"],
+        ),
+        (
+            "two done events of no open item, body repeats the first",
+            wire(
+                vec![refusal_done(0, "first"), refusal_done(0, "second")],
+                one("first"),
+            ),
+            json!([unnamed_message(part("firstsecond"))]),
+            vec!["first", "second"],
+        ),
+        (
+            "no open item, item repeats it, more follows, body repeats the item",
+            wire(
+                vec![
+                    unnamed(delta("refusal", 0, "no")),
+                    item_added(),
+                    item_done(part("no")),
+                    unnamed(delta("refusal", 0, " more")),
+                ],
+                one("no"),
+            ),
+            json!([unnamed_message(part("no more"))]),
+            vec!["no", " more"],
+        ),
+        (
+            "no open item, item repeats it, body goes on with more",
+            wire(
+                vec![
+                    unnamed(delta("refusal", 0, "no")),
+                    item_added(),
+                    item_done(part("no")),
+                ],
+                one("no way"),
+            ),
+            json!([unnamed_message(part("no")), message(part("no way"))]),
+            vec!["no", "no way"],
+        ),
+        (
+            "no open item, item repeats it and then contradicts it",
+            wire(
+                vec![
+                    unnamed(delta("refusal", 0, "no")),
+                    item_added(),
+                    refusal_done(0, "no"),
+                    item_done(part("never")),
+                ],
+                one("never"),
+            ),
+            json!([unnamed_message(part("no")), message(part("never"))]),
+            vec!["no", "never"],
+        ),
+    ];
+    assert_delivered(rows).await;
+}
+
+/// An event or a body message speaks for the message its id and index name.
+/// Text whose message is not clear is shown, even when it equals text another
+/// message has shown; a repeat that names its message is not.
+#[tokio::test]
+async fn refusal_text_is_a_repeat_only_of_the_message_it_names() {
+    let part = |text: &str| json!([refusal(text)]);
+    let named = |id: &str, text: &str| with(message(part(text)), "id", json!(id));
+    let at = |index: u32, id: &str, mut event: Value| {
+        event["output_index"] = json!(index);
+        let holder = if event.get("item").is_some() {
+            &mut event["item"]["id"]
+        } else {
+            &mut event["item_id"]
+        };
+        *holder = json!(id);
+        event
+    };
+    let empty = |index: u32, id: &str| {
+        [
+            at(index, id, item_added()),
+            at(index, id, item_done(json!([]))),
+        ]
+    };
+    let shown = |index: u32, id: &str, text: &str| {
+        [
+            at(index, id, item_added()),
+            at(index, id, refusal_done(0, text)),
+            at(index, id, item_done(part(text))),
+        ]
+    };
+    let first = shown(0, "msg_1", "no").to_vec();
+    // `first`, then a message that ends without text.
+    let then_empty = |index: u32, id: &str| [first.clone(), empty(index, id).to_vec()].concat();
+    let and = |mut events: Vec<Value>, last: Value| {
+        events.push(last);
+        events
+    };
+    let unattached = |event: Value| without(event, &["output_index", "item_id"]);
+    let one = json!([named("msg_1", "no")]);
+    let rows = [
+        (
+            "text of no message, then a message whose text starts with it",
+            wire(
+                vec![
+                    unattached(delta("refusal", 0, "no")),
+                    item_added(),
+                    refusal_done(0, "no way"),
+                ],
+                json!([]),
+            ),
+            json!([unnamed_message(part("no")), named("msg_1", "no way")]),
+            vec!["no", "no way"],
+        ),
+        (
+            "same text from an item that never opened",
+            wire(
+                and(first.clone(), at(99, "msg_99", refusal_done(0, "no"))),
+                json!([]),
+            ),
+            json!([named("msg_1", "no"), unnamed_message(part("no"))]),
+            vec!["no", "no"],
+        ),
+        (
+            "same text from an item that never opened, at a closed one's index",
+            wire(
+                and(first.clone(), at(0, "msg_2", refusal_done(0, "no"))),
+                json!([]),
+            ),
+            json!([named("msg_1", "no"), unnamed_message(part("no"))]),
+            vec!["no", "no"],
+        ),
+        (
+            "late repeat by id only",
+            wire(
+                and(
+                    first.clone(),
+                    without(refusal_done(0, "no"), &["output_index"]),
+                ),
+                json!([]),
+            ),
+            one.clone(),
+            vec!["no"],
+        ),
+        (
+            "late repeat by id at a reused index",
+            wire(
+                and(then_empty(0, "msg_2"), refusal_done(0, "no")),
+                json!([]),
+            ),
+            one.clone(),
+            vec!["no"],
+        ),
+        (
+            "same text, id and index naming two messages",
+            wire(
+                and(
+                    and(first.clone(), at(1, "msg_2", item_added())),
+                    at(1, "msg_1", refusal_done(0, "no")),
+                ),
+                json!([]),
+            ),
+            json!([named("msg_1", "no"), unnamed_message(part("no"))]),
+            vec!["no", "no"],
+        ),
+        (
+            "late repeat by index only",
+            wire(
+                and(first.clone(), without(refusal_done(0, "no"), &["item_id"])),
+                json!([]),
+            ),
+            one,
+            vec!["no"],
+        ),
+        (
+            "same text at a reused index, no id",
+            wire(
+                and(
+                    then_empty(0, "msg_2"),
+                    without(refusal_done(0, "no"), &["item_id"]),
+                ),
+                json!([]),
+            ),
+            json!([named("msg_1", "no"), unnamed_message(part("no"))]),
+            vec!["no", "no"],
+        ),
+        (
+            "same text from two items that never opened, at one index",
+            wire(
+                vec![
+                    refusal_done(0, "no"),
+                    at(0, "msg_2", refusal_done(0, "no")),
+                    without(refusal_done(0, "no"), &["output_index"]),
+                ],
+                json!([]),
+            ),
+            json!([unnamed_message(json!([refusal("no"), refusal("no")]))]),
+            vec!["no", "no"],
+        ),
+        (
+            "deltas with no id, then done with one, of an item that never opened",
+            wire(
+                vec![
+                    without(delta("refusal", 0, "no "), &["item_id"]),
+                    refusal_done(0, "no way"),
+                    without(delta("refusal", 0, " at all"), &["item_id"]),
+                ],
+                json!([]),
+            ),
+            json!([unnamed_message(part("no way at all"))]),
+            vec!["no ", "way", " at all"],
+        ),
+        (
+            "older message's text at a reused index",
+            wire(
+                [
+                    empty(0, "msg_1").to_vec(),
+                    shown(0, "msg_2", "second").to_vec(),
+                    vec![refusal_done(0, "first")],
+                ]
+                .concat(),
+                json!([]),
+            ),
+            json!([named("msg_2", "second"), named("msg_1", "first")]),
+            vec!["second", "first"],
+        ),
+        (
+            "two messages share an id, the index tells them apart",
+            wire(
+                and(
+                    then_empty(1, "msg_1"),
+                    at(1, "msg_1", refusal_done(0, "no")),
+                ),
+                json!([]),
+            ),
+            json!([named("msg_1", "no"), named("msg_1", "no")]),
+            vec!["no", "no"],
+        ),
+        (
+            "two messages share an id, no index",
+            wire(
+                and(
+                    then_empty(1, "msg_1"),
+                    without(refusal_done(0, "no"), &["output_index"]),
+                ),
+                json!([]),
+            ),
+            json!([named("msg_1", "no"), unnamed_message(part("no"))]),
+            vec!["no", "no"],
+        ),
+        (
+            "body leaves out one of two messages sharing an id",
+            wire(then_empty(1, "msg_1"), json!([named("msg_1", "second")])),
+            json!([named("msg_1", "no"), named("msg_1", "second")]),
+            vec!["no", "second"],
+        ),
+        (
+            "body leaves out one of two messages sharing an id, same text",
+            wire(then_empty(1, "msg_1"), json!([named("msg_1", "no")])),
+            json!([named("msg_1", "no"), named("msg_1", "no")]),
+            vec!["no", "no"],
+        ),
+        (
+            "body leaves out a message and gives no id",
+            wire(
+                then_empty(1, "msg_2"),
+                json!([unnamed_message(part("second"))]),
+            ),
+            json!([named("msg_1", "no"), unnamed_message(part("second"))]),
+            vec!["no", "second"],
+        ),
+        (
+            "body leaves out a message and gives no id, same text",
+            wire(then_empty(1, "msg_2"), json!([unnamed_message(part("no"))])),
+            json!([named("msg_1", "no"), unnamed_message(part("no"))]),
+            vec!["no", "no"],
+        ),
+        (
+            "body has an unknown id beside a known one",
+            wire(
+                then_empty(1, "msg_2"),
+                json!([
+                    named("msg_unknown", "second"),
+                    with(message(json!([])), "id", json!("msg_2"))
+                ]),
+            ),
+            json!([named("msg_1", "no"), named("msg_unknown", "second")]),
+            vec!["no", "second"],
+        ),
+        (
+            "body has an unknown id beside a known one, same text",
+            wire(
+                then_empty(1, "msg_2"),
+                json!([
+                    named("msg_unknown", "no"),
+                    with(message(json!([])), "id", json!("msg_2"))
+                ]),
+            ),
+            json!([named("msg_1", "no"), named("msg_unknown", "no")]),
+            vec!["no", "no"],
+        ),
+        (
+            "body gives every message a new id, places tell them apart",
+            wire(
+                [first.clone(), shown(1, "msg_2", "nope").to_vec()].concat(),
+                json!([named("msg_a", "no"), named("msg_b", "nope")]),
+            ),
+            json!([named("msg_1", "no"), named("msg_2", "nope")]),
+            vec!["no", "nope"],
+        ),
+        (
+            "body gives an id to a message that opened without one",
+            wire(
+                [
+                    vec![
+                        with(item_added(), "item", unnamed_message(json!([]))),
+                        without(refusal_done(0, "no"), &["item_id"]),
+                    ],
+                    shown(1, "msg_2", "nope").to_vec(),
+                ]
+                .concat(),
+                json!([named("msg_1", "no"), named("msg_2", "nope")]),
+            ),
+            json!([unnamed_message(part("no")), named("msg_2", "nope")]),
+            vec!["no", "nope"],
+        ),
+        (
+            "body leaves out one id, places tell the messages apart",
+            wire(
+                [first, shown(1, "msg_2", "nope").to_vec()].concat(),
+                json!([unnamed_message(part("no")), named("msg_2", "nope")]),
+            ),
+            json!([named("msg_1", "no"), named("msg_2", "nope")]),
+            vec!["no", "nope"],
+        ),
+    ];
+    assert_delivered(rows).await;
+}
+
+/// Refusal text of no message that resumes after another message's text is
+/// shown on both sides of it.
+#[tokio::test]
+async fn unattached_refusal_text_split_by_another_message_is_all_shown() {
+    // Arrange
+    let unattached = |event: Value| without(event, &["output_index", "item_id"]);
+    let wire = wire(
+        vec![
+            unattached(delta("refusal", 0, "no ")),
+            item_added(),
+            delta("output_text", 0, "middle"),
+            unattached(delta("refusal", 0, "way")),
+        ],
+        json!([]),
+    );
+
+    // Act
+    let out = Box::pin(exchange(Client::Responses, true, wire)).await;
+
+    // Assert
+    let events = responses_events(&out.body);
+    let finished: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "response.output_item.done")
+        .map(|event| event["item"].clone())
+        .collect();
+    let part = |text: &str| json!([refusal(text)]);
+    assert_eq!(
+        finished,
+        [
+            unnamed_message(part("no ")),
+            message(json!([output_text("middle")])),
+            unnamed_message(part("way")),
+        ]
+    );
+    let texts = completed_output(&events).to_string();
+    for text in ["no ", "way", "middle"] {
+        assert_eq!(texts.matches(text).count(), 1, "{text}: {texts}");
+    }
 }
 
 // --- which target answers ----------------------------------------------------
@@ -1137,6 +1629,42 @@ async fn a_refusal_is_the_answer_and_an_empty_stream_still_falls_back() {
         (
             "an empty refusal delta alone",
             wire(vec![item_added(), delta("refusal", 0, "")], json!([])),
+            fell_back(),
+            failed(),
+        ),
+        (
+            "an empty refusal done event alone",
+            wire(vec![item_added(), refusal_done(0, "")], json!([])),
+            fell_back(),
+            failed(),
+        ),
+        (
+            "a refusal done event whose text is null",
+            wire(
+                vec![
+                    item_added(),
+                    with(refusal_done(0, ""), "refusal", json!(null)),
+                ],
+                json!([]),
+            ),
+            fell_back(),
+            failed(),
+        ),
+        (
+            "a refusal done event whose text is an object",
+            wire(
+                vec![
+                    item_added(),
+                    with(refusal_done(0, ""), "refusal", json!({"text": "no way"})),
+                ],
+                json!([]),
+            ),
+            fell_back(),
+            failed(),
+        ),
+        (
+            "an empty refusal done event naming no open item",
+            wire(vec![refusal_done(0, "")], json!([])),
             fell_back(),
             failed(),
         ),

@@ -306,8 +306,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   the final body when it followed text. A refusal the upstream sends only in its final body is delivered too,
   where one with no other content used to count as an empty stream and fall back or fail. Refusal text that
   names no open message is delivered as a message of its own with no `id`; an exact repeat of it is normally left
-  out. When a provider's refusal events contradict each other, some of the text can be left out. A reply carries
-  at most 4096 refusal parts; later ones are left out, with one `warn` log line.
+  out. When a provider's refusal events contradict each other, all of the text is shown, in the order it came. A
+  reply carries at most 4096 refusal parts; later ones are left out, with one `warn` log line.
 - **A stored login that cannot be refreshed is set aside when the upstream names it invalid.** If the credentials
   file holds a newer login, the request is retried once with it. Otherwise the account reads `account_parked` and
   the request falls back, or the client gets the upstream's own 401 when there is no fallback. A token count gets
