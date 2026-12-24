@@ -267,6 +267,45 @@ async fn a_stream_repaired_retry_that_succeeds_learns_the_negative() {
 }
 
 #[tokio::test]
+async fn a_refused_recheck_of_the_blocks_reports_one_refused_recheck() {
+    // Arrange
+    let provider = ToolChangeProvider::new(Call::RefuseBlocks);
+    let router = router_with(BEDROCK_P1, provider.clone());
+    let send = || router.complete_with_options(request(true), RouterOptions::default());
+    assert_eq!(send().await.meta.learned_capabilities.len(), 1, "premise");
+    assert!(router.learned_capabilities.expire_keyed(
+        LANE,
+        TOOL_CHANGES,
+        "bedrock",
+        Instant::now()
+    ));
+
+    // Act
+    let rechecked = send().await;
+
+    // Assert
+    assert_eq!(
+        provider.carried(),
+        vec![true, false, true, false],
+        "premise: the lapsed negative was rechecked with the blocks",
+    );
+    let events: Vec<_> = rechecked
+        .meta
+        .learned_capabilities
+        .iter()
+        .map(|e| (e.capability_key.as_str(), e.evidence_class, e.observations))
+        .collect();
+    assert_eq!(
+        events,
+        [(
+            TOOL_CHANGES,
+            Some(routectl_core::capability::RECHECK_REFUSED),
+            2
+        )],
+    );
+}
+
+#[tokio::test]
 async fn a_later_request_on_the_lane_is_stripped_before_dispatch() {
     let provider = ToolChangeProvider::new(Call::RefuseBlocks);
     let router = router_with(BEDROCK_P1, provider.clone());

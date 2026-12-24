@@ -1490,3 +1490,78 @@ fn a_verified_field_row_is_refused_and_not_counted() {
         );
     }
 }
+
+/// A refused re-probe's row backs off only an acting negative with routing
+/// authority. Over anything else it is the ordinary refusal it would be without
+/// its class, and the entry it leaves keeps no class to restate.
+#[test]
+fn a_refused_recheck_row_backs_off_only_an_acting_restriction() {
+    const KEY: &str = "structured_output";
+    let decay = Duration::from_hours(1);
+    let base = Instant::now();
+    let later = base + Duration::from_mins(61);
+    let suspect = |rowid| {
+        row(
+            rowid,
+            base,
+            "suspect",
+            Some("f3"),
+            "live",
+            Some("inferred"),
+            Some("schema_mismatch"),
+            KEY,
+        )
+    };
+    let verified = row(
+        2,
+        base,
+        "verified",
+        Some("f3"),
+        "live",
+        Some("self-identifying"),
+        Some("schema_parse"),
+        KEY,
+    );
+    let mut inferred = broken(2, base, KEY);
+    inferred.tier = Some("inferred".to_string());
+    // (name, rows before, whether the refused row backs off)
+    let cases = [
+        ("acting restriction", vec![broken(2, base, KEY)], true),
+        ("nothing resident", vec![], false),
+        ("pending refusal", vec![inferred], false),
+        ("pending suspicion", vec![suspect(2)], false),
+        ("advisory suspicion", vec![suspect(2), suspect(3)], false),
+        ("verified", vec![verified], false),
+    ];
+    for (name, before, backs_off) in cases {
+        let replay = |class: Option<&str>| {
+            let mut last = broken(9, later, KEY);
+            last.evidence_class = class.map(str::to_string);
+            let reg = registry();
+            let summary = rebuild_capabilities_into(
+                &FakeReader {
+                    tombstone: Some(ReplayTombstone::new(1, CV, OV)),
+                    rows: before.iter().cloned().chain([last]).collect(),
+                },
+                &reg,
+                &providers(),
+            );
+            (summary, reg.snapshot().pop().expect("resident"))
+        };
+
+        // Act
+        let (tally, refused) = replay(Some(RECHECK_REFUSED));
+        let (plain_tally, plain) = replay(None);
+
+        // Assert
+        assert_eq!(tally, plain_tally, "{name}: counted as a refusal");
+        assert_eq!(refused.observations, plain.observations, "{name}");
+        assert_eq!(refused.evidence_class, None, "{name}: no class kept");
+        assert_eq!(plain.expires_at, later + decay, "{name}: premise");
+        if backs_off {
+            assert!(refused.expires_at > later + decay * 3 / 2, "{name}");
+        } else {
+            assert_eq!(refused, plain, "{name}: an ordinary refusal");
+        }
+    }
+}

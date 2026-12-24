@@ -291,6 +291,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A restart keeps the result of a capability recheck.** When a learned restriction expires, one request tests it
+  again. If the provider refused again, routectl waits longer before the next test, but a restart used to forget
+  that and test too early. If the test passed and the reply also proved the feature works, a restart used to
+  forget the proof. Both now survive a restart, as does a refused free token-count recheck. If the usage database
+  could not record the result, the restriction still returns and is only tested again sooner. For Rust users,
+  `routectl_router::router::CapabilityLearnEvent` gains `evidence_class`, `ProbeClearAcknowledgement` gains
+  `admit_refusal` with a default that writes nothing, and `routectl_core` gains `RECHECK_REFUSED`.
 - **A restriction on web search no longer skips a provider that is never sent the search tool.** Codex offers
   OpenAI's hosted web search on every request, and most providers are sent the request without it. A learned
   refusal or `unsupported = ["web_search"]` still moved such a provider to the end of the chain or refused the

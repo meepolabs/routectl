@@ -23,7 +23,7 @@ use super::{
     RegistryKey,
 };
 use crate::field_verdict::FieldVerdictKey;
-use routectl_core::capability::EvidenceSource;
+use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier};
 
 /// Lifetimes start at one and only grow, so zero is never current.
 const CLOSED_LIFETIME: u64 = 0;
@@ -108,6 +108,20 @@ impl LearnEvidence for ReportingNegative<'_> {
             .is_some_and(|entry| entry.verdict == EntryVerdict::Negative);
         (outcome, negative)
     }
+}
+
+/// The resident negative a refused re-probe backed off, read under the guard
+/// that updated it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefusedNegative {
+    /// The attribution tier the negative was learned at.
+    pub tier: SignalTier,
+    /// The detection phase that attributed it.
+    pub phase: FailurePhase,
+    /// Where its evidence came from.
+    pub source: EvidenceSource,
+    /// Its observation count after the refusal.
+    pub observations: u32,
 }
 
 /// Refused: the stamp's learning lifetime was closed by a successful
@@ -323,7 +337,59 @@ impl LearnedCapabilityRegistry {
         outcome: ProbeOutcome,
         now: Instant,
     ) -> Result<GenerationOutcome<()>, LearningClosed> {
-        let key = Self::make_key(state_key, feature_key_raw, provider_kind);
+        self.settle_probe_admitted(
+            admission,
+            claim,
+            Self::make_key(state_key, feature_key_raw, provider_kind),
+            outcome,
+            now,
+            |_| (),
+        )
+    }
+
+    /// [`Self::record_probe_outcome_admitted`] for a
+    /// [`ProbeOutcome::SameCapabilityRejection`], also reporting the negative
+    /// it backed off. `None` when no negative with routing authority was
+    /// updated: the entry is gone, or no longer such a negative.
+    pub(crate) fn refuse_probe_admitted(
+        &self,
+        admission: LearningAdmission,
+        claim: ProbeClaimId,
+        state_key: &str,
+        feature_key_raw: &str,
+        provider_kind: &str,
+        now: Instant,
+    ) -> Result<GenerationOutcome<Option<RefusedNegative>>, LearningClosed> {
+        self.settle_probe_admitted(
+            admission,
+            claim,
+            Self::make_key(state_key, feature_key_raw, provider_kind),
+            ProbeOutcome::SameCapabilityRejection,
+            now,
+            |entry| {
+                entry
+                    .filter(|entry| entry.restricts_routing())
+                    .map(|entry| RefusedNegative {
+                        tier: entry.signal,
+                        phase: entry.phase,
+                        source: entry.source,
+                        observations: entry.observations,
+                    })
+            },
+        )
+    }
+
+    /// The settlement behind both doors above; `report` reads the entry it
+    /// left resident, under the same guard.
+    fn settle_probe_admitted<T>(
+        &self,
+        admission: LearningAdmission,
+        claim: ProbeClaimId,
+        key: RegistryKey,
+        outcome: ProbeOutcome,
+        now: Instant,
+        report: impl FnOnce(Option<&LearnedEntry>) -> T,
+    ) -> Result<GenerationOutcome<T>, LearningClosed> {
         let release = ClaimRelease::Held(claim);
         let lifetime = (outcome != ProbeOutcome::OtherError).then_some(admission.lifetime);
         let settled = self.guarded_keyed_checked(
@@ -331,15 +397,18 @@ impl LearnedCapabilityRegistry {
             lifetime,
             Some(&key),
             Intent::Mutate,
-            feature_key_raw,
-            |entries, _leased| self.record_probe_outcome_in(entries, &key, outcome, release, now),
+            &key.feature_key,
+            |entries, _leased| {
+                self.record_probe_outcome_in(entries, &key, outcome, release, now);
+                report(entries.get(&key))
+            },
         );
         if settled.is_err() {
             let _ = self.guarded_keyed(
                 admission.generation,
                 Some(&key),
                 Intent::Read,
-                feature_key_raw,
+                &key.feature_key,
                 |entries, _leased| {
                     if let Some(entry) = entries.get_mut(&key) {
                         entry.release_claim(release);

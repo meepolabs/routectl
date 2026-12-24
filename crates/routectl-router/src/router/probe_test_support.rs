@@ -603,6 +603,7 @@ pub(super) enum AckAnswer {
 pub(super) struct RecordingClearAck {
     pub(super) answer: AckAnswer,
     pub(super) seen: parking_lot::Mutex<Vec<super::CapabilityClearedEvent>>,
+    pub(super) refused: parking_lot::Mutex<Vec<super::FieldRecheckRefusedEvent>>,
 }
 
 impl RecordingClearAck {
@@ -610,6 +611,7 @@ impl RecordingClearAck {
         Arc::new(Self {
             answer,
             seen: parking_lot::Mutex::new(Vec::new()),
+            refused: parking_lot::Mutex::new(Vec::new()),
         })
     }
 }
@@ -638,5 +640,9 @@ impl super::ProbeClearAcknowledgement for RecordingClearAck {
     ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>>> {
         self.seen.lock().push(cleared);
         Some(Box::pin(Self::answer(self.answer)))
+    }
+
+    fn admit_refusal(&self, refused: super::FieldRecheckRefusedEvent) {
+        self.refused.lock().push(refused);
     }
 }

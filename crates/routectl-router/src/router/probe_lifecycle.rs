@@ -520,8 +520,10 @@ impl Router {
     /// the negative it asked about. The free step is spent -- the negative
     /// stands, and the plan has nothing further to ask this incarnation.
     ///
-    /// A refresh is teaching with nothing to drain, so once a disable closed
-    /// `admission` it changes nothing and the job retries.
+    /// The refresh hands its row to the writer under the same guard, carrying
+    /// the value the verdict applies, and waits for nothing. It is not a
+    /// confirmation: no acknowledged count moves. Once a disable closed
+    /// `admission` it changes nothing, writes nothing, and the job retries.
     fn settle_reconfirmed_recheck(
         &self,
         admission: LearningAdmission,
@@ -530,6 +532,7 @@ impl Router {
         tier: routectl_core::capability::SignalTier,
     ) -> ProbeSettlement {
         let refreshed = asked.is_some_and(|asked| {
+            let value = self.field_verdicts().verdict_value(key, asked.incarnation);
             self.learned_capabilities
                 .refresh_field_verdict_admitted(
                     admission,
@@ -537,6 +540,20 @@ impl Router {
                     asked.incarnation,
                     tier,
                     Instant::now(),
+                    |phase| {
+                        if let Some(writer) = self.probe_clear_acknowledgement() {
+                            writer.admit_refusal(super::FieldRecheckRefusedEvent {
+                                persistence_generation: asked.persistence_generation,
+                                incarnation: asked.incarnation,
+                                state_key: key.registry_key().to_string(),
+                                capability_key: key.capability_key().to_string(),
+                                provider_kind: key.provider_kind().to_string(),
+                                signal_tier: tier,
+                                phase,
+                                value,
+                            });
+                        }
+                    },
                 )
                 .unwrap_or(false)
         });

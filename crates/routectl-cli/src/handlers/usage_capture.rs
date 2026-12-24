@@ -20,7 +20,9 @@ use routectl_core::cache_decision::AUTO_EMITTED;
 use routectl_core::capability::{EvidenceSource, FailurePhase, Verdict};
 use routectl_core::failure_class::classify;
 use routectl_core::{Error, ObservationSnapshot, RequestObservation, ServedIdentity};
-use routectl_router::router::{CapabilityClearedEvent, CapabilityObserveEvent};
+use routectl_router::router::{
+    CapabilityClearedEvent, CapabilityObserveEvent, FieldRecheckRefusedEvent,
+};
 use routectl_router::{CURRENT_VOCAB_VERSION, DispatchMeta, ObservationDirection};
 use routectl_usage::{CapabilityEvent, Harness, Operation, Outcome, UsageHandle, UsageRecord};
 use serde_json::Value;
@@ -553,13 +555,17 @@ impl UsageCapture {
     /// (non-capability) path. The mapping, one enqueue per event:
     ///
     /// - each learned negative (`meta.learned_capabilities`) -> a `broken` row,
-    ///   phase (`f1`/`f2`) and tier from the event, no evidence class, no
-    ///   upstream token;
+    ///   phase (`f1`/`f2`), tier and evidence class (a refused re-probe has
+    ///   one) from the event, no upstream token;
+    /// - each probe-settled clear (`meta.cleared_capabilities`) -> a `cleared`
+    ///   row, `live` source, no phase / tier / evidence;
     /// - each response-evidence observation (`meta.capability_observations`) ->
     ///   a `verified` (positive) or `suspect` (F3 suspected-absence) row, phase
-    ///   `f3`, tier from the event, the pinned evidence-class token;
-    /// - each probe-settled clear (`meta.cleared_capabilities`) -> a `cleared`
-    ///   row, `live` source, no phase / tier / evidence.
+    ///   `f3`, tier from the event, the pinned evidence-class token.
+    ///
+    /// Clears go before observations because replay follows row order: one
+    /// success settles its re-probe first and is read for evidence after, so a
+    /// clear written last would drop the positive it made room for.
     ///
     /// Every row rides the `live` source and is stamped with the boundary
     /// `(catalog_version, overlay_revision)` read from the router getters at
@@ -700,7 +706,7 @@ pub(crate) fn drain_capability_events(
                 phase: ev.phase.as_str().to_string(),
                 source: ev.source.as_str().to_string(),
                 tier: ev.signal_tier.as_str().to_string(),
-                evidence_class: None,
+                evidence_class: ev.evidence_class.map(str::to_string),
                 upstream_token: None,
                 catalog_version,
                 overlay_revision,
@@ -715,13 +721,6 @@ pub(crate) fn drain_capability_events(
             ev.incarnation,
         );
     }
-    push_observation_rows(
-        usage,
-        &meta.capability_observations,
-        ts,
-        catalog_version,
-        overlay_revision,
-    );
     for ev in &meta.cleared_capabilities {
         usage.try_send_capability_event_at(
             cleared_row_at(
@@ -739,6 +738,13 @@ pub(crate) fn drain_capability_events(
             ev.incarnation,
         );
     }
+    push_observation_rows(
+        usage,
+        &meta.capability_observations,
+        ts,
+        catalog_version,
+        overlay_revision,
+    );
 }
 
 /// Drain response-evidence observations that rode out on their own rather than
@@ -830,6 +836,32 @@ pub(crate) fn probe_cleared_capability_row(
         i64::try_from(overlay_revision).unwrap_or(i64::MAX),
         EvidenceSource::Probe,
     )
+}
+
+/// The `broken` ledger row a re-check the upstream refused writes for `ev`:
+/// an ordinary live refusal, carrying the value the verdict applies. `live`
+/// because replay takes a field negative from no other source.
+pub(crate) fn refused_recheck_row(
+    ev: &FieldRecheckRefusedEvent,
+    ts: i64,
+    catalog_version: u32,
+    overlay_revision: u64,
+) -> CapabilityEvent {
+    CapabilityEvent {
+        ts,
+        lane_key: ev.state_key.clone(),
+        capability: ev.capability_key.clone(),
+        verdict: Verdict::LearnedBroken(ev.phase).as_str().to_string(),
+        phase: ev.phase.as_str().to_string(),
+        source: EvidenceSource::Live.as_str().to_string(),
+        tier: ev.signal_tier.as_str().to_string(),
+        evidence_class: None,
+        upstream_token: ev.value.as_ref().map(routectl_router::VerdictValue::encode),
+        catalog_version: i64::from(catalog_version),
+        overlay_revision: i64::try_from(overlay_revision).unwrap_or(i64::MAX),
+        provider_kind: persisted_provider_kind(&ev.provider_kind),
+        vocab_version: Some(CURRENT_VOCAB_VERSION),
+    }
 }
 
 fn cleared_row_at(

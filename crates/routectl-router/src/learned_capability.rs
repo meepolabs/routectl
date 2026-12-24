@@ -69,7 +69,7 @@ mod probe_clear;
 use crate::field_capability::learned_key_enters_field_namespace;
 use crate::field_verdict::FieldVerdictKey;
 use crate::field_verdict_value::VerdictValue;
-pub use admission::{LearningAdmission, LearningClosed};
+pub use admission::{LearningAdmission, LearningClosed, RefusedNegative};
 pub use probe_clear::{FieldVerdictPresence, FieldVerdictStamp};
 
 /// Default resident-entry ceiling. A safety valve, not a cache policy:
@@ -313,6 +313,11 @@ impl LearnedEntry {
                 phase: self.phase,
             },
         }
+    }
+
+    /// Whether this entry is a negative that acts and routes its target away.
+    const fn restricts_routing(&self) -> bool {
+        self.is_acting() && matches!(self.acting_decision(), RoutingDecision::RouteAway { .. })
     }
 
     /// The derived read-model verdict, mirroring [`Verdict::from_parts`]:
@@ -2335,6 +2340,28 @@ impl LearnedCapabilityRegistry {
         let mut entries = self.entries.write();
         self.mark_seed_cleared(&key);
         Self::remove_keyed_in(&mut entries, &key)
+    }
+
+    /// Replay a re-probe the upstream refused again: back the resident negative
+    /// off from `now`, as the live settlement did. Returns `false`, changing
+    /// nothing, when no acting negative with routing authority is resident.
+    pub(crate) fn replay_refused_recheck(&self, key: LearnKey<'_>, now: Instant) -> bool {
+        let key = key.registry_key();
+        let mut entries = self.entries.write();
+        if !entries
+            .get(&key)
+            .is_some_and(LearnedEntry::restricts_routing)
+        {
+            return false;
+        }
+        self.record_probe_outcome_in(
+            &mut entries,
+            &key,
+            ProbeOutcome::SameCapabilityRejection,
+            ClaimRelease::Any,
+            now,
+        );
+        true
     }
 
     /// Whether the shipped seed is cleared for `(state_key, feature_key)` under

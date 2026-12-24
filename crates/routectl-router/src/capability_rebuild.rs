@@ -27,15 +27,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 use routectl_core::capability::{
-    BETA_ACCEPTED, EvidenceSource, FailurePhase, MODEL_ACCESS, SignalTier, Verdict,
-    is_known_evidence_class, normalize_capability_key,
+    BETA_ACCEPTED, EvidenceSource, FailurePhase, MODEL_ACCESS, RECHECK_REFUSED, SignalTier,
+    Verdict, is_known_evidence_class, normalize_capability_key,
 };
 
 use crate::capability_owner::owner_decision;
 use crate::config::ProviderEntry;
 use crate::field_verdict_value::{ValueSlot, VerdictValue};
 use crate::learned_capability::{
-    LearnedCapabilityRegistry, LearnedRegistryEntry, PositiveOutcome, RecordedLearnedEntry,
+    LearnKey, LearnedCapabilityRegistry, LearnedRegistryEntry, PositiveOutcome,
+    RecordedLearnedEntry,
 };
 
 /// The catalog version every capability event and tombstone is stamped with.
@@ -105,8 +106,9 @@ pub struct CapabilityEventRow {
     pub source: String,
     /// Raw persisted signal-tier token, absent for events that carry none.
     pub tier: Option<String>,
-    /// Raw persisted evidence-class token; forensic/display fidelity only,
-    /// not consulted by replay.
+    /// Raw persisted evidence-class token. Replay requires a recognized one on
+    /// a `verified` or `suspect` row, and on a `broken` row acts on
+    /// [`RECHECK_REFUSED`] alone.
     pub evidence_class: Option<String>,
     /// Normalized capability key.
     pub capability: String,
@@ -533,7 +535,14 @@ fn replay_row(
         "broken" => {
             if let Some((tier, phase)) = parse_tier_phase(row, summary) {
                 reconcile_field_value(row, registry, values, summary);
-                mint_negative(row, registry, tier, phase, source, summary);
+                if is_refused_recheck(row)
+                    && registry.replay_refused_recheck(learn_key(row), row.observed_at)
+                {
+                    summary.replayed_negative += 1;
+                    bump_probe(source, summary);
+                } else {
+                    mint_negative(row, registry, tier, phase, source, summary);
+                }
             }
         }
         "suspect" => {
@@ -686,6 +695,28 @@ fn parse_tier_phase(
     Some((tier, phase))
 }
 
+/// Whether the row records a refused re-probe of a resident negative.
+fn is_refused_recheck(row: &CapabilityEventRow) -> bool {
+    row.evidence_class.as_deref() == Some(RECHECK_REFUSED)
+}
+
+/// The class a negative minted from `row` keeps. A refused re-probe replayed
+/// with nothing to back off is an ordinary refusal: kept, its class would be
+/// restated at the next boundary and read as another refused re-probe.
+fn negative_class(row: &CapabilityEventRow) -> Option<&str> {
+    row.evidence_class
+        .as_deref()
+        .filter(|_| !is_refused_recheck(row))
+}
+
+fn learn_key(row: &CapabilityEventRow) -> LearnKey<'_> {
+    LearnKey {
+        state_key: &row.state_key,
+        feature_key_raw: &row.capability,
+        provider_kind: &row.provider_kind,
+    }
+}
+
 /// Replay a parsed negative through the shared admission call, attributing
 /// the evidence source the row carried.
 fn mint_negative(
@@ -701,16 +732,12 @@ fn mint_negative(
     } else {
         registry
             .observe(
-                crate::learned_capability::LearnKey {
-                    state_key: &row.state_key,
-                    feature_key_raw: &row.capability,
-                    provider_kind: &row.provider_kind,
-                },
+                learn_key(row),
                 crate::learned_capability::NegativeEvidence {
                     tier,
                     phase,
                     source,
-                    evidence_class: row.evidence_class.as_deref(),
+                    evidence_class: negative_class(row),
                 },
                 row.observed_at,
             )
@@ -758,7 +785,7 @@ fn mint_field_negative(
             tier,
             phase,
             source,
-            evidence_class: row.evidence_class.as_deref(),
+            evidence_class: negative_class(row),
         },
         row.observed_at,
     );

@@ -835,6 +835,7 @@ fn learn_event(
         phase: FailurePhase::F1,
         source: EvidenceSource::Live,
         value: None,
+        evidence_class: None,
     }
 }
 
@@ -973,6 +974,7 @@ fn replay_learn_event() -> routectl_router::router::CapabilityLearnEvent {
         phase: FailurePhase::F1,
         source: EvidenceSource::Live,
         value: None,
+        evidence_class: None,
     }
 }
 

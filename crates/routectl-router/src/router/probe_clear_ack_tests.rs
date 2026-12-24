@@ -300,6 +300,13 @@ async fn a_rejection_naming_the_rechecked_field_refreshes_the_negative() {
     assert_eq!(refreshed_observations, observations + 1);
     assert!(is_acting(&router));
     assert!(ack.seen.lock().is_empty(), "a rejection never clears");
+    let refused = ack.refused.lock().clone();
+    assert_eq!(refused.len(), 1, "one row handed over: {refused:?}");
+    assert_eq!(
+        (refused[0].incarnation, refused[0].phase),
+        (resident_incarnation(&router), FailurePhase::F1),
+        "the row describes the refreshed version",
+    );
     let snap = router.probe_scheduler_snapshot();
     assert_eq!(snap.resolved_total, 0);
     assert_eq!(snap.free_exhausted_total, 1, "the step was spent");
@@ -509,12 +516,14 @@ fn resident_decay(router: &Router) -> (u32, Instant, Instant) {
 async fn a_reconfirmed_recheck_after_a_disable_refreshes_nothing() {
     for around in [WhileOut::Disable, WhileOut::DisableThenEnable] {
         // Arrange
+        let ack = RecordingClearAck::new(AckAnswer::Durable);
         let router = router_with_queued_recheck(Arc::new(FailingProvider {
             status: 400,
             calls: AtomicUsize::new(0),
             count_calls: AtomicUsize::new(0),
         }))
-        .await;
+        .await
+        .with_probe_clear_acknowledgement(ack.clone());
         let before = resident_decay(&router);
         std::thread::sleep(std::time::Duration::from_millis(5));
 
@@ -524,6 +533,7 @@ async fn a_reconfirmed_recheck_after_a_disable_refreshes_nothing() {
 
         // Assert
         assert_eq!(resident_decay(&router), before, "{around:?}: untouched");
+        assert!(ack.refused.lock().is_empty(), "{around:?}: no row");
         assert_eq!(
             router.probe_scheduler_snapshot().free_exhausted_total,
             0,

@@ -527,6 +527,7 @@ impl ReplayProbeGuard<'_> {
             phase: FailurePhase::F1,
             source: EvidenceSource::Live,
             value: None,
+            evidence_class: None,
         })
     }
 

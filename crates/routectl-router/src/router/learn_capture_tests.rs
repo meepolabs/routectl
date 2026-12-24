@@ -763,9 +763,18 @@ async fn probe_same_capability_rejection_refreshes_with_backoff() {
     assert!(dispatched.result.is_err());
     assert_eq!(router.metrics.probe_attempts_total(), 1);
     assert_eq!(router.metrics.probe_failures_total(), 1);
-    // A probe re-rejection settles the probe; it is not a fresh learn
-    // event, so nothing rides the meta ledger channel.
-    assert!(dispatched.meta.learned_capabilities.is_empty());
+    // A probe re-rejection settles the probe and is not learned afresh: the
+    // one event is the refused re-probe, so a restart keeps the backoff.
+    let events: Vec<_> = dispatched
+        .meta
+        .learned_capabilities
+        .iter()
+        .map(|e| (e.evidence_class, e.observations))
+        .collect();
+    assert_eq!(
+        events,
+        [(Some(routectl_core::capability::RECHECK_REFUSED), 2)]
+    );
 
     let snap = router.learned_capabilities.snapshot();
     assert_eq!(snap.len(), 1);

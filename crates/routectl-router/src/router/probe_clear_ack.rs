@@ -29,13 +29,39 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use routectl_core::capability::{FailurePhase, SignalTier};
+
 use super::{CapabilityClearedEvent, Router};
 use crate::field_verdict::FieldVerdictKey;
+use crate::field_verdict_value::VerdictValue;
 use crate::learned_capability::{FieldVerdictPresence, LearningAdmission, LearningClosed};
 
 /// The wait for an admitted clear's durability: resolves `true` only once the
 /// `cleared` row is on disk.
 pub(super) type ProbeClearDurability<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
+/// A field negative a re-check probe re-confirmed: the upstream refused the
+/// field again, so the resident negative was refreshed at its own incarnation.
+#[derive(Debug, Clone)]
+pub struct FieldRecheckRefusedEvent {
+    /// The effective persistence generation of the refreshed negative.
+    pub persistence_generation: u64,
+    /// The incarnation of the refreshed negative, which a refresh keeps.
+    pub incarnation: u64,
+    /// Serialized learned lane (`provider_entry#upstream`) of the negative.
+    pub state_key: String,
+    /// The field-namespace capability key.
+    pub capability_key: String,
+    /// Stable provider-kind token of the lane.
+    pub provider_kind: String,
+    /// The tier of the refusal that refreshed it.
+    pub signal_tier: SignalTier,
+    /// The detection phase the negative was learned in.
+    pub phase: FailurePhase,
+    /// The value the negative applies, when its repair writes one. Replay
+    /// retires a negative whose next row carries another value.
+    pub value: Option<VerdictValue>,
+}
 
 /// Persists a probe-settled clear and reports whether it is durable.
 ///
@@ -77,6 +103,15 @@ pub trait ProbeClearAcknowledgement: Send + Sync {
     ) -> Option<Pin<Box<dyn Future<Output = bool> + Send + '_>>> {
         Some(self.acknowledge_clear(cleared))
     }
+
+    /// Hand the writer the row of a re-check the upstream refused, so a
+    /// restart keeps the refreshed deadline. Best effort: nothing waits for the
+    /// row and a lost one only brings the next re-check forward.
+    ///
+    /// Called with the registry's guard held, on the terms of
+    /// [`Self::admit_clear`]: it must not block, await, or call back into the
+    /// router or its registry. The default writes nothing.
+    fn admit_refusal(&self, _refused: FieldRecheckRefusedEvent) {}
 }
 
 impl Router {

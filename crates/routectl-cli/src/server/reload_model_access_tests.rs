@@ -853,7 +853,7 @@ async fn a_restart_starts_clean_and_the_ledger_never_held_the_restriction() {
             "tok-synthetic-a1",
             "ChatGPT account",
         ];
-        // Arrange: learn, clear on success, learn again.
+        // Arrange: learn, clear on success, learn again, refuse a recheck.
         let db_path = rig.dir.join("usage.db");
         let (usage, writer) = routectl_usage::UsageWriter::start(db_path.clone(), 64, 0);
         let live = rig.swap.load_full();
@@ -867,13 +867,25 @@ async fn a_restart_starts_clean_and_the_ledger_never_held_the_restriction() {
         rig.endpoint.restricted.lock().push(A1);
         assert!(captured(&live, &usage, "again", "x").await);
         assert_eq!(rig.restricted(), [LANE_A], "premise: learned again");
+        assert!(live.learned_registry().expire_keyed(
+            LANE_A,
+            MODEL_ACCESS,
+            "openai-responses",
+            std::time::Instant::now(),
+        ));
+        assert!(captured(&live, &usage, "rechecked", "x").await);
+        assert_eq!(
+            live.learned_capability_snapshot()[0].observations,
+            2,
+            "premise: the recheck was refused"
+        );
         drop(usage);
         crate::server::test_support::drain_usage_writer_strict(writer).await;
         rig.endpoint.take_dialed();
 
         // Act
         let after_session = in_ledger(&db_path, &NEEDLES);
-        let recorded = in_ledger(&db_path, &["refused", "served", "again"]);
+        let recorded = in_ledger(&db_path, &["refused", "served", "again", "rechecked"]);
         plant_rows(&db_path, &live, &[MODEL_ACCESS, WEB_SEARCH]);
         let with_control = in_ledger(&db_path, &NEEDLES);
         let (usage, writer) = routectl_usage::UsageWriter::start(db_path.clone(), 64, 0);
@@ -893,7 +905,7 @@ async fn a_restart_starts_clean_and_the_ledger_never_held_the_restriction() {
         // Assert
         assert_eq!(
             recorded.len(),
-            3,
+            4,
             "premise: every request reached the ledger"
         );
         assert_eq!(after_session, Vec::<&str>::new());

@@ -51,11 +51,13 @@ use std::pin::Pin;
 use std::sync::{Arc, Weak};
 
 use arc_swap::ArcSwap;
-use routectl_router::router::CapabilityClearedEvent;
+use routectl_router::router::{CapabilityClearedEvent, FieldRecheckRefusedEvent};
 use routectl_router::{ProbeClearAcknowledgement, Router};
 use routectl_usage::{CapabilityEventReceipt, UsageHandle};
 
-use crate::handlers::usage_capture::{epoch_ms_now, probe_cleared_capability_row};
+use crate::handlers::usage_capture::{
+    epoch_ms_now, probe_cleared_capability_row, refused_recheck_row,
+};
 
 /// Submits a probe-settled clear through the usage writer's acknowledged path.
 pub(super) struct UsageProbeClearAck {
@@ -80,6 +82,17 @@ impl ProbeClearAcknowledgement for UsageProbeClearAck {
     ) -> Option<Pin<Box<dyn Future<Output = bool> + Send + '_>>> {
         let receipt = self.admit(cleared)?;
         Some(Box::pin(Self::durable(receipt)))
+    }
+
+    fn admit_refusal(&self, refused: FieldRecheckRefusedEvent) {
+        let Some((catalog_version, overlay_revision)) = self.live_revision() else {
+            return;
+        };
+        self.usage.try_send_capability_event_at(
+            refused_recheck_row(&refused, epoch_ms_now(), catalog_version, overlay_revision),
+            refused.persistence_generation,
+            refused.incarnation,
+        );
     }
 }
 

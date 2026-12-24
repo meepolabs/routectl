@@ -21,12 +21,13 @@
 //! half of each. Once queued it is a write accepted before the disable: the
 //! removal that follows its durable acknowledgement is drain, matched on the
 //! incarnation the row names and exempt from the lifetime, so memory and the
-//! ledger end in the same state. The refresh is teaching with nothing to
-//! drain, so it is refused outright once the lifetime is closed.
+//! ledger end in the same state. The refresh hands its row over under the same
+//! guard and waits for nothing: refused outright once the lifetime is closed,
+//! it then writes no row either.
 
 use std::time::Instant;
 
-use routectl_core::capability::SignalTier;
+use routectl_core::capability::{FailurePhase, SignalTier};
 
 use super::{
     GenerationOutcome, Intent, LearnedCapabilityRegistry, LearningAdmission, LearningClosed,
@@ -227,13 +228,19 @@ impl LearnedCapabilityRegistry {
         tier: SignalTier,
         now: Instant,
     ) -> bool {
-        self.refresh_field_verdict_checked(generation, None, key, incarnation, tier, now)
+        self.refresh_field_verdict_checked(generation, None, key, incarnation, tier, now, |_| ())
             .unwrap_or(false)
     }
 
     /// [`Self::refresh_field_verdict_at_incarnation`] under a learning
     /// admission: refused with [`LearningClosed`], touching nothing, once a
     /// disable publication closed the admission's lifetime.
+    ///
+    /// `admit` hands the refreshed negative's row to the writer, given the
+    /// phase it was learned in. It runs only when a negative was refreshed and
+    /// with the registry guard held, on the terms of
+    /// [`Self::admit_field_verdict_clear`]: synchronous, never re-entering
+    /// this registry.
     pub(crate) fn refresh_field_verdict_admitted(
         &self,
         admission: LearningAdmission,
@@ -241,6 +248,7 @@ impl LearnedCapabilityRegistry {
         incarnation: u64,
         tier: SignalTier,
         now: Instant,
+        admit: impl FnOnce(FailurePhase),
     ) -> Result<bool, LearningClosed> {
         self.refresh_field_verdict_checked(
             admission.generation(),
@@ -249,9 +257,11 @@ impl LearnedCapabilityRegistry {
             incarnation,
             tier,
             now,
+            admit,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn refresh_field_verdict_checked(
         &self,
         generation: u64,
@@ -260,6 +270,7 @@ impl LearnedCapabilityRegistry {
         incarnation: u64,
         tier: SignalTier,
         now: Instant,
+        admit: impl FnOnce(FailurePhase),
     ) -> Result<bool, LearningClosed> {
         let registry_key = Self::make_key(
             key.registry_key(),
@@ -281,6 +292,7 @@ impl LearnedCapabilityRegistry {
                 match entries.get_mut(&registry_key) {
                     Some(entry) if entry.incarnation == incarnation => {
                         self.observe_existing(entry, tier, now);
+                        admit(entry.phase);
                         true
                     }
                     _ => false,

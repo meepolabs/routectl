@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use futures::stream::{BoxStream, StreamExt};
 use parking_lot::Mutex;
-use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier};
+use routectl_core::capability::{EvidenceSource, FailurePhase, RECHECK_REFUSED, SignalTier};
 use routectl_core::{
     BetaAssembly, ChatChunk, ChatResponse, ChunkChoice, ChunkDelta, Error, Provider, Result,
     TokenCount,
@@ -457,9 +457,27 @@ fn a_repaired_flag_settles_its_admitted_probe_as_a_rejection_not_a_success() {
         meta.cleared_capabilities.is_empty(),
         "the re-confirmed negative must not be cleared",
     );
-    assert!(
-        meta.learned_capabilities.is_empty(),
-        "the probe settles; nothing is minted on top of it",
+    let [event] = meta.learned_capabilities.as_slice() else {
+        panic!(
+            "the settlement reports one refused re-probe and nothing is minted on top of it: {:?}",
+            meta.learned_capabilities
+        );
+    };
+    assert_eq!(event.evidence_class, Some(RECHECK_REFUSED));
+    assert_eq!(
+        (event.state_key.as_str(), event.capability_key.as_str()),
+        (LANE, flag_key().as_str())
+    );
+    assert_eq!(
+        (event.phase, event.signal_tier, event.observations),
+        (FailurePhase::F1, SignalTier::SelfIdentifying, 2)
+    );
+    assert_eq!(
+        event.incarnation,
+        router
+            .learned_capabilities
+            .resident_incarnation_for_tests(LANE, &flag_key(), "bedrock"),
+        "stamped by the mutation it describes",
     );
     assert_eq!(router.metrics.probe_failures_total(), 1);
     let entry = router

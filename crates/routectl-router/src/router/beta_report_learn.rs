@@ -19,7 +19,7 @@ use std::time::Instant;
 use routectl_core::capability::{BETA_ACCEPTED, EvidenceSource, FailurePhase, SignalTier};
 use routectl_core::{BetaAssemblyReport, ChatRequest};
 
-use super::capability_learn::{LearnDedupeKey, LearnedMint};
+use super::capability_learn::{LearnDedupeKey, LearnedMint, ProbeRejection};
 use super::capability_observe::{CapabilityObserveEvent, UntranslatedCapabilities};
 use super::runtime_gate::ProbeAdmission;
 use super::{DispatchMeta, DispatchTarget, LearnedProbeGuard, Router};
@@ -201,18 +201,19 @@ impl Router {
             if self.override_forces_supported(target, &feature_key, provider_kind) {
                 continue;
             }
-            if self.settle_probe_rejection(
-                learned_key,
-                &feature_key,
-                provider_kind,
-                dedupe,
-                probe_guard,
-            ) {
-                continue;
-            }
             let mut request_features =
                 super::field_repair::request_feature_keys(self.field_repair_table(), req);
             request_features.push(feature_key.clone());
+            let rejection = ProbeRejection {
+                learned_key,
+                feature_key: &feature_key,
+                provider_kind,
+                upstream_status: BETA_REJECTION_STATUS,
+                request_features: &request_features,
+            };
+            if self.settle_probe_rejection(&rejection, dedupe, meta, probe_guard) {
+                continue;
+            }
             self.mint_learned_negative(
                 LearnedMint {
                     learned_key: learned_key.to_string(),
@@ -265,10 +266,15 @@ impl Router {
         };
         if self.override_forces_supported(target, feature_key, provider_kind)
             || self.settle_probe_rejection(
-                learned_key,
-                feature_key,
-                provider_kind,
+                &ProbeRejection {
+                    learned_key,
+                    feature_key,
+                    provider_kind,
+                    upstream_status: BETA_REJECTION_STATUS,
+                    request_features: &request_features,
+                },
                 dedupe,
+                meta,
                 probe_guard,
             )
         {

@@ -100,7 +100,15 @@ pub const THINKING_BLOCKS: &str = "thinking_blocks";
 /// Positive-only. Versioned, internal contract -- see [`SCHEMA_PARSE`].
 pub const BETA_ACCEPTED: &str = "beta_accepted";
 
-/// Every recognized evidence-class token. A warm-rebuild replayer checks
+/// Class of a `broken` row recording that a re-probe of a resident negative
+/// was refused again, so replay backs its deadline off as the live settlement
+/// did. Versioned, internal contract -- see [`SCHEMA_PARSE`].
+///
+/// Not in [`EVIDENCE_CLASSES`]: that list admits `verified` and `suspect` rows,
+/// and this class may never make either.
+pub const RECHECK_REFUSED: &str = "recheck_refused";
+
+/// Every evidence-class token a positive-detection row may carry. A warm-rebuild replayer checks
 /// membership through [`is_known_evidence_class`] to fail closed on a row
 /// carrying a class it does not recognize, rather than replaying it blind.
 pub const EVIDENCE_CLASSES: &[&str] = &[
@@ -492,6 +500,7 @@ mod tests {
         assert_eq!(CACHE_HIT, "cache_hit");
         assert_eq!(THINKING_BLOCKS, "thinking_blocks");
         assert_eq!(BETA_ACCEPTED, "beta_accepted");
+        assert_eq!(RECHECK_REFUSED, "recheck_refused");
     }
 
     #[test]
@@ -501,6 +510,7 @@ mod tests {
         }
         assert_eq!(EVIDENCE_CLASSES.len(), 7);
         assert!(!is_known_evidence_class("bogus_class"));
+        assert!(!is_known_evidence_class(RECHECK_REFUSED));
         assert!(!is_known_evidence_class(""));
         assert!(!is_known_evidence_class("SCHEMA_PARSE"));
     }

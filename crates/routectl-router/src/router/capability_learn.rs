@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use routectl_core::capability::{EvidenceSource, FailurePhase, MODEL_ACCESS, SignalTier};
+use routectl_core::capability::{
+    EvidenceSource, FailurePhase, MODEL_ACCESS, RECHECK_REFUSED, SignalTier,
+};
 use routectl_core::failure_class::{ClassifiedFailure, FailureClass};
 use routectl_core::{ChatRequest, Error};
 
@@ -137,6 +139,35 @@ pub struct CapabilityLearnEvent {
     /// commit, and persisted encoded in the ledger row's `upstream_token`.
     /// `None` for a drop and for every non-field event.
     pub value: Option<VerdictValue>,
+    /// The evidence class the ledger row carries: [`RECHECK_REFUSED`] when a
+    /// refused re-probe backed a resident negative off, `None` for every other
+    /// negative.
+    pub evidence_class: Option<&'static str>,
+}
+
+/// One rejection to settle against a held re-probe, for
+/// [`Router::settle_probe_rejection`].
+pub(super) struct ProbeRejection<'a> {
+    /// Learned-registry key of the rejecting target.
+    pub learned_key: &'a str,
+    /// Normalized capability key the rejection named.
+    pub feature_key: &'a str,
+    /// Stable provider-kind token of the rejecting target.
+    pub provider_kind: &'static str,
+    /// The request-fault status that carried the rejection.
+    pub upstream_status: u16,
+    /// The request's derived in-flight feature set.
+    pub request_features: &'a [String],
+}
+
+/// Ride `event` out on `meta` for the ledger, unless its key is kept in memory
+/// only. Every learned negative this module reports leaves through here, a
+/// first refusal and a refused re-probe alike.
+fn ride_out(event: CapabilityLearnEvent, meta: &mut DispatchMeta) {
+    if event.capability_key == MODEL_ACCESS {
+        return;
+    }
+    meta.learned_capabilities.push(event);
 }
 
 /// One learned negative ready for [`Router::mint_learned_negative`]: the
@@ -934,10 +965,15 @@ impl Router {
         // capability, the rejection SETTLES the probe instead of feeding the
         // observe path.
         if self.settle_probe_rejection(
-            &learned_key,
-            &feature_key,
-            provider_kind,
+            &ProbeRejection {
+                learned_key: &learned_key,
+                feature_key: &feature_key,
+                provider_kind,
+                upstream_status,
+                request_features: &request_features,
+            },
             dedupe,
+            meta,
             probe_guard,
         ) {
             return;
@@ -1034,16 +1070,47 @@ impl Router {
     /// An applied settlement refreshes the entry with capped backoff, which
     /// owns the observation bump and expiry, and inserts the dedupe key so a
     /// same-request retry that hits this capability again does not re-observe
-    /// the entry the probe refreshed.
+    /// the entry the probe refreshed. When a resident negative was really
+    /// backed off, one [`CapabilityLearnEvent`] of class [`RECHECK_REFUSED`]
+    /// rides out on `meta`, so a restart reaches the same deadline.
     pub(super) fn settle_probe_rejection(
         &self,
-        learned_key: &str,
-        feature_key: &str,
-        provider_kind: &'static str,
+        rejection: &ProbeRejection<'_>,
         dedupe: &mut HashSet<LearnDedupeKey>,
+        meta: &mut DispatchMeta,
         probe_guard: &mut LearnedProbeGuard,
     ) -> bool {
-        match probe_guard.settle_same_capability(learned_key, feature_key, provider_kind) {
+        let &ProbeRejection {
+            learned_key,
+            feature_key,
+            provider_kind,
+            upstream_status,
+            request_features,
+        } = rejection;
+        let (settlement, refused) =
+            probe_guard.settle_refused(learned_key, feature_key, provider_kind);
+        if let Some(refused) = refused {
+            ride_out(
+                CapabilityLearnEvent {
+                    persistence_generation: refused.generation,
+                    incarnation: refused.incarnation,
+                    state_key: learned_key.to_string(),
+                    capability_key: feature_key.to_string(),
+                    provider_kind: provider_kind.to_string(),
+                    signal_tier: refused.value.tier,
+                    observations: refused.value.observations,
+                    upstream_status,
+                    remapped: false,
+                    request_features: request_features.to_vec(),
+                    phase: refused.value.phase,
+                    source: refused.value.source,
+                    value: None,
+                    evidence_class: Some(RECHECK_REFUSED),
+                },
+                meta,
+            );
+        }
+        match settlement {
             // A STALE settlement released its admission but recorded nothing, so
             // none of the consequences below may follow: no probe-failure metric
             // (no probe failure was booked), no F1Seen marker (nothing was
@@ -1227,24 +1294,25 @@ impl Router {
 
         if acting {
             self.metrics.incr_learned_negatives(phase);
-            if feature_key == MODEL_ACCESS {
-                return;
-            }
-            meta.learned_capabilities.push(CapabilityLearnEvent {
-                persistence_generation,
-                incarnation,
-                state_key: learned_key,
-                capability_key: feature_key,
-                provider_kind: provider_kind.to_string(),
-                signal_tier: tier,
-                observations,
-                upstream_status,
-                remapped: false,
-                request_features,
-                phase,
-                source: EvidenceSource::Live,
-                value: None,
-            });
+            ride_out(
+                CapabilityLearnEvent {
+                    persistence_generation,
+                    incarnation,
+                    state_key: learned_key,
+                    capability_key: feature_key,
+                    provider_kind: provider_kind.to_string(),
+                    signal_tier: tier,
+                    observations,
+                    upstream_status,
+                    remapped: false,
+                    request_features,
+                    phase,
+                    source: EvidenceSource::Live,
+                    value: None,
+                    evidence_class: None,
+                },
+                meta,
+            );
         }
     }
 

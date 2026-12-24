@@ -126,7 +126,7 @@ pub use outcome_rule::class_debits;
 pub(crate) use overlays::is_auth_reserved;
 pub use overlays::{merge_header_extras, merge_payload_extras};
 pub use placement_record::{PLACEMENT_RULE, PlacementEvent, PlacementRecord};
-pub use probe_clear_ack::ProbeClearAcknowledgement;
+pub use probe_clear_ack::{FieldRecheckRefusedEvent, ProbeClearAcknowledgement};
 pub use probe_pass::ProbePassSummary;
 use routectl_core::capability::FailurePhase;
 #[cfg(test)]

@@ -21,7 +21,7 @@ use routectl_auth::{CredentialRef, SecretRef};
 use routectl_core::capability::{FailurePhase, MODEL_ACCESS, SignalTier};
 use routectl_core::{Error, sanitize_for_log};
 
-use super::capability_learn::{LearnDedupeKey, LearnedMint};
+use super::capability_learn::{LearnDedupeKey, LearnedMint, ProbeRejection};
 use super::credential_park::changed_provider_entries;
 use super::{DispatchMeta, DispatchTarget, LearnedProbeGuard, Router};
 use crate::config::{Config, ProviderEntry};
@@ -149,7 +149,14 @@ impl Router {
             return;
         }
         let settled = self.under_current_login(target, generation, || {
-            if self.settle_probe_rejection(lane, MODEL_ACCESS, provider_kind, dedupe, probe_guard) {
+            let rejection = ProbeRejection {
+                learned_key: lane,
+                feature_key: MODEL_ACCESS,
+                provider_kind,
+                upstream_status: REFUSAL_STATUS,
+                request_features: &[],
+            };
+            if self.settle_probe_rejection(&rejection, dedupe, meta, probe_guard) {
                 return;
             }
             // Its WARN is written with the account locked: once per learned

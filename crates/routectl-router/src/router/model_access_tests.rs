@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures::stream::{self, BoxStream, StreamExt};
 use parking_lot::Mutex;
-use routectl_core::capability::{EvidenceSource, FailurePhase, MODEL_ACCESS, SignalTier};
+use routectl_core::capability::{
+    EvidenceSource, FailurePhase, MODEL_ACCESS, RECHECK_REFUSED, SignalTier,
+};
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Error, Provider, Result, TokenCount, ToolDef,
     UpstreamBody,
@@ -764,6 +766,56 @@ async fn neither_learning_nor_clearing_rides_out_to_the_ledger() {
         assert!(meta.learned_capabilities.is_empty(), "{name}");
         assert!(meta.cleared_capabilities.is_empty(), "{name}");
         assert!(meta.capability_observations.is_empty(), "{name}");
+    }
+}
+
+/// A refused recheck of the model restriction writes nothing, while the same
+/// request flow refused over an ordinary capability writes its row.
+#[tokio::test]
+async fn a_refused_recheck_reports_a_ledger_row_for_every_key_but_the_model() {
+    const TOOL: &str = "unsupported_parameter";
+    let tool_refusal = json!({"error": {
+        "type": "invalid_request_error", "code": TOOL, "message": "Unsupported parameter."
+    }})
+    .to_string();
+    for (key, body, expected) in [
+        (MODEL_ACCESS, refusal_body(MODEL_X), vec![]),
+        (TOOL, tool_refusal, vec![(TOOL, Some(RECHECK_REFUSED))]),
+    ] {
+        // Arrange
+        let upstream = Arc::new(Upstream::default());
+        *upstream.answer_all.lock() = Some((400, body));
+        let router = router_on(&upstream, base_config());
+        let send = || {
+            let mut req = request("x-only-a");
+            req.tools = Some(vec![ToolDef::Other(json!({"type": TOOL}))]);
+            router.complete_with_options(req, RouterOptions::new())
+        };
+        assert!(send().await.result.is_err(), "{key}: premise: refused");
+        assert!(
+            router
+                .learned_capabilities
+                .expire_keyed(LANE_A_X, key, KIND, Instant::now()),
+            "{key}: premise: learned",
+        );
+
+        // Act
+        let rechecked = send().await;
+
+        // Assert
+        let entry = router.learned_capability_snapshot().remove(0);
+        assert_eq!(
+            (entry.feature_key.as_str(), entry.observations),
+            (key, 2),
+            "premise: the recheck was refused",
+        );
+        let events: Vec<_> = rechecked
+            .meta
+            .learned_capabilities
+            .iter()
+            .map(|e| (e.capability_key.as_str(), e.evidence_class))
+            .collect();
+        assert_eq!(events, expected, "{key}");
     }
 }
 

@@ -262,6 +262,14 @@ mod learning_disable_recheck_tests;
 #[path = "learning_disable_confirmation_tests.rs"]
 mod learning_disable_confirmation_tests;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "held_clock_tests.rs"]
+mod held_clock;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "recheck_restart_tests.rs"]
+mod recheck_restart_tests;
+
 #[cfg(test)]
 #[path = "capability_positive_window_tests.rs"]
 mod capability_positive_window_tests;

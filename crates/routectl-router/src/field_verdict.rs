@@ -700,6 +700,7 @@ impl FieldVerdictRegistry {
             phase: FailurePhase::F1,
             source: EvidenceSource::Live,
             value: None,
+            evidence_class: None,
         })
     }
 
@@ -1529,6 +1530,7 @@ impl FieldRepairGuard<'_> {
             phase: FailurePhase::F1,
             source: EvidenceSource::Live,
             value,
+            evidence_class: None,
         })
     }
 
