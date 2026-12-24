@@ -17,9 +17,9 @@ use super::super::super::field_repair::TEST_UNSUPPORTED_PATH;
 use super::OPENAI_RESPONSES;
 use super::{
     ANTHROPIC, Answer, DISPLAY_FIXTURE, OPENAI_COMPAT, ScriptedProvider, Shape,
-    anthropic_rejection, carries_display, carries_test_row, carry_display, carry_test_row,
-    carry_web_search, fixture_rejection, openai_rejection, request, router, test_row_at_root,
-    thinking_with_display, thinking_without_display, unchanged, web_search_tool,
+    anthropic_rejection, carries_display, carries_test_row, carry_computer_use, carry_display,
+    carry_test_row, computer_use_tool, fixture_rejection, openai_rejection, request, router,
+    test_row_at_root, thinking_with_display, thinking_without_display, unchanged,
 };
 #[cfg(feature = "bedrock")]
 use super::{
@@ -321,17 +321,17 @@ async fn an_openai_responses_rejection_of_an_absent_param_is_not_repaired() {
 #[tokio::test]
 async fn a_capability_named_as_a_param_is_still_learned_when_the_body_lacks_that_key() {
     for surface in SURFACES {
-        let provider = ScriptedProvider::new(Some(web_search_tool), |_| {
-            Err(openai_rejection("web_search"))
+        let provider = ScriptedProvider::new(Some(computer_use_tool), |_| {
+            Err(openai_rejection("computer_use"))
         });
         let router = router(OPENAI_COMPAT, Arc::clone(&provider) as Arc<dyn Provider>);
         let mut req = request(IngressDialect::Chat);
-        carry_web_search(&mut req);
+        carry_computer_use(&mut req);
 
         let outcome = dispatch(&router, surface, req).await;
 
         assert!(!outcome.served, "{surface:?}: premise, the 400 is terminal");
-        assert_eq!(outcome.learned, ["web_search"], "{surface:?}");
+        assert_eq!(outcome.learned, ["computer_use"], "{surface:?}");
         assert_eq!(
             rejections(&router.wire_check_snapshot()),
             [("unlocalized", FieldRepairOutcome::Unrepaired)],

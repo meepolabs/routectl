@@ -17,6 +17,12 @@ use routectl_core::{ChatRequest, CustomTool, Result, ToolDef};
 
 use super::drop_unrepresentable;
 
+/// Whether a Chat Completions body carries `td`: only a function tool has a
+/// Chat wire shape.
+pub const fn carries_tool(td: &ToolDef) -> bool {
+    matches!(td, ToolDef::Custom(_))
+}
+
 pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatRequest) -> Result<()> {
     let tools = match req.tools.as_ref() {
         Some(t) if !t.is_empty() => t,

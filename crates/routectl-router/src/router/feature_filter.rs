@@ -12,6 +12,7 @@ use crate::capability_precedence::{
     resolve_operator,
 };
 use crate::capability_strip::{Outcome, RequestInterceptor, StripContext, StripInterceptor};
+use crate::feature_keys::{SearchDelivery, search_delivery};
 use crate::learned_capability::{BetaLaneReading, ProbeClaim};
 
 use crate::field_verdict_value::VerdictValue;
@@ -88,14 +89,15 @@ impl Router {
     /// before the claiming pass runs (see
     /// [`Self::refuse_if_excluded_everywhere`]).
     ///
-    /// `limit` is the request's explicit output limit: a learned output
-    /// ceiling that limit fits leaves its target in place (see
-    /// [`ExplicitLimit`]).
+    /// `facts` is what the request says beyond its feature keys: a learned
+    /// output ceiling its explicit limit fits leaves the target in place (see
+    /// [`ExplicitLimit`]), and an optional hosted web search a target's body
+    /// leaves out is not a feature that target must support.
     pub(super) fn filter_chain_for_request(
         &self,
         chain: Vec<DispatchTarget>,
         features: &[String],
-        limit: Option<&ExplicitLimit>,
+        facts: &RequestFacts<'_>,
         alias: &str,
         surface: DispatchSurface,
         admissions: &mut Vec<ProbeAdmission>,
@@ -103,7 +105,7 @@ impl Router {
         if features.is_empty() || chain.is_empty() {
             return Ok(chain);
         }
-        self.refuse_if_excluded_everywhere(&chain, features, alias, surface)?;
+        self.refuse_if_excluded_everywhere(&chain, features, facts, alias, surface)?;
         // SOFT-DROP: an override `unsupported` match hard-drops the
         // target; a learned match moves it to a de-prioritized tail. The
         // result is [supported...] ++ [learned tail]; original chain order
@@ -116,7 +118,7 @@ impl Router {
             match self.unsupported_feature_for_target_within(
                 &target,
                 features,
-                limit,
+                facts,
                 admissions,
                 &mut strip_keys,
             ) {
@@ -227,15 +229,20 @@ impl Router {
     /// nothing about this request, so the cell resolves as if it had no
     /// learned opinion. Every other feature, and every operator decision,
     /// resolves as before.
+    ///
+    /// A hosted web search key the target's body does not carry is skipped
+    /// when the turn can run without search. When the client requires search
+    /// the key still resolves, from a read that claims no re-probe: this
+    /// target's answer could not settle one.
     fn unsupported_feature_for_target_within(
         &self,
         target: &DispatchTarget,
         features: &[FeatureKey],
-        limit: Option<&ExplicitLimit>,
+        facts: &RequestFacts<'_>,
         admissions: &mut Vec<ProbeAdmission>,
         strip_keys: &mut Vec<String>,
     ) -> Option<(FeatureKey, FilterSource)> {
-        let open = match self.operator_stage(target, features) {
+        let open = match self.operator_stage(target, features, facts) {
             ControlFlow::Break(dropped) => return Some((dropped.clone(), FilterSource::Override)),
             ControlFlow::Continue(open) => open,
         };
@@ -243,10 +250,16 @@ impl Router {
         let resolved: Vec<(&FeatureKey, Resolution)> = open
             .into_iter()
             .map(|(feature, ctx, cell)| {
-                let learned = self.learned_input_for(target, feature, ctx, cell, admissions, now);
+                let learned = if facts.search_delivery(target, feature)
+                    == Some(SearchDelivery::RequiredButWithheld)
+                {
+                    self.peeked_learned_input(target, feature, cell, now)
+                } else {
+                    self.learned_input_for(target, feature, ctx, cell, admissions, now)
+                };
                 let resolution = resolve_open(learned, None, cell);
                 let fits = resolution.routing() == Routing::Tail
-                    && limit.is_some_and(|limit| {
+                    && facts.limit.as_ref().is_some_and(|limit| {
                         limit.names(feature) && self.limit_fits_learned_ceiling(target, limit, now)
                     });
                 if fits {
@@ -296,15 +309,20 @@ impl Router {
         }
     }
 
-    /// The operator stage for every feature: `Break` with the first feature
-    /// an override drops, else `Continue` with the features left open.
+    /// The operator stage for every feature the target must support: `Break`
+    /// with the first feature an override drops, else `Continue` with the
+    /// features left open.
     fn operator_stage<'f>(
         &self,
         target: &DispatchTarget,
         features: &'f [FeatureKey],
+        facts: &RequestFacts<'_>,
     ) -> ControlFlow<&'f FeatureKey, Vec<(&'f FeatureKey, CellContext, OpenCell)>> {
         let mut open = Vec::with_capacity(features.len());
         for feature in features {
+            if !facts.needs(target, feature) {
+                continue;
+            }
             let (ctx, stage) = self.operator_cell(target, feature);
             match stage {
                 Stage::Decided(decided) if decided.routing() == Routing::Drop => {
@@ -347,7 +365,8 @@ impl Router {
     /// [`Resolution::hard_exclusion_eligible`]. A lapsed negative whose slot
     /// is free makes the chain ineligible, so the claiming pass dispatches the
     /// probe; one whose slot another request holds still counts as refusing,
-    /// so a burst of requests does not each send a known rejection.
+    /// so a burst of requests does not each send a known rejection. A target
+    /// that need not support the feature never refuses it.
     ///
     /// count_tokens keeps the soft tail: it never fails here. Neither does an
     /// envelope-field key: a field negative is answered by repairing the
@@ -357,6 +376,7 @@ impl Router {
         &self,
         chain: &[DispatchTarget],
         features: &[FeatureKey],
+        facts: &RequestFacts<'_>,
         alias: &str,
         surface: DispatchSurface,
     ) -> Result<()> {
@@ -366,9 +386,9 @@ impl Router {
         let now = Instant::now();
         let Some(feature) = features.iter().find(|feature| {
             !crate::field_capability::capability_key_is_field_verdict(feature)
-                && chain
-                    .iter()
-                    .all(|target| self.cell_refuses_outright(target, feature, now))
+                && chain.iter().all(|target| {
+                    facts.needs(target, feature) && self.cell_refuses_outright(target, feature, now)
+                })
         }) else {
             return Ok(());
         };
@@ -595,8 +615,8 @@ impl Router {
 
 #[cfg(test)]
 impl Router {
-    /// [`Self::filter_chain_for_request`] for a request with no explicit
-    /// output limit.
+    /// [`Self::filter_chain_for_request`] for feature keys with no request
+    /// behind them.
     pub(super) fn filter_chain_by_features(
         &self,
         chain: Vec<DispatchTarget>,
@@ -605,11 +625,18 @@ impl Router {
         surface: DispatchSurface,
         admissions: &mut Vec<ProbeAdmission>,
     ) -> Result<Vec<DispatchTarget>> {
-        self.filter_chain_for_request(chain, features, None, alias, surface, admissions)
+        self.filter_chain_for_request(
+            chain,
+            features,
+            &RequestFacts::default(),
+            alias,
+            surface,
+            admissions,
+        )
     }
 
-    /// [`Self::unsupported_feature_for_target_within`] for a request with no
-    /// explicit output limit.
+    /// [`Self::unsupported_feature_for_target_within`] for feature keys with
+    /// no request behind them.
     fn unsupported_feature_for_target(
         &self,
         target: &DispatchTarget,
@@ -617,7 +644,55 @@ impl Router {
         admissions: &mut Vec<ProbeAdmission>,
         strip_keys: &mut Vec<String>,
     ) -> Option<(FeatureKey, FilterSource)> {
-        self.unsupported_feature_for_target_within(target, features, None, admissions, strip_keys)
+        self.unsupported_feature_for_target_within(
+            target,
+            features,
+            &RequestFacts::default(),
+            admissions,
+            strip_keys,
+        )
+    }
+}
+
+/// What the filter reads off the request beside its feature keys.
+#[derive(Debug, Default)]
+pub(super) struct RequestFacts<'r> {
+    limit: Option<ExplicitLimit>,
+    req: Option<&'r ChatRequest>,
+}
+
+impl<'r> RequestFacts<'r> {
+    pub(super) fn of(req: &'r ChatRequest) -> Self {
+        Self {
+            limit: ExplicitLimit::of(req),
+            req: Some(req),
+        }
+    }
+
+    fn search_delivery(&self, target: &DispatchTarget, feature: &str) -> Option<SearchDelivery> {
+        target.search_delivery(self.req?, feature)
+    }
+
+    /// Whether `target` must support `feature` to serve the request.
+    fn needs(&self, target: &DispatchTarget, feature: &str) -> bool {
+        self.search_delivery(target, feature) != Some(SearchDelivery::OptionalAndWithheld)
+    }
+}
+
+impl DispatchTarget {
+    /// How this target's body delivers the hosted web search tools behind
+    /// `feature`; see [`search_delivery`]. A target whose egress is unknown
+    /// is taken to carry every tool.
+    pub(super) fn search_delivery(
+        &self,
+        req: &ChatRequest,
+        feature: &str,
+    ) -> Option<SearchDelivery> {
+        search_delivery(req, feature, |td| {
+            self.egress_kind.is_none_or(|egress| {
+                routectl_providers::egress_carries_tool(egress, &self.upstream, req, td)
+            })
+        })
     }
 }
 
@@ -752,3 +827,12 @@ mod computer_tool_key_tests;
 #[cfg(test)]
 #[path = "hard_exclusion_tests.rs"]
 mod hard_exclusion_tests;
+
+#[cfg(all(
+    test,
+    feature = "bedrock",
+    feature = "gemini",
+    feature = "openai-responses"
+))]
+#[path = "hosted_search_routing_tests.rs"]
+mod hosted_search_routing_tests;

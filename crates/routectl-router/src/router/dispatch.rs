@@ -120,7 +120,8 @@ impl SurfaceAdapter for CompleteAdapter {
         // the negative. Beta flags the engine's repair withheld settle first,
         // as rejections. A capability the egress withheld was never tested,
         // so it is not cleared.
-        let untranslated = UntranslatedCapabilities::take_from(translation_report);
+        let untranslated =
+            UntranslatedCapabilities::of_attempt(translation_report, target, attempt_req);
         // Then settle the replay carry, the envelope-field carry, and the
         // re-verification canary against this success.
         let evidence = learning.on_success(
@@ -249,7 +250,8 @@ impl SurfaceAdapter for StreamAdapter {
         // resurrect it. Beta flags the engine's repair withheld settle first,
         // as rejections. A capability the egress withheld was never tested,
         // so it is not cleared.
-        let untranslated = UntranslatedCapabilities::take_from(translation_report);
+        let untranslated =
+            UntranslatedCapabilities::of_attempt(translation_report, target, attempt_req);
         // Then settle the replay carry and the envelope-field carry against
         // this first content; a stream holds no canary. First content is not
         // the end of the response, so the evidence scope rides out on the

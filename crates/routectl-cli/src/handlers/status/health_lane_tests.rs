@@ -25,7 +25,7 @@ const UPSTREAM: &str = "shared-upstream";
 const LANE: &str = "p#shared-upstream";
 const NICKNAMES: [&str; 2] = ["alpha", "beta"];
 
-/// Rejects every request with an openai-compat 400 naming `web_search`, the
+/// Rejects every request with an openai-compat 400 naming `computer_use`, the
 /// shape the classifier lifts to a self-identifying feature rejection.
 struct RejectsWebSearch;
 
@@ -45,7 +45,7 @@ impl Provider for RejectsWebSearch {
             "error": {
                 "type": "invalid_request_error",
                 "code": "unsupported_parameter",
-                "param": "web_search",
+                "param": "computer_use",
                 "message": "Unsupported parameter."
             }
         });
@@ -97,7 +97,7 @@ fn router() -> Router {
     router
 }
 
-fn web_search_request(model: &str) -> ChatRequest {
+fn computer_use_request(model: &str) -> ChatRequest {
     ChatRequest {
         model: model.to_string(),
         messages: vec![Message {
@@ -113,7 +113,7 @@ fn web_search_request(model: &str) -> ChatRequest {
         }]
         .into(),
         tools: Some(vec![ToolDef::Other(
-            json!({ "type": "web_search", "name": "t" }),
+            json!({ "type": "computer_use", "name": "t" }),
         )]),
         ..Default::default()
     }
@@ -124,7 +124,7 @@ async fn each_target_learned_lane_is_the_state_key_of_the_row_learned_on_it() {
     // Arrange: learn a negative through real dispatch on one nickname.
     let router = router();
     let dispatched = router
-        .complete_with_options(web_search_request("alpha"), RouterOptions::default())
+        .complete_with_options(computer_use_request("alpha"), RouterOptions::default())
         .await;
     assert!(dispatched.result.is_err(), "the only target rejects");
     let app = AppState::for_test(Arc::new(ArcSwap::from_pointee(router)));
@@ -192,7 +192,7 @@ mod doctor_agreement {
     const PINNED_FLAG: &str = "fx-pinned";
     const CLIENT_FLAG: &str = "fx-client";
     const SEEDED_FLAG: &str = "advanced-tool-use-2025-11-20";
-    const FEATURE: &str = "web_search";
+    const FEATURE: &str = "computer_use";
     const BEDROCK_LANE: &str = "bed#anthropic.claude-test-v1:0";
     const CONVERSE_LANE: &str = "cv#us.amazon.nova-2-lite-v1:0";
     const KIND: &str = "bedrock";

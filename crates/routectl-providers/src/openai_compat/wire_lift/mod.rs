@@ -45,7 +45,7 @@ mod thinking;
 mod tool_choice;
 mod tool_result;
 mod tool_use;
-mod tools;
+pub mod tools;
 
 pub use tools::removes_cache_marker;
 

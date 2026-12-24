@@ -288,8 +288,10 @@ async fn auth_rejects_bogus_token() {
 // ---------------------------------------------------------------------------
 
 /// Chain `[no-search, fallback]`, each on its own upstream. `no-search`
-/// declares `web_search` unsupported, so the capability pre-filter skips
-/// it for any request whose canonical tools carry a web_search tool.
+/// declares `computer_use` and `web_search` unsupported, so the capability
+/// pre-filter skips it for any request whose canonical tools carry a
+/// computer tool. Neither target is sent a hosted web search tool, so that
+/// one alone skips nothing.
 fn capability_chain_config(no_search_base: &str, fallback_base: &str) -> Arc<Config> {
     let mut providers = BTreeMap::new();
     providers.insert(
@@ -332,7 +334,7 @@ fn capability_chain_config(no_search_base: &str, fallback_base: &str) -> Arc<Con
     config.capability.overrides.insert(
         "no-search:no-search-model".to_string(),
         OverrideEntry {
-            unsupported: vec!["web_search".to_string()],
+            unsupported: vec!["computer_use".to_string(), "web_search".to_string()],
             ..OverrideEntry::default()
         },
     );
@@ -372,6 +374,7 @@ fn mixed_inline_item() -> Value {
                 "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}
             },
             {"type": "web_search", "search_context_size": "marker_hosted_size"},
+            {"type": "computer", "display": "marker_computer"},
             {
                 "type": "mcp",
                 "server_label": "marker_mcp_label",
@@ -400,6 +403,7 @@ fn mixed_inline_item() -> Value {
 const OPAQUE_MARKERS: &[&str] = &[
     "web_search",
     "marker_hosted_size",
+    "marker_computer",
     "marker_mcp_label",
     "marker-mcp.example.invalid",
     "marker-mcp-credential",
@@ -513,7 +517,7 @@ async fn a_top_level_hosted_tool_still_participates_in_capability_routing() {
     let base = helpers::spawn(capability_chain_config(&no_search.uri(), &fallback.uri())).await;
     let body = json!({
         "model": "tool-chain",
-        "tools": [{"type": "web_search"}],
+        "tools": [{"type": "computer"}],
         "input": [user_input_item()]
     });
 
@@ -533,7 +537,7 @@ async fn a_top_level_hosted_tool_still_participates_in_capability_routing() {
             .await
             .expect("requests")
             .is_empty(),
-        "the web_search-incapable target must be skipped"
+        "the target declared unable to take the computer tool must be skipped"
     );
     assert_eq!(
         fallback.received_requests().await.expect("requests").len(),
@@ -602,7 +606,8 @@ async fn a_later_inline_function_definition_is_the_one_routed_and_serialized_cro
                         "strict": true
                     },
                     {"type": "namespace", "name": "ns_tell", "tools": [{"type": "function", "name": "nested_tell"}]},
-                    {"type": "web_search"}
+                    {"type": "web_search"},
+                    {"type": "computer"}
                 ]
             },
             user_input_item()

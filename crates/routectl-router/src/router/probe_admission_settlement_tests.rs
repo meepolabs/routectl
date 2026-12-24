@@ -179,15 +179,15 @@ fn build_router(targets: &[(&str, &str, Behavior)]) -> Router {
     router
 }
 
-/// A request against the `chain` alias carrying a `web_search` built-in
-/// tool, so `derive_feature_keys` yields `[web_search]` and the seeded
+/// A request against the `chain` alias carrying a `computer_use` built-in
+/// tool, so `derive_feature_keys` yields `[computer_use]` and the seeded
 /// negative is consulted.
-fn req_with_web_search() -> ChatRequest {
+fn req_with_computer_use() -> ChatRequest {
     ChatRequest {
         model: "chain".into(),
         messages: vec![].into(),
         tools: Some(vec![ToolDef::Other(
-            json!({"type": "web_search", "name": "t"}),
+            json!({"type": "computer_use", "name": "t"}),
         )]),
         ..Default::default()
     }
@@ -212,13 +212,13 @@ async fn success_on_earlier_target_releases_unreached_admission() {
         ("m_a", "prov_a", Behavior::Succeed),
         ("m_b", "prov_b", Behavior::Succeed),
     ]);
-    let cap = normalize_capability_key("web_search", PROVIDER_KIND);
+    let cap = normalize_capability_key("computer_use", PROVIDER_KIND);
     router
         .learned_capabilities
         .import_entries(vec![lapsed_negative("prov_b#upstream-model", &cap)]);
 
     let d = router
-        .complete_with_options(req_with_web_search(), RouterOptions::default())
+        .complete_with_options(req_with_computer_use(), RouterOptions::default())
         .await;
     assert!(d.result.is_ok(), "m_a should succeed: {:?}", d.result.err());
 
@@ -236,13 +236,13 @@ async fn terminal_error_on_earlier_target_releases_unreached_admission() {
         ("m_a", "prov_a", Behavior::FailTerminal),
         ("m_b", "prov_b", Behavior::Succeed),
     ]);
-    let cap = normalize_capability_key("web_search", PROVIDER_KIND);
+    let cap = normalize_capability_key("computer_use", PROVIDER_KIND);
     router
         .learned_capabilities
         .import_entries(vec![lapsed_negative("prov_b#upstream-model", &cap)]);
 
     let d = router
-        .complete_with_options(req_with_web_search(), RouterOptions::default())
+        .complete_with_options(req_with_computer_use(), RouterOptions::default())
         .await;
     assert!(
         d.result.is_err(),
@@ -263,7 +263,7 @@ async fn break_under_disable_fallbacks_releases_unreached_admission() {
         ("m_a", "prov_a", Behavior::FailFallbackable),
         ("m_b", "prov_b", Behavior::Succeed),
     ]);
-    let cap = normalize_capability_key("web_search", PROVIDER_KIND);
+    let cap = normalize_capability_key("computer_use", PROVIDER_KIND);
     router
         .learned_capabilities
         .import_entries(vec![lapsed_negative("prov_b#upstream-model", &cap)]);
@@ -271,7 +271,7 @@ async fn break_under_disable_fallbacks_releases_unreached_admission() {
     let mut opts = RouterOptions::new();
     opts.disable_fallbacks = true;
     let d = router
-        .complete_with_options(req_with_web_search(), opts)
+        .complete_with_options(req_with_computer_use(), opts)
         .await;
     assert!(
         d.result.is_err(),
@@ -293,13 +293,13 @@ async fn reached_admission_settled_by_guard_not_by_set() {
     // structural, so a second event (reached_target=false) would prove a
     // double-settle.
     let router = build_router(&[("m_a", "prov_a", Behavior::Succeed)]);
-    let cap = normalize_capability_key("web_search", PROVIDER_KIND);
+    let cap = normalize_capability_key("computer_use", PROVIDER_KIND);
     router
         .learned_capabilities
         .import_entries(vec![lapsed_negative("prov_a#upstream-model", &cap)]);
 
     let (d, events) = Box::pin(routectl_testkit::with_capture(
-        router.complete_with_options(req_with_web_search(), RouterOptions::default()),
+        router.complete_with_options(req_with_computer_use(), RouterOptions::default()),
     ))
     .await;
     assert!(d.result.is_ok(), "the re-probe reaches m_a and succeeds");
@@ -337,13 +337,13 @@ async fn reached_terminal_drop_emits_terminal_settlement() {
     // probe-settlement event tagged reached-then-dropped (outcome=other_error,
     // reached_target=true, reason=terminal) and releases the slot.
     let router = build_router(&[("m_a", "prov_a", Behavior::FailTerminal)]);
-    let cap = normalize_capability_key("web_search", PROVIDER_KIND);
+    let cap = normalize_capability_key("computer_use", PROVIDER_KIND);
     router
         .learned_capabilities
         .import_entries(vec![lapsed_negative("prov_a#upstream-model", &cap)]);
 
     let (d, events) = Box::pin(routectl_testkit::with_capture(
-        router.complete_with_options(req_with_web_search(), RouterOptions::default()),
+        router.complete_with_options(req_with_computer_use(), RouterOptions::default()),
     ))
     .await;
     assert!(d.result.is_err(), "the terminal error returns terminally");
@@ -379,13 +379,13 @@ async fn future_drop_releases_unreached_admission() {
         ),
         ("m_b", "prov_b", Behavior::Succeed),
     ]);
-    let cap = normalize_capability_key("web_search", PROVIDER_KIND);
+    let cap = normalize_capability_key("computer_use", PROVIDER_KIND);
     router
         .learned_capabilities
         .import_entries(vec![lapsed_negative("prov_b#upstream-model", &cap)]);
 
     let ((), events) = Box::pin(routectl_testkit::with_capture(async {
-        let fut = router.complete_with_options(req_with_web_search(), RouterOptions::default());
+        let fut = router.complete_with_options(req_with_computer_use(), RouterOptions::default());
         let cancelled = tokio::time::timeout(Duration::from_millis(150), fut).await;
         assert!(
             cancelled.is_err(),
@@ -417,13 +417,13 @@ async fn unreached_admission_emits_probe_settlement_event() {
         ("m_a", "prov_a", Behavior::Succeed),
         ("m_b", "prov_b", Behavior::Succeed),
     ]);
-    let cap = normalize_capability_key("web_search", PROVIDER_KIND);
+    let cap = normalize_capability_key("computer_use", PROVIDER_KIND);
     router
         .learned_capabilities
         .import_entries(vec![lapsed_negative("prov_b#upstream-model", &cap)]);
 
     let (d, events) = Box::pin(routectl_testkit::with_capture(
-        router.complete_with_options(req_with_web_search(), RouterOptions::default()),
+        router.complete_with_options(req_with_computer_use(), RouterOptions::default()),
     ))
     .await;
     assert!(d.result.is_ok());

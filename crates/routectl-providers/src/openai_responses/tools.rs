@@ -186,6 +186,12 @@ fn function_tool(c: &CustomTool, members: ToolMembers) -> ResponsesTool {
     }
 }
 
+/// Whether a Responses body for the lane `mantle` names carries `td`. The
+/// Bedrock Mantle lane receives function tools alone.
+pub const fn carries_tool(td: &ToolDef, mantle: bool) -> bool {
+    !mantle || matches!(td, ToolDef::Custom(_))
+}
+
 /// Translate `req.tools` into the Responses `tools` array for the lane
 /// `auth_kind`. Returns an empty Vec when no tools are configured -- the
 /// parent `ResponsesRequest` skips serializing the field when empty.
@@ -306,10 +312,7 @@ fn translate_mantle_tools(
     withheld: &mut UnknownMemberWithheldTally,
 ) -> Vec<ResponsesTool> {
     let tools = req.tools.as_deref().unwrap_or_default();
-    let unmodeled = tools
-        .iter()
-        .filter(|td| matches!(td, ToolDef::Other(_)))
-        .count();
+    let unmodeled = tools.iter().filter(|td| !carries_tool(td, true)).count();
     let containers = req.routectl_internal.responses_namespaces.containers.len();
     let tool_members = withheld_tool_members(req, tools);
     if unmodeled + containers + tool_members > 0 {

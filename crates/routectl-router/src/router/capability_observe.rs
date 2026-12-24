@@ -36,7 +36,7 @@ use super::{DispatchTarget, Router};
 use crate::capability_detect::{
     self, CapabilityObservation, DetectorContext, ObservationDirection,
 };
-use crate::feature_keys::ToolChoiceForce;
+use crate::feature_keys::{SearchDelivery, ToolChoiceForce};
 use crate::learned_capability::{
     GenerationOutcome, LearnKey, NegativeEvidence, ObserveOutcome, PositiveOutcome,
 };
@@ -62,6 +62,11 @@ pub(super) fn install_translation_report(attempt_req: &mut ChatRequest) -> Trans
 pub(super) struct UntranslatedCapabilities {
     reasons: Vec<TranslationReason>,
     withheld: Vec<TranslationKey>,
+    /// Whether the body carried a tool behind each hosted web search key of
+    /// the attempt's request. Two tools can share one key, so this decides
+    /// the key over a reason naming one of them, and it speaks for an egress
+    /// that drops a tool without reporting it.
+    search: Vec<(String, bool)>,
 }
 
 impl UntranslatedCapabilities {
@@ -70,11 +75,38 @@ impl UntranslatedCapabilities {
         Self {
             reasons: report.take(),
             withheld: report.take_withheld_capabilities(),
+            search: Vec::new(),
+        }
+    }
+
+    /// [`Self::take_from`] for the attempt that sent `sent` to `target`.
+    pub(super) fn of_attempt(
+        report: &TranslationReport,
+        target: &DispatchTarget,
+        sent: &ChatRequest,
+    ) -> Self {
+        let search = crate::feature_keys::derive_feature_keys(
+            sent.tools.as_deref().unwrap_or(&[]),
+            None,
+            None,
+        )
+        .into_iter()
+        .filter_map(|key| {
+            let delivery = target.search_delivery(sent, &key)?;
+            Some((key, delivery == SearchDelivery::Sent))
+        })
+        .collect();
+        Self {
+            search,
+            ..Self::take_from(report)
         }
     }
 
     /// Whether the attempt's egress withheld or refused `capability_key`.
     pub(super) fn names(&self, capability_key: &str) -> bool {
+        if let Some((_, sent)) = self.search.iter().find(|(key, _)| key == capability_key) {
+            return !sent;
+        }
         let reason_names = self.reasons.iter().any(|reason| match reason {
             TranslationReason::HostedToolWithheld(key)
             | TranslationReason::TranslationRejected(key) => key.as_str() == capability_key,

@@ -11,7 +11,7 @@ use super::*;
 
 #[tokio::test]
 async fn learn_then_deprioritizes_matching_target() {
-    let a = upstream_server(vec![(400, unsupported_body_for(WEB_SEARCH))]).await;
+    let a = upstream_server(vec![(400, unsupported_body_for(COMPUTER_USE))]).await;
     let b = upstream_server(vec![(200, ok_body())]).await;
     let router = build_router(
         vec![
@@ -29,9 +29,9 @@ async fn learn_then_deprioritizes_matching_target() {
     assert_eq!(d1.meta.served_provider.as_deref(), Some("prov_b"));
     assert_eq!(d1.meta.learned_capabilities.len(), 1);
     let ev = &d1.meta.learned_capabilities[0];
-    assert_eq!(ev.capability_key, WEB_SEARCH);
+    assert_eq!(ev.capability_key, COMPUTER_USE);
     assert_eq!(ev.signal_tier, SignalTier::SelfIdentifying);
-    assert!(ev.request_features.iter().any(|f| f == WEB_SEARCH));
+    assert!(ev.request_features.iter().any(|f| f == COMPUTER_USE));
     assert_eq!(hits(&a).await, 1);
 
     let d2 = complete(&router, "chain").await;
@@ -49,9 +49,9 @@ async fn learn_then_deprioritizes_matching_target() {
 #[tokio::test]
 async fn expiry_admits_single_reprobe_then_success_clears() {
     let a = upstream_server(vec![
-        (400, unsupported_body_for(WEB_SEARCH)), // request 1: learn
-        (200, ok_body()),                        // request 2: admitted re-probe clears
-        (400, unsupported_body_for(WEB_SEARCH)), // request 3: fresh learn (proves the clear)
+        (400, unsupported_body_for(COMPUTER_USE)), // request 1: learn
+        (200, ok_body()),                          // request 2: admitted re-probe clears
+        (400, unsupported_body_for(COMPUTER_USE)), // request 3: fresh learn (proves the clear)
     ])
     .await;
     let router = build_router(
@@ -107,7 +107,7 @@ async fn same_capability_probe_backs_off_on_repeat_rejection() {
     // cleared). A cleared-then-relearned entry would instead emit a fresh learn
     // event at observations = 1; the sustained ABSENCE of learn events across
     // repeated re-probes is the proof the entry stayed on the backoff path.
-    let a = upstream_server(vec![(400, unsupported_body_for(WEB_SEARCH))]).await;
+    let a = upstream_server(vec![(400, unsupported_body_for(COMPUTER_USE))]).await;
     let b = upstream_server(vec![(200, ok_body())]).await;
     let router = build_router(
         vec![
@@ -153,6 +153,6 @@ async fn same_capability_probe_backs_off_on_repeat_rejection() {
             });
         assert_eq!(ev.field("reached_target"), Some("true"));
         assert_eq!(ev.field("reason"), Some("same_capability"));
-        assert_eq!(ev.field("capability_key"), Some(WEB_SEARCH));
+        assert_eq!(ev.field("capability_key"), Some(COMPUTER_USE));
     }
 }

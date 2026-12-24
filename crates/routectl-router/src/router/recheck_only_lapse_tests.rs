@@ -123,7 +123,7 @@ async fn a_lapsed_negative_the_recheck_does_not_own_still_clears_on_an_ordinary_
             normalize_capability_key("web_search", KIND),
             ChatRequest {
                 tools: Some(vec![ToolDef::Other(
-                    serde_json::json!({"type": "web_search", "name": "t"}),
+                    serde_json::json!({"type": "web_search_20250305", "name": "web_search"}),
                 )]),
                 ..Default::default()
             },

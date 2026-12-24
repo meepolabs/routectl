@@ -869,7 +869,11 @@ impl Router {
                         // recovery and BEFORE the terminal and fallback
                         // handling below, which a canary's provoked 400 would
                         // otherwise reach.
-                        let untranslated = UntranslatedCapabilities::take_from(&translation_report);
+                        let untranslated = UntranslatedCapabilities::of_attempt(
+                            &translation_report,
+                            target,
+                            &attempt_req,
+                        );
                         let assembly = beta_assembly.take();
                         let rejection = Rejection {
                             err: &e,

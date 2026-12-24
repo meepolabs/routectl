@@ -374,6 +374,10 @@ impl Router {
     /// clearly cannot hold the estimated request, under its own kill
     /// switch. That pass never empties the chain and never errors.
     ///
+    /// A hosted web search tool is judged per target: one the target's body
+    /// leaves out, on a turn that does not require search, is not a feature
+    /// that target must support.
+    ///
     /// The second tuple element carries the re-probes the filter admitted
     /// (a lapsed learned negative whose single probe slot this request
     /// claimed). Each one MUST be settled by the dispatch path -- success,
@@ -396,13 +400,13 @@ impl Router {
         let chain = self.detach_providers_for_tests(chain);
         let observation = req.routectl_internal.observation.as_ref();
         let features = super::field_repair::request_feature_keys(self.field_repair_table(), req);
-        let limit = super::feature_filter::ExplicitLimit::of(req);
+        let facts = super::feature_filter::RequestFacts::of(req);
         let mut admissions = Vec::new();
         let before = observation.map(|_| tally_keys(&chain));
         let filtered = self.filter_chain_for_request(
             chain,
             &features,
-            limit.as_ref(),
+            &facts,
             &req.model,
             surface,
             &mut admissions,

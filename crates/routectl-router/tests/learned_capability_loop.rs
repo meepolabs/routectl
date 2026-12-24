@@ -45,13 +45,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 /// A route-away capability the request carries as a built-in tool `type`
-/// and the upstream names in `/error/param`. `web_search` is a policy
+/// and the upstream names in `/error/param`. `computer_use` is a policy
 /// essential (`action_for` -> RouteAway), so a learned negative
 /// de-prioritizes the target rather than stripping.
-const WEB_SEARCH: &str = "web_search";
-
-/// A second distinct route-away capability, so one target can carry two
-/// independent learned negatives.
 const COMPUTER_USE: &str = "computer_use";
 
 /// The canonical constrained-decoding capability key. A structured-output
@@ -369,7 +365,7 @@ fn ok_body() -> Value {
 }
 
 async fn complete(router: &Router, alias: &str) -> routectl_router::Dispatched {
-    complete_with(router, alias, &[WEB_SEARCH]).await
+    complete_with(router, alias, &[COMPUTER_USE]).await
 }
 
 /// Dispatch a request against `alias` carrying `features` as derived tool

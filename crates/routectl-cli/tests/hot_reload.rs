@@ -1699,11 +1699,11 @@ filealias = "claude_file"
 // -----------------------------------------------------------------
 
 /// A byte-accurate openai-compat `unsupported_parameter` 400 whose
-/// `/error/param` is `web_search` -- the capability the probe request carries
+/// `/error/param` is `computer_use` -- the capability the probe request carries
 /// as a built-in tool `type`. The request-membership gate admits the negative
 /// because the request derived that same key from the tool; the router learns
 /// a negative for the rejecting target and de-prioritizes it.
-const WEB_SEARCH_UNSUPPORTED_400: &str = r#"{"error":{"message":"Unsupported parameter: 'web_search' is not supported with this model.","type":"invalid_request_error","param":"web_search","code":"unsupported_parameter"}}"#;
+const COMPUTER_USE_UNSUPPORTED_400: &str = r#"{"error":{"message":"Unsupported parameter: 'computer_use' is not supported with this model.","type":"invalid_request_error","param":"computer_use","code":"unsupported_parameter"}}"#;
 
 /// A minimal, valid openai chat-completion success body for the clean tail
 /// upstream.
@@ -1723,7 +1723,7 @@ fn openai_ok_body() -> Value {
 }
 
 /// Two openai-compat providers behind wiremock (A rejects the probed
-/// `web_search` feature, B succeeds) plus the learned-capability chain
+/// `computer_use` feature, B succeeds) plus the learned-capability chain
 /// alias. `enabled` flips the `[capability]` kill switch; `marker_alias`, when
 /// set, adds a second alias whose appearance on `/v1/models` signals the
 /// reloaded config went live.
@@ -1781,7 +1781,7 @@ async fn probe_upstream_reject() -> MockServer {
         .respond_with(
             ResponseTemplate::new(400)
                 .insert_header("content-type", "application/json")
-                .set_body_string(WEB_SEARCH_UNSUPPORTED_400),
+                .set_body_string(COMPUTER_USE_UNSUPPORTED_400),
         )
         .mount(&server)
         .await;
@@ -1808,10 +1808,10 @@ async fn mock_hits(server: &MockServer) -> usize {
 }
 
 /// POST a `/v1/chat/completions` request against `alias` carrying a
-/// `web_search` built-in tool so `derive_feature_keys` yields `web_search`,
+/// `computer_use` built-in tool so `derive_feature_keys` yields `computer_use`,
 /// the capability target A rejects with a resolvable 400. Returns the
 /// client-visible status.
-async fn post_web_search_probe(
+async fn post_computer_use_probe(
     client: &reqwest::Client,
     base_url: &str,
     alias: &str,
@@ -1819,7 +1819,7 @@ async fn post_web_search_probe(
     let body = json!({
         "model": alias,
         "messages": [{"role": "user", "content": "hi"}],
-        "tools": [{"type": "web_search", "name": "t"}]
+        "tools": [{"type": "computer_use", "name": "t"}]
     });
     let resp = client
         .post(format!("{base_url}/v1/chat/completions"))
@@ -1852,7 +1852,7 @@ async fn learned_negative_keys(base_url: &str) -> Vec<String> {
 const M_A_LANE: &str = "prov_a#upstream-model";
 
 /// Poll until a learned negative for `state_key` becomes resident, re-issuing
-/// the web_search probe each iteration so a self-identifying negative
+/// the computer_use probe each iteration so a self-identifying negative
 /// is learned. Returns true once it surfaces, false on timeout.
 async fn wait_for_learned_negative(
     client: &reqwest::Client,
@@ -1863,7 +1863,7 @@ async fn wait_for_learned_negative(
 ) -> bool {
     let deadline = Instant::now() + max_wait;
     while Instant::now() < deadline {
-        let _ = post_web_search_probe(client, base_url, alias).await;
+        let _ = post_computer_use_probe(client, base_url, alias).await;
         if learned_negative_keys(base_url)
             .await
             .iter()
@@ -1926,7 +1926,7 @@ async fn capability_kill_switch_flips_off_and_registry_carries_over_reload() {
             RELOAD_WAIT_CEILING
         )
         .await,
-        "with the kill switch ON, target A must learn a web_search negative",
+        "with the kill switch ON, target A must learn a computer_use negative",
     );
     let a_hits_after_learn = mock_hits(&a).await;
     assert!(
@@ -1936,7 +1936,7 @@ async fn capability_kill_switch_flips_off_and_registry_carries_over_reload() {
 
     // A is now de-prioritized: a further probe is served by the clean tail B
     // without dialing A again (route-away, the enabled-state behavior).
-    let status = post_web_search_probe(&client, &base_url, "probe-chain").await;
+    let status = post_computer_use_probe(&client, &base_url, "probe-chain").await;
     assert!(status.is_success(), "the clean tail B serves the probe");
     assert_eq!(
         mock_hits(&a).await,
@@ -1972,7 +1972,7 @@ async fn capability_kill_switch_flips_off_and_registry_carries_over_reload() {
     // Behavior flip confirmation: with the kill switch OFF, route-away is gone
     // -- A is dialed again on the next probe.
     let a_hits_before = mock_hits(&a).await;
-    let status = post_web_search_probe(&client, &base_url, "probe-chain").await;
+    let status = post_computer_use_probe(&client, &base_url, "probe-chain").await;
     assert!(
         status.is_success(),
         "B still serves the probe after the flip"

@@ -139,6 +139,17 @@ pub mod stream_terminal_metrics;
 // What each egress tells the router about the thinking and structured-output
 // controls its finished body went out without.
 pub(crate) mod withheld_capability;
+pub use withheld_capability::egress_carries_tool;
+
+// The carried-tool rule agrees with the body each egress builds.
+#[cfg(all(
+    test,
+    feature = "bedrock",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+mod carried_tool_egress_tests;
 
 // Each egress reports the controls its finished body went out without.
 #[cfg(all(test, feature = "anthropic-api", feature = "bedrock"))]

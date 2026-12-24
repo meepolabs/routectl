@@ -41,7 +41,16 @@ use crate::learned_capability::{LearnedRegistryEntry, RoutingDecision};
 use crate::resolved::ResolvedModel;
 use crate::router::CapabilityLearnEvent;
 
-const KIND: &str = "openai-compat";
+/// The kind of provider entry `p1` a script about `capability` runs on: one
+/// whose egress sends that capability and whose rejection of it resolves.
+fn kind_of(capability: &str) -> &'static str {
+    if capability == WEB_SEARCH {
+        "anthropic-api"
+    } else {
+        "openai-compat"
+    }
+}
+
 /// The learned lane model `m1` resolves to: provider entry `p1`, upstream `wire-1`.
 const LANE: &str = "p1#wire-1";
 
@@ -54,6 +63,8 @@ enum Step {
     /// A 400 carrying an openai-compat `unsupported_parameter` body that
     /// names `param`.
     RejectParam(&'static str),
+    /// The Messages API 400 refusing the request's search tool type.
+    RejectSearch,
     /// Serve the reply after reporting, as an egress does, that the hosted
     /// tool of this type was withheld from the body sent upstream.
     ServeWithheld(Box<ChatResponse>, &'static str),
@@ -85,6 +96,26 @@ impl Scripted {
     fn remaining(&self) -> usize {
         self.steps.lock().len()
     }
+}
+
+fn search_rejection() -> Error {
+    let body = json!({
+        "type": "error",
+        "error": {
+            "type": "invalid_request_error",
+            "message": "'wire-1' does not support tool types: web_search_20250305. \
+                        Did you mean one of bash_20250124, custom?"
+        }
+    })
+    .to_string();
+    Error::upstream_full(
+        "p1",
+        400,
+        body,
+        None,
+        Some("invalid_request_error".into()),
+        None,
+    )
 }
 
 fn param_rejection(param: &str) -> Error {
@@ -133,6 +164,7 @@ impl Provider for Scripted {
                 Ok(*resp)
             }
             Some(Step::RejectParam(param)) => Err(param_rejection(param)),
+            Some(Step::RejectSearch) => Err(search_rejection()),
             Some(Step::Held(hold, resp)) => {
                 hold.entered.notify_one();
                 hold.release.notified().await;
@@ -170,8 +202,9 @@ impl Provider for StubProvider {
 
 // --- builders ----------------------------------------------------------
 
-fn router_with(provider: Arc<dyn Provider>) -> Router {
+fn router_with(provider: Arc<dyn Provider>, capability: &str) -> Router {
     router_from(
+        kind_of(capability),
         "[capability]\nenabled = true\n",
         provider,
         &[("m1", "wire-1")],
@@ -181,13 +214,19 @@ fn router_with(provider: Arc<dyn Provider>) -> Router {
 /// A router over provider entry `p1` with `capability_toml` appended to its
 /// config, serving each `(model, upstream)` pair through `provider`.
 fn router_from(
+    kind: &str,
     capability_toml: &str,
     provider: Arc<dyn Provider>,
     models: &[(&str, &str)],
 ) -> Router {
+    let (format, auth) = if kind == "anthropic-api" {
+        ("anthropic-messages", "x-api-key")
+    } else {
+        ("openai-chat", "bearer")
+    };
     let toml_text = format!(
-        "[providers.p1]\nformat = \"openai-chat\"\nbase_url = \"https://example.test/v1\"\n\
-         credential = \"literal:k\"\nauth = \"bearer\"\n{capability_toml}"
+        "[providers.p1]\nformat = \"{format}\"\nbase_url = \"https://example.test/v1\"\n\
+         credential = \"literal:k\"\nauth = \"{auth}\"\n{capability_toml}"
     );
     let config: Config = toml::from_str(&toml_text).expect("valid test toml");
     let mut router = Router::new(Arc::new(config));
@@ -292,12 +331,25 @@ fn structured_output_request() -> ChatRequest {
     }
 }
 
+fn dated_search() -> ToolDef {
+    ToolDef::Other(json!({"type": "web_search_20250305", "name": "web_search"}))
+}
+
+/// [`forced_search_request`] over the Responses hosted tool, which an
+/// Anthropic-shaped egress leaves out.
+fn forced_hosted_search_request() -> ChatRequest {
+    ChatRequest {
+        tools: Some(vec![ToolDef::Other(json!({"type": "web_search"}))]),
+        ..forced_search_request()
+    }
+}
+
 /// A request forcing a tool call (`any`) over web search alone.
 fn forced_search_request() -> ChatRequest {
     ChatRequest {
         model: "m1".into(),
         messages: vec![].into(),
-        tools: Some(vec![ToolDef::Other(json!({"type": "web_search"}))]),
+        tools: Some(vec![dated_search()]),
         tool_choice: Some(json!({"type": "any"})),
         ..Default::default()
     }
@@ -314,10 +366,7 @@ fn forced_any_tool_request() -> ChatRequest {
     ChatRequest {
         model: "m1".into(),
         messages: vec![].into(),
-        tools: Some(vec![
-            ToolDef::Other(json!({"type": "web_search"})),
-            function_tool,
-        ]),
+        tools: Some(vec![dated_search(), function_tool]),
         tool_choice: Some(json!({"type": "any"})),
         ..Default::default()
     }
@@ -342,7 +391,7 @@ struct Readback {
 /// read back the lane's state for `capability`.
 async fn run(req: ChatRequest, steps: Vec<Step>, capability: &str) -> Readback {
     let provider = Scripted::arc(steps);
-    let router = router_with(provider.clone());
+    let router = router_with(provider.clone(), capability);
     run_on(&router, &provider, req, capability).await
 }
 
@@ -417,10 +466,12 @@ fn lane_reading(
         .snapshot()
         .into_iter()
         .find(|e| e.state_key == lane && e.feature_key == capability);
-    let decision =
-        router
-            .learned_capabilities
-            .acting_negative_for(lane, capability, KIND, Instant::now());
+    let decision = router.learned_capabilities.acting_negative_for(
+        lane,
+        capability,
+        kind_of(capability),
+        Instant::now(),
+    );
     (entry, decision)
 }
 
@@ -601,7 +652,7 @@ async fn counted_search_success_supersedes_a_search_suspicion() {
 #[tokio::test]
 async fn explicit_search_rejection_takes_routing_authority_over_a_search_suspicion() {
     // Arrange
-    let reject = Step::RejectParam("web_search");
+    let reject = Step::RejectSearch;
 
     // Act
     let got = outcomes_after_suspicion(forced_search_request, &reject, WEB_SEARCH).await;
@@ -811,7 +862,7 @@ async fn each_detector_input_yields_only_the_evidence_it_supports() {
         ),
         (
             "any over web search alone, search withheld by the egress",
-            forced_search_request,
+            forced_hosted_search_request,
             || Step::ServeWithheld(Box::new(prose()), "web_search"),
             WEB_SEARCH,
             Expect::Nothing,

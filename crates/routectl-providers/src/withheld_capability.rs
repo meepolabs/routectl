@@ -16,8 +16,53 @@
 //! sides agree on what "asked for" means. A background probe records nothing.
 
 use routectl_core::capability::{STRUCTURED_OUTPUT, THINKING, requests_structured_output};
-use routectl_core::{ChatRequest, ReasoningConfig, TranslationKey};
+use routectl_core::wire_check::EgressKind;
+use routectl_core::{ChatRequest, ReasoningConfig, ToolDef, TranslationKey};
 use serde_json::Value;
+
+/// Whether the body `egress` builds for `req` on the wire model `upstream`
+/// carries the tool `td`, for a caller that must know before the body exists.
+/// Each arm asks the rule that egress's own serializer applies.
+///
+/// `true` for an egress this build does not include and for
+/// [`EgressKind::Local`]: with no serializer to ask, nothing shows the tool is
+/// left out.
+#[must_use]
+#[cfg_attr(not(feature = "bedrock"), allow(unused_variables))]
+// Only the Anthropic-shaped rules are not `const`, so a build without them
+// could be.
+#[cfg_attr(not(feature = "anthropic-api"), allow(clippy::missing_const_for_fn))]
+pub fn egress_carries_tool(
+    egress: EgressKind,
+    upstream: &str,
+    req: &ChatRequest,
+    td: &ToolDef,
+) -> bool {
+    match egress {
+        #[cfg(feature = "anthropic-api")]
+        EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle | EgressKind::BedrockInvoke => {
+            crate::anthropic_api::request::carries_tool(td, req.tool_choice.as_ref())
+        }
+        #[cfg(feature = "bedrock")]
+        EgressKind::BedrockConverse => {
+            crate::bedrock::converse::tools::carries_tool(upstream, req, td)
+        }
+        #[cfg(feature = "openai-compat")]
+        EgressKind::OpenaiCompat | EgressKind::OpenaiCompatMantle => {
+            crate::openai_compat::wire_lift::tools::carries_tool(td)
+        }
+        #[cfg(feature = "openai-responses")]
+        EgressKind::OpenaiResponses | EgressKind::OpenaiResponsesMantle => {
+            crate::openai_responses::tools::carries_tool(
+                td,
+                matches!(egress, EgressKind::OpenaiResponsesMantle),
+            )
+        }
+        #[cfg(feature = "gemini")]
+        EgressKind::Gemini => crate::gemini::request::carries_tool(td),
+        _ => true,
+    }
+}
 
 /// Which request controls a finished body carries.
 #[derive(Debug, Clone, Copy, Default)]

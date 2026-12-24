@@ -2170,14 +2170,24 @@ both reduce to `web_search`; the computer tool (`computer_20250124`)
 keys as `computer_use`, while `computer_toolset_*` keeps its own
 `computer_toolset` key; user-defined custom tools contribute no key. If every chain entry is skipped this way, the router returns
 `501 not_implemented` with the message `no provider in chain supports
-features: <keys>`. An OpenAI Responses client's hosted web search tool
-(`web_search`, as Codex sends on every request) keys as `web_search`
-too, so `unsupported = ["web_search"]` also skips the target for those
-requests, even though an `anthropic-messages` or Bedrock Invoke target
-would withhold that tool and run the turn without it (see
-[WIRE-GOTCHAS.md](WIRE-GOTCHAS.md#anthropic-api-surface)). Config version 5 retired the per-provider and
-per-model `unsupported_features` lists this used to be written as; write
-them as `[capability.overrides]` entries instead (see
+features: <keys>`.
+
+A hosted web search tool counts per target, and only when that target
+would be sent one or the client requires search. An OpenAI Responses
+client's hosted tool (`web_search`, as Codex sends on every request) also
+keys as `web_search`, but an `anthropic-messages`, `openai-chat`, Bedrock
+or `gemini` target is never sent it (see
+[WIRE-GOTCHAS.md](WIRE-GOTCHAS.md#anthropic-api-surface)), so neither
+`unsupported = ["web_search"]` nor a learned refusal skips or demotes
+such a target for it. The restriction still applies when `tool_choice`
+forces web search itself, or when it demands some tool call (`required`,
+`any`, or an allowed-tools list in `required` mode) and no other tool it
+allows would reach the target. An allowed-tools list in `auto` mode never
+requires web search.
+
+Config version 5 retired the per-provider and per-model
+`unsupported_features` lists this used to be written as; write them as
+`[capability.overrides]` entries instead (see
 [Version 5 retires the capability lists](#version-5-retires-the-capability-lists)).
 
 ## Per-provider runtime gates

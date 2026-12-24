@@ -287,8 +287,27 @@ fn append_tool_with_cache_point(
 /// (or built by a library caller), and the model id does not prove the
 /// upstream is not Claude, which refuses Anthropic body fields in the bag.
 pub(super) fn bag_carries_builtins(cfg: &BedrockConfig, req: &ChatRequest) -> bool {
+    model_carries_builtins(&cfg.model_id, req)
+}
+
+fn model_carries_builtins(model_id: &str, req: &ChatRequest) -> bool {
     forwards_unknowns(req.routectl_internal.provenance, EgressKind::AnthropicApi)
-        && anthropic_family(&cfg.model_id) != AnthropicFamily::No
+        && anthropic_family(model_id) != AnthropicFamily::No
+}
+
+/// Whether the Converse body for `req` on `model_id` carries `td`, in
+/// `toolConfig` or in the field bag.
+pub fn carries_tool(model_id: &str, req: &ChatRequest, td: &ToolDef) -> bool {
+    if is_tool_choice_none(req.tool_choice.as_ref()) {
+        return false;
+    }
+    match td {
+        ToolDef::Custom(_) => true,
+        ToolDef::Other(_) => {
+            model_carries_builtins(model_id, req)
+                && crate::anthropic_api::request::carries_tool(td, req.tool_choice.as_ref())
+        }
+    }
 }
 
 /// Put the request's Anthropic-defined tools (`bash`, `memory`, the text

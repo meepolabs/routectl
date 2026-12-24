@@ -45,7 +45,7 @@ mod request;
 mod response;
 mod response_types;
 mod system;
-mod tools;
+pub(crate) mod tools;
 mod types;
 
 pub(super) use eventstream::stream as eventstream_stream;

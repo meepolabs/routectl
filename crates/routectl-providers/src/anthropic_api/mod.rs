@@ -149,6 +149,8 @@ pub use extras::legacy_thinking_budget;
 /// The `max_tokens` this egress sends for a request: the client's value,
 /// else the nonzero ceiling slot, else [`DEFAULT_MAX_OUTPUT_TOKENS`].
 pub use extras::resolve_max_tokens;
+/// Whether a tool type is a provider-run web search tool.
+pub use tools::is_hosted_search_type;
 
 #[async_trait]
 impl Provider for AnthropicApiProvider {

@@ -90,6 +90,26 @@ fn hosted_tool_of_type(tool_type: &str) -> Option<HostedTool> {
     }
 }
 
+/// Whether `tool_type` is a provider-run web search tool: one of the Responses
+/// hosted types, or Anthropic's own `web_search_<8 digits>`.
+pub fn is_hosted_search_type(tool_type: &str) -> bool {
+    RESPONSES_HOSTED_WEB_SEARCH_TYPES.contains(&tool_type)
+        || tool_type
+            .strip_prefix("web_search_")
+            .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether an Anthropic-shaped body carries no tools at all under
+/// `tool_choice`: the bare OpenAI `"none"`, which has no Anthropic form.
+pub(super) fn choice_suppresses_tools(tool_choice: Option<&Value>) -> bool {
+    matches!(tool_choice, Some(Value::String(s)) if s == "none")
+}
+
+/// Whether an Anthropic-shaped body carries `td` under `tool_choice`.
+pub fn carries_tool(td: &ToolDef, tool_choice: Option<&Value>) -> bool {
+    !choice_suppresses_tools(tool_choice) && withheld_tool(td).is_none()
+}
+
 fn type_tag(v: &Value) -> Option<&str> {
     v.as_object()?.get("type")?.as_str()
 }

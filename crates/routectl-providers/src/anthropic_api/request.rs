@@ -119,7 +119,7 @@ use super::extras::effort_ratio;
 // system turns. The two system-field surfaces are exclusive in one assembly
 // today -- the lift runs only when no canonical system survives -- but the
 // class is counted per request, not per branch.
-pub(crate) use super::tools::HostedToolWithholdTally;
+pub(crate) use super::tools::{HostedToolWithholdTally, carries_tool};
 #[cfg(feature = "bedrock")]
 pub(crate) use super::tools::{RESPONSES_HOSTED_MCP_TYPE, translate_builtin_tools};
 pub(crate) use crate::managed_keys::ForeignDialectExtraTally;
@@ -1310,10 +1310,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     // field and the tools list. The Anthropic-shape `{"type":"none"}`
     // object form passes through above and Anthropic suppresses tool
     // use server-side, so it doesn't need the extra strip.
-    let suppress_tools = matches!(
-        req.tool_choice.as_ref(),
-        Some(Value::String(s)) if s == "none"
-    );
+    let suppress_tools = super::tools::choice_suppresses_tools(req.tool_choice.as_ref());
     let has_tools = req.tools.as_ref().is_some_and(|t| !t.is_empty());
     let tools = if suppress_tools {
         None

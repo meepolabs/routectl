@@ -38,9 +38,12 @@ fn display(router: &Router, capability: &str) -> Display {
         .and_then(|entry| LearnedInput::from_entry(entry, now));
     let resolution = resolve_display(DisplayInputs {
         pinned: false,
-        override_verdict: router
-            .override_registry
-            .resolve("p1", "m1", capability, KIND),
+        override_verdict: router.override_registry.resolve(
+            "p1",
+            "m1",
+            capability,
+            kind_of(capability),
+        ),
         learned,
         seed: None,
         ctx: CellContext::for_lane(&router.config, "p1", "wire-1", capability),
@@ -160,7 +163,7 @@ async fn held_success(admitted: Admitted, prior: usize) -> Seen {
         Admitted::AfterTheSuspicion => [prose_steps, vec![held]].concat(),
     };
     let provider = Scripted::arc(steps);
-    let router = router_with(provider.clone());
+    let router = router_with(provider.clone(), WEB_SEARCH);
     let dispatch =
         || router.complete_with_options(forced_search_request(), RouterOptions::default());
 
@@ -245,7 +248,7 @@ fn plant_probe_confirmed_absence(router: &Router) {
         LearnKey {
             state_key: LANE,
             feature_key_raw: WEB_SEARCH,
-            provider_kind: KIND,
+            provider_kind: kind_of(WEB_SEARCH),
         },
         NegativeEvidence {
             tier: SignalTier::SelfIdentifying,
@@ -275,7 +278,7 @@ enum Then {
 /// `then`. Returns the readback and, for a door success, its outcome.
 async fn row(prepare: fn(&Router), steps: Vec<Step>, then: Then) -> (Seen, Option<String>) {
     let provider = Scripted::arc(steps);
-    let router = router_with(provider.clone());
+    let router = router_with(provider.clone(), WEB_SEARCH);
     prepare(&router);
     let mut got = if provider.remaining() == 0 {
         let (entry, decision, filtered) = lane_state(&router, WEB_SEARCH);
@@ -296,7 +299,7 @@ async fn row(prepare: fn(&Router), steps: Vec<Step>, then: Then) -> (Seen, Optio
             let outcome = router.observe_verified_capability(
                 LANE,
                 WEB_SEARCH,
-                KIND,
+                kind_of(WEB_SEARCH),
                 EvidenceSource::Live,
                 Some(routectl_core::capability::SEARCH_BLOCKS),
                 Instant::now(),
@@ -326,7 +329,7 @@ type AuthorityRow = (&'static str, fn(&Router), Vec<Step>, Then, Seen);
 #[tokio::test]
 async fn evidence_never_weakens_a_verdict_with_more_authority() {
     let serve = |r: fn() -> ChatResponse| Step::Serve(Box::new(r()));
-    let reject = || Step::RejectParam("web_search");
+    let reject = || Step::RejectSearch;
     let none = |_: &Router| {};
     let f1 = || vec![(FailurePhase::F1, SignalTier::SelfIdentifying)];
     let suppressed = || Some("Applied { value: SuppressedByNegative, ..".to_string());
@@ -418,11 +421,12 @@ async fn another_lane_neither_replaces_nor_inherits_a_suspicion() {
     let steps = vec![
         Step::Serve(Box::new(prose())),
         Step::Serve(Box::new(prose())),
-        Step::RejectParam("web_search"),
+        Step::RejectSearch,
         Step::Serve(Box::new(prose())),
     ];
     let provider = Scripted::arc(steps);
     let router = router_from(
+        kind_of(WEB_SEARCH),
         "[capability]\nenabled = true\n",
         provider.clone(),
         &[("m1", "wire-1"), ("m2", "wire-2")],
@@ -488,10 +492,11 @@ async fn an_operator_override_keeps_the_cell_and_masks_the_rejection() {
     let steps = vec![
         Step::Serve(Box::new(prose())),
         Step::Serve(Box::new(prose())),
-        Step::RejectParam("web_search"),
+        Step::RejectSearch,
     ];
     let provider = Scripted::arc(steps);
     let router = router_from(
+        kind_of(WEB_SEARCH),
         "[capability]\nenabled = true\n[capability.overrides.p1]\nforce_supported = [\"web_search\"]\n",
         provider.clone(),
         &[("m1", "wire-1")],
@@ -530,11 +535,12 @@ async fn disabled_learning_admits_no_evidence_in_any_order() {
     let steps = vec![
         Step::Serve(Box::new(prose())),
         Step::Serve(Box::new(prose())),
-        Step::RejectParam("web_search"),
+        Step::RejectSearch,
         Step::Serve(Box::new(searched())),
     ];
     let provider = Scripted::arc(steps);
     let router = router_from(
+        kind_of(WEB_SEARCH),
         "[capability]\nenabled = false\n",
         provider.clone(),
         &[("m1", "wire-1")],

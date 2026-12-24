@@ -272,6 +272,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A restriction on web search no longer skips a provider that is never sent the search tool.** Codex offers
+  OpenAI's hosted web search on every request, and most providers are sent the request without it. A learned
+  refusal or `unsupported = ["web_search"]` still moved such a provider to the end of the chain or refused the
+  request. Each provider is now judged by what it would be sent. The restriction still applies when a search
+  tool is sent, or when `tool_choice` requires web search.
 - **NVIDIA NIM's reason for refusing a request reaches the client.** NIM answers some requests with a flat body,
   `{"code": 400, "message": "...", "type": "..."}`, and the client used to read only `upstream error (HTTP 400)`.
   On an OpenAI-compatible provider the message now follows, in whole replies and in streams, with the same

@@ -1351,6 +1351,20 @@ fn inject_skip_signature_sentinel(model: &str, parts: &mut [Part]) {
     }
 }
 
+/// The function name an unmodeled tool declares, or `""`: the only thing a
+/// Gemini declaration can be built from.
+fn unmodeled_tool_name(tool: &Value) -> &str {
+    tool.get("name").and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Whether a Gemini body carries a declaration for `td`.
+pub fn carries_tool(td: &ToolDef) -> bool {
+    match td {
+        ToolDef::Custom(_) => true,
+        ToolDef::Other(v) => !unmodeled_tool_name(v).is_empty(),
+    }
+}
+
 fn build_tools_and_config(
     provider_id: &str,
     req: &ChatRequest,
@@ -1382,7 +1396,7 @@ fn build_tools_and_config(
                 // An unmodeled kind with a top-level `name` becomes a
                 // declaration from its top-level members; a Chat function
                 // never reaches here (it parses to `Custom`).
-                let name = v.get("name").and_then(Value::as_str).unwrap_or_default();
+                let name = unmodeled_tool_name(v);
                 // Cross-dialect translation lane: an OpenAI-shaped hosted-tool
                 // declaration reaching the Gemini egress. Gemini's
                 // `functionDeclarations` models only caller-executed functions

@@ -73,12 +73,12 @@ impl Provider for CapabilityRejectingProvider {
 /// Self-identifying openai-compat rejection: a 400 whose `error.code`
 /// is `unsupported_parameter` (the classifier lifts it to
 /// `FeatureUnsupported`) and whose `/error/param` names the real
-/// capability `web_search` -- the field the shared resolver reads.
+/// capability `computer_use` -- the field the shared resolver reads.
 fn self_identifying_provider() -> Arc<CapabilityRejectingProvider> {
     Arc::new(CapabilityRejectingProvider {
             id: "p1",
             status: 400,
-            body: r#"{"error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"web_search","message":"Unsupported parameter."}}"#.into(),
+            body: r#"{"error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"computer_use","message":"Unsupported parameter."}}"#.into(),
             upstream_type: Some("invalid_request_error".into()),
             upstream_code: Some("unsupported_parameter".into()),
             calls: AtomicUsize::new(0),
@@ -86,13 +86,13 @@ fn self_identifying_provider() -> Arc<CapabilityRejectingProvider> {
 }
 
 /// A self-identifying openai-compat 400 whose `/error/param` resolves to
-/// `web_search` once the resolver trims it, but whose RAW field is an
-/// oversized, control-char-laden blob (`web_search` followed by 80
+/// `computer_use` once the resolver trims it, but whose RAW field is an
+/// oversized, control-char-laden blob (`computer_use` followed by 80
 /// newlines). Models a buggy or adversarial upstream: the closed-set
 /// resolver still attributes the capability, yet the raw param must never
 /// reach the operator log verbatim.
 fn oversized_param_provider() -> Arc<CapabilityRejectingProvider> {
-    let param = format!("web_search{}", "\n".repeat(80));
+    let param = format!("computer_use{}", "\n".repeat(80));
     let body = json!({
         "error": {
             "type": "invalid_request_error",
@@ -229,7 +229,7 @@ async fn eligible_self_identifying_records_warns_and_populates_meta() {
 
     // Act
     let (dispatched, events) = Box::pin(with_capture(
-        router.complete_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.complete_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 
@@ -239,13 +239,13 @@ async fn eligible_self_identifying_records_warns_and_populates_meta() {
     assert_eq!(dispatched.meta.learned_capabilities.len(), 1);
     let ev = &dispatched.meta.learned_capabilities[0];
     assert_eq!(ev.state_key, WIRE_LANE);
-    assert_eq!(ev.capability_key, "web_search");
+    assert_eq!(ev.capability_key, "computer_use");
     assert_eq!(ev.provider_kind, "openai-compat");
     assert_eq!(ev.signal_tier, SignalTier::SelfIdentifying);
     assert_eq!(ev.observations, 1);
     assert_eq!(ev.upstream_status, 400);
     assert!(!ev.remapped);
-    assert_eq!(ev.request_features, vec!["web_search".to_string()]);
+    assert_eq!(ev.request_features, vec!["computer_use".to_string()]);
 
     // The structured WARN carries only the safe fields.
     let warns = learn_warns(&events);
@@ -253,11 +253,11 @@ async fn eligible_self_identifying_records_warns_and_populates_meta() {
     let warn = warns[0];
     assert_eq!(warn.field("event"), Some("learn"));
     assert_eq!(warn.field("state_key"), Some("m1"));
-    assert_eq!(warn.field("capability_key"), Some("web_search"));
+    assert_eq!(warn.field("capability_key"), Some("computer_use"));
     assert_eq!(warn.field("provider_kind"), Some("openai-compat"));
     assert_eq!(warn.field("upstream_status"), Some("400"));
     assert_eq!(warn.field("upstream_code"), Some("unsupported_parameter"));
-    assert_eq!(warn.field("upstream_param"), Some("web_search"));
+    assert_eq!(warn.field("upstream_param"), Some("computer_use"));
     assert_eq!(warn.field("signal_tier"), Some("self-identifying"));
     assert_eq!(warn.field("observations"), Some("1"));
     assert_eq!(warn.field("acting"), Some("true"));
@@ -268,7 +268,7 @@ async fn eligible_self_identifying_records_warns_and_populates_meta() {
     assert_eq!(
         router.learned_capabilities.acting_negative_for(
             WIRE_LANE,
-            "web_search",
+            "computer_use",
             "openai-compat",
             Instant::now(),
         ),
@@ -282,12 +282,12 @@ async fn eligible_self_identifying_records_warns_and_populates_meta() {
 #[tokio::test]
 async fn oversized_upstream_param_is_dropped_from_the_learn_warn() {
     // Arrange: a self-identifying 400 whose raw `/error/param` is oversized
-    // and control-char-laden but trims to the canonical `web_search` key.
+    // and control-char-laden but trims to the canonical `computer_use` key.
     let router = router_with(OPENAI_P1, oversized_param_provider());
 
     // Act
     let (dispatched, events) = Box::pin(with_capture(
-        router.complete_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.complete_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 
@@ -297,12 +297,12 @@ async fn oversized_upstream_param_is_dropped_from_the_learn_warn() {
     assert_eq!(dispatched.meta.learned_capabilities.len(), 1);
     assert_eq!(
         dispatched.meta.learned_capabilities[0].capability_key,
-        "web_search"
+        "computer_use"
     );
     let warns = learn_warns(&events);
     assert_eq!(warns.len(), 1);
     let warn = warns[0];
-    assert_eq!(warn.field("capability_key"), Some("web_search"));
+    assert_eq!(warn.field("capability_key"), Some("computer_use"));
     assert_eq!(warn.field("upstream_code"), Some("unsupported_parameter"));
     // The unbounded, control-char-laden raw param is dropped entirely --
     // the field is absent, not blank, so no injected text reaches the log.
@@ -315,7 +315,7 @@ async fn eligible_self_identifying_captures_on_the_stream_arm_too() {
     let router = router_with(OPENAI_P1, self_identifying_provider());
 
     let (dispatched, events) = Box::pin(with_capture(
-        router.stream_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.stream_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 
@@ -347,7 +347,7 @@ auth = "bearer"
 
     // Act
     let (dispatched, events) = Box::pin(with_capture(
-        router.complete_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.complete_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 
@@ -378,7 +378,7 @@ auth = "bearer"
     let router = router_with(toml, self_identifying_provider());
 
     let (dispatched, events) = Box::pin(with_capture(
-        router.complete_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.complete_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 
@@ -400,7 +400,7 @@ fn suppression_warns(events: &[CapturedEvent]) -> Vec<&CapturedEvent> {
 
 #[tokio::test]
 async fn masked_reject_emits_suppression_warn_and_counter_and_skips_learn() {
-    // A force_supported override masks `web_search` on m1: the
+    // A force_supported override masks `computer_use` on m1: the
     // mask lets the target dispatch (act side short-circuits to Allow),
     // upstream still rejects it, and the learn side suppresses the observe
     // -- one suppression WARN + one counter, no learned negative, no learn
@@ -408,12 +408,12 @@ async fn masked_reject_emits_suppression_warn_and_counter_and_skips_learn() {
     let toml = format!(
         "{OPENAI_P1}\n\
              [capability.overrides.\"p1:m1\"]\n\
-             force_supported = [\"web_search\"]\n"
+             force_supported = [\"computer_use\"]\n"
     );
     let router = router_with(&toml, self_identifying_provider());
 
     let (dispatched, events) = Box::pin(with_capture(
-        router.complete_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.complete_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 
@@ -432,7 +432,7 @@ async fn masked_reject_emits_suppression_warn_and_counter_and_skips_learn() {
     assert_eq!(supp.len(), 1);
     assert_eq!(supp[0].field("event"), Some("suppression"));
     assert_eq!(supp[0].field("state_key"), Some("m1"));
-    assert_eq!(supp[0].field("capability_key"), Some("web_search"));
+    assert_eq!(supp[0].field("capability_key"), Some("computer_use"));
     assert_eq!(supp[0].field("body"), None, "no body/message/prompt fields");
     assert_eq!(supp[0].field("message"), None);
 
@@ -448,7 +448,7 @@ async fn masked_cell_rejection_does_not_refresh_resident_entry() {
     let toml = format!(
         "{OPENAI_P1}\n\
              [capability.overrides.\"p1:m1\"]\n\
-             force_supported = [\"web_search\"]\n"
+             force_supported = [\"computer_use\"]\n"
     );
     let router = router_with(&toml, self_identifying_provider());
 
@@ -457,7 +457,7 @@ async fn masked_cell_rejection_does_not_refresh_resident_entry() {
     router.learned_capabilities.observe(
         crate::learned_capability::LearnKey {
             state_key: WIRE_LANE,
-            feature_key_raw: "web_search",
+            feature_key_raw: "computer_use",
             provider_kind: "openai-compat",
         },
         crate::learned_capability::NegativeEvidence {
@@ -472,7 +472,7 @@ async fn masked_cell_rejection_does_not_refresh_resident_entry() {
     assert_eq!(before.len(), 1);
 
     let (dispatched, _events) = Box::pin(with_capture(
-        router.complete_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.complete_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 
@@ -507,7 +507,7 @@ async fn non_request_fault_status_is_never_learned() {
     let router = router_with(OPENAI_P1, provider);
 
     let (dispatched, events) = Box::pin(with_capture(
-        router.complete_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.complete_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 
@@ -524,7 +524,7 @@ async fn unresolvable_openai_rejection_is_not_learned() {
     let router = router_with(OPENAI_P1, paramless_unsupported_provider());
 
     let (dispatched, events) = Box::pin(with_capture(
-        router.complete_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.complete_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 
@@ -721,11 +721,11 @@ async fn probe_success_clears_the_learned_negative() {
     // Arrange: an expired negative for the very feature the request asks
     // for; the target's provider then succeeds on the admitted re-probe.
     let router = router_with(OPENAI_P1, Arc::new(SuccessProvider { id: "p1" }));
-    seed_expired_negative(&router, WIRE_LANE, "web_search");
+    seed_expired_negative(&router, WIRE_LANE, "computer_use");
 
     // Act
     let dispatched = router
-        .complete_with_options(req_with_tool("web_search"), RouterOptions::default())
+        .complete_with_options(req_with_tool("computer_use"), RouterOptions::default())
         .await;
 
     // Assert: the probe was admitted, the 2xx cleared the entry, and a
@@ -736,7 +736,7 @@ async fn probe_success_clears_the_learned_negative() {
     assert_eq!(
         router.learned_capabilities.acting_negative_for(
             WIRE_LANE,
-            "web_search",
+            "computer_use",
             "openai-compat",
             Instant::now(),
         ),
@@ -749,12 +749,12 @@ async fn probe_same_capability_rejection_refreshes_with_backoff() {
     // Arrange: an expired negative; the probe target re-rejects the SAME
     // capability (self-identifying 400).
     let router = router_with(OPENAI_P1, self_identifying_provider());
-    seed_expired_negative(&router, WIRE_LANE, "web_search");
+    seed_expired_negative(&router, WIRE_LANE, "computer_use");
     let before = router.learned_capabilities.snapshot()[0].expires_at;
 
     // Act
     let dispatched = router
-        .complete_with_options(req_with_tool("web_search"), RouterOptions::default())
+        .complete_with_options(req_with_tool("computer_use"), RouterOptions::default())
         .await;
 
     // Assert: the request still fails (a probe is a real user request),
@@ -777,7 +777,7 @@ async fn probe_same_capability_rejection_refreshes_with_backoff() {
     assert_eq!(
         router.learned_capabilities.acting_negative_for(
             WIRE_LANE,
-            "web_search",
+            "computer_use",
             "openai-compat",
             Instant::now(),
         ),
@@ -794,11 +794,11 @@ async fn probe_other_error_releases_slot_and_re_probes_next_request() {
     // Arrange: an expired negative; the probe target fails with an error
     // that is NOT the same-capability rejection.
     let router = router_with(OPENAI_P1, other_error_provider());
-    seed_expired_negative(&router, WIRE_LANE, "web_search");
+    seed_expired_negative(&router, WIRE_LANE, "computer_use");
 
     // Act
     let dispatched = router
-        .complete_with_options(req_with_tool("web_search"), RouterOptions::default())
+        .complete_with_options(req_with_tool("computer_use"), RouterOptions::default())
         .await;
 
     // Assert: the probe was admitted but a transient must NOT clear a valid
@@ -817,7 +817,7 @@ async fn probe_other_error_releases_slot_and_re_probes_next_request() {
     assert_eq!(
         router.learned_capabilities.acting_negative_for(
             WIRE_LANE,
-            "web_search",
+            "computer_use",
             "openai-compat",
             Instant::now(),
         ),
@@ -831,11 +831,11 @@ async fn stream_probe_same_capability_rejection_settles_on_the_stream_arm() {
     // The stream loop wires the settle guard identically to the complete
     // loop: a pre-first-chunk same-capability rejection settles the probe.
     let router = router_with(OPENAI_P1, self_identifying_provider());
-    seed_expired_negative(&router, WIRE_LANE, "web_search");
+    seed_expired_negative(&router, WIRE_LANE, "computer_use");
     let before = router.learned_capabilities.snapshot()[0].expires_at;
 
     let dispatched = router
-        .stream_with_options(req_with_tool("web_search"), RouterOptions::default())
+        .stream_with_options(req_with_tool("computer_use"), RouterOptions::default())
         .await;
 
     assert!(dispatched.result.is_err());
@@ -851,7 +851,7 @@ async fn stream_probe_same_capability_rejection_settles_on_the_stream_arm() {
     assert_eq!(
         router.learned_capabilities.acting_negative_for(
             WIRE_LANE,
-            "web_search",
+            "computer_use",
             "openai-compat",
             Instant::now(),
         ),
@@ -868,11 +868,11 @@ async fn count_tokens_releases_admitted_probe_without_latching() {
     // (OtherError): the token-count path is not a messages-capability test,
     // so the entry must not latch in_flight.
     let router = router_with(OPENAI_P1, self_identifying_provider());
-    seed_expired_negative(&router, WIRE_LANE, "web_search");
+    seed_expired_negative(&router, WIRE_LANE, "computer_use");
 
     // openai-compat cannot count_tokens, so the walk terminates without
     // touching the provider -- but the filter still admitted the probe.
-    let result = router.count_tokens(req_with_tool("web_search")).await;
+    let result = router.count_tokens(req_with_tool("computer_use")).await;
 
     assert!(matches!(result, Err(Error::NotImplemented(..))));
     assert_eq!(router.metrics.probe_attempts_total(), 1);
@@ -880,7 +880,7 @@ async fn count_tokens_releases_admitted_probe_without_latching() {
     assert_eq!(
         router.learned_capabilities.acting_negative_for(
             WIRE_LANE,
-            "web_search",
+            "computer_use",
             "openai-compat",
             Instant::now(),
         ),
@@ -943,7 +943,7 @@ async fn unmatched_bedrock_validation_warns_and_counts_once() {
     );
 
     let (dispatched, events) = Box::pin(with_capture(
-        router.complete_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.complete_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 
@@ -978,7 +978,7 @@ async fn non_validation_bedrock_400_does_not_warn_or_count() {
     let router = router_with(BEDROCK_P1, bedrock_400_provider(body, None));
 
     let (dispatched, events) = Box::pin(with_capture(
-        router.complete_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.complete_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 
@@ -990,13 +990,13 @@ async fn non_validation_bedrock_400_does_not_warn_or_count() {
 #[cfg(feature = "bedrock")]
 #[tokio::test]
 async fn non_bedrock_match_leaves_bedrock_unmatched_counter_untouched() {
-    // A successful openai-compat match learns web_search; the bedrock drift
+    // A successful openai-compat match learns computer_use; the bedrock drift
     // counter stays zero -- the drift signal is bedrock-only and fires only
     // on the matcher's None branch.
     let router = router_with(OPENAI_P1, self_identifying_provider());
 
     let (dispatched, _events) = Box::pin(with_capture(
-        router.complete_with_options(req_with_tool("web_search"), RouterOptions::default()),
+        router.complete_with_options(req_with_tool("computer_use"), RouterOptions::default()),
     ))
     .await;
 

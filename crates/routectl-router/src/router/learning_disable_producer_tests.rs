@@ -82,7 +82,7 @@ const CEILING_PATH: &str = "max_tokens";
 const FLAG: &str = "zz-flag-a";
 
 const FIELD_REJECT_BODY: &str = r#"{"error":{"type":"invalid_request_error","message":"temperature: Input should be less than or equal to 1"}}"#;
-const WEB_SEARCH_REJECT_BODY: &str = r#"{"error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"web_search","message":"Unsupported parameter."}}"#;
+const TOOL_REJECT_BODY: &str = r#"{"error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"computer_use","message":"Unsupported parameter."}}"#;
 
 /// What the reload does between the hold and the release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,7 +318,7 @@ fn fixture(family: Family) -> Fixture {
         Family::GenericNegative => (
             COMPAT_TOML,
             "wire-0",
-            reject_web_search as Respond,
+            reject_tool as Respond,
             response_text("ok"),
             0,
             tool_req(),
@@ -370,7 +370,7 @@ fn fixture(family: Family) -> Fixture {
         // The first inferred suspicion is pending and acts on nothing; the
         // held request is the corroborating second.
         Family::SuspectEvidence => (
-            COMPAT_TOML,
+            ANTHROPIC_TOML,
             "wire-0",
             serve as Respond,
             response_text("no search happened"),

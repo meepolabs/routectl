@@ -161,12 +161,12 @@ fn build_router_with_chain(
     let mut config = Config::default();
     config.providers.insert(
         "bedrock-prov".into(),
-        ProviderEntry::openai_compat("https://placeholder.invalid/v1", "literal:k"),
+        ProviderEntry::anthropic_api("literal:k"),
     );
     insert_unsupported_override(&mut config, "bedrock-prov", unsupported_first);
     config.providers.insert(
         "anthropic-prov".into(),
-        ProviderEntry::openai_compat("https://placeholder.invalid/v1", "literal:k"),
+        ProviderEntry::anthropic_api("literal:k"),
     );
     insert_unsupported_override(&mut config, "anthropic-prov", unsupported_second);
     config.aliases.insert(

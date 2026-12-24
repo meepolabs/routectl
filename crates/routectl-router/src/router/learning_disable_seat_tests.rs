@@ -19,7 +19,7 @@ use tokio::sync::oneshot;
 use super::super::Router;
 #[cfg(feature = "bedrock")]
 use super::FLAG;
-use super::{FIELD_REJECT_BODY, MODEL, Step, WEB_SEARCH_REJECT_BODY};
+use super::{FIELD_REJECT_BODY, MODEL, Step, TOOL_REJECT_BODY};
 use crate::config::Config;
 use crate::resolved::ResolvedModel;
 
@@ -179,11 +179,11 @@ pub(super) const fn serve(_: &ChatRequest, _: usize) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn reject_web_search(_: &ChatRequest, _: usize) -> Result<()> {
+pub(super) fn reject_tool(_: &ChatRequest, _: usize) -> Result<()> {
     Err(Error::upstream_full(
         "held-seat",
         400,
-        WEB_SEARCH_REJECT_BODY.to_string(),
+        TOOL_REJECT_BODY.to_string(),
         None,
         Some("invalid_request_error".into()),
         Some("unsupported_parameter".into()),
@@ -267,7 +267,7 @@ pub(super) fn tool_req() -> ChatRequest {
     ChatRequest {
         model: MODEL.into(),
         messages: vec![].into(),
-        tools: Some(vec![ToolDef::Other(json!({"type": "web_search"}))]),
+        tools: Some(vec![ToolDef::Other(json!({"type": "computer_use"}))]),
         ..Default::default()
     }
 }
