@@ -396,9 +396,11 @@ license.
   rather than importing this crate; agreement is pinned behaviorally in
   routectl-cli
 - `src/provider.rs` -- `Provider` trait every backend implements
-  (normalize_request/response/chunk + complete + stream + on_auth_failure hook
-  for 401 recovery); `async fn probe(&self) -> ProbeOutcome` is the free
-  reachability check the diagnostics surfaces call (defaults to
+  (normalize_request/response/chunk + complete + stream + the 401 recovery
+  hooks `on_auth_failure` and `on_credential_rejected`, the latter for a
+  credential the upstream named invalid);
+  `async fn probe(&self) -> ProbeOutcome` is the free reachability check the
+  diagnostics surfaces call (defaults to
   `UnsupportedFreeProbe`, so a backend opts in by overriding it).
   `ProbeOutcome` (`#[non_exhaustive]`: `Reachable` / `AuthFailed(String)` /
   `Unreachable(String)` / `UnsupportedFreeProbe` / `Skipped(String)`) is the
@@ -408,7 +410,9 @@ license.
 - `src/token_source.rs` -- `TokenSource` async trait (`Arc<dyn TokenSource>`
   per-provider) + `StaticToken` default impl; lets OAuth refresh rotate
   without daemon restart. `credential` returns a `Credential` (token plus an
-  optional `CredentialIdentity`: the stored login's account and session ids)
+  optional `CredentialIdentity`: the stored login's account and session ids);
+  `on_credential_rejected` answers an `AuthRecovery` (`Renewed` /
+  `NotRenewable`)
 - `src/cloud_project.rs` -- `CloudProjectCache` async trait (`Arc<dyn
   CloudProjectCache>` held by a provider so the Cloud Code project id resolves
   lazily instead of being baked in at construction): `get` / `put` /
@@ -644,7 +648,9 @@ license.
   `aws_error`; re-exports
   `system_filter::is_billing_attribution_block` for the ingress system lift,
   `aws_error::is_client_safe_token` for the cli error-envelope sinks,
-  `http_client::is_valid_user_agent` for config validation, and
+  `http_client::is_valid_user_agent` for config validation,
+  `withheld_capability::egress_carries_tool` for the router's per-target tool
+  check, and
   `retry_after::parse_retry_after` for callers that read a vendor's rate-limit
   reply themselves
 - `src/alloc_probe.rs` -- test-only thread-local allocation counter for
@@ -774,7 +780,9 @@ license.
 - `src/withheld_capability.rs` -- `report_withheld` / `ShippedControls`:
   each egress records on the attempt's translation report the thinking and
   structured-output controls the request asked for that its finished body
-  went out without, so the router reads no evidence about them from the reply
+  went out without, so the router reads no evidence about them from the reply;
+  `egress_carries_tool` answers, before a body exists, whether an egress's
+  body carries a given tool, by that egress's own `carries_tool`
 - `src/system_filter.rs` -- predicate + strip helpers for the Claude Code
   billing/attribution system block, shared by every egress
   (`is_billing_attribution_block`, `is_billing_attribution_part`,
@@ -931,6 +939,9 @@ license.
   Invoke body while Anthropic's dated web search tool still ships unchanged,
   each withhold is declared, counted once per client request and reported,
   and a fidelity-lane withhold leaves no undeclared tools difference
+- `src/carried_tool_egress_tests.rs` -- cross-lane guard:
+  `egress_carries_tool` agrees with the tools in the real body of every egress
+  kind, and which tool types count as hosted web search
 - `src/chat_function_tool_egress_tests.rs` -- cross-lane guard: a Chat
   client's function tool reaches every egress in that egress's own function
   shape, its unmodeled members reach only the openai-compat wire (declared
@@ -975,7 +986,8 @@ license.
   `DEFAULT_MAX_OUTPUT_TOKENS`, `resolve_max_tokens`, `egress_fills_max_tokens`,
   `egress_composes_anthropic_effort`, `emitted_thinking_type`,
   `is_active_thinking_type` and `legacy_thinking_budget` re-exports from
-  `extras.rs`, the `anthropic_effort_level` re-export from `effort.rs`, plus
+  `extras.rs`, the `is_hosted_search_type` re-export from `tools.rs`, the
+  `anthropic_effort_level` re-export from `effort.rs`, plus
   `read_anthropic_error` / `anthropic_error_from_read` (the error mapper all
   three HTTP paths share, built from an `upstream_error::UpstreamErrorRead`,
   mantle 403 scrubbed through `aws_error`) and `build_count_tokens_body` (the
@@ -1077,7 +1089,8 @@ license.
   `_withholding_hosted_tools` wrapper turns a choice naming a withheld
   hosted tool into `auto`) +
   `forced_tool_choice_type` (the forcing type, `any` or `tool`, of the
-  shipped choice)
+  shipped choice); `is_hosted_search_type` (a provider-run web search tool
+  type) and `carries_tool` (whether an Anthropic-shaped body carries a tool)
 - `src/anthropic_api/messages.rs` -- per-role content-block translation:
   `translate_messages`, `build_assistant_content`, `emit_reasoning_blocks`,
   `build_tool_message`, `normalize_replay_invariants` (strips unsigned
@@ -1222,7 +1235,8 @@ license.
 
 - `src/openai_compat/mod.rs` -- `OpenAiCompatProvider` impl; reads the
   first-party bearer from `OpenAiCompatConfig::auth` (a `TokenSource`) once per
-  upstream request and forwards `on_auth_failure` to it (`new` wraps a static
+  upstream request and forwards `on_auth_failure` and
+  `on_credential_rejected` to it (`new` wraps a static
   key in a `StaticToken`, `new_with_auth` takes any source); owns
   `ThinkTagAccumulator` for cross-chunk `<think>` state (`take_think_flush`
   emits held bytes before `[DONE]`, EOF, a transport error or an unusable
@@ -1353,7 +1367,7 @@ license.
   `{type:"function",function:{...}}` wire shape (a Chat client's own tool
   value sent back when its carried members may ride); a Chat freeform tool
   sent as written for a Chat or library request; any other `ToolDef::Other`
-  dropped and counted
+  dropped and counted; `carries_tool` is that rule as a predicate
 - `src/openai_compat/wire_lift/tool_use.rs` -- assistant `tool_use` content
   blocks -> top-level `tool_calls` array
 - `src/openai_compat/wire_lift/tool_result.rs` -- user-message `tool_result`
@@ -1529,7 +1543,8 @@ license.
   request drop, each counted once per request
 - `src/openai_responses/tools.rs` -- canonical tools -> flat Responses tool
   shape (`translate_tools`, which omits flattened namespace members and
-  splices their top-level containers back) and `tool_choice` mapping
+  splices their top-level containers back), `tool_choice` mapping, and
+  `carries_tool` (whether the body carries a tool, per lane)
 - `src/openai_responses/extras.rs` -- reasoning translation + 8-key
   provider_extras allowlist; ignores a merged `store` value on every auth
   surface (`store: false` is always sent).
@@ -1696,6 +1711,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `provider_body` (full-body assembly incl. extras selection through
   `client_extras_for` with `MatchingIngress::LibraryOnly`), system,
   contents, tools, thinking, and response-format builders, `merge_payload_extras`;
+  `carries_tool` (whether the body declares a tool);
   `withhold_developer_billing_block` screens a `developer` turn;
   `SystemTurnPlacement` (the gemini `LaterTurnPlacement`) puts a later system
   turn's text in the adjacent user content, leaving what it cannot place to
@@ -1844,7 +1860,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `toolConfig` ({auto/any/tool} union); backfills a reserved dummy `toolSpec`
   when the translated transcript carries a `toolResult` but no tools survive;
   `bag_carries_builtins` / `insert_builtin_tools`: Anthropic-defined tools ride
-  the `additionalModelRequestFields` bag, else drop with a counted verdict
+  the `additionalModelRequestFields` bag, else drop with a counted verdict;
+  `carries_tool` (whether `toolConfig` or the bag carries a tool)
 - `src/bedrock/converse/extras.rs` -- `build_additional_fields`
   (`insert_thinking`, `insert_anthropic_beta`, `insert_client_output_format`):
   assembles the Converse `additionalModelRequestFields` bag; the client
@@ -2418,6 +2435,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `validate_user_agent_syntax` (an entry `user_agent` the HTTP client cannot
   install, via `routectl_providers::is_valid_user_agent`; units in
   `validate_user_agent_tests.rs`);
+  `validate_alias_chain_targets` (unknown targets, cycles, and nesting over
+  `alias_walk::ALIAS_DEPTH_BOUND`, the bound dispatch uses; depth units in
+  `validate_alias_depth_tests.rs`);
   cfg(`bedrock`) `validate_bedrock_invoke_model_family` (a non-Anthropic
   `upstream` on a `bedrock-invoke` provider); `validate_pools` (one collecting
   pass: unknown member, a member repeated inside one pool, members differing
@@ -2889,23 +2909,25 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `observe_failure`; implemented by `dispatch::CompleteAdapter`,
   `dispatch::StreamAdapter` and `count_tokens::CountAdapter`) owns
   chain resolution and probe admissions, per-target guards and request
-  shaping, the gate, the attempt loop, auth refresh (a 401 the upstream typed
-  `CredentialInvalid` skips the refresh-and-retry and falls through to the
-  terminal park), the skip tally (`tally_gate_skip`: a gate refusal on a
-  target not yet attempted, and every placeholder seat, count one skip under
+  shaping, the gate, the attempt loop, auth recovery (`recover_auth`: a 401
+  typed `CredentialInvalid` on a static key, or on a stored login its source
+  answers `NotRenewable`, gets no retry and falls through to the terminal
+  park, unless a reload replaced that login mid-attempt), the skip tally
+  (`tally_gate_skip`: a gate refusal on a target not yet attempted, and every
+  placeholder seat, count one skip under
   its `EligibilityReason`), the learner repair
   branch, classify, the one `outcome_rule::decide` call (its
   `Disposition` settles the breaker, then `after_breaker` and `record_on` the
   request's `walk_state::RequestWalk`), credential park, the per-target
   `RequestWalk::admits` check (an excluded target is passed over before it is
   marked or gated), fallback, the walk's `chain_error::ChainError` holder
-  (every failure, local refusal and gate refusal is recorded there) and
+  (it ranks the error an exhausted walk returns) and
   `DispatchMeta` advancement, and stamps the walk's `WalkCounts` on the request observation. The per-attempt deadline is `tokio::time::timeout` around
   `invoke`; expiry is the typed `DeadlineFired`, rendered by the adapter's
   `Deadline` as `Error::attempt_deadline` (status 0, the `timeout` class). `CommitCtx` carries what a
   committed attempt hands the adapter, `Exhaustion` what a walk that
-  committed nothing hands it (`chosen`: the error `ChainError` ranked
-  highest, else its folded gate refusal), `FailureObservation` what a settled failure
+  committed nothing hands it (`chosen`: the error `ChainError` returns),
+  `FailureObservation` what a settled failure
   hands `observe_failure`. Boolean surface differences are
   `const fn` rows on `class_observe::DispatchSurface`
   (`unknown_provider_walks`, `health_error_walks`,
@@ -2924,7 +2946,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `log_forwarded_auth_terminal`), `add_jitter`/`mul_duration`, and the
   walk-on WARN (`log_walk_on`, which names whether `walk_reaches_beyond`
   finds a later entry the surface admits and no held exclusion covers, and
-  when none is left, the error the request returns);
+  when none is left, the error the request returns and the last refusal met;
+  `log_refused_walk_on` is its form for a refusal raised before dialing, and
+  `end_on_refusal` picks the error of a walk such a refusal ends);
   `dispatch` and `count_tokens` import them from
   here, and the loop imports nothing from `dispatch`
 - `src/router/dispatch.rs` -- the two message surfaces of the dispatch walk
@@ -3517,23 +3541,29 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   on a terminal non-retryable fixture (a retryable class re-dispatches the same
   body, which is correct but makes attempts and requests differ)
 - `src/router/chain_error.rs` -- `ChainError`, the error an exhausted
-  fallback walk returns: every recorded failure is ranked by
-  `rank_failure(&FailureClass) -> u8` (context window, then bad request /
-  content policy, then every other class), a higher tier wins and an equal
-  tier keeps the later error; a pre-dispatch refusal ranks lowest, a gate
-  refusal (`merge_gate_refusal`) is returned only when nothing else was
-  recorded, and an error held across a same-target recovery is replaced by
-  the recovery's own failure. `returned_after` names the chosen error for
-  the exhausted-chain WARN.
+  fallback walk returns, ranked by tier: `rank_failure(&FailureClass) -> u8`
+  for a dialed target's error, the lowest tier for a refusal raised before
+  dialing (`refusal_name`, `record_local`), gate refusals folded apart
+  (`merge_refusal`; `merge_dialed_login` for a dialed login whose refresh was
+  refused). `returned_after` predicts the returned error for the
+  exhausted-chain WARN; the tier rules are in its `//!` doc
 - `src/router/chain_error_tests.rs` -- `#[path]` sidecar of
-  `chain_error.rs`: the tier ranking, tie order, local and gate refusals,
+  `chain_error.rs`: the tier ranking, tie order, pre-dial and gate refusals,
   and held recovery errors, unit level, plus a source census that
   `rank_failure` names every declared `FailureClass` variant
 - `src/router/chain_error_walk_tests.rs` -- `#[path]` sidecar of
   `chain_error.rs`: which error a real exhausted walk returns (context
   window over a later bad request, bad request over a later outage, the last
-  error within one tier) and the exhausted-chain WARN, including when a
-  same-upstream exclusion covers every later entry
+  error within one tier, a dialed error over a pre-dial refusal on real
+  providers) and the exhausted-chain WARN, including when a same-upstream
+  exclusion covers every later entry
+- `src/router/chain_error_exit_tests.rs` -- `#[path]` sidecar of
+  `chain_error.rs`: a dialed error is returned over a refusal raised before
+  dialing through each exit of the walk, held recovery errors included, and
+  the WARN names the refusal
+- `src/router/chain_error_login_tests.rs` -- `#[path]` sidecar of
+  `chain_error.rs`: where a dialed login whose refresh token was refused
+  ranks among pre-dial refusals, gate refusals and other dialed errors
 - `src/router/class_observe.rs` -- pure classification/observability leaf
   shared across the dispatch surfaces: `DispatchSurface` (+ `as_str` and the
   `const fn` per-surface rows the walk branches on, e.g. `health_error_walks`,
@@ -3583,8 +3613,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   fill) and `push_seat_targets`, plus the
   `into_one_dispatch_target`/`dispatch_target_for_seat`
   (provider_kind-at-construction) target builders; the capability pass reads
-  the client's explicit limit once (`feature_filter::ExplicitLimit::of`) and
-  hands it to `filter_chain_for_request`. Also owns
+  the request once (`feature_filter::RequestFacts::of`) and hands it to
+  `filter_chain_for_request`. Also owns
   `context_window_for` -- the public discovery read backing `/v1/models`
   `context_length`: `resolve_route` without `default`, FIRST chain entry,
   `ResolvedModel::context_window_tokens`, no `default` fallback and never
@@ -3885,7 +3915,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   learned soft-drop tail; a learned `max_tokens` ceiling the request's
   `ExplicitLimit` fits, per `field_repair::ceiling_fit` against the lane's
   acting verdict value, leaves its target in place;
-  `filter_chain_by_features` is its `cfg(test)` no-limit form),
+  `filter_chain_by_features` is its `cfg(test)` form with no request behind
+  the keys), `RequestFacts` (that explicit limit plus the request, read for
+  `DispatchTarget::search_delivery`: a hosted web search tool the target's
+  body leaves out is not a feature it must support unless the client requires
+  search),
   `unsupported_feature_for_target_within` (gathers each
   feature's inputs and maps the `capability_precedence` seam's `Resolution`
   onto route-away source, strip keys and admissions: `resolve_operator` runs
@@ -3899,8 +3933,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `emit_feature_unsupported` helper. Ahead of the
   claiming pass, `refuse_if_excluded_everywhere` (Complete and Stream only)
   fails the request with `CapabilityUnsupportedEverywhere` when a non-field
-  feature is `hard_exclusion_eligible` on every target, read through the
-  non-claiming `ProbeClaim::Peek` (a lapsed negative with a free slot is not
+  feature is `hard_exclusion_eligible` on every target and needed by each,
+  read through the non-claiming `ProbeClaim::Peek` (a lapsed negative with a
+  free slot is not
   eligible; one whose slot is held is), with a WARN and
   `rc_capability_hard_excluded_total`
 - `src/router/hard_exclusion_tests.rs` -- the all-lanes refusal: eligible rows
@@ -3909,6 +3944,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   keep the tail, a fail-fast leaves a sibling feature's slots untouched, and a
   router-level row learns the negative, decays it, dispatches one probe and
   restores the refusal on the same-capability rejection
+- `src/router/hosted_search_routing_tests.rs` -- `#[path]` sidecar of
+  `feature_filter.rs`: a hosted web search restriction applies to a target
+  that is sent the tool or when the client requires search, over real egresses
+  on mock upstreams; also re-probe claims and what a rejection teaches
 - `src/router/capability_precedence_walk_tests.rs` -- one row per precedence
   tier driving `filter_chain_by_features` and asserting the walk's routing,
   strip and re-probe outcome equals the seam `Resolution` for inputs gathered
@@ -4436,7 +4475,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   settles at most once) under the attempt's `LearningAdmission`: feature keys
   from the client's `req`, `DetectorContext` from the `sent` request, and
   `UntranslatedCapabilities` folding both the tool reasons and the egress's
-  withheld controls (`take_withheld_capabilities`) out of detection;
+  withheld controls (`take_withheld_capabilities`) out of detection, and
+  (`of_attempt`) each hosted web search key by whether the body carried it;
   `Router::observe_response_evidence(scope, resp, EvidencePolicy { admit_suspect
   }, events) -> bool` reads a response against it (`false` when this
   Router's config refuses the scope). `CapabilityObserveEvent` (the additive
@@ -4926,7 +4966,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   shapes) and the `FORCED_TOOL_CHOICE` key it grounds (re-exported from
   routectl-core's well-known list), which
   `router::field_repair::request_feature_keys` appends; `forces_web_search`
-  reads the same predicate
+  reads the same predicate. `search_delivery` -> `SearchDelivery` (`Sent` /
+  `RequiredButWithheld` / `OptionalAndWithheld`) is what one target's body
+  does with the hosted web search tools behind a key
 - `src/log_hash.rs` -- `salted_log_hash`: per-process salted hash
   (`OnceLock<RandomState>` + `BuildHasher::hash_one`, no new crate dep) for
   logging a caller-controlled value as a correlation token. Stable within one
@@ -5904,7 +5946,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   drop delta equals the request's observation-slot count
 - `tests/openai_compat_token_source.rs` -- a factory-built openai-compat
   provider reads an `oauth://` token per request, reads an `env://` ref once
-  at build, and refreshes a managed login once on an upstream 401
+  at build, refreshes a managed login once on an upstream 401, and answers a
+  rejected credential from the store
 
 ## routectl-auth
 
@@ -5923,7 +5966,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   and the unconditional `CredentialProbeFailure`. Carries
   `#![warn(missing_docs)]`
 - `src/store.rs` -- `SecretStore` async trait (get/set/delete, and
-  `credential` for a token read with its stored login identity) for credential
+  `credential` for a token read with its stored login identity, and the
+  `on_auth_failure` / `on_credential_rejected` hooks) for credential
   providers, plus `probe_credential` returning a text-free
   `CredentialProbeFailure` {NotLoggedIn, Unreadable}
 - `src/secret_ref.rs` -- `SecretRef` enum (`env://`, `file://`, `oauth://`,
@@ -6033,7 +6077,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   or is gone, via `same_grant`, and keeps the seat's locally kept fields
   via `with_local_fields`), `reload_from_disk` (takes the cache write
   guard before the disk read; returns the seat keys whose
-  stored record the reload added, removed or changed, via `changed_seats`;
+  stored record the reload added, removed or changed, via `changed_seats`,
+  plus those `adopt_stored_record` took since the last reload;
   key strings only), transient-failure cooldown
   bookkeeping, and the transient-vs-terminal error classifier
   (`refresh_failure_error`: `Error::Credential` only for a refused grant)
@@ -6047,6 +6092,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   for a bare `oauth://<provider>` ref (a store INVENTORY primitive -- no
   routing path calls it, since a bare ref resolves to the default seat alone
   at v4), `get` near-expiry refresh + `on_auth_failure` 401 recovery;
+  `on_credential_rejected` takes a newer record from the file
+  (`adopt_stored_record`) for a login with no refresh token or a record just
+  taken, whose refresh it holds back (`adoption_holds_refresh`);
   preserves an existing `session_id` across token rotation (the codex provider
   flow mints the fresh `session_id` on first OAuth exchange);
   `seat_ref_from_key` inverse of `seat_key`; `probe_credential` tells a missing
@@ -6834,7 +6882,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `build_router_from_config` (the shared build path reused by boot and every
   hot-reload -- runs the whole shared `collect_config_validation` suite and
   returns its first error BEFORE any construction, then runs the
-  build-path-only `[mitm]` validator and installs the resolved models) and
+  build-path-only `[mitm]` validator, installs the resolved models and
+  refuses a chain entry whose model failed to build, an entry that is also an
+  alias key meaning that alias) and
   `log_advisory_warnings` (one WARN per advisory config finding, named by
   category; called at serve startup and per accepted config reload, never from
   the build, which also runs on seat-set changes). Split out of `serve`
@@ -6896,7 +6946,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   run on the current-thread runtime for the capture subscriber),
   `reload_retune_tests.rs`, `reload_commit_point_tests.rs`,
   `reload_placeholder_lapse_tests.rs` (a reload that builds a target on an
-  account the live router held as a placeholder readmits it at commit) and
+  account the live router held as a placeholder readmits it at commit),
+  `reload_rejected_login_tests.rs` (a stored login the upstream rejects, with
+  and without a refresh token, across a credentials reload) and
   `reload_tests.rs` (reload-pipeline +
   coordinator tests, incl. the structural
   guards that BOTH carry-over blocks carry the per-seat quota readings and the
@@ -10275,7 +10327,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   SIGTERM shutdown, SIGHUP reload-trigger log line); signals and reaps a
   hermetic child process; also boots the shipped example
   config (oauth-backed entries removed) in a cleared env, Bedrock default chain
-  included, to a serving `/health` and a clean SIGTERM exit
+  included, to a serving `/health` and a clean SIGTERM exit, and pins the
+  alias nesting limit at startup
 - `tests/usage_clear_start_e2e.rs` -- real-binary starts on a ledger that still
   holds `would_trim_*` values and again once they are cleared, each with and
   without a capability boundary to restate: serves, records every row, warms
