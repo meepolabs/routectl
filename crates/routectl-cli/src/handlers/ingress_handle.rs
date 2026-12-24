@@ -1987,6 +1987,10 @@ mod stream_refusal_settle_tests;
 mod stream_refusal_delivery_tests;
 
 #[cfg(test)]
+#[path = "refusal_clients_tests.rs"]
+mod refusal_clients_tests;
+
+#[cfg(test)]
 #[path = "ingress_observation_tests.rs"]
 mod ingress_observation_tests;
 

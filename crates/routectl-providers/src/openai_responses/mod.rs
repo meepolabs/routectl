@@ -447,6 +447,7 @@ impl Provider for OpenAiResponsesProvider {
             &req,
         )?;
         gate_unmodeled_output_items(&req, &mut chat_resp);
+        move_refusal_text(&req, &mut chat_resp);
         chat_resp.routectl_provider = Some(self.cfg.id.clone());
         chat_resp.upstream_meta = match (upstream_meta, chat_resp.upstream_meta.take()) {
             (Some(head), Some(body)) => Some(head.merge(body)),
@@ -694,11 +695,11 @@ impl OpenAiResponsesProvider {
 
 /// Remove the parts `normalize_response` keeps for unmodeled upstream output
 /// items unless the client speaks Responses, the only dialect with a shape to
-/// carry one. A refusal part is modeled everywhere and stays. The loss is
-/// census-only (counted and logged): it reaches only a translation lane, whose
-/// tap never compares the response leg, so a response-leg declaration here
-/// would be unreachable. Synchronous: the observation scope it opens must
-/// never span an `.await`.
+/// carry one. A refusal part is no such item: see [`move_refusal_text`]. The
+/// loss is census-only (counted and logged): it reaches only a translation
+/// lane, whose tap never compares the response leg, so a response-leg
+/// declaration here would be unreachable. Synchronous: the observation scope
+/// it opens must never span an `.await`.
 fn gate_unmodeled_output_items(req: &ChatRequest, resp: &mut ChatResponse) {
     if client_carries_unmodeled_items(req.routectl_internal.provenance) {
         return;
@@ -734,13 +735,13 @@ pub(super) fn client_carries_unmodeled_items(provenance: routectl_core::RequestP
 /// Drop every non-refusal `ContentPart::Other`, naming each in `dropped`; what
 /// is left as text alone collapses to the text shape of a text-only answer.
 fn drop_unmodeled_parts(content: &mut routectl_core::MessageContent, dropped: &mut Vec<String>) {
-    use routectl_core::{ContentPart, KnownContentPart, MessageContent};
+    use routectl_core::{ContentPart, MessageContent};
     let MessageContent::Parts(parts) = content else {
         return;
     };
     let before = dropped.len();
     parts.retain(|part| match part {
-        ContentPart::Other { type_tag, .. } if type_tag != "refusal" => {
+        ContentPart::Other { type_tag, .. } if type_tag != REFUSAL_TYPE_TAG => {
             dropped.push(type_tag.clone());
             false
         }
@@ -749,15 +750,63 @@ fn drop_unmodeled_parts(content: &mut routectl_core::MessageContent, dropped: &m
     if dropped.len() == before {
         return;
     }
-    let mut text = String::new();
-    for part in parts.iter() {
-        match part {
-            ContentPart::Known(KnownContentPart::Text { text: piece, .. }) => text.push_str(piece),
-            _ => return,
-        }
+    if let Some(text) = joined_text(parts) {
+        *content = MessageContent::Text(text);
     }
-    *content = MessageContent::Text(text);
 }
+
+/// The text of `parts` as one string; `None` when any of them is not text.
+fn joined_text(parts: &[routectl_core::ContentPart]) -> Option<String> {
+    use routectl_core::{ContentPart, KnownContentPart};
+    parts
+        .iter()
+        .map(|part| match part {
+            ContentPart::Known(KnownContentPart::Text { text, .. }) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Move the text of each message's refusal parts, joined, into its `refusal`
+/// unless the client speaks Responses, whose own message holds such parts.
+/// The message then holds the refusal in that one place: what is left of its
+/// content is plain text when it is text alone, and null when there is none.
+/// Runs after the unmodeled items are gone, so they do not count as left.
+fn move_refusal_text(req: &ChatRequest, resp: &mut ChatResponse) {
+    use routectl_core::{ContentPart, MessageContent};
+    if client_carries_unmodeled_items(req.routectl_internal.provenance) {
+        return;
+    }
+    for choice in &mut resp.choices {
+        let message = &mut choice.message;
+        let MessageContent::Parts(parts) = &mut message.content else {
+            continue;
+        };
+        let before = parts.len();
+        let mut refusal = String::new();
+        parts.retain(|part| match part {
+            ContentPart::Other {
+                type_tag, extras, ..
+            } if type_tag == REFUSAL_TYPE_TAG => {
+                refusal.push_str(extras.get("refusal").and_then(Value::as_str).unwrap_or(""));
+                false
+            }
+            _ => true,
+        });
+        if parts.len() == before {
+            continue;
+        }
+        if parts.is_empty() {
+            message.content = MessageContent::Null;
+        } else if let Some(text) = joined_text(parts) {
+            message.content = MessageContent::Text(text);
+        }
+        message.refusal = (!refusal.is_empty()).then_some(refusal);
+    }
+}
+
+/// The type of a content part that holds refusal text.
+const REFUSAL_TYPE_TAG: &str = "refusal";
 
 /// Map a non-success Responses-API HTTP response into a canonical
 /// `Error::Upstream`. Single source of truth shared by both `complete()`

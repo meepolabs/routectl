@@ -5,7 +5,8 @@
 //! Each refused sequence has a clean twin that differs only by the refusal
 //! member, and the two must agree on every dispatch outcome (served target,
 //! fallbacks, breaker, upstream calls, error items, client chunks) except
-//! the capability evidence: the refused one verifies nothing.
+//! the refusal text the client gets and the capability evidence: the refused
+//! one verifies nothing.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -189,6 +190,8 @@ struct Outcome {
     primary_calls: usize,
     errors: usize,
     delivered: Vec<String>,
+    /// The refusal text among the delivered chunks, which leaves it out.
+    refusals: Vec<String>,
     natural_end: bool,
     verified: Vec<(String, String)>,
 }
@@ -201,12 +204,17 @@ async fn stream(frames: &[Value], dialect: ReasoningDialect) -> Outcome {
         .await;
     let mut body = dispatched.result.expect("the stream dispatch succeeds");
     let mut delivered = Vec::new();
+    let mut refusals = Vec::new();
     let mut errors = 0;
     while let Some(item) = body.next().await {
         match item {
-            Ok(chunk) => delivered.push(without_minted_ids(
-                serde_json::to_value(&chunk).expect("serializes"),
-            )),
+            Ok(mut chunk) => {
+                let deltas = chunk.choices.iter_mut().map(|choice| &mut choice.delta);
+                refusals.extend(deltas.filter_map(|delta| delta.refusal.take()));
+                delivered.push(without_minted_ids(
+                    serde_json::to_value(&chunk).expect("serializes"),
+                ));
+            }
             Err(_) => errors += 1,
         }
     }
@@ -240,6 +248,7 @@ async fn stream(frames: &[Value], dialect: ReasoningDialect) -> Outcome {
         primary_calls,
         errors,
         delivered,
+        refusals,
         natural_end,
         verified,
     }
@@ -265,8 +274,9 @@ fn cache_verified() -> Vec<(String, String)> {
 }
 
 /// Assert the refused twin and its clean twin agree on every dispatch
-/// outcome and the clean twin verifies; return what the refused twin
-/// verified, which the caller checks is nothing.
+/// outcome, only the refused one delivers refusal text, and the clean twin
+/// verifies; return what the refused twin verified, which the caller checks
+/// is nothing.
 fn compare_twins(name: &str, refused: Outcome, clean: Outcome) -> Option<String> {
     assert_eq!(
         clean.verified,
@@ -274,9 +284,12 @@ fn compare_twins(name: &str, refused: Outcome, clean: Outcome) -> Option<String>
         "{name}: clean twin verifies"
     );
     assert!(clean.natural_end, "{name}: clean twin ends naturally");
+    assert_eq!(refused.refusals, [REFUSAL], "{name}: refusal text, once");
+    assert!(clean.refusals.is_empty(), "{name}: clean twin refuses");
     let leaked = (!refused.verified.is_empty())
         .then(|| format!("{name}: refused twin verified {:?}", refused.verified));
     let without_evidence = |o: Outcome| Outcome {
+        refusals: Vec::new(),
         verified: Vec::new(),
         ..o
     };
@@ -288,41 +301,51 @@ fn compare_twins(name: &str, refused: Outcome, clean: Outcome) -> Option<String>
     leaked
 }
 
-// --- the coalesced refusal ----------------------------------------------------
+// --- a refusal among empty reasoning deltas -----------------------------------
 
-/// A refusal riding an empty reasoning delta that the pre-content buffer
-/// collapses into the empty reasoning delta before it still reaches the
-/// fold, whether the run stays under or runs far past the pre-content
-/// chunk budgets.
+/// A refusal riding an empty reasoning delta commits the stream there: the
+/// empty deltas before it collapse into one, its own chunk and everything
+/// after it is delivered, and the reply verifies nothing. The same run
+/// without a refusal collapses whole and verifies.
 #[tokio::test]
-async fn a_refusal_on_a_coalesced_empty_reasoning_delta_still_gates() {
+async fn a_refusal_on_an_empty_reasoning_delta_commits_and_gates() {
     // (name, empty reasoning deltas, which one carries the refusal)
     let rows = [
         ("opener then refusal", 2, 1),
         ("past the content-free budget", 12, 9),
         ("past the carriage budget", 70, 66),
-        ("on the retained opener", 70, 0),
+        ("on the first delta", 70, 0),
     ];
-    let mut leaked = Vec::new();
+    let after_the_run = 3;
     for (name, empties, refused_at) in rows {
         // Act
-        let refused = stream(
-            &empty_reasoning_run(empties, Some(refused_at)),
-            ReasoningDialect::OpenAi,
-        )
-        .await;
-        let clean = stream(
-            &empty_reasoning_run(empties, None),
-            ReasoningDialect::OpenAi,
-        )
-        .await;
+        let run = empty_reasoning_run(empties, Some(refused_at));
+        let refused = stream(&run, ReasoningDialect::OpenAi).await;
+        let run = empty_reasoning_run(empties, None);
+        let clean = stream(&run, ReasoningDialect::OpenAi).await;
 
         // Assert
-        assert_eq!(clean.served.as_deref(), Some("m1"), "{name}: commits on m1");
-        assert_eq!(clean.fallbacks, 0, "{name}: no fallback");
-        leaked.extend(compare_twins(name, refused, clean));
+        for twin in [&refused, &clean] {
+            assert_eq!(twin.served.as_deref(), Some("m1"), "{name}");
+            assert_eq!((twin.fallbacks, twin.m1_failures), (0, 0), "{name}");
+            assert_eq!((twin.primary_calls, twin.errors), (1, 0), "{name}");
+            assert!(twin.natural_end, "{name}: natural end");
+        }
+        assert_eq!(refused.refusals, [REFUSAL], "{name}: refusal text, once");
+        let from_the_refusal_on = empties - refused_at + after_the_run;
+        assert_eq!(
+            refused.delivered.len(),
+            refused_at.min(1) + from_the_refusal_on,
+            "{name}: delivered chunks"
+        );
+        assert_eq!(clean.delivered.len(), 1 + after_the_run, "{name}: clean");
+        assert!(
+            refused.verified.is_empty(),
+            "{name}: {:?}",
+            refused.verified
+        );
+        assert_eq!(clean.verified, cache_verified(), "{name}: clean verifies");
     }
-    assert!(leaked.is_empty(), "{}", leaked.join("\n"));
 }
 
 // --- choice index and dialect ---------------------------------------------------
@@ -347,13 +370,13 @@ async fn a_refused_reply_on_a_nonzero_choice_gates_on_every_parser_path() {
 // --- pre-content error detail ----------------------------------------------------
 
 /// Pins current behavior (characterization): the opening shape a stream
-/// with no content reports when it fails before first content. A refusal
-/// carrier must not change these labels.
+/// with no content reports when it fails before first content. A `refusal`
+/// member that holds no text does not change these labels.
 #[tokio::test]
 async fn a_stream_with_no_content_reports_its_opening_shape_unchanged() {
-    let refusal_only = vec![
+    let empty_refusal = vec![
         frame(0, &json!({"role": "assistant"}), &Value::Null),
-        frame(0, &json!({"refusal": REFUSAL}), &Value::Null),
+        frame(0, &json!({"refusal": ""}), &Value::Null),
         frame(0, &json!({}), &json!("stop")),
         usage_frame(),
     ];
@@ -362,22 +385,26 @@ async fn a_stream_with_no_content_reports_its_opening_shape_unchanged() {
         frame(0, &json!({}), &json!("stop")),
         usage_frame(),
     ];
-    let refused_empty_reasoning = vec![
+    let empty_refusal_on_empty_reasoning = vec![
         frame(0, &json!({"reasoning_content": ""}), &Value::Null),
         frame(
             0,
-            &json!({"reasoning_content": "", "refusal": REFUSAL}),
+            &json!({"reasoning_content": "", "refusal": ""}),
             &Value::Null,
         ),
         frame(0, &json!({}), &json!("stop")),
         usage_frame(),
     ];
     let rows = [
-        ("refusal alone", refusal_only, "role, other, finish, usage"),
+        (
+            "empty refusal alone",
+            empty_refusal,
+            "role, other, finish, usage",
+        ),
         ("role and finish", role_and_finish, "role, finish, usage"),
         (
-            "refusal on an empty reasoning delta",
-            refused_empty_reasoning,
+            "empty refusal on an empty reasoning delta",
+            empty_refusal_on_empty_reasoning,
             "empty_reasoning, finish, usage",
         ),
     ];

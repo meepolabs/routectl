@@ -339,7 +339,7 @@ pub(crate) fn parse_event_capturing(
     lift_chunk_usage_subbags(&mut val);
     let usage_members = split_usage_members(&mut val);
     let usage_members = if captures { usage_members } else { Map::new() };
-    let refused = take_refusals(&mut val);
+    let refused = keep_refusal_text(&mut val);
 
     apply_chunk_dialect(id, &mut val, dialect, reasoning_index)?;
 
@@ -357,26 +357,30 @@ pub(crate) fn parse_event_capturing(
     )))
 }
 
-/// Remove the `refusal` member of every choice's delta, and return whether
-/// any was a refusal: a non-empty string. A `null` or empty member, as some
-/// upstreams send on every chunk, is not one. No member reaches the typed
-/// parse, which would fail the stream on one that is not a string.
-fn take_refusals(val: &mut Value) -> bool {
+/// Remove the `refusal` member of every choice's delta that is not a refusal,
+/// and return whether any is one: a non-empty string. A `null` or empty
+/// member, as some upstreams send on every chunk, is not one, and a member
+/// that is not a string would fail the typed parse and with it the stream.
+fn keep_refusal_text(val: &mut Value) -> bool {
     let choices = val.get_mut("choices").and_then(Value::as_array_mut);
-    choices
-        .into_iter()
-        .flatten()
-        .fold(false, |refused, choice| {
-            let taken = choice
-                .get_mut("delta")
-                .and_then(Value::as_object_mut)
-                .and_then(|delta| delta.remove("refusal"));
-            refused
-                || taken
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .is_some_and(|text| !text.is_empty())
-        })
+    let mut refused = false;
+    for choice in choices.into_iter().flatten() {
+        let Some(delta) = choice.get_mut("delta").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        if refusal_text(delta).is_some() {
+            refused = true;
+        } else {
+            delta.remove("refusal");
+        }
+    }
+    refused
+}
+
+/// The refusal text of a choice's `delta`.
+fn refusal_text(delta: &Map<String, Value>) -> Option<&str> {
+    let text = delta.get("refusal")?.as_str()?;
+    (!text.is_empty()).then_some(text)
 }
 
 /// `chunk` with the refusal mark merged into its carrier when `refused`.
@@ -842,7 +846,7 @@ impl ThinkTagAccumulator {
         }
 
         let members = captured_chunk_members(&val, self.captures);
-        let refused = take_refusals(&mut val);
+        let refused = keep_refusal_text(&mut val);
         let chunk_id = val
             .get("id")
             .and_then(|v| v.as_str())
@@ -885,10 +889,17 @@ impl ThinkTagAccumulator {
                 .filter(|v| !v.is_null())
                 .and_then(|v| v.as_array().cloned());
 
+            let refusal = choice_val
+                .get("delta")
+                .and_then(Value::as_object)
+                .and_then(refusal_text)
+                .map(str::to_string);
+
             let (outside_content, inside_reasoning) = self.split_think_tags(&delta_content);
 
             let mut delta = ChunkDelta {
                 role,
+                refusal,
                 tool_calls,
                 ..Default::default()
             };

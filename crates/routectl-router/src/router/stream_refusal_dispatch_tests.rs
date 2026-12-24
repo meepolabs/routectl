@@ -11,8 +11,8 @@
 //! entry and every breaker debit is attributable to `m1`.
 //!
 //! Lanes: Chat ingress over openai-compat (fidelity), Responses ingress over
-//! openai-responses (fidelity: the refusal text rides to the client), and
-//! Chat ingress over openai-responses (translation: it is dropped).
+//! openai-responses (fidelity), and Chat ingress over openai-responses
+//! (translation). The refusal text rides to the client on each.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -510,22 +510,18 @@ fn committing_rows() -> Vec<Row> {
             ..row("clean (positive control)", lane, CLEAN)
         });
         rows.push(Row {
-            refusal_delivered: lane == Lane::ResponsesOverResponses,
+            refusal_delivered: true,
             ..row("text then refusal", lane, TEXT_THEN_REFUSAL)
         });
         rows.push(Row {
-            refusal_delivered: lane == Lane::ResponsesOverResponses,
+            refusal_delivered: true,
             ..row("reasoning then refusal", lane, REASONING_THEN_REFUSAL)
         });
+        rows.push(Row {
+            refusal_delivered: true,
+            ..row("refusal alone", lane, REFUSAL_ONLY)
+        });
     }
-    rows.push(Row {
-        refusal_delivered: true,
-        ..row(
-            "refusal alone, carried to a Responses client",
-            Lane::ResponsesOverResponses,
-            REFUSAL_ONLY,
-        )
-    });
     rows
 }
 
@@ -572,8 +568,6 @@ async fn a_committed_refused_stream_never_verifies_and_its_clean_twin_does() {
 #[tokio::test]
 async fn a_stream_with_no_content_falls_over_before_first_content() {
     let rows = [
-        row("refusal alone", Lane::ChatOverCompat, REFUSAL_ONLY),
-        row("refusal alone", Lane::ChatOverResponses, REFUSAL_ONLY),
         row("role and finish", Lane::ChatOverCompat, ROLE_AND_FINISH),
         row(
             "role and finish",
@@ -609,9 +603,7 @@ async fn a_stream_with_no_content_falls_over_before_first_content() {
 #[tokio::test]
 async fn a_stream_with_no_content_fails_as_a_network_class_stream_error() {
     for (lane, reply) in [
-        (Lane::ChatOverCompat, REFUSAL_ONLY),
         (Lane::ChatOverCompat, ROLE_AND_FINISH),
-        (Lane::ChatOverResponses, REFUSAL_ONLY),
         (Lane::ResponsesOverResponses, ROLE_AND_FINISH),
     ] {
         // Arrange
@@ -790,8 +782,8 @@ async fn the_complete_twin_of_each_reply_is_gated_only_when_refused() {
 /// A refusal the Responses upstream sends only one way, as a part of the
 /// message item and the terminal body with no refusal event, or as refusal
 /// events with no part, gates on both Responses lanes: each carriage alone
-/// is enough. A Responses client receives the text either way, so a refusal
-/// with no other content commits its target there.
+/// is enough. The client receives the text either way, so a refusal with no
+/// other content commits its target.
 #[tokio::test]
 async fn a_refusal_carried_one_way_only_never_verifies() {
     let mut failures = Vec::new();
@@ -815,10 +807,6 @@ async fn a_refusal_carried_one_way_only_never_verifies() {
             ("refusal alone", REFUSAL_ONLY, RefusalCarriage::BodyOnly),
             ("refusal alone", REFUSAL_ONLY, RefusalCarriage::EventsOnly),
         ] {
-            let refusal_alone = reply.text.is_none() && reply.reasoning.is_none();
-            if refusal_alone && lane != Lane::ResponsesOverResponses {
-                continue;
-            }
             // Arrange
             let rig = rig_over(lane, carried_upstream(reply, carriage).await).await;
 
@@ -833,11 +821,7 @@ async fn a_refusal_carried_one_way_only_never_verifies() {
             assert_eq!(rig.failures("m1"), 0, "{name}: m1 breaker");
             assert_eq!(rig.primary_calls().await, 1, "{name}: one upstream call");
             let delivered = out.delivered.join("\n").contains(REFUSAL_TEXT);
-            assert_eq!(
-                delivered,
-                lane == Lane::ResponsesOverResponses,
-                "{name}: refusal text delivered"
-            );
+            assert!(delivered, "{name}: refusal text delivered");
             assert!(out.read, "{name}: the natural-end settle read the fold");
             let verified = rig.verified_entries();
             if !verified.is_empty() {

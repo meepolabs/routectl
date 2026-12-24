@@ -118,7 +118,7 @@ pub(super) fn data_lines(frames: &[Value]) -> String {
     })
 }
 
-fn compat_frame(delta: &Value, finish: &Value) -> Value {
+pub(super) fn compat_frame(delta: &Value, finish: &Value) -> Value {
     json!({
         "id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "upstream",
         "created": 1_700_000_000_i64,
@@ -126,7 +126,7 @@ fn compat_frame(delta: &Value, finish: &Value) -> Value {
     })
 }
 
-fn compat_wire(reply: Reply) -> String {
+pub(super) fn compat_wire(reply: Reply) -> String {
     let mut frames = vec![compat_frame(&json!({"role": "assistant"}), &Value::Null)];
     if let Some(reasoning) = reply.reasoning {
         frames.push(compat_frame(
@@ -515,101 +515,82 @@ async fn a_clean_stream_persists_a_verified_cache_row_that_survives_restart() {
     }
 }
 
-/// A refused turn that reaches its natural end persists nothing and
-/// nothing comes back after a restart. Beside it, each row pins whether the
-/// client receives the refusal text: a Responses client always does. That a
-/// Chat client does not is a characterization of current behavior, not the
-/// intended product behavior.
+/// A refused turn that reaches its natural end shows the client the refusal
+/// text and persists nothing, and nothing comes back after a restart.
 #[tokio::test]
 async fn refused_stream_never_persists_a_verified_row_across_restart() {
-    // (lane, name, reply, whether the client receives the refusal text)
+    // (lane, name, reply)
     let rows = [
-        (
-            Lane::ChatOverCompat,
-            "text then refusal",
-            TEXT_THEN_REFUSAL,
-            false,
-        ),
+        (Lane::ChatOverCompat, "text then refusal", TEXT_THEN_REFUSAL),
         (
             Lane::ChatOverCompat,
             "reasoning then refusal",
             REASONING_THEN_REFUSAL,
-            false,
         ),
+        (Lane::ChatOverCompat, "refusal alone", REFUSAL_ONLY),
         (
             Lane::ResponsesOverResponses,
             "text then refusal",
             TEXT_THEN_REFUSAL,
-            true,
         ),
         (
             Lane::ResponsesOverResponses,
             "reasoning then refusal",
             REASONING_THEN_REFUSAL,
-            true,
         ),
-        (
-            Lane::ResponsesOverResponses,
-            "refusal alone",
-            REFUSAL_ONLY,
-            true,
-        ),
+        (Lane::ResponsesOverResponses, "refusal alone", REFUSAL_ONLY),
         (
             Lane::ChatOverResponses,
             "text then refusal",
             TEXT_THEN_REFUSAL,
-            false,
         ),
         (
             Lane::ChatOverResponses,
             "reasoning then refusal",
             REASONING_THEN_REFUSAL,
-            false,
         ),
+        (Lane::ChatOverResponses, "refusal alone", REFUSAL_ONLY),
         (
             Lane::ResponsesOverResponses,
             "text then refusal, body only",
             body_only(TEXT_THEN_REFUSAL),
-            true,
         ),
         (
             Lane::ResponsesOverResponses,
             "reasoning then refusal, body only",
             body_only(REASONING_THEN_REFUSAL),
-            true,
         ),
         (
             Lane::ResponsesOverResponses,
             "refusal alone, body only",
             body_only(REFUSAL_ONLY),
-            true,
         ),
         (
             Lane::ChatOverResponses,
             "text then refusal, body only",
             body_only(TEXT_THEN_REFUSAL),
-            false,
         ),
         (
             Lane::ChatOverResponses,
             "reasoning then refusal, body only",
             body_only(REASONING_THEN_REFUSAL),
-            false,
+        ),
+        (
+            Lane::ChatOverResponses,
+            "refusal alone, body only",
+            body_only(REFUSAL_ONLY),
         ),
     ];
     let mut client = Vec::new();
     let mut failures = Vec::new();
-    for (lane, name, reply, delivered) in rows {
+    for (lane, name, reply) in rows {
         // Act
         let out = Box::pin(turn(lane, reply)).await;
 
         // Assert
         let name = format!("{lane:?} / {name}");
-        let seen = out.client_body.contains(REFUSAL);
-        if seen != delivered {
-            client.push(format!(
-                "{name}: refusal delivered {seen}, pinned {delivered}"
-            ));
+        if !out.client_body.contains(REFUSAL) {
+            client.push(format!("{name}: {}", out.client_body));
         }
         // The evidence at each level, collected so every row reports.
         if !out.live.is_empty() {
@@ -624,7 +605,7 @@ async fn refused_stream_never_persists_a_verified_row_across_restart() {
     }
     assert!(
         client.is_empty(),
-        "client output moved:\n{}",
+        "refusal text not delivered:\n{}",
         client.join("\n")
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -640,6 +621,7 @@ async fn a_refused_turn_differs_from_its_clean_twin_only_in_capability_evidence(
         (Lane::ResponsesOverResponses, TEXT_THEN_REFUSAL),
         (Lane::ChatOverResponses, TEXT_THEN_REFUSAL),
         (Lane::ResponsesOverResponses, body_only(TEXT_THEN_REFUSAL)),
+        (Lane::ChatOverResponses, body_only(TEXT_THEN_REFUSAL)),
     ];
     for (lane, refused_reply) in twins {
         // Act

@@ -1023,8 +1023,8 @@ pub struct Message {
     /// OpenAI safety-refusal string. Returned on `choices[].message.refusal`
     /// alongside `content: null` when the model declines; canonical had no
     /// slot, so the client saw an empty assistant turn with no signal.
-    /// Request-side this is always `None` (skip_serializing_if omits it,
-    /// no wire change on outbound requests).
+    /// On a request it holds the refusal of an earlier assistant turn the
+    /// client sent back, and is `None` on every other message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
 
@@ -1842,8 +1842,7 @@ mod tests {
         assert_eq!(out["refusal"], "I can't help with that.");
     }
 
-    /// On the request side `refusal` is `None` and skip_serializing_if
-    /// omits it -- no wire change on outbound messages.
+    /// A message with no refusal serializes without the member.
     #[test]
     fn message_refusal_absent_is_omitted_on_serialize() {
         let msg = Message {

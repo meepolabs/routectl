@@ -1,6 +1,6 @@
-//! A refused Responses stream marks its terminal chunk refused, on the lane
-//! that carries unknown events to the client and on the lane that drops
-//! them, and whether the refusal reaches the parser as events or only in the
+//! A refused Responses stream emits its text for every client and marks its
+//! terminal chunk refused, on the lane that carries unknown events to the
+//! client and on the lane that drops them, and whether the refusal reaches the parser as events or only in the
 //! terminal body. The mark rides the chunk's transport carrier, beside the
 //! metadata already there, and is never serialized.
 
@@ -214,22 +214,45 @@ fn text_after_a_refusal_in_another_item_names_its_own_item() {
     assert_eq!(named, ["msg_1", "msg_2", "msg_1"]);
 }
 
-/// Only a client that can receive the text gets a refusal chunk.
+/// Every client gets the refusal text once, whichever events carry it.
 #[test]
-fn a_refusal_delta_is_emitted_only_for_a_responses_client() {
-    for (provenance, expected) in [
-        (RequestProvenance::ResponsesIngress, vec!["no"]),
-        (RequestProvenance::OpenaiIngress, vec![]),
-        (RequestProvenance::AnthropicIngress, vec![]),
-    ] {
-        // Arrange
-        let mut state = state(provenance);
+fn refusal_text_is_emitted_once_for_every_client_from_each_source() {
+    let part = json!([{"type": "refusal", "refusal": "no"}]);
+    let message = json!({"type": "message", "id": "msg_1", "role": "assistant", "content": part});
+    let done = json!({"type": "response.refusal.done", "output_index": 0,
+                      "content_index": 0, "refusal": "no"});
+    let item_done =
+        json!({"type": "response.output_item.done", "output_index": 0, "item": message});
+    let empty_body = json!({"type": "response.completed", "response": {
+        "id": "resp_1", "status": "completed", "model": "m", "output": []}});
+    let body = completed(part.as_array().expect("parts"));
+    // (name, events after the item opened)
+    let rows = [
+        ("delta", vec![refusal_delta(0, "no"), empty_body.clone()]),
+        ("done event", vec![done, empty_body.clone()]),
+        ("finished item", vec![item_done, empty_body]),
+        ("terminal body", vec![body.clone()]),
+        (
+            "delta, then the body again",
+            vec![refusal_delta(0, "no"), body],
+        ),
+    ];
+    for (name, events) in rows {
+        for provenance in [
+            RequestProvenance::ResponsesIngress,
+            RequestProvenance::OpenaiIngress,
+            RequestProvenance::AnthropicIngress,
+        ] {
+            // Arrange
+            let mut state = state(provenance);
+            let events = [vec![message_added("msg_1")], events.clone()].concat();
 
-        // Act
-        let chunks = drive(&mut state, &events(true, true));
+            // Act
+            let chunks = drive(&mut state, &events);
 
-        // Assert
-        assert_eq!(refusal_deltas(&chunks), expected, "{provenance:?}");
+            // Assert
+            assert_eq!(refusal_deltas(&chunks), ["no"], "{name}, {provenance:?}");
+        }
     }
 }
 

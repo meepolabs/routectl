@@ -343,11 +343,24 @@ standalone release tags; their changes are folded into the 0.4.0 and
   streamed reply. The blocks used to be joined into one without citations when the reply held only text. An
   empty text block that carries nothing is left out, also as in a streamed reply. OpenAI Chat and Responses
   clients still get plain text.
-- **A whole refusal from an OpenAI-compatible provider reaches a Messages client.** The provider's
-  `message.refusal` text is now a text block of its own, after the answer's text and before any tool call, and
-  `stop_reason` is `refusal` with a null `stop_sequence`, also when the provider reported a length limit, a
-  stop sequence or a tool call. The text used to be missing. Streamed refusals from these providers are not
-  delivered yet.
+- **A refusal from an OpenAI-compatible provider reaches every client, whole and streamed.** The refusal is the
+  answer: a stream that holds nothing else no longer counts as empty, so it does not fall back, fail or count
+  against the provider. The text used to be missing from every stream and from whole Messages replies.
+  - An OpenAI Chat client gets it as `delta.refusal` in a stream, on the choice that refused, and as
+    `message.refusal` in a whole reply. `finish_reason` stays what the provider sent.
+  - A Messages client gets a text block of its own, before any tool call, and `stop_reason` is `refusal` with a
+    null `stop_sequence`, also when the provider reported a length limit, a stop sequence or a tool call.
+  - A Responses client gets a `refusal` part of the message.
+  - A streamed `refusal` member that is null, empty or not a string is ignored.
+- **A refusal from a Responses provider reaches OpenAI Chat and Messages clients in their own format.** Such a
+  stream used to lose the text, and one that held nothing else counted as empty and fell back or failed. It is
+  now the answer, with the same `delta.refusal` for a Chat client and the same text block and `stop_reason` for
+  a Messages client as from an OpenAI-compatible provider. Whole replies change place:
+  - A Chat client now reads the text in `message.refusal`, where it used to be a `refusal` part inside
+    `content`. `content` is the reply's plain text, or null when there is none. Code that reads the old part
+    must read `message.refusal` instead.
+  - A Messages client now gets a text block and `stop_reason` `refusal`, where it used to get a block of type
+    `refusal` and `end_turn`.
 
 ## [0.10.0] - 2026-12-17
 

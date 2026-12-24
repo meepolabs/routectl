@@ -1990,40 +1990,85 @@ async fn a_refusal_past_the_part_cap_is_the_answer_and_ends_normally() {
 
 // --- Chat and Messages clients ----------------------------------------------
 
-/// Pins current behavior (characterization), not the intended product
-/// behavior: the whole reply carries the refusal as a content part, and the
-/// streamed one drops it, which leaves a refusal alone with no content.
-#[tokio::test]
-async fn chat_and_messages_clients_get_a_refusal_only_in_a_whole_reply() {
-    for client in [Client::Chat, Client::Messages] {
-        for (name, reply, streams) in [
-            ("refusal alone", REFUSAL_ONLY, false),
-            ("reasoning then refusal", REASONING_THEN_REFUSAL, true),
-            ("text then refusal", TEXT_THEN_REFUSAL, true),
-        ] {
-            for refusal_events in [true, false] {
-                // Arrange
-                let reply = Reply {
-                    refusal_events,
-                    ..reply
-                };
+/// The refusal text `client` is shown: a Messages client reads it as text.
+fn refusal_shown(client: Client, streamed: bool, body: &str) -> String {
+    if !streamed {
+        let reply: Value = serde_json::from_str(body).expect("whole body");
+        let blocks = reply["content"].as_array().into_iter().flatten();
+        return match client {
+            Client::Messages => blocks.filter_map(|block| block["text"].as_str()).collect(),
+            _ => {
+                let message = &reply["choices"][0]["message"];
+                assert!(message["content"].is_null(), "{message}");
+                message["refusal"].as_str().unwrap_or_default().to_owned()
+            }
+        };
+    }
+    body.lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .filter_map(|event| {
+            let text = match client {
+                Client::Messages => &event["delta"]["text"],
+                _ => &event["choices"][0]["delta"]["refusal"],
+            };
+            text.as_str().map(str::to_owned)
+        })
+        .collect()
+}
 
+/// However a Responses upstream spreads a refusal over its events, a Chat and
+/// a Messages client read its text once, whole and streamed. A whole reply is
+/// read from the terminal body, so the rows whose body is empty are streamed
+/// only: there one kind of event is the only source of the text.
+#[tokio::test]
+async fn chat_and_messages_clients_get_a_refusal_once_however_it_is_spread() {
+    let no = json!([refusal("no way")]);
+    let full = json!([message(no.clone())]);
+    let deltas = vec![
+        item_added(),
+        delta("refusal", 0, "no "),
+        delta("refusal", 0, "way"),
+    ];
+    let done = vec![item_added(), refusal_done(0, "no way")];
+    let item = vec![item_added(), item_done(no.clone())];
+    let all = [
+        deltas.clone(),
+        vec![refusal_done(0, "no way"), item_done(no)],
+    ]
+    .concat();
+    let two_parts = json!([message(json!([refusal("no "), refusal("way")]))]);
+    // (name, events, terminal output)
+    let rows = [
+        ("deltas, done, item and body", all, full.clone()),
+        ("deltas and body", deltas.clone(), full.clone()),
+        ("done event and body", done.clone(), full.clone()),
+        ("finished item and body", item.clone(), full.clone()),
+        ("deltas alone", deltas, json!([])),
+        ("done event alone", done, json!([])),
+        ("finished item alone", item, json!([])),
+        ("body alone", Vec::new(), full),
+        ("two parts in the body", Vec::new(), two_parts),
+    ];
+    for (name, events, output) in rows {
+        for client in [Client::Chat, Client::Messages] {
+            for streamed in [false, true] {
+                if !streamed && output == json!([]) {
+                    continue;
+                }
                 // Act
-                let whole = Box::pin(exchange(client, false, responses_wire(reply))).await;
-                let streamed = Box::pin(exchange(client, true, responses_wire(reply))).await;
+                let wire = wire(events.clone(), output.clone());
+                let got = Box::pin(exchange(client, streamed, wire)).await;
 
                 // Assert
-                let name = format!("{client:?} / {name}, refusal events {refusal_events}");
-                assert_eq!(whole.recorded, recorded_ok(), "{name}: whole");
-                assert_eq!(whole.body.matches(REFUSAL).count(), 1, "{name}: whole");
-                assert!(!streamed.body.contains(REFUSAL), "{name}: streamed");
-                let expected = if streams {
-                    (200, recorded_ok())
-                } else {
-                    let failed = ("upstream_error".to_owned(), Some("streaming".to_owned()));
-                    (502, failed)
-                };
-                assert_eq!((streamed.status, streamed.recorded), expected, "{name}");
+                let name = format!("{client:?}, streamed {streamed}, {name}");
+                assert_eq!((got.status, got.recorded), (200, recorded_ok()), "{name}");
+                assert_eq!(
+                    refusal_shown(client, streamed, &got.body),
+                    "no way",
+                    "{name}: {}",
+                    got.body
+                );
             }
         }
     }

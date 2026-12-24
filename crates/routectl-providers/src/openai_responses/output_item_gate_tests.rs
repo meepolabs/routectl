@@ -218,25 +218,118 @@ async fn a_retried_request_counts_the_dropped_item_once() {
     assert_eq!(slot.snapshot().translation_drops, 1);
 }
 
+/// For any client but a Responses one, a whole reply's refusal text is on
+/// `message.refusal` alone: no content part repeats it, and what is left of
+/// the content is plain text, or null when nothing is left. An empty refusal
+/// is not one. A Responses client keeps the parts in place. Moving a refusal
+/// is no loss, so only an unmodeled item counts.
 #[tokio::test]
-async fn a_refusal_stays_for_a_non_responses_client_and_counts_nothing() {
-    // Arrange: the positive control for the refusal exemption, with the
-    // same provenance that drops an unmodeled item.
-    let slot = RequestObservation::new();
-    let before = census();
-    let items = vec![message_item(json!([{"type": "refusal", "refusal": "no"}]))];
+async fn refusal_text_moves_to_the_message_for_every_other_client() {
+    let no = |text: &str| json!({"type": "refusal", "refusal": text});
+    let yes = |text: &str| json!({"type": "output_text", "text": text, "annotations": []});
+    let kept = |text: &str| json!({"type": "text", "text": text});
+    let call = json!({"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "look",
+                      "arguments": "{}", "status": "completed"});
+    let tool_use = json!({"type": "tool_use", "id": "c1", "name": "look", "input": {}});
+    // (row, upstream items, refusal, content elsewhere, content for a
+    // Responses client, unmodeled items lost elsewhere)
+    let rows = [
+        (
+            "alone",
+            vec![message_item(json!([no("no")]))],
+            Some("no"),
+            json!(null),
+            json!([no("no")]),
+            0,
+        ),
+        (
+            "between texts",
+            vec![message_item(json!([yes("a"), no("no"), yes("b")]))],
+            Some("no"),
+            json!("ab"),
+            json!([kept("a"), no("no"), kept("b")]),
+            0,
+        ),
+        (
+            "in two items",
+            vec![
+                message_item(json!([no("no ")])),
+                message_item(json!([no("way")])),
+            ],
+            Some("no way"),
+            json!(null),
+            json!([no("no "), no("way")]),
+            0,
+        ),
+        (
+            "before a call",
+            vec![message_item(json!([yes("a"), no("no")])), call],
+            Some("no"),
+            json!([kept("a"), tool_use]),
+            json!([kept("a"), no("no"), tool_use]),
+            0,
+        ),
+        (
+            "beside an unmodeled item",
+            vec![message_item(json!([no("no")])), json!({"type": UNMODELED})],
+            Some("no"),
+            json!(null),
+            json!([no("no"), {"type": UNMODELED}]),
+            1,
+        ),
+        (
+            "empty",
+            vec![message_item(json!([no("")]))],
+            None,
+            json!(null),
+            json!([no("")]),
+            0,
+        ),
+        (
+            "empty, after text",
+            vec![message_item(json!([yes("a"), no("")]))],
+            None,
+            json!("a"),
+            json!([kept("a"), no("")]),
+            0,
+        ),
+        (
+            "text alone (control)",
+            vec![message_item(json!([yes("a")]))],
+            None,
+            json!("a"),
+            json!("a"),
+            0,
+        ),
+    ];
+    for (row, items, refusal, elsewhere, to_responses, lost) in rows {
+        for provenance in [
+            RequestProvenance::OpenaiIngress,
+            RequestProvenance::AnthropicIngress,
+            RequestProvenance::Library,
+            RequestProvenance::ResponsesIngress,
+        ] {
+            // Arrange
+            let slot = RequestObservation::new();
+            let is_responses = provenance == RequestProvenance::ResponsesIngress;
 
-    // Act
-    let resp = complete_against(
-        upstream(items),
-        request(RequestProvenance::OpenaiIngress, &slot),
-    )
-    .await;
+            // Act
+            let resp = complete_against(upstream(items.clone()), request(provenance, &slot)).await;
 
-    // Assert
-    assert_eq!(type_tags(&resp), vec!["refusal".to_string()]);
-    assert_eq!(census() - before, 0);
-    assert_eq!(slot.snapshot().translation_drops, 0);
+            // Assert
+            let name = format!("{row}, {provenance:?}");
+            let message = &resp.choices[0].message;
+            let content = serde_json::to_value(&message.content).expect("content");
+            let (refusal, expected, lost) = if is_responses {
+                (None, &to_responses, 0)
+            } else {
+                (refusal, &elsewhere, lost)
+            };
+            assert_eq!(message.refusal.as_deref(), refusal, "{name}");
+            assert_eq!(content, *expected, "{name}");
+            assert_eq!(slot.snapshot().translation_drops, lost, "{name}: drops");
+        }
+    }
 }
 
 #[traced_test]

@@ -1,8 +1,8 @@
 //! A Chat stream delta carrying a refusal marks its chunk refused on the
 //! chunk's transport carrier, through the stateless parser and the
 //! `<think>`-tag accumulator alike, beside the members and fingerprint that
-//! carrier already holds, without the mark or the refusal text reaching the
-//! serialized chunk.
+//! carrier already holds, and keeps the refusal text on its own choice. The
+//! mark never reaches the serialized chunk.
 
 use serde_json::{Value, json};
 
@@ -29,54 +29,94 @@ fn parsed(raw: &str) -> [(&'static str, ChatChunk); 2] {
     [("stateless", stateless), ("think tag", think)]
 }
 
+/// Non-empty refusal text stays on its delta and marks the chunk. Any other
+/// `refusal` member is removed, so none can fail the stream.
 #[test]
-fn a_delta_refusal_with_text_marks_its_choice_on_both_paths() {
-    // (name, delta, refused)
+fn only_refusal_text_stays_on_the_delta_and_marks_its_chunk() {
+    // (name, delta, the refusal text the parsed delta holds)
     let rows = [
-        ("refusal text", json!({"refusal": "I can't help."}), true),
+        (
+            "refusal text",
+            json!({"refusal": "I can't help."}),
+            Some("I can't help."),
+        ),
         (
             "refusal beside content",
             json!({"content": "x", "refusal": "no"}),
-            true,
+            Some("no"),
         ),
         (
             "null refusal",
             json!({"content": "x", "refusal": null}),
-            false,
+            None,
         ),
         (
             "empty refusal",
             json!({"content": "x", "refusal": ""}),
-            false,
+            None,
         ),
         (
             "numeric refusal",
             json!({"content": "x", "refusal": 7}),
-            false,
+            None,
         ),
         (
             "object refusal",
             json!({"content": "x", "refusal": {"text": "can't help"}}),
-            false,
+            None,
         ),
-        ("no refusal member", json!({"content": "x"}), false),
-        ("role only", json!({"role": "assistant"}), false),
+        ("no refusal member", json!({"content": "x"}), None),
+        ("role only", json!({"role": "assistant"}), None),
     ];
-    for (name, delta, refused) in rows {
+    for (name, delta, text) in rows {
         for (path, chunk) in parsed(&frame(&delta)) {
             // Assert
-            assert_eq!(marked(&chunk), refused, "{name} / {path}");
-            let serialized = serde_json::to_string(&chunk).expect("serializes");
-            assert!(
-                !serialized.contains("refus") && !serialized.contains("can't help"),
-                "{name} / {path}: {serialized}"
+            assert_eq!(marked(&chunk), text.is_some(), "{name} / {path}");
+            let parsed = serde_json::to_value(&chunk.choices[0].delta).expect("serializes");
+            assert_eq!(
+                parsed.get("refusal"),
+                text.map(Value::from).as_ref(),
+                "{name} / {path}"
             );
+            assert_eq!(
+                parsed.get("content"),
+                delta.get("content"),
+                "{name} / {path}"
+            );
+            let serialized = serde_json::to_string(&chunk).expect("serializes");
+            assert!(!serialized.contains("refused"), "{name} / {path}: the mark");
         }
     }
 }
 
+/// Each choice of a chunk keeps its own refusal text and no other's.
+#[test]
+fn refusal_text_stays_on_its_own_choice() {
+    // Arrange
+    let raw = json!({
+        "id": "c", "object": "chat.completion.chunk", "model": "m",
+        "choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": null},
+                    {"index": 1, "delta": {"refusal": "no"}, "finish_reason": null},
+                    {"index": 2, "delta": {"refusal": 7}, "finish_reason": null}]
+    })
+    .to_string();
+
+    for (path, chunk) in parsed(&raw) {
+        // Act
+        let texts: Vec<_> = chunk
+            .choices
+            .iter()
+            .map(|choice| (choice.index, choice.delta.refusal.as_deref()))
+            .collect();
+
+        // Assert
+        assert_eq!(texts, [(0, None), (1, Some("no")), (2, None)], "{path}");
+        assert!(marked(&chunk), "{path}");
+    }
+}
+
 /// A refusal riding an empty `reasoning_content` survives the dialect step
-/// to a canonical chunk that is both an empty reasoning delta and refused.
+/// beside the empty reasoning, text and mark.
 #[test]
 fn a_refusal_on_an_empty_reasoning_delta_keeps_both() {
     // Arrange
@@ -92,6 +132,7 @@ fn a_refusal_on_an_empty_reasoning_delta_keeps_both() {
     let delta = &chunk.choices[0].delta;
     assert_eq!(delta.reasoning.as_deref(), Some(""));
     assert!(delta.reasoning_details.is_empty());
+    assert_eq!(delta.refusal.as_deref(), Some("no"));
     assert!(marked(&chunk));
 }
 

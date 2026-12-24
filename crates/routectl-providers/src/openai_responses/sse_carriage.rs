@@ -626,9 +626,7 @@ impl ResponsesStreamState {
 
     /// Remember a message item this stream opened.
     pub(super) fn note_message(&mut self, output_index: u32, item_id: &str, key: &MessageItemKey) {
-        if self.carries_unmodeled() {
-            self.refusals.note_message(output_index, item_id, key);
-        }
+        self.refusals.note_message(output_index, item_id, key);
     }
 
     /// The id and key of the message item `event` names; `None` when it names
@@ -691,7 +689,7 @@ impl ResponsesStreamState {
     /// Settle the refusal parts of the finished message item `event` holds.
     pub(super) fn settle_item_refusals(&mut self, event: &ResponsesStreamEvent) -> Vec<ChatChunk> {
         let mut chunks = Vec::new();
-        let Some(finished) = event.item.as_ref().filter(|_| self.carries_unmodeled()) else {
+        let Some(finished) = event.item.as_ref() else {
             return chunks;
         };
         let named = self.message_of(event);
@@ -745,9 +743,6 @@ impl ResponsesStreamState {
     /// the opened item it is, else of one that has shown the same text and is no
     /// other message of the body, else of a new one.
     pub(super) fn settle_body_refusals(&mut self, body: &Value) -> Vec<ChatChunk> {
-        if !self.carries_unmodeled() {
-            return Vec::new();
-        }
         let output = body.get("output").and_then(Value::as_array);
         let messages: Vec<_> = output
             .into_iter()

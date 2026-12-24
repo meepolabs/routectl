@@ -99,8 +99,9 @@ pub(super) fn is_carriage_only(chunk: &ChatChunk) -> bool {
 /// The carrier these labels and predicates read. An unmarked carrier is
 /// the chunk's own, borrowed as it is. A refusal is evidence for the fold,
 /// not a pre-content shape, so a marked carrier reads as the same carrier
-/// unmarked, and as none when the mark was all it held: a refused chunk is
-/// buffered, coalesced, counted and labelled as the same chunk unmarked.
+/// unmarked, and as none when the mark was all it held: a refused chunk with
+/// no refusal text is buffered, counted and labelled as the same chunk
+/// unmarked.
 fn classified_meta(chunk: &ChatChunk) -> Option<Cow<'_, UpstreamMeta>> {
     let meta = chunk.upstream_meta.as_ref()?;
     if !meta.refused() {
@@ -108,21 +109,6 @@ fn classified_meta(chunk: &ChatChunk) -> Option<Cow<'_, UpstreamMeta>> {
     }
     let unmarked = meta.clone().without_refusal();
     (unmarked != UpstreamMeta::default()).then_some(Cow::Owned(unmarked))
-}
-
-/// Carry `dropped`'s refusal mark onto `kept`, the buffered chunk a
-/// coalesced duplicate collapses into, so the fold still sees it.
-pub(super) fn carry_refusal(kept: &mut ChatChunk, dropped: &ChatChunk) {
-    if dropped
-        .upstream_meta
-        .as_ref()
-        .is_some_and(UpstreamMeta::refused)
-    {
-        kept.upstream_meta = Some(match kept.upstream_meta.take() {
-            Some(meta) => meta.merge(UpstreamMeta::refusal()),
-            None => UpstreamMeta::refusal(),
-        });
-    }
 }
 
 /// Whether `meta` holds nothing but carriage, and whether it carries any

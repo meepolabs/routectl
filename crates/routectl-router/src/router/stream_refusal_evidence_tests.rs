@@ -192,10 +192,7 @@ fn the_clean_twin_stream_verifies_cache_support() {
     assert_eq!(streamed, vec![PROMPT_CACHING]);
 }
 
-/// The other refused shapes, each beside its complete twin. The
-/// refusal-only row never settles on a real dispatch (the stream holds no
-/// content, so it fails before first content); its fold row pins the
-/// detector side alone.
+/// The other refused shapes, each beside its complete twin.
 #[test]
 fn a_refused_chat_reply_verifies_nothing_streamed_or_complete() {
     let mut failures = Vec::new();
@@ -227,27 +224,33 @@ fn a_role_and_finish_chat_stream_reads_as_its_complete_twin() {
     assert_eq!(streamed, complete);
 }
 
-/// The parser drops a refusal delta whole: no chunk it emits for the
-/// refused reply differs from the clean reply's except by the text. This is
-/// what the client and the fold receive from the Chat lane today.
+/// The parser keeps refusal text on the one delta that carried it, as the
+/// only trace of the refusal in the reply's serialized chunks.
 #[test]
-fn the_chat_parser_emits_no_trace_of_a_refusal_delta() {
+fn the_chat_parser_keeps_refusal_text_on_its_own_delta() {
     // Act
-    let chunks = parse_compat(&compat_stream(REFUSAL_ONLY));
+    let refused = parse_compat(&compat_stream(REFUSAL_ONLY));
+    let clean = parse_compat(&compat_stream(ROLE_AND_FINISH));
 
     // Assert
-    let serialized = serde_json::to_string(&chunks).expect("chunks serialize");
-    assert!(
-        !serialized.contains("refusal") && !serialized.contains(REFUSAL),
-        "a parsed chunk carries the refusal: {serialized}"
-    );
-    assert!(
-        chunks.iter().all(|c| c.opaque_events.is_empty()),
-        "no opaque carriage"
-    );
-    // Positive control: the same parser does keep the reply's text.
-    let clean = serde_json::to_string(&parse_compat(&compat_stream(CLEAN))).expect("serialize");
-    assert!(clean.contains("Here is"));
+    let texts = |chunks: &[ChatChunk]| -> Vec<String> {
+        chunks
+            .iter()
+            .flat_map(|chunk| &chunk.choices)
+            .filter_map(|choice| choice.delta.refusal.clone())
+            .collect()
+    };
+    assert_eq!(texts(&refused), [REFUSAL]);
+    assert!(texts(&clean).is_empty());
+    assert!(refused.iter().all(|c| c.opaque_events.is_empty()));
+    let without_text = |chunks: &[ChatChunk]| -> Vec<String> {
+        chunks
+            .iter()
+            .filter(|chunk| chunk.choices.iter().all(|c| c.delta.refusal.is_none()))
+            .map(|chunk| serde_json::to_string(chunk).expect("chunk serializes"))
+            .collect()
+    };
+    assert_eq!(without_text(&refused), without_text(&clean));
 }
 
 /// Upstreams that send `"refusal": null` or `""` on every delta are not

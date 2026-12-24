@@ -292,12 +292,8 @@ impl ResponsesStreamState {
             "response.output_item.added" => Ok(self.handle_item_added(provider_id, &event)),
             "response.output_text.delta" => Ok(self.handle_text_delta(provider_id, &event)),
             "response.output_text.done" => Ok(Vec::new()),
-            "response.refusal.delta" if self.carries_unmodeled() => {
-                Ok(self.handle_refusal_delta(&event))
-            }
-            "response.refusal.done" if self.carries_unmodeled() => {
-                Ok(self.handle_refusal_done(&event))
-            }
+            "response.refusal.delta" => Ok(self.handle_refusal_delta(&event)),
+            "response.refusal.done" => Ok(self.handle_refusal_done(&event)),
             "response.reasoning_summary_text.delta" => {
                 Ok(self.handle_reasoning_summary_delta(&event))
             }
