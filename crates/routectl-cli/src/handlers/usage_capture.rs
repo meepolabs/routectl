@@ -172,6 +172,17 @@ pub(crate) fn epoch_ms_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// The ledger time of `at`, rounded down once: rounding the present and the age
+/// apart could land a millisecond late, past a row written after `at`.
+fn epoch_ms_at(at: Instant) -> i64 {
+    // The wall clock is read first, so a delay between the reads errs early.
+    let wall = SystemTime::now();
+    wall.checked_sub(at.elapsed())
+        .and_then(|settled| settled.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
 /// Convert an epoch-millis timestamp (as stored on `UsageRecord::ts_start`)
 /// back into a `SystemTime`, clamping a theoretical negative value to the
 /// epoch. The inverse of `epoch_ms_now`; used to hand the request start
@@ -556,7 +567,8 @@ impl UsageCapture {
     ///
     /// - each learned negative (`meta.learned_capabilities`) -> a `broken` row,
     ///   phase (`f1`/`f2`), tier and evidence class (a refused re-probe has
-    ///   one) from the event, no upstream token;
+    ///   one) from the event, no upstream token, stamped with the time the
+    ///   event was settled when it carries one;
     /// - each probe-settled clear (`meta.cleared_capabilities`) -> a `cleared`
     ///   row, `live` source, no phase / tier / evidence;
     /// - each response-evidence observation (`meta.capability_observations`) ->
@@ -699,7 +711,7 @@ pub(crate) fn drain_capability_events(
         }
         usage.try_send_capability_event_at(
             CapabilityEvent {
-                ts,
+                ts: ev.settled_at.map_or(ts, epoch_ms_at),
                 lane_key: ev.state_key.clone(),
                 capability: ev.capability_key.clone(),
                 verdict: Verdict::LearnedBroken(ev.phase).as_str().to_string(),

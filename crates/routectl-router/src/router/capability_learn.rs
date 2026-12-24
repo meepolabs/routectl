@@ -143,6 +143,11 @@ pub struct CapabilityLearnEvent {
     /// refused re-probe backed a resident negative off, `None` for every other
     /// negative.
     pub evidence_class: Option<&'static str>,
+    /// When a refused re-probe was settled, which is the time its ledger row
+    /// carries: replay backs off only for a re-probe later than the last
+    /// refusal it has seen. `None` for every other negative, whose row carries
+    /// the time it was written.
+    pub settled_at: Option<Instant>,
 }
 
 /// One rejection to settle against a held re-probe, for
@@ -1107,6 +1112,7 @@ impl Router {
                     source: refused.value.source,
                     value: None,
                     evidence_class: Some(RECHECK_REFUSED),
+                    settled_at: Some(refused.value.settled_at),
                 },
                 meta,
             );
@@ -1317,6 +1323,7 @@ impl Router {
                     source: EvidenceSource::Live,
                     value: None,
                     evidence_class: None,
+                    settled_at: None,
                 },
                 meta,
             );

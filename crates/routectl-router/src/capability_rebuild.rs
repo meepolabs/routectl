@@ -18,10 +18,12 @@
 //!
 //! A tombstone row marks the correctness boundary: only events after it are
 //! replayed. Which events survive is owned by the pure [`should_replay`]
-//! seam so the replay loop stays oblivious. Survivors are replayed
-//! oldest-first; two events sharing an instant tie-break by `rowid`
-//! (insertion order), so the negative-then-cleared ordering is
-//! deterministic.
+//! seam so the replay loop stays oblivious. Survivors are replayed in append
+//! order (ascending `rowid`), so the negative-then-cleared ordering is
+//! deterministic. A row's time sets the deadline it gives, and decides one
+//! transition: a refused re-probe backs a restriction off only when it is later
+//! than the last refusal replayed for it, because its row is appended when its
+//! request ends and a refusal that followed it can be appended first.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
@@ -92,7 +94,7 @@ impl ReplayTombstone {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapabilityEventRow {
     /// Implicit ledger rowid -- the insertion-order identity used for the
-    /// replay boundary and same-instant tie-break.
+    /// replay boundary and the replay order.
     pub rowid: i64,
     /// Monotonic instant the event maps to, produced by the bridge's
     /// wall-clock-to-`Instant` clock map. Replay feeds it as `now`.
@@ -202,7 +204,7 @@ pub trait CapabilityLedgerReader: Send + Sync {
     fn tombstone(&self) -> Option<ReplayTombstone>;
 
     /// Every candidate event row in any order; the rebuild filters through
-    /// `should_replay` and sorts oldest-first itself.
+    /// `should_replay` and sorts by `rowid` itself.
     fn read_events(&self) -> Vec<CapabilityEventRow>;
 }
 
@@ -352,8 +354,11 @@ impl ReplayedFieldValues {
 /// derived from a persisted wall-clock stamp, so a clock rollback between two
 /// appends can map a later-appended row to an earlier instant; ordering by it
 /// would replay a settled negative-then-cleared pair backwards and resurrect
-/// the cleared negative. `observed_at` stays what it is for -- decay age fed
-/// into the admission calls -- and decides no state transition.
+/// the cleared negative. `observed_at` is the decay age fed into the admission
+/// calls, and decides one state transition: whether a refused re-probe backs a
+/// resident restriction off or, no later than its last refusal, only counts.
+/// That comparison orders only instants the monotonic clock can represent: the
+/// bridge maps an older row to its present.
 pub fn rebuild_capabilities_into(
     reader: &dyn CapabilityLedgerReader,
     registry: &LearnedCapabilityRegistry,

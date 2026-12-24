@@ -754,7 +754,7 @@ fn a_passed_recheck_stays_verified_after_a_reload_or_restarts() {
 /// process still holds: a lost refusal, alone or before one that landed, only
 /// brings the next recheck forward, and so does a lost clear.
 #[test]
-fn a_lost_row_only_ever_brings_the_next_recheck_forward() {
+fn a_lost_recheck_row_only_ever_brings_the_next_recheck_forward() {
     #[derive(Clone, Copy, Debug)]
     enum Lost {
         Refusal,
@@ -764,7 +764,7 @@ fn a_lost_row_only_ever_brings_the_next_recheck_forward() {
     }
     with_held_clock(
         module_path!(),
-        "a_lost_row_only_ever_brings_the_next_recheck_forward",
+        "a_lost_recheck_row_only_ever_brings_the_next_recheck_forward",
         &[],
         || {
             block_on(async {
@@ -862,6 +862,182 @@ fn a_lost_row_only_ever_brings_the_next_recheck_forward() {
     );
 }
 
+/// Two requests that overlap: one is refused on its recheck, the other gets an
+/// ordinary refusal from the same seat, reached last because its fallback is
+/// down. Rows are written when a request ends, so either can be written first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Overlap {
+    /// The recheck is refused first and written first.
+    InOrder,
+    /// The recheck is refused first and written last.
+    RecheckWrittenLast,
+    /// As above, the ordinary refusal following within the same millisecond.
+    RecheckWrittenLastSameMs,
+    /// The ordinary refusal comes first, and its row is written last.
+    OrdinaryWrittenLast,
+    /// The ordinary refusal comes first and is written first, but only after
+    /// the recheck was refused, so its row carries the later time.
+    OrdinaryStampedLate,
+}
+
+/// When the last row of [`overlapped`] was written.
+const OVERLAP_ENDS: Duration = Duration::from_hours(50);
+
+/// A refusal at zero, then the two overlapping requests an hour past its
+/// deadline. Returns the deadline a restart is expected to read, `None` for the
+/// live one.
+async fn overlapped(world: &World, process: &Process, overlap: Overlap) -> Option<Duration> {
+    let router = process.router();
+    refused(world, process, 0).await;
+    let at = DECAY + HOUR;
+    world.go(at);
+    let ordinary = async || {
+        *world.seats[0].reply.lock() = Reply::Refuses;
+        *world.seats[1].reply.lock() = Reply::Down;
+        let meta = world.dispatch(&router, PAIR).await;
+        *world.seats[1].reply.lock() = Reply::Neutral;
+        assert_eq!(meta.learned_capabilities.len(), 1, "premise: one refusal");
+        assert_eq!(
+            meta.learned_capabilities[0].evidence_class, None,
+            "premise: {overlap:?} is no recheck"
+        );
+        meta
+    };
+    let write = |meta: &DispatchMeta| world.drain(&router, &process.usage, meta);
+    let expected = match overlap {
+        Overlap::InOrder | Overlap::RecheckWrittenLast | Overlap::RecheckWrittenLastSameMs => {
+            let same_ms = overlap == Overlap::RecheckWrittenLastSameMs;
+            if same_ms {
+                world.go(at + MS * 7 / 10);
+            }
+            *world.seats[0].reply.lock() = Reply::Refuses;
+            let recheck = world.dispatch(&router, PAIR).await;
+            assert_eq!(recheck.learned_capabilities.len(), 1, "premise: a recheck");
+            if overlap == Overlap::InOrder {
+                write(&recheck);
+            }
+            world.go(at + if same_ms { MS * 9 / 10 } else { PAUSE });
+            write(&ordinary().await);
+            if overlap != Overlap::InOrder {
+                world.go(if same_ms {
+                    at + MS * 12 / 10
+                } else {
+                    OVERLAP_ENDS
+                });
+                write(&recheck);
+            }
+            // The ledger keeps whole milliseconds.
+            same_ms.then_some(at + DECAY)
+        }
+        Overlap::OrdinaryWrittenLast | Overlap::OrdinaryStampedLate => {
+            let hold = Arc::new(Hold::default());
+            *world.seats[0].reply.lock() = Reply::HeldRefusal(Arc::clone(&hold));
+            let around = async {
+                hold.entered.notified().await;
+                let meta = ordinary().await;
+                world.go(at + PAUSE);
+                hold.release.notify_one();
+                meta
+            };
+            let (recheck, first) = tokio::join!(world.dispatch(&router, PAIR), around);
+            assert_eq!(recheck.learned_capabilities.len(), 1, "premise: a recheck");
+            world.go(OVERLAP_ENDS);
+            if overlap == Overlap::OrdinaryStampedLate {
+                write(&first);
+                write(&recheck);
+            } else {
+                write(&recheck);
+                write(&first);
+            }
+            Some(OVERLAP_ENDS + DECAY)
+        }
+    };
+    *world.seats[0].reply.lock() = Reply::Neutral;
+    world.go(OVERLAP_ENDS);
+    expected
+}
+
+/// However the rows of two overlapping requests land, a restart never restricts
+/// for longer than the live process. It reads the same count, deadline and
+/// first target when the recheck was refused first, and an earlier deadline
+/// when the ordinary refusal was.
+#[test]
+fn overlapping_requests_never_restrict_longer_after_a_restart() {
+    with_held_clock(
+        module_path!(),
+        "overlapping_requests_never_restrict_longer_after_a_restart",
+        &[],
+        || {
+            let first = row("broken", None);
+            let recheck = row("broken", Some(REFUSED));
+            let recheck_then_ordinary = vec![first.clone(), recheck.clone(), first.clone()];
+            let ordinary_then_recheck = vec![first.clone(), first, recheck];
+            let mut got = Vec::new();
+            let mut want = Vec::new();
+            for (overlap, rows) in [
+                (Overlap::InOrder, &recheck_then_ordinary),
+                (Overlap::RecheckWrittenLast, &ordinary_then_recheck),
+                (Overlap::RecheckWrittenLastSameMs, &ordinary_then_recheck),
+                (Overlap::OrdinaryWrittenLast, &recheck_then_ordinary),
+                (Overlap::OrdinaryStampedLate, &ordinary_then_recheck),
+            ] {
+                for arm in [Arm::Live, Arm::Restart, Arm::RestartTwice] {
+                    for before_deadline in [MS, Duration::ZERO] {
+                        // A runtime per history: its timers never go back, so a
+                        // held request would time out at once in the next one.
+                        block_on(async {
+                            // Arrange
+                            let world = World::new(Lane::StrictOutput).await;
+                            let process = world.boot(WarmOutcome::NoTombstone);
+                            let expected = overlapped(&world, &process, overlap).await;
+                            let live = world.deadline(&process.router());
+
+                            // Act
+                            let process = through(&world, process, arm, OVERLAP_ENDS).await;
+                            let sample = live.saturating_sub(before_deadline);
+                            world.go(sample);
+                            let seen = world.seen(&process).await;
+                            world.stop(process).await;
+
+                            // Assert (collected)
+                            let deadline = match arm {
+                                Arm::Live => live,
+                                _ => expected.unwrap_or(live),
+                            };
+                            assert!(deadline <= live, "{overlap:?}: never longer");
+                            let lapsed = sample >= deadline;
+                            got.push((overlap, arm, before_deadline, seen, world.rows()));
+                            want.push((
+                                overlap,
+                                arm,
+                                before_deadline,
+                                Seen {
+                                    verdict: Some(Verdict::LearnedBroken(FailurePhase::F1)),
+                                    authority: if lapsed { "lapsed" } else { "acting" },
+                                    observations: 3,
+                                    deadline: Some(deadline),
+                                    value: None,
+                                    first: Some(if lapsed { PREFERRED } else { FALLBACK }),
+                                },
+                                rows.clone(),
+                            ));
+                        });
+                    }
+                }
+            }
+            for (got, want) in got.iter().zip(&want) {
+                if got != want {
+                    println!("DIFFERS got {got:?}\n       want {want:?}");
+                }
+            }
+            assert!(
+                got == want,
+                "a restart must read what the overlap left live"
+            );
+        },
+    );
+}
+
 /// A refused recheck writes its row only when it updated the restriction. The
 /// row is absent when learning was turned off, or the entry was purged or held
 /// by a purge, while the recheck was out. Undisturbed, or with a second request
@@ -946,6 +1122,8 @@ fn a_refused_recheck_writes_a_row_only_when_it_updated_the_restriction() {
                                 let meta = world.dispatch(&router, PAIR).await;
                                 *world.seats[1].reply.lock() = Reply::Neutral;
                                 world.drain(&router, &process.usage, &meta);
+                                // The recheck is refused later than that row.
+                                world.go(DECAY + HOUR + MS);
                             }
                             Meanwhile::SecondOwner => {
                                 drop_hold();

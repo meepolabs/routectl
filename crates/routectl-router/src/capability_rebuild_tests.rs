@@ -1565,3 +1565,115 @@ fn a_refused_recheck_row_backs_off_only_an_acting_restriction() {
         }
     }
 }
+
+/// A refused re-probe's row backs a restriction off only when it is newer than
+/// everything the restriction already saw. At the same instant, or older, it
+/// was settled before an ordinary refusal that has since replaced its backoff:
+/// it adds its observation and leaves the deadline, the last refusal and the
+/// failure count alone. An ordinary row takes effect whatever its time.
+#[test]
+fn a_refused_recheck_row_backs_off_only_when_newer_than_the_last_refusal() {
+    const KEY: &str = "structured_output";
+    let decay = Duration::from_hours(1);
+    let minute = Duration::from_mins(1);
+    let base = Instant::now();
+    let earlier = base + Duration::from_mins(119);
+    let last = base + decay * 2;
+    let refused = |rowid, at| {
+        let mut row = broken(rowid, at, KEY);
+        row.evidence_class = Some(RECHECK_REFUSED.to_string());
+        row
+    };
+    let replay = |rows: Vec<CapabilityEventRow>| {
+        let reg = registry();
+        rebuild_capabilities_into(
+            &FakeReader {
+                tombstone: Some(ReplayTombstone::new(1, CV, OV)),
+                rows,
+            },
+            &reg,
+            &providers(),
+        );
+        reg.snapshot().pop().expect("resident")
+    };
+    let before = || vec![broken(2, base, KEY), broken(3, last, KEY)];
+    let then = |row: CapabilityEventRow| [before(), vec![row]].concat();
+    let next = last + decay * 3;
+
+    for (name, at, backs_off) in [
+        ("older", earlier, false),
+        ("the same instant", last, false),
+        ("newer", last + minute, true),
+    ] {
+        // Act
+        let settled = replay(then(refused(4, at)));
+        let rechecked_again = replay([then(refused(4, at)), vec![refused(5, next)]].concat());
+
+        // Assert
+        assert_eq!(settled.observations, 3, "{name}: the observation counts");
+        if backs_off {
+            assert!(settled.expires_at > at + decay * 3 / 2, "{name}: backoff");
+            assert!(
+                rechecked_again.expires_at > next + decay * 3,
+                "{name}: a second refusal in a row backs off further",
+            );
+        } else {
+            let unmoved = replay(before());
+            assert_eq!(settled.expires_at, unmoved.expires_at, "{name}: deadline");
+            assert_eq!(settled.last_seen, last, "{name}: last refusal");
+            assert_eq!(
+                rechecked_again.expires_at,
+                replay(then(refused(5, next))).expires_at,
+                "{name}: no failure was counted",
+            );
+        }
+    }
+
+    let ordinary = replay(then(broken(4, earlier, KEY)));
+    assert_eq!(
+        ordinary.expires_at,
+        earlier + decay,
+        "an older ordinary refusal still sets the deadline",
+    );
+}
+
+/// Two refused re-probes whose rows were written in the other order count both
+/// observations and back off once, from the later one: an earlier re-probe than
+/// the two steps of backoff they give in order.
+#[test]
+fn refused_recheck_rows_in_the_wrong_order_only_bring_the_next_recheck_forward() {
+    const KEY: &str = "structured_output";
+    let base = Instant::now();
+    let (first, second) = (
+        base + Duration::from_hours(2),
+        base + Duration::from_hours(6),
+    );
+    let replay = |times: &[Instant]| {
+        let mut rows = vec![broken(2, base, KEY)];
+        rows.extend((3..).zip(times).map(|(rowid, &at)| {
+            let mut row = broken(rowid, at, KEY);
+            row.evidence_class = Some(RECHECK_REFUSED.to_string());
+            row
+        }));
+        let reg = registry();
+        rebuild_capabilities_into(
+            &FakeReader {
+                tombstone: Some(ReplayTombstone::new(1, CV, OV)),
+                rows,
+            },
+            &reg,
+            &providers(),
+        );
+        reg.snapshot().pop().expect("resident")
+    };
+
+    // Act
+    let in_order = replay(&[first, second]);
+    let swapped = replay(&[second, first]);
+
+    // Assert
+    assert_eq!((in_order.observations, swapped.observations), (3, 3));
+    assert_eq!(swapped.last_seen, second);
+    assert_eq!(swapped.expires_at, replay(&[second]).expires_at);
+    assert!(swapped.expires_at < in_order.expires_at);
+}

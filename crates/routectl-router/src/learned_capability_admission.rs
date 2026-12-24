@@ -122,6 +122,8 @@ pub struct RefusedNegative {
     pub source: EvidenceSource,
     /// Its observation count after the refusal.
     pub observations: u32,
+    /// The instant the refusal was settled at.
+    pub settled_at: Instant,
 }
 
 /// What a refused re-probe did to the entry it asked about.
@@ -387,6 +389,7 @@ impl LearnedCapabilityRegistry {
                         phase: entry.phase,
                         source: entry.source,
                         observations: entry.observations,
+                        settled_at: entry.last_seen,
                     })
                 }
                 _ => ProbeRefusal::NoNegative,

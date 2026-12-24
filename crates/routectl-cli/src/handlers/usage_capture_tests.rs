@@ -836,6 +836,7 @@ fn learn_event(
         source: EvidenceSource::Live,
         value: None,
         evidence_class: None,
+        settled_at: None,
     }
 }
 
@@ -975,6 +976,7 @@ fn replay_learn_event() -> routectl_router::router::CapabilityLearnEvent {
         source: EvidenceSource::Live,
         value: None,
         evidence_class: None,
+        settled_at: None,
     }
 }
 

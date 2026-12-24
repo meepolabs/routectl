@@ -528,6 +528,7 @@ impl ReplayProbeGuard<'_> {
             source: EvidenceSource::Live,
             value: None,
             evidence_class: None,
+            settled_at: None,
         })
     }
 

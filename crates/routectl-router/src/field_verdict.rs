@@ -701,6 +701,7 @@ impl FieldVerdictRegistry {
             source: EvidenceSource::Live,
             value: None,
             evidence_class: None,
+            settled_at: None,
         })
     }
 
@@ -1531,6 +1532,7 @@ impl FieldRepairGuard<'_> {
             source: EvidenceSource::Live,
             value,
             evidence_class: None,
+            settled_at: None,
         })
     }
 

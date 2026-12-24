@@ -2357,17 +2357,28 @@ impl LearnedCapabilityRegistry {
         Self::remove_keyed_in(&mut entries, &key)
     }
 
-    /// Replay a re-probe the upstream refused again: back the resident negative
-    /// off from `now`, as the live settlement did. Returns `false`, changing
-    /// nothing, when no acting negative with routing authority is resident.
+    /// Replay a re-probe the upstream refused again at `now`: back the resident
+    /// negative off from there, as the live settlement did. Returns `false`,
+    /// changing nothing, when no acting negative with routing authority is
+    /// resident.
+    ///
+    /// Rows are appended when their request ends, so a refusal that followed
+    /// this one can be replayed before it. Unless `now` is later than the
+    /// entry's last refusal, only the observation is counted: the later refusal
+    /// already set the deadline, and backing off from it would restrict for
+    /// longer than the live process did.
     pub(crate) fn replay_refused_recheck(&self, key: LearnKey<'_>, now: Instant) -> bool {
         let key = key.registry_key();
         let mut entries = self.entries.write();
-        if !entries
-            .get(&key)
-            .is_some_and(LearnedEntry::restricts_routing)
-        {
+        let Some(entry) = entries
+            .get_mut(&key)
+            .filter(|entry| entry.restricts_routing())
+        else {
             return false;
+        };
+        if now <= entry.last_seen {
+            entry.observations = entry.observations.saturating_add(1);
+            return true;
         }
         self.record_probe_outcome_in(
             &mut entries,

@@ -4339,6 +4339,8 @@ essential = []
   A config reload that changes this value applies it to what is learned or
   refused again from then on. An entry already stored keeps its deadline
   until routectl restarts, which recalculates it with the new value.
+  After a restart, the next re-probe can come earlier than it would have or,
+  if a record was lost from the usage database, later.
 - **`inferred_window_hours`** (u64, default 1) -- how long a pending
   single-observation inferred signal waits for a confirming second
   observation before it resets.

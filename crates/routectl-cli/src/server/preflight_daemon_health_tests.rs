@@ -53,6 +53,7 @@ fn earned_learn_event(
         source: routectl_core::capability::EvidenceSource::Live,
         value: None,
         evidence_class: None,
+        settled_at: None,
     }
 }
 

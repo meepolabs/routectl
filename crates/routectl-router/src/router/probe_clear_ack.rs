@@ -106,7 +106,7 @@ pub trait ProbeClearAcknowledgement: Send + Sync {
 
     /// Hand the writer the row of a re-check the upstream refused, so a
     /// restart keeps the refreshed deadline. Best effort: nothing waits for the
-    /// row and a lost one only brings the next re-check forward.
+    /// row, and without it a restart reads the deadline the rows before it give.
     ///
     /// Called with the registry's guard held, on the terms of
     /// [`Self::admit_clear`]: it must not block, await, or call back into the
