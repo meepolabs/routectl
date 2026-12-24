@@ -57,7 +57,9 @@ license.
   `responses_namespaces` (`ResponsesNamespaces`: the flattened Responses
   namespace members, containers and collisions), `responses_item_members`
   (`ResponsesInputItemMembers`: unmodeled `function_call` / `reasoning` input
-  item members by `call_id` / `id`) and `responses_developer_turns`
+  item members by `call_id` / `id`), `responses_item_order`
+  (`ResponsesTurnItems`: which client `input[]` items each message holds, in
+  the client's order) and `responses_developer_turns`
 - `src/beta_assembly_report.rs` -- `BetaAssemblyReport`: clone-shared
   per-attempt slot where an anthropic-vocabulary egress records the
   `BetaAssembly` it computed at header / bag assembly (the beta floor it never
@@ -235,7 +237,8 @@ license.
 - `src/content_part.rs` -- typed `ContentPart` enum
   (text/image/image_url/file/document/tool_use/tool_result/thinking/redacted_thinking
   (plus the `Other` catchall)) for `MessageContent::Parts`;
-  `is_known_part_tag` names the typed shapes' wire tags
+  `is_known_part_tag` names the typed shapes' wire tags; `image_file_id` reads
+  the id of an image named by an uploaded file
 - `src/carrier_projection.rs` -- extras-inclusive identity of canonical nodes
   (`projection_bytes`, `write_projection`, `RequestPrefix`): canonical JSON
   with each node's carried members merged, typed and managed names reserved
@@ -773,9 +776,10 @@ license.
   share
 - `src/parallel_tools.rs` -- `parallel_calls_allowed`: the client's choice
   about parallel tool calls, read from `parallel_tool_calls` or the Anthropic
-  `tool_choice` member, which every egress asks; `account_uncarried_choice`
-  declares it removed and reports the loss Bedrock Converse and gemini count as
-  `one_tool_call_not_carried`
+  `tool_choice` member, for the Chat and Responses egresses; `carried_choice`
+  reads the first form alone for the Anthropic body; `account_uncarried_choice`
+  declares the choice removed and reports the loss Bedrock Converse and gemini
+  count as `one_tool_call_not_carried`
 - `src/plaintext_reasoning.rs` -- `strip_plaintext_reasoning`: declares the
   plain-text prior-turn reasoning (`Message.reasoning`) removed at each client
   key and index, and reports the loss that anthropic-api, Bedrock Invoke,
@@ -833,8 +837,11 @@ license.
 - `src/tool_result_blocks.rs` -- readings of Anthropic-shape tool result
   blocks shared by the egresses that rebuild them: `carries_inline_media`
   (base64 sources, `data:` URIs, `inlineData`, at any depth), the
-  `tool_reference` text form, and the placeholder a lane leaves where it
-  drops tool-result media its wire cannot carry
+  `tool_reference` text form, the placeholder a lane leaves where it
+  drops tool-result media its wire cannot carry, and the `Error: ` mark
+  (`FAILED_RESULT_MARK`) of a failed result; `refuse_images_by_file_id`
+  refuses an image named by an uploaded file's id, in a message or a tool
+  result, on an egress that cannot use the id
 - `src/upstream_log.rs` -- `warn_upstream_failure`: the shared upstream-failure
   WARN emitter; its `pub` `#[cfg(test)]` `tests` module holds the
   planted-credential fixtures and checks other lanes' tests share
@@ -1243,7 +1250,8 @@ license.
   `mint_metadata_user_id`)
 - `src/anthropic_api/cloak/tool_rename.rs` -- tool-name `mcp__` normalization
   over every tool-name path, recording the per-request reverse map
-  (`normalize_tool_names_to_mcp`)
+  (`normalize_tool_names_to_mcp`); `NamePlan` decides each name once, numbers
+  a taken form and cuts one over the length limit
 - `src/anthropic_api/cloak/tool_sort.rs` -- all-or-nothing stable sort of
   `tools[]` by name on the non-CC egress, gated on
   `is_non_cc && CloakConfig::normalize_tools` (`sort_custom_tools_by_name` -> `ToolSortOutcome`)
@@ -7506,6 +7514,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   serves an over-cap request, and an anthropic-api refusal and a Bedrock
   Invoke top-level-marker lowering refusal each count once on their lane
   before the next target answers 200
+- `src/handlers/image_by_file_id_e2e_tests.rs` -- an image named by an uploaded
+  file's id: what each provider class receives, and what the client reads when
+  the provider cannot use the id, also in a fallback chain
+- `src/handlers/one_tool_call_e2e_tests.rs` -- what each upstream receives when
+  a client asks for one tool call at a time, allows several or says nothing,
+  from every client format to every provider and auth surface
 - `src/handlers/later_attempt_e2e_tests.rs` -- through `ingress_handle`: the body
   the next pool seat gets, the whole reply after a fallback, and the error a
   client reads when every target failed
