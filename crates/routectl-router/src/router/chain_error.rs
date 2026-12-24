@@ -18,7 +18,9 @@
 //! refusal reason, which providers raise only while preparing the request), so
 //! none of them replaces an error from a target that was dialed. A local gate
 //! refusal (`LocallyUnavailable`) is held apart and returned only when the
-//! walk recorded nothing else.
+//! walk recorded nothing else, except that one holding the refusal of a login
+//! that was dialed (its 401 asked for a refresh and the refresh token was
+//! refused) also outranks every tier below 3.
 
 use routectl_core::failure_class::{FailureClass, classify};
 use routectl_core::{Error, RefusalReason};
@@ -104,12 +106,14 @@ pub(super) struct ChainError {
     /// An error held across a same-target re-dispatch (an auth refresh or a
     /// learner repair). The re-dispatch's own answer replaces it outright:
     /// the recovery already acted on it. It is ranked when the re-dispatch
-    /// was not dialed: a refusal, or a gate refusal.
+    /// recorded no error of its own: a refusal, or a gate refusal.
     pending: Option<Ranked>,
     /// The name of the last refusal recorded.
     last_refusal: Option<&'static str>,
     /// The local gate refusals, folded into one.
     gate_refusal: Option<Error>,
+    /// Whether `gate_refusal` holds the refusal of a login that was dialed.
+    dialed_login: bool,
 }
 
 /// What the walk returns after recording a candidate, in closed tokens.
@@ -157,6 +161,19 @@ impl ChainError {
         merge_gate_refusal(&mut self.gate_refusal, refusal);
     }
 
+    /// Fold the refusal of a login that was dialed and can no longer be
+    /// refreshed. It folds like a gate refusal, but no refusal raised before
+    /// dialing displaces the fold any more.
+    pub(super) fn merge_dialed_login(&mut self, refusal: Error) {
+        self.dialed_login = true;
+        self.merge_refusal(refusal);
+    }
+
+    /// Whether the folded gate refusal is returned over an error of `tier`.
+    const fn dialed_login_outranks(&self, tier: u8) -> bool {
+        self.dialed_login && tier < TARGET_TIER
+    }
+
     /// Rank a held error the walk left its target without superseding.
     pub(super) fn settle(&mut self) {
         if let Some(pending) = self.pending.take() {
@@ -174,8 +191,18 @@ impl ChainError {
             (chosen, held) => held.or(chosen),
         };
         let refusal = refused.or(self.last_refusal);
+        let tier = tier_of(err, class);
+        let highest = standing.map_or(tier, |standing| standing.tier.max(tier));
+        if self.dialed_login_outranks(highest) {
+            return Returned {
+                class: class_label(&FailureClass::Auth),
+                status: None,
+                is_candidate: false,
+                refusal,
+            };
+        }
         match standing {
-            Some(standing) if tier_of(err, class) < standing.tier => Returned {
+            Some(standing) if tier < standing.tier => Returned {
                 class: standing.class,
                 status: upstream_facts(&standing.err).status,
                 is_candidate: false,
@@ -193,6 +220,13 @@ impl ChainError {
     /// The error the exhausted walk returns, if it recorded any.
     pub(super) fn into_error(mut self) -> Option<Error> {
         self.settle();
+        let outranked = self
+            .chosen
+            .as_ref()
+            .is_some_and(|chosen| self.dialed_login_outranks(chosen.tier));
+        if outranked {
+            return self.gate_refusal;
+        }
         self.chosen.map(|chosen| chosen.err).or(self.gate_refusal)
     }
 
@@ -218,3 +252,7 @@ mod walk_tests;
 #[cfg(test)]
 #[path = "chain_error_exit_tests.rs"]
 mod exit_tests;
+
+#[cfg(test)]
+#[path = "chain_error_login_tests.rs"]
+mod login_tests;

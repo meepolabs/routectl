@@ -130,7 +130,7 @@ pub(super) enum ErrorDisposition {
 /// What the walk knows when no attempt committed.
 pub(super) struct Exhaustion<'a> {
     /// The error the walk returns: the highest-ranked failure it recorded
-    /// (see [`ChainError`]), else its folded gate refusal, if any.
+    /// or its folded gate refusal, if any (see [`ChainError`]).
     pub(super) chosen: Option<Error>,
     /// The client's requested alias.
     pub(super) alias: &'a str,
@@ -825,7 +825,7 @@ impl Router {
                                 if !marked {
                                     return Err(refresh_err);
                                 }
-                                chain_err.merge_refusal(unusable_seat_error());
+                                chain_err.merge_dialed_login(unusable_seat_error());
                                 if opts.disable_fallbacks {
                                     break 'chain;
                                 }

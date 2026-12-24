@@ -2403,10 +2403,16 @@ target is dialed, and an earlier dialed error is what the client gets.
 A local gate refusal (a breaker, rate limit or parked credential that
 kept a target from being dialed) is returned only when the walk
 recorded no other error. The exception is a token count, which a
-breaker or rate-limit refusal ends with that refusal. An error held
-across a same-target recovery (a 401 refresh, a repair resend) is
-replaced by the second attempt's error when that attempt was dialed,
-and kept when it was refused before dialing.
+breaker or rate-limit refusal ends with that refusal.
+
+A managed login that was dialed, answered 401 and had its refresh token
+refused is returned as `credential_unusable`. It wins over any refusal
+raised before dialing a target, whichever came first, and an error
+recorded from another dialed target wins over it.
+
+An error held across a same-target recovery (a 401 refresh, a repair
+resend) is replaced by the second attempt's error when that attempt was
+dialed, and kept when it was refused before dialing.
 
 Every attempt is still logged; see the exhausted-chain WARN in
 [LOGGING.md](LOGGING.md).

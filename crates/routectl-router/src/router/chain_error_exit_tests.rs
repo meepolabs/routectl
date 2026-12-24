@@ -14,7 +14,7 @@ use futures::stream::BoxStream;
 use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier};
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Error, Provider, RefusalReason, Result, TokenCount,
-    ToolDef,
+    ToolDef, UpstreamReason,
 };
 use routectl_testkit::{CapturedEvent, with_capture};
 use serde_json::{Value, json};
@@ -24,6 +24,7 @@ use super::super::{Router, RouterOptions};
 use crate::config::{AliasValue, Auth, Config, ProviderEntry};
 use crate::learned_capability::{EntryVerdict, ExportedEntry};
 use crate::resolved::ResolvedModel;
+use crate::runtime_state::{CREDENTIAL_PARK_BACKSTOP, UnusableCause};
 
 const ALIAS: &str = "chain";
 const TIMEOUT_MS: u64 = 200;
@@ -32,17 +33,17 @@ const NICKNAMES: [&str; 3] = ["t0", "t1", "t2"];
 const CLIENT_TOOL_NAME: &str = "client-tool-name";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Surface {
+pub(super) enum Surface {
     Complete,
     Stream,
     Count,
 }
 
-const MESSAGE_SURFACES: [Surface; 2] = [Surface::Complete, Surface::Stream];
+pub(super) const MESSAGE_SURFACES: [Surface; 2] = [Surface::Complete, Surface::Stream];
 
 /// One answer of a scripted target.
 #[derive(Clone, Copy)]
-enum Step {
+pub(super) enum Step {
     Fails(fn() -> Error),
     Hangs,
     Serves,
@@ -51,8 +52,14 @@ enum Step {
 /// How a chain entry is configured, which decides whether the router itself
 /// refuses the request for it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Entry {
+pub(super) enum Entry {
     Plain,
+    /// A login whose refresh token is refused when a 401 asks for a refresh.
+    RefusedLogin,
+    /// Its login was already unusable before the request.
+    UnusableLogin,
+    /// Its login was parked before the request.
+    ParkedLogin,
     /// Has no provider.
     Providerless,
     /// Needs the client's own credential, which no request here carries.
@@ -69,30 +76,30 @@ enum Entry {
 
 /// A chain entry and its answers in call order, the last one repeating.
 #[derive(Clone, Copy)]
-struct Leg {
-    entry: Entry,
-    script: &'static [Step],
+pub(super) struct Leg {
+    pub(super) entry: Entry,
+    pub(super) script: &'static [Step],
 }
 
-const fn dialed(script: &'static [Step]) -> Leg {
+pub(super) const fn dialed(script: &'static [Step]) -> Leg {
     Leg {
         entry: Entry::Plain,
         script,
     }
 }
 
-const fn refused_by_router(entry: Entry) -> Leg {
+pub(super) const fn refused_by_router(entry: Entry) -> Leg {
     Leg {
         entry,
         script: &[Step::Serves],
     }
 }
 
-const OUTAGE: Leg = dialed(&[Step::Fails(unavailable)]);
-const TIMES_OUT: Leg = dialed(&[Step::Hangs]);
+pub(super) const OUTAGE: Leg = dialed(&[Step::Fails(unavailable)]);
+pub(super) const TIMES_OUT: Leg = dialed(&[Step::Hangs]);
 const SERVES: Leg = dialed(&[Step::Serves]);
 /// Refuses the request while building it for its wire.
-const UNREPRESENTABLE: Leg = dialed(&[Step::Fails(unrepresentable)]);
+pub(super) const UNREPRESENTABLE: Leg = dialed(&[Step::Fails(unrepresentable)]);
 /// Refuses the request for a reason whose class ends the request.
 const FIELD_TYPE: Leg = dialed(&[Step::Fails(field_type)]);
 
@@ -100,11 +107,11 @@ fn unavailable() -> Error {
     Error::upstream("scripted", 503, "unavailable")
 }
 
-fn expired() -> Error {
+pub(super) fn expired() -> Error {
     Error::upstream("scripted", 401, "token expired")
 }
 
-fn unrepresentable() -> Error {
+pub(super) fn unrepresentable() -> Error {
     Error::normalize_request("scripted", "no slot", RefusalReason::Unrepresentable)
 }
 
@@ -114,6 +121,7 @@ fn field_type() -> Error {
 
 struct Scripted {
     script: &'static [Step],
+    refuses_refresh: bool,
     calls: AtomicUsize,
 }
 
@@ -156,6 +164,16 @@ impl Provider for Scripted {
     async fn count_tokens(&self, _: ChatRequest) -> Result<TokenCount> {
         self.answer().await.map(|()| TokenCount::default())
     }
+    async fn on_auth_failure(&self) -> Result<()> {
+        if self.refuses_refresh {
+            return Err(Error::Credential {
+                detail: "refresh token refused".into(),
+                reason: UpstreamReason::CredentialInvalid,
+                parked_until_ms: None,
+            });
+        }
+        Ok(())
+    }
 }
 
 fn provider_entry(entry: Entry, idx: usize) -> ProviderEntry {
@@ -164,7 +182,12 @@ fn provider_entry(entry: Entry, idx: usize) -> ProviderEntry {
             .with_base_url(format!("https://origin-{idx}.example.test"))
     };
     match entry {
-        Entry::Plain | Entry::Providerless | Entry::Stripped => own(),
+        Entry::Plain
+        | Entry::RefusedLogin
+        | Entry::UnusableLogin
+        | Entry::ParkedLogin
+        | Entry::Providerless
+        | Entry::Stripped => own(),
         Entry::Forwarded => own().with_credential("forwarded").with_auth(Auth::Bearer),
         #[cfg(feature = "gemini")]
         Entry::Gemini => entry_from(&format!(
@@ -227,6 +250,7 @@ fn router_over(legs: &[Leg], max_attempts: u32) -> (Router, Vec<Arc<Scripted>>) 
         }
         let target = Arc::new(Scripted {
             script: leg.script,
+            refuses_refresh: leg.entry == Entry::RefusedLogin,
             calls: AtomicUsize::new(0),
         });
         let provider = Arc::clone(&target) as Arc<dyn Provider>;
@@ -243,13 +267,26 @@ fn router_over(legs: &[Leg], max_attempts: u32) -> (Router, Vec<Arc<Scripted>>) 
     let mut router = Router::new(Arc::new(config));
     router.install_resolved_models(models);
     router.learned_capabilities.import_entries(negatives);
+    for (leg, name) in legs.iter().zip(NICKNAMES) {
+        match leg.entry {
+            Entry::UnusableLogin => {
+                assert!(router.mark_credential_unusable_for_tests(name, UnusableCause::Revoked));
+            }
+            Entry::ParkedLogin => assert!(router.park_credential_for_tests(
+                name,
+                UpstreamReason::CredentialExpired,
+                Instant::now() + CREDENTIAL_PARK_BACKSTOP,
+            )),
+            _ => {}
+        }
+    }
     if let Some(idx) = legs.iter().position(|l| l.entry == Entry::Providerless) {
         router = router.with_providerless_model_for_tests(NICKNAMES[idx]);
     }
     (router, targets)
 }
 
-fn plain_request() -> ChatRequest {
+pub(super) fn plain_request() -> ChatRequest {
     ChatRequest {
         model: ALIAS.into(),
         ..Default::default()
@@ -257,7 +294,7 @@ fn plain_request() -> ChatRequest {
 }
 
 /// A request that forces the one tool it carries.
-fn forced_tool_request() -> ChatRequest {
+pub(super) fn forced_tool_request() -> ChatRequest {
     ChatRequest {
         tools: Some(vec![ToolDef::Other(
             json!({"type": "advisor", "name": CLIENT_TOOL_NAME}),
@@ -282,18 +319,30 @@ fn unpaired_request() -> ChatRequest {
 }
 
 /// What a walk that served nothing left behind.
-struct Walked {
-    returned: String,
-    calls: Vec<usize>,
+pub(super) struct Walked {
+    pub(super) returned: String,
+    pub(super) calls: Vec<usize>,
     events: Vec<CapturedEvent>,
 }
 
-/// The returned error: an upstream status (0 for an expired deadline), or
-/// the reason of the refusal.
+/// The returned error: an upstream status (0 for an expired deadline), the
+/// reason of the refusal, or that of the gate refusal and whether it carries
+/// a wait.
 fn identity(err: &Error) -> String {
     match err {
         Error::Upstream { status, .. } => format!("upstream {status}"),
         Error::UnknownProvider(_) => "refusal unknown-provider".into(),
+        Error::LocallyUnavailable {
+            reason,
+            retry_after,
+        } => {
+            let wait = if retry_after.is_some() {
+                " with wait"
+            } else {
+                ""
+            };
+            format!("gate {}{wait}", reason.as_str())
+        }
         other => other.refusal_reason().map_or_else(
             || format!("other {other:?}"),
             |reason| format!("refusal {}", reason.as_str()),
@@ -301,7 +350,7 @@ fn identity(err: &Error) -> String {
     }
 }
 
-async fn walk(
+pub(super) async fn walk(
     legs: &[Leg],
     surface: Surface,
     req: ChatRequest,
@@ -339,7 +388,7 @@ async fn walk(
 
 impl Walked {
     /// Each exhausted-chain WARN as `(provider, returned_from, refusal)`.
-    fn exhausted(&self) -> Vec<(&str, &str, &str)> {
+    pub(super) fn exhausted(&self) -> Vec<(&str, &str, &str)> {
         self.events
             .iter()
             .filter(|e| e.message.starts_with("chain exhausted"))
@@ -363,11 +412,20 @@ impl Walked {
     }
 
     /// The returned status the exhausted-chain WARN predicts.
-    fn predicted_status(&self) -> Option<&str> {
+    pub(super) fn predicted_status(&self) -> Option<&str> {
+        self.exhausted_field("returned_status")
+    }
+
+    /// The returned class the exhausted-chain WARN predicts.
+    pub(super) fn predicted_class(&self) -> Option<&str> {
+        self.exhausted_field("returned_class")
+    }
+
+    fn exhausted_field(&self, name: &str) -> Option<&str> {
         self.events
             .iter()
             .find(|e| e.message.starts_with("chain exhausted"))
-            .and_then(|e| e.field("returned_status"))
+            .and_then(|e| e.field(name))
     }
 
     fn logs(&self, text: &str) -> bool {
@@ -379,9 +437,9 @@ impl Walked {
 
 /// A refusal the router raises and walks past: its entry, the request that
 /// draws it, and its token.
-type RouterRefusal = (Entry, fn() -> ChatRequest, &'static str);
+pub(super) type RouterRefusal = (Entry, fn() -> ChatRequest, &'static str);
 
-fn walking_refusals() -> Vec<RouterRefusal> {
+pub(super) fn walking_refusals() -> Vec<RouterRefusal> {
     vec![
         (Entry::Providerless, plain_request, "unknown-provider"),
         (Entry::Stripped, forced_tool_request, "unrepresentable"),
@@ -473,7 +531,7 @@ async fn the_warn_for_a_rolled_back_strip_leaves_out_the_client_tool_name() {
 // ---------------------------------------------------------------------------
 
 /// The surface, the entry that ends the walk, and its token.
-fn ending_refusals() -> Vec<(Surface, Leg, &'static str)> {
+pub(super) fn ending_refusals() -> Vec<(Surface, Leg, &'static str)> {
     let mut rows: Vec<_> = [Surface::Complete, Surface::Stream, Surface::Count]
         .into_iter()
         .flat_map(|surface| {
