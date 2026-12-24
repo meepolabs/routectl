@@ -117,8 +117,27 @@ fn print_response(resp: &routectl_core::ChatResponse) {
         println!("--- reasoning ---\n{reasoning}\n--- response ---");
     }
 
-    match &choice.message.content {
+    print_answer(&choice.message);
+
+    if let Some(usage) = &resp.usage {
+        let reasoning_part = usage
+            .reasoning_tokens
+            .map(|n| format!(", reasoning: {n}"))
+            .unwrap_or_default();
+        println!(
+            "\n[tokens: prompt {} + completion {} = total {}{reasoning_part}]",
+            usage.prompt_tokens, usage.completion_tokens, usage.total_tokens
+        );
+    }
+}
+
+/// Print the message's content, then its refusal on a marked line of its own
+/// so that it does not read as an ordinary answer.
+fn print_answer(message: &Message) {
+    let refusal = message.refusal.as_deref().filter(|text| !text.is_empty());
+    match &message.content {
         MessageContent::Text(t) => println!("{t}"),
+        MessageContent::Null if refusal.is_some() => {}
         MessageContent::Null => println!("(no content)"),
         MessageContent::Parts(p) => {
             for part in p {
@@ -132,15 +151,7 @@ fn print_response(resp: &routectl_core::ChatResponse) {
             }
         }
     }
-
-    if let Some(usage) = &resp.usage {
-        let reasoning_part = usage
-            .reasoning_tokens
-            .map(|n| format!(", reasoning: {n}"))
-            .unwrap_or_default();
-        println!(
-            "\n[tokens: prompt {} + completion {} = total {}{reasoning_part}]",
-            usage.prompt_tokens, usage.completion_tokens, usage.total_tokens
-        );
+    if let Some(refusal) = refusal {
+        println!("[refusal] {refusal}");
     }
 }

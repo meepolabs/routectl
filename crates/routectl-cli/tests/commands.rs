@@ -409,6 +409,117 @@ async fn test_command_prints_a_split_text_answer_as_one_text() {
     );
 }
 
+/// The `routectl test` exit code and stdout for a provider of `format` that
+/// answers `reply`.
+async fn test_command_output(format: &str, reply: ResponseTemplate) -> (i32, String) {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(reply)
+        .mount(&mock)
+        .await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "version = {CURRENT}\n\
+             [providers.p]\n\
+             format = \"{format}\"\n\
+             base_url = \"{}/v1\"\n\
+             credential = \"{}\"\n\
+             auth = \"bearer\"\n\
+             [models.m]\n\
+             provider = \"p\"\n\
+             upstream = \"gpt-4o-mini\"\n",
+            mock.uri(),
+            common::file_ref("test-key"),
+        ),
+    )
+    .expect("write config");
+    let (code, stdout, _) = tokio::task::spawn_blocking(move || {
+        let config = config_path.to_str().expect("utf-8 path").to_owned();
+        run_routectl_with_xdg(tmp.path(), &["--config", &config, "test", "m"])
+    })
+    .await
+    .expect("command thread");
+    (code, stdout)
+}
+
+/// A whole Chat reply holding `text` and `refusal`.
+fn chat_reply(text: Option<&str>, refusal: Option<&str>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "m",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": text, "refusal": refusal},
+            "finish_reason": "stop"
+        }],
+        "usage": {"prompt_tokens": 4, "completion_tokens": 5, "total_tokens": 9}
+    }))
+}
+
+/// A Responses reply holding `text` and `refusal`, as the event stream the
+/// provider reads a whole reply from.
+fn responses_reply(text: Option<&str>, refusal: Option<&str>) -> ResponseTemplate {
+    let text = text.map(|t| json!({"type": "output_text", "text": t, "annotations": []}));
+    let refusal = refusal.map(|r| json!({"type": "refusal", "refusal": r}));
+    let parts: Vec<_> = text.into_iter().chain(refusal).collect();
+    let item = json!({"type": "message", "id": "msg_1", "role": "assistant",
+                      "status": "completed", "content": parts});
+    let done = json!({"type": "response.output_item.done", "output_index": 0, "item": item});
+    let completed = json!({"type": "response.completed", "response": {
+        "id": "resp_1", "object": "response", "created_at": 1, "model": "m",
+        "status": "completed", "output": [item],
+        "usage": {"input_tokens": 4, "output_tokens": 5, "total_tokens": 9}
+    }});
+    let stream = format!(
+        "event: response.output_item.done\ndata: {done}\n\n\
+         event: response.completed\ndata: {completed}\n\n"
+    );
+    ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+}
+
+/// A refusal prints on a marked line of its own, after any text, and the
+/// command exits as it does for a plain answer. A reply with neither prints
+/// no mark.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_marks_a_refusal_apart_from_the_answer() {
+    type Reply = fn(Option<&str>, Option<&str>) -> ResponseTemplate;
+    let providers: [(&str, Reply, &str); 2] = [
+        ("openai-chat", chat_reply, "(no content)"),
+        ("openai-responses", responses_reply, ""),
+    ];
+    let mut wrong = Vec::new();
+    for (format, reply, empty) in providers {
+        let cases = [
+            ("refusal alone", None, Some("No."), "[refusal] No."),
+            (
+                "refusal beside text",
+                Some("Here is"),
+                Some("No."),
+                "Here is\n[refusal] No.",
+            ),
+            ("plain reply", Some("Here is"), None, "Here is"),
+            ("empty reply", None, None, empty),
+            ("empty refusal", None, Some(""), "(no content)"),
+        ];
+        for (case, text, refusal, answer) in cases {
+            // Act
+            let (code, stdout) = test_command_output(format, reply(text, refusal)).await;
+
+            // Assert
+            let expected = format!(
+                "[provider: p, model: m]\n{answer}\n\n\
+                 [tokens: prompt 4 + completion 5 = total 9]\n"
+            );
+            if code != 0 || stdout != expected {
+                wrong.push(format!("{format}, {case}: exit {code}, printed {stdout:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[tokio::test]
 async fn test_command_propagates_upstream_error() {
     let mock = MockServer::start().await;

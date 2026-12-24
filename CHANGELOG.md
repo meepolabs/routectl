@@ -354,6 +354,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
     provider reported a length limit, since the call may be incomplete.
   - A Responses client gets a `refusal` part of the message.
   - A streamed `refusal` member that is null, empty or not a string is ignored.
+  - `routectl test` prints it on a line of its own that starts with `[refusal]`.
 - **A refusal from a Responses provider reaches OpenAI Chat and Messages clients in their own format.** Such a
   stream used to lose the text, and one that held nothing else counted as empty and fell back or failed. It is
   now the answer, with the same `delta.refusal` for a Chat client and the same text block and `stop_reason` for
