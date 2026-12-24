@@ -516,9 +516,10 @@ fn operator_payload_extras(req: &ChatRequest) -> Option<&Map<String, Value>> {
         .as_object()
 }
 
-/// Per-request record that client extras from another ingress dialect were
-/// withheld. A flag, not a count: the `(lane, class)` counters are per
-/// request, and the egress that owns the request's lane flushes it once.
+/// Per-request record that client extras from another ingress dialect, or
+/// tool members the wire has no slot for, were withheld. A flag, not a
+/// count: the `(lane, class)` counters are per request, and the egress that
+/// owns the request's lane flushes it once.
 #[must_use = "a foreign-dialect withhold counts nothing until its lane flushes it"]
 #[derive(Debug, Default)]
 pub struct ForeignDialectExtraTally {

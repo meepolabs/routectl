@@ -646,11 +646,14 @@ fn select_client_extras<'a>(
     }
     // A key or carried member another dialect's client sent is spelled for
     // that dialect's upstream; strict hosts answer `Unsupported parameter`,
-    // and routectl does not guess a Chat equivalent. One count per request,
-    // whichever of the two it withheld.
+    // and routectl does not guess a Chat equivalent. A tool member the Chat
+    // function shape has no slot for is left out whoever sent it. One count
+    // per request, whichever of these it withheld.
     let mut withheld = ForeignDialectExtraTally::default();
     withheld.record(&foreign);
     withhold_carried_members(req, EgressKind::OpenaiCompat, &mut withheld);
+    // TRANSLATION-DROP: lane=openai-compat class=foreign_dialect_extra test=a_named_tools_member_with_no_chat_slot_is_left_out_declared_and_counted_once
+    super::carriers::withhold_unsent_tool_members(req, &mut withheld);
     // TRANSLATION-DROP: lane=openai-compat class=foreign_dialect_extra test=foreign_dialect_extras_are_absent_from_the_openai_compat_wire_and_counted_once
     if withheld.dropped() {
         crate::translation_drop_metrics::record_translation_drop(
@@ -660,7 +663,7 @@ fn select_client_extras<'a>(
         debug!(
             provider = id,
             keys = %withheld.keys_for_log(),
-            "openai-compat egress: client extras from another ingress dialect dropped",
+            "openai-compat egress: client extras this wire has no slot for dropped",
         );
     }
     client_extras

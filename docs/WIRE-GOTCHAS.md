@@ -965,10 +965,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   the tool like a custom one. So for an Anthropic-dialect or library
   request on a Claude target, `bedrock/converse/tools.rs` writes each
   `ToolDef::Other` into the bag as the anthropic-api egress serializes it
-  (Responses hosted tools withheld as there), leaves `toolConfig` to the
-  custom tools, and sends no `toolConfig` when none ship and the
-  transcript carries no `toolResult`. Other dialects' non-function tools
-  and any tool on a non-Claude target still drop, counted as
+  (the Responses hosted tools and the Chat freeform tool withheld as
+  there), leaves `toolConfig` to the custom tools, and sends no
+  `toolConfig` when none ship and the transcript carries no
+  `toolResult`. Other dialects' non-function tools and any tool on a
+  non-Claude target still drop, counted as
   `builtin_tool_unrepresentable`. Unmeasured: a `tool_choice` naming a
   bag tool; it maps onto `toolConfig.toolChoice` only when a custom tool
   ships a `toolConfig`. With bag tools only, a forcing choice has no

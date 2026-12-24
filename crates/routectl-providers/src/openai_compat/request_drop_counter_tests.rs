@@ -554,14 +554,17 @@ fn a_foreign_top_level_key_beside_a_carried_member_counts_the_openai_compat_requ
 #[test]
 fn a_chat_client_carried_member_rides_the_openai_compat_wire_uncounted() {
     // Arrange -- the positive control: the same carriers from the dialect
-    // this wire speaks.
-    let req = carrying_request(RequestProvenance::OpenaiIngress, json!({}));
+    // this wire speaks. Its tool is in the Anthropic form, which loses its
+    // member here whoever sent it, so the control goes without one.
+    let mut req = carrying_request(RequestProvenance::OpenaiIngress, json!({}));
+    req.tools = None;
 
     // Act
     let rendered = wire_uncounted(&req, None, "foreign_dialect_extra");
 
     // Assert
     assert!(rendered.contains("zz-message-tell"), "{rendered}");
+    assert!(rendered.contains("zz_part_member"), "{rendered}");
     assert!(declared_strips(&req).is_empty());
 }
 

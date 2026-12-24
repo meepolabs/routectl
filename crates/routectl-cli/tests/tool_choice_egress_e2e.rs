@@ -11,8 +11,10 @@
 //! declaration, the call the model makes to it, and that call and its result
 //! on the next turn.
 //!
-//! Every test drives the real axum server + a wiremock upstream and
-//! assert the tool_choice shape on the body the upstream received.
+//! Every test drives the real axum server and a wiremock upstream. The
+//! tool_choice tests check the choice on the body the upstream received; the
+//! freeform tests check the tools and calls that reached the upstream or the
+//! client.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

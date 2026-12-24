@@ -1,9 +1,9 @@
 //! A Chat client's past freeform tool call
 //! (`{"type": "custom", "custom": {"name", "input"}}`) reaches a Chat upstream
 //! as written, and a target of any other format refuses the request before
-//! dialing. Every case runs a real ingress, router and provider against
-//! loopback stubs, and reads the bodies the stubs received and the bytes the
-//! client got.
+//! dialing. The cases run a real ingress, router and provider against
+//! loopback stubs, and read the bodies the stubs received and the bytes the
+//! client got; the one on drop counts builds each provider's request directly.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -411,25 +411,27 @@ fn plain() -> Value {
     json!({"model": "a", "max_tokens": 64, "messages": [{"role": "user", "content": "hi"}]})
 }
 
+/// `body` declaring a function tool and the freeform tool its history calls.
+fn declaring_tools(mut body: Value) -> Value {
+    body["tools"] = json!([
+        {"type": "function", "function": {"name": "lookup", "parameters": {
+            "type": "object", "properties": {"q": {"type": "integer"}}}}},
+        {"type": "custom", "custom": {"name": "run_query", "format": {"type": "text"}}}
+    ]);
+    body
+}
+
 /// The requests that hold a past freeform call, some without its body, each
 /// whole and streamed.
 fn freeform_requests() -> Vec<(String, bool, Value)> {
-    let declared = |mut body: Value| {
-        body["tools"] = json!([
-            {"type": "function", "function": {"name": "lookup", "parameters": {
-                "type": "object", "properties": {"q": {"type": "integer"}}}}},
-            {"type": "custom", "custom": {"name": "run_query", "format": {"type": "text"}}}
-        ]);
-        body
-    };
     let alone = history(&[freeform_call()]);
     let mixed = history(&[function_call(), freeform_call()]);
     let mut requests = Vec::new();
     for (name, body) in [
         ("undeclared", alone.clone()),
-        ("declared", declared(alone)),
+        ("declared", declaring_tools(alone)),
         ("undeclared beside a function call", mixed.clone()),
-        ("declared beside a function call", declared(mixed)),
+        ("declared beside a function call", declaring_tools(mixed)),
         (
             "typed custom without a body",
             history(&[json!({"id": "call_1", "type": "custom"})]),
@@ -864,15 +866,21 @@ fn walks(refusing: Target) -> Vec<Walk> {
 #[tokio::test]
 async fn a_walk_passes_a_refusing_target_without_dialing_it() {
     for refusing in NOT_CHAT {
-        for stream in [false, true] {
+        for (declared, stream) in [(false, false), (false, true), (true, false), (true, true)] {
             for walk in walks(refusing) {
                 let gateway = Gateway::new(&walk.chain, stream).await;
                 let mut body = history(&[freeform_call()]);
+                if declared {
+                    body = declaring_tools(body);
+                }
                 body["stream"] = json!(stream);
 
                 let reply = gateway.send(Client::Chat, &body).await;
 
-                let row = format!("{refusing:?}, {}, stream={stream}", walk.name);
+                let row = format!(
+                    "{refusing:?}, {}, declared={declared}, stream={stream}",
+                    walk.name
+                );
                 assert_eq!(gateway.contacts().await, walk.contacts, "{row}");
                 assert_eq!(reply.status, walk.status, "{row}: {}", reply.body);
                 assert!(reply.body.contains(walk.says), "{row}: {}", reply.body);
@@ -884,6 +892,7 @@ async fn a_walk_passes_a_refusing_target_without_dialing_it() {
                 for (sent, (target, _)) in gateway.received().await.iter().zip(&walk.chain) {
                     if let (Target::Compat, [sent]) = (target, sent.as_slice()) {
                         assert_eq!(sent["messages"], body["messages"], "{row}");
+                        assert_eq!(sent.get("tools"), body.get("tools"), "{row}");
                     }
                 }
             }

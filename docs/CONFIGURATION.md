@@ -1109,7 +1109,11 @@ routectl does not model: on a message, a content part, a custom tool or a
 system block, and on a Responses `function_call` or `reasoning` input
 item. For a client of the egress's own dialect (or a library caller)
 they are forwarded on the node they came on, beside the typed members,
-which win on a name clash. Every other egress has no slot for them: on
+which win on a name clash. One exception: `openai-compat` sends a custom
+tool in the Anthropic form (`name` at the top level) as a Chat function,
+so that tool's unmodeled members (a `custom` body beside the `name`
+included) and its `defer_loading` are dropped whoever sent them, and
+count as below. Every other egress has no slot for them: on
 `anthropic-api`, Bedrock Invoke, Bedrock Converse, `openai-compat`,
 `openai-responses` and `gemini` they are dropped, and a request that
 dropped any counts once as `foreign_dialect_extra` on that lane (on
@@ -1864,9 +1868,12 @@ carried on a message, content part, function call or reasoning item are
 withheld too. Each withheld tool, item or member is declared as a removal
 and the request counts once as the `unknown_member_withheld` drop class
 (see [LOGGING.md](LOGGING.md)). A `base_url` Responses entry (the OpenAI
-API or ChatGPT Codex) forwards all of these as the client sent them,
-except a `cache_control` member on a non-function tool, which every
-Responses lane removes.
+API or ChatGPT Codex) forwards all of these as a Responses client sent
+them, except a `cache_control` member on a non-function tool, which every
+Responses lane removes. From any other client it withholds the carried
+members (see
+[Client extras follow the client's dialect](#client-extras-follow-the-clients-dialect))
+and a Chat freeform tool (`{"type": "custom", "custom": {...}}`).
 
 A client's `client_metadata` object (Codex sends its installation id
 there) is withheld on this lane. Only the operator's own `client_metadata`

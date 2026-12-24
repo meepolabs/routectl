@@ -22,8 +22,10 @@
 //!   (`{type: "custom", custom: {name, ...}}`), and future shapes, kept
 //!   verbatim. The Anthropic and Bedrock-Invoke egresses re-emit this Value
 //!   as-is; OpenAI-compat egress drops with a `tracing::warn!`. The Chat
-//!   freeform tool ([`is_chat_freeform_tool`]) is the reverse: only the
-//!   OpenAI-compat egress sends it, and every other egress leaves it out.
+//!   freeform tool ([`is_chat_freeform_tool`]) differs: the OpenAI-compat
+//!   egress sends a Chat client's or library caller's, the OpenAI Responses
+//!   egress sends a Responses client's (except to Bedrock Mantle), and it is
+//!   left out everywhere else.
 //!
 //! Discrimination on the wire: the `type` field decides. Absent or
 //! `"custom"` -> `Custom`, except that a Chat freeform tool -> `Other`.
@@ -318,9 +320,11 @@ pub fn is_chat_freeform_tool(v: &Value) -> bool {
 }
 
 /// `req.tool_choice` as an egress that withholds Chat freeform tools reads
-/// it: a choice naming one, however spelled, becomes the Chat freeform
-/// choice, so it is withheld with the tool. A name another declared tool
-/// also carries is left as written.
+/// it: a choice naming one, as a bare string or in an object that is untyped
+/// or typed `function`, `tool` or `custom`, becomes the Chat freeform choice,
+/// so it is withheld with the tool. A bare mode word (`auto`, `required`,
+/// `none`), a choice of any other `type`, and a name another declared tool
+/// also carries are left as written.
 pub fn freeform_choice(req: &crate::ChatRequest) -> Option<Cow<'_, Value>> {
     let choice = req.tool_choice.as_ref()?;
     let tools = req.tools.as_deref().unwrap_or_default();
