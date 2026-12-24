@@ -1916,6 +1916,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   anthropic-api, Bedrock Mantle and Bedrock Invoke egresses: where the leading
   run and each later turn land (in place, carried into a user turn, or lifted
   after the run) and the wire `system` bytes a later turn leaves unchanged
+- `tests/anthropic_lanes/mod.rs` -- `LANES`: the anthropic-api, Bedrock Mantle
+  and Bedrock Invoke providers, each normalizing a request to its final body
+- `tests/anthropic_request_content.rs` -- tool results, cache markers, replayed
+  reasoning, citations and document titles in the final body of every lane in
+  `LANES`
 - `tests/contract_egress_openai_responses.rs` -- canonical -> OpenAI Responses
   body snapshots; pins flat tool/tool_choice shapes, the api-key
   `max_output_tokens` passthrough, and the bedrock-mantle store lock

@@ -520,6 +520,11 @@ mod carried_excerpt_scrub_tests;
 ))]
 mod cache_read_presence_tests;
 
+// Several thinking blocks and tool calls in one Messages reply stay in order
+// through both lanes that parse that reply shape.
+#[cfg(all(test, feature = "anthropic-api", feature = "bedrock"))]
+mod anthropic_reply_order_tests;
+
 // Each provider's own `provider_kind=` token agrees with the shared table.
 #[cfg(test)]
 mod provider_kind_tests;
