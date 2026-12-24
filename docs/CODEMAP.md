@@ -10914,10 +10914,11 @@ new section or a second doc.
   provenance, the refusal reason, `driver_rc`, the shown-only `rig_rc`, the
   FINDING markers and, apart, what a stopped, refused or wrong-format
   session found (`Uncounted`); `completed` / `covers`: the one coverage rule
-  (PASS or FINDING, driver exit 0)
+  (PASS or FINDING, driver exit 0, no wire check that ended `incomplete`)
 - `wire_watch/cells_record.py` -- `records` / `text` / `load`: writer and
   strict loader of `cells.jsonl`, the per-cell record kept with every
-  report (schema `routectl-wire-watch-cells/1`)
+  report (writes schema `routectl-wire-watch-cells/2`; also reads `/1`, whose
+  findings do not say whether a wire check ended `incomplete`)
 - `wire_watch/compare.py` -- `diff_inputs` / `compare_cells` /
   `finding_keys`: the inputs diff and per-cell comparison of two runs, each
   newly broken cell labelled against the baseline (`Change`)
@@ -10968,6 +10969,9 @@ new section or a second doc.
 - `wire_watch/tests/test_completion.py` -- tests of coverage by completed
   session through the lane verdict, the comparison and the rendered report,
   the baseline labels, and findings kept from stopped or refused sessions
+- `wire_watch/tests/test_check_incomplete.py` -- tests that a wire check that
+  ended `incomplete` removes coverage and keeps the finding, against
+  baselines of both record schemas
 - `wire_watch/tests/inputs_fixture.py` -- a schema 2 `RunInputs` for tests
   that do not test the inputs, plus a copier of the committed files
   `matrix.run_inputs` reads into a throwaway repo root
@@ -10977,6 +10981,9 @@ new section or a second doc.
 - `wire_watch/tests/ledger_write_run.py` -- launcher that runs `run.py`'s
   `main` with one `run.json` write held back, or added by a run the lock
   refused, both set by `WIRE_WATCH_TEST_*` environment variables
+- `wire_watch/tests/recorded_start_run.py` -- launcher that runs `run.py`'s
+  `main` with each runner spawn held until the stub records its start;
+  `hold_until_recorded` is the same hold for a test in process
 - `wire_watch/tests/test_compiled_clients.py` -- unit tests of
   `compiled_clients.py` over the committed tree and planted trees
 - `wire_watch/tests/test_harness_pins.py` -- unit tests of `harness_pins.py`,
@@ -10987,6 +10994,8 @@ new section or a second doc.
   `cell_evidence.py` against a lagging stub ledger
 - `wire_watch/testdata/run-schema1.json` -- a schema 1 `run.json` sample
   the ledger, lane-use, plan and report tests read back
+- `wire_watch/testdata/cells-schema1.jsonl` -- a schema 1 `cells.jsonl`
+  sample, written from synthetic cells
 - `wire_watch/testdata/clean-control.health.json` -- recorded `/status/health`
   snapshot of the planted-drop clean-control cell
 - `wire_watch/testdata/request-leg-plant.health.json` -- recorded
