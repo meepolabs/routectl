@@ -30,6 +30,7 @@ REPO = os.path.abspath(os.path.join(WIRE_WATCH, "..", ".."))
 RUN_PY = os.path.join(WIRE_WATCH, "run.py")
 HELD_CLOCK_RUN = os.path.join(HERE, "held_clock_run.py")
 LEDGER_WRITE_RUN = os.path.join(HERE, "ledger_write_run.py")
+RECORDED_START_RUN = os.path.join(HERE, "recorded_start_run.py")
 RUN_CAPTURE = os.path.join(REPO, "scripts", "container", "run_capture.sh")
 sys.path.insert(0, WIRE_WATCH)
 
@@ -37,6 +38,7 @@ import inputs_fixture  # noqa: E402
 import lane_verdict  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
+import recorded_start_run  # noqa: E402
 import report  # noqa: E402
 import run  # noqa: E402
 import seat_horizon  # noqa: E402
@@ -155,6 +157,7 @@ if b.get("full_evidence"):
     usage = test_evidence.usage_body()
     usage["data"]["totals"].update(b["full_evidence"])
     test_evidence.make_cell(scratch, usage=usage)
+time.sleep(b.get("record_delay", 0))
 write_json(os.path.join(HERE, "log", cell + ".start.json"), record)
 if b.get("overwrite"):
     with open(b["overwrite"], "wb") as handle:
@@ -485,12 +488,18 @@ class LaunchOrderTests(RunTestCase):
         self.assertTrue(all(order.index(c) > last_free for c in nim), order)
 
 
+# The delay is longer than the timeout and the rig's 0.3 s kill grace together,
+# so a cell timed from its bare spawn is always gone before it records.
+SHORT_CELL_TIMEOUT = "0.3"
+LATE_RECORD = {"record_delay": 0.9}
+
+
 class TimeoutTests(RunTestCase):
     def test_a_sleeping_cell_times_out_has_its_container_removed_and_leaves_nothing_running(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
-        self.rig.behave({}, default={"sleep": 300, "ignore_term": True, "orphan": True})
+        self.rig.behave({}, default={"sleep": 300, "ignore_term": True, "orphan": True, **LATE_RECORD})
 
-        done = self.rig.run([cell], "--cell-timeout", "1")
+        done = self.rig.run([cell], "--cell-timeout", SHORT_CELL_TIMEOUT, program=RECORDED_START_RUN)
 
         self.assertNotEqual(done.returncode, 0)
         entry = self.states()[cell]
@@ -514,7 +523,7 @@ class TimeoutTests(RunTestCase):
         try:
             done = self.rig.run(
                 [stalled, sibling], "--cell-timeout", str(cell_timeout), "--kill-grace", str(kill_grace),
-                timeout=outer_bound,
+                timeout=outer_bound, program=RECORDED_START_RUN,
             )
         except subprocess.TimeoutExpired:
             self.fail(f"run.py was still running after the {outer_bound} s outer bound")
@@ -545,9 +554,9 @@ class TimeoutTests(RunTestCase):
 
     def test_container_removal_comes_before_the_leader_is_reaped(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
-        self.rig.behave({}, default={"sleep": 300, "watch_reap": True})
+        self.rig.behave({}, default={"sleep": 300, "watch_reap": True, **LATE_RECORD})
 
-        self.rig.run([cell], "--cell-timeout", "1")
+        self.rig.run([cell], "--cell-timeout", SHORT_CELL_TIMEOUT, program=RECORDED_START_RUN)
 
         name = self.rig.records("start")[cell]["name"]
         killed = self.rig.container_removed_time(name)
@@ -598,10 +607,10 @@ class TimeoutTests(RunTestCase):
 
     def test_a_failed_container_removal_is_logged_as_an_error(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
-        self.rig.behave({}, default={"sleep": 300})
+        self.rig.behave({}, default={"sleep": 300, **LATE_RECORD})
         self.rig.docker_set("docker.rc", "1")
 
-        done = self.rig.run([cell], "--cell-timeout", "1")
+        done = self.rig.run([cell], "--cell-timeout", SHORT_CELL_TIMEOUT, program=RECORDED_START_RUN)
 
         name = self.rig.records("start")[cell]["name"]
         lines = [l for l in done.stderr.splitlines() if name in l and "event=container-remove" in l]
@@ -1781,27 +1790,27 @@ class SpawnWindowTests(RunTestCase):
     """A real signal delivered between the final admission check and the
     cell being tracked is held until the cell is tracked, then stops it."""
 
-    def test_a_sigterm_inside_the_spawn_window_still_interrupts_and_removes_the_cell(self) -> None:
-        cell = ids_matching(SEAT_PAIRING)[0]
-        self.rig.behave({}, default={"sleep": 300, "orphan": True})
-        os.mkdir(self.rig.report, 0o700)
-        opts = run.parse_args(self.rig.argv([cell])[2:], {})
+    def run_with_a_sigterm_in_the_window(self, rig: Rig, cell: str) -> tuple:
+        """The finished run, its exit code, and what was seen inside the
+        window. The signal is sent once the stub has recorded its start,
+        which is still before spawn_runner returns and the cell is tracked."""
+        os.mkdir(rig.report, 0o700)
+        opts = run.parse_args(rig.argv([cell])[2:], {})
         specs = [s for s in all_specs() if s.id == cell]
         led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), specs)
         signals = run.Signals()
-        saved = {sig: signal.getsignal(sig) for sig in run.EXIT_FOR_SIGNAL}
-        for sig, handler in saved.items():
-            self.addCleanup(signal.signal, sig, handler)
         signals.install()
-        run_ = run.Run(opts, led, run.new_run_id(), self.rig.env(), signals, self.rig.binary)
+        run_ = run.Run(opts, led, run.new_run_id(), rig.env(), signals, rig.binary)
         ledger.write_atomic(run_.path, led)
         os.mkdir(run_.cells_dir, 0o700)
         seen: List[tuple] = []
-        real_spawn = run.cell_process.spawn_runner
+        spawn_recorded = recorded_start_run.hold_until_recorded(
+            run.cell_process.spawn_runner, lambda _: rig.wait_for(lambda: cell in rig.records("start"))
+        )
 
         def spawn_then_sigterm(*args, **kwargs):
             seen.append(("state at spawn", run_.led.entry(cell).state))
-            proc = real_spawn(*args, **kwargs)
+            proc = spawn_recorded(*args, **kwargs)
             os.kill(os.getpid(), signal.SIGTERM)
             seen.append(("flag right after the kill", signals.received))
             return proc
@@ -1810,14 +1819,51 @@ class SpawnWindowTests(RunTestCase):
 
         with mock.patch.object(run.cell_process, "spawn_runner", spawn_then_sigterm):
             code = run_.execute()
+        return run_, code, seen
 
-        self.assertEqual(seen, [("state at spawn", CellState.PENDING), ("flag right after the kill", None)])
-        self.assertEqual(code, 143)
-        self.assertIs(run_.led.entry(cell).state, CellState.INTERRUPTED)
-        record = self.rig.records("start")[cell]
-        self.assertIn(f"rm -f {record['name']}", self.rig.docker_log())
+    def test_a_sigterm_inside_the_spawn_window_still_interrupts_and_removes_the_cell(self) -> None:
+        cell = ids_matching(SEAT_PAIRING)[0]
+        for sig in run.EXIT_FOR_SIGNAL:
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        for name, record_delay in (("prompt start record", 0), ("late start record", 0.5)):
+            with self.subTest(name):
+                rig = Rig(tempfile.mkdtemp(dir=self._tmp.name))
+                rig.behave({}, default={"sleep": 300, "orphan": True, "record_delay": record_delay})
+
+                try:
+                    run_, code, seen = self.run_with_a_sigterm_in_the_window(rig, cell)
+
+                    self.assertEqual(seen, [("state at spawn", CellState.PENDING), ("flag right after the kill", None)])
+                    self.assertEqual(code, 143)
+                    self.assertIs(run_.led.entry(cell).state, CellState.INTERRUPTED)
+                    record = rig.records("start")[cell]
+                    self.assertIn(f"rm -f {record['name']}", rig.docker_log())
+                    self.assertFalse(alive(record["pid"]))
+                    self.assertFalse(alive(record["orphan"]))
+                finally:
+                    rig.kill_leftovers()
+
+    def test_a_failed_wait_for_the_start_record_leaves_no_runner_or_orphan(self) -> None:
+        self.rig.behave({}, default={"sleep": 300, "orphan": True})
+        scratch = os.path.join(self.rig.root, "cell")
+        os.mkdir(scratch)
+        argv = [self.rig.stub, "--scratch", scratch, "--name", "n", "--"]
+        were_alive: List[bool] = []
+
+        def fail_once_started(_: List[str]) -> None:
+            self.rig.wait_for(lambda: "cell" in self.rig.records("start"))
+            record = self.rig.records("start")["cell"]
+            were_alive.extend([alive(record["pid"]), alive(record["orphan"])])
+            raise AssertionError("condition not reached in time")
+
+        spawn = recorded_start_run.hold_until_recorded(run.cell_process.spawn_runner, fail_once_started)
+        with self.assertRaisesRegex(AssertionError, "condition not reached in time"):
+            spawn(argv, self.rig.env(), subprocess.DEVNULL, ())
+
+        self.assertEqual(were_alive, [True, True])
+        record = self.rig.records("start")["cell"]
         self.assertFalse(alive(record["pid"]))
-        self.assertFalse(alive(record["orphan"]))
+        self.rig.wait_for(lambda: not alive(record["orphan"]))
 
     def test_the_runner_starts_with_no_signal_blocked(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
