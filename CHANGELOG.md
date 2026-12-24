@@ -422,6 +422,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   reply no longer logs an `observe` line for a target that already holds a refusal. Such a reply does not move
   the deadline across a config reload or a restart either. For Rust users, `ObserveOutcome` gains
   `SuppressedByNegative`.
+- **A model on a Responses provider can tell that a tool call failed.** A Messages client such as Claude Code marks
+  a failed tool result with `is_error: true`. The Responses API has no such field, and the result used to read
+  like a successful one. Its output now starts with `Error: `, as on an OpenAI-compatible provider; a result with
+  images or files gets it as a leading text item. Successful results are sent as before.
 
 ## [0.10.0] - 2026-12-17
 

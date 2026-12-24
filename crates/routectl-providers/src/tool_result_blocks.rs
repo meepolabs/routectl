@@ -14,6 +14,11 @@ use serde_json::{Map, Value};
 pub const MEDIA_OMITTED_PLACEHOLDER: &str =
     "[media omitted: this upstream cannot receive it in a tool result]";
 
+/// The text that opens a failed tool result on a wire with no error flag for
+/// one.
+#[cfg(any(feature = "openai-compat", feature = "openai-responses"))]
+pub const FAILED_RESULT_MARK: &str = "Error: ";
+
 /// The text a Claude Code `tool_reference` block becomes on a wire with no
 /// content type naming a tool. `None` for any other block, and for a
 /// `tool_reference` whose `tool_name` is missing, not a string, or blank.

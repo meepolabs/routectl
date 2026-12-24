@@ -1115,6 +1115,19 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `user_file_url_only_is_refused_on_the_mantle_lane` and
   `tool_result_with_absent_or_non_string_tool_use_id_forwards_it_verbatim`.
 
+- **A failed tool result says so in its output text.** An Anthropic
+  `tool_result` carries `is_error: true`; neither a `function_call_output`
+  item nor a Chat Completions tool message has such a field. On every
+  Responses lane a flat string output gains the prefix `Error: `, and an
+  output of typed items gains a leading `{"type":"input_text","text":"Error: "}`
+  item. A result left empty, by the client or by a part the lane cannot
+  hold, ships as `Error: `. With `is_error` false or absent the output is
+  unchanged (`mark_failed_output` in
+  `crates/routectl-providers/src/openai_responses/messages.rs`). The
+  openai-compat lift applies the same rule to its tool messages
+  (`mark_error_content` in
+  `crates/routectl-providers/src/openai_compat/wire_lift/tool_result.rs`).
+
 - **OpenAI Responses chatgpt-oauth endpoint is stream-only.** Sending
   `stream:false` returns HTTP 400 `{"detail":"Stream must be set to true"}`.
   `OpenAiResponsesProvider::complete()` forces `stream:true`, drains the SSE

@@ -754,12 +754,18 @@ fn extract_tool_results(
         let ContentPart::Known(KnownContentPart::ToolResult {
             tool_use_id,
             content,
+            is_error,
             ..
         }) = p
         else {
             continue;
         };
         let output = tool_result_to_output_body(id, policy, content, tally)?;
+        let output = if *is_error == Some(true) {
+            mark_failed_output(output)
+        } else {
+            output
+        };
         out.push(ResponseInputItem::FunctionCallOutput {
             call_id: crate::tool_id::sanitize_tool_id(tool_use_id).into_owned(),
             output,
@@ -767,6 +773,26 @@ fn extract_tool_results(
         });
     }
     Ok(())
+}
+
+/// Open `output` with [`tool_result_blocks::FAILED_RESULT_MARK`], since a
+/// `function_call_output` has no error flag: a prefix on a flat string, a
+/// leading text item before typed items.
+fn mark_failed_output(output: FunctionCallOutputBody) -> FunctionCallOutputBody {
+    let mark = tool_result_blocks::FAILED_RESULT_MARK;
+    match output {
+        FunctionCallOutputBody::Text(text) => FunctionCallOutputBody::Text(format!("{mark}{text}")),
+        FunctionCallOutputBody::Items(mut items) => {
+            items.insert(
+                0,
+                FunctionCallOutputContentItem::InputText {
+                    text: mark.to_string(),
+                    carried: CarriedMembers::default(),
+                },
+            );
+            FunctionCallOutputBody::Items(items)
+        }
+    }
 }
 
 /// Translate the Anthropic-shape `tool_result.content` value into a

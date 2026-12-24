@@ -139,14 +139,18 @@ async fn parallel_calls_and_their_results_reach_every_upstream_whole_and_in_orde
 }
 
 /// A failed result keeps its error flag on the Messages API and says so in
-/// its text on Chat Completions, which has no flag; the result beside it
-/// that succeeded gains neither.
+/// its text on Chat Completions and the Responses API, which have no flag;
+/// the result beside it that succeeded gains neither.
 #[tokio::test]
 async fn a_failed_result_stays_marked_beside_one_that_succeeded() {
     let failed = messages_history(true);
+    let mut responses = responses_history();
+    responses[4]["output"] = json!("Error: 4 C");
     let rows = [
         (Egress::AnthropicApi, failed.clone()),
         (Egress::OpenAiCompat, chat_history("Error: 4 C")),
+        (Egress::OpenAiResponses, responses.clone()),
+        (Egress::ChatgptOauthResponses, responses),
     ];
     for (egress, expected) in rows {
         // Act
