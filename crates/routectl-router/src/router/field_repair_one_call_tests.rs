@@ -45,6 +45,26 @@ mod one_call {
         (body.get(FIELD) == Some(&json!(true))).then(refusal)
     }
 
+    /// An error that points at the field without refusing it.
+    fn point_at_field(body: &serde_json::Value, _: usize) -> Option<Error> {
+        body.get(FIELD).is_some().then(|| {
+            let body = json!({"error": {"message": "Invalid request.",
+                "type": "invalid_request_error", "param": FIELD}});
+            Error::upstream_full(
+                "chain-seat",
+                400,
+                body.to_string(),
+                None,
+                Some("invalid_request_error".into()),
+                None,
+            )
+        })
+    }
+
+    fn unavailable_always(_: &serde_json::Value, _: usize) -> Option<Error> {
+        Some(unavailable())
+    }
+
     fn accept(_: &serde_json::Value, _: usize) -> Option<Error> {
         None
     }
@@ -372,9 +392,10 @@ mod one_call {
     }
 
     /// Across a whole retest cycle each one-call request loses its choice once
-    /// and is counted once, by the pre-flight or by the retest's repair.
+    /// on the one target and is counted once there, by the pre-flight or by the
+    /// retest's repair.
     #[tokio::test]
-    async fn the_periodic_retest_counts_each_lost_choice_once() {
+    async fn a_target_counts_the_dropped_choice_once_across_the_retest_cycle() {
         let seat = chat_seat(refuse_field);
         let router = chat_router(&seat, "");
         plant(&router, false);
@@ -487,6 +508,24 @@ mod one_call {
                 vec![Some(true), Some(false), None],
                 1,
             ),
+            (
+                "chat client, silent, the error only points at the field",
+                point_at_field,
+                chat,
+                None,
+                true,
+                vec![Some(true), None],
+                0,
+            ),
+            (
+                "chat client, other value, the error only points at the field",
+                point_at_field,
+                chat,
+                Some(false),
+                false,
+                vec![Some(true), Some(false)],
+                0,
+            ),
         ];
         for (name, respond, from, client, served, calls, learned) in cases {
             let seat = chat_seat(respond);
@@ -521,6 +560,69 @@ mod one_call {
             assert!(done.result.is_ok(), "{from:?}");
             assert_eq!(seat.bodies()[0][FIELD], json!(true), "{from:?}");
             assert_eq!(router.field_verdicts().snapshot_len(), 1, "{from:?}");
+        }
+    }
+
+    /// Two objects under the key merge into one that is part the operator's, so
+    /// a learned refusal neither drops it nor is settled by its success, on an
+    /// ordinary request or one a retest is due on.
+    #[tokio::test]
+    async fn a_value_merged_from_client_and_operator_objects_is_not_the_clients() {
+        for respond in [accept as Respond, refuse_field] {
+            for due in [false, true] {
+                let name = format!("due {due}");
+                let seat = chat_seat(respond);
+                let router = chat_router(
+                    &seat,
+                    "payload_extras = { parallel_tool_calls = { operator = true } }\n",
+                );
+                plant(&router, false);
+                if due {
+                    crate::make_field_canary_due_for_tests(&router, LANE, FIELD);
+                }
+                let mut req = request(From::OpenaiIngress, None);
+                req.provider_extras = Some(json!({ FIELD: {"client": true} }));
+
+                let done = send(&router, req).await;
+
+                let merged = json!({"client": true, "operator": true});
+                let sent: Vec<_> = seat
+                    .bodies()
+                    .iter()
+                    .map(|b| b.get(FIELD).cloned())
+                    .collect();
+                assert_eq!(sent, [Some(merged)], "{name}");
+                assert!(done.meta.cleared_capabilities.is_empty(), "{name}");
+                assert!(verdicts(&done.meta).is_empty(), "{name}");
+                assert_eq!(router.field_verdicts().snapshot_len(), 1, "{name}: kept");
+            }
+        }
+    }
+
+    /// The loss counters count targets, not requests: a target that left the
+    /// choice out and failed, then one that refused it, are one loss each.
+    #[tokio::test]
+    async fn each_target_that_drops_the_choice_counts_its_own_loss() {
+        for from in CLIENTS {
+            let first = chat_seat(unavailable_always);
+            let second = chat_seat(refuse_field);
+            let router = chain_router(
+                &[(OPENAI_COMPAT_TOML, &first), (OPENAI_COMPAT_TOML, &second)],
+                ONE_ATTEMPT,
+            );
+            plant(&router, false);
+
+            let done = send(&router, request(from, Some(false))).await;
+
+            assert!(done.result.is_ok(), "{from:?}: the second target serves");
+            assert_eq!(first.bodies()[0].get(FIELD), None, "{from:?}: left out");
+            assert_eq!((first.calls(), second.calls()), (1, 2), "{from:?}");
+            let counters = router.field_repair_counters();
+            assert_eq!(
+                (counters.preflight_lossy_drops, counters.repair_lossy),
+                (1, 1),
+                "{from:?}",
+            );
         }
     }
 

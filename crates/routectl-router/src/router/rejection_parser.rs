@@ -41,6 +41,7 @@ use routectl_core::capability::SignalTier;
 use routectl_core::provider_kind::config as kind;
 use routectl_core::wire_check::{EgressKind, WirePath};
 use routectl_core::{ParsedErrorBody, is_safe_token, strip_converse_errors_prefix};
+use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
 
 use super::field_repair::{FieldRepairRow, FieldRepairTable, FieldTransform};
 use super::learn_engine::{EffortRank, SentEffort};
@@ -132,8 +133,6 @@ const OPENAI_UNSUPPORTED_SUFFIX: &str = "' is not supported with this model.";
 /// The openai `error.code` that refuses a named parameter.
 pub(super) const OPENAI_UNSUPPORTED_CODE: &str = "unsupported_parameter";
 
-const PARALLEL_TOOL_CALLS_PATH: &str = "parallel_tool_calls";
-
 /// The refusals of `parallel_tool_calls` that name it in prose alone, exactly
 /// as two public reports quote them. The first quotes the refused value too;
 /// it still refuses the field, since `true` is the Chat default.
@@ -209,6 +208,8 @@ pub(super) struct NamedRejection {
 /// cannot carry a field rejection, the body did not parse, no arm localizes a
 /// path, or the path has no row. A path ending in an array index names one
 /// element, not the field a row describes, so it has no row either.
+/// Nor is a row named whose surface this kind of rejection does not repair;
+/// [`rejected_wire_path`] still locates the path.
 ///
 /// A refusal of the effort field names the row of the level `sent`, the one
 /// the refused attempt's egress body carried, never a level read from the
@@ -229,7 +230,8 @@ pub(super) fn parse_rejection(
     if is_effort_field(&localized.segments) {
         return ranked_rejection(table, &localized, sent);
     }
-    let row = resolve(table, &localized.segments)?;
+    let row = resolve(table, &localized.segments)
+        .filter(|row| row.surface.is_repaired_on(localized.kind))?;
     Some(NamedRejection {
         row,
         tier: localized.tier,
@@ -794,12 +796,12 @@ fn refused_parallel_tool_calls(
     }?;
     let names_another = parsed
         .error_param()
-        .is_some_and(|param| param != PARALLEL_TOOL_CALLS_PATH);
+        .is_some_and(|param| param != PARALLEL_TOOL_CALLS_KEY);
     let refused = egress == Some(EgressKind::OpenaiCompat)
         && PARALLEL_TOOL_CALLS_REFUSALS.contains(&message)
         && !names_another;
     refused.then(|| Attribution {
-        path: PARALLEL_TOOL_CALLS_PATH,
+        path: PARALLEL_TOOL_CALLS_KEY,
         tier: SignalTier::SelfIdentifying,
         kind: RejectionKind::UnsupportedField,
         presupposes_presence: true,

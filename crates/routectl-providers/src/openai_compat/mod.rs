@@ -29,7 +29,7 @@ pub(crate) mod util;
 pub(crate) mod wire_lift;
 
 pub use crate::parallel_tools::{
-    chat_carries_client_choice, chat_states_one_call, take_client_choice,
+    PARALLEL_TOOL_CALLS_KEY, chat_carries_client_choice, chat_states_one_call, take_client_choice,
 };
 pub(crate) use carriers::emits_carriers as forwards_client_extras;
 pub use dialect::ReasoningDialect;

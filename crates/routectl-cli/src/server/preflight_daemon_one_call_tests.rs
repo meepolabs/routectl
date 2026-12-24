@@ -275,12 +275,15 @@ mod one_call {
             seats
                 .iter()
                 .map(|(model, entry, lane, origin)| {
-                    let resolved = ResolvedModel::new(
+                    let mut resolved = ResolvedModel::new(
                         (*model).to_string(),
                         (*entry).to_string(),
                         lane.provider(origin),
                         UPSTREAM.to_string(),
                     );
+                    if let Some(extras) = &config.models[*model].payload_extras {
+                        resolved = resolved.with_payload_extras(extras.clone());
+                    }
                     ((*model).to_string(), Arc::new(resolved))
                 })
                 .collect(),
@@ -521,6 +524,140 @@ mod one_call {
         }
     }
 
+    /// Errors that point at the setting without refusing it.
+    fn pointing_errors() -> [(&'static str, Value); 3] {
+        let error = |message: &str, code: Option<&str>| {
+            json!({"error": {"message": message, "type": "invalid_request_error",
+                "param": KEY, "code": code}})
+        };
+        [
+            ("bare param", error("Invalid request.", None)),
+            (
+                "another code",
+                error("Invalid request.", Some("invalid_value")),
+            ),
+            (
+                "about the value",
+                error("parallel_tool_calls must be a boolean", None),
+            ),
+        ]
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_error_that_only_points_at_the_setting_is_returned_after_one_call() {
+        let mut requests = CLIENTS.map(|client| (client, false)).to_vec();
+        requests.push((Client::Chat, true));
+        for (error_name, error) in pointing_errors() {
+            for (client, parallel) in requests.clone() {
+                let name = format!("{error_name}, {client:?} {parallel}");
+                let refusal = ResponseTemplate::new(400).set_body_json(&error);
+                let origin = origin(Lane::Chat, ANY_VALUE, refusal).await;
+                let (config, _ledger) = config_of(Lane::Chat, "");
+                let daemon = boot(&config, Lane::Chat, &origin).await;
+
+                let (status, sent) =
+                    turn(&daemon, &origin, client, &client.body(Some(parallel))).await;
+
+                assert_eq!((status, sent.len()), (400, 1), "{name}");
+                assert_eq!(sent[0][KEY], json!(parallel), "{name}: premise");
+                let counters = daemon.live_router().field_repair_counters();
+                assert_eq!(
+                    (counters.repair_attempted, counters.repair_lossy),
+                    (0, 0),
+                    "{name}",
+                );
+                assert_eq!(counters.field_named_no_row, 1, "{name}: still located");
+                daemon.shutdown().await;
+                assert!(ledger_rows(&config.usage.db_path).is_empty(), "{name}");
+            }
+        }
+    }
+
+    /// Such an error on a due retest settles nothing: the client gets it, the
+    /// refusal stays learned, and the next request goes out without the field.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_retest_answered_by_an_error_that_only_points_at_the_setting_settles_nothing() {
+        for client in CLIENTS {
+            for (error_name, error) in pointing_errors() {
+                let name = format!("{error_name}, {client:?}");
+                let (config, _ledger) = config_of(Lane::Chat, "");
+                learn_then_stop(&config, client).await;
+                let refusal = ResponseTemplate::new(400).set_body_json(&error);
+                let origin = origin(Lane::Chat, ANY_VALUE, refusal).await;
+                let restarted = boot(&config, Lane::Chat, &origin).await;
+                let body = client.body(Some(false));
+
+                let (status, sent) = turn(&restarted, &origin, client, &body).await;
+
+                assert_eq!((status, sent.len()), (400, 1), "{name}: the retest");
+                assert_eq!(sent[0][KEY], json!(false), "{name}: premise");
+                let counters = restarted.live_router().field_repair_counters();
+                assert_eq!(
+                    (counters.repair_lossy, counters.preflight_lossy_drops),
+                    (0, 0),
+                    "{name}",
+                );
+                let (status, next) = turn(&restarted, &origin, client, &body).await;
+                assert_eq!((status, next.len()), (200, 1), "{name}: next");
+                assert_eq!(next[0].get(KEY), None, "{name}: next");
+                restarted.shutdown().await;
+                assert_eq!(
+                    ledger_rows(&config.usage.db_path),
+                    [learned_row("openai-compat")],
+                    "{name}: neither confirmed nor cleared",
+                );
+            }
+        }
+    }
+
+    /// An operator's value replaces the client's choice at either level, and
+    /// none takes the field off the body.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn payload_extras_can_send_true_and_never_remove_the_setting() {
+        for level in ["provider", "model"] {
+            for literal in ["true", "false", "\"\"", "\"null\"", "0", "[]", "{}"] {
+                let extras = format!("{{ {KEY} = {literal} }}");
+                let provider = if level == "provider" {
+                    format!("payload_extras = {extras}\n")
+                } else {
+                    String::new()
+                };
+                let (config, _ledger) = config_of(Lane::Chat, &provider);
+                let mut config = Arc::try_unwrap(config).expect("one owner");
+                if level == "model" {
+                    let model: ModelEntry = toml::from_str(&format!(
+                        "provider = \"{SEAT}\"\nupstream = \"{UPSTREAM}\"\n\
+                         payload_extras = {extras}\n"
+                    ))
+                    .expect("a model entry");
+                    config.models.insert(MODEL_NAME.to_string(), model);
+                }
+                let config = Arc::new(config);
+                let origin = origin(Lane::Chat, NOTHING, quoted_refusal()).await;
+                let daemon = boot(&config, Lane::Chat, &origin).await;
+                for client in CLIENTS {
+                    let name = format!("{level} {literal}, {client:?}");
+
+                    let (status, sent) =
+                        turn(&daemon, &origin, client, &client.body(Some(false))).await;
+
+                    assert_eq!((status, sent.len()), (200, 1), "{name}");
+                    let setting = sent[0].get(KEY);
+                    assert!(setting.is_some(), "{name}: still sent");
+                    if literal == "true" {
+                        assert_eq!(setting, Some(&json!(true)), "{name}");
+                    }
+                }
+                daemon.shutdown().await;
+            }
+        }
+        let null = format!("payload_extras = {{ {KEY} = null }}");
+        assert!(
+            toml::from_str::<toml::Value>(&null).is_err(),
+            "the config format has no null to try",
+        );
+    }
+
     /// Learn the refusal on a direct Chat lane from `client` and stop that
     /// daemon, leaving its row on the ledger `config` names.
     async fn learn_then_stop(config: &Arc<Config>, client: Client) {
@@ -568,7 +705,7 @@ mod one_call {
             assert_eq!(
                 (counters.repair_lossy, counters.preflight_lossy_drops),
                 (1, 0),
-                "{client:?}: one loss for one request",
+                "{client:?}: one loss on the retested target",
             );
             restarted.shutdown().await;
 

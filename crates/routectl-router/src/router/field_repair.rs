@@ -44,12 +44,15 @@ use routectl_core::{ChatRequest, sanitize_for_log};
 use crate::field_verdict::{FieldAdmission, FieldVerdictKey};
 use crate::field_verdict_value::ValueSlot;
 use crate::state_key::StateKey;
+use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
 
 use super::edit_declare::fidelity_dialect;
 use super::learn_engine::SentEffort;
-use super::rejection_parser::{NamedRejection, OPENAI_UNSUPPORTED_CODE, parse_rejection};
 #[cfg(test)]
-use super::rejection_parser::{RejectionKind, RejectionValue};
+use super::rejection_parser::RejectionValue;
+use super::rejection_parser::{
+    NamedRejection, OPENAI_UNSUPPORTED_CODE, RejectionKind, parse_rejection,
+};
 
 use super::{DispatchMeta, DispatchTarget, Router};
 
@@ -366,6 +369,13 @@ impl FieldSurface {
             && routectl_providers::openai_compat::chat_states_one_call(req)
     }
 
+    /// Whether a rejection of `kind` may be answered by repairing this surface.
+    /// One tool call per reply is dropped only when the field itself is
+    /// refused: an error about its value leaves the client's choice standing.
+    pub(super) fn is_repaired_on(&self, kind: RejectionKind) -> bool {
+        !matches!(self, Self::ParallelToolCalls) || kind == RejectionKind::UnsupportedField
+    }
+
     /// Whether the operator's `payload_extras` set this surface's field on
     /// `req`. Undoing that edit can put the client's own value on the wire
     /// after the repair was planned.
@@ -375,7 +385,7 @@ impl FieldSurface {
                 .routectl_internal
                 .operator_payload_extras
                 .as_deref()
-                .is_some_and(|extras| extras.get(PARALLEL_TOOL_CALLS_PATH).is_some())
+                .is_some_and(|extras| extras.get(PARALLEL_TOOL_CALLS_KEY).is_some())
     }
 
     /// The string value of `chat_template_kwargs[kwarg]`, for the test-only
@@ -1072,9 +1082,6 @@ impl FieldRepairRow {
     }
 }
 
-/// The path of the `parallel_tool_calls` row, and the wire field it names.
-const PARALLEL_TOOL_CALLS_PATH: &str = "parallel_tool_calls";
-
 /// The row of one effort level: its path and surface spelled from the one
 /// literal, ranked against the effort rank. One invocation per rank member,
 /// in rank order; a test welds the invocations to the rank.
@@ -1179,7 +1186,7 @@ const FIELD_REPAIRS: &[FieldRepairRow] = &[
         count_tokens_validates: false,
     },
     FieldRepairRow {
-        path: PARALLEL_TOOL_CALLS_PATH,
+        path: PARALLEL_TOOL_CALLS_KEY,
         surface: FieldSurface::ParallelToolCalls,
         transform: FieldTransform::Drop,
         class: TransformClass::Envelope,

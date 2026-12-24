@@ -2633,6 +2633,39 @@ fn a_near_miss_of_the_parallel_tool_calls_texts_never_names_the_field() {
     );
 }
 
+/// An error that only points at the setting stays located, for the wire
+/// finding and the undo of an operator's value, but names no row to repair.
+/// The row beside it still answers the same three errors.
+#[test]
+fn an_error_that_only_points_at_parallel_tool_calls_names_no_row() {
+    for (name, message, code) in [
+        ("bare param", "Invalid request.", None),
+        ("another code", "Invalid request.", Some("invalid_value")),
+        (
+            "about the value",
+            "parallel_tool_calls must be a boolean",
+            None,
+        ),
+    ] {
+        for status in [400, 422] {
+            let pointing_at = |param: &str| {
+                json!({"error": {"message": message, "type": "invalid_request_error",
+                    "param": param, "code": code}})
+            };
+            assert_eq!(
+                direct_chat(status, &pointing_at(PARALLEL_PATH)),
+                unresolved(PARALLEL_PATH, SelfIdentifying, InvalidValue),
+                "{name}, {status}",
+            );
+            assert_eq!(
+                direct_chat(status, &pointing_at("top_p")),
+                Outcome::Row("top_p", SelfIdentifying, InvalidValue),
+                "{name}, {status}: another row keeps its repair",
+            );
+        }
+    }
+}
+
 #[test]
 fn the_exact_parallel_tool_calls_texts_are_read_on_the_direct_chat_egress_alone() {
     for text in [FLAT_REFUSAL, UNPROCESSABLE_REFUSAL] {

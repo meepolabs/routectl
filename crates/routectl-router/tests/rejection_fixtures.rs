@@ -128,10 +128,14 @@ fn envelope_matches_dialect(dialect: &str, body: &Value) -> bool {
     }
 }
 
-/// Tier 1 names the dialect it was captured on; tier 2 cites a public URL.
+/// Tier 1 names the dialect it was captured on; tier 2 says whether the vendor
+/// documents it or a public report quotes it, and cites a public URL.
 fn note_states_tier(dialect: &str, note: &str) -> bool {
     note.starts_with(&format!("Tier 1, captured on {dialect} "))
-        || (note.starts_with("Tier 2, vendor-documented") && note.contains("https://"))
+        || (["vendor-documented", "quoted public report"]
+            .iter()
+            .any(|source| note.starts_with(&format!("Tier 2, {source}")))
+            && note.contains("https://"))
 }
 
 fn check_fixture(dialect: &str, text: &str) -> Result<(), String> {
@@ -297,7 +301,14 @@ fn a_note_without_its_evidence_tier_is_rejected() {
         )
         .is_err()
     );
-    assert!(check_fixture("bedrock", &fixture("Tier 2, vendor-documented, no source.")).is_err());
+    for tier in ["vendor-documented", "quoted public report"] {
+        let cited = format!("Tier 2, {tier}, https://example.test/1.");
+        assert_eq!(check_fixture("bedrock", &fixture(&cited)), Ok(()));
+        let uncited = format!("Tier 2, {tier}, no source.");
+        assert!(check_fixture("bedrock", &fixture(&uncited)).is_err());
+    }
+    let unnamed = "Tier 2, https://example.test/1.";
+    assert!(check_fixture("bedrock", &fixture(unnamed)).is_err());
     assert_eq!(
         check_fixture("bedrock", &fixture("Tier 1, captured on bedrock (x).")),
         Ok(())

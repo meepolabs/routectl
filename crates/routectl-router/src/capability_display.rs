@@ -6,6 +6,8 @@
 //! [`resolve_display`](crate::capability_precedence::resolve_display), which
 //! picks among these tokens.
 
+use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
+
 /// Display verdict token for an operator route-away override cell. A
 /// PANEL-ONLY token, distinct from the core
 /// [`Verdict`](routectl_core::capability::Verdict) vocabulary: an
@@ -107,7 +109,7 @@ fn field_label(path: &str) -> Option<&'static str> {
         "top_p" => "Top-p",
         "presence_penalty" => "Presence penalty",
         "frequency_penalty" => "Frequency penalty",
-        "parallel_tool_calls" => "Parallel tool calls",
+        PARALLEL_TOOL_CALLS_KEY => "Parallel tool calls",
         "thinking.enabled.display" => "Thinking display",
         "thinking.type.enabled" => "Enabled thinking",
         "thinking.type.disabled" => "Disabled thinking",
