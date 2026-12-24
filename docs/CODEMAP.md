@@ -340,7 +340,8 @@ license.
   extras-merge from clobbering `ChatRequest` fields
 - `src/capability.rs` -- shared capability-key vocabulary (`WEB_SEARCH`,
   `COMPUTER_USE`, `STRUCTURED_OUTPUT`, `PROMPT_CACHING`, `THINKING`,
-  `REASONING_REPLAY`, `FORCED_TOOL_CHOICE`, `WELL_KNOWN_CAPABILITY_KEYS`) so the router's `feature_keys.rs` pre-filter
+  `REASONING_REPLAY`, `FORCED_TOOL_CHOICE`, `WELL_KNOWN_CAPABILITY_KEYS`, and
+  `MODEL_ACCESS`, which only the router adds) so the router's `feature_keys.rs` pre-filter
   and the learned-capability registry key off identical strings; open-ended,
   documents only the well-known subset. Also the versioned, internal
   evidence-class tokens
@@ -3542,8 +3543,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   body, which is correct but makes attempts and requests differ)
 - `src/router/chain_error.rs` -- `ChainError`, the error an exhausted
   fallback walk returns, ranked by tier: `rank_failure(&FailureClass) -> u8`
-  for a dialed target's error, the lowest tier for a refusal raised before
-  dialing (`refusal_name`, `record_local`), gate refusals folded apart
+  for a dialed target's error, a tier of its own below those for a model
+  refused for the account that asked (`Verdict`), the lowest tier for a
+  refusal raised before dialing (`refusal_name`, `record_local`), gate
+  refusals folded apart
   (`merge_refusal`; `merge_dialed_login` for a dialed login whose refresh was
   refused). `returned_after` predicts the returned error for the
   exhausted-chain WARN; the tier rules are in its `//!` doc
@@ -3933,7 +3936,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `emit_feature_unsupported` helper. Ahead of the
   claiming pass, `refuse_if_excluded_everywhere` (Complete and Stream only)
   fails the request with `CapabilityUnsupportedEverywhere` when a non-field
-  feature is `hard_exclusion_eligible` on every target and needed by each,
+  feature other than `MODEL_ACCESS` is `hard_exclusion_eligible` on every
+  target and needed by each,
   read through the non-claiming `ProbeClaim::Peek` (a lapsed negative with a
   free slot is not
   eligible; one whose slot is held is), with a WARN and
@@ -4707,8 +4711,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   Terminal }`; `Disposition::after_breaker` drops a retry once the seat's
   breaker reads open, `record_on` writes the retry, exclusions and row onto the
   walk and counts an endpoint- or model-scope failure as request-caused). The scope comes from a recognized `ScopeRow`, else a typed credential
-  reason (account), else a native 400/422 (model when it names a model limit,
-  else endpoint), else the target; only a retryable target-scoped failure on
+  reason (account), else a native 400/422 (the target when it refuses the
+  model for one account, model when it names a model limit, else endpoint),
+  else the target; only a retryable target-scoped failure on
   a completion retries the same target, under the request-wide class cap;
   `[retry.classes]` only narrows; a probe never retries, is fenced to its
   chain run and never dials the failed seat again. Also owns
@@ -5574,7 +5579,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `CapabilityRebuildSummary` tally. `should_replay(event, tombstone) ->
   ReplayDecision::{Replay, SkipBoundary}` is the pure replay-boundary seam:
   `SkipBoundary` at-or-before the tombstone rowid (unconditional, every key
-  class); every post-tombstone row replays whatever revision it carries. The frozen stamps
+  class); every post-tombstone row replays whatever revision it carries,
+  except a row under `MODEL_ACCESS`, a key kept in memory only. The frozen stamps
   every event and tombstone carries are `FROZEN_CATALOG_VERSION` /
   `FROZEN_OVERLAY_REVISION` (root re-exports). `rebuild_capabilities_into(reader, registry,
   providers)` -- `providers` is the current `[providers]` table the owner
@@ -6954,7 +6960,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `reload_placeholder_lapse_tests.rs` (a reload that builds a target on an
   account the live router held as a placeholder readmits it at commit),
   `reload_rejected_login_tests.rs` (a stored login the upstream rejects, with
-  and without a refresh token, across a credentials reload) and
+  and without a refresh token, across a credentials reload),
+  `reload_model_access_tests.rs` (a learned model restriction across
+  credentials and config reloads and a restart) and
   `reload_tests.rs` (reload-pipeline +
   coordinator tests, incl. the structural
   guards that BOTH carry-over blocks carry the per-seat quota readings and the
@@ -7236,7 +7244,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   tell the operator a still-acting verdict was gone). Every failure to persist --
   an unavailable writer, a full channel, a failed transaction, or a caller that
   cancelled mid-commit -- releases the lease, leaves the entry acting, and
-  answers a non-2xx `durability_failed`; a leased key, an entry whose admitted
+  answers a non-2xx `durability_failed`. An entry kept in memory only
+  (`ReservedPurge::is_memory_only`) has no such row and is finalized at once
+  (`purge_in_memory`); a leased key, an entry whose admitted
   re-probe has not settled (`in_flight`), or an admitted-but-unsettled
   boundary answers `purge_busy` (`prepare_purge`'s `Busy`) and
   `PurgeOutcome::Stale` (no current producer) maps to `purge_stale`, each after
@@ -9882,8 +9892,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/commands/doctor/mod.rs` -- `routectl doctor` entry (`run`) + report
   assembly. Read-only posture: a doctor run changes nothing on disk
   (config/credentials/usage DB byte-identical); beside the gather it reads the
-  running daemon's needs-attention list once (`daemon_attention`), which never
-  feeds the exit code. The aggregator is a
+  running daemon's needs-attention list (`daemon_attention`) and its learned
+  model restrictions (`daemon_model_access`) once each, which never feed the
+  exit code. The aggregator is a
   FIXED ordered `SECTIONS` sequence of pure `fn(&DoctorContext) ->
   Vec<Finding>` producers (`inventory`, `version`, `config`, `auth`, `pools`,
   `seats`, `secrets`, `probe`, `capability`, `pricing`, `knobs`, `tuning`,
@@ -9905,7 +9916,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   findings, panels }` (the number and its per-bump history live on the
   `SCHEMA_VERSION` const's own doc comment; UNSTABLE pre-1.0: a removed or
   renamed field or a changed meaning bumps it, an added one does not, and the
-  `--json` `attention` member never does); `run` joins the gather with the
+  `--json` `attention` and `model_access` members never do); `run` joins the gather with the
   daemon read (`AttentionRead`), renders human (`render_human_with_attention`)
   or `--json` (`report_json::to_ascii_json`) and returns `overall_exit` of the
   findings alone. Data
@@ -9941,7 +9952,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `unavailable` envelope. `render` / `render_unavailable` build the
   `[Needs attention]` lines, every wire string through
   `sanitize_for_log_with_cap` at a module cap; never imports the builder's
-  enums
+  enums. `read_route` is the shared read `daemon_model_access.rs` uses too
 - `src/commands/doctor/daemon_model_access.rs` -- the running daemon's
   learned model restrictions: `fetch_within` keeps only the `model_access`
   rows of `GET /status/health` through `daemon_attention::read_route`;
@@ -10166,9 +10177,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   so the two cannot disagree. Tests in the
   `#[path]`-included `cache_section_tests.rs`
 - `src/commands/doctor/report_json.rs` -- the `doctor --json` document:
-  the `DoctorReport` flattened beside a top-level `attention` member
-  (`source`, `reason`, `address`, `schema_version`, `as_of`, the daemon's raw
-  `data`), written by `to_ascii_json` through a pretty formatter that escapes
+  the `DoctorReport` flattened beside the top-level `attention` and
+  `model_access` members (each `source`, `reason`, `address`,
+  `schema_version`, `as_of` and `data`: the daemon's raw data, or the kept
+  `restrictions` rows), written by `to_ascii_json` through a pretty formatter that escapes
   every non-ASCII character and DEL as `\uXXXX`, so stdout is pure ASCII
 - `src/commands/doctor/render.rs` -- human-text rendering of the
   `DoctorReport`: `render_human_with_attention` prints the daemon's
