@@ -2584,3 +2584,66 @@ async fn retired_cache_key_reload_is_refused_with_a_request_in_flight() {
         "the file without the retired key must reload"
     );
 }
+
+/// `reduction_config` plus `d0 -> d1 -> ... -> d{edges} -> reduce-me`, whose
+/// target is itself an alias: `edges + 1` alias edges below `d0`.
+fn nested_alias_config(upstream_uri: &str, edges: usize, marker_alias: &str) -> String {
+    let mut text = reduction_config(upstream_uri, true, Some(marker_alias));
+    for i in 0..edges {
+        text.push_str(&format!("d{i} = \"d{}\"\n", i + 1));
+    }
+    text.push_str(&format!("d{edges} = \"reduce-me\"\n"));
+    text
+}
+
+/// A reload onto a file with nine nested alias edges is refused and the
+/// previous routes keep serving; the same file one edge shorter reloads.
+#[tokio::test]
+async fn a_reload_nested_past_the_alias_limit_is_refused_and_the_old_routes_serve() {
+    // Arrange: `d0` serves through eight edges, and the watch is delivering.
+    let up = reduction_upstream_ok(Duration::ZERO).await;
+    let (base_url, dir) =
+        spawn_server_with_config_text(&nested_alias_config(&up.uri(), 7, "at-boot")).await;
+    let config_path = dir.path().join("config.toml");
+    let armed = nested_alias_config(&up.uri(), 7, "watch-armed");
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            armed.as_bytes(),
+            "watch-armed",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "eight edges must reload"
+    );
+    let client = reqwest::Client::new();
+
+    // Act
+    hold_rejected_candidate(
+        &base_url,
+        &config_path,
+        nested_alias_config(&up.uri(), 8, "after-refusal").as_bytes(),
+        Some("after-refusal"),
+        Some("watch-armed"),
+        REJECT_HOLD_WINDOW,
+    )
+    .await;
+
+    // Assert
+    let status = post_reduction_probe(&client, &base_url, "d0").await;
+    assert!(status.is_success(), "the previous route serves: {status}");
+    assert_eq!(mock_hits(&up).await, 1, "the request reached the upstream");
+    let accepted = nested_alias_config(&up.uri(), 7, "after-refusal");
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            accepted.as_bytes(),
+            "after-refusal",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "the same file one edge shorter must reload"
+    );
+}

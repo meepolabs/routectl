@@ -163,9 +163,8 @@ const LIST_VALUED_HEADERS: &[&str] = &["anthropic-beta"];
 
 /// Maximum nesting depth for alias expansion: a chain may cross at most
 /// 8 alias edges. Startup validation (`factory::validate_alias_chain_targets`)
-/// refuses cycles but not depth, so an accepted acyclic chain of more than
-/// 8 edges reaches this bound at runtime, as does a cycle in a config that
-/// skipped validation. Dispatch and `alias_steps` fail the whole chain
+/// refuses deeper chains and cycles, so only a config that skipped
+/// validation reaches this bound at runtime. Dispatch and `alias_steps` fail the whole chain
 /// with `Error::Config`; the activation inventory skips only the branch
 /// past the bound and keeps walking its siblings.
 pub const ALIAS_MAX_RECURSION_DEPTH: usize = crate::alias_walk::ALIAS_DEPTH_BOUND;

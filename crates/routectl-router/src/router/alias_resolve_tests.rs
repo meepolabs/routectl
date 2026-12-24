@@ -287,7 +287,7 @@ fn alias_steps_past_the_depth_bound_reports_the_documented_config_error() {
 }
 
 #[test]
-fn alias_steps_depth_bound_matches_the_router_at_every_length() {
+fn the_depth_bound_agrees_across_steps_router_and_validator_at_every_length() {
     for hops in 1..=ALIAS_MAX_RECURSION_DEPTH + 3 {
         // Arrange
         let config = linear_chain_config(hops);
@@ -296,9 +296,11 @@ fn alias_steps_depth_bound_matches_the_router_at_every_length() {
         // Act
         let steps = alias_steps(&config, &config.aliases["a0"]);
         let dispatch = router.resolve_v6_alias("a0");
+        let validated = crate::validate_alias_chain_targets(&config);
 
         // Assert
         assert_eq!(steps.is_ok(), dispatch.is_ok(), "hops = {hops}");
+        assert_eq!(validated.is_ok(), dispatch.is_ok(), "hops = {hops}");
         if let Ok(steps) = steps {
             assert_eq!(steps[0].models, ["model"], "hops = {hops}");
         }
@@ -567,7 +569,7 @@ fn past_the_depth_bound_dispatch_fails_the_chain_while_activation_keeps_the_sibl
 }
 
 #[test]
-fn the_validator_refuses_the_invalid_parity_rows_and_accepts_the_deep_ones() {
+fn the_validator_accepts_only_the_parity_row_dispatch_can_expand_in_full() {
     // Arrange
     let rows: [(&str, Config, bool); 6] = [
         ("cycle", cycle_config(), false),
@@ -575,7 +577,7 @@ fn the_validator_refuses_the_invalid_parity_rows_and_accepts_the_deep_ones() {
         ("unknown-only", unknown_only_config(), false),
         ("empty chain", empty_chain_config(), false),
         ("eight-edge", deep_branch_config(8), true),
-        ("nine-edge", deep_branch_config(9), true),
+        ("nine-edge", deep_branch_config(9), false),
     ];
 
     for (case, config, accepted) in rows {

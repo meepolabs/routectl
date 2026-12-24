@@ -262,6 +262,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   before. Pointing a name at another endpoint of the same kind, or changing its `cloud`, can still change past
   estimates, because the usage database records neither. See
   [Model prices](docs/CONFIGURATION.md#model-prices-modelsxpricing).
+- **Breaking: a config whose aliases nest more than 8 deep is refused.** Startup, `routectl config check` and a
+  config reload now refuse it with an error that names the deepest alias, the limit and the path. Such a config
+  used to load, and then every request that reached the deep path failed with a `config_error`. Only steps from
+  one alias to another count, not models or the number of fallbacks. Run `routectl config check` before you
+  update, because the daemon does not start with such a config, even if no request uses that alias. A refused
+  reload keeps the previous config serving. To fix it, point one alias on the named path at a later one. See
+  [Model routing](docs/CONFIGURATION.md#model-routing-aliases).
 
 ### Fixed
 

@@ -1428,10 +1428,74 @@ fn cfg_reserved_class_override() -> Config {
     toml::from_str("[retry.classes]\nfeature-unsupported = 1\n").expect("fixture must parse")
 }
 
+/// `[aliases]` text for `d0 -> d1 -> ... -> d{edges} -> {model}`: `edges`
+/// alias edges below `d0`.
+fn nested_aliases(edges: usize, model: &str) -> String {
+    let mut text = String::from("[aliases]\n");
+    for i in 0..edges {
+        text.push_str(&format!("d{i} = \"d{}\"\n", i + 1));
+    }
+    text.push_str(&format!("d{edges} = \"{model}\"\n"));
+    text
+}
+
+/// One alias edge over the nesting limit (`validate_alias_chain_targets`),
+/// with every target known.
+fn cfg_alias_nested_too_deep() -> Config {
+    toml::from_str(&format!(
+        "[providers.p]\nformat = \"openai-chat\"\nbase_url = \"http://127.0.0.1:1\"\n\
+         credential = \"env://ROUTECTL_TEST_KEY\"\nauth = \"bearer\"\n\
+         [models.m]\nprovider = \"p\"\nupstream = \"u\"\n{}",
+        nested_aliases(9, "m")
+    ))
+    .expect("fixture must parse")
+}
+
+/// `config check` through the real binary accepts eight nested alias edges
+/// and refuses nine, naming the alias, its line and the limit.
+#[test]
+fn config_check_refuses_nine_nested_alias_edges_and_accepts_eight() {
+    let run = |edges: usize| {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_path = tmp.path().join("config.toml");
+        let key_ref = routectl_testkit::secret_file_ref("test-key");
+        std::fs::write(
+            &config_path,
+            format!(
+                "version = {CURRENT}\n\
+                 [providers.p]\nformat = \"openai-chat\"\n\
+                 base_url = \"http://127.0.0.1:1\"\ncredential = \"{key_ref}\"\n\
+                 auth = \"bearer\"\n\
+                 [models.m]\nprovider = \"p\"\nupstream = \"u\"\n{}",
+                nested_aliases(edges, "m")
+            ),
+        )
+        .unwrap();
+        run_routectl_with_xdg(
+            tmp.path(),
+            &["--config", config_path.to_str().unwrap(), "config", "check"],
+        )
+    };
+
+    let (accepted, stdout, stderr) = run(8);
+    assert_eq!(accepted, 0, "stdout: {stdout}\nstderr: {stderr}");
+
+    let (refused, stdout, stderr) = run(9);
+    let output = format!("{stdout}\n{stderr}");
+    assert_ne!(refused, 0, "{output}");
+    assert!(
+        output.contains(
+            "(line 11): config: alias `d0`: nested 9 aliases deep, over the limit of 8: d0 -> d1"
+        ),
+        "{output}"
+    );
+}
+
 fn bad_config_fixtures() -> Vec<(&'static str, Config)> {
     vec![
         ("unknown-alias-target", cfg_unknown_alias_target()),
         ("reserved-class-override", cfg_reserved_class_override()),
+        ("alias-nested-too-deep", cfg_alias_nested_too_deep()),
     ]
 }
 
