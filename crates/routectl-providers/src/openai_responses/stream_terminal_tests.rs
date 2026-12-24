@@ -170,20 +170,31 @@ async fn completed_stream_ends_without_error() {
 }
 
 #[tokio::test]
-async fn incomplete_stream_ends_without_error_as_length() {
-    let items = drain(sse(&[
-        created(),
-        item_added(),
-        text_delta(),
-        terminal("response.incomplete", "incomplete"),
-    ]))
-    .await;
+async fn incomplete_stream_ends_without_error_and_reports_why_it_stopped() {
+    // (upstream reason, finish reason the client gets)
+    let rows = [
+        ("max_output_tokens", "length"),
+        ("content_filter", "content_filter"),
+    ];
+    for (reason, finish) in rows {
+        // Arrange
+        let mut incomplete = terminal("response.incomplete", "incomplete");
+        incomplete["response"]["incomplete_details"]["reason"] = json!(reason);
 
-    assert!(
-        errors(&items).is_empty(),
-        "incomplete is success-with-cutoff: {items:?}"
-    );
-    assert_eq!(final_finish_reason(&items).as_deref(), Some("length"));
+        // Act
+        let items = drain(sse(&[created(), item_added(), text_delta(), incomplete])).await;
+
+        // Assert
+        assert!(
+            errors(&items).is_empty(),
+            "{reason}: incomplete is success-with-cutoff: {items:?}"
+        );
+        assert_eq!(
+            final_finish_reason(&items).as_deref(),
+            Some(finish),
+            "{reason}"
+        );
+    }
 }
 
 #[tokio::test]

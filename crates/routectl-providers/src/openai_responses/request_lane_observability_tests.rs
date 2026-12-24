@@ -159,6 +159,55 @@ fn sse_reasoning_round_trips_through_canonical_to_replay_request() {
     assert_eq!(reasoning["encrypted_content"], "sig_xyz");
 }
 
+#[test]
+fn several_signed_reasoning_items_of_one_turn_replay_in_order_on_every_lane() {
+    for cfg in [cfg(), cfg_api_key(), cfg_bedrock_mantle()] {
+        // Arrange: two items this lane issued, a foreign one between them.
+        let lane_tag = crate::openai_responses::lane_format_tag(cfg.auth_kind);
+        let detail = |id: &str, format: &str, kind, payload| ReasoningDetail {
+            id: Some(id.into()),
+            ..responses_detail(kind, format, payload)
+        };
+        let summary = |id, text| {
+            let payload = json!({"text": text});
+            detail(id, lane_tag, ReasoningDetailKind::Summary, payload)
+        };
+        let signature = |id, format, sig| {
+            let payload = json!({"encrypted_content": sig});
+            detail(id, format, ReasoningDetailKind::Encrypted, payload)
+        };
+        let mut assistant = assistant_text("answer");
+        assistant.reasoning_details = vec![
+            summary("rs_1", "step one"),
+            signature("rs_1", lane_tag, "sig-one"),
+            signature("rs_foreign", "anthropic-claude-v1", "sig-foreign"),
+            summary("rs_2", "step two"),
+            signature("rs_2", lane_tag, "sig-two"),
+        ];
+        let req = req_with(vec![user_text("ping"), assistant]);
+
+        // Act
+        let v = translate_to_json(&cfg, &req);
+
+        // Assert
+        assert_eq!(
+            v["input"].as_array().expect("input array")[1..],
+            [
+                json!({"type": "reasoning", "id": "rs_1",
+                       "summary": [{"type": "summary_text", "text": "step one"}],
+                       "encrypted_content": "sig-one"}),
+                json!({"type": "reasoning", "id": "rs_2",
+                       "summary": [{"type": "summary_text", "text": "step two"}],
+                       "encrypted_content": "sig-two"}),
+                json!({"type": "message", "role": "assistant",
+                       "content": [{"type": "output_text", "text": "answer"}]}),
+            ],
+            "{:?}",
+            cfg.auth_kind
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // v0.8 max_tokens contract: forward what the caller sent, inject nothing
 // ---------------------------------------------------------------------------

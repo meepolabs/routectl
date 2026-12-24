@@ -154,6 +154,29 @@ fn assistant_text_message_translates_to_output_text() {
 }
 
 #[test]
+fn every_non_empty_text_part_of_an_assistant_turn_ships_in_order() {
+    for cfg in [cfg(), cfg_api_key(), cfg_bedrock_mantle()] {
+        // Arrange
+        let parts = vec![text_part("first"), text_part(""), text_part("second")];
+        let req = req_with(vec![user_text("ping"), assistant_parts(parts)]);
+
+        // Act
+        let v = translate_to_json(&cfg, &req);
+
+        // Assert
+        assert_eq!(
+            v["input"][1]["content"],
+            json!([
+                {"type": "output_text", "text": "first"},
+                {"type": "output_text", "text": "second"}
+            ]),
+            "{:?}",
+            cfg.auth_kind
+        );
+    }
+}
+
+#[test]
 fn assistant_thinking_with_unknown_format_emits_no_reasoning_item() {
     // Arrange: assistant turn with a Thinking block carrying a signature.
     // ContentPart::Thinking has no format field, so the egress cannot

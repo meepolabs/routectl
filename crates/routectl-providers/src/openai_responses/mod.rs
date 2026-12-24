@@ -857,6 +857,10 @@ mod reasoning_continuity_tests;
 mod stream_terminal_tests;
 
 #[cfg(test)]
+#[path = "whole_reply_tests.rs"]
+mod whole_reply_tests;
+
+#[cfg(test)]
 #[path = "wire_tap_tests.rs"]
 mod wire_tap_tests;
 

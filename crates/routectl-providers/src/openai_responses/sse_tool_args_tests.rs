@@ -738,6 +738,67 @@ fn only_a_call_to_a_filterable_tool_is_held_back_on_the_codex_lane() {
     assert_eq!(tool_deltas(&now_delta).len(), 1);
 }
 
+#[test]
+fn interleaved_deltas_of_two_open_calls_each_reach_their_own_call() {
+    const FIRST: &str = r#"{"file_path":"/w/first.txt","pages":"1-2","offset":10}"#;
+    const SECOND: &str = r#"{"file_path":"/w/second.txt","pages":"3-4","offset":20}"#;
+    // (row, lane, the called tool's schema, chunks expected)
+    let rows = [
+        ("api-key lane", AuthKind::ApiKey, reader_schema(), 6),
+        ("mantle lane", AuthKind::BedrockMantle, reader_schema(), 6),
+        (
+            "codex lane, nothing to filter",
+            AuthKind::ChatgptOauth,
+            json!({"type": "object"}),
+            6,
+        ),
+        (
+            "codex lane, calls held back",
+            AuthKind::ChatgptOauth,
+            reader_schema(),
+            2,
+        ),
+    ];
+    for (row, auth_kind, schema, chunk_count) in rows {
+        // Arrange
+        let mut state = lane_state(auth_kind, &[reader_tool(schema)], None);
+        let mut events = vec![
+            function_call_added(0, "call_a", READER),
+            function_call_added(1, "call_b", READER),
+        ];
+        for (first, second) in args_deltas(0, FIRST)
+            .into_iter()
+            .zip(args_deltas(1, SECOND))
+        {
+            events.push(first);
+            events.push(second);
+        }
+        events.extend([
+            function_call_item_done(0, "call_a", READER, FIRST),
+            function_call_item_done(1, "call_b", READER, SECOND),
+            completed(),
+        ]);
+
+        // Act
+        let deltas = tool_deltas(&drive(&mut state, events));
+
+        // Assert
+        let mut joined = std::collections::BTreeMap::<(u64, &str), String>::new();
+        for (index, id, _, args) in &deltas {
+            joined.entry((*index, id)).or_default().push_str(args);
+        }
+        assert_eq!(
+            joined.into_iter().collect::<Vec<_>>(),
+            vec![
+                ((0, "call_a"), FIRST.to_string()),
+                ((1, "call_b"), SECOND.to_string()),
+            ],
+            "{row}"
+        );
+        assert_eq!(deltas.len(), chunk_count, "{row}");
+    }
+}
+
 /// A terminal event whose body carries `output`, under `status`.
 fn terminal_with(kind: &str, status: &str, output: Vec<Value>) -> Value {
     json!({

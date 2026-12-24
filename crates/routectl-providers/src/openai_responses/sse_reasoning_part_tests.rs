@@ -166,3 +166,44 @@ fn a_second_reasoning_item_takes_fresh_part_indices() {
         ])
     );
 }
+
+#[test]
+fn a_reasoning_item_emits_one_signature_whichever_item_event_carries_it() {
+    // (row, signature on item.done, signature expected); item.added always
+    // carries one.
+    let rows = [
+        ("only on item.added", None, "sig-added"),
+        ("item.done wins", Some("sig-done"), "sig-done"),
+    ];
+    for auth_kind in [
+        AuthKind::ApiKey,
+        AuthKind::ChatgptOauth,
+        AuthKind::BedrockMantle,
+    ] {
+        for (name, on_done, expected) in rows {
+            // Arrange
+            let mut events = reasoning_stream(&[row(SUMMARY, 0, "a")]);
+            events[0]["item"]["encrypted_content"] = json!("sig-added");
+            let done = events.last_mut().expect("item.done");
+            done["item"]["encrypted_content"] = json!(on_done);
+            let mut state = state(auth_kind);
+
+            // Act
+            let signatures: Vec<(Option<String>, Value)> = events
+                .into_iter()
+                .flat_map(|event| drive(&mut state, event))
+                .flat_map(|chunk| chunk.choices)
+                .flat_map(|choice| choice.delta.reasoning_details)
+                .filter(|d| matches!(d.kind, ReasoningDetailKind::Encrypted))
+                .map(|d| (d.id, d.payload["encrypted_content"].clone()))
+                .collect();
+
+            // Assert
+            assert_eq!(
+                signatures,
+                vec![(Some("rs_1".to_owned()), json!(expected))],
+                "{auth_kind:?}: {name}"
+            );
+        }
+    }
+}
