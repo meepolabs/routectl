@@ -20,6 +20,8 @@
 //! the end of the stream), or one past the held caps, is withheld: its
 //! members are declared removed and the stream counts once.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value};
 
 use routectl_core::wire_check::{EditKind, EditSite, WirePath};
@@ -57,7 +59,7 @@ const MAX_TRACKED_ITEMS: usize = 4096;
 
 /// The identity an output item is emitted under: its `type`, with the
 /// `call_id` of a function call or the `id` of any other item.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct ItemKey {
     kind: String,
     id: String,
@@ -89,10 +91,9 @@ struct UpstreamItem {
     item_id: Option<String>,
 }
 
-/// An item this render opened, with where and under what id.
+/// Where and under what id this render opened an item.
 #[derive(Debug)]
 struct OpenedItem {
-    key: ItemKey,
     output_index: u64,
     item_id: Option<String>,
 }
@@ -118,8 +119,9 @@ enum Held {
 /// Per-stream carriage state.
 #[derive(Debug, Default)]
 pub(super) struct CarriedState {
-    upstream: std::collections::BTreeMap<u32, UpstreamItem>,
-    opened: Vec<OpenedItem>,
+    upstream: BTreeMap<u32, UpstreamItem>,
+    /// Each item this render opened, as it first opened it.
+    opened: BTreeMap<ItemKey, OpenedItem>,
     held: Vec<Held>,
     held_bytes: usize,
     withheld_counted: bool,
@@ -228,7 +230,7 @@ fn replay_unknown_event(
     match placement(&state.carried, body) {
         Placement::Stream => super::stream::push_event(state, events, event_type, event.clone()),
         Placement::Item(key) => {
-            if state.carried.opened.iter().any(|item| item.key == key) {
+            if state.carried.opened.contains_key(&key) {
                 emit_for_item(event_type, body.clone(), &key, state, events, edits);
             } else {
                 let held = Held::Event {
@@ -279,7 +281,7 @@ fn emit_for_item(
     events: &mut Vec<SseEvent>,
     edits: &mut ResponseEdits,
 ) {
-    let Some(opened) = state.carried.opened.iter().find(|item| &item.key == key) else {
+    let Some(opened) = state.carried.opened.get(key) else {
         return;
     };
     if body.contains_key(ITEM_ID) {
@@ -295,16 +297,17 @@ fn emit_for_item(
     super::stream::push_event(state, events, event_type, Value::Object(body));
 }
 
-/// Record that this render opens `item` at `output_index`. Called before
-/// the item's own `output_item.added` goes out, so members carried for that
-/// event find it.
+/// Record that this render opens `item` at `output_index`, unless it opened
+/// it before. Called before the item's own `output_item.added` goes out, so
+/// members carried for that event find it.
 pub(super) fn note_opened(item: &Value, output_index: u64, carried: &mut CarriedState) {
-    let item_id = item.get("id").and_then(Value::as_str).map(str::to_owned);
-    carried.opened.push(OpenedItem {
-        key: ItemKey::of(item),
-        output_index,
-        item_id,
-    });
+    carried
+        .opened
+        .entry(ItemKey::of(item))
+        .or_insert_with(|| OpenedItem {
+            output_index,
+            item_id: item.get("id").and_then(Value::as_str).map(str::to_owned),
+        });
 }
 
 /// Emit every event held for `item`, which this render just opened. Called
@@ -376,11 +379,7 @@ fn same_target(carried: &CarriedState, key: Option<&ItemKey>, output_index: Opti
 }
 
 fn opened_index(carried: &CarriedState, key: &ItemKey) -> Option<u64> {
-    carried
-        .opened
-        .iter()
-        .find(|item| &item.key == key)
-        .map(|item| item.output_index)
+    carried.opened.get(key).map(|item| item.output_index)
 }
 
 /// Withhold everything still held when the stream ends: its item was never

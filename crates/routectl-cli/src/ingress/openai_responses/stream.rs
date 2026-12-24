@@ -587,7 +587,7 @@ fn emit_reasoning_detail(
     // Every detail rides into the completed body via the accumulator
     // (the non-stream renderer filters to the Responses format when
     // building it).
-    state.reasoning_accumulator.push(d.clone());
+    accumulate_reasoning(&mut state.reasoning_accumulator, d);
 
     // Only Responses-family reasoning participates in the streamed
     // lifecycle. A foreign-format detail (normal when the turn went to a
@@ -630,6 +630,27 @@ fn emit_reasoning_detail(
         ("delta", json!(text)),
     );
     push_event(state, events, event_name, data);
+}
+
+/// Add `d` to the accumulated `details`. Responses-family text that
+/// continues the last part of its item joins that part's detail, as the item
+/// render joins them, so an item's id is kept once per part and not once per
+/// delta. Any other detail renders no item here and may have an id of its
+/// own per delta, so none is searched for.
+fn accumulate_reasoning(details: &mut Vec<ReasoningDetail>, d: &ReasoningDetail) {
+    let part = ReasoningPartKey::of(d);
+    if is_responses_family(d.format.as_deref())
+        && part.is_some()
+        && let Some(text) = d.payload.get("text").and_then(Value::as_str)
+        && let Some(last) = details.iter_mut().rev().find(|last| last.id == d.id)
+        && ReasoningPartKey::of(last) == part
+        && last.format == d.format
+        && let Some(Value::String(held)) = last.payload.get_mut("text")
+    {
+        held.push_str(text);
+        return;
+    }
+    details.push(d.clone());
 }
 
 /// Route a Claude reasoning detail: hold or stream the item a signed

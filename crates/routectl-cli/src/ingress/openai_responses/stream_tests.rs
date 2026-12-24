@@ -3076,3 +3076,64 @@ fn a_stream_error_before_any_text_streams_the_held_claude_thinking_before_failin
         .collect();
     assert_eq!(sequence(&events), expected);
 }
+
+/// The completed body gives each reasoning item its own text, and joins only
+/// what continues one part of it.
+#[test]
+fn completed_reasoning_joins_only_deltas_of_one_item_and_part() {
+    let text = |id: &str, text: &str| part_chunk(ReasoningDetailKind::Summary, id, text, 0);
+    let signature = |signature: &str| {
+        let payload = json!({"encrypted_content": signature});
+        reasoning_chunk(ReasoningDetailKind::Encrypted, "rs_a", payload)
+    };
+    let foreign =
+        foreign_reasoning_chunk(ReasoningDetailKind::Summary, "rs_a", json!({"text": "x"}));
+    let summary = |texts: &[&str]| -> Vec<Value> {
+        texts
+            .iter()
+            .map(|text| json!({"type": "summary_text", "text": text}))
+            .collect()
+    };
+    let rows = [
+        (
+            "two items whose deltas alternate",
+            vec![text("rs_a", "1"), text("rs_b", "2"), text("rs_a", "3")],
+            json!([
+                {"type": "reasoning", "id": "rs_a", "summary": summary(&["13"])},
+                {"type": "reasoning", "id": "rs_b", "summary": summary(&["2"])},
+            ]),
+        ),
+        (
+            "a second signature ends the part, the first does not",
+            vec![
+                text("rs_a", "1"),
+                signature("s1"),
+                text("rs_a", "2"),
+                signature("s2"),
+                text("rs_a", "3"),
+            ],
+            json!([{"type": "reasoning", "id": "rs_a", "summary": summary(&["12", "3"]),
+                    "content": [{"type": "reasoning_encrypted", "encrypted_content": "s2"}],
+                    "encrypted_content": "s1"}]),
+        ),
+        (
+            "text of another format under the same id",
+            vec![text("rs_a", "1"), foreign, text("rs_a", "2")],
+            json!([{"type": "reasoning", "id": "rs_a", "summary": summary(&["12"])}]),
+        ),
+    ];
+    for (row, chunks, expected) in rows {
+        // Arrange
+        let mut state = fresh();
+
+        // Act
+        for chunk in chunks {
+            render(&mut state, chunk);
+        }
+        let events = render_eos_internal(&mut state);
+
+        // Assert
+        let completed = data_of(&events, "response.completed");
+        assert_eq!(completed["response"]["output"], expected, "{row}");
+    }
+}
