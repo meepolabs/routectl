@@ -925,6 +925,9 @@ license.
   shape, its unmodeled members reach only the openai-compat wire (declared
   and counted once elsewhere, any provenance), and the chat->compat lane
   leaves no undeclared tools difference
+- `src/anthropic_reply_order_tests.rs` -- a Messages reply's thinking blocks and
+  tool calls keep their order, whole and streamed, on anthropic-api and Bedrock
+  Invoke; a streamed stop sequence is reported only when it ended the turn
 - `src/aws_region.rs` -- crate-private canonical AWS region parser behind
   every region-derived endpoint builder and signer; exports only
   `validate_aws_region` / `InvalidAwsRegion` for the router's config-load check
@@ -1250,6 +1253,9 @@ license.
 - `src/openai_compat/request_drop_level_tests.rs` -- `include!`d into
   `request.rs`'s `tests` module: log-level pin for the Anthropic-only
   field drops (cache_control, anthropic_beta, metadata)
+- `src/openai_compat/reply_fidelity_tests.rs` -- a Chat upstream's parallel calls
+  and reasoning arrive in order, whole and streamed; streamed usage and finish
+  reason arrive once each, and an in-band error ends the stream
 - `src/openai_compat/response.rs` -- response normalization; lifts
   `reasoning_content` into `reasoning_details`, lifts usage detail counts
   (`lift_usage_extras`, the detail objects stay on `Usage.extras`), strips
@@ -1554,6 +1560,9 @@ license.
   `mod.rs`: a `response.failed` / `response.cancelled` event becomes an
   upstream error on the stream state machine, the draining `complete()` and
   `stream()`; the context-window case is the 400, every other stays status 0
+- `src/openai_responses/whole_reply_tests.rs` -- `complete()` keeps the text and
+  the call order on every auth lane, whether the terminal body or only the item
+  done events carry the items
 - `src/openai_responses/sse.rs` -- Responses SSE state machine keyed on
   `output_index` (Text/Reasoning/ToolUse blocks); carries the lane on
   `ResponsesStreamState::new` so streamed reasoning details bear the same
@@ -1907,7 +1916,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `tests/contract_egress_bedrock_invoke.rs` -- canonical -> Bedrock-Invoke
   (Anthropic-shape) body snapshots
 - `tests/contract_egress_bedrock_converse.rs` -- canonical -> Bedrock-Converse
-  vendor-neutral body snapshots
+  vendor-neutral body snapshots, plus the order and values of tool results,
+  cache points, reasoning and calls in requests and whole replies
 - `tests/mid_conversation_tool_changes.rs` -- one request (top-level system
   plus a `tool_addition` system turn) through the anthropic-api, Bedrock
   Invoke, openai-compat, Responses and Gemini egresses, pinning
@@ -4251,6 +4261,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   an effort-only request, the effort surface's wire pointers, and the chain
   through learned levels (two hops, a lapsed hop, two verdicts naming each
   other, one declaration at the effort pointer)
+- `src/router/field_repair_chain_later_attempt_tests.rs` -- `include!`d fragment
+  of `field_repair_chain_tests.rs`: the whole body a second repair, a
+  same-target retry and a fallback to another format each send
 - `src/router/field_repair_parser_tests.rs` -- `include!`d fragment of
   `field_repair_tests.rs`: the `parser_unlocalized` / `field_named_no_row`
   counters and their class gate
@@ -7323,6 +7336,18 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   serves an over-cap request, and an anthropic-api refusal and a Bedrock
   Invoke top-level-marker lowering refusal each count once on their lane
   before the next target answers 200
+- `src/handlers/later_attempt_e2e_tests.rs` -- through `ingress_handle`: the body
+  the next pool seat gets, the whole reply after a fallback, and the error a
+  client reads when every target failed
+- `src/handlers/parallel_call_history_e2e_tests.rs` -- parallel tool calls and
+  their results from each client dialect reach Messages, Chat and Responses
+  upstreams in order; signed and redacted thinking returns to the Messages API
+- `src/handlers/reply_content_e2e_tests.rs` -- the text, reasoning and parallel
+  calls clients receive from Chat, Messages and Converse upstreams, and a
+  Responses client's ending when the upstream is cut
+- `src/handlers/reply_lane_content_e2e_tests.rs` -- the reply shapes only some
+  upstream dialects have, as clients receive them: several signed thinking
+  blocks, stop sequences, interleaved items, incomplete and in-band error endings
 - `src/handlers/ingress_wire.rs` -- `capture_ingress_wire`: right after parse,
   attaches the posted body (refcount), its dialect (from `provenance`) and the
   client version (stable Claude CLI version, else the first safe
