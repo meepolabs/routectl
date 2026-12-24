@@ -10,7 +10,9 @@
 //!
 //! Every change an answer makes runs under [`Router::under_current_login`],
 //! and every forget holds the same account lock after the change it follows,
-//! so an answer from a replaced login never outlives the forget.
+//! so an answer from a replaced login never outlives the forget. The exception
+//! is a credentials reload whose rebuild fails: the login's generation does not
+//! advance then, and a late answer about the old login can still teach.
 
 use std::collections::{BTreeSet, HashSet};
 use std::time::Instant;

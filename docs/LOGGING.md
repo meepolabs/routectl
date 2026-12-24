@@ -2362,15 +2362,17 @@ INFO routectl_router::learned_capability event=clear
 
 Emitted once per learned model restriction (`capability_key=model_access`,
 see CONFIGURATION.md, "A model one Codex account may not use") that ends
-before its expiry other than by a purge. Learning one emits the ordinary
-`learn` event. No account id, login label or upstream text appears.
+before its expiry because the account served the model or its login or
+provider entry changed. A purge logs `purge`, an entry that was removed or
+renamed `owner_sweep`, and an eviction `evict` instead. Learning one emits
+the ordinary `learn` event. No account id, login label or upstream text appears.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `event` | string | Always `model_access_clear`. |
 | `state_key` | string | The learned lane (`provider_entry#upstream`). |
 | `capability_key` | string | Always `model_access`. |
-| `reason` | string | `served`: the account served the model. `login_changed`: a reload found a new login behind the entry, or a changed provider entry. |
+| `reason` | string | `served`: the account served the model. `login_changed`: a reload found a new login behind the entry, or a change to an entry that is still configured. |
 
 ### `purge` (INFO)
 

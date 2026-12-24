@@ -110,7 +110,7 @@ failure.
 | The provider answers with a rate limit (status 429), a server error or an overload (500, 502, 503, 529). | Tries the same entry again a limited number of times (see below), then moves on. |
 | No answer comes back: the connection fails, or the attempt runs out of time. | The same. |
 | The provider refuses the credential (401, 403). | Moves on. After a 401 it first tries the entry once more. |
-| The provider refuses the request (400, 404, 408, 409, 413, 422). | Moves on. After a 400 or 422 it also skips every later entry at the same provider address; see the note below. |
+| The provider refuses the request (400, 404, 408, 409, 413, 422). | Moves on. After a 400 or 422 it also skips every later entry at the same provider address, with the exceptions in the note below. |
 | A streamed reply fails before its first content. | Moves on. |
 | The entry is a subscription account with no usable login. | Skips the entry without calling the provider. |
 | The entry is being rested after repeated failures (see "Resting" below). | Skips the entry without calling the provider. |
@@ -120,17 +120,21 @@ failure.
 - **When every entry fails**, the harness gets the error that says the most about the request, not
   simply the last one. A context window exceeded ranks highest, then a refused request (400 or a content
   policy refusal), then every other error (an unsupported feature, a rejected credential, a rate limit, an
-  outage, a timeout). Between errors of the same rank, the later one wins, so a chain that only hit
-  outages returns the last entry's error. A local refusal (an entry that was skipped without being called)
-  is returned only when no entry answered; the log names it. The log keeps a line for every entry tried; see the
+  outage, a timeout). One refused request ranks below all of these: Codex's answer that a model is not
+  supported for the ChatGPT account that asked. Between errors of the same rank, the later one wins, so a
+  chain that only hit outages returns the last entry's error. A local refusal (an entry that was skipped
+  without being called) is returned only when no entry answered; the log names it. The log keeps a line
+  for every entry tried; see the
   [configuration reference](CONFIGURATION.md#same-target-retry-counts-retryclasses).
 - **Put the second entry at a different provider.** A provider that answers 400 or 422 has judged the
-  request itself, so routectl skips the later entries at that provider address for this request. Two
+  request itself, so routectl skips the later entries at that provider address for this request. Three
   refusals it recognizes reach differently. A request too long for the model skips every later entry
   that sends the same upstream model id, at any provider and on any account, except an entry whose
   `[models]` entry declares a strictly larger `context_window` than the one that failed. A request that
   needs a feature the model lacks skips only that `[models]` entry; another entry sending the same
-  model id is still tried. Which refusals it recognizes is under "Same-target retry counts" in the
+  model id is still tried. Codex's answer that a model is not supported for the ChatGPT account that asked
+  skips only that entry; another account at the same address is still tried. Which refusals it recognizes
+  is under "Same-target retry counts" in the
   [configuration reference](CONFIGURATION.md#same-target-retry-counts-retryclasses).
 - **Running out of time is slow by default.** An attempt may take 30 minutes, and a streamed reply 5
   minutes until its first content, before routectl gives up on it. Both limits can be set per provider;

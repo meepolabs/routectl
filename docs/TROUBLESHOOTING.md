@@ -46,7 +46,8 @@ summary: PASS 14  WARN 1  FAIL 0
   [Needs attention] unavailable (not_running): the current-conditions list needs the running daemon at http://127.0.0.1:8787/status/attention
   ```
 
-  What `[Needs attention]` shows does not change the exit status.
+  A `[Model access]` block appears below it when Codex has refused a model for one of your ChatGPT accounts, or
+  when that list cannot be read. What either block shows does not change the exit status.
 
 The lines you are most likely to act on:
 

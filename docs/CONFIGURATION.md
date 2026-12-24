@@ -2358,6 +2358,10 @@ chain target it would hit the same way, for the rest of that request:
   fact about the model, not the endpoint that answered.
 - An Anthropic "prompt is too long" 400 is not recognized as either,
   so it keeps endpoint scope.
+- Codex's 400 that a model is not supported for the ChatGPT account that
+  asked excludes only the refused target: another account on the same
+  origin is still tried (see
+  [`model_access`](#a-model-one-codex-account-may-not-use-model_access)).
 - Any other native 400 or 422 excludes its endpoint (the provider's
   normalized origin): pool siblings and every other entry on that
   origin are skipped, and the walk reaches only another origin.
@@ -4303,8 +4307,8 @@ essential = []
 ```
 
 - **`enabled`** (bool, default true) -- the master switch. When off,
-  learned entries stay resident but inert: nothing is learned, refreshed or
-  cleared, and no stored verdict or limit is used before sending. A
+  learned entries stay resident but inert: no answer teaches, refreshes or
+  clears one, and no stored verdict or limit is used before sending. A
   request the upstream rejects for a field it can attribute is still repaired
   on the same target, within the usual per-request repair limit; the
   repair shows in the request log and usage row and is not remembered, so the
@@ -4362,9 +4366,9 @@ key `model_access`.
 - **When it ends** -- after `decay_hours`, when the next request tries the
   account in its usual place again; as soon as the account serves the model;
   when a reload finds a new login behind the entry or a changed provider
-  entry; or at a restart. It is kept in memory only, and nothing about it or
-  the account is written to the usage database, so after a restart it is
-  learned again from the next refusal.
+  entry; or at a restart. It is kept in memory only: no record of the
+  restriction, and no account id, is written to the usage database, so after
+  a restart it is learned again from the next refusal.
 - **What teaches nothing** -- any other answer, including a plain
   `model_not_found`; a client's own forwarded credential; an API key; and an
   entry whose `account_id_ref` names anything but its own login.
