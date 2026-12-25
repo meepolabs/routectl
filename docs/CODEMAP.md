@@ -6349,6 +6349,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `capability_writer_unavailable`. Both resolve to one OUTCOME here (a caller's
   action is identical: the row is not durable) while the counters keep the
   distinction capability-persistence health reads and an operator needs
+- `src/capability_address.rs` -- which address each provider entry's capability
+  rows were learned at: the per-entry `meta` record (digest and cutoff row id,
+  `read_address_records`, `AddressRecord::admits`), the `AddressBook` of changes
+  not stored yet, shared by handle and writer, and
+  `UsageHandle::{confirm_addresses, begin_addresses}`
 - `src/capability_batch.rs` -- the ACKNOWLEDGED atomic capability-event batch,
   the crate's batch non-best-effort write. `BatchCommit`
   (`Committed{rows}` / `Unavailable` / `ChannelFull` /

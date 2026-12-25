@@ -174,8 +174,8 @@ pub async fn run(config: &Config, lane: &str, capability: &str) -> i32 {
             }
             PURGE_SUPERSEDED_CODE => {
                 eprintln!(
-                    "       the entry changed while this ran, so nothing was removed -- the \
-                     daemon refused to delete a newer observation."
+                    "       the entry, or the address of its provider, changed while this ran, \
+                     so this purge removed nothing."
                 );
                 eprintln!("       check the current state, then run this again if still needed.");
             }

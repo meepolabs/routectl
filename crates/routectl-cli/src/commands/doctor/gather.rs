@@ -397,7 +397,11 @@ pub(super) fn gather_capability_matrix(
         FROZEN_OVERLAY_REVISION,
     ) {
         BoundaryOutcome::Replay(tombstone) => {
-            let reader = LedgerCapabilityReader::new(config.usage.db_path.clone(), tombstone);
+            let reader = LedgerCapabilityReader::new(
+                config.usage.db_path.clone(),
+                tombstone,
+                &config.providers,
+            );
             match reader.try_read_events() {
                 Ok(rows) => replay_matrix_slice(config, &reader, tombstone, rows, beta_seed),
                 Err(failure) => CapabilityMatrixSource::Unavailable(failure.as_str()),

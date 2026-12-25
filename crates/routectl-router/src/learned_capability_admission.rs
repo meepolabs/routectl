@@ -6,14 +6,16 @@
 //! Publishing a router with learning disabled closes that lifetime, so every
 //! stamp taken before the publication is refused from then on. Turning
 //! learning back on later opens nothing old: the replacement is published at
-//! the new lifetime, and only work it admits may teach.
+//! the new lifetime, and only work it admits may teach. A reload that gives a
+//! provider entry another address closes the lifetime as well: work admitted
+//! before it may describe the old address.
 //!
 //! Only TEACHING is gated: a new verdict, a refresh, a clear, a probe success
 //! or a same-capability backoff. Releasing a claim, an operator purge, owner
 //! sweeps, override expiry, boundary restatement and rebuild are not learning
 //! and keep their ungated or generation-only doors.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
 use super::{
@@ -23,7 +25,8 @@ use super::{
     RegistryKey,
 };
 use crate::field_verdict::FieldVerdictKey;
-use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier};
+use crate::state_key::StateKey;
+use routectl_core::capability::{EvidenceSource, FailurePhase, MODEL_ACCESS, SignalTier};
 
 /// Lifetimes start at one and only grow, so zero is never current.
 const CLOSED_LIFETIME: u64 = 0;
@@ -138,12 +141,20 @@ pub enum ProbeRefusal {
     NoNegative,
 }
 
-/// Refused: the stamp's learning lifetime was closed by a successful
-/// publication that disabled learning. Nothing was touched, no incarnation
-/// was reserved and no seed-clear marker moved, so the caller emits no event,
+/// Refused: the stamp's learning lifetime was closed, by a successful
+/// publication that disabled learning or by a provider address change. Nothing
+/// was touched, no incarnation was reserved and no seed-clear marker moved, so the caller emits no event,
 /// bumps no metric and changes no sidecar state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LearningClosed;
+
+/// What [`LearnedCapabilityRegistry::begin_addresses`] did.
+pub struct AddressChange {
+    /// The highest incarnation of anything learned at the earlier addresses.
+    pub superseded_through: u64,
+    /// `(state_key, feature_key, provider_kind)` of every dropped entry.
+    pub dropped: Vec<(String, String, String)>,
+}
 
 impl LearnedCapabilityRegistry {
     /// The current learning lifetime, read in the documented lock order.
@@ -187,6 +198,64 @@ impl LearnedCapabilityRegistry {
         self.note_acquired("learning_lifetime");
         *lifetime = lifetime.saturating_add(1);
         *lifetime
+    }
+
+    /// Begin a new address for each provider entry in `moved`: close the
+    /// learning lifetime, drop every fact and seed-clear marker of those
+    /// entries, and return the mark that separates the two addresses.
+    ///
+    /// One step under the `generation` and `entries` write guards, so every
+    /// mutation either landed before it, at or below the mark, or is refused or
+    /// stamped above it. The mark is kept per entry for a purge that settles
+    /// later. An entry a purge has leased is dropped too: its lease restores
+    /// nothing. A `model_access` restriction is left to the reload step that
+    /// forgets it and logs that.
+    pub(crate) fn begin_addresses(&self, moved: &BTreeSet<&str>) -> AddressChange {
+        let is_moved = |state_key: &str| {
+            StateKey::parse(state_key).is_some_and(|lane| moved.contains(lane.provider_entry()))
+        };
+        let _generation = self.generation.write();
+        self.note_acquired("generation");
+        {
+            let mut lifetime = self.learning_lifetime.write();
+            self.note_acquired("learning_lifetime");
+            *lifetime = lifetime.saturating_add(1);
+        }
+        let mut entries = self.entries.write();
+        self.note_acquired("entries");
+        let superseded_through = self.incarnation_high_water();
+        let dropped: Vec<_> = entries
+            .extract_if(.., |key, _| {
+                key.feature_key != MODEL_ACCESS && is_moved(&key.state_key)
+            })
+            .map(|(key, _)| (key.state_key, key.feature_key, key.provider_kind))
+            .collect();
+        self.seed_clears
+            .write()
+            .retain(|key| !is_moved(&key.state_key));
+        self.address_marks.write().extend(
+            moved
+                .iter()
+                .map(|name| ((*name).to_string(), superseded_through)),
+        );
+        AddressChange {
+            superseded_through,
+            dropped,
+        }
+    }
+
+    /// Whether `incarnation` of a fact on `state_key` belongs to an earlier
+    /// address of its provider entry. Called with `entries` held, so the answer
+    /// cannot change before the caller has acted on it.
+    pub(super) fn precedes_address(&self, state_key: &str, incarnation: u64) -> bool {
+        StateKey::parse(state_key)
+            .and_then(|lane| {
+                self.address_marks
+                    .read()
+                    .get(lane.provider_entry())
+                    .copied()
+            })
+            .is_some_and(|mark| incarnation <= mark)
     }
 
     /// [`Self::observe_in_generation`] under a learning admission.

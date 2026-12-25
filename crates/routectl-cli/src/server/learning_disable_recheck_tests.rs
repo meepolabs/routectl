@@ -134,16 +134,23 @@ impl Provider for HeldCounter {
     }
 }
 
+const BASE: &str = "https://api.anthropic.com";
+
 /// The whole config the reload reads: one anthropic entry `p1` serving
 /// `m-a`, the switch at `enabled`, and the ledger at `db_path`.
 fn config_text(enabled: bool, db_path: &Path) -> String {
+    config_text_at(BASE, enabled, db_path)
+}
+
+/// [`config_text`] with `p1` at `base_url`.
+fn config_text_at(base_url: &str, enabled: bool, db_path: &Path) -> String {
     format!(
         "version = {CURRENT_CONFIG_VERSION}\n\
          [server]\nhost = \"127.0.0.1\"\nport = 0\n\n\
          [usage]\ndb_path = \"{}\"\n\n\
          [capability]\nenabled = {enabled}\ndecay_hours = 1\n\n\
          [providers.p1]\nformat = \"anthropic-messages\"\n\
-         base_url = \"https://api.anthropic.com\"\ncredential = \"env://{KEY_ENV}\"\n\
+         base_url = \"{base_url}\"\ncredential = \"env://{KEY_ENV}\"\n\
          auth = \"x-api-key\"\n\n\
          [models.{MODEL}]\nprovider = \"p1\"\nupstream = \"{UPSTREAM}\"\n",
         db_path.display()
@@ -239,6 +246,8 @@ enum Around {
     DisableThenEnable,
     /// A reload that keeps learning on.
     EnabledReload,
+    /// A reload that keeps learning on and gives the entry another address.
+    AddressChange,
     /// Learning turns off after the writer took the clear's row and before
     /// the row is reported durable.
     AdmittedThenDisable,
@@ -268,10 +277,16 @@ async fn run(around: Around) -> Outcome {
     let _key = ScopedEnv::set(KEY_ENV, "test-key");
     let db_path = dir.path().join("usage.db");
     let cfg_path = dir.path().join("config.toml");
-    let write_config = |enabled: bool| {
-        std::fs::write(&cfg_path, config_text(enabled, &db_path)).expect("write config");
+    let write_config = |base_url: &str, enabled: bool| {
+        std::fs::write(&cfg_path, config_text_at(base_url, enabled, &db_path))
+            .expect("write config");
     };
-    write_config(true);
+    let reloaded_base = if around == Around::AddressChange {
+        "https://moved.example.test"
+    } else {
+        BASE
+    };
+    write_config(BASE, true);
     let config_on = parsed(true, &db_path);
     let catalog = i64::from(Router::new(Arc::clone(&config_on)).catalog_version());
     let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
@@ -322,10 +337,10 @@ async fn run(around: Around) -> Outcome {
     let steps: &[bool] = match around {
         Around::Disable | Around::AdmittedThenDisable => &[false],
         Around::DisableThenEnable => &[false, true],
-        Around::EnabledReload => &[true],
+        Around::EnabledReload | Around::AddressChange => &[true],
     };
     for &enabled in steps {
-        write_config(enabled);
+        write_config(reloaded_base, enabled);
         let published = Box::pin(handle_config_reload(
             Some(&cfg_path),
             &current,
@@ -360,7 +375,12 @@ async fn run(around: Around) -> Outcome {
     let appended = recheck_verdicts(&db_path)[1..].to_vec();
 
     let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
-    let restarted_router = router_with(&config_on, HeldCounter::holding(None));
+    let restart_config = if around == Around::AddressChange {
+        &current
+    } else {
+        &config_on
+    };
+    let restarted_router = router_with(restart_config, HeldCounter::holding(None));
     warm_off_runtime(&db_path, &restarted_router, &usage);
     let restarted = resident(&restarted_router).is_some();
     drop(restarted_router);
@@ -412,6 +432,24 @@ async fn a_recheck_accepted_across_an_enabled_reload_clears_live_and_after_resta
         Outcome {
             resident: false,
             appended: vec!["cleared".to_string()],
+            restarted: false,
+            jobs: (0, 0, 0, 0, 1),
+        },
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_recheck_accepted_after_an_address_change_writes_nothing_and_is_released() {
+    // Arrange + Act
+    let outcome = run(Around::AddressChange).await;
+
+    // Assert: the negative went with the old address, not with the re-check.
+    assert_eq!(
+        outcome,
+        Outcome {
+            resident: false,
+            appended: Vec::new(),
             restarted: false,
             jobs: (0, 0, 0, 0, 1),
         },

@@ -119,16 +119,19 @@ impl SettlingPurge {
                     SettlementOutcome::Purged
                 } else {
                     // Committed but nothing removed: the resident entry no
-                    // longer matched what the reservation captured. The ledger
-                    // has the clear, so this is not a durability failure -- it
-                    // is a superseded purge, and the caller is told so
-                    // distinctly.
+                    // longer matched what the reservation captured, or its
+                    // provider entry got another address, which removed it. Not
+                    // a durability failure: it is a superseded purge, and the
+                    // caller is told so distinctly.
                     SettlementOutcome::Superseded
                 }
             }
             Self::SeedLift(reserved) => {
-                router.finalize_seed_lift(reserved);
-                SettlementOutcome::SeedLifted
+                if router.finalize_seed_lift(reserved) {
+                    SettlementOutcome::SeedLifted
+                } else {
+                    SettlementOutcome::Superseded
+                }
             }
         }
     }
@@ -151,8 +154,9 @@ pub enum SettlementOutcome {
     /// and still acting, and the lease is released.
     Failed(BatchCommit),
     /// The clear committed but the resident entry no longer matched what the
-    /// reservation captured, so nothing was removed. Distinguished from
-    /// `Failed` because the ledger DID receive the clear.
+    /// reservation captured, or the provider entry got another address after the
+    /// reservation, so this purge changed nothing. Distinguished from `Failed`
+    /// because nothing is wrong with the ledger and nothing is left acting.
     Superseded,
 }
 
@@ -441,7 +445,9 @@ async fn settle_owned(
     receipt: BatchReceipt,
 ) -> SettlementOutcome {
     match receipt.await_outcome().await {
-        BatchCommit::Committed { .. } => reserved.finalize(router),
+        // A superseded clear settles like a committed one: the registry knows
+        // the address change that superseded it and changes nothing.
+        BatchCommit::Committed { .. } | BatchCommit::Superseded => reserved.finalize(router),
         failure => {
             reserved.abandon(router);
             SettlementOutcome::Failed(failure)

@@ -30,11 +30,18 @@
 //! events sit after a valid boundary:
 //!   * no ledger yet (`Cold`), or an unreadable / version-too-new ledger;
 //!   * a ledger with no tombstone at all.
+//!
+//! # Addresses
+//!
+//! The warm also tells the usage writer which address each provider entry has.
+//! The reader skips every row learned at another one, whether or not the writer
+//! has stored that yet or can.
 
 use std::path::Path;
 
 use routectl_router::{
-    CapabilityRebuildSummary, ReplayTombstone, Router, rebuild_capabilities_with_values,
+    CapabilityRebuildSummary, ReplayTombstone, Router, address_digests,
+    rebuild_capabilities_with_values,
 };
 use routectl_usage::{BatchCommit, CapabilityEvent, UsageHandle};
 
@@ -143,9 +150,14 @@ pub(crate) fn warm_capability_registry_from_ledger(
         WarmReport::without_replay(warm)
     };
 
+    // Before anything else is written: the first capability row of this process
+    // must not land before the address it belongs to.
+    let providers = &router.config.providers;
+    usage.confirm_addresses(address_digests(providers));
+
     match classify_boundary(db_path, catalog_version, overlay_revision) {
         BoundaryOutcome::Replay(tombstone) => {
-            let reader = LedgerCapabilityReader::new(db_path.to_path_buf(), tombstone);
+            let reader = LedgerCapabilityReader::new(db_path.to_path_buf(), tombstone, providers);
             let summary = router.rebuild_learned_from_ledger(&reader);
             let loaded_rows = reader.loaded_rows();
             emit_rebuild_log(&summary, loaded_rows);
@@ -242,7 +254,8 @@ fn restate_survivors_past_new_boundary(
     let catalog_version = router.catalog_version();
     let overlay_revision = router.overlay_revision();
     let boundary = ReplayTombstone::new(stale_rowid, catalog_version, overlay_revision);
-    let reader = LedgerCapabilityReader::new(db_path.to_path_buf(), boundary);
+    let reader =
+        LedgerCapabilityReader::new(db_path.to_path_buf(), boundary, &router.config.providers);
     let rows = match reader.try_read_events() {
         Ok(rows) => rows,
         Err(failure) => {

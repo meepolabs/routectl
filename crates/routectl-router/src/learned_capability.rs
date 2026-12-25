@@ -64,6 +64,7 @@ use crate::beta_capability::{BetaSeedScope, capability_key_is_beta};
 
 #[path = "learned_capability_admission.rs"]
 mod admission;
+pub use admission::AddressChange;
 #[path = "learned_capability_probe_clear.rs"]
 mod probe_clear;
 use crate::field_capability::learned_key_enters_field_namespace;
@@ -689,7 +690,8 @@ pub struct LearnedCapabilityRegistry {
     /// # Lock order (the ONE order every path uses)
     ///
     /// `generation` -> `learning_lifetime` -> `pending_generation` -> `entries`
-    /// -> `purge_leases` -> `seed_clears` -> `tuning`.
+    /// -> `purge_leases` -> `seed_clears` -> `tuning`. `address_marks` is a leaf
+    /// taken only with `entries` held.
     ///
     /// Every generation-validated operation acquires `generation` FIRST and holds
     /// it across the `entries` work, so validation and the operation it guards
@@ -705,10 +707,10 @@ pub struct LearnedCapabilityRegistry {
     /// two of these in reverse.
     ///
     /// `learning_lifetime` is read directly after `generation` by every stamped
-    /// teaching operation and written only by [`Self::close_learning_lifetime`],
-    /// which holds `generation` for WRITING first. That write excludes every
-    /// guarded operation, so a teaching operation is either finished before a
-    /// disable lands or refused after it, never half of each.
+    /// teaching operation and written only by [`Self::close_learning_lifetime`]
+    /// and [`Self::begin_addresses`], which hold `generation` for WRITING first.
+    /// That write excludes every guarded operation, so a teaching operation is
+    /// either finished before the close or refused after it, never half of each.
     ///
     /// [`Self::with_open_admission`] holds `generation` for reading across its
     /// lifetime check and its callback, so a lock its callback takes nests
@@ -722,9 +724,9 @@ pub struct LearnedCapabilityRegistry {
     ///
     /// Distinct from `generation`, which is a persistence boundary and admits a
     /// catalog-independent key from any value. This one advances only when a
-    /// router with learning disabled is published, and never goes back, so
-    /// every admission taken before that publication stays refused even after
-    /// learning is turned on again.
+    /// router with learning disabled is published or a reload gives a provider
+    /// entry another address, and never goes back, so every admission taken
+    /// before that stays refused even after learning is turned on again.
     learning_lifetime: RwLock<u64>,
     /// The generation a boundary has ADMITTED but not yet committed, if any.
     ///
@@ -791,6 +793,10 @@ pub struct LearnedCapabilityRegistry {
     /// Slots into the documented order AFTER `entries` -- it is only ever taken
     /// alongside it -- so it introduces no invertible pair.
     next_incarnation: RwLock<u64>,
+    /// Per provider entry whose address changed in this process: the highest
+    /// incarnation of anything learned before that. A purge that reserved
+    /// before the change and settles after it is recognized by it.
+    address_marks: RwLock<BTreeMap<String, u64>>,
     /// Incarnation allocations that failed because the sequence was exhausted.
     ///
     /// Zero on every realistic run (the space outlives the process by centuries
@@ -1104,7 +1110,7 @@ pub enum PurgePreparation {
     /// No entry is resident, but the key is a seeded beta cell the seed still
     /// withholds: the key is leased and the caller commits a `cleared` row
     /// before [`LearnedCapabilityRegistry::finalize_seed_lift`] records the
-    /// marker. The lease captures no entry and carries incarnation zero.
+    /// marker. The lease captures no entry and carries a new incarnation.
     SeedLift(PurgeLease),
     /// Another purge holds the lease for this key.
     Busy,
@@ -1504,6 +1510,7 @@ impl LearnedCapabilityRegistry {
             seed_clears: RwLock::new(BTreeSet::new()),
             seed_scope: RwLock::new(BetaSeedScope::EMPTY),
             next_incarnation: RwLock::new(0),
+            address_marks: RwLock::new(BTreeMap::new()),
             exhausted_incarnations: std::sync::atomic::AtomicU64::new(0),
             last_probe_claim: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
@@ -3387,11 +3394,18 @@ impl LearnedCapabilityRegistry {
         if self.seed_clears.read().contains(&key) {
             return PurgePreparation::Absent;
         }
-        if !leases.insert(key.clone()) {
+        if leases.contains(&key) {
             return PurgePreparation::Busy;
         }
+        // Its own version, so the clear orders after an address change of the
+        // entry and before whatever is learned next. Reserved before the lease
+        // is taken: an exhausted sequence leaves nothing held.
+        let Some(incarnation) = self.reserve_incarnation() else {
+            return PurgePreparation::Busy;
+        };
+        leases.insert(key.clone());
         PurgePreparation::SeedLift(PurgeLease {
-            incarnation: 0,
+            incarnation,
             key,
             captured: None,
             field_repair_table: self.field_repair_table(),
@@ -3408,17 +3422,23 @@ impl LearnedCapabilityRegistry {
     /// lease is still held would let a request send the flag and then have its
     /// rejection's negative lease-refused, leaving the marker with nothing
     /// acting behind it. Holding `entries` also keeps the mark from
-    /// interleaving with a boundary transition's marker prune.
-    pub fn finalize_seed_lift(&self, mut lease: PurgeLease) {
+    /// interleaving with an address change, which drops markers under the same
+    /// guard: a lift reserved before the change records none, and this returns
+    /// `false`.
+    pub fn finalize_seed_lift(&self, mut lease: PurgeLease) -> bool {
         let entries = self.entries.write();
         self.note_acquired("entries");
         let mut leases = self.purge_leases.write();
         self.note_acquired("purge_leases");
-        self.mark_seed_cleared(&lease.key);
+        let applies = !self.precedes_address(&lease.key.state_key, lease.incarnation);
+        if applies {
+            self.mark_seed_cleared(&lease.key);
+        }
         leases.remove(&lease.key);
         drop(leases);
         drop(entries);
         lease.settled = true;
+        applies
     }
 
     /// Whether the purge-lease set is write-lockable right now. Test-only.
@@ -3485,9 +3505,8 @@ impl LearnedCapabilityRegistry {
     /// the committed `cleared` row will.
     ///
     /// Called ONLY after the durable clear has committed, so the removal and the
-    /// ledger agree from this instant on. Returns whether an entry was removed --
-    /// `false` would mean the entry vanished under an open lease, which nothing
-    /// can currently do.
+    /// ledger agree from this instant on. Returns whether an entry was removed:
+    /// `false` when an address change of its provider entry removed it first.
     pub fn finalize_purge(&self, mut lease: PurgeLease) -> bool {
         let mut entries = self.entries.write();
         self.note_acquired("entries");
@@ -3503,6 +3522,9 @@ impl LearnedCapabilityRegistry {
         let removed = if matches {
             self.mark_seed_cleared(&lease.key);
             entries.remove(&lease.key).is_some()
+        } else if self.precedes_address(&lease.key.state_key, lease.incarnation) {
+            // The entry left with its provider's earlier address.
+            false
         } else {
             tracing::error!(
                 event = "purge_incarnation_mismatch",

@@ -383,6 +383,13 @@ impl FieldVerdictRegistry {
         &self.canaries
     }
 
+    /// Drop the canary state and the value kept for `key`, whose learned entry
+    /// is gone.
+    pub(crate) fn forget(&self, key: &FieldVerdictKey) {
+        self.canaries.reset(key);
+        self.values.forget(key);
+    }
+
     /// The value the verdict on `key` applies at `incarnation`, or `None` when
     /// none was recorded for that exact lifecycle. Pre-flight passes the
     /// incarnation its authorization rests on, so a value can only ever be

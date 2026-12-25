@@ -12,6 +12,7 @@
 mod account_reading;
 mod cache_writes;
 mod capability_ack;
+mod capability_address;
 mod capability_batch;
 mod capability_event;
 mod cost;
@@ -46,6 +47,7 @@ pub use account_reading::{
 };
 pub use cache_writes::{CacheWriteColumns, cache_write_columns};
 pub use capability_ack::CapabilityEventReceipt;
+pub use capability_address::{AddressRecord, read_address_records};
 pub use capability_batch::{
     BatchCommit, BatchReceipt, CapabilityBatch, handle_over_channel, handle_over_channel_with,
     handle_with_closed_channel,

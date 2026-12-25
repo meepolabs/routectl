@@ -852,7 +852,7 @@ fn purge_on(router: &Router, target: &DispatchTarget, flag: &str) -> super::supe
 }
 
 #[test]
-fn a_finalized_seed_lift_sends_the_flag_and_carries_a_zero_incarnation_clear() {
+fn a_finalized_seed_lift_sends_the_flag_and_carries_its_own_incarnation() {
     // Arrange
     let router = routed_router();
     let target = target_on(&router, "bed");
@@ -869,10 +869,14 @@ fn a_finalized_seed_lift_sends_the_flag_and_carries_a_zero_incarnation_clear() {
         vec!["fx-seed-only"],
         "the seed still withholds until the lift is finalized",
     );
-    let events = routectl_testkit::capture_events(|| router.finalize_seed_lift(lift));
+    let events = routectl_testkit::capture_events(|| assert!(router.finalize_seed_lift(lift)));
 
     // Assert
-    assert_eq!(settlement.incarnation, 0);
+    assert_eq!(
+        settlement.incarnation,
+        router.learned_capabilities.incarnation_high_water(),
+    );
+    assert_ne!(settlement.incarnation, 0);
     assert_eq!(settlement.persistence_generation, generation);
     assert_eq!(settlement.state_key, lane_of(&target));
     assert_eq!(settlement.capability_key, key("fx-seed-only"));

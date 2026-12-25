@@ -27,6 +27,7 @@ use rusqlite::Connection;
 use tokio::sync::mpsc;
 
 use crate::cache_writes::cache_write_columns;
+use crate::capability_address::store_addresses;
 use crate::capability_event::{CapabilityEvent, insert_capability_event};
 use crate::db::{self, OpenError, UsageDb};
 use crate::handle::{UsageCounters, UsageHandle};
@@ -101,6 +102,9 @@ enum WriterCommand {
     /// One account-meter observation's history rows, committed together or
     /// not at all. Best effort: the outcome is counted, never reported back.
     AccountReadings(Vec<crate::account_reading::AccountReadingRow>),
+    /// Nothing to write itself: wakes the writer to store the address changes
+    /// waiting in the shared address book.
+    AddressesChanged,
 }
 
 impl WriterMessage {
@@ -131,6 +135,11 @@ impl WriterMessage {
         rows: Vec<crate::account_reading::AccountReadingRow>,
     ) -> Self {
         Self::new(WriterCommand::AccountReadings(rows))
+    }
+
+    /// A wake-up for pending address changes.
+    pub(crate) const fn addresses_changed() -> Self {
+        Self::new(WriterCommand::AddressesChanged)
     }
 }
 
@@ -579,12 +588,17 @@ fn drain(
             WriterCommand::AccountReadings(rows) => {
                 state.persist_account_readings(&rows, counters);
             }
+            WriterCommand::AddressesChanged => {}
         }
+        // After every message, so a change whose wake-up the full queue refused
+        // is stored too.
+        state.store_addresses(counters);
         state.persist_ledger_gaps(counters);
     }
     // Drops counted after the last message (a burst right before shutdown)
     // would otherwise never reach a gap row.
     state.persist_ledger_gaps(counters);
+    state.store_addresses(counters);
 }
 
 /// The in-memory sequencing metadata a capability event carries to the writer.
@@ -637,6 +651,9 @@ pub enum CapabilityEventWrite {
     /// was written, and nothing should be: that verdict is already recorded as
     /// removed.
     SupersededByPurge,
+    /// The event was learned before its provider entry got another address.
+    /// Nothing was written, and nothing should be: it describes the old one.
+    SupersededByAddressChange,
     /// The durable write was attempted and did not land, or could not be
     /// submitted at all (no connection, a saturated channel, a closed channel).
     ///
@@ -664,6 +681,7 @@ impl CapabilityEventWrite {
             Self::Committed => "committed",
             Self::SupersededByBoundary => "superseded_by_boundary",
             Self::SupersededByPurge => "superseded_by_purge",
+            Self::SupersededByAddressChange => "superseded_by_address_change",
             Self::WriteFailed => "write_failed",
         }
     }
@@ -1034,6 +1052,23 @@ impl WriterState {
             );
             return CapabilityEventWrite::SupersededByPurge;
         }
+        // Stored before the check, not after: a change arriving in between would
+        // otherwise be stored with a cutoff below the late row it supersedes.
+        if self.conn.is_some() && !self.store_addresses(counters) {
+            return CapabilityEventWrite::WriteFailed;
+        }
+        if counters
+            .addresses()
+            .supersedes(&event.lane_key, stamp.incarnation)
+        {
+            counters.incr_capability_events_superseded();
+            tracing::debug!(
+                target: "routectl_usage::writer",
+                event_incarnation = stamp.incarnation,
+                "dropped a capability event learned before its provider entry's address changed"
+            );
+            return CapabilityEventWrite::SupersededByAddressChange;
+        }
         let Some(conn) = self.conn.as_ref() else {
             self.record_failure(None, counters);
             return CapabilityEventWrite::WriteFailed;
@@ -1071,12 +1106,30 @@ impl WriterState {
     /// stay committed.
     fn commit_capability_batch(
         &mut self,
-        batch: crate::capability_batch::CapabilityBatch,
+        mut batch: crate::capability_batch::CapabilityBatch,
         counters: &Arc<UsageCounters>,
     ) {
         use crate::capability_batch::BatchCommit;
 
+        // Before the late rows are looked for, as for a single event.
+        if self.conn.is_some() && !self.store_addresses(counters) {
+            let _ = batch.ack.send(BatchCommit::WriteFailed);
+            return;
+        }
+        let submitted = batch.events.len();
+        batch.events.retain(|event| {
+            !counters
+                .addresses()
+                .supersedes(&event.lane_key, batch.incarnation)
+        });
         let rows = batch.events.len();
+        for _ in rows..submitted {
+            counters.incr_capability_events_superseded();
+        }
+        if rows == 0 && submitted > 0 {
+            let _ = batch.ack.send(BatchCommit::Superseded);
+            return;
+        }
         let Some(conn) = self.conn.as_ref() else {
             self.record_failure(None, counters);
             let _ = batch.ack.send(BatchCommit::WriteFailed);
@@ -1119,6 +1172,31 @@ impl WriterState {
                 );
                 self.record_failure(Some(err), counters);
                 let _ = batch.ack.send(BatchCommit::WriteFailed);
+            }
+        }
+    }
+
+    /// Store every address change still pending. `false` when one could not be
+    /// stored: no capability row may land then, because the next start could
+    /// not tell which address it was learned at. A missing connection is not
+    /// counted here; the write that needed it counts it.
+    fn store_addresses(&mut self, counters: &Arc<UsageCounters>) -> bool {
+        let pending = counters.addresses().unstored();
+        if pending.is_empty() {
+            return true;
+        }
+        let Some(conn) = self.conn.as_ref() else {
+            return false;
+        };
+        match store_addresses(conn, &pending) {
+            Ok(()) => {
+                counters.addresses().mark_stored(&pending);
+                self.mark_healthy();
+                true
+            }
+            Err(err) => {
+                self.record_failure(Some(err), counters);
+                false
             }
         }
     }

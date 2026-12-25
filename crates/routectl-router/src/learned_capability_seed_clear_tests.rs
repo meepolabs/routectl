@@ -264,7 +264,12 @@ fn an_unmarked_seeded_cell_with_nothing_resident_reserves_a_seed_lift() {
     let PurgePreparation::SeedLift(lease) = prepared else {
         panic!("expected a seed lift, got {prepared:?}");
     };
-    assert_eq!(lease.incarnation(), 0, "nothing resident to supersede");
+    assert_eq!(
+        lease.incarnation(),
+        reg.incarnation_high_water(),
+        "the lift is a version of its own",
+    );
+    assert_ne!(lease.incarnation(), 0);
     assert_eq!(lease.generation(), reg.generation());
     assert!(lease.captured_entry().is_none());
     assert!(
@@ -351,6 +356,64 @@ fn a_leased_seed_lift_refuses_a_second_lift_and_a_boundary_cut() {
         "an open lift lease refuses the boundary cut, as a learned purge's does",
     );
     reg.restore_purge(held);
+}
+
+#[test]
+fn an_exhausted_sequence_refuses_a_seed_lift_and_leaves_no_lease() {
+    // Arrange
+    let reg = registry();
+    reg.force_incarnation_ceiling_for_tests();
+
+    // Act
+    let prepared = prepare(&reg, &beta("fx-a"));
+
+    // Assert
+    assert!(matches!(prepared, PurgePreparation::Busy), "{prepared:?}");
+    assert!(reg.purge_leases.read().is_empty());
+}
+
+/// A lift that settles after its provider entry got another address.
+#[test]
+fn a_seed_lift_from_an_earlier_address_records_no_marker() {
+    let lift = |reg: &LearnedCapabilityRegistry| match prepare(reg, &beta("fx-a")) {
+        PurgePreparation::SeedLift(lease) => lease,
+        other => panic!("expected a seed lift, got {other:?}"),
+    };
+    let entry = LANE.split('#').next().expect("the lane names an entry");
+    for (moved, applies) in [(entry, false), ("another-entry", true)] {
+        // Arrange
+        let reg = registry();
+        let early = lift(&reg);
+        let change = reg.begin_addresses(&std::collections::BTreeSet::from([moved]));
+        assert_eq!(change.superseded_through, early.incarnation());
+
+        // Act
+        let lifted = reg.finalize_seed_lift(early);
+
+        // Assert
+        assert_eq!(lifted, applies, "{moved}");
+        assert_eq!(marked(&reg, &beta("fx-a")), applies, "{moved}");
+        if !applies {
+            assert!(reg.finalize_seed_lift(lift(&reg)), "a later lift applies");
+            assert!(marked(&reg, &beta("fx-a")));
+        }
+    }
+}
+
+#[test]
+fn an_address_change_drops_the_moved_entrys_markers_only() {
+    // Arrange
+    let reg = registry();
+    let _ = reg.replay_cleared(LANE, &beta("fx-a"), KIND);
+    let _ = reg.replay_cleared("another-entry#m", &beta("fx-a"), KIND);
+    assert_eq!(reg.seed_clear_snapshot().len(), 2, "premise");
+
+    // Act
+    let _ = reg.begin_addresses(&std::collections::BTreeSet::from(["another-entry"]));
+
+    // Assert
+    assert_eq!(reg.seed_clear_snapshot().len(), 1);
+    assert!(marked(&reg, &beta("fx-a")));
 }
 
 #[test]

@@ -32,6 +32,14 @@
 //! beyond the monotonic origin is unrepresentable, degrading that row to
 //! `now` rather than panicking.
 //!
+//! # Address
+//!
+//! A row counts only for the address its provider entry has in the caller's
+//! config: the database records, per entry, a digest of the address and the
+//! last row of the previous one. An entry with no record keeps every row. A
+//! skipped row never reaches the replay, so a skipped `cleared` row lifts no
+//! shipped beta seed.
+//!
 //! # Lane-key contract
 //!
 //! The ledger stores `lane_key` + normalized `capability`; the router's
@@ -42,14 +50,18 @@
 //! it against the kind the lane's provider entry has today, and the router's
 //! capability normalization is idempotent on the already-normalized key.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use routectl_router::{CapabilityEventRow as ReplayRow, CapabilityLedgerReader, ReplayTombstone};
+use routectl_router::{
+    CapabilityEventRow as ReplayRow, CapabilityLedgerReader, ProviderEntry, ReplayTombstone,
+    StateKey, address_digests,
+};
 use routectl_usage::{
     CapabilityEventRow as LedgerRow, OpenError, TombstoneRow, latest_tombstone, open_readonly,
-    read_capability_events_after,
+    read_address_records, read_capability_events_after,
 };
 
 /// Upper bound on the number of ledger rows a single rebuild reads. A plain
@@ -161,16 +173,23 @@ fn tombstone_matches(t: &TombstoneRow, catalog_version: u32, overlay_revision: u
 pub(crate) struct LedgerCapabilityReader {
     db_path: PathBuf,
     tombstone: ReplayTombstone,
+    /// The caller's provider addresses, as digests by entry name.
+    addresses: BTreeMap<String, String>,
     now: Instant,
     now_ms: i64,
     loaded_rows: AtomicUsize,
 }
 
 impl LedgerCapabilityReader {
-    pub(crate) fn new(db_path: PathBuf, tombstone: ReplayTombstone) -> Self {
+    pub(crate) fn new(
+        db_path: PathBuf,
+        tombstone: ReplayTombstone,
+        providers: &BTreeMap<String, ProviderEntry>,
+    ) -> Self {
         Self {
             db_path,
             tombstone,
+            addresses: address_digests(providers),
             now: Instant::now(),
             now_ms: epoch_ms_now(),
             loaded_rows: AtomicUsize::new(0),
@@ -265,8 +284,28 @@ impl LedgerCapabilityReader {
         let db = open_readonly(&self.db_path).map_err(|_| ReadFailure::OpenFailed)?;
         let rows = read_capability_events_after(db.conn(), self.tombstone.rowid, REBUILD_ROW_LIMIT)
             .map_err(|_| ReadFailure::QueryFailed)?;
-        self.loaded_rows.store(rows.len(), Ordering::Relaxed);
-        Ok(rows.into_iter().filter_map(|r| self.map_row(r)).collect())
+        let records = read_address_records(db.conn()).map_err(|_| ReadFailure::QueryFailed)?;
+        let loaded = rows.len();
+        self.loaded_rows.store(loaded, Ordering::Relaxed);
+        // An entry the config no longer has is the replay's owner check to skip.
+        let learned_here = |row: &LedgerRow| {
+            let Some(lane) = row.lane_key.as_deref().and_then(StateKey::parse) else {
+                return true;
+            };
+            let entry = lane.provider_entry();
+            match (records.get(entry), self.addresses.get(entry)) {
+                (Some(record), Some(digest)) => record.admits(digest, row.rowid),
+                _ => true,
+            }
+        };
+        let kept: Vec<LedgerRow> = rows.into_iter().filter(learned_here).collect();
+        if kept.len() < loaded {
+            tracing::debug!(
+                skipped_address = loaded - kept.len(),
+                "skipped capability rows learned at another address of their provider entry"
+            );
+        }
+        Ok(kept.into_iter().filter_map(|r| self.map_row(r)).collect())
     }
 }
 

@@ -123,11 +123,12 @@ const DURABILITY_FAILED: &str = "durability_failed";
 /// because the operator would stop and the verdict might still be there.
 const PURGE_BUSY: &str = "purge_busy";
 
-/// Code for a purge whose entry changed under its lease.
+/// Code for a purge whose entry changed under its lease, or whose provider entry
+/// got another address meanwhile.
 ///
-/// Distinct from every other answer: the clear DID commit, so the ledger moved,
-/// but nothing was removed from memory because the resident entry was no longer
-/// the version the operator approved removing. Telling the operator this
+/// Distinct from every other answer: storage is fine, but this purge removed
+/// nothing from memory because the resident entry was no longer the version the
+/// operator approved removing. Telling the operator this
 /// succeeded would claim a removal that did not happen; telling them it failed to
 /// persist would be false about the ledger.
 const PURGE_SUPERSEDED: &str = "purge_superseded";
@@ -502,11 +503,13 @@ async fn settle(
             })),
         )
             .into_response(),
-        // Committed, but the resident entry no longer matched what the operator
-        // approved removing, so nothing was removed. The ledger HAS the clear, so
-        // this is not a durability failure -- and it is not a success either.
+        // The resident entry no longer matched what the operator approved
+        // removing, or left with its provider's earlier address, so this purge
+        // removed nothing. Not a durability failure, and not a success either.
         Ok(SettlementOutcome::Superseded) => {
-            tracing::warn!("capability purge superseded: the entry changed under its lease");
+            tracing::warn!(
+                "capability purge superseded: the entry or its provider's address changed meanwhile"
+            );
             refused(StatusCode::CONFLICT, PURGE_SUPERSEDED)
         }
         Ok(SettlementOutcome::Failed(failure)) => durability_refusal(failure),
@@ -536,6 +539,7 @@ const fn commit_token(outcome: BatchCommit) -> &'static str {
         BatchCommit::Unavailable => "writer_unavailable",
         BatchCommit::ChannelFull => "writer_channel_full",
         BatchCommit::WriteFailed => "write_failed",
+        BatchCommit::Superseded => "superseded",
     }
 }
 

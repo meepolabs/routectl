@@ -374,3 +374,55 @@ fn closing_the_lifetime_waits_for_a_stamped_mutation_in_progress() {
         "only the first observation counted"
     );
 }
+
+/// A purge that reserved before its provider entry got another address: however
+/// it ends, the old fact is gone and the key is free for the new address.
+#[test]
+fn a_purge_in_progress_does_not_keep_a_fact_across_an_address_change() {
+    #[derive(Debug, Clone, Copy)]
+    enum End {
+        Committed,
+        Failed,
+        Abandoned,
+    }
+    const OWNED: &str = "p1#m";
+    let key = LearnKey {
+        state_key: OWNED,
+        feature_key_raw: "web_search",
+        provider_kind: KIND,
+    };
+    for end in [End::Committed, End::Failed, End::Abandoned] {
+        // Arrange
+        let reg = registry();
+        reg.observe(key, f1(), Instant::now());
+        let super::PurgePreparation::Reserved(lease) =
+            reg.prepare_purge(reg.generation(), OWNED, "web_search", KIND)
+        else {
+            panic!("premise: the entry reserves");
+        };
+
+        // Act
+        let change = reg.begin_addresses(&std::collections::BTreeSet::from(["p1"]));
+        let mut removed = false;
+        let events = routectl_testkit::capture_events(|| match end {
+            End::Committed => removed = reg.finalize_purge(lease),
+            End::Failed => reg.restore_purge(lease),
+            End::Abandoned => drop(lease),
+        });
+
+        // Assert
+        assert_eq!(change.dropped.len(), 1, "{end:?}");
+        assert!(!removed, "{end:?}: the address change removed it");
+        assert!(reg.snapshot().is_empty(), "{end:?}");
+        assert!(
+            events.iter().all(|e| e.level != tracing::Level::ERROR),
+            "{end:?}: an expected end is no error",
+        );
+        let relearned =
+            reg.observe_admitted(reg.current_admission_for_tests(), key, f1(), Instant::now());
+        assert!(
+            matches!(relearned, Ok(GenerationOutcome::Applied { .. })),
+            "{end:?}: the lease is released",
+        );
+    }
+}

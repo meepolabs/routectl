@@ -285,6 +285,10 @@ mod capability_positive_window_tests;
 mod beta_capability_restart_tests;
 
 #[cfg(test)]
+#[path = "address_change_tests.rs"]
+mod address_change_tests;
+
+#[cfg(test)]
 #[path = "wire_loss_daemon_tests.rs"]
 mod wire_loss_daemon_tests;
 

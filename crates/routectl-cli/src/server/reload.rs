@@ -649,7 +649,7 @@ pub(super) async fn handle_config_reload(
     current_config: &Arc<Config>,
     secrets: Arc<dyn SecretStore>,
     router_swap: &Arc<ArcSwap<Router>>,
-    _usage: &UsageHandle,
+    usage: &UsageHandle,
     _shutdown: &mut watch::Receiver<()>,
 ) -> Result<Option<Arc<Config>>, ReloadFailure> {
     let Some(path) = config_path else {
@@ -696,6 +696,11 @@ pub(super) async fn handle_config_reload(
     // may the carried gates and the account map, still shared with the live
     // router, take the new tuning and placeholder marks.
     new_router.commit_carried_state();
+    // Handed to the writer before publication, so every row learned at a new
+    // address is behind it. The writer stores it on its own time.
+    if let Some(moved) = new_router.begin_moved_addresses(&previous_router.config) {
+        usage.begin_addresses(moved.digests, moved.superseded_through);
+    }
     publish_router(router_swap, Arc::new(new_router));
     // Only past the commit point: the candidate shares the live router's park
     // map from carry-over on, so lifting any earlier would lift the live parks

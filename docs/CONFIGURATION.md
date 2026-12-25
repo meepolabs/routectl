@@ -1821,10 +1821,10 @@ leave already rewritten. The effort rows and the `thinking.display` row
 are not admitted, and `presence_penalty` / `frequency_penalty` never
 reach the wire here, since the Anthropic egress drops both before
 sending. Learned
-field-repair history is keyed on the provider entry name and upstream
-model, not on the region or host, so a `region` change, or switching an
-entry between `base_url` and `cloud` under the same name, keeps that
-history exactly like a `base_url` repoint; decay re-checks each verdict.
+field-repair history lasts as long as the entry's address: a `region` change
+starts fresh, exactly like a `base_url` repoint, while switching an entry
+between `cloud` and the `base_url` it resolves to changes nothing. See
+[When a provider's address changes](#when-a-providers-address-changes).
 
 ## Bedrock mantle OpenAI lanes
 
@@ -1983,10 +1983,10 @@ and, if the retry succeeds, learns to drop that member on that lane. A
 member routectl or the operator's `payload_extras` put on the wire is never
 dropped or reverted this way, and its refusal reaches the client. The
 sampling parameters the Responses egress never sends draw no such refusal. Learned field-repair history
-is keyed on the provider entry name and upstream model, not on the region
-or host, so a `region` change, or switching an entry between `base_url`
-and `cloud` under the same name, keeps that history exactly like a
-`base_url` repoint; decay re-checks each verdict.
+lasts as long as the entry's address: a `region` change starts fresh, exactly
+like a `base_url` repoint, while switching an entry between `cloud` and the
+`base_url` it resolves to changes nothing. See
+[When a provider's address changes](#when-a-providers-address-changes).
 
 ## Gemini (`gemini`, `gemini-cloud-code`)
 
@@ -4469,6 +4469,18 @@ that can learn the restriction, one using its own stored Codex login. On any
 other entry it does nothing, and `config check` does not report that. The key
 is reserved: it never applies to a client tool whose type is `model_access`.
 
+### When a provider's address changes
+
+What routectl learned about a provider entry holds for the address it was
+learned at. When the entry keeps its name but its `base_url`, or the `region`
+of its `cloud`, changes, by a config reload or while routectl was stopped, its
+refused features, removed and changed settings, learned limits and purged beta
+defaults are forgotten, and the next request goes out as asked. Pointing the
+entry back starts fresh too. Another spelling of the same address (a trailing
+slash, the case of the host), a new credential and changes to other entries
+keep everything. Requests in flight during such a reload teach nothing. The
+usage database recognizes an address by a digest; it never holds the address.
+
 ### Global essential capabilities (`essential`)
 
 Some capabilities routectl knows how to **strip**: when a target only
@@ -4661,9 +4673,9 @@ What it does and does not do:
   - **configuration reloaded** -- the daemon reloaded while the command
     ran, so it acted on configuration that is no longer live. Run it
     again. Nothing changed.
-  - **superseded** -- the entry changed while the command ran, so the
-    daemon refused to delete a newer observation than the one you asked
-    about. The clear was written, but nothing was removed.
+  - **superseded** -- the entry, or the address of its provider, changed
+    while the command ran, so this purge removed nothing. Check the current
+    state before running it again.
   A `model_access` entry is the exception: it is kept in memory only, so its
   purge writes no row and does not need the usage database.
   Retrying is always safe: every one of those leaves the entry exactly as

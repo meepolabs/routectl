@@ -1,7 +1,7 @@
 //! Learned history follows the provider entry that owns a lane, across a hot
 //! reload and across a restart: a nickname rename keeps it, a model moved to
-//! another entry starts fresh, and an entry that is removed or changes kind
-//! takes its history with it.
+//! another entry starts fresh, and an entry that is removed, changes kind or
+//! gets another address takes its history with it.
 
 use super::super::*;
 
@@ -216,18 +216,92 @@ fn a_nickname_rename_keeps_learned_history_across_reload_and_restart() {
     );
 }
 
+/// The kind stays, so the owner sweep keeps the entry at carry-over; the commit
+/// point is what drops it. The next router starts fresh and teaches.
 #[test]
-fn a_same_kind_repoint_keeps_learned_history_across_reload_and_restart() {
+fn a_same_kind_repoint_drops_learned_history_at_the_commit_point() {
+    let both = |alpha: &str| router(&format!("{alpha}{BETA_COMPAT}"));
+    let before = both(ALPHA_COMPAT);
+    learn_on(&before, &target(&before, "opus", "alpha"), COMPAT);
+    learn_on(&before, &target(&before, "sonnet", "beta"), COMPAT);
+
+    let mut reloaded = both(ALPHA_REPOINTED);
+    reloaded.carry_over_learned_from(&before);
+    assert_eq!(resident_lanes(&reloaded).len(), 2, "nothing goes earlier");
+    let moved = reloaded
+        .begin_moved_addresses(&before.config)
+        .expect("alpha moved");
+    let reloaded = Arc::new(reloaded);
+    reloaded.publish_probe_incarnation_into(|_| ());
+
+    assert_eq!(moved.digests.keys().collect::<Vec<_>>(), ["alpha"]);
+    assert_eq!(
+        moved.superseded_through, 2,
+        "both facts were learned before"
+    );
+    assert_eq!(resident_lanes(&reloaded), ["beta#model-x"]);
+    let new_target = target(&reloaded, "opus", "alpha");
+    assert!(!routes_away(&reloaded, &new_target, COMPAT));
+
+    learn_on(&before, &target(&before, "opus", "alpha"), COMPAT);
+    assert_eq!(
+        resident_lanes(&reloaded),
+        ["beta#model-x"],
+        "a request still on the old router teaches nothing",
+    );
+    learn_on(&reloaded, &new_target, COMPAT);
+    assert!(routes_away(&reloaded, &new_target, COMPAT));
+}
+
+#[test]
+fn a_reload_that_moves_no_entry_keeps_history_and_the_learning_lifetime() {
     let before = router(ALPHA_COMPAT);
     learn_on(&before, &target(&before, "opus", "alpha"), COMPAT);
+    let lifetime = before.learned_capabilities.learning_lifetime();
 
+    let mut reloaded = router(ALPHA_COMPAT);
+    reloaded.carry_over_learned_from(&before);
+
+    assert!(reloaded.begin_moved_addresses(&before.config).is_none());
+    assert_eq!(resident_lanes(&reloaded), [LANE]);
+    assert_eq!(reloaded.learned_capabilities.learning_lifetime(), lifetime);
+}
+
+#[test]
+fn a_repoint_forgets_a_field_verdicts_value_and_canary() {
+    // Arrange
+    let before = router(ALPHA_COMPAT);
+    let lane = crate::state_key::StateKey::parse(LANE).expect("a lane");
+    let key = crate::field_verdict::FieldVerdictKey::new(&lane, "max_tokens", COMPAT)
+        .expect("a qualified path on a pass-through kind");
+    before.learned_capabilities.observe_field_verdict(
+        &key,
+        crate::learned_capability::NegativeEvidence {
+            tier: SignalTier::SelfIdentifying,
+            phase: FailurePhase::F1,
+            source: routectl_core::capability::EvidenceSource::Live,
+            evidence_class: None,
+        },
+        Instant::now(),
+    );
+    before
+        .field_verdicts
+        .canaries()
+        .seed_from_rebuild(&key, 1, 1, true);
+    let value = crate::VerdictValue::Ceiling(64_000);
+    before
+        .field_verdicts
+        .seed_value_from_rebuild(&key, 1, Some(value));
+
+    // Act
     let mut reloaded = router(ALPHA_REPOINTED);
     reloaded.carry_over_learned_from(&before);
-    assert_eq!(resident_lanes(&reloaded), vec![LANE.to_string()]);
+    let _ = reloaded.begin_moved_addresses(&before.config);
 
-    let restarted = router(ALPHA_REPOINTED);
-    let summary = restarted.rebuild_learned_from_ledger(&Ledger(vec![persisted(1, LANE, COMPAT)]));
-    assert_eq!(summary.replayed_negative, 1);
+    // Assert
+    assert!(resident_lanes(&reloaded).is_empty());
+    assert!(reloaded.field_verdicts.canaries().snapshot(&key).is_none());
+    assert_eq!(reloaded.field_verdicts.verdict_value(&key, 1), None);
 }
 
 #[test]
@@ -481,18 +555,19 @@ fn the_next_reload_removes_a_late_old_kind_version() {
 }
 
 #[test]
-fn an_old_router_write_after_a_same_kind_reload_still_acts_on_the_new_router() {
+fn an_old_router_write_after_a_reload_at_the_same_address_still_acts_on_the_new_router() {
     let before = router(ALPHA_COMPAT);
     let old_target = target(&before, "opus", "alpha");
     learn_on(&before, &old_target, COMPAT);
 
-    let mut reloaded = router(ALPHA_REPOINTED);
+    let mut reloaded = router(ALPHA_COMPAT);
     reloaded.carry_over_learned_from(&before);
+    let _ = reloaded.begin_moved_addresses(&before.config);
     learn_on(&before, &old_target, COMPAT);
 
     assert!(
         routes_away(&reloaded, &target(&reloaded, "opus", "alpha"), COMPAT),
-        "a same-kind owner keeps acting on what the old router learned",
+        "the same owner at the same address keeps acting on what the old router learned",
     );
     assert_eq!(resident_lanes(&reloaded), vec![LANE.to_string()]);
 }

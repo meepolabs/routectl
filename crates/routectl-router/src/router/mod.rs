@@ -94,6 +94,7 @@ pub use capability_cleared::CapabilityClearedEvent;
 pub use capability_health::CapabilityPersistenceHealth;
 pub use capability_learn::CapabilityLearnEvent;
 pub use capability_observe::{CapabilityObserveEvent, EvidencePolicy, EvidenceScope};
+pub use capability_owner_sweep::MovedAddresses;
 pub use capability_purge::{PurgeOutcome, ReservedPurge, ReservedSeedLift};
 #[cfg(test)]
 use feature_filter::FilterSource;
@@ -2665,8 +2666,9 @@ impl Router {
     ///
     /// Every entry rides across at full fidelity (decay windows, backoff
     /// counters intact) so a config-only reload does not un-learn a valid
-    /// negative. The one exception is the
-    /// in-flight probe slot: a probe outstanding against the pre-swap Router
+    /// negative. What was learned about a provider entry whose address changed
+    /// goes at the commit point, in `begin_moved_addresses`, not here. The one
+    /// exception here is the in-flight probe slot: a probe outstanding against the pre-swap Router
     /// can never clear a slot copied onto the new one, so it is carried
     /// across as free and the next matching request re-admits a probe
     /// normally.
@@ -2765,8 +2767,8 @@ impl Router {
     ///
     /// Mint it where the work is admitted and carry it to where it settles. The
     /// lifetime is the one this Router was published at, so a successful
-    /// publication that disabled learning refuses it from then on, including
-    /// after learning is enabled again.
+    /// publication that disabled learning, or a provider address change,
+    /// refuses it from then on, including after learning is enabled again.
     pub(crate) fn learning_admission(
         &self,
     ) -> Option<crate::learned_capability::LearningAdmission> {

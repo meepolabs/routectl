@@ -132,8 +132,8 @@ impl ReservedSeedLift {
         self.lease.generation()
     }
 
-    /// The incarnation the lift's clear is submitted at: zero, because no
-    /// version of the key is resident to supersede.
+    /// The incarnation the lift's clear is submitted at: one reserved for it,
+    /// because no version of the key is resident.
     pub const fn generation_incarnation(&self) -> u64 {
         self.lease.incarnation()
     }
@@ -267,8 +267,8 @@ impl Router {
     /// content-free audit record for the completed action -- after the commit, so
     /// the log cannot claim a removal the ledger never recorded.
     ///
-    /// Returns whether an entry was removed; `false` would mean the entry
-    /// vanished under an open lease, which nothing can currently do.
+    /// Returns whether an entry was removed; `false` when its provider entry got
+    /// another address meanwhile, which removed it.
     ///
     /// A removed field-namespace key also drops its canary/quorum state, the
     /// same reset `FieldRepairGuard::clear` performs -- otherwise a later
@@ -302,17 +302,20 @@ impl Router {
     /// Called ONLY after the lift's settlement has durably committed, so the
     /// marker and the ledger agree from this instant on. Emits the same
     /// content-free `purge` audit record as a learned purge, with
-    /// `removed = false` (nothing was resident) and `seed_lifted = true`.
-    pub fn finalize_seed_lift(&self, reserved: Box<ReservedSeedLift>) {
-        self.learned_capabilities.finalize_seed_lift(reserved.lease);
+    /// `removed = false` (nothing was resident) and whether the seed was
+    /// lifted, which it returns: a provider entry that got another address
+    /// after the reservation keeps the seed.
+    pub fn finalize_seed_lift(&self, reserved: Box<ReservedSeedLift>) -> bool {
+        let seed_lifted = self.learned_capabilities.finalize_seed_lift(reserved.lease);
         tracing::info!(
             event = "purge",
             state_key = %routectl_core::sanitize_for_log(&reserved.state_key),
             capability_key = %routectl_core::sanitize_for_log(&reserved.capability_key),
             removed = false,
-            seed_lifted = true,
+            seed_lifted,
             "operator purged a learned-capability entry",
         );
+        seed_lifted
     }
 
     /// Release a reserved seed lift WITHOUT recording a marker: the durable

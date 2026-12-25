@@ -6,8 +6,9 @@
 //! bare tombstone, without this batch, when it fails closed on a missing or
 //! unreadable ledger. A config reload never moves the boundary, because the
 //! capability revision stamps are frozen and both routers report the same
-//! ones. `admit_capability_boundary` and `AdmittedBoundary::settle` exist
-//! only under `cfg(test)`: they drive the public cut/settle protocol of
+//! ones; a provider entry that gets another address has its own cutoff row in
+//! the usage database instead. `admit_capability_boundary` and
+//! `AdmittedBoundary::settle` exist only under `cfg(test)`: they drive the public cut/settle protocol of
 //! [`routectl_router::LearnedCapabilityRegistry`] end to end, against a real
 //! writer, for tests that need a durable boundary taken over a live registry.
 //!

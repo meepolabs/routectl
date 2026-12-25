@@ -2366,6 +2366,7 @@ async fn a_seed_lift_commits_one_cleared_row_and_survives_a_restart() {
     let reader = crate::server::ledger_reader::LedgerCapabilityReader::new(
         ledger,
         ReplayTombstone::new(0, rebooted.catalog_version(), rebooted.overlay_revision()),
+        &std::collections::BTreeMap::new(),
     );
     let _ = rebooted.rebuild_learned_from_ledger(&reader);
     assert!(

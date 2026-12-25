@@ -14,12 +14,19 @@
 //! request still holding the outgoing Router reads and writes only its own
 //! kind's version and never acts on, or removes, the current kind's facts.
 //!
-//! A same-kind repoint (a changed `base_url` under one name) keeps its
-//! history: the predicate cannot see an endpoint, only a name and a kind.
+//! An entry that keeps its name and kind but gets another address owns none of
+//! the facts learned at the old one either. [`owner_decision`] cannot see that,
+//! because a fact does not record an address; [`address_digests`] is what a
+//! reload and the ledger read compare instead. A reload drops the entry's facts
+//! from memory, and the usage database keeps, per entry, the digest and the
+//! last row of the previous address, so a restart skips the same facts.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
-use crate::config::ProviderEntry;
+use sha2::{Digest, Sha256};
+
+use crate::config::{ProviderEntry, normalized_base_url};
 use crate::state_key::StateKey;
 
 /// The owner check's verdict for one learned fact.
@@ -75,6 +82,50 @@ pub fn recorded_kind_decision(recorded_kind: &str, current_kind: &str) -> OwnerD
         return OwnerDecision::KindUnrecorded;
     }
     OwnerDecision::KindChanged
+}
+
+/// Hashed ahead of the address. A digest is stored, so a change to what is
+/// hashed changes the version here, and every entry then counts as moved once.
+const ADDRESS_DIGEST_PREFIX: &str = "routectl provider address v1\n";
+
+/// A digest of the address `entry` sends to, the same for two spellings of one
+/// address. Kind and credential are not part of it. The address itself never
+/// leaves this function: a `base_url` can carry a secret in its path.
+fn address_digest(entry: &ProviderEntry) -> String {
+    let address = match (entry.classifiable_egress_base_url(), &entry.cloud) {
+        (Some(base), _) => normalized_base_url(&base),
+        (None, Some(cloud)) => format!("aws:{}", cloud.aws_region()),
+        (None, None) => String::new(),
+    };
+    let digest = Sha256::new()
+        .chain_update(ADDRESS_DIGEST_PREFIX)
+        .chain_update(address)
+        .finalize();
+    digest.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
+}
+
+/// The address digest of every provider entry, by name. For comparison and for
+/// the usage database only; it is never shown or logged.
+pub fn address_digests(providers: &BTreeMap<String, ProviderEntry>) -> BTreeMap<String, String> {
+    providers
+        .iter()
+        .map(|(name, entry)| (name.clone(), address_digest(entry)))
+        .collect()
+}
+
+/// The entries of `next` whose address begins with it, with their digests:
+/// `previous` had the entry at another address, or not at all.
+pub fn moved_addresses(
+    previous: &BTreeMap<String, ProviderEntry>,
+    next: &BTreeMap<String, ProviderEntry>,
+) -> BTreeMap<String, String> {
+    let before = address_digests(previous);
+    let mut after = address_digests(next);
+    after.retain(|name, digest| before.get(name) != Some(digest));
+    after
 }
 
 #[cfg(test)]

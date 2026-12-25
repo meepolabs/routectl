@@ -231,6 +231,7 @@ async fn a_dropped_caller_still_commits_the_clear_and_finalizes_memory() {
                 fresh.catalog_version(),
                 fresh.overlay_revision(),
             ),
+            &std::collections::BTreeMap::new(),
         );
         let _ = fresh.rebuild_learned_from_ledger(&reader);
         assert!(

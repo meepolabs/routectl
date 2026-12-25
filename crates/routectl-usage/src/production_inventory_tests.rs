@@ -13,6 +13,7 @@ const USAGE_PRODUCTION_FILES: &[&str] = &[
     "account_reading.rs",
     "cache_writes.rs",
     "capability_ack.rs",
+    "capability_address.rs",
     "capability_batch.rs",
     "capability_event.rs",
     "cost.rs",

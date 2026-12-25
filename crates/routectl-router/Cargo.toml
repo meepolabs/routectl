@@ -64,6 +64,9 @@ parking_lot = "0.12"
 strsim = "0.11"
 lru.workspace = true
 url.workspace = true
+# Digest of a provider entry's address, which the usage database may hold where
+# the address itself, possibly with a secret in its path, may not.
+sha2.workspace = true
 uuid.workspace = true
 tempfile = "3"
 fd-lock = "4"

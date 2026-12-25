@@ -89,6 +89,7 @@ pub use capability_display::{
     SOURCE_REPRESENTABILITY, SOURCE_SEED, VERDICT_MIXED, VERDICT_UNREPRESENTABLE, capability_label,
 };
 pub use capability_matcher::resolve_requested_capability;
+pub use capability_owner::address_digests;
 pub use capability_precedence::{
     ACTION_ALLOW, ACTION_DROP, ACTION_MIXED, ACTION_NONE, ACTION_REPROBE, ACTION_ROUTE_AWAY,
     ACTION_STRIP, ACTION_WITHHOLD, CellContext, DisplayInputs, Layer, LearnedInput, OpenCell,

@@ -2336,6 +2336,7 @@ Summary (grep the `event` field to isolate a kind):
 | `clear` | INFO | `routectl_router::learned_capability` | `learned-capability negative cleared by successful re-probe` |
 | `model_access_clear` | INFO | `routectl_router::router::model_access` | `model restriction cleared for one account and model` |
 | `purge` | INFO | `routectl_router::router::capability_purge` | `operator purged a learned-capability entry` |
+| `address_change` | INFO | `routectl_router::router::capability_owner_sweep` | `dropped learned capabilities whose provider entry got another address` |
 | `expire_probe` | INFO | `routectl_router::learned_capability` | `lapsed learned negative admitted for its single re-probe` |
 | `evict` | WARN | `routectl_router::learned_capability` | `learned-capability registry at capacity; evicted oldest entry` |
 | `route_away` | DEBUG / WARN | `routectl_router::router::feature_filter` | `capability negative de-prioritized this target to the tail` (DEBUG) / `capability negative routed this target away; request survives only via the de-prioritized tail` (WARN) |
@@ -2399,11 +2400,12 @@ A re-check that clears a negative logs `"probe_clear"` at INFO from
 (the negative moved while the probe was in flight), `"probe_clear_not_durable"`
 (the clear was not acknowledged durable), and `"probe_clear_learning_closed"`
 (the re-check was accepted, but `[capability] enabled = false` was published
-after the probe was dispatched, so nothing was cleared and no clear was queued;
+or a provider entry got another address after the probe was dispatched, so
+nothing was cleared and no clear was queued;
 this holds even if learning was turned back on meanwhile). The
 daemon's acknowledgement (`routectl_cli::server::probe_clear_ack`) says why at
 DEBUG with a closed `outcome` token (`write_failed`, `superseded_by_boundary`,
-`superseded_by_purge`) for a clear it refused at admission or whose write did not
+`superseded_by_purge`, `superseded_by_address_change`) for a clear it refused at admission or whose write did not
 land.
 
 ### `learn` (WARN)
@@ -2569,7 +2571,7 @@ request body, prompt, upstream text, or caller address ever appears.
 | `state_key` | string | The learned lane (`provider_entry#upstream`), as requested. |
 | `capability_key` | string | The NORMALIZED capability token the purge was keyed on. |
 | `removed` | bool | `true` when a resident entry was removed; `false` for a clean no-op on a key that held nothing. |
-| `seed_lifted` | bool | Present only as `true`, on a purge of a seeded Bedrock beta flag with nothing resident: the shipped seed stops withholding the flag on that lane. Such a line carries `removed=false`. |
+| `seed_lifted` | bool | Present only on a purge of a seeded Bedrock beta flag with nothing resident, on a line with `removed=false`. `true`: the shipped seed stops withholding the flag on that lane. `false`: the provider entry got another address meanwhile, so the seed stays. |
 
 ```
 INFO routectl_router::router::capability_purge event=purge
@@ -2642,7 +2644,8 @@ The refusal is also counted, so it is visible without a log level.
 One writer-side counter accompanies the per-key purge floor:
 `capability_events_superseded` counts events dropped because a committed
 clear of the same key (an operator purge, or any other durable `cleared`
-row) had already superseded them. Zero on a daemon that never clears a key.
+row) had already superseded them, or because their provider entry got another
+address after they were learned. Zero on a daemon that does neither.
 A large value is a throughput signal (events queueing long enough to
 straddle purges), not a correctness one -- the drop is the protection
 working.
@@ -2915,8 +2918,8 @@ WARN routectl_router::router event=invalidation catalog_changed=true
 Emitted on a hot reload when learned capabilities were dropped because the
 provider entry their lane names was removed from `[providers]`, or now has a
 `format` whose family token differs from the one the entry was written
-under. A same-token change (a `base_url` repoint, or `bedrock-invoke` to
-`bedrock-converse`) drops nothing. The sweep runs at the reload. Each dropped entry also
+under. A same-token change (`bedrock-invoke` to `bedrock-converse`) drops
+nothing here; a new address is [`address_change`](#address_change-info). The sweep runs at the reload. Each dropped entry also
 emits a DEBUG `owner_sweep` line carrying `reason` (`owner_entry_removed` or
 `owner_kind_changed`), the sanitized `state_key`, and `capability_key`.
 
@@ -2931,6 +2934,19 @@ write lands as its own version beside the current kind's, never acts for the
 current kind, and never removes or refreshes the current kind's entry; no read
 or write removes anything. The stray version occupies registry capacity until
 the next reload's sweep removes it, it is evicted, or a restart skips its row.
+
+### `address_change` (INFO)
+
+Emitted on a config reload when learned capabilities were dropped because their
+provider entry got another address: another `base_url`, or another region of its
+`cloud`. A change found at a start has no line of its own; the rebuild then
+skips the rows, and a DEBUG line on `routectl_cli::server::ledger_reader`
+carries their number as `skipped_address`. No address is logged.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `event` | string | Always `address_change`. |
+| `dropped` | integer | Learned entries removed with the old address. |
 
 ### Capability warm rebuild (INFO)
 
@@ -2955,7 +2971,7 @@ history from a fully skipped one:
 | `skipped_revision` | integer | Always 0. No row is skipped for its stamped catalog or overlay revision: every verdict replays whatever revision it carries. Kept so the field set is unchanged. |
 | `skipped_vocab` | integer | Rows skipped whole before decoding because their stored vocabulary version is unknown to this build (for example a row a newer build wrote) or a vocabulary step retires one of their tokens. Stored rows are never rewritten; a known older vocabulary is mapped forward on read. Each skip also emits a `rebuild_skip` DEBUG event with `reason` `unknown_vocab_version` or `retired_vocab_token`. |
 | `skipped_lane` | integer | Rows skipped because their lane key does not parse as a learned lane (`provider_entry#upstream`), in any capability namespace: such a row names no provider entry to check ownership against. Checked before ownership and revision, so these rows count nowhere else. Each skip also emits a `rebuild_skip` DEBUG event with `reason` `unparseable_lane`. |
-| `skipped_owner` | integer | Lane-keyed rows skipped because the provider entry their lane names no longer owns them: the entry is absent from the current config, it now has a different `kind` than the row recorded, or the row recorded no kind. Each skip also emits a `rebuild_skip` DEBUG event with `reason` `owner_entry_removed`, `owner_kind_changed`, or `owner_kind_unrecorded`. A same-kind `base_url` change keeps ownership. |
+| `skipped_owner` | integer | Lane-keyed rows skipped because the provider entry their lane names no longer owns them: the entry is absent from the current config, it now has a different `kind` than the row recorded, or the row recorded no kind. Each skip also emits a `rebuild_skip` DEBUG event with `reason` `owner_entry_removed`, `owner_kind_changed`, or `owner_kind_unrecorded`. Rows learned at another address of the entry are skipped before this count (see `address_change`). |
 | `skipped_namespace` | integer | Rows skipped because their key is one no stored row may load: an envelope-field key field repair could not have written, or `model_access`, which is kept in memory only. Each `model_access` skip also emits a `rebuild_skip` DEBUG event with `reason` `memory_only_key`. |
 | `degraded_value` | integer | NOT a skip: envelope-field rows that replayed, but whose persisted value token (`upstream_token`, read only for a row whose repair transform writes a value) the strict decode refused. Each replays as a plain negative carrying no value, so pre-flight never applies it as a rewrite (`no_stored_value`). Each refusal also emits a `field_verdict_value_malformed` WARN. |
 

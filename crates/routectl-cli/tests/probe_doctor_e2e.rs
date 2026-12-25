@@ -1455,3 +1455,45 @@ fn a_pool_member_without_its_own_login_fails_in_probe_and_doctor_alike() {
         doctor.context()
     );
 }
+
+/// With no daemon running, doctor replays the ledger itself: an entry the
+/// config now points elsewhere shows none of the facts of its old address.
+#[test]
+fn doctor_shows_no_learned_fact_of_an_entry_at_another_address() {
+    let replay = |run: &CmdResult| {
+        let panel = parse_json(run)["panels"]["capability_matrix"].clone();
+        let availability = panel["availability"]["state"].as_str().map(str::to_string);
+        (availability, panel["replay"]["replayed"].as_u64())
+    };
+    let xdg = tempfile::tempdir().unwrap();
+    let db = seed_capability_ledger(xdg.path());
+    let config = write_config(xdg.path(), &capability_config());
+    let entries: std::collections::BTreeMap<String, routectl_router::ProviderEntry> =
+        std::collections::BTreeMap::from([(
+            "local".to_string(),
+            routectl_router::ProviderEntry::openai_compat("http://127.0.0.1:1", "env://K"),
+        )]);
+    let (usage, writer) =
+        routectl_usage::UsageWriter::start(db, routectl_usage::CHANNEL_CAPACITY, 0);
+    usage.confirm_addresses(routectl_router::address_digests(&entries));
+    drop(usage);
+    writer.shutdown();
+
+    let same = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
+    let moved_config = capability_config().replace("127.0.0.1:1", "127.0.0.1:2");
+    let config = write_config(xdg.path(), &moved_config);
+    let moved = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
+
+    assert_eq!(
+        replay(&same),
+        (Some("available".to_string()), Some(8)),
+        "control: {}",
+        same.context()
+    );
+    assert_eq!(
+        replay(&moved),
+        (Some("empty".to_string()), Some(0)),
+        "{}",
+        moved.context()
+    );
+}

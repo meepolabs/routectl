@@ -394,9 +394,10 @@ async fn serve_inner(
     // One-shot warm of the learned-capability registry from the usage ledger,
     // on the owned `router` BEFORE it is wrapped in the ArcSwap and
     // bootstrap-only -- NOT on hot-reload, where `carry_over_learned_from`
-    // already carries or deliberately clears the live registry. Never fails
-    // boot. By the newest tombstone:
-    //  - a tombstone of this boot's revision replays the rows after it;
+    // carries the live registry and an address change drops the moved entries.
+    // Never fails boot. By the newest tombstone:
+    //  - a tombstone of this boot's revision replays the rows after it, except
+    //    those learned at another address of their provider entry;
     //  - a missing / unreadable ledger or no tombstone fails closed: nothing
     //    replays, and boot attempts one acknowledged write of a fresh
     //    tombstone stamped this boot's revision through the writer started

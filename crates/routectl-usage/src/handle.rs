@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::mpsc::Sender;
 
 use crate::account_reading::AccountReadingRow;
+use crate::capability_address::AddressBook;
 use crate::capability_event::CapabilityEvent;
 use crate::record::UsageRecord;
 use crate::writer::WriterMessage;
@@ -21,7 +22,8 @@ use crate::writer::WriterMessage;
 /// `enqueued` / `dropped_full` / `dropped_closed`; the consumer thread bumps the persist /
 /// error / prune counters. The counters are relaxed snapshots for
 /// observability. `handling_message` is the exception: the shutdown drain
-/// reads it to count the message the consumer has in hand.
+/// reads it to count the message the consumer has in hand. The address book
+/// rides along because it is shared by the same two sides.
 #[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct UsageCounters {
@@ -39,7 +41,8 @@ pub struct UsageCounters {
     capability_events_enqueued: AtomicU64,
     /// Capability events the writer dropped because a committed clear of the same
     /// key had already superseded them: an operator purge, or any other durable
-    /// `cleared` row, including a live-traffic or probe clear.
+    /// `cleared` row, including a live-traffic or probe clear. Also those learned
+    /// before their provider entry got another address.
     ///
     /// Expected to be zero on a daemon that never clears a key, and small on one
     /// that does: it counts genuinely delayed metadata from before the clear, not
@@ -81,9 +84,15 @@ pub struct UsageCounters {
     /// not finished handling. The channel frees a message's slot when the
     /// consumer receives it, so the queue depth alone cannot see that message.
     handling_message: AtomicBool,
+    addresses: AddressBook,
 }
 
 impl UsageCounters {
+    /// The provider addresses handed to the writer.
+    pub(crate) const fn addresses(&self) -> &AddressBook {
+        &self.addresses
+    }
+
     /// Records accepted into the channel by `try_send`.
     pub fn enqueued(&self) -> u64 {
         self.enqueued.load(Ordering::Relaxed)
