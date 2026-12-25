@@ -384,7 +384,7 @@ impl BedrockProvider {
         }
         if status >= 400 {
             self.log_invoke_system_role_turns(status, &body);
-            return Err(self.map_error_response(resp).await);
+            return Err(self.map_error_response(req, resp).await);
         }
 
         // Dir 3: upstream response headers, read BEFORE the body read
@@ -474,7 +474,7 @@ impl BedrockProvider {
         }
         if status >= 400 {
             self.log_invoke_system_role_turns(status, &body);
-            return Err(self.map_error_response(resp).await);
+            return Err(self.map_error_response(req, resp).await);
         }
 
         // Dir 3: upstream response headers, read BEFORE `resp` is moved
@@ -548,7 +548,7 @@ impl BedrockProvider {
             ));
         }
         if status >= 400 {
-            return Err(self.map_error_response(resp).await);
+            return Err(self.map_error_response(req, resp).await);
         }
 
         crate::header_trace::upstream(
@@ -615,10 +615,11 @@ impl BedrockProvider {
     /// map it to the client-facing error. One chokepoint for complete,
     /// stream, and count_tokens so the three paths log, classify, and lift
     /// identically.
-    async fn map_error_response(&self, resp: reqwest::Response) -> Error {
+    async fn map_error_response(&self, req: &ChatRequest, resp: reqwest::Response) -> Error {
         let read = UpstreamErrorRead::read(&self.cfg.id, resp)
             .await
-            .aws_backed(true);
+            .aws_backed(true)
+            .caller_logs_rate_limit(req.routectl_internal.caller_logs_rate_limit);
         map_bedrock_upstream_error(self.cfg.api_shape.provider_kind_str(), &self.cfg.id, read)
     }
 
@@ -870,7 +871,7 @@ fn map_bedrock_upstream_error(
     read.into_error(provider, carried, retry_after)
 }
 
-/// Emit the WARN and DEBUG lines for a Bedrock error read.
+/// Emit the status-specific and the DEBUG body line for a Bedrock error read.
 fn log_error_read(provider_kind: &str, provider: &str, read: &UpstreamErrorRead) {
     let status = read.status();
     // On a request-fault status (400/422) the type token is what the
@@ -892,9 +893,16 @@ fn log_error_read(provider_kind: &str, provider: &str, read: &UpstreamErrorRead)
         );
     }
     let detail = read.access_denied_detail();
-    log_bedrock_upstream_error(provider, status, read.body(), read.hit_cap(), &detail);
+    log_bedrock_upstream_error(
+        provider,
+        status,
+        read.body(),
+        read.hit_cap(),
+        &detail,
+        read.is_rate_limit_logged_by_caller(),
+    );
     // The full (capped) upstream error body at debug level, beside the
-    // status-specific WARN above. A 403 body carries the caller's principal
+    // status-specific line above. A 403 body carries the caller's principal
     // ARN, account id, and the resource ARN, so for a 403 an action-only
     // string derived from the classifier is logged instead.
     let debug_body = sanitized_debug_body(status, read.text(), &detail);
@@ -969,7 +977,8 @@ fn map_error_message(read: &UpstreamErrorRead) -> String {
 ///   streaming variant -- a common gotcha.
 /// - **400** -> WARN, "validation error" with body excerpt
 /// - **5xx** -> WARN, "upstream 5xx" (transient AWS issues)
-/// - other 4xx -> WARN, generic "upstream error"
+/// - other 4xx -> WARN, generic "upstream error"; a **429** the caller logs
+///   itself (`caller_logs_rate_limit`) -> the same line at DEBUG
 ///
 /// Body excerpt is bounded to keep log lines scannable. Bedrock error
 /// bodies can name principals (a role ARN, an account id) and echo
@@ -990,6 +999,7 @@ fn log_bedrock_upstream_error(
     body: &UpstreamBody,
     hit_cap: bool,
     detail: &AccessDeniedDetail,
+    caller_logs_rate_limit: bool,
 ) {
     // A 403 body names the principal ARN, account id and resource ARN,
     // which prompt redaction does not touch, so its excerpt is the same
@@ -1051,6 +1061,14 @@ fn log_bedrock_upstream_error(
                 status = s,
                 body_excerpt = %safe_excerpt,
                 "bedrock upstream 5xx",
+            );
+        }
+        429 if caller_logs_rate_limit => {
+            tracing::debug!(
+                provider = %provider,
+                status,
+                body_excerpt = %safe_excerpt,
+                "bedrock upstream error",
             );
         }
         _ => {
@@ -1150,6 +1168,7 @@ mod tests {
             &UpstreamBody::new(body),
             hit_cap,
             &AccessDeniedDetail::default(),
+            false,
         );
     }
 

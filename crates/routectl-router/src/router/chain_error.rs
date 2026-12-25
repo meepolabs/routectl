@@ -30,6 +30,7 @@ use routectl_core::{Error, RefusalReason};
 
 use super::class_observe::{class_label, upstream_facts};
 use super::credential_park::merge_gate_refusal;
+use super::dispatch_loop::HeldRateLimits;
 
 /// Tier of an exceeded context window: it is wrong on every target that
 /// shares the model.
@@ -138,6 +139,8 @@ pub(super) struct ChainError {
     gate_refusal: Option<Error>,
     /// Whether `gate_refusal` holds the refusal of a login that was dialed.
     dialed_login: bool,
+    /// The 429s of the walk, logged once its end is known.
+    pub(super) rate_limits: HeldRateLimits,
 }
 
 /// What the walk returns after recording a candidate, in closed tokens.

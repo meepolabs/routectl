@@ -68,7 +68,8 @@ provider or account, with the error rate of each group; it does not list single 
 
 routectl writes its log to the terminal, on standard error. Every request ends with one line that contains
 `request finished`, the outcome and the HTTP status. When a provider refused the request, `WARN` lines above
-it name the provider and the status it returned. A request that routectl itself refused has no such lines;
+it name the provider and the status it returned. A rate limit (status 429) that another entry or account
+made up for is an `INFO` line that contains `fallback to next`, not a `WARN`. A request that routectl itself refused has no such lines;
 its reason is in the reply.
 
 For more detail, raise the log level for one run:

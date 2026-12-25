@@ -10872,6 +10872,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `tests/request_access_log.rs` -- request-span access-line level through the
   production sink: no `/status` span-close line at `info`, exactly one for an
   inference path, and the `/status` line present at `debug`
+- `tests/rate_limit_client_gone_log.rs` -- a client that closes its connection
+  while a later chain entry holds the request leaves the earlier entry's 429
+  as one WARN with its `request_id`, through the real server and the
+  production sink
 - `tests/cross_dialect_render.rs` -- pins the per-egress-allowlist contract;
   asserts that a foreign upstream (openai-compat DeepSeek dialect) through
   canonical normalize and Anthropic ingress render does not leak vendor

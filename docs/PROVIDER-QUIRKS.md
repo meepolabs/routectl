@@ -317,7 +317,7 @@ once within the request's repair budget. When that retry succeeds, the lane
 learns `tool_changes` (persisted, decaying into a re-probe after 48 hours,
 removable with `routectl capability purge <provider#upstream>
 tool_changes`), and later requests on the lane have the blocks stripped
-before they are sent. A 4xx on a body carrying a system turn logs
+before they are sent. A 4xx other than 429 on a body carrying a system turn logs
 `bedrock-invoke 4xx on a body carrying mid-conversation system turns` with
 the status, the turn count and whether the mid-conversation-system beta was
 sent.

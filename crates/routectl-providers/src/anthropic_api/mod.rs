@@ -320,15 +320,16 @@ impl Provider for AnthropicApiProvider {
                 Some(&self.cfg.auth_kind),
                 &msg,
                 "anthropic",
+                req.routectl_internal.caller_logs_rate_limit,
             );
             // Beta-decision context: own-token OauthBearer +
             // api.anthropic.com lane only -- the BetaDecision only carries
-            // meaning there. Fires on ANY 4xx on that lane (no error-text
+            // meaning there. Fires on every 400 on that lane (no error-text
             // matching), so a beta-caused 400 recurrence is diagnosable
-            // without enabling header tracing. Gate is `should_log_beta_4xx`
+            // without enabling header tracing. Gate is `should_log_beta_400`
             // (shared with stream() and count_tokens()).
-            if self.should_log_beta_4xx(status, beta_decision.forwarded_leg) {
-                self.log_beta_decision_on_4xx(status, &beta_decision, &msg);
+            if self.should_log_beta_400(status, beta_decision.forwarded_leg) {
+                self.log_beta_decision_on_400(status, &beta_decision, &msg);
             }
             // Lane-independent: a mid-conversation system turn is
             // position-gated and model-gated on every lane, so this fires
@@ -536,11 +537,12 @@ impl Provider for AnthropicApiProvider {
                 Some(&self.cfg.auth_kind),
                 &msg,
                 "anthropic",
+                req.routectl_internal.caller_logs_rate_limit,
             );
             // See complete(): own-token OauthBearer + api.anthropic.com
-            // lane, 4xx only, via the shared `should_log_beta_4xx` gate.
-            if self.should_log_beta_4xx(status, beta_decision.forwarded_leg) {
-                self.log_beta_decision_on_4xx(status, &beta_decision, &msg);
+            // lane, 400 only, via the shared `should_log_beta_400` gate.
+            if self.should_log_beta_400(status, beta_decision.forwarded_leg) {
+                self.log_beta_decision_on_400(status, &beta_decision, &msg);
             }
             // Lane-independent: a mid-conversation system turn is
             // position-gated and model-gated on every lane, so this fires
@@ -852,14 +854,14 @@ impl Provider for AnthropicApiProvider {
                     Some(&self.cfg.auth_kind),
                     &msg,
                     "anthropic count_tokens",
+                    req.routectl_internal.caller_logs_rate_limit,
                 );
             }
             // See complete(): own-token OauthBearer + api.anthropic.com
-            // lane, 4xx only (naturally excludes the 501 capability signal
-            // above, which is a 5xx), via the shared `should_log_beta_4xx`
+            // lane, 400 only, via the shared `should_log_beta_400`
             // gate.
-            if self.should_log_beta_4xx(status, beta_decision.forwarded_leg) {
-                self.log_beta_decision_on_4xx(status, &beta_decision, &msg);
+            if self.should_log_beta_400(status, beta_decision.forwarded_leg) {
+                self.log_beta_decision_on_400(status, &beta_decision, &msg);
             }
             // Lane-independent: a mid-conversation system turn is
             // position-gated and model-gated on every lane, so this fires

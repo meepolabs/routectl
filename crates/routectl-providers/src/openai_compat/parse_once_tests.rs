@@ -107,7 +107,7 @@ fn inline_2xx_error_reuses_the_success_parse() {
         let (reparsed, _) = map(status, body);
 
         let (err, parses) = capped_parses_during(|| {
-            detect_inline_error_2xx("p", &raw, &HeaderMap::new(), body, false)
+            detect_inline_error_2xx("p", &raw, &HeaderMap::new(), body, false, false)
                 .expect("inline error envelope detected")
         });
 

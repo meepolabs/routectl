@@ -441,7 +441,7 @@ impl Router {
                 if !A::SURFACE.unknown_provider_walks() {
                     return Err(end_on_refusal(target, chain_err, err));
                 }
-                log_refused_walk_on(target, has_next(walk), &chain_err.record_local(err));
+                log_refused_walk_on(target, has_next(walk), &mut chain_err, err);
                 if opts.disable_fallbacks {
                     break 'chain;
                 }
@@ -476,7 +476,7 @@ impl Router {
                 && let Some(err) = egress_pairing_refusal(target, pairing.as_ref())
             {
                 self.count_refusal_error(&refusal_origin, target, &err);
-                log_refused_walk_on(target, has_next(walk), &chain_err.record_local(err));
+                log_refused_walk_on(target, has_next(walk), &mut chain_err, err);
                 if opts.disable_fallbacks {
                     break 'chain;
                 }
@@ -509,7 +509,7 @@ impl Router {
                 StripDecision::RouteAway(err) => {
                     self.count_refusal_error(&refusal_origin, target, &err);
                     if A::SURFACE.holds_recovered_errors() {
-                        log_refused_walk_on(target, has_next(walk), &chain_err.record_local(err));
+                        log_refused_walk_on(target, has_next(walk), &mut chain_err, err);
                     }
                     if opts.disable_fallbacks {
                         break 'chain;
@@ -684,6 +684,7 @@ impl Router {
                 } else {
                     TranslationReport::default()
                 };
+                attempt_req.routectl_internal.caller_logs_rate_limit = true;
                 let beta_assembly = install_beta_assembly(&mut attempt_req);
                 let (wire_tap, sample_charge) =
                     adapter.install_wire(self, target, &mut attempt_req);
@@ -700,6 +701,7 @@ impl Router {
 
                 match result {
                     Ok(out) => {
+                        chain_err.rate_limits.settle_served(chain_idx);
                         let breaker_epoch = self.settle_seat_success(
                             state_key,
                             target.account.as_deref(),
@@ -725,6 +727,7 @@ impl Router {
                         return Ok(adapter.on_commit(ctx, out));
                     }
                     Err(mut e) => {
+                        chain_err.rate_limits.hold(chain_idx, target, &e);
                         let rejection_site = adapter.read_failed_wire(
                             self,
                             target,
@@ -1019,12 +1022,14 @@ impl Router {
                             }
                             return Err(e);
                         }
-                        log_walk_on(
-                            target,
-                            has_next(walk),
-                            &e,
-                            &chain_err.returned_after(&e, verdict),
-                        );
+                        let walks_on = has_next(walk);
+                        if !walks_on {
+                            chain_err.rate_limits.warn_all();
+                        }
+                        if !walks_on || !is_rate_limit(&e) {
+                            let returned = chain_err.returned_after(&e, verdict);
+                            log_walk_on(target, walks_on, &e, &returned);
+                        }
                         chain_err.record(e, verdict);
                         continue 'chain;
                     }
@@ -1409,22 +1414,37 @@ fn log_retry_decision(
 fn end_on_refusal(target: &DispatchTarget, mut chain_err: ChainError, refusal: Error) -> Error {
     let returned = chain_err.record_local(refusal);
     if !returned.is_candidate {
-        log_refused_walk_on(target, false, &returned);
+        chain_err.rate_limits.warn_all();
+        log_walk_on(
+            target,
+            false,
+            &returned.refusal.unwrap_or_default(),
+            &returned,
+        );
     }
     chain_err
         .into_error()
         .expect("the refusal was just recorded")
 }
 
-/// [`log_walk_on`] for a refusal recorded with [`ChainError::record_local`].
+/// Record `refusal`, raised before dialing `target`, and [`log_walk_on`] it.
 /// It logs the refusal's name alone, because the error's own text can quote
 /// the client's request.
-fn log_refused_walk_on(target: &DispatchTarget, has_next: bool, returned: &Returned) {
+fn log_refused_walk_on(
+    target: &DispatchTarget,
+    has_next: bool,
+    chain_err: &mut ChainError,
+    refusal: Error,
+) {
+    let returned = chain_err.record_local(refusal);
+    if !has_next {
+        chain_err.rate_limits.warn_all();
+    }
     log_walk_on(
         target,
         has_next,
         &returned.refusal.unwrap_or_default(),
-        returned,
+        &returned,
     );
 }
 
@@ -1456,6 +1476,91 @@ fn log_walk_on(
             refusal = returned.refusal,
             "chain exhausted; no fallback target available; request will fail",
         );
+    }
+}
+
+/// Whether the upstream answered `err` with a 429, whatever it classifies as.
+const fn is_rate_limit(err: &Error) -> bool {
+    matches!(err, Error::Upstream { status: 429, .. })
+}
+
+/// One attempt an upstream refused with a 429. Holds log text only, never
+/// the error or the request.
+struct HeldRateLimit {
+    chain_idx: usize,
+    provider: String,
+    model: String,
+    state_key: String,
+    error: String,
+    refused_at: Instant,
+}
+
+impl HeldRateLimit {
+    fn warn(&self) {
+        tracing::warn!(
+            provider = self.provider.as_str(),
+            model = %self.model,
+            state_key = %self.state_key,
+            status = 429_u16,
+            error = %self.error,
+            refused_ms_ago = u64::try_from(self.refused_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "upstream error",
+        );
+    }
+}
+
+/// The 429s of one walk, one entry per refused attempt, held until the walk
+/// knows whether a later target serves the request. Every entry is logged
+/// once: when a target serves ([`Self::settle_served`]), else as a WARN ahead
+/// of the exhausted-chain line or when the walk is dropped, which covers its
+/// other ends and a caller that stops polling it.
+#[derive(Default)]
+pub(super) struct HeldRateLimits(Vec<HeldRateLimit>);
+
+impl HeldRateLimits {
+    fn hold(&mut self, chain_idx: usize, target: &DispatchTarget, err: &Error) {
+        if !is_rate_limit(err) {
+            return;
+        }
+        self.0.push(HeldRateLimit {
+            chain_idx,
+            provider: target.provider_name.clone(),
+            model: sanitize_for_log(target.nickname.as_deref().unwrap_or("")),
+            state_key: sanitize_for_log(&target.state_key),
+            error: format!("{err:?}"),
+            refused_at: Instant::now(),
+        });
+    }
+
+    /// The chain entry at `served` answered: one INFO line for each earlier
+    /// entry it stood in for, a WARN for each attempt it refused itself.
+    fn settle_served(&mut self, served: usize) {
+        let held = std::mem::take(&mut self.0);
+        for attempts in held.chunk_by(|a, b| a.chain_idx == b.chain_idx) {
+            let target = &attempts[0];
+            if target.chain_idx == served {
+                attempts.iter().for_each(HeldRateLimit::warn);
+                continue;
+            }
+            tracing::info!(
+                provider = target.provider.as_str(),
+                model = %target.model,
+                state_key = %target.state_key,
+                status = 429_u16,
+                refused_attempts = attempts.len(),
+                "fallback to next",
+            );
+        }
+    }
+
+    fn warn_all(&mut self) {
+        self.0.drain(..).for_each(|held| held.warn());
+    }
+}
+
+impl Drop for HeldRateLimits {
+    fn drop(&mut self) {
+        self.warn_all();
     }
 }
 
@@ -1504,3 +1609,7 @@ mod skip_tally_tests;
 #[cfg(test)]
 #[path = "failure_scope_walk_tests.rs"]
 mod failure_scope_walk_tests;
+
+#[cfg(test)]
+#[path = "rate_limit_walk_log_tests.rs"]
+mod rate_limit_walk_log_tests;

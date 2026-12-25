@@ -637,6 +637,14 @@ pub struct RoutectlInternal {
     /// consumer is client traffic and is counted.
     pub background_probe: bool,
 
+    /// Whether the caller logs a 429 of this attempt itself, once it knows
+    /// if another target served the request. The egress then writes its own
+    /// line for status 429 at DEBUG instead of WARN; every other status is
+    /// unaffected. The router's fallback walk sets it on each attempt.
+    /// Default `false`: a caller that does not report the 429 keeps the
+    /// egress's WARN.
+    pub caller_logs_rate_limit: bool,
+
     /// Which ingress dialect produced this canonical request. Set by the
     /// ingress adapter at parse time; defaults to `Library` for consumers
     /// that build a `ChatRequest` directly (no ingress in the loop).
@@ -2115,6 +2123,25 @@ mod tests {
             !wire.contains("stainless_headers"),
             "carrier field name leaked to the wire: {wire}"
         );
+    }
+
+    /// No request body can quiet an egress's rate-limit line: the carrier is
+    /// skipped by serde, so a body naming it leaves the flag at its default.
+    #[test]
+    fn a_request_body_cannot_set_caller_logs_rate_limit() {
+        for named in [
+            json!({"routectl_internal": {"caller_logs_rate_limit": true}}),
+            json!({"caller_logs_rate_limit": true}),
+        ] {
+            let mut body = json!({"model": "gpt-4o", "messages": []});
+            body.as_object_mut()
+                .unwrap()
+                .extend(named.as_object().unwrap().clone());
+
+            let req: ChatRequest = serde_json::from_value(body).unwrap();
+
+            assert!(!req.routectl_internal.caller_logs_rate_limit, "{named}");
+        }
     }
 
     /// Debug of the newtype alone prints a fixed placeholder and never

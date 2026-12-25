@@ -453,6 +453,7 @@ pub struct UpstreamErrorRead {
     request_id: Option<String>,
     aws_backed: bool,
     credential_lane: Option<CredentialLane>,
+    caller_logs_rate_limit: bool,
     #[cfg(any(
         feature = "anthropic-api",
         feature = "bedrock",
@@ -533,6 +534,7 @@ impl UpstreamErrorRead {
             request_id: crate::upstream_request_id::parse_upstream_request_id(headers),
             aws_backed: false,
             credential_lane: None,
+            caller_logs_rate_limit: false,
             #[cfg(any(
                 feature = "anthropic-api",
                 feature = "bedrock",
@@ -596,6 +598,22 @@ impl UpstreamErrorRead {
     pub const fn credential_lane(mut self, lane: Option<CredentialLane>) -> Self {
         self.credential_lane = lane;
         self
+    }
+
+    /// Carry the failed request's
+    /// [`routectl_core::RoutectlInternal::caller_logs_rate_limit`] to the
+    /// lane's failure line.
+    // The anthropic-api lane hands the flag to its line directly.
+    #[cfg_attr(feature = "anthropic-api", allow(dead_code))]
+    #[must_use]
+    pub const fn caller_logs_rate_limit(mut self, caller_logs: bool) -> Self {
+        self.caller_logs_rate_limit = caller_logs;
+        self
+    }
+
+    #[cfg_attr(feature = "anthropic-api", allow(dead_code))]
+    pub const fn is_rate_limit_logged_by_caller(&self) -> bool {
+        self.caller_logs_rate_limit
     }
 
     pub const fn status(&self) -> u16 {

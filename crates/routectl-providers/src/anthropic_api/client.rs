@@ -991,20 +991,20 @@ impl AnthropicApiProvider {
         }
     }
 
-    /// Single source of truth for the beta-decision 4xx log lane gate,
+    /// Single source of truth for the beta-decision log gate,
     /// shared by `complete()`, `stream()`, and `count_tokens()` so the
     /// three call sites can never drift into logging on different lanes.
     /// True only on an own-token (never forwarded) OauthBearer request to
-    /// api.anthropic.com that failed with a 4xx (never 5xx, since a
-    /// beta-gating decision cannot cause one).
-    pub(super) fn should_log_beta_4xx(&self, status: u16, forwarded_leg: bool) -> bool {
-        (400..500).contains(&status)
+    /// api.anthropic.com that failed with a 400, the one status a rejected
+    /// beta flag draws.
+    pub(super) fn should_log_beta_400(&self, status: u16, forwarded_leg: bool) -> bool {
+        status == 400
             && self.cfg.auth_kind == AuthKind::OauthBearer
             && is_anthropic_api_host(&self.cfg.base_url)
             && !forwarded_leg
     }
 
-    /// Anthropic-only structured WARN emitted on a 4xx from the own-token
+    /// Anthropic-only structured WARN emitted on a 400 from the own-token
     /// OauthBearer + api.anthropic.com lane, adjacent to (never replacing)
     /// the shared `upstream_log::warn_upstream_failure` call. Carries just
     /// the beta-decision context plus the upstream message, passed raw and
@@ -1017,7 +1017,7 @@ impl AnthropicApiProvider {
     /// Callers gate this to the own-token OAuth-anthropic lane
     /// before calling; the message literal is stable so subscribers can
     /// filter on it independent of `context`.
-    pub(super) fn log_beta_decision_on_4xx(&self, status: u16, dec: &BetaDecision, excerpt: &str) {
+    pub(super) fn log_beta_decision_on_400(&self, status: u16, dec: &BetaDecision, excerpt: &str) {
         tracing::warn!(
             provider = %self.cfg.id,
             status,
@@ -1051,11 +1051,12 @@ impl AnthropicApiProvider {
             })
     }
 
-    /// Structured WARN emitted on a 4xx whose outgoing body carried
-    /// mid-conversation `role: "system"` turns. Gated on the status and the
+    /// Structured WARN emitted on a 4xx other than 429 whose outgoing body
+    /// carried mid-conversation `role: "system"` turns. A 429 says nothing
+    /// about the body. Gated on the status and the
     /// count ONLY -- never on the auth kind or the host -- because the shape
     /// is model-gated and position-gated upstream on every lane, api-key
-    /// included, and `log_beta_decision_on_4xx` covers the OAuth lane alone.
+    /// included, and `log_beta_decision_on_400` covers the OAuth lane alone.
     /// Deliberately separate from the shared `warn_upstream_failure`, which
     /// spans every egress and must not grow an Anthropic-shape field.
     /// Carries only the provider id, the status, a bounded count, and the
@@ -1068,7 +1069,7 @@ impl AnthropicApiProvider {
         system_role_turn_count: usize,
         has_mid_conversation_system_beta: bool,
     ) {
-        if !(400..500).contains(&status) || system_role_turn_count == 0 {
+        if !(400..500).contains(&status) || status == 429 || system_role_turn_count == 0 {
             return;
         }
         tracing::warn!(

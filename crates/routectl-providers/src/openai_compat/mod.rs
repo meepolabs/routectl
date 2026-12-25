@@ -557,7 +557,8 @@ impl Provider for OpenAiCompatProvider {
         if !resp.status().is_success() {
             let read = UpstreamErrorRead::read(&self.cfg.id, resp)
                 .await
-                .aws_backed(self.is_mantle());
+                .aws_backed(self.is_mantle())
+                .caller_logs_rate_limit(req.routectl_internal.caller_logs_rate_limit);
             return Err(map_openai_compat_upstream_error(&self.cfg.id, read));
         }
 
@@ -605,6 +606,7 @@ impl Provider for OpenAiCompatProvider {
             &response_headers,
             &String::from_utf8_lossy(&body_bytes),
             self.is_mantle(),
+            req.routectl_internal.caller_logs_rate_limit,
         ) {
             return Err(err);
         }
@@ -679,7 +681,8 @@ impl Provider for OpenAiCompatProvider {
         if !resp.status().is_success() {
             let read = UpstreamErrorRead::read(&self.cfg.id, resp)
                 .await
-                .aws_backed(self.is_mantle());
+                .aws_backed(self.is_mantle())
+                .caller_logs_rate_limit(req.routectl_internal.caller_logs_rate_limit);
             return Err(map_openai_compat_upstream_error(&self.cfg.id, read));
         }
 
@@ -1224,6 +1227,7 @@ fn map_openai_compat_upstream_error(provider_id: &str, read: UpstreamErrorRead) 
         None,
         &warn_excerpt,
         "openai-compat",
+        read.is_rate_limit_logged_by_caller(),
     );
     debug_upstream_error_body(
         PROVIDER_KIND,
@@ -1266,6 +1270,7 @@ fn detect_inline_error_2xx(
     headers: &HeaderMap,
     body_text: &str,
     aws_backed: bool,
+    caller_logs_rate_limit: bool,
 ) -> Option<Error> {
     let err = raw.get("error")?;
     if err.is_null() || err.as_object().is_some_and(serde_json::Map::is_empty) {
@@ -1280,7 +1285,8 @@ fn detect_inline_error_2xx(
             UpstreamBody::from_parse(body_text, raw),
             false,
         )
-        .aws_backed(aws_backed),
+        .aws_backed(aws_backed)
+        .caller_logs_rate_limit(caller_logs_rate_limit),
     ))
 }
 
@@ -2147,7 +2153,7 @@ mod helper_tests {
         let raw: serde_json::Value = serde_json::from_str(body).unwrap();
 
         // Act
-        let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), body, false)
+        let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), body, false, false)
             .expect("inline error envelope must be detected");
 
         // Assert
@@ -2180,7 +2186,7 @@ mod helper_tests {
         let body = r#"{"error":{"type":"server_error","code":503,"message":"overloaded"}}"#;
         let raw: serde_json::Value = serde_json::from_str(body).unwrap();
 
-        let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), body, false)
+        let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), body, false, false)
             .expect("inline error envelope must be detected");
 
         match err {
@@ -2205,7 +2211,7 @@ mod helper_tests {
             let raw = json!({"error": {"code": code, "message": "m"}});
             let body = raw.to_string();
 
-            let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), &body, false)
+            let err = detect_inline_error_2xx("p", &raw, &HeaderMap::new(), &body, false, false)
                 .expect("inline error envelope must be detected");
 
             let Error::Upstream { status, .. } = err else {
@@ -2225,21 +2231,25 @@ mod helper_tests {
             "id": "cmpl-1",
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}}]
         });
-        assert!(detect_inline_error_2xx("p", &ok, &HeaderMap::new(), "", false).is_none());
+        assert!(detect_inline_error_2xx("p", &ok, &HeaderMap::new(), "", false, false).is_none());
 
         // A healthy body carrying a null `error` sentinel (LiteLLM shape).
         let null_err = serde_json::json!({
             "choices": [{"index": 0, "message": {"content": "hi"}}],
             "error": null
         });
-        assert!(detect_inline_error_2xx("p", &null_err, &HeaderMap::new(), "", false).is_none());
+        assert!(
+            detect_inline_error_2xx("p", &null_err, &HeaderMap::new(), "", false, false).is_none()
+        );
 
         // A healthy body carrying an empty `error: {}` sentinel.
         let empty_err = serde_json::json!({
             "choices": [{"index": 0, "message": {"content": "hi"}}],
             "error": {}
         });
-        assert!(detect_inline_error_2xx("p", &empty_err, &HeaderMap::new(), "", false).is_none());
+        assert!(
+            detect_inline_error_2xx("p", &empty_err, &HeaderMap::new(), "", false, false).is_none()
+        );
     }
 
     #[test]

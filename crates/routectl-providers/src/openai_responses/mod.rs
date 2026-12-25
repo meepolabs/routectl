@@ -289,7 +289,8 @@ impl Provider for OpenAiResponsesProvider {
             let read = UpstreamErrorRead::read(&self.cfg.id, resp)
                 .await
                 .aws_backed(self.is_mantle())
-                .credential_lane(self.credential_lane());
+                .credential_lane(self.credential_lane())
+                .caller_logs_rate_limit(req.routectl_internal.caller_logs_rate_limit);
             return Err(map_responses_upstream_error(
                 &self.cfg.id,
                 &self.cfg.auth_kind,
@@ -520,7 +521,8 @@ impl Provider for OpenAiResponsesProvider {
             let read = UpstreamErrorRead::read(&self.cfg.id, resp)
                 .await
                 .aws_backed(self.is_mantle())
-                .credential_lane(self.credential_lane());
+                .credential_lane(self.credential_lane())
+                .caller_logs_rate_limit(req.routectl_internal.caller_logs_rate_limit);
             return Err(map_responses_upstream_error(
                 &self.cfg.id,
                 &self.cfg.auth_kind,
@@ -876,6 +878,7 @@ fn map_responses_upstream_error(
         Some(auth_kind),
         &warn_excerpt,
         "openai-responses",
+        read.is_rate_limit_logged_by_caller(),
     );
     debug_upstream_error_body(
         PROVIDER_KIND,

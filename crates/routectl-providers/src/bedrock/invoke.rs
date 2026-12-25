@@ -242,16 +242,17 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     Ok(body)
 }
 
-/// Structured WARN on a 4xx whose Invoke body carried mid-conversation
+/// Structured WARN on a 4xx other than 429 whose Invoke body carried mid-conversation
 /// `role: "system"` turns, the Invoke twin of the anthropic-api line: the
 /// shape is position-gated and model-gated upstream, so it is a candidate
-/// cause no other log field names. Carries the provider id, the status, a
+/// cause no other log field names. A 429 says nothing about the body.
+/// Carries the provider id, the status, a
 /// bounded count and whether the body's `anthropic_beta` held the
 /// mid-conversation-system flag; no message content.
 pub(crate) fn log_system_role_turns_on_4xx(provider_id: &str, status: u16, body: &Value) {
     let system_role_turn_count =
         crate::anthropic_api::AnthropicApiProvider::count_system_role_turns(body);
-    if !(400..500).contains(&status) || system_role_turn_count == 0 {
+    if !(400..500).contains(&status) || status == 429 || system_role_turn_count == 0 {
         return;
     }
     let has_mid_conversation_system_beta = body

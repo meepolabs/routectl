@@ -425,8 +425,10 @@ impl GeminiProvider {
     /// status and reset hint. The caller runs the upstream header trace
     /// BEFORE this consumes `resp` where that path traces on the error
     /// branch.
-    async fn map_error_response(&self, resp: reqwest::Response) -> Error {
-        let read = UpstreamErrorRead::read(&self.cfg.id, resp).await;
+    async fn map_error_response(&self, req: &ChatRequest, resp: reqwest::Response) -> Error {
+        let read = UpstreamErrorRead::read(&self.cfg.id, resp)
+            .await
+            .caller_logs_rate_limit(req.routectl_internal.caller_logs_rate_limit);
         map_gemini_upstream_error(&self.cfg.id, read)
     }
 
@@ -462,7 +464,7 @@ impl GeminiProvider {
             ));
         }
         if status >= 400 {
-            return Err(self.map_error_response(resp).await);
+            return Err(self.map_error_response(&req, resp).await);
         }
 
         let raw_body: Value = self.read_success_json(resp, status).await?;
@@ -515,7 +517,7 @@ impl GeminiProvider {
         }
         if status >= 400 {
             let err = cloudcode::annotate_host_rejection(
-                self.map_error_response(resp).await,
+                self.map_error_response(&req, resp).await,
                 &cloudcode::host_label(&self.cfg.base_url),
             );
             self.handle_project_rejection(&err, &project).await;
@@ -567,7 +569,7 @@ impl GeminiProvider {
             ));
         }
         if status >= 400 {
-            return Err(self.map_error_response(resp).await);
+            return Err(self.map_error_response(&req, resp).await);
         }
 
         crate::header_trace::upstream(PROVIDER_KIND, &self.cfg.id, resp.headers());
@@ -611,7 +613,7 @@ impl GeminiProvider {
         }
         if status >= 400 {
             let err = cloudcode::annotate_host_rejection(
-                self.map_error_response(resp).await,
+                self.map_error_response(&req, resp).await,
                 &cloudcode::host_label(&self.cfg.base_url),
             );
             self.handle_project_rejection(&err, &project).await;
@@ -712,7 +714,14 @@ fn map_gemini_upstream_error(provider_id: &str, read: UpstreamErrorRead) -> Erro
         .hit_cap()
         .then(crate::http_client::body_cap_exceeded_message);
     let log_text = cap_message.unwrap_or_else(|| read.upstream_log_text());
-    crate::upstream_log::warn_upstream_failure(provider_id, status, None, &log_text, "gemini");
+    crate::upstream_log::warn_upstream_failure(
+        provider_id,
+        status,
+        None,
+        &log_text,
+        "gemini",
+        read.is_rate_limit_logged_by_caller(),
+    );
     let carried = if read.hit_cap() {
         CarriedBody::Replacement(crate::http_client::body_cap_exceeded_message())
     } else if read.is_native_envelope() || msg == read.text() {

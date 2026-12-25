@@ -189,6 +189,16 @@ INFO ... request finished ... outcome=ok http_status=200 ... alias="default" mod
 here and in the dashboard figure below, so a request that moved to the next account of a pool is counted
 too.
 
+A rate limit (status 429) that a later entry or account made up for is not a `WARN`. It is one `INFO` line
+for each entry that was limited, written when the request is answered:
+
+```
+INFO ... fallback to next ... model=sonnet ... status=429 refused_attempts=1
+```
+
+When no later entry answers, each refused attempt is a `WARN` line that contains `upstream error` and
+`status=429` instead.
+
 **`routectl usage`** has no column for fallback. It counts each request under the model entry it ended
 at, so requests that fell back are in the row of the second entry:
 
@@ -247,14 +257,16 @@ entry of the list is not the name of a model entry. Correct the spelling, or add
 entry in it.
 
 **Every request is answered by the second entry.** The first entry fails each time, and the chain hides
-it. Read the `WARN` lines above `fallback to next` in the log for the provider's status, and ask for the
-first entry by its own name with `routectl test sonnet` to see the error.
+it. Read the `WARN` lines above `fallback to next` in the log for the provider's status. An `INFO` line
+`fallback to next` with `status=429` means the first entry is being rate-limited. Then ask for the first
+entry by its own name with `routectl test sonnet` to see the error.
 
 **The log says `chain exhausted; no fallback target available; request will fail`.** The last entry failed
 too, or the name the harness asked for did not reach the chain. Its `error` field is the last entry's
 error; `returned_class` and `returned_status` name the error the harness gets, which an earlier entry may
 have returned (see "When every entry fails" above). The `fallback to next` lines above it show every
-entry's error. A harness that asks for `sonnet` gets that
+entry's error; an entry that answered with a rate limit has `upstream error` lines with `status=429`
+instead. A harness that asks for `sonnet` gets that
 model entry alone. Only a name that resolves to the alias with the list gets the chain; see
 [Use your harness with a different model](USE-ANOTHER-MODEL.md).
 
