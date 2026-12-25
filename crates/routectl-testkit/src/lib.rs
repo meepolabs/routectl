@@ -30,7 +30,7 @@
 
 use std::cell::RefCell;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use tracing::field::{Field, Visit};
 
@@ -206,31 +206,60 @@ impl tracing::Subscriber for LineSubscriber {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// Bundles the thread-local default subscriber guard together with a
-/// second, independent, live `Dispatch`.
-///
-/// `tracing-core`'s callsite-interest cache has a fast path that,
-/// while exactly one `Dispatch` is alive process-wide, resolves a
-/// callsite's first-ever registration through the CALLING THREAD's own
-/// ambient dispatch rather than the real registry. A sibling test on
-/// another thread with no subscriber installed can then win that race
-/// and cache the callsite's `Interest` as "never" process-wide, even
-/// though this capture subscriber is live and would otherwise see it.
-/// Keeping a second `Dispatch` alive for the whole capture scope forces
-/// the registry to have more than one entry, which routes every
-/// callsite registration through the real (thread-agnostic) dispatcher
-/// list instead of that single-dispatch shortcut. Baked in
-/// unconditionally so no caller can forget it.
-struct CaptureGuard {
-    _keepalive: tracing::Dispatch,
-    _default: tracing::subscriber::DefaultGuard,
+/// Wants no event and reports the level `OFF`, so on its own it leaves every
+/// callsite unregistered.
+struct SilentSubscriber;
+
+impl tracing::Subscriber for SilentSubscriber {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::OFF)
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
 }
 
-fn install<S>(subscriber: S, keepalive: S) -> CaptureGuard
+/// Stays alive for the rest of the process and is never anyone's default.
+///
+/// While at most one `Dispatch` is alive, `tracing-core` resolves a
+/// callsite's first registration through the registering thread's own default
+/// and takes no lock. A thread with no subscriber then answers "never", and
+/// can store that after a capture starting meanwhile has refreshed the
+/// callsite, which hides the event from the capture. With this one always
+/// alive a capture's dispatch is at least the second, so every registration
+/// reads the shared dispatcher list under its lock.
+///
+/// It must exist before the first capture's own dispatch: until a dispatch
+/// asks for a level above `OFF`, the event macros register no callsite, so no
+/// registration can already be under way. A subscriber installed earlier by
+/// other means leaves that one start uncovered.
+static PERMANENT_DISPATCH: LazyLock<tracing::Dispatch> =
+    LazyLock::new(|| tracing::Dispatch::new(SilentSubscriber));
+
+fn capture_dispatch<S>(subscriber: S) -> tracing::Dispatch
 where
     S: tracing::Subscriber + Send + Sync + 'static,
 {
-    install_dispatch(tracing::Dispatch::new(subscriber), keepalive)
+    LazyLock::force(&PERMANENT_DISPATCH);
+    tracing::Dispatch::new(subscriber)
+}
+
+fn install<S>(subscriber: S) -> tracing::dispatcher::DefaultGuard
+where
+    S: tracing::Subscriber + Send + Sync + 'static,
+{
+    tracing::dispatcher::set_default(&capture_dispatch(subscriber))
 }
 
 /// Run `f` with the capture subscriber installed as the thread-local
@@ -242,7 +271,7 @@ pub fn capture_events<F: FnOnce()>(f: F) -> Vec<CapturedEvent> {
     let subscriber = CaptureSubscriber {
         captured: Arc::clone(&captured),
     };
-    let guard = install(subscriber, CaptureSubscriber::default());
+    let guard = install(subscriber);
     f();
     // Bind before returning so the `MutexGuard` temporary is released
     // at this statement's `;`, then restore the prior default
@@ -263,7 +292,7 @@ pub async fn with_capture<F: Future>(fut: F) -> (F::Output, Vec<CapturedEvent>) 
     let subscriber = CaptureSubscriber {
         captured: Arc::clone(&captured),
     };
-    let guard = install(subscriber, CaptureSubscriber::default());
+    let guard = install(subscriber);
     let out = fut.await;
     let events = captured.lock().expect("capture mutex poisoned").clone();
     drop(guard);
@@ -282,7 +311,7 @@ pub async fn capture_lines<F: Future>(fut: F) -> (F::Output, Vec<String>) {
     let subscriber = LineSubscriber {
         lines: Arc::clone(&lines),
     };
-    let guard = install(subscriber, LineSubscriber::default());
+    let guard = install(subscriber);
     let out = fut.await;
     let out_lines = lines.lock().expect("capture mutex poisoned").clone();
     drop(guard);
@@ -301,7 +330,7 @@ thread_local! {
 /// never from inside a running runtime.
 pub fn block_on_with_capture<F: Future>(fut: F) -> (F::Output, Vec<CapturedEvent>) {
     let captured: Arc<Mutex<Vec<CapturedEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let dispatch = tracing::Dispatch::new(CaptureSubscriber {
+    let dispatch = capture_dispatch(CaptureSubscriber {
         captured: Arc::clone(&captured),
     });
     let pool_dispatch = dispatch.clone();
@@ -316,7 +345,7 @@ pub fn block_on_with_capture<F: Future>(fut: F) -> (F::Output, Vec<CapturedEvent
         })
         .build()
         .expect("build capture runtime");
-    let guard = install_dispatch(dispatch, CaptureSubscriber::default());
+    let guard = tracing::dispatcher::set_default(&dispatch);
     let out = runtime.block_on(fut);
     // Dropping the runtime joins its pool threads, so every pool event is
     // recorded before the buffer is read.
@@ -326,12 +355,6 @@ pub fn block_on_with_capture<F: Future>(fut: F) -> (F::Output, Vec<CapturedEvent
     (out, events)
 }
 
-fn install_dispatch<S>(dispatch: tracing::Dispatch, keepalive: S) -> CaptureGuard
-where
-    S: tracing::Subscriber + Send + Sync + 'static,
-{
-    CaptureGuard {
-        _keepalive: tracing::Dispatch::new(keepalive),
-        _default: tracing::dispatcher::set_default(&dispatch),
-    }
-}
+#[cfg(test)]
+#[path = "capture_tests.rs"]
+mod capture_tests;
