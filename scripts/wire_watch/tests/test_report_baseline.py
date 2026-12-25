@@ -10,6 +10,7 @@ bytes differ from the baseline's.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -35,7 +36,7 @@ import cells_record  # noqa: E402
 import matrix  # noqa: E402
 import mdtext  # noqa: E402
 import report  # noqa: E402
-from ledger import RunIdentity, RunInputs, RunStop  # noqa: E402
+from ledger import Outcome, RunIdentity, RunInputs, RunStop  # noqa: E402
 
 SCRIPT = os.path.join(rc.WIRE_WATCH, "report.py")
 SCRUB = os.path.join(rc.REPO, "scripts", "scrub-fixture.sh")
@@ -155,6 +156,31 @@ class NoBaselineTests(BaselineCase):
         self.assertEqual(table_rows(text, "Lane verdict")[FP], ["new-findings", "18 of 18", "PASS 17, FINDING 1", "1"])
         self.assertEqual(self.harness_verdict(text, FRONT_PROXY), "new-findings")
         self.assertIn("- not compared: no baseline", section(text, "### Newly fixed cells"))
+
+
+class EarlierRunJsonBaselineTests(BaselineCase):
+    def test_a_schema_3_run_is_compared_with_a_schema_2_baseline(self) -> None:
+        with open(os.path.join(rc.TESTDATA, "run-schema2.json"), "rb") as handle:
+            run_json = handle.read()
+        ids = [c["id"] for c in json.loads(run_json)["cells"]]
+        kept = os.path.join(self.store, report.REPORT_PREFIX + STAMP)
+        os.mkdir(kept)
+        header = cells_record.Header(complete=True, partial=False, run_json_sha256=hashlib.sha256(run_json).hexdigest())
+        records = [cells_record.Record(id=i, outcome=Outcome.PASS, reason=None, driver_rc=0,
+                                       findings=(), markers=()) for i in ids]
+        for name, data in ((report.RUN_JSON, run_json), (baseline.TRIAGE_MD, b"reviewed\n"),
+                           (report.CELLS_JSONL, cells_record.text(header, records).encode("ascii"))):
+            with open(os.path.join(kept, name), "wb") as handle:
+                handle.write(data)
+        shared = replace(front_proxy()[0], driver="codex.sh", ingress="openai-responses", lane="openai-responses",
+                         connection_mode="base-url", model="fixture-codex", case="plain-turn-01")
+        self.assertIn(shared.cell_id, ids)
+
+        text = self.report_md(self.current([shared]), kept)
+
+        self.assertIn("Baseline: report-" + STAMP + " (commit 0123456789abcdef0123456789abcdef01234567)",
+                      text.splitlines())
+        self.assertNotIn("not compared: no baseline", text)
 
 
 class StandingFindingTests(BaselineCase):

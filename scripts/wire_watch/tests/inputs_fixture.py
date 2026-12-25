@@ -1,4 +1,4 @@
-"""A schema 2 ledger.RunInputs for tests that need one but test nothing
+"""A schema 3 ledger.RunInputs for tests that need one but test nothing
 about the committed inputs, and the copy of those committed files a
 throwaway repo root needs for matrix.run_inputs to read it."""
 
@@ -29,6 +29,8 @@ MODELS = (
 MODEL_SOURCES = (
     ModelSourceRow("openai-responses", "hand", "2026-10-15", "hand-picked in lane config", "hand-unverified"),
 )
+CASE_FILES = {"plain-turn-01.json": "d" * 64}
+LANE_CONFIGS = {"openai-responses.toml": "e" * 64}
 
 
 def run_inputs(
@@ -41,6 +43,7 @@ def run_inputs(
         cells_sha256=cells_sha256, models_sha256=models_sha256, cases=cases,
         harness=HARNESS, compiled_clients=COMPILED, models=MODELS,
         model_sources=MODEL_SOURCES, image=image,
+        only=(), case_files=CASE_FILES, lane_configs=LANE_CONFIGS,
     )
 
 

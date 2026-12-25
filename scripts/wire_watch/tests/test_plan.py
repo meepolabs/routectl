@@ -8,6 +8,7 @@ the committed schema 1 sample.
 """
 
 import contextlib
+import dataclasses
 import fnmatch
 import io
 import os
@@ -25,6 +26,7 @@ from typing import Dict, List, Optional, Set, Tuple
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIRE_WATCH = os.path.dirname(HERE)
 SCHEMA1_SAMPLE = os.path.join(WIRE_WATCH, "testdata", "run-schema1.json")
+SCHEMA2_SAMPLE = os.path.join(WIRE_WATCH, "testdata", "run-schema2.json")
 sys.path.insert(0, HERE)
 sys.path.insert(0, WIRE_WATCH)
 
@@ -298,6 +300,13 @@ class EstimateTests(PlanCase):
         self.assertGreater(got["input"], 0)
         self.assertIn("did not record requests", done.stdout)
 
+    def test_an_estimate_from_the_recorded_schema_2_run_knows_its_requests(self) -> None:
+        done = self.plan([ids_matching(OTHER_SEAT_PAIRING)[0]], "--estimate-from", SCHEMA2_SAMPLE)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(estimate_of(parse_plan(done.stdout)[OTHER_LANE]),
+                         {"requests": 2, "input": 17, "output": 5, "reasoning": 2, "cache read": 3, "billed": 25})
+
     def test_a_lane_the_earlier_run_does_not_have_prints_no_estimate(self) -> None:
         done = self.plan([SEAT_PAIRING, "claude-code-print.anthropic-api.front-proxy.*"], "--estimate-from", self.source)
 
@@ -536,6 +545,31 @@ class InProcessPlanCase(PlanCase):
 
 
 GEMINI_PAIRING = "*.gemini-cloud-code.*"
+
+
+class OnlyPlanTests(InProcessPlanCase):
+    def test_a_full_plan_and_an_only_plan_that_keeps_every_cell_differ_in_only(self) -> None:
+        budgets = [f"--token-budget={lane}=1000000" for lane in sorted(run.paid_lanes.lanes_admitted(
+            run.paid_lanes.load(os.path.join(os.path.dirname(self.paths.cells_tsv), "paid_lanes.tsv"),
+                                self.paths.cells_tsv), run.paid_lanes.REQUIRED))]
+        full_code, full, _, log = self.planned([], *budgets)
+        only_code, some, _, _ = self.planned(["*"], *budgets)
+
+        self.assertEqual((full_code, only_code), (0, 0), log)
+        assert full is not None and some is not None
+        self.assertEqual((full.inputs.only, some.inputs.only), ((), ("*",)))
+        self.assertEqual(dataclasses.replace(some, inputs=dataclasses.replace(some.inputs, only=())), full)
+
+    def test_a_held_cells_files_are_recorded(self) -> None:
+        self.commit_hold(SEAT_LANE, "account-on-hold")
+
+        code, led, _, log = self.planned([SEAT_PAIRING])
+
+        self.assertEqual(code, 0, log)
+        assert led is not None
+        self.assertEqual({e.state for e in led.entries}, {CellState.NOT_RUN})
+        self.assertEqual(set(led.inputs.lane_configs), {SEAT_LANE + ".toml"})
+        self.assertEqual(set(led.inputs.case_files), {e.spec.case + ".json" for e in led.entries})
 
 
 class CommittedHoldPlanTests(PlanCase):

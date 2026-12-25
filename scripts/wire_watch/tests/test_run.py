@@ -1978,6 +1978,28 @@ class RecordedInputsTests(RunTestCase):
         self.assertEqual(inputs["model_sources"], [s._asdict() for s in sources.values()])
         self.assertEqual(inputs["image"], "routectl-capture:claude1.0_codex2.0")
 
+    def test_a_run_records_its_only_globs_and_the_digests_of_the_files_its_cells_get(self) -> None:
+        cell = "claude-code-print.anthropic-api.front-proxy.*.plain-turn-01-fp"
+        self.assertEqual(len(ids_matching(cell)), 1)
+        paths = matrix.Paths.from_root(REPO)
+
+        done = self.rig.run([cell, "no-such-cell.*"])
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        inputs = self.rig.ledger().inputs
+        self.assertEqual(inputs.only, (cell, "no-such-cell.*"))
+        self.assertEqual(dict(inputs.case_files), {
+            "plain-turn-01-fp.json": sha256_of(os.path.join(paths.cases_dir, "plain-turn-01-fp.json"))})
+        self.assertEqual(dict(inputs.lane_configs), {
+            "anthropic-api.front-proxy.toml": sha256_of(os.path.join(paths.config_dir, "anthropic-api.front-proxy.toml"))})
+
+    def test_an_only_glob_the_ledger_would_refuse_exits_before_run_json(self) -> None:
+        done = self.rig.run([ids_matching(SEAT_PAIRING)[0], ""])
+
+        self.assertEqual(done.returncode, run.EXIT_USAGE)
+        self.assertIn("only", done.stderr)
+        self.assertFalse(os.path.lexists(os.path.join(self.rig.report, "run.json")))
+
     def test_a_run_without_image_records_the_default_tag_never_null(self) -> None:
         done = self.rig.run([ids_matching(SEAT_PAIRING)[0]])
 

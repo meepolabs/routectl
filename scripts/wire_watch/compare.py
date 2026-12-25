@@ -94,7 +94,7 @@ driver exit of 0, which can follow from routectl's own refusal or an
 upstream rejection as well as from the harness; `rig` for TIMEOUT,
 CAP_REACHED, INTERRUPTED and any other INCOMPLETE; otherwise `unknown`.
 
-The inputs must be schema 2 (harness, compiled clients and models
+The inputs must be schema 2 or later (harness, compiled clients and models
 recorded) and hold each (lane, nickname) once; the cells must hold each id
 once, and with a non-empty `baseline_less` each id must be a matrix cell
 id; otherwise CompareError.

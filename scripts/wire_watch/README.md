@@ -178,7 +178,7 @@ exited cell's outcome comes from its evidence. `run.json` is replaced
 atomically (temp file, fsync, rename), and its bytes depend only on its
 content, so the same inputs give the same file.
 
-`run.json` is schema `routectl-wire-watch-run/2`. Beside `inputs`, `cells`
+`run.json` is schema `routectl-wire-watch-run/3`. Beside `inputs`, `cells`
 and `run_stop` it carries:
 
 | Field | Meaning |
@@ -187,8 +187,8 @@ and `run_stop` it carries:
 | `token_budgets` | `{lane: tokens}`, a positive token count per lane; `{}` when none |
 | `cell_timeout_s` | the seconds one cell may run before it is stopped (`run.py --cell-timeout`, default 600), a positive number written as an integer when whole; `null` only in `matrix.py expand` output, which runs nothing |
 
-`inputs` records what the cells were expanded from and run with, as
-content rather than digests, so two kept runs can be compared:
+`inputs` records what the cells were expanded from and run with, so two
+kept runs can be compared: tables as content, files by digest only:
 
 | Field | Meaning |
 |---|---|
@@ -199,20 +199,32 @@ content rather than digests, so two kept runs can be compared:
 | `models` | every `models.tsv` row in file order, `listed` rows included, as `{lane, nickname, upstream, tier, family, thinking}` |
 | `model_sources` | every `model_sources.tsv` row in file order, as `{lane, state, as_of, source, window}`; exactly one per `models` lane |
 | `image` | the capture image tag the cells ran (`run.py --image`, default `routectl-capture:default`); `null` only in `matrix.py expand` output, which runs nothing |
+| `only` | the `--only` globs in the order given; `[]` when the run planned the whole matrix |
+| `case_files` | `{file name: sha256}` of every case file a planned cell names, for example `plain-turn-01.json` |
+| `lane_configs` | `{file name: sha256}` of the config file of every lane a planned cell runs on; a variant lane has its own, for example `anthropic-api.front-proxy.toml` |
+
+The digests are taken when the run is planned, with `cells_sha256` and
+`models_sha256`, never when the report is made. They cover the cells kept
+by `--only`, a held or otherwise `NOT_RUN` cell included. A file edited
+while the run is going is not noticed.
 
 A list is kept rather than a lane-keyed object for `model_sources` so it
 has the same shape as `models` and as the file: one object per row, in
 file order. Every field is required and checked on load (an unknown or
 missing key, a wrong type, an empty version, a source lane without
-models rows), and the ledger refuses to write a schema 2 file without
+models rows), and the ledger refuses to write a file without
 them.
 
 `NOT_RUN` reasons are `driver`, `credential`, `ingress`, `model-access`,
-`token-budget` and `held`. The ledger writes only schema 2. It still loads a schema 1
+`token-budget` and `held`. The ledger writes only schema 3. It still loads a schema 2
+`run.json`, whose `inputs` have no `only`, `case_files` or `lane_configs`:
+all three load as `None`, which means not known, never as empty. It also
+loads a schema 1
 `run.json` (no `token-budget` or `held` reason, no `identity`, no `token_budgets`, no `requests`, and `inputs`
 holding only the digests and cases): such a ledger reports version 1, no
 identity, no budgets, every request count unknown and no recorded harness,
-compiled clients, models, sources or image, and cannot be written back.
+compiled clients, models, sources, image, globs or file digests. Neither
+can be written back, and a key of a later schema is refused in both.
 
 ## Evidence
 
@@ -363,7 +375,7 @@ reason; a lane with every cell to launch prints none. It exits 0. It
 creates nothing: no report dir, no `run.lock`, no `run.json`, no
 `routectl.bin`, and no cell starts.
 
-`--estimate-from <run.json>` (schema 1 or 2, only with `--plan`) adds an
+`--estimate-from <run.json>` (schema 1, 2 or 3, only with `--plan`) adds an
 estimate line per lane: that run's per-cell average (from `lane_use`, over
 its cells that exited with usage) times the cells this plan holds for the
 lane, rounded half up, for requests, input, output, reasoning and cache
@@ -440,7 +452,8 @@ re-run), expands the matrix, checks and snapshots the binary, and writes
 `run.json` before the first cell starts. The key
 directory defaults to `$XDG_CONFIG_HOME/routectl-wire-watch` (`~/.config`
 when `XDG_CONFIG_HOME` is unset). `--only` keeps the cells whose id
-matches a glob, e.g. `--only 'codex.openai-responses.*'`.
+matches a glob, e.g. `--only 'codex.openai-responses.*'`. The globs are
+recorded in `inputs.only`; an empty one exits 2.
 
 Each cell runs `scripts/container/run_capture.sh` with its own scratch
 directory, `<report-dir>/cells/<cell-id>/` (mode 0700; its
@@ -651,7 +664,7 @@ harness family (below; nothing is published) and 3 when nothing could be
 published. A non-null `run_stop` in `run.json` makes the run INCOMPLETE
 and is named in the header. `cells/<cell-id>.runner.log` is never opened.
 
-Only a schema 2 `run.json` with an `identity`, an `image` and a
+Only a schema 2 or 3 `run.json` with an `identity`, an `image` and a
 `cell_timeout_s` is rendered. A schema 1 file, or one whose `identity`,
 `inputs.image` or `cell_timeout_s` is null (as `matrix.py expand` writes),
 publishes INCOMPLETE with the reason. The header shows the run's commit,
@@ -926,7 +939,7 @@ fails refuses it with its token:
 | Token | Refused when |
 |---|---|
 | `baseline-missing` | the dir is not a directory named `report-<YYYYmmddTHHMMSSZ>` (a symlink at the dir included), or `cells.jsonl` or `run.json` is absent, a symlink or unreadable |
-| `baseline-schema` | `cells.jsonl` is refused by its strict loader (an unknown schema included), or `run.json` is refused by the ledger, is not schema 2, or has a null identity or image |
+| `baseline-schema` | `cells.jsonl` is refused by its strict loader (an unknown schema included), or `run.json` is refused by the ledger, is schema 1, or has a null identity or image |
 | `baseline-hash` | the `run_json_sha256` in `cells.jsonl` is not the sha256 of the `run.json` copy |
 | `baseline-incomplete` | the baseline report was not COMPLETE, `run.json` records a `run_stop`, or a cell is `TIMEOUT`, `CAP_REACHED`, `INTERRUPTED` or `INCOMPLETE` |
 | `baseline-partial` | the baseline run was not the full expansion of its matrix (an `--only` run) |

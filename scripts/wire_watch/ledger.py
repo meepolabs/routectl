@@ -28,7 +28,7 @@ snapshot reported (null when the snapshot could not be read); no other
 state carries them.
 
 Schema
-  to_json writes only schema 2 (SCHEMA). Beside the cells it carries
+  to_json writes only schema 3 (SCHEMA). Beside the cells it carries
   `identity` ({commit, binary_sha256, seat_label}, or null when nothing
   recorded which binary ran, as in `matrix.py expand` output),
   `token_budgets` ({lane: positive int}, `{}` when none) and
@@ -41,20 +41,27 @@ Schema
   `models` (every models.tsv row as an object of its six columns, listed
   rows included, in file order), `model_sources` (every model_sources.tsv
   row as an object of its five columns, in file order, one per models
-  lane) and `image` (the capture image tag the cells ran, or null until a
-  run sets it, as in `matrix.py expand` output). Each is required and
+  lane), `image` (the capture image tag the cells ran, or null until a
+  run sets it, as in `matrix.py expand` output), `only` (the --only globs
+  in the order given, `[]` when the run planned the whole matrix),
+  `case_files` and `lane_configs` ({file name: sha256}: the case files and
+  lane configs the planned cells use, taken when the run was planned; a
+  variant lane's file is `<lane>.<variant>.toml`). Each is required and
   checked on load; a models or model_sources row's values follow the same
   lane_configs rules as the committed file's (one primary per lane
-  included, the per-lane extras rules not). from_json also reads schema 1
+  included, the per-lane extras rules not). from_json also reads schema 2
+  (SCHEMA_V2), which has all of these but `only`, `case_files` and
+  `lane_configs`: they load as None, which is not known, never as empty.
+  It also reads schema 1
   (SCHEMA_V1), which has none of these and whose tokens have no
   `requests`: it loads with identity None, empty budgets, cell_timeout_s
   None, every
-  tokens.requests None and every inputs addition None, and such a ledger
-  cannot be written back. Schema 1 also spelled the `extra` cell tier
+  tokens.requests None and every inputs addition None. A ledger loaded
+  from schema 1 or 2 cannot be written back. Schema 1 also spelled the `extra` cell tier
   `sweep` and had a `lane-default` tier (a lane's `[aliases] default` run
   on every case, which is the lane's primary): they load as EXTRA and
-  PRIMARY there, and schema 2 refuses both. The NOT_RUN reasons
-  token-budget and held are schema 2 only: a schema 1
+  PRIMARY there, and later schemas refuse both. The NOT_RUN reasons
+  token-budget and held came with schema 2: a schema 1
   cell carrying one is refused.
 
 run.json is written by `write_atomic` (a fresh mkstemp temp file in the
@@ -73,8 +80,8 @@ Public API
                                            frozen dataclasses
   CellState, Outcome, NotRunReason, CapReason, ModelTier, RunStop   enums
   LedgerError                              illegal transition / bad file
-  SCHEMA, SCHEMA_V1                        the written and the readable
-                                           older schema string
+  SCHEMA, SCHEMA_V2, SCHEMA_V1             the written and the readable
+                                           older schema strings
   COMMIT_RE, SHA256_RE, SEAT_LABEL_RE      the identity field rules
   DRIVER_RE, LANE_RE, KEY_FILE_RE, TOKEN_RE, CONNECTION_MODES
                                            the cell-field rules matrix.py
@@ -90,13 +97,15 @@ Public API
                                            token counts set
   RunLedger.with_identity(identity)        new ledger with identity set
   RunLedger.with_image(image)              new ledger with inputs.image set
+  RunLedger.with_only(globs)               new ledger with inputs.only set
   RunLedger.with_token_budgets(budgets)    new ledger with budgets set
   RunLedger.cell_timeout_s                 None, or the per-cell time limit
                                            in seconds (int when whole)
   RunLedger.with_cell_timeout(seconds)     new ledger with cell_timeout_s
                                            set; a whole float is stored as
                                            an int
-  RunLedger.schema_version                 2, or 1 for a loaded schema 1 file
+  RunLedger.schema_version                 3, or the schema of a loaded older
+                                           file (2 or 1)
   tokens_from_totals(totals)               Tokens from a usage snapshot's
                                            totals, or None when any field is
                                            absent or not a non-negative int
@@ -143,7 +152,8 @@ sys.path.insert(0, os.path.join(_HERE, "..", "drivers", "config"))
 import lane_configs  # noqa: E402
 import strict_json  # noqa: E402
 
-SCHEMA = "routectl-wire-watch-run/2"
+SCHEMA = "routectl-wire-watch-run/3"
+SCHEMA_V2 = "routectl-wire-watch-run/2"
 SCHEMA_V1 = "routectl-wire-watch-run/1"
 
 # Cell ids name per-cell directories and container names downstream, so
@@ -166,6 +176,7 @@ COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SEAT_LABEL_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 TSV_CELL_RE = re.compile(r"^[^\x00-\x1f\x7f]+$")
+CASE_SUFFIX, LANE_CONFIG_SUFFIX = ".json", ".toml"
 # A docker image reference: repository[:tag], as build.sh derives it
 # (`routectl-capture:claude<v>_codex<v>_...`) or as passed to --image.
 IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./:@-]*$")
@@ -435,11 +446,14 @@ class ModelSourceRow:
 class RunInputs:
     """What the cells were expanded from and run with: digests of the
     committed denominator, the harness pins, the compiled client versions,
-    every models.tsv and model_sources.tsv row, and the image tag.
+    every models.tsv and model_sources.tsv row, the image tag, the --only
+    globs, and the digest of each case file and lane config by file name.
 
     harness, compiled_clients, models and model_sources are None only in a
     ledger loaded from schema 1. image is None until a run sets it (as in
-    `matrix.py expand` output)."""
+    `matrix.py expand` output). only, case_files and lane_configs are None
+    only in a ledger loaded from schema 1 or 2: not known, where an empty
+    `only` says the run planned the whole matrix."""
 
     cells_sha256: str
     models_sha256: str
@@ -449,6 +463,9 @@ class RunInputs:
     models: Optional[Tuple[ModelRow, ...]]
     model_sources: Optional[Tuple[ModelSourceRow, ...]]
     image: Optional[str]
+    only: Optional[Tuple[str, ...]]
+    case_files: Optional[Mapping[str, str]] = field(hash=False)
+    lane_configs: Optional[Mapping[str, str]] = field(hash=False)
 
 
 def _check_text(value: object, pattern: "re.Pattern[str]", where: str, rule: str) -> None:
@@ -526,7 +543,7 @@ def _check_sources(rows: object, model_lanes: FrozenSet[str], where: str) -> Tup
 
 
 class _Recorded(NamedTuple):
-    """A schema 2 RunInputs' recorded fields, checked and non-null."""
+    """The RunInputs fields schema 2 added, checked and non-null."""
 
     harness: HarnessPins
     compiled_clients: CompiledClients
@@ -535,7 +552,7 @@ class _Recorded(NamedTuple):
 
 
 def _check_inputs(inputs: RunInputs, where: str) -> _Recorded:
-    """The schema 2 rules for what inputs records beside the digests."""
+    """The rules for the inputs fields schema 2 added."""
     harness, compiled = inputs.harness, inputs.compiled_clients
     if not isinstance(harness, HarnessPins):
         raise LedgerError(f"{where}.harness must be recorded")
@@ -548,6 +565,41 @@ def _check_inputs(inputs: RunInputs, where: str) -> _Recorded:
     if inputs.image is not None:
         _check_text(inputs.image, IMAGE_RE, f"{where}.image", f"null or an image tag matching {IMAGE_RE.pattern}")
     return _Recorded(harness, compiled, models, sources)
+
+
+class _Used(NamedTuple):
+    """The RunInputs fields schema 3 added, checked and non-null."""
+
+    only: Tuple[str, ...]
+    case_files: Mapping[str, str]
+    lane_configs: Mapping[str, str]
+
+
+def _check_only(only: object, where: str) -> Tuple[str, ...]:
+    if not isinstance(only, tuple):
+        raise LedgerError(f"{where} must be a list of globs")
+    for i, glob in enumerate(only):
+        _check_text(glob, TSV_CELL_RE, f"{where}[{i}]", "a nonempty string with no control character")
+    return only
+
+
+def _check_digests(digests: object, stem_re: "re.Pattern[str]", suffix: str, where: str) -> Mapping[str, str]:
+    if not isinstance(digests, Mapping) or not digests:
+        raise LedgerError(f"{where} must be a nonempty object")
+    for name, digest in digests.items():
+        if not (isinstance(name, str) and name.endswith(suffix) and stem_re.fullmatch(name[: -len(suffix)])):
+            raise LedgerError(f"{where} name {name!r} must be a {suffix} file name")
+        _check_text(digest, SHA256_RE, f"{where}[{name!r}]", "64 lowercase hex digits")
+    return MappingProxyType(dict(sorted(digests.items())))
+
+
+def _check_used(inputs: RunInputs, where: str) -> _Used:
+    """The rules for the inputs fields schema 3 added."""
+    return _Used(
+        _check_only(inputs.only, f"{where}.only"),
+        _check_digests(inputs.case_files, TOKEN_RE, CASE_SUFFIX, f"{where}.case_files"),
+        _check_digests(inputs.lane_configs, LANE_RE, LANE_CONFIG_SUFFIX, f"{where}.lane_configs"),
+    )
 
 
 def _check_payload(to: CellState, rc: Optional[int], reason: Optional[str], detail: Optional[str]) -> None:
@@ -632,7 +684,7 @@ class RunLedger:
     identity: Optional[RunIdentity] = None
     token_budgets: Mapping[str, int] = field(default=_NO_BUDGETS, hash=False)
     cell_timeout_s: Optional[float] = None
-    schema_version: int = 2
+    schema_version: int = 3
 
     @staticmethod
     def new(inputs: RunInputs, specs: Iterable[CellSpec]) -> "RunLedger":
@@ -693,6 +745,9 @@ class RunLedger:
         _check_text(image, IMAGE_RE, "inputs.image", f"an image tag matching {IMAGE_RE.pattern}")
         return replace(self, inputs=replace(self.inputs, image=image))
 
+    def with_only(self, globs: Iterable[str]) -> "RunLedger":
+        return replace(self, inputs=replace(self.inputs, only=_check_only(tuple(globs), "inputs.only")))
+
     def with_token_budgets(self, budgets: Mapping[str, int]) -> "RunLedger":
         return replace(self, token_budgets=_frozen_budgets(budgets, "token_budgets"))
 
@@ -702,9 +757,9 @@ class RunLedger:
         return replace(self, cell_timeout_s=value)  # type: ignore[arg-type]
 
     def to_json(self) -> str:
-        if self.schema_version != 2:
-            raise LedgerError(f"a ledger loaded from {SCHEMA_V1} cannot be written as {SCHEMA}")
-        recorded = _check_inputs(self.inputs, "inputs")
+        if self.schema_version != 3:
+            raise LedgerError(f"a ledger loaded from schema {self.schema_version} cannot be written as {SCHEMA}")
+        recorded, used = _check_inputs(self.inputs, "inputs"), _check_used(self.inputs, "inputs")
         if self.cell_timeout_s is not None:
             _check_cell_timeout(self.cell_timeout_s, "cell_timeout_s")
         identity = self.identity
@@ -718,7 +773,7 @@ class RunLedger:
             "token_budgets": dict(self.token_budgets),
             "cell_timeout_s": self.cell_timeout_s,
             "run_stop": None if self.run_stop is None else self.run_stop.value,
-            "inputs": _inputs_to_dict(self.inputs, recorded),
+            "inputs": _inputs_to_dict(self.inputs, recorded, used),
             "cells": [_entry_to_dict(e) for e in self.entries],
         }
         return json.dumps(doc, indent=2, sort_keys=True) + "\n"
@@ -736,7 +791,7 @@ class RunLedger:
         schema = doc.get("schema")
         version = _SCHEMA_VERSIONS.get(schema) if isinstance(schema, str) else None
         if version is None:
-            raise LedgerError(f"schema is {doc.get('schema')!r}, want {SCHEMA} or {SCHEMA_V1}")
+            raise LedgerError(f"schema is {doc.get('schema')!r}, want {SCHEMA}, {SCHEMA_V2} or {SCHEMA_V1}")
         doc = _object(doc, _DOC_KEYS[version], "run.json")
         inputs = _inputs_from_dict(doc["inputs"], version)
         cells = doc["cells"]
@@ -779,20 +834,23 @@ def _entry_to_dict(entry: Entry) -> dict:
     }
 
 
-_SCHEMA_VERSIONS = {SCHEMA: 2, SCHEMA_V1: 1}
+_SCHEMA_VERSIONS = {SCHEMA: 3, SCHEMA_V2: 2, SCHEMA_V1: 1}
 _DOC_KEYS_V1 = frozenset({"schema", "inputs", "cells", "run_stop"})
-_DOC_KEYS = {1: _DOC_KEYS_V1, 2: _DOC_KEYS_V1 | {"identity", "token_budgets", "cell_timeout_s"}}
+_DOC_KEYS_V2 = _DOC_KEYS_V1 | {"identity", "token_budgets", "cell_timeout_s"}
+_DOC_KEYS = {1: _DOC_KEYS_V1, 2: _DOC_KEYS_V2, 3: _DOC_KEYS_V2}
 _IDENTITY_KEYS = frozenset({"commit", "binary_sha256", "seat_label"})
 _INPUTS_KEYS_V1 = frozenset({"cells_sha256", "models_sha256", "cases"})
+_INPUTS_KEYS_V2 = _INPUTS_KEYS_V1 | {"harness", "compiled_clients", "models", "model_sources", "image"}
 _INPUTS_KEYS = {
     1: _INPUTS_KEYS_V1,
-    2: _INPUTS_KEYS_V1 | {"harness", "compiled_clients", "models", "model_sources", "image"},
+    2: _INPUTS_KEYS_V2,
+    3: _INPUTS_KEYS_V2 | {"only", "case_files", "lane_configs"},
 }
 _SPEC_STR_KEYS = ("driver", "expected_ingress", "lane", "connection_mode", "model", "case")
 _ENTRY_KEYS = frozenset(
     {"id", "providers", "key_file", "tier", "state", "rc", "reason", "detail", "tokens", *_SPEC_STR_KEYS}
 )
-_TOKENS_KEYS = {1: frozenset(_TOKEN_FIELDS_V1), 2: frozenset(TOKEN_FIELDS)}
+_TOKEN_NAMES = {1: _TOKEN_FIELDS_V1, 2: TOKEN_FIELDS, 3: TOKEN_FIELDS}
 
 
 def _object(raw: object, keys: FrozenSet[str], where: str) -> dict:
@@ -842,7 +900,7 @@ def _tier(raw: dict, where: str, version: int) -> ModelTier:
     return _member(ModelTier, raw, "tier", where)
 
 
-def _inputs_to_dict(inputs: RunInputs, recorded: _Recorded) -> dict:
+def _inputs_to_dict(inputs: RunInputs, recorded: _Recorded, used: _Used) -> dict:
     return {
         "cells_sha256": inputs.cells_sha256,
         "models_sha256": inputs.models_sha256,
@@ -852,6 +910,9 @@ def _inputs_to_dict(inputs: RunInputs, recorded: _Recorded) -> dict:
         "models": [asdict(row) for row in recorded.models],
         "model_sources": [asdict(row) for row in recorded.model_sources],
         "image": inputs.image,
+        "only": list(used.only),
+        "case_files": dict(used.case_files),
+        "lane_configs": dict(used.lane_configs),
     }
 
 
@@ -887,6 +948,9 @@ def _inputs_from_dict(raw: object, version: int) -> RunInputs:
         models=None,
         model_sources=None,
         image=None,
+        only=None,
+        case_files=None,
+        lane_configs=None,
     )
     if version == 1:
         return digests
@@ -899,7 +963,12 @@ def _inputs_from_dict(raw: object, version: int) -> RunInputs:
         image=_optional_str(raw, "image", "inputs"),
     )
     _check_inputs(inputs, "inputs")
-    return inputs
+    if version == 2:
+        return inputs
+    used = replace(
+        inputs, only=_str_list(raw, "only", "inputs"), case_files=raw["case_files"], lane_configs=raw["lane_configs"],
+    )
+    return replace(used, **_check_used(used, "inputs")._asdict())
 
 
 _FIELD_PATTERNS = {
@@ -979,8 +1048,8 @@ def _entry_from_dict(raw: object, where: str, version: int) -> Entry:
 def _tokens_from_dict(raw: object, where: str, version: int) -> Optional[Tokens]:
     if raw is None:
         return None
-    raw = _object(raw, _TOKENS_KEYS[version], where)
-    counts = _counts(raw, TOKEN_FIELDS if version == 2 else _TOKEN_FIELDS_V1)
+    raw = _object(raw, frozenset(_TOKEN_NAMES[version]), where)
+    counts = _counts(raw, _TOKEN_NAMES[version])
     if counts is None:
         raise LedgerError(f"{where} values must be non-negative integers")
     return Tokens(**{"requests": None, **counts})

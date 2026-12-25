@@ -53,7 +53,7 @@ document has one canonical shape. cells.jsonl values are the raw
 strings, JSON-escaped; a reader that renders them as Markdown must pass
 them through mdtext.esc itself.
 
-Only a schema 2 run.json with an identity, an image and a cell_timeout_s
+Only a schema 2 or 3 run.json with an identity, an image and a cell_timeout_s
 is rendered: a schema 1 file, or one whose identity, image or
 cell_timeout_s is null, is refused like an
 unreadable one, and so is one that is not ASCII (the ledger writer
@@ -183,7 +183,7 @@ class Run:
 # --- inputs ----------------------------------------------------------------
 
 def _unrenderable(led: RunLedger) -> Optional[Md]:
-    if led.schema_version != 2:
+    if led.schema_version < 2:
         return cat(lit("`run.json` refused: schema "), num(led.schema_version),
                    lit(" records no identity (commit, binary sha256)"))
     if led.identity is None:

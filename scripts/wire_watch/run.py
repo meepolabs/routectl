@@ -25,7 +25,7 @@ Usage
                  no one else, outside this repo, and hold no earlier run.
                  Required for a run; --plan ignores it
   --plan         print the plan and exit; see Plan below
-  --estimate-from  with --plan: an earlier run's run.json (schema 1 or 2)
+  --estimate-from  with --plan: an earlier run's run.json (schema 1, 2 or 3)
                  to estimate this plan's requests, tokens and dollars from
   --commit       the commit under test, 40 lowercase hex digits (required)
   --binary-sha256  sha256 of the routectl binary built from it, 64 lowercase
@@ -49,7 +49,8 @@ Usage
   --seat         seat file run_capture.sh reads OAuth tokens from
                  (ROUTECTL_CAPTURE_CELL_SEAT); default is its own lookup
   --only         run only cells whose id matches this fnmatch glob
-                 (repeatable); the others are not in run.json at all
+                 (repeatable); the others are not in run.json at all, whose
+                 inputs.only records the globs. An empty glob exits 2
   --aws-profile, --aws-config, --aws-credential-file
                  the AWS shared-config profile the Bedrock cells sign with,
                  the config file holding it, and the file its
@@ -920,7 +921,8 @@ def plan(opts: Options) -> RunLedger:
         if not specs:
             raise Refused(EXIT_USAGE, "--only matches no cell")
     holds = matrix.add_flag_holds(paths, matrix.read_holds(paths), opts.holds)
-    led = matrix.apply_holds(RunLedger.new(matrix.run_inputs(paths), specs).with_image(opts.image), holds)
+    led = RunLedger.new(matrix.run_inputs(paths, specs), specs).with_image(opts.image).with_only(opts.only)
+    led = matrix.apply_holds(led, holds)
     paid = load_paid_lanes(opts, paths)
     check_budgets(opts, paid, [e.spec for e in led.entries if e.state is CellState.PENDING])
     opt_in = paid_lanes.lanes_admitted(paid, paid_lanes.OPT_IN)
