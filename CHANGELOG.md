@@ -41,6 +41,18 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **A rate limit that a fallback handled is one INFO line in the log.** When a provider answers 429 and a later
+  target serves the request, routectl writes one `fallback to next` line with `status=429` for each refused target,
+  instead of two warnings for each. If the request fails, or the client leaves, every refused attempt is still a
+  warning with its reason. With `ROUTECTL_LOG=warn` a 429 that a fallback handled is no longer shown. The Anthropic
+  beta context warning now appears only for status 400, and the warnings about system turns skip 429.
+- **A prompt-cache write that nothing read no longer warns each time.** It is now a DEBUG line. When 20 of them fall
+  within an hour for one provider and model, one `cache_auto_outcome` warning gives their number, tokens and time
+  span, at most once in 24 hours.
+- **Span close lines are off by default.** The `close time.busy=... time.idle=...` lines are written only when
+  `ROUTECTL_LOG` lets some target log at DEBUG or finer. The result and total time of each request are on its
+  `request finished` line. The logging guide (`docs/LOGGING.md`) lists the settings that bring back each of these
+  lines.
 - **A model server on this machine gets refused fields repaired too.** When a provider at a loopback address such as
   `127.0.0.1` or `localhost` refuses a request field, routectl now retries once within the request, without the
   field or with a value the server accepts, as it does for remote providers. The refusal is not remembered, so
