@@ -584,12 +584,14 @@ def _check_only(only: object, where: str) -> Tuple[str, ...]:
 
 
 def _check_digests(digests: object, stem_re: "re.Pattern[str]", suffix: str, where: str) -> Mapping[str, str]:
+    """Refusal messages name the field, never a refused value."""
     if not isinstance(digests, Mapping) or not digests:
         raise LedgerError(f"{where} must be a nonempty object")
     for name, digest in digests.items():
         if not (isinstance(name, str) and name.endswith(suffix) and stem_re.fullmatch(name[: -len(suffix)])):
-            raise LedgerError(f"{where} name {name!r} must be a {suffix} file name")
-        _check_text(digest, SHA256_RE, f"{where}[{name!r}]", "64 lowercase hex digits")
+            raise LedgerError(f"{where} holds a name that is not a {suffix} file name")
+        if not (isinstance(digest, str) and SHA256_RE.fullmatch(digest)):
+            raise LedgerError(f"{where} holds a digest that is not 64 lowercase hex digits")
     return MappingProxyType(dict(sorted(digests.items())))
 
 
