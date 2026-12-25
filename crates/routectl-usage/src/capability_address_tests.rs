@@ -355,6 +355,65 @@ fn a_prune_never_puts_a_cutoff_above_a_later_row() {
     assert!(!records["p1"].admits("a", 3), "nor does another address");
 }
 
+/// The outcome of reading the records of a ledger that holds one record for
+/// `p1`, after `edit`: the entries read, or `None` when the read fails.
+fn entries_read_after(edit: &str) -> Option<Vec<String>> {
+    let (_dir, path, handle, writer) = started();
+    handle.confirm_addresses(p1_at("a"));
+    drop(handle);
+    writer.shutdown();
+    let conn = Connection::open(&path).expect("open");
+    conn.execute_batch(edit).expect("edit");
+    read_address_records(&conn)
+        .ok()
+        .map(|records| records.into_keys().collect())
+}
+
+#[test]
+fn a_key_that_is_no_address_record_leaves_the_records_readable() {
+    for (name, key) in [
+        ("a blob", "x'00ff'"),
+        ("an empty blob", "x''"),
+        ("text that is not UTF-8", "CAST(x'ff' AS TEXT)"),
+    ] {
+        let edit = format!("INSERT INTO meta (key, value) VALUES ({key}, 'v')");
+
+        assert_eq!(
+            entries_read_after(&edit),
+            Some(vec!["p1".to_string()]),
+            "{name}"
+        );
+    }
+}
+
+/// A record that cannot be decoded, and a database that cannot be read, fail
+/// the read rather than pass for an entry without a record.
+#[test]
+fn a_damaged_record_or_a_failing_database_fails_the_read() {
+    for (name, edit) in [
+        (
+            "a blob value",
+            "UPDATE meta SET value = CAST(value AS BLOB) WHERE key = 'capability_address:p1'",
+        ),
+        (
+            "a blob key",
+            "UPDATE meta SET key = CAST(key AS BLOB) WHERE key = 'capability_address:p1'",
+        ),
+        (
+            "an entry name that is not UTF-8",
+            "UPDATE meta SET key = CAST(CAST(key AS BLOB) || x'ff' AS TEXT) \
+             WHERE key = 'capability_address:p1'",
+        ),
+        (
+            "an error while reading rows",
+            "DROP TABLE meta; CREATE VIEW meta AS \
+             SELECT 'k' AS key, abs(-9223372036854775808) AS value",
+        ),
+    ] {
+        assert_eq!(entries_read_after(edit), None, "{name}");
+    }
+}
+
 #[test]
 fn an_unreadable_record_admits_nothing() {
     for value in ["", "a", "a x", " 0"] {

@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::handle::UsageHandle;
@@ -54,7 +55,9 @@ impl AddressRecord {
     }
 }
 
-/// Every stored address record, by provider entry name.
+/// Every stored address record, by provider entry name. A key without the
+/// record prefix is skipped whatever its type; a record whose key or value is
+/// not text fails the read.
 pub fn read_address_records(
     conn: &Connection,
 ) -> Result<BTreeMap<String, AddressRecord>, rusqlite::Error> {
@@ -64,6 +67,9 @@ pub fn read_address_records(
     let mut rows = statement.query([])?;
     let mut records = BTreeMap::new();
     while let Some(row) = rows.next()? {
+        if !is_record_key(row.get_ref(0)?) {
+            continue;
+        }
         let key: String = row.get(0)?;
         if let Some(entry) = key.strip_prefix(RECORD_KEY_PREFIX) {
             let value: String = row.get(1)?;
@@ -71,6 +77,15 @@ pub fn read_address_records(
         }
     }
     Ok(records)
+}
+
+fn is_record_key(key: ValueRef<'_>) -> bool {
+    match key {
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            bytes.starts_with(RECORD_KEY_PREFIX.as_bytes())
+        }
+        _ => false,
+    }
 }
 
 /// The addresses handed over and not yet stored, and the rows each move

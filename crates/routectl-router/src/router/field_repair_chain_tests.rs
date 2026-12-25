@@ -715,4 +715,61 @@ mod repair_chain {
             vec![(THINKING_DISABLED_PATH, true, true)],
         );
     }
+
+    // -----------------------------------------------------------------------
+    // Operator override
+    // -----------------------------------------------------------------------
+
+    /// `force_supported` decides what is sent first, not what a refusal does:
+    /// the forced field goes out on every request and each refusal of it is
+    /// repaired, the first one learned as for any other field. Without the
+    /// override the second request goes out without the field.
+    #[tokio::test]
+    async fn a_refused_field_the_operator_forces_is_still_repaired_and_learned() {
+        for (forced, second_carried) in [(true, vec![true, false]), (false, vec![false])] {
+            // Arrange
+            let seat = ChainSeat::new(Egress::OpenAiCompat, |body, _| {
+                refuse_first_of(&["temperature"], body)
+            });
+            let overrides = if forced {
+                format!(
+                    "\n[capability.overrides.p0]\nforce_supported = [\"{}\"]\n",
+                    key("temperature")
+                )
+            } else {
+                String::new()
+            };
+            let router = chain_router(
+                &[(OPENAI_COMPAT_TOML, &seat)],
+                &format!("{ONE_ATTEMPT}{overrides}"),
+            );
+
+            // Act
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let before = seat.calls();
+                let done = router
+                    .complete_with_options(compat_req(&["temperature"]), RouterOptions::new())
+                    .await;
+                assert!(done.result.is_ok(), "forced={forced}: served");
+                acknowledge_meta(&router, &done.meta);
+                let carried: Vec<bool> = seat.bodies()[before..]
+                    .iter()
+                    .map(|body| body.get("temperature").is_some())
+                    .collect();
+                seen.push((carried, verdicts(&done.meta)));
+            }
+
+            // Assert
+            assert_eq!(
+                seen,
+                [
+                    (vec![true, false], vec![(key("temperature"), None)]),
+                    (second_carried, Vec::new()),
+                ],
+                "forced={forced}",
+            );
+            assert_eq!(router.field_verdicts().snapshot_len(), 1, "forced={forced}");
+        }
+    }
 }

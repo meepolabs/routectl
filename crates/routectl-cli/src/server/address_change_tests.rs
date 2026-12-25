@@ -734,6 +734,59 @@ async fn learned_facts_last_as_long_as_the_address_they_were_learned_at() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A refused limit that no repair answers, because the learned one is too low
+/// to use, moves the request to the next target. It stops doing so once the
+/// entry's address changes, and the limit goes out there as asked.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_refused_field_that_is_not_repaired_moves_the_target_until_its_address_changes() {
+    use At::{A, B};
+    use Step::{Reload, Restart};
+    let with_limit = |max_tokens| ChatRequest {
+        model: "tool".into(),
+        messages: vec![].into(),
+        max_tokens,
+        ..Default::default()
+    };
+    let cases: [(&[Step], &str); 6] = [
+        (&[], "resting-too"),
+        (&[Reload(A)], "resting-too"),
+        (&[Restart(A)], "resting-too"),
+        (&[Reload(B)], "moving"),
+        (&[Restart(B)], "moving"),
+        (&[Reload(B), Restart(B)], "moving"),
+    ];
+    for (steps, want) in cases {
+        // Arrange
+        let world = World::taught(5_000).await;
+        let lowered = rusqlite::Connection::open(world.db())
+            .expect("open")
+            .execute(
+                "UPDATE capability_events SET upstream_token = 'ceiling:1024' \
+                 WHERE capability = ?1",
+                [field_key("max_tokens")],
+            )
+            .expect("lower the learned limit");
+        assert_eq!(lowered, 1, "premise");
+
+        // Act
+        let process = world.after(steps).await;
+        let (first, sent) = world
+            .first_call(&process, with_limit(Some(ASKED_MAX)))
+            .await;
+        let (first_without, _) = world.first_call(&process, with_limit(None)).await;
+        world.stop(process).await;
+
+        // Assert
+        assert_eq!(
+            (first, sent.max_tokens),
+            (want, Some(ASKED_MAX)),
+            "{steps:?}"
+        );
+        assert_eq!(first_without, "moving", "{steps:?}: without the field");
+    }
+}
+
 /// Past the decay window a negative no longer acts and is re-tested in place.
 /// The entry pointed at a local server keeps its place either way, and here
 /// nothing re-tests what the remote address taught.
