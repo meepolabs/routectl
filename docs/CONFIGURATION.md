@@ -4418,11 +4418,13 @@ after a refusal. With learning off no learned refusal changes the order, and
 
 When the target then fails for another reason, the next one gets the client's
 own request, with the setting. The kept target is also tested again by
-ordinary traffic. A removed setting is sent to it on the first non-streaming
-request that carries it after a restart and on about one in 100 after that, and
-is sent again from then on if the provider accepts it; `thinking.display` on `anthropic-messages` is tested with
-a free token count instead. A changed setting is tested again after
-`decay_hours`.
+ordinary traffic. A removed setting is sent to it on the first whole (not
+streamed) completion that carries it after a restart and on about one in 100
+whole completions after that, and is sent again from then on if the provider
+accepts it. Streams and token counts neither run this test nor count towards
+it, so with streamed traffic only, a removed setting is tested again after
+`decay_hours`, as a changed setting is. `thinking.display` on
+`anthropic-messages` is tested with a free token count instead.
 
 ### A model one Codex account may not use (`model_access`)
 

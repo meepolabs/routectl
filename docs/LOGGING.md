@@ -2740,11 +2740,14 @@ emits no `route_away` when routectl repairs the request before sending it: the
 target keeps its place, and the repair is on the `envelope_field_preflight`
 line instead. The event does appear for such a field when the repair will not
 be made (the refusal is not confirmed, capability writes are failing, no usable
-value is stored, or the replacement is refused too), and when the target also
-refused something the request depends on. A usable learned `max_tokens` output
-ceiling (at or above the 4096-token floor every learned ceiling must reach)
-also emits none for a request whose explicit limit is at or below it. A stored
-ceiling below the floor exempts no request.
+value is stored, or the replacement is refused too). When the target also
+refused something the request depends on, the event appears and
+`capability_key` names that capability, not the repaired field. When what it
+also refused is the model itself (`model_access`), `capability_key` names the
+field. A usable learned `max_tokens` output ceiling (at or above the 4096-token
+floor every learned ceiling must reach) also emits none for a request whose
+explicit limit is at or below it. A stored ceiling below the floor exempts no
+request.
 
 | Field | Type | Meaning |
 |---|---|---|

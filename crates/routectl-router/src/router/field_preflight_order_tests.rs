@@ -34,6 +34,13 @@ mod order {
         Some(unavailable())
     }
 
+    const fn direct_toml(egress: Egress) -> &'static str {
+        match egress {
+            Egress::Anthropic => ANTHROPIC_API_TOML,
+            _ => OPENAI_COMPAT_TOML,
+        }
+    }
+
     /// A first target `a` and a second target `b` on the same kind of lane.
     struct Pair {
         a: Arc<ChainSeat>,
@@ -49,13 +56,18 @@ mod order {
 
         /// `extra` is added to the first target's provider entry.
         fn on(egress: Egress, a: Respond, extra: &str) -> Self {
-            let (toml, lane) = match egress {
-                Egress::Anthropic => (ANTHROPIC_API_TOML, ANTHROPIC_LANE),
-                _ => (OPENAI_COMPAT_TOML, CHAT_LANE),
+            Self::with_first(egress, a, &format!("{}{extra}", direct_toml(egress)))
+        }
+
+        /// `first` is the first target's whole provider entry.
+        fn with_first(egress: Egress, a: Respond, first: &str) -> Self {
+            let lane = match egress {
+                Egress::Anthropic => ANTHROPIC_LANE,
+                _ => CHAT_LANE,
             };
             let a = ChainSeat::new(egress, a);
             let b = ChainSeat::new(egress, accept);
-            let router = chain_router(&[(&format!("{toml}{extra}"), &a), (toml, &b)], ONE_ATTEMPT);
+            let router = chain_router(&[(first, &a), (direct_toml(egress), &b)], ONE_ATTEMPT);
             Self { a, b, router, lane }
         }
 
@@ -155,6 +167,34 @@ mod order {
         }
     }
 
+    /// The rows that can order a chain, each with a first target's provider
+    /// entry that repairs it: every row on its direct entry, and one row of
+    /// each format on a Bedrock Mantle entry.
+    fn ordering_rows() -> Vec<(&'static str, &'static FieldRepairRow, String)> {
+        let rows = || grounded_table().iter().filter(|row| row.path != ONE_CALL);
+        let direct = rows().map(|row| ("direct", row, direct_toml(egress_of(row)).to_string()));
+        #[cfg(feature = "bedrock")]
+        let direct = direct.chain(
+            [
+                ("max_tokens", "anthropic-messages"),
+                ("top_p", "openai-chat"),
+            ]
+            .map(|(path, format)| {
+                let row = rows().find(|row| row.path == path).expect("a table row");
+                (
+                    "Mantle",
+                    row,
+                    format!(
+                        "format = \"{format}\"\n\
+                         cloud = {{ name = \"aws\", region = \"us-west-2\" }}\n\
+                         credential = \"aws://chain\"\nauth = \"aws-sigv4\"\n"
+                    ),
+                )
+            }),
+        );
+        direct.collect()
+    }
+
     /// A request whose body carries what `row` names.
     fn req_carrying(row: &FieldRepairRow) -> ChatRequest {
         if let Some(level) = row.path.strip_prefix("output_config.effort.") {
@@ -220,7 +260,7 @@ mod order {
     /// row; always keep it -> red on every unconfirmed one.
     #[tokio::test]
     async fn a_refusal_preflight_repairs_keeps_the_first_target_for_every_table_row() {
-        for row in grounded_table().iter().filter(|row| row.path != ONE_CALL) {
+        for (entry, row, first) in ordering_rows() {
             for surface in SURFACES {
                 let egress = egress_of(row);
                 if surface == Surface::Count && matches!(egress, Egress::OpenAiCompat) {
@@ -228,8 +268,8 @@ mod order {
                 }
                 for (confirmations, kept) in [(1, true), (0, false)] {
                     // Arrange
-                    let name = format!("{} {surface:?} confirmed={kept}", row.path);
-                    let pair = Pair::new(egress, accept);
+                    let name = format!("{} {entry} {surface:?} confirmed={kept}", row.path);
+                    let pair = Pair::with_first(egress, accept, &first);
                     pair.refuse(row.path, repair_value(row), confirmations);
 
                     // Act
@@ -249,12 +289,18 @@ mod order {
     #[tokio::test]
     async fn a_refusal_preflight_leaves_alone_still_moves_the_request_to_the_next_target() {
         type Arrange = fn(&mut Pair);
-        let cases: [(&str, &str, Arrange); 6] = [
-            ("writes not durable", "", |pair| {
+        let local =
+            ANTHROPIC_API_TOML.replace("https://api.anthropic.com", "http://127.0.0.1:9/v1");
+        let forwarded = ANTHROPIC_API_TOML
+            .replace("literal:k", "forwarded")
+            .replace("x-api-key", "bearer");
+        // (name, the first target's provider entry, arrange)
+        let cases: [(&str, &str, Arrange); 7] = [
+            ("writes not durable", ANTHROPIC_API_TOML, |pair| {
                 pair.refuse("temperature", None, 1);
                 pair.router.capability_health = None;
             }),
-            ("suspended after a disproof", "", |pair| {
+            ("suspended after a disproof", ANTHROPIC_API_TOML, |pair| {
                 pair.refuse("temperature", None, 1);
                 let key = pair.verdict_key("temperature");
                 let canaries = pair.router.field_verdicts().canaries();
@@ -264,36 +310,36 @@ mod order {
                     .expect("claimable")
                     .settle(crate::field_canary::CanaryOutcome::Regressed);
             }),
-            ("no stored limit", "", |pair| {
+            ("no stored limit", ANTHROPIC_API_TOML, |pair| {
                 pair.refuse("max_tokens", None, 1);
             }),
-            ("a limit below the floor", "", |pair| {
+            ("a limit below the floor", ANTHROPIC_API_TOML, |pair| {
                 pair.refuse("max_tokens", Some(VerdictValue::Ceiling(1000)), 1);
             }),
-            ("one repaired, one not", "", |pair| {
+            ("one repaired, one not", ANTHROPIC_API_TOML, |pair| {
                 pair.refuse("temperature", None, 1);
                 pair.refuse("max_tokens", Some(VerdictValue::Ceiling(CEILING)), 0);
             }),
+            ("a target on this machine", &local, |pair| {
+                pair.refuse("temperature", None, 1);
+            }),
             (
-                "a target on this machine",
-                "http://127.0.0.1:9/v1",
-                |pair| pair.refuse("temperature", None, 1),
+                "a target using the client's credential",
+                &forwarded,
+                |pair| {
+                    pair.refuse("temperature", None, 1);
+                },
             ),
         ];
-        for (name, base_url, arrange) in cases {
+        for (name, first, arrange) in cases {
             for surface in SURFACES {
                 // Arrange
-                let mut pair = Pair::new(Egress::Anthropic, accept);
-                if !base_url.is_empty() {
-                    let local = ANTHROPIC_API_TOML.replace("https://api.anthropic.com", base_url);
-                    pair.router = chain_router(
-                        &[(&local, &pair.a), (ANTHROPIC_API_TOML, &pair.b)],
-                        ONE_ATTEMPT,
-                    );
-                }
+                let mut pair = Pair::with_first(Egress::Anthropic, accept, first);
                 arrange(&mut pair);
                 let mut req = warm_req();
                 req.max_tokens = Some(64_000);
+                req.routectl_internal.forwarded_bearer =
+                    Some(routectl_core::schema::ForwardedBearer::new("t".into()));
 
                 // Act
                 let (a, b) = pair.bodies_of(surface, req).await;
@@ -497,8 +543,11 @@ mod order {
         }
     }
 
-    /// An operator effort a Chat body leaves out says nothing about an
-    /// unrelated field dropped before sending.
+    /// An operator effort a Chat body leaves out, itself refused there, says
+    /// nothing about an unrelated field dropped before sending.
+    ///
+    /// Mutation check: add `EgressKind::OpenaiCompat` to
+    /// `carries_output_config` in `drop_withheld_operator_effort` -> red.
     #[tokio::test]
     async fn an_operator_effort_left_out_does_not_cost_another_repair_its_place() {
         let pair = Pair::on(
@@ -507,6 +556,7 @@ mod order {
             "payload_extras = { output_config = { effort = \"high\" } }\n",
         );
         pair.refuse("temperature", None, 1);
+        pair.refuse(HIGH_PATH, Some(VerdictValue::Shape("medium")), 0);
 
         let (a, b) = pair
             .bodies_of(Surface::Whole, compat_req(&["temperature"]))
@@ -664,6 +714,56 @@ mod order {
 
     fn refuse_temperature(body: &serde_json::Value, _: usize) -> Option<Error> {
         refuse_first_of(&["temperature"], body)
+    }
+
+    /// Writes read as durable once, and as not durable from then on.
+    struct DurableForOneRead(std::sync::atomic::AtomicBool);
+
+    impl crate::router::CapabilityPersistenceHealth for DurableForOneRead {
+        fn capability_writes_durable(&self) -> bool {
+            self.0.swap(false, Ordering::AcqRel)
+        }
+    }
+
+    /// When writes stop being durable after the order was decided and before
+    /// the repair is planned, the first target is sent the refused field,
+    /// refuses it once and serves the repaired retry. The next request is
+    /// ordered by the new state.
+    ///
+    /// The order decision takes the one durable read: any other reader would
+    /// leave it none, and the second target would be called first.
+    ///
+    /// Mutation check: refuse the `Acting` admission in
+    /// `Router::plan_field_carry` -> red.
+    #[tokio::test]
+    async fn writes_failing_after_the_order_is_decided_cost_one_refusal_on_the_first_target() {
+        for surface in [Surface::Whole, Surface::Stream] {
+            // Arrange
+            let mut pair = Pair::new(Egress::OpenAiCompat, refuse_temperature);
+            pair.refuse("temperature", None, 1);
+            pair.router = pair
+                .router
+                .with_capability_persistence_health(Arc::new(DurableForOneRead(true.into())));
+
+            // Act
+            let (served, meta) = pair.send(surface, compat_req(&["temperature"])).await;
+            let crossing = (pair.a.bodies(), pair.b.calls());
+            let (next_a, next_b) = pair.bodies_of(surface, compat_req(&["temperature"])).await;
+
+            // Assert
+            assert!(served, "{surface:?}");
+            let (a, b_calls) = crossing;
+            let carried: Vec<bool> = a.iter().map(|body| carries("temperature", body)).collect();
+            assert_eq!(
+                carried,
+                [true, false],
+                "{surface:?}: refused once, repaired"
+            );
+            assert_eq!(b_calls, 0, "{surface:?}");
+            assert_eq!(meta.served_provider.as_deref(), Some("p0"), "{surface:?}");
+            assert_eq!((next_a.len(), next_b.len()), (0, 1), "{surface:?}: next");
+            assert!(carries("temperature", &next_b[0]), "{surface:?}: next");
+        }
     }
 
     /// Refuse `temperature` on the first call only.
