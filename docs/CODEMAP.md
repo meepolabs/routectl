@@ -849,7 +849,8 @@ license.
   refuses an image named by an uploaded file's id, in a message or a tool
   result, on an egress that cannot use the id
 - `src/upstream_log.rs` -- `warn_upstream_failure`: the shared upstream-failure
-  WARN emitter; its `pub` `#[cfg(test)]` `tests` module holds the
+  WARN emitter (DEBUG for a 429 whose caller logs it, tested per lane in
+  `rate_limit_line_tests.rs`); its `pub` `#[cfg(test)]` `tests` module holds the
   planted-credential fixtures and checks other lanes' tests share
 - `src/stream_completion.rs` -- `StreamCompletion`: shared end-of-stream
   verdict for lanes whose wire closes each turn with a terminal event
@@ -3617,7 +3618,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   refusals folded apart
   (`merge_refusal`; `merge_dialed_login` for a dialed login whose refresh was
   refused). `returned_after` predicts the returned error for the
-  exhausted-chain WARN; the tier rules are in its `//!` doc
+  exhausted-chain WARN; the tier rules are in its `//!` doc. Also carries
+  `HeldRateLimits`, the walk's 429s waiting for their log line: one INFO per
+  target when a later one serves, else one WARN per attempt, on drop too.
+  Tests: `rate_limit_walk_log_tests.rs`
 - `src/router/chain_error_tests.rs` -- `#[path]` sidecar of
   `chain_error.rs`: the tier ranking, tie order, pre-dial and gate refusals,
   and held recovery errors, unit level, plus a source census that
@@ -6991,7 +6995,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `AppState`-owned
 - `src/server/unread_cache_writes.rs` -- `UnreadCacheWrites`: decides when
   repeated unread prompt-cache writes of one provider and model are due a
-  warning. `AppState`-owned
+  warning. `AppState`-owned, so the counts outlive a config reload. Tests:
+  `unread_cache_writes_tests.rs` (the counting rule, its time order under
+  parallel writes) and `unread_cache_writes_handler_tests.rs` (the real
+  request handler across a reload)
 - `src/server/ledger_reader.rs` -- shared read-only bridge from the usage
   capability-event ledger to the `routectl-router` replay seam, constructed by
   BOTH the serve warm (`capability_rebuild.rs`) and the offline doctor gather
@@ -7279,7 +7286,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `tracing` span field with allowlist sanitization); the request span is
   DEBUG for read-only polling paths (`/health`, `/status`, and the declared
   `/status/*` routes) and INFO otherwise; `uncovered_by_span` gives a
-  rejection WARN its explicit `request_id` field only when that span is off
+  rejection WARN its explicit `request_id` field only when that span is off.
+  Also writes the one INFO end line of a request that fails without a usage
+  row (`UnrecordedEnd`: `request refused`, or no answer at all);
+  `UsageCapture::for_request` calls `mark_recorded` to opt a request out
 - `src/server/status_gate.rs` -- anti-DNS-rebinding `HostAllowlist` (rejects a
   claimed authority outside {loopback literals with/without port, the bound
   `host:port`}) with ONE claim check, `disallowed_claim`, run by two guards:
@@ -7762,8 +7772,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   per-lifetime split as one pair from one usage object (the effective total --
   stated, else the split's sum -- is also what input subtracts); `mark_body_delivered` stamps the 200; also the auto-cache outcome
   signal (`is_cache_thrash` + `emit_cache_outcome`: `cache_auto_outcome` at
-  DEBUG when an auto-emitted breakpoint is created-and-read, WARN when
-  created with a reported read of zero, silent when no read was reported).
+  DEBUG when an auto-emitted terminal breakpoint is created with a reported
+  read, a WARN beside it when `server::unread_cache_writes` says repeated
+  unread writes are due one, silent when no read was reported).
   Also owns `StreamStage` +
   `mark_stream_stage`, which stamps `extra.stream_stage`
   (`pre_content_dispatch` vs `mid_stream`) so the ledger keeps a warm-hold
@@ -9701,7 +9712,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/log_sink.rs` -- the production tracing sink: `subscriber` (the one
   builder `main` installs via `init`) and `EscapingFields`, the field
   formatter that escapes control, format, separator and default-ignorable
-  characters (`needs_escape`, per `routectl_core::is_hidden_or_control`)
+  characters (`needs_escape`, per `routectl_core::is_hidden_or_control`).
+  Span close lines are written only when the filter lets some target log at
+  DEBUG or finer
 - `src/test_child_tests.rs` -- (`cfg(test)`) re-exports `in_child` /
   `is_child` from `routectl-testkit::child_process`; `current_thread` drives
   an async body
@@ -10869,9 +10882,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `tests/log_sink.rs` -- byte-exact record-integrity tests for the production
   subscriber builder against a stock `DefaultFields` control and the
   `fixtures/ucd_escape_extract.txt` Unicode oracle
-- `tests/request_access_log.rs` -- request-span access-line level through the
-  production sink: no `/status` span-close line at `info`, exactly one for an
-  inference path, and the `/status` line present at `debug`
+- `tests/request_access_log.rs` -- request-span lines through the production
+  sink: no span close line without a debug directive, one per request with
+  one, and the span fields kept on events inside a request
 - `tests/rate_limit_client_gone_log.rs` -- a client that closes its connection
   while a later chain entry holds the request leaves the earlier entry's 429
   as one WARN with its `request_id`, through the real server and the
