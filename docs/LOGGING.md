@@ -1651,9 +1651,10 @@ The dispatch-path prompt-cache auto-emitter (see CONFIGURATION.md,
 request is prepared for, so a request that falls back logs more than one; a
 retry on the same target reuses the prepared request and logs no second
 line. A `cache_auto_outcome` at DEBUG follows only when the last
-prepared target's `strategy` token was `auto_emitted` and the upstream
-reported a nonzero cache write and a cache read, zero included. When writes
-that nothing read keep repeating for one provider and model, a
+prepared target got at least one of routectl's own markers (`front_decision`
+or `terminal_decision` is `auto_emitted`) and the upstream reported a nonzero
+cache write and a cache read, zero included. When writes that nothing read
+keep repeating for one provider and model, a
 `cache_auto_outcome` at WARN sums them up, at most once a day. All of these
 carry names, counts and fixed tokens only, never bodies, prompt content, or
 secrets.
@@ -1701,16 +1702,17 @@ schema, NULL for every row written by this version onward):
 
 ### `cache_auto_outcome` (DEBUG per request / WARN when unread writes repeat)
 
-The DEBUG line is emitted only when routectl auto-emitted a breakpoint AND
-the upstream reported cache creation AND a cache-read count this request. A
-reply that states no cache read emits no line: it says neither that the
-entry was read nor that it was not.
+The DEBUG line is emitted only when routectl auto-emitted a breakpoint, front
+or terminal, AND the upstream reported cache creation AND a cache-read count
+this request. A reply that states no cache read emits no line: it says neither that the
+entry was read nor that it was not. A request that got both markers is one
+line and one count: the upstream reports one write total for the two.
 
 | Field (DEBUG)    | Meaning                                                  |
 |------------------|----------------------------------------------------------|
 | `provider`       | The provider name.                                       |
 | `model`          | The served upstream model id.                            |
-| `strategy`       | Always `auto_emitted` for this line.                     |
+| `strategy`       | Always `auto_emitted` for this line. It does not say which marker was sent; the usage row's `cache_front_decision` and `cache_terminal_decision` do. |
 | `cache_creation` | Cache-write tokens the upstream reported, over every lifetime (the row's `cache_write_tokens`). |
 | `cache_read`     | Cache-read tokens the upstream reported. Above `0`: healthy, the cache is paying off. `0`: an unread write, the request created an entry and read none. |
 
@@ -1741,20 +1743,20 @@ on: for example one every 190 seconds, about 450 a day.
 
 **What the WARN means:** the stable prefix is being cached over and over
 without being re-read, so the premium cache-write tokens are spent for no
-payoff. **Remedy:** stop the terminal marker for that provider by
-setting its `cache_capability` `supports_top_level_cache_control =
-false`, or turn auto-emit off everywhere with `[cache]
-auto_emit_top_level_breakpoint = false` (see CONFIGURATION.md). A
-caller-supplied or skipped strategy is never counted -- routectl only warns
-on decisions it made itself.
+payoff. **Remedy:** which setting helps depends on the marker (see
+CONFIGURATION.md):
 
-**After the first remedy, look at the usage rows instead.** The DEBUG line
-and the count follow the terminal marker only. A provider that takes the front
-marker (`anthropic-messages` on `api.anthropic.com` or the AWS `cloud`) still
-gets it after the terminal marker is stopped, and what the front marker alone
-writes shows in neither. Its usage rows still show it: `cache_write_tokens`
-above 0 with `cache_read` 0. Turning auto-emit off everywhere stops both
-markers.
+| Setting | Terminal marker | Front marker |
+|---|---|---|
+| The provider's `cache_capability` with `supports_top_level_cache_control = false` | stopped for that provider | still sent |
+| `[cache] auto_emit_top_level_breakpoint = false` | stopped everywhere | stopped everywhere |
+
+Only an `anthropic-messages` provider on `api.anthropic.com` or the AWS
+`cloud` gets the front marker, and no setting stops it for one provider alone.
+For such a provider the first setting can leave the front marker's writes
+unread, and they go on being counted here. For every other provider the first
+setting is enough. A request that got neither marker from routectl is never
+counted -- routectl only warns on decisions it made itself.
 
 **To see single unread writes,** add
 `routectl_cli::handlers::usage_capture=debug` to `ROUTECTL_LOG` and look for
@@ -1782,7 +1784,7 @@ the DEBUG `cache_auto_outcome` above. The message reads `cache=READ/PROMPT (PCT%
 | `request_id`   | The request correlation id.                               |
 | `provider`     | The served provider name.                                 |
 | `model`        | The served upstream model id.                             |
-| `strategy`     | The cache-decision token (vocabulary above).              |
+| `strategy`     | The TERMINAL marker's decision token (vocabulary above).  |
 | `cache_read`   | Cache-read tokens the upstream reported; `0` when none were reported. |
 | `prompt`       | Cache-inclusive prompt total (reconstructed, see above).  |
 | `cache_hit_pct`| Integer cache-hit percentage.                             |
@@ -3101,7 +3103,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | ERROR / WARN | `routectl_cli::handlers::ingress_handle` | `request normalization failed; suppressed`, `response normalization failed; suppressed`, `unknown provider suppressed in HTTP response` (ERROR); `capability not implemented; suppressed`, `local refusal before egress sanitized` (WARN) | Normalization failures are translation bugs or an upstream shape routectl does not know: file a bug with `detail`. `response normalization failed` is also logged for a cut or invalid reply from the provider, so it is not always a bug to report: if one provider repeats, check its status first. Unknown provider: routing names an unconfigured provider, fix the config. Capability or local refusal: the request has no legal shape on that egress, route the alias or client to a capable provider; `rc_request_refused_local_total{lane,reason}` and the `wire_check.local_refusals` rows in `/status/health` name the refusing lane and reason. |
 | ERROR | `routectl_cli::handlers::ingress_handle` | `ingress chunk render failed` | An ingress renderer bug ended a stream with a terminal error: file a bug. |
 | WARN | `routectl_cli::handlers::control` | `capability purge refused ...`, `capability purge superseded ...`, `capability purge could not persist its clear ...` | The purge did not happen. A non-loopback caller or a foreign authority means the control route is exposed or a browser page reached it: check the listen address and find the caller. Busy, stale registry, shutting down, or superseded: retry. Could not persist: check usage-writer health (`outcome`). |
-| ERROR / WARN | `routectl_cli::handlers::usage_capture` | `capability events carried no registry generation` (ERROR); `cache_auto_outcome` (WARN, at most once per 24 hours for each provider and model) | ERROR: an internal invariant broke and capability learning for that request is lost; file a bug. WARN: 20 requests within an hour wrote a cache entry through an auto-emitted breakpoint and read none; `unread_writes` and `unread_tokens` say how large it is. Disable auto-emit for that provider (see the `cache_auto_outcome` section). |
+| ERROR / WARN | `routectl_cli::handlers::usage_capture` | `capability events carried no registry generation` (ERROR); `cache_auto_outcome` (WARN, at most once per 24 hours for each provider and model) | ERROR: an internal invariant broke and capability learning for that request is lost; file a bug. WARN: 20 requests within an hour wrote a cache entry through an auto-emitted breakpoint and read none; `unread_writes` and `unread_tokens` say how large it is. The `cache_auto_outcome` section says which setting stops which marker. |
 | WARN | `routectl_cli::handlers::pure_proxy_metrics` | `forwarded-mode ingress request rejected at admission` | A forwarded client failed admission: check its credentials or session per `reason`. |
 | WARN | `routectl_cli::handlers::models` | `the upstream did not return its model list for a forwarded /v1/models request; serving the local model list`; field `status` | The upstream answered the forwarded list request with `status`, not a 2xx, so the client got routectl's local aliases and models instead. 401 or 403: log in again in the client. If a 5xx repeats, check the upstream's status. An upstream that could not be reached logs `upstream unreachable` instead and also leaves the client with the local list. |
 | WARN | `routectl_cli::handlers::models` | `failed to build the forwarded /v1/models proxy client` (once) | The TLS backend is unavailable, so forwarded `/v1/models` serves the local list until it is fixed. |

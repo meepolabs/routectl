@@ -517,7 +517,8 @@ fn one_cache_outcome_is_debug_with_its_read_and_silent_without_a_report() {
 }
 
 /// The outcome levels of requests finalized in turn over one shared count,
-/// each writing 300 tokens under its strategy with the read it states.
+/// each writing 300 tokens with the read it states, its strategy the decision
+/// for both markers.
 fn outcome_levels_over_one_count(requests: &[(&'static str, u64)]) -> Vec<tracing::Level> {
     let unread_writes = Arc::<UnreadCacheWrites>::default();
     let events = capture_events(|| {
@@ -525,6 +526,7 @@ fn outcome_levels_over_one_count(requests: &[(&'static str, u64)]) -> Vec<tracin
             let (mut capture, _rx) = capture();
             capture.unread_writes = Arc::clone(&unread_writes);
             capture.cache_strategy = Some(strategy);
+            capture.record.cache_front_decision = Some((*strategy).to_string());
             capture.record.cache_write_tokens = Some(300);
             capture.record.cache_read = Some(*read);
             capture.finalize(Outcome::Ok);

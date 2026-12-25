@@ -433,8 +433,8 @@ pub(crate) struct UsageCapture {
     /// credential (`DispatchMeta::served_forwarded_credential`). Such a row
     /// is never calibration evidence; see `admissible_prompt_total`.
     served_forwarded_credential: bool,
-    /// The dispatch's auto-cache decision token, read PRE-persistence by
-    /// the cache-outcome / cache-summary log emitters. Log-only: the ledger
+    /// The dispatch's decision token for the terminal cache marker, read
+    /// PRE-persistence by the cache-outcome / cache-summary log emitters. Log-only: the ledger
     /// no longer persists it.
     cache_strategy: Option<&'static str>,
     unread_writes: Arc<UnreadCacheWrites>,
@@ -1444,6 +1444,13 @@ impl UsageCapture {
         Some(self.observed_prompt_total as u64)
     }
 
+    /// Whether routectl placed a cache marker of its own on this request,
+    /// front or terminal. The upstream reports one write total for both.
+    fn has_auto_emitted_marker(&self) -> bool {
+        self.cache_strategy == Some(AUTO_EMITTED)
+            || self.record.cache_front_decision.as_deref() == Some(AUTO_EMITTED)
+    }
+
     /// Emit an auto-emitted breakpoint's outcome at DEBUG, where `cache_read`
     /// tells an unread write (0) from a healthy one, and one WARN when an
     /// unread write makes its pair's warning due. No-op when nothing was
@@ -1453,7 +1460,7 @@ impl UsageCapture {
         let Some(cache_read) = self.record.cache_read else {
             return;
         };
-        if self.cache_strategy != Some(AUTO_EMITTED) || cache_creation == 0 {
+        if !self.has_auto_emitted_marker() || cache_creation == 0 {
             return;
         }
         let provider = self.record.provider.as_deref().unwrap_or("");
@@ -1466,7 +1473,7 @@ impl UsageCapture {
             cache_read = cache_read,
             "cache_auto_outcome",
         );
-        if is_cache_thrash(self.cache_strategy, cache_creation, Some(cache_read))
+        if is_cache_thrash(Some(AUTO_EMITTED), cache_creation, Some(cache_read))
             && let Some(run) = (self.unread_writes).record(provider, model, cache_creation)
         {
             tracing::warn!(

@@ -1,7 +1,9 @@
 //! Repeated unread cache writes through the real request handler: one warning
 //! at the threshold, counted across a config reload that lands between two
-//! requests, with every ledger row as it would be without it.
+//! requests, with every ledger row as it would be without it. Counted by
+//! request, whichever of routectl's two markers was sent.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +11,10 @@ use arc_swap::ArcSwap;
 use axum::body::{Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, header};
 use routectl_auth::{MemoryStore, SecretStore};
-use routectl_router::{CURRENT_CONFIG_VERSION, parse_config};
+use routectl_providers::anthropic_api::{
+    AnthropicApiConfig, AnthropicApiProvider, AuthKind, CloakConfig,
+};
+use routectl_router::{CURRENT_CONFIG_VERSION, ResolvedModel, Router, parse_config};
 use routectl_testkit::{CapturedEvent, ScopedEnv, with_capture};
 use serde_json::json;
 use tracing::Level;
@@ -254,4 +259,96 @@ async fn the_twentieth_unread_write_warns_once_across_a_config_reload() {
     let written = i64::try_from(WRITTEN).unwrap();
     let want = ("ok".into(), "p".into(), "up".into(), 3, 5, 0, written);
     assert_eq!(rows, vec![want; 21]);
+}
+
+/// A router whose one provider is the first-party API as configured, with only
+/// the address it dials replaced by `upstream`: what decides the front marker
+/// is the configured host.
+fn first_party_router(upstream: &MockServer, has_terminal_marker: bool) -> Router {
+    let text = format!(
+        "version = {CURRENT_CONFIG_VERSION}\n\
+         [providers.p]\nformat = \"anthropic-messages\"\n\
+         base_url = \"https://api.anthropic.com\"\n\
+         credential = \"{}\"\nauth = \"x-api-key\"\n\
+         cache_capability = {{ supports_top_level_cache_control = {has_terminal_marker}, \
+         cache_hit_observable = true }}\n\n\
+         [models.m]\nprovider = \"p\"\nupstream = \"up\"\n",
+        crate::test_secret::file_ref("k"),
+    );
+    let config = parse_config(&text).expect("config parses");
+    let addr = *upstream.address();
+    let provider = AnthropicApiProvider::new(AnthropicApiConfig {
+        id: "p".into(),
+        auth: Arc::new(routectl_core::StaticToken::new("k")),
+        base_url: format!("http://api.anthropic.com:{}", addr.port()),
+        anthropic_version: "2023-06-01".into(),
+        auth_kind: AuthKind::ApiKey,
+        header_extras: Vec::new(),
+        user_agent: None,
+        forward_client_headers: Vec::new(),
+        context_management: false,
+        session_id: None,
+        cloak: CloakConfig::default(),
+        use_forwarded_bearer: false,
+        client_identity: false,
+        mantle: None,
+    })
+    .with_host_resolved_to_for_tests(addr);
+    let mut router = Router::new(Arc::new(config));
+    router.install_resolved_models(BTreeMap::from([(
+        "m".to_string(),
+        Arc::new(ResolvedModel::new("m", "p", Arc::new(provider), "up")),
+    )]));
+    router
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn unread_writes_of_the_front_marker_warn_with_and_without_the_terminal_one() {
+    for has_terminal_marker in [false, true] {
+        // Arrange
+        let server = upstream().await;
+        let mut config = routectl_router::Config::default();
+        let _usage_dir = isolate_usage_db(&mut config);
+        let (handle, writer) = build_usage_writer(&Arc::new(config));
+        let router = first_party_router(&server, has_terminal_marker);
+        let state = AppState::for_test_with_usage(Arc::new(ArcSwap::from_pointee(router)), handle);
+
+        // Act
+        let mut lines = Vec::new();
+        for id in 1..=21 {
+            lines.push(turn(&state, id, false).await);
+        }
+
+        // Assert: which markers were sent.
+        for request in server.received_requests().await.expect("recording is on") {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).expect("JSON");
+            let front = body["system"][0]["cache_control"].is_object();
+            let terminal = body["cache_control"].is_object();
+            assert_eq!((front, terminal), (true, has_terminal_marker), "{body}");
+        }
+        // Assert: each request is one write, whichever markers it carried.
+        for (at, events) in lines.iter().enumerate() {
+            let levels: Vec<Level> = events.iter().map(|e| e.level).collect();
+            let want: &[Level] = if at == 19 {
+                &[Level::DEBUG, Level::WARN]
+            } else {
+                &[Level::DEBUG]
+            };
+            assert_eq!(
+                levels,
+                want,
+                "terminal={has_terminal_marker}, request {}",
+                at + 1
+            );
+            assert_eq!(events[0].field("strategy"), Some("auto_emitted"));
+        }
+        let tokens = (20 * WRITTEN).to_string();
+        let warning = &lines[19][1];
+        assert_eq!(warning.field("strategy"), Some("auto_emitted"));
+        assert_eq!(warning.field("unread_writes"), Some("20"));
+        assert_eq!(warning.field("unread_tokens"), Some(tokens.as_str()));
+        drop(state);
+        drain_usage_writer_strict(writer).await;
+    }
 }
