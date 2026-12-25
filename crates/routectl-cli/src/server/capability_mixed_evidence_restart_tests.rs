@@ -736,6 +736,7 @@ fn display(router: &Router, config: &Config) -> Shown {
             "openai-compat",
         ),
         learned,
+        field_answer: None,
         seed: None,
         ctx: CellContext::for_lane(config, "p1", "wire-1", STRUCTURED_OUTPUT),
     });

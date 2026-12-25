@@ -823,7 +823,7 @@ fn doctor_reports_no_trim_figure_whatever_the_ledger_holds() {
 }
 
 /// `doctor --json` carries the cache-marker counts as `panels.cache_markers`
-/// under schema 33: an evaluated panel over the seeded, empty ledger.
+/// under schema 34: an evaluated panel over the seeded, empty ledger.
 #[test]
 fn doctor_json_carries_the_cache_markers_panel_under_schema_33() {
     let xdg = tempfile::tempdir().unwrap();
@@ -835,7 +835,7 @@ fn doctor_json_carries_the_cache_markers_panel_under_schema_33() {
     let run = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
     let value = parse_json(&run);
 
-    assert_eq!(value["schema_version"], 33, "{}", run.context());
+    assert_eq!(value["schema_version"], 34, "{}", run.context());
     assert_eq!(
         value["panels"]["cache_markers"],
         serde_json::json!({

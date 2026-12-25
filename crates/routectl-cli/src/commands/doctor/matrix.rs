@@ -32,9 +32,9 @@ use std::collections::BTreeSet;
 
 use routectl_core::capability::WELL_KNOWN_CAPABILITY_KEYS;
 use routectl_router::{
-    ACTION_MIXED, BetaSeedScope, CapabilityMatrixPanel, Layer, LearnedRegistryEntry,
-    MatrixAvailability, MatrixCell, MatrixLane, MatrixNicknameAction, MatrixSource,
-    OverrideRegistry, VERDICT_MIXED, beta_override_key,
+    ACTION_MIXED, BetaSeedScope, CapabilityMatrixPanel, Layer, LearnedFieldAnswers,
+    LearnedRegistryEntry, MatrixAvailability, MatrixCell, MatrixLane, MatrixNicknameAction,
+    MatrixSource, OverrideRegistry, VERDICT_MIXED, beta_override_key,
 };
 
 use super::{CapabilityMatrixSource, DoctorContext, MatrixOrigin};
@@ -58,9 +58,11 @@ const LAYER_LEARNED: &str = "learned";
 /// cells, and the replay tally; the parsed config supplies lanes and
 /// overrides. Every cell resolves through the shared lane-cell helper.
 pub(super) fn build_capability_matrix_panel(ctx: &DoctorContext) -> CapabilityMatrixPanel {
+    let no_answers = LearnedFieldAnswers::default();
     let (availability, learned, replay) = match &ctx.capability_matrix {
         CapabilityMatrixSource::Available {
             entries,
+            field_answers,
             now,
             now_ms,
             replay,
@@ -70,6 +72,7 @@ pub(super) fn build_capability_matrix_panel(ctx: &DoctorContext) -> CapabilityMa
             LearnedSnapshot {
                 entries: entries.as_slice(),
                 now: Some((*now, *now_ms)),
+                field_answers,
                 seed_clears: seed_clears.as_slice(),
             },
             *replay,
@@ -82,6 +85,7 @@ pub(super) fn build_capability_matrix_panel(ctx: &DoctorContext) -> CapabilityMa
             LearnedSnapshot {
                 entries: &[],
                 now: None,
+                field_answers: &no_answers,
                 seed_clears: seed_clears.as_slice(),
             },
             *replay,
@@ -91,6 +95,7 @@ pub(super) fn build_capability_matrix_panel(ctx: &DoctorContext) -> CapabilityMa
             LearnedSnapshot {
                 entries: &[],
                 now: None,
+                field_answers: &no_answers,
                 seed_clears: &[],
             },
             None,

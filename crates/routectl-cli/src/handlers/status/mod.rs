@@ -1275,7 +1275,7 @@ mod tests {
         assert_eq!(panels["health"]["unavailable"], "db_unavailable");
         assert!(panels["health"]["data"].is_null());
         assert!(panels["health"]["as_of"].is_null());
-        assert_eq!(panels["health"]["schema_version"], 9);
+        assert_eq!(panels["health"]["schema_version"], 10);
 
         // The siblings are available and untouched.
         for name in ["config", "doctor", "accounts", "attention", "models"] {
@@ -1290,9 +1290,9 @@ mod tests {
         }
         // Each panel carries its OWN schema_version.
         assert_eq!(panels["config"]["schema_version"], 6);
-        assert_eq!(panels["doctor"]["schema_version"], 33);
+        assert_eq!(panels["doctor"]["schema_version"], 34);
         assert_eq!(panels["accounts"]["schema_version"], 1);
         assert_eq!(panels["attention"]["schema_version"], 1);
-        assert_eq!(panels["models"]["schema_version"], 1);
+        assert_eq!(panels["models"]["schema_version"], 2);
     }
 }

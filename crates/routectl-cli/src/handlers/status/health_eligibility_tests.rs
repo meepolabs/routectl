@@ -572,7 +572,7 @@ async fn the_usage_poll_driver_reports_its_own_health() {
 
     let json = read_health(&status_state(swap, meta)).await;
 
-    assert_eq!(json["schema_version"], 9);
+    assert_eq!(json["schema_version"], 10);
     let poll = &json["data"]["usage_poll_driver"];
     assert_eq!(poll["running"], true);
     assert_eq!(poll["sweeps"], 2);

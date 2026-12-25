@@ -85,6 +85,66 @@ fn a_status_read_takes_a_constant_number_of_entries_locks() {
     );
 }
 
+/// Asking what every resident field refusal does to later requests takes no
+/// exclusive `entries` lock, whatever their number: the status panels ask on
+/// every poll. The hook reports exclusive acquisitions; the control is one
+/// per-key read, which takes one.
+///
+/// Mutation check: read each entry's incarnation through
+/// `field_acting_facts_in_generation` in `Router::learned_field_answers` -> red.
+#[test]
+fn answering_for_every_refusal_takes_no_exclusive_entries_lock() {
+    let acquisitions = |verdicts: usize| -> (usize, usize) {
+        let router = bare_router();
+        for idx in 0..verdicts {
+            let path = format!("thinking.enabled.display{idx}");
+            plant_verdict(
+                &router,
+                crate::field_capability::field_capability_key(&path).expect("valid path"),
+            );
+        }
+        let entries = router.learned_capability_snapshot();
+        assert_eq!(
+            entries.len(),
+            verdicts,
+            "premise: every verdict is resident"
+        );
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sink = Arc::clone(&count);
+        router
+            .learned_capabilities
+            .set_lock_acquire_hook(Box::new(move |lock| {
+                if lock == "entries" {
+                    sink.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+
+        let answers = router.learned_field_answers(&entries, Instant::now());
+
+        assert!(
+            entries
+                .iter()
+                .all(|entry| answers.get(&entry.state_key, &entry.feature_key).is_some()),
+            "premise: the read answered for every verdict",
+        );
+        let taken = count.load(std::sync::atomic::Ordering::SeqCst);
+        let first = &entries[0];
+        router
+            .learned_capabilities
+            .field_acting_facts_in_generation(
+                router.registry_generation(),
+                &first.state_key,
+                &first.feature_key,
+                router.provider_kind_for_state_key(&first.state_key),
+                Instant::now(),
+            );
+        let control = count.load(std::sync::atomic::Ordering::SeqCst) - taken;
+        (taken, control)
+    };
+
+    assert_eq!([1, 64].map(acquisitions), [(0, 1), (0, 1)]);
+}
+
 // ---------------------------------------------------------------------------
 // The one-learned-read contract, executably
 // ---------------------------------------------------------------------------

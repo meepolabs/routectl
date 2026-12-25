@@ -1,10 +1,10 @@
 //! Doctor structured panels: the capability matrix human render.
 
 use routectl_router::{
-    ACTION_MIXED, ACTION_NONE, ACTION_ROUTE_AWAY, ACTION_WITHHOLD, CapabilityMatrixPanel,
-    EVIDENCE_ADVISORY, EVIDENCE_AUTHORITATIVE, EVIDENCE_PENDING, EVIDENCE_VERIFIED,
-    MatrixAvailability, MatrixCell, MatrixNicknameAction, MatrixReplaySummary, MatrixSource,
-    MatrixWarm, SOURCE_SEED, VERDICT_MIXED,
+    ACTION_ADJUST, ACTION_MIXED, ACTION_NONE, ACTION_ROUTE_AWAY, ACTION_WITHHOLD,
+    CapabilityMatrixPanel, EVIDENCE_ADVISORY, EVIDENCE_AUTHORITATIVE, EVIDENCE_PENDING,
+    EVIDENCE_VERIFIED, MatrixAvailability, MatrixCell, MatrixNicknameAction, MatrixReplaySummary,
+    MatrixSource, MatrixWarm, SOURCE_SEED, VERDICT_MIXED,
 };
 
 use super::text_table::render_table;
@@ -257,17 +257,16 @@ fn signal_token(cell: &MatrixCell) -> String {
 /// One nickname's entry in a mixed cell: its word, and for a learned
 /// suspicion the same routing note a single-signal cell carries, without the
 /// source tags. A learned output ceiling with routing authority reads as its
-/// limit, with the fallback note while this nickname's action is
-/// `route_away`; the ceiling is the lane's, read off `cell`.
+/// limit, with the [`limit_note`] of this nickname's action; the ceiling is the
+/// lane's, read off `cell`.
 fn nickname_word(n: &MatrixNicknameAction, cell: &MatrixCell) -> String {
     if n.evidence == Some(EVIDENCE_AUTHORITATIVE)
         && let (Some(tokens), Some(usable)) = (cell.ceiling, cell.ceiling_usable)
     {
-        let (limit, fallback) = limit_words(tokens, usable);
-        return if n.action == ACTION_ROUTE_AWAY {
-            format!("{limit}{fallback}")
-        } else {
-            limit
+        let limit = limit_words(tokens, usable);
+        return match limit_note(tokens, usable, n.action) {
+            Some(note) => format!("{limit} {note}"),
+            None => limit,
         };
     }
     let (word, suspicion) = signal_word(n.evidence, n.layer, n.verdict);
@@ -302,16 +301,15 @@ fn unused_learned_token(cell: &MatrixCell) -> String {
 
 /// A learned output ceiling that holds routing authority, as the limit it
 /// names: `limit <n> tokens[source]`, or `unusable limit[source]` for a
-/// value below the floor. While the action demotes the target, a fallback
-/// note follows: above the limit for a usable value, since a request within
-/// it keeps the target in place, or whenever a limit is sent for an
-/// unusable one. Any other action that is taken (a lapsed entry's
-/// `reprobe`) shows as `->action`, with no fallback note.
+/// value below the floor, then its [`limit_note`]. An action that is taken
+/// and has no note (a lapsed entry's `reprobe`) shows as `->action`.
 fn limit_token(tokens: u32, usable: bool, source: &str, action: &str) -> String {
-    let (limit, fallback) = limit_words(tokens, usable);
+    let limit = limit_words(tokens, usable);
+    let note = limit_note(tokens, usable, action);
     let mut token = format!("{limit}[{source}]");
-    if action == ACTION_ROUTE_AWAY {
-        token.push_str(&fallback);
+    if let Some(note) = note {
+        token.push(' ');
+        token.push_str(&note);
     } else if action != ACTION_NONE {
         token.push_str("->");
         token.push_str(action);
@@ -319,21 +317,29 @@ fn limit_token(tokens: u32, usable: bool, source: &str, action: &str) -> String 
     token
 }
 
-/// A learned output ceiling's words, `limit <n> tokens` or `unusable limit`,
-/// and the fallback note, with its leading space, that follows them while
-/// the action is `route_away`.
-fn limit_words(tokens: u32, usable: bool) -> (String, String) {
+/// A learned output ceiling's words: `limit <n> tokens` or `unusable limit`.
+fn limit_words(tokens: u32, usable: bool) -> String {
     if usable {
-        let limit = grouped(tokens);
-        (
-            format!("limit {limit} tokens"),
-            format!(" may use fallback above {limit}"),
-        )
+        format!("limit {} tokens", grouped(tokens))
     } else {
-        (
-            "unusable limit".to_string(),
-            " may use fallback when a limit is sent".to_string(),
-        )
+        "unusable limit".to_string()
+    }
+}
+
+/// What a request meets at a learned output ceiling, for the actions that have
+/// words for it. `adjust` lowers a higher limit and keeps the target.
+/// `route_away` demotes the target: for a limit above a usable value, since a
+/// request within it keeps the target in place, or whenever a limit is sent
+/// for an unusable one.
+fn limit_note(tokens: u32, usable: bool, action: &str) -> Option<String> {
+    match (action, usable) {
+        (ACTION_ADJUST, true) => Some(format!(
+            "higher limits are normally lowered to {}",
+            grouped(tokens)
+        )),
+        (ACTION_ROUTE_AWAY, true) => Some(format!("may use fallback above {}", grouped(tokens))),
+        (ACTION_ROUTE_AWAY, false) => Some("may use fallback when a limit is sent".to_string()),
+        _ => None,
     }
 }
 

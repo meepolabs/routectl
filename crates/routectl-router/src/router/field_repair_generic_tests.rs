@@ -111,7 +111,7 @@ fn carried(with_caller: bool) -> Map<String, Value> {
 }
 
 /// A client that sent both members, parsed as the ingress parses it.
-fn caller_req() -> ChatRequest {
+pub(in crate::router) fn caller_req() -> ChatRequest {
     member_req(carried(true), &client_body(Some(caller())))
 }
 

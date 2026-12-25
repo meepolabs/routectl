@@ -830,8 +830,8 @@ fn unknown_oauth_provider_remediation_matches_the_served_seat_fix() {
 }
 
 #[test]
-fn schema_version_is_thirty_three() {
-    assert_eq!(SCHEMA_VERSION, 33);
+fn schema_version_is_thirty_four() {
+    assert_eq!(SCHEMA_VERSION, 34);
 
     let context = ctx(
         config_with_overrides(),
@@ -840,7 +840,7 @@ fn schema_version_is_thirty_three() {
         Vec::new(),
     );
     let report = build_report(&context);
-    assert_eq!(report.schema_version, 33);
+    assert_eq!(report.schema_version, 34);
 
     // JSON mode carries the structured capability matrix panel; the
     // superseded override / prior / learned finding text is gone.
@@ -2987,7 +2987,7 @@ fn build_report_no_network_matches_network_minus_probe() {
     let network = build_report(&context);
     let no_net = build_report_no_network(&context);
 
-    assert_eq!(no_net.schema_version, 33);
+    assert_eq!(no_net.schema_version, 34);
     assert!(
         no_net.findings.iter().all(|f| f.section != "probe"),
         "no-network report must have no probe rows"
@@ -3368,7 +3368,10 @@ mod matrix_panel {
             Vec::new(),
         );
         DoctorContext {
-            capability_matrix: source,
+            capability_matrix: super::super::lane_matrix_tests::answered_at_start(
+                &base.config,
+                source,
+            ),
             ..base
         }
     }
@@ -3414,6 +3417,7 @@ mod matrix_panel {
             ),
         ];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
+            field_answers: LearnedFieldAnswers::default(),
             entries,
             now,
             now_ms: 0,
@@ -3477,6 +3481,7 @@ mod matrix_panel {
             })
             .collect();
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
+            field_answers: LearnedFieldAnswers::default(),
             entries,
             now,
             now_ms,
@@ -3578,6 +3583,7 @@ mod matrix_panel {
             base,
         )];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
+            field_answers: LearnedFieldAnswers::default(),
             entries,
             now,
             now_ms: 0,
@@ -3609,6 +3615,7 @@ mod matrix_panel {
             base,
         )];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
+            field_answers: LearnedFieldAnswers::default(),
             entries,
             now,
             now_ms: 0,
@@ -3641,6 +3648,7 @@ mod matrix_panel {
             now,
         )];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
+            field_answers: LearnedFieldAnswers::default(),
             entries,
             now,
             now_ms: 0,

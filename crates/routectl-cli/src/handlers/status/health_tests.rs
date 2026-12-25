@@ -380,7 +380,7 @@ fn a_target_row_carries_account_provider_name_and_login_label_as_separate_keys()
 /// does not bump the schema.
 #[test]
 fn the_health_schema_version_stays_9() {
-    assert_eq!(SCHEMA_VERSION, 9);
+    assert_eq!(SCHEMA_VERSION, 10);
 }
 
 #[test]
@@ -891,12 +891,14 @@ fn status_rows(entries: &[LearnedRegistryEntry]) -> Vec<Value> {
     );
     let overrides = routectl_router::OverrideRegistry::build(&config);
     let now = Instant::now();
+    let field_answers = routectl_router::LearnedFieldAnswers::at_start(&config, entries);
     crate::lane_cell::resolve_entries(&crate::lane_cell::CellSources {
         config: &config,
         overrides: &overrides,
         learned: crate::lane_cell::LearnedSnapshot {
             entries,
             now: Some((now, 10_000)),
+            field_answers: &field_answers,
             seed_clears: &[],
         },
         beta_seed: routectl_router::BetaSeedScope::EMPTY,

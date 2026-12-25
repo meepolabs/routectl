@@ -532,11 +532,7 @@ impl FieldVerdictRegistry {
         if snapshot.preflight_suspended {
             return None;
         }
-        if snapshot.incarnation != before.incarnation
-            || snapshot.confirmations < MINIMUM_CONFIRMATIONS
-        {
-            return None;
-        }
+        let confirmations = snapshot.confirmations_backing(before.incarnation)?;
         between_eligibility_reads();
         // Re-read under the same generation: the confirmation above is only
         // authorization if the verdict it backs is STILL the acting one. Compared
@@ -545,7 +541,7 @@ impl FieldVerdictRegistry {
         // the read must refuse rather than report the pre-read provenance.
         (acting_facts(()) == Some(before)).then_some(PreflightAuthorization {
             incarnation: before.incarnation,
-            confirmations: snapshot.confirmations,
+            confirmations,
             tier: before.tier,
             phase: before.phase,
             source: before.source,

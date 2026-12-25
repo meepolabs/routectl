@@ -48,6 +48,7 @@ mod dispatch_loop;
 mod edit_declare;
 mod feature_filter;
 pub(crate) mod fidelity_status;
+mod field_answer;
 mod field_preflight;
 mod field_repair;
 mod field_verdict_observability;
@@ -107,6 +108,7 @@ pub use fidelity_status::{
     observe_field_verdict_for_tests, plant_acting_field_verdict_for_tests,
     seed_distinct_fidelity_counters_for_tests,
 };
+pub use field_answer::{FieldAnswer, LearnedFieldAnswers};
 pub(crate) use field_repair::FieldRepairTable;
 pub use field_repair::learned_ceiling_is_usable;
 pub(crate) use field_repair::negative_recovers_only_by_recheck;

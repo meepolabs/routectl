@@ -127,9 +127,11 @@ pub enum MatrixAvailability {
 /// opinion, `None` when no lower tier had one or the nicknames disagree.
 /// A `seed` cell is the shipped beta seed: `broken` while it withholds the
 /// flag, `cleared` once a seed-clear marker lifts it.
-/// `action` is what dispatch does with the cell (`drop` / `route_away` /
-/// `strip` / `withhold` / `reprobe` / `allow` / `none`), or `mixed` when the
-/// nicknames on the lane resolve it to different actions.
+/// `action` is what dispatch normally does with the cell (`drop` / `route_away` /
+/// `adjust` / `strip` / `withhold` / `reprobe` / `allow` / `none`), or `mixed`
+/// when the nicknames on the lane resolve it to different actions. `adjust` is a
+/// refused request field that is removed or changed while the target keeps its
+/// place.
 /// `nickname_actions` carries each nickname's own verdict, layer, evidence
 /// and action whenever the verdict or the action is `mixed`, and is empty
 /// otherwise.

@@ -443,12 +443,14 @@ fn refusals_are_the_cells_the_shared_resolver_shows_as_learned_unsupported() {
         "an override outranks the learned negative"
     );
     let overrides = OverrideRegistry::build(&config);
+    let field_answers = routectl_router::LearnedFieldAnswers::at_start(&config, &entries);
     let sources = CellSources {
         config: &config,
         overrides: &overrides,
         learned: LearnedSnapshot {
             entries: &entries,
             now: Some((now, FIXTURE_NOW_MS)),
+            field_answers: &field_answers,
             seed_clears: &[],
         },
         beta_seed: BetaSeedScope::EMPTY,
@@ -702,13 +704,13 @@ fn the_populated_ceilings_read_usable_at_and_above_the_floor_and_cells_carry_lab
                 "broken",
                 "route_away"
             ]),
-            serde_json::json!(["compat#glm-5", 4_096, true, "broken", "route_away"]),
+            serde_json::json!(["compat#glm-5", 4_096, true, "broken", "adjust"]),
             serde_json::json!([
                 "anthropic#claude-sonnet-4-5",
                 32_000,
                 true,
                 "broken",
-                "route_away"
+                "adjust"
             ]),
         ]
     );
@@ -797,18 +799,12 @@ fn capability_cells_carry_the_ceiling_and_whether_routing_acts_on_it() {
         ("no entry", wire(glm, "web_search")),
     ];
     let want = [
-        (
-            "8192",
-            serde_json::json!([8_192, true, "broken", "route_away"]),
-        ),
+        ("8192", serde_json::json!([8_192, true, "broken", "adjust"])),
         (
             "1000",
             serde_json::json!([1_000, false, "broken", "route_away"]),
         ),
-        (
-            "drop",
-            serde_json::json!([null, null, "broken", "route_away"]),
-        ),
+        ("drop", serde_json::json!([null, null, "broken", "adjust"])),
         (
             "shape",
             serde_json::json!([null, null, "broken", "route_away"]),

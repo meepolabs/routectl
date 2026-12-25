@@ -3366,6 +3366,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   auth lanes, the pre-content stream 400, the inert status-0 text) in
   `src/router/field_repair_chain_responses_tests.rs`, an `include!`d fragment
   of `field_repair_chain_tests.rs`
+- `src/router/field_answer.rs` -- what a learned `field:` refusal normally does
+  to later requests, for the read-only surfaces: `FieldAnswer`,
+  `LearnedFieldAnswers::at_start` (a ledger replay),
+  `Router::learned_field_answers` (live state, one registry read), and
+  `blocked_reason`, the lane-level pre-flight gates the fidelity status shares
 - `src/router/field_preflight.rs` -- the canonical PRE-DISPATCH envelope-field
   planner the dispatch walk runs on all three surfaces, and the proactive counterpart of
   `field_repair`'s reactive arm. `Router::plan_field_preflight(original_req,

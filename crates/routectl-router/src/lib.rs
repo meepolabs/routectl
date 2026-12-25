@@ -91,10 +91,10 @@ pub use capability_display::{
 pub use capability_matcher::resolve_requested_capability;
 pub use capability_owner::address_digests;
 pub use capability_precedence::{
-    ACTION_ALLOW, ACTION_DROP, ACTION_MIXED, ACTION_NONE, ACTION_REPROBE, ACTION_ROUTE_AWAY,
-    ACTION_STRIP, ACTION_WITHHOLD, CellContext, DisplayInputs, Layer, LearnedInput, OpenCell,
-    Resolution, Routing, SeedCell, Stage, Wire, operator_pins_capability, resolve_display,
-    resolve_open, resolve_operator,
+    ACTION_ADJUST, ACTION_ALLOW, ACTION_DROP, ACTION_MIXED, ACTION_NONE, ACTION_REPROBE,
+    ACTION_ROUTE_AWAY, ACTION_STRIP, ACTION_WITHHOLD, CellContext, DisplayInputs, Layer,
+    LearnedInput, OpenCell, Resolution, Routing, SeedCell, Stage, Wire, operator_pins_capability,
+    resolve_display, resolve_open, resolve_operator,
 };
 pub use capability_rebuild::{
     CapabilityEventRow, CapabilityLedgerReader, CapabilityRebuildSummary, FROZEN_CATALOG_VERSION,
@@ -172,8 +172,9 @@ pub use resolved::ResolvedModel;
 pub use router::{
     ALIAS_MAX_RECURSION_DEPTH, AccountIdentities, AccountIdentity, ActingFieldVerdict,
     AttemptOpening, CanaryPosture, CapabilityPersistenceHealth, DispatchMeta, Dispatched,
-    DispatchedStream, FidelitySnapshot, FieldPreflight, FieldPreflightAuthorizationRecord,
-    FieldRepairCounters, FieldVerdictStatus, LaneBudgetExhaustions, LaneLossyRepairs, LearnedFills,
+    DispatchedStream, FidelitySnapshot, FieldAnswer, FieldPreflight,
+    FieldPreflightAuthorizationRecord, FieldRepairCounters, FieldVerdictStatus,
+    LaneBudgetExhaustions, LaneLossyRepairs, LearnedFieldAnswers, LearnedFills,
     LearnedLaneProjection, LiveSampleSink, OpeningLane, PLACEMENT_RULE, PlacementBirths,
     PlacementEvent, PlacementMoves, PlacementRecord, PlacementStatus, PolledUsageRejection,
     PoolEligibility, PoolPlacement, PreflightBlockedReason, ProbeClearAcknowledgement,

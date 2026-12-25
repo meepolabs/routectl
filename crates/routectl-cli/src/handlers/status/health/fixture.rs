@@ -221,12 +221,14 @@ fn learned_rows() -> Vec<super::LearnedNegative> {
     ];
     let config = fixture_config();
     let overrides = OverrideRegistry::build(&config);
+    let field_answers = routectl_router::LearnedFieldAnswers::at_start(&config, &entries);
     resolve_entries(&CellSources {
         config: &config,
         overrides: &overrides,
         learned: LearnedSnapshot {
             entries: &entries,
             now: Some((now, FIXTURE_NOW_MS)),
+            field_answers: &field_answers,
             seed_clears: &[],
         },
         beta_seed: BetaSeedScope::EMPTY,

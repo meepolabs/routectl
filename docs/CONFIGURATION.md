@@ -3445,7 +3445,7 @@ parse writes no row.
 
 **Walk counts on the status surface.** The `observation` block on
 `/status/usage` (usage panel schema 8, for the requested window) and on
-`/status/doctor` (doctor schema 33, for today) sums five walk counts over
+`/status/doctor` (doctor schema 34, for today) sums five walk counts over
 every `requests` row in the window, token-count rows included:
 `request_caused_failures` (failed attempts the request itself caused,
 scoped to the endpoint or the model) and `excluded_endpoint`,
@@ -5925,14 +5925,8 @@ One structured panel renders after the sections:
   (`pin` / `representability` / `override` / `learned` / `seed`)
   and evidence source, `overrode_layer` (the next layer below the deciding
   one that had an opinion, or null), the routing action dispatch takes
-  (`drop` / `route_away` / `strip` / `withhold` / `reprobe` / `allow` /
-  `none`; for a learned output ceiling, `route_away` describes the stored
-  fact, not a route: a request whose explicit limit is at or below a usable
-  ceiling keeps the target, and so does one above it that routectl lowers
-  before sending ([which refusals change the
-  order](#which-learned-refusals-change-the-order-of-a-chain)), while an
-  unusable ceiling exempts no request, so any request that sets a limit may be
-  demoted; a demoted target stays in the chain behind the others), the learned
+  (`drop` / `route_away` / `adjust` / `strip` / `withhold` / `reprobe` /
+  `allow` / `none`), the learned
   entry's first-seen / last-seen / expiry times, its
   age, a staleness flag, and `value`: the value the learned verdict applies
   (`shape:<v>` / `ceiling:<n>`), null when no learned entry backs the cell or
@@ -5942,7 +5936,26 @@ One structured panel renders after the sections:
   of `action` (a usable ceiling with learning off still reads `true`, with
   action `none`). A value below the floor is ignored by the clamp and cannot
   exempt a request from a learned demotion that otherwise applies; both
-  fields are null for any other cell. A cell whose shown layer
+  fields are null for any other cell. For a refused request setting, `action`
+  says what normally happens to a request that carries it: `adjust` when
+  routectl removes or changes the setting and the target keeps its place, and
+  `route_away` when the repair will not be made before sending, so the target
+  is tried after the others ([which refusals change the
+  order](#which-learned-refusals-change-the-order-of-a-chain)). `none` on a
+  refused setting means that it is sent as asked and the target keeps its
+  place: learning is off, or the setting is one that never changes the order
+  and routectl does not repair it there (the provider entry forwards the
+  client's own credential, or this version knows no repair for the stored
+  key). A single request can still go another way: its limit is already
+  within the learned one, the replacement value is refused there too, it also
+  carries something the target refused and the request depends on, or it is
+  the one that tests the setting again. A learned output ceiling is `adjust`
+  only while it is usable; with `route_away` a request whose explicit limit is
+  at or below a usable ceiling still keeps the target, while an unusable one
+  exempts no request. `routectl doctor` without a running daemon says what a
+  daemon started on this usage database would do: it takes each stored refusal
+  as confirmed and database writes as working. `/status/doctor` and the other
+  daemon routes read the daemon's own state. A cell whose shown layer
   is `learned` also carries `evidence`, how strong the learned evidence is:
   `pending` (one unconfirmed suspicion), `advisory` (a corroborated live
   suspicion, which routing ignores until a probe settles it),
@@ -5971,12 +5984,13 @@ One structured panel renders after the sections:
   flag; its JSON verdict stays `broken`. A learned output ceiling with
   routing authority reads as the limit it names, in grouped digits:
   `limit 8,192 tokens[live]`, or `unusable limit[live]` for a value below
-  the floor. Only while the action is `route_away` does a note follow:
-  ` may use fallback above 8,192` for a usable ceiling,
+  the floor. A note follows for two actions: with `adjust`
+  ` higher limits are normally lowered to 8,192`, and with `route_away`
+  ` may use fallback above 8,192` for a usable ceiling or
   ` may use fallback when a limit is sent` for an unusable one. A lapsed
   ceiling keeps the target and re-probes, so it reads
   `limit 8,192 tokens[live]->reprobe` with no note, and with learning off
-  neither note shows. A pending or advisory ceiling keeps its suspicion
+  no note shows. A pending or advisory ceiling keeps its suspicion
   words, with no limit.
   The grid has two header rows: each column's plain-language name (for
   example `Output limit`, `Web search`), then its technical key, the form
@@ -5986,8 +6000,8 @@ One structured panel renders after the sections:
   verdicts differ, the word chosen as for a single cell without its source
   tag (`mixed(first=none[suspected (1 observation) routing unaffected],second=allow[forced_supported])`);
   a learned output ceiling's entry reads its limit, never `refused`, with
-  the fallback note only on `route_away`
-  (`first=route_away[limit 8,192 tokens may use fallback above 8,192]`).
+  the note of that nickname's action
+  (`first=adjust[limit 8,192 tokens higher limits are normally lowered to 8,192]`).
   The grid ends each
   cell a learned entry backs in ` value=<token>` (`value=-` when there is
   none) and a stale verified cell in `(stale)`; its age and times are in the
@@ -6013,7 +6027,7 @@ One structured panel renders after the sections:
   learned `beta:` negative shows action `withhold` rather than `strip` or
   `route_away`.
 
-  The running daemon's `/status/health` (schema 9) lists the same resident
+  The running daemon's `/status/health` (schema 10) lists the same resident
   learned entries under `learned_negatives`, one row per entry (a
   `verified` positive included), each resolved the same way against the
   served config. Beside `state_key`, `capability_key`, `verdict`,

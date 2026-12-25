@@ -6,7 +6,9 @@
 //! purge` and `provider probe`. This module builds the lane rows from the
 //! config and resolves a cell through the router's precedence seam in display
 //! mode, so every such surface reads the same tiers dispatch applies: the operator wire pin, the lane's representability,
-//! overrides, the learned registry, and the shipped beta seed.
+//! overrides, the learned registry, and the shipped beta seed. What a learned
+//! refusal of a request field does is the router's own answer, read from its
+//! routing gates ([`LearnedFieldAnswers`]).
 //!
 //! A cell resolves once per nickname on the lane, because an override or a
 //! model `header_extras` pin can be nickname-scoped. The cell's lane-wide view
@@ -18,10 +20,11 @@ use std::time::Instant;
 
 use routectl_core::capability::Verdict;
 use routectl_router::{
-    ACTION_MIXED, BetaSeedScope, CellContext, Config, DisplayInputs, Layer, LearnedInput,
-    LearnedLaneProjection, LearnedRegistryEntry, ModelEntry, OverrideRegistry, ProviderEntry,
-    RECHECK_BACKSTOP, Resolution, SeedCell, SeedClearMarker, StateKey, VerdictValue,
-    beta_seed_state_for_key, learned_ceiling_is_usable, operator_pins_capability, resolve_display,
+    ACTION_MIXED, BetaSeedScope, CellContext, Config, DisplayInputs, FieldAnswer, Layer,
+    LearnedFieldAnswers, LearnedInput, LearnedLaneProjection, LearnedRegistryEntry, ModelEntry,
+    OverrideRegistry, ProviderEntry, RECHECK_BACKSTOP, Resolution, SeedCell, SeedClearMarker,
+    StateKey, VerdictValue, beta_seed_state_for_key, learned_ceiling_is_usable,
+    operator_pins_capability, resolve_display,
 };
 
 /// One configured model that dispatches to a lane.
@@ -115,11 +118,13 @@ fn provider_kind_for(config: &Config, provider: &str) -> &'static str {
 
 /// The learned registry snapshot a cell reads: the entries, the pinned
 /// monotonic and epoch-ms clock anchors they were read against (`None` when
-/// nothing is resident), and the seed-clear markers the registry holds.
+/// nothing is resident), what the resident field refusals do to later requests,
+/// and the seed-clear markers the registry holds.
 #[derive(Clone, Copy)]
 pub struct LearnedSnapshot<'a> {
     pub entries: &'a [LearnedRegistryEntry],
     pub now: Option<(Instant, i64)>,
+    pub field_answers: &'a LearnedFieldAnswers,
     pub seed_clears: &'a [SeedClearMarker],
 }
 
@@ -231,6 +236,7 @@ pub fn resolve_cell<'a>(
         learned: entry
             .zip(sources.learned.now)
             .and_then(|(entry, (now, _))| LearnedInput::from_entry(entry, now)),
+        field_answer: sources.learned.field_answers.get(&meta.lane, capability),
         seed: seed_cell(meta, capability, sources),
         ctx: cell_context(meta, capability, sources.config),
     };
@@ -369,6 +375,7 @@ impl LearnedCeiling {
 #[derive(Clone, Copy)]
 struct LaneInputs {
     learned: Option<LearnedInput>,
+    field_answer: Option<FieldAnswer>,
     seed: Option<SeedCell>,
     ctx: CellContext,
 }
@@ -395,6 +402,7 @@ fn resolve_nickname(
             meta.provider_kind,
         ),
         learned: lane.learned,
+        field_answer: lane.field_answer,
         seed: lane.seed,
         ctx: lane.ctx,
     })
@@ -417,6 +425,7 @@ fn resolve_unmapped(
                 .resolve(provider, "", capability, meta.provider_kind)
         }),
         learned: lane.learned,
+        field_answer: lane.field_answer,
         seed: lane.seed,
         ctx: lane.ctx,
     })

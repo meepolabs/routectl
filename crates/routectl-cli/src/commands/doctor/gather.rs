@@ -12,8 +12,9 @@ use routectl_core::ProbeOutcome;
 use routectl_router::{
     BetaSeedScope, CapabilityEventRow, CapabilityRebuildSummary, Config, EffectiveView,
     FROZEN_CATALOG_VERSION, FROZEN_OVERLAY_REVISION, FillSource, LearnedCapabilityRegistry,
-    LearnedFills, LearnedLaneProjection, MatrixReplaySummary, ModelCell, ProviderEntry,
-    ReplayTombstone, StateKey, derive_effective_view, rebuild_capabilities_with_values,
+    LearnedFieldAnswers, LearnedFills, LearnedLaneProjection, MatrixReplaySummary, ModelCell,
+    ProviderEntry, ReplayTombstone, StateKey, derive_effective_view,
+    rebuild_capabilities_with_values,
 };
 
 use crate::commands::parse_error_redaction::redact_config_load_error;
@@ -421,7 +422,8 @@ pub(super) fn gather_capability_matrix(
 /// and the seed-clear markers the replay recorded either way. Each resident
 /// row carries the value its identity's latest replayed row restored: the
 /// replay retires an entry whose value changed, so that is the resident
-/// lifecycle's value.
+/// lifecycle's value. What a field refusal does is what a daemon started on this
+/// ledger would do.
 fn replay_matrix_slice(
     config: &Config,
     reader: &LedgerCapabilityReader,
@@ -447,6 +449,7 @@ fn replay_matrix_slice(
         }
     } else {
         CapabilityMatrixSource::Available {
+            field_answers: LearnedFieldAnswers::at_start(config, &entries),
             entries,
             now: reader.now(),
             now_ms: reader.now_ms(),

@@ -1225,6 +1225,7 @@ fn displayed_resolution(
             BEDROCK,
         ),
         learned,
+        field_answer: None,
         seed,
         ctx: CellContext::for_lane(config, &target.provider_name, &target.upstream, &key),
     })

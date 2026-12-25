@@ -126,11 +126,14 @@ fn a_matrix_cell_carries_the_learned_value_in_json_and_in_the_grid() {
     assert_eq!(cells[column(&ceiling)]["value"], "ceiling:32000");
     assert!(cells[column(&dropped)]["value"].is_null());
     assert!(
-        row.contains("limit 32,000 tokens[live] may use fallback above 32,000 value=ceiling:32000"),
+        row.contains(
+            "limit 32,000 tokens[live] higher limits are normally lowered to 32,000 \
+             value=ceiling:32000"
+        ),
         "the ceiling cell shows its value: {row}"
     );
     assert!(
-        row.contains("refused[live]->route_away value=-"),
+        row.contains("refused[live]->adjust value=-"),
         "the drop cell shows `-`: {row}"
     );
     assert_eq!(
@@ -216,8 +219,8 @@ pub(super) fn present<'a>(object: &'a serde_json::Value, key: &str) -> &'a serde
 
 /// A ceiling cell carries the tokens its value names and whether they pass
 /// the router's own validity floor, at both sides of it; a drop and a shape
-/// carry both keys as explicit nulls. The value, verdict and action tokens
-/// are unchanged.
+/// carry both keys as explicit nulls. The action is `adjust` where the repair
+/// will be applied, and `route_away` for a limit below the floor.
 ///
 /// Mutation checks: replace the `learned_ceiling_is_usable` call in
 /// `LearnedCeiling::of` with `true` -> red on the 1000 and 4095 rows; add
@@ -236,8 +239,8 @@ fn a_ceiling_cell_carries_its_tokens_and_whether_routing_acts_on_them() {
         );
         ceiling_wire(&panel, key)
     };
-    let row = |tokens: Option<u32>, usable: Option<bool>, value: Option<&str>| {
-        serde_json::json!([tokens, usable, value, "broken", "route_away"])
+    let row = |tokens: Option<u32>, usable: Option<bool>, value: Option<&str>, action: &str| {
+        serde_json::json!([tokens, usable, value, "broken", action])
     };
     let dropped = field_key("temperature");
     let drop_panel = panel(
@@ -254,36 +257,55 @@ fn a_ceiling_cell_carries_its_tokens_and_whether_routing_acts_on_them() {
         ("4096", wire_of(&ceiling, VerdictValue::Ceiling(4_096))),
         ("8192", wire_of(&ceiling, VerdictValue::Ceiling(8_192))),
         ("drop", ceiling_wire(&drop_panel, &dropped)),
-        ("shape", wire_of(&effort, VerdictValue::Shape("high"))),
+        (
+            "shape, a level this lane never repairs",
+            wire_of(&effort, VerdictValue::Shape("high")),
+        ),
     ];
 
     // Assert
     let want = [
-        ("1000", row(Some(1_000), Some(false), Some("ceiling:1000"))),
-        ("4095", row(Some(4_095), Some(false), Some("ceiling:4095"))),
-        ("4096", row(Some(4_096), Some(true), Some("ceiling:4096"))),
-        ("8192", row(Some(8_192), Some(true), Some("ceiling:8192"))),
-        ("drop", row(None, None, None)),
-        ("shape", row(None, None, Some("shape:high"))),
+        (
+            "1000",
+            row(Some(1_000), Some(false), Some("ceiling:1000"), "route_away"),
+        ),
+        (
+            "4095",
+            row(Some(4_095), Some(false), Some("ceiling:4095"), "route_away"),
+        ),
+        (
+            "4096",
+            row(Some(4_096), Some(true), Some("ceiling:4096"), "adjust"),
+        ),
+        (
+            "8192",
+            row(Some(8_192), Some(true), Some("ceiling:8192"), "adjust"),
+        ),
+        ("drop", row(None, None, None, "adjust")),
+        (
+            "shape, a level this lane never repairs",
+            row(None, None, Some("shape:high"), "route_away"),
+        ),
     ];
     assert_eq!(got, want);
 }
 
 /// The CLI grid shows a learned output ceiling with routing authority as
-/// the limit it names, in grouped digits. The fallback note, above the
-/// limit for a usable value and whenever a limit is sent for an unusable
-/// one, shows only while the action is `route_away`; a lapsed entry keeps
+/// the limit it names, in grouped digits. A usable one that will be applied says
+/// what it does to a higher limit; one that will not be (a target on this
+/// machine) and an unusable one carry the fallback note; a lapsed entry keeps
 /// the target and re-probes, so it shows `->reprobe` and no note, and with
 /// learning off (action `none`) neither shows. A suspicion keeps its
 /// evidence words, and a drop or an override on the same key shows no
 /// limit. The ` value=` suffix stays on every cell.
 ///
-/// Mutation checks: fire the fallback note on any action other than `none`
+/// Mutation checks: give `adjust` the fallback note in `limit_note` -> red on
+/// every applied row; fire the fallback note on any action other than `none`
 /// -> red on both lapsed rows; drop the `->action` suffix -> red on both
 /// lapsed rows; replace the `learned_ceiling_is_usable` call with `true` ->
 /// red on the 1000 and 4095 rows.
 #[test]
-fn the_grid_shows_a_ceiling_as_a_limit_with_its_conditional_fallback() {
+fn the_grid_shows_a_ceiling_as_a_limit_with_the_note_of_its_action() {
     // Arrange
     let now = Instant::now();
     let ceiling = field_key("max_tokens");
@@ -294,6 +316,13 @@ fn the_grid_shows_a_ceiling_as_a_limit_with_its_conditional_fallback() {
         let panel = panel(load(&config_toml(overrides)), vec![entry], now);
         crate::commands::doctor_panels::cell_token(cell(&panel, LANE, &key))
     };
+    let on_this_machine = |entry: LearnedRegistryEntry| {
+        let key = entry.feature_key.clone();
+        let local = config_toml("").replace("https://example.invalid", "http://127.0.0.1:9");
+        let panel = panel(load(&local), vec![entry], now);
+        crate::commands::doctor_panels::cell_token(cell(&panel, LANE, &key))
+    };
+    let drop_of_temperature = || learned(&field_key("temperature"), None, now);
     let limit = |tokens: u32| learned(&ceiling, Some(VerdictValue::Ceiling(tokens)), now);
     let lapsed = |tokens: u32| LearnedRegistryEntry {
         expires_at: super::lane_matrix_tests::ago(now, Duration::from_secs(1)),
@@ -308,7 +337,9 @@ fn the_grid_shows_a_ceiling_as_a_limit_with_its_conditional_fallback() {
 
     // Act
     let got = [
-        ("usable, route_away", token_of("", limit(8_192))),
+        ("usable, applied", token_of("", limit(8_192))),
+        ("usable, not applied", on_this_machine(limit(8_192))),
+        ("drop, not applied", on_this_machine(drop_of_temperature())),
         ("exact floor", token_of("", limit(4_096))),
         ("large", token_of("", limit(1_234_567))),
         ("learning off", token_of(learning_off, limit(8_192))),
@@ -321,26 +352,30 @@ fn the_grid_shows_a_ceiling_as_a_limit_with_its_conditional_fallback() {
         ),
         ("unusable, lapsed", token_of("", lapsed(1_000))),
         ("pending", token_of("", pending)),
-        (
-            "temperature drop",
-            token_of("", learned(&field_key("temperature"), None, now)),
-        ),
+        ("temperature drop", token_of("", drop_of_temperature())),
         ("force_supported", token_of(&forced, limit(8_192))),
     ];
 
     // Assert
     let want = [
         (
-            "usable, route_away",
-            "limit 8,192 tokens[live] may use fallback above 8,192 value=ceiling:8192",
+            "usable, applied",
+            "limit 8,192 tokens[live] higher limits are normally lowered to 8,192 \
+             value=ceiling:8192",
         ),
         (
+            "usable, not applied",
+            "limit 8,192 tokens[live] may use fallback above 8,192 value=ceiling:8192",
+        ),
+        ("drop, not applied", "refused[live]->route_away value=-"),
+        (
             "exact floor",
-            "limit 4,096 tokens[live] may use fallback above 4,096 value=ceiling:4096",
+            "limit 4,096 tokens[live] higher limits are normally lowered to 4,096 \
+             value=ceiling:4096",
         ),
         (
             "large",
-            "limit 1,234,567 tokens[live] may use fallback above 1,234,567 \
+            "limit 1,234,567 tokens[live] higher limits are normally lowered to 1,234,567 \
              value=ceiling:1234567",
         ),
         (
@@ -371,7 +406,7 @@ fn the_grid_shows_a_ceiling_as_a_limit_with_its_conditional_fallback() {
             "pending",
             "suspected (1 observation)[live] routing unaffected value=ceiling:8192",
         ),
-        ("temperature drop", "refused[live]->route_away value=-"),
+        ("temperature drop", "refused[live]->adjust value=-"),
         (
             "force_supported",
             "forced_supported[override]->allow value=ceiling:8192",

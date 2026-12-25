@@ -194,6 +194,21 @@ pub struct CanaryStateSnapshot {
     pub last_outcome: Option<CanaryOutcome>,
 }
 
+impl CanaryStateSnapshot {
+    /// The acknowledged confirmations behind the verdict's `incarnation`, or
+    /// `None` when this state belongs to another lifecycle or holds too few for
+    /// any class.
+    pub(crate) const fn confirmations_backing(&self, incarnation: u64) -> Option<u32> {
+        if self.incarnation == incarnation
+            && self.confirmations >= crate::field_verdict::MINIMUM_CONFIRMATIONS
+        {
+            Some(self.confirmations)
+        } else {
+            None
+        }
+    }
+}
+
 /// Shared, per-[`FieldVerdictKey`] canary and confirmation-quorum state.
 ///
 /// Every mutating operation takes the identity's slot under one lock for

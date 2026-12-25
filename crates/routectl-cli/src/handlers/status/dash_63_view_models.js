@@ -799,6 +799,7 @@
   // never judges a value itself.
   var MODELS_AUTHORITATIVE = 'authoritative';
   var MODELS_ROUTE_AWAY = 'route_away';
+  var MODELS_ADJUST = 'adjust';
   var MODELS_UNUSABLE_LIMIT = 'Unusable limit';
   var MODELS_UNUSABLE_NOTE = 'May use fallback when a request sets a limit';
 
@@ -842,11 +843,15 @@
     return limit.isUsable ? groupedDigits(limit.tokens) + ' tokens' : MODELS_UNUSABLE_LIMIT;
   }
 
-  // The fallback note shows only when the cell reports `route_away`, which
-  // demotes the target behind the chain's others without guaranteeing a
-  // request leaves it; a lapsed limit's `reprobe` keeps the target first, so
-  // it gets no note.
+  // What a higher limit meets, by the cell's action. `adjust` keeps the
+  // target and lowers the limit before sending. `route_away` demotes the
+  // target behind the chain's others without guaranteeing a request leaves
+  // it. A lapsed limit's `reprobe` keeps the target first and sends the limit
+  // as asked, so it gets no note.
   function modelsLimitNote(limit, action) {
+    if (action === MODELS_ADJUST && limit.isUsable) {
+      return 'Higher limits are normally lowered to ' + groupedDigits(limit.tokens);
+    }
     if (action !== MODELS_ROUTE_AWAY) { return null; }
     return limit.isUsable ? 'May use fallback above ' + groupedDigits(limit.tokens) : MODELS_UNUSABLE_NOTE;
   }

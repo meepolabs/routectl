@@ -32,7 +32,11 @@ use crate::lane_cell::{LearnedCeiling, ResolvedCell, ResolvedLane, encoded_value
 /// Wire-shape version of the models panel payload. A removed or renamed
 /// field, or a field or token whose meaning changes, bumps it; an added field
 /// does not.
-pub const SCHEMA_VERSION: u32 = 1;
+///
+/// 2: the `action` of a cell and of a refusal reads `adjust`, no longer
+/// `route_away`, for a refused request field that routectl removes or changes
+/// while the target keeps its place.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// The `top_paths` entry that sums every finding the named paths do not
 /// count. A real path is a JSON pointer, empty or starting with `/`, so it

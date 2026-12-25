@@ -50,8 +50,8 @@ has not verified the failure that matters most.
   count per state not ok on the item with every such lane named by a cause
   line or under its count, each lane's capabilities one aligned row each,
   named by their plain label, a learned output limit as its grouped token
-  count or `Unusable limit` with its one fallback note only when the cell
-  reports `route_away`, every learned row's one `Stored, not in use` note in place of
+  count or `Unusable limit` with its one note only when the cell reports
+  `adjust` or `route_away`, every learned row's one `Stored, not in use` note in place of
   any other while learning is off and none on a row another tier decides,
   a learned row without force over a seed-withheld flag reading `Withheld
   by default` with one note naming the learned evidence, a plain label set
@@ -458,19 +458,22 @@ banner, no retry signal -- silently mislabeled data.
 - An output limit with routing authority reads as the limit. Seed an
   explicit `ceiling:8192` on one lane: its row is named `Output limit` and
   reads `8,192 tokens` (grouped digits, tabular figures), not `Refused`, and
-  is not marked; while its action is `route_away` (tooltip), one note row
-  under it reads `May use fallback above 8,192`.
+  is not marked; while its action is `adjust` (tooltip), one note row under
+  it reads `Higher limits are normally lowered to 8,192`. Force one capability
+  write to fail (or serve the lane from a loopback address): the tooltip names
+  `route_away` and the note reads `May use fallback above 8,192`.
   Seed `ceiling:4096` on another: it reads `4,096 tokens` with its note.
   Seed `ceiling:4095` on a third: it reads `Unusable limit`, with the note
   `May use fallback when a request sets a limit`, and 4095 is not shown as
   the visible limit anywhere on the pane; hovering the row, the tooltip
   still carries the raw stored `value ceiling:4095`. Let the usable and the
-  unusable entries lapse (a re-probe is due): the tooltip names `reprobe`
-  in place of `route_away`, and each keeps `8,192 tokens` or `Unusable
-  limit` with no fallback note under it, since the note follows only a
+  unusable entries lapse (a re-probe is due): the tooltip names `reprobe`,
+  and each keeps `8,192 tokens` or `Unusable
+  limit` with no note under it, since a note follows only an `adjust` or a
   `route_away` cell. A ceiling seen once on an inferred signal reads `Suspected (1
   observation)` with `Does not affect routing`, never a limit. A learned
-  temperature drop reads `Temperature` beside `Refused`, with no note. A
+  temperature drop reads `Temperature` beside `Refused`, with no note and
+  `adjust` in its tooltip; a refused web search keeps `route_away`. A
   limit row never carries two notes. Check at 720 and 1440 px, light and
   dark, and at 1440 px with 200% text: each fact on its own row and nothing
   scrolls sideways.
@@ -483,8 +486,8 @@ banner, no retry signal -- silently mislabeled data.
   limit.` On Models each learned row keeps its value (`Suspected (1
   observation)`, `Possibly ignored`, `Refused`, `Verified`, `8,192 tokens`,
   `Unusable limit`) and has exactly one note row under it, `Stored, not in
-  use`; no `Does not affect routing` and no `May use fallback` text shows
-  anywhere on the pane. The one exception is a learned row on a flag the
+  use`; no `Does not affect routing`, `May use fallback` or `Higher limits`
+  text shows anywhere on the pane. The one exception is a learned row on a flag the
   shipped seed withholds, below. The overridden row, a Bedrock lane's
   `Withheld by default` rows and a capability whose nicknames disagree get
   no note. With the model picked and its list item focused, turn learning

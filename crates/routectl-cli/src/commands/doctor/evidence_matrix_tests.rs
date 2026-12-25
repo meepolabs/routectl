@@ -247,7 +247,7 @@ fn ceiling(tokens: u32, now: Instant) -> LearnedRegistryEntry {
 /// single-signal cell would lead with: a learned suspicion reads its
 /// evidence words and says routing is unaffected, a refusal reads
 /// `refused`, a positive `verified`, and an output ceiling its limit, never
-/// `refused`, with the fallback note only on `route_away`. Each
+/// `refused`, with the note of that nickname's own action. Each
 /// nickname entry carries its own evidence on the wire; the cell's verdict,
 /// action and evidence stay `mixed`, `mixed` and null.
 ///
@@ -321,7 +321,7 @@ fn a_mixed_cell_names_each_nicknames_evidence_words() {
         (
             "usable ceiling 8192",
             json!(["mixed", "mixed", null, "authoritative", null]),
-            "mixed(alpha=route_away[limit 8,192 tokens may use fallback above 8,192],\
+            "mixed(alpha=adjust[limit 8,192 tokens higher limits are normally lowered to 8,192],\
              beta=allow[forced_supported]) value=ceiling:8192",
         ),
         (

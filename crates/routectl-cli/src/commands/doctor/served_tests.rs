@@ -28,6 +28,7 @@ fn resident_negative(at: Instant) -> LearnedRegistryEntry {
 fn learned(entries: Vec<LearnedRegistryEntry>) -> ResidentLearned {
     ResidentLearned {
         entries,
+        field_answers: routectl_router::LearnedFieldAnswers::default(),
         seed_clears: Vec::new(),
         now: Instant::now(),
         now_ms: 1_000,

@@ -947,4 +947,6 @@ mod order {
             }
         }
     }
+
+    include!("field_answer_agreement_tests.rs");
 }

@@ -117,12 +117,14 @@ pub fn resolved_lanes(
     now: Instant,
 ) -> Vec<ResolvedLane> {
     let overrides = OverrideRegistry::build(config);
+    let field_answers = routectl_router::LearnedFieldAnswers::at_start(config, entries);
     let sources = CellSources {
         config,
         overrides: &overrides,
         learned: LearnedSnapshot {
             entries,
             now: Some((now, FIXTURE_NOW_MS)),
+            field_answers: &field_answers,
             seed_clears: &[],
         },
         beta_seed: BetaSeedScope::EMPTY,

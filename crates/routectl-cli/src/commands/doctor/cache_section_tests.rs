@@ -102,6 +102,7 @@ fn served_inputs(config_path: &Path, boot_db_path: &Path) -> ServedInputs {
         Arc::new(config),
         ResidentLearned {
             entries: Vec::new(),
+            field_answers: routectl_router::LearnedFieldAnswers::default(),
             seed_clears: Vec::new(),
             now: Instant::now(),
             now_ms: 1_000,

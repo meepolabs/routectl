@@ -40,7 +40,11 @@ use crate::server::seat_driver::SeatDriverHealthSnapshot;
 ///
 /// 9: each target carries `account` and `eligibility`, and the panel gained
 /// `pools` and `seat_driver`.
-pub const SCHEMA_VERSION: u32 = 9;
+///
+/// 10: a learned negative's `action` reads `adjust`, no longer `route_away`, for
+/// a refused request field that routectl removes or changes while the target
+/// keeps its place.
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// Per-target health plus learned negatives for the routing surface, the
 /// live per-pool seat counts, the background seat driver's health, and the

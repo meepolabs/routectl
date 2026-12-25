@@ -1023,6 +1023,29 @@ impl TransformClass {
     pub(super) const fn requires_target_opt_in(self) -> bool {
         matches!(self, Self::PrefixImpacting)
     }
+
+    /// Whether a verdict of this class backed by `confirmations` may be applied
+    /// before sending: the quorum first, then the content gate.
+    pub(super) const fn gate(
+        self,
+        confirmations: u32,
+        admits_prefix_impact: bool,
+    ) -> Result<(), ClassRefusal> {
+        if confirmations < self.required_quorum() {
+            return Err(ClassRefusal::BelowQuorum);
+        }
+        if self.requires_target_opt_in() && !admits_prefix_impact {
+            return Err(ClassRefusal::NoTargetOptIn);
+        }
+        Ok(())
+    }
+}
+
+/// Which gate of a [`TransformClass`] refuses a confirmed verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClassRefusal {
+    BelowQuorum,
+    NoTargetOptIn,
 }
 
 /// What a repair does to a row's field once a rejection names it.
@@ -1476,7 +1499,12 @@ impl FieldRepairTable {
         self.rows.iter().find(|row| row.path == path)
     }
 
-    /// The row a `field:`-namespaced capability key names.
+    /// The row of this view a `field:`-namespaced capability key names.
+    pub(super) fn names_row(self, key: &str) -> Option<&'static FieldRepairRow> {
+        self.lane_rows().find(|row| row.is_named_by(key))
+    }
+
+    /// The row a `field:`-namespaced capability key names, whatever the view.
     fn row_for_capability_key(self, key: &str) -> Option<&'static FieldRepairRow> {
         self.rows.iter().find(|row| row.is_named_by(key))
     }
@@ -1640,7 +1668,7 @@ pub(super) fn attributable_field_lane<'a>(
 /// Read from the operator's entry rather than from a dispatch target because
 /// the suppression predicate keys on the configured base URL, which no target
 /// carries.
-fn repairable_field_lane<'a>(
+pub(super) fn repairable_field_lane<'a>(
     config: &'a crate::config::Config,
     provider_name: &str,
     use_forwarded_credential: bool,
@@ -1682,7 +1710,7 @@ pub(super) fn carried_member_path_of_capability_key(
     table: FieldRepairTable,
     key: &str,
 ) -> Option<&str> {
-    if table.lane_rows().any(|row| row.is_named_by(key)) {
+    if table.names_row(key).is_some() {
         return None;
     }
     let path = crate::field_capability::field_capability_path(key)?;

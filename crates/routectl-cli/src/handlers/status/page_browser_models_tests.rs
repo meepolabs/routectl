@@ -2987,12 +2987,14 @@ fn built_panel_over(
     use crate::lane_cell::{CellSources, LearnedSnapshot, lane_metas, resolve_lanes};
     let overrides = routectl_router::OverrideRegistry::build(&config);
     let seed = routectl_router::shipped_beta_seed_scope();
+    let field_answers = routectl_router::LearnedFieldAnswers::at_start(&config, entries);
     let sources = CellSources {
         config: &config,
         overrides: &overrides,
         learned: LearnedSnapshot {
             entries,
             now: Some((now, FIXTURE_NOW_MS)),
+            field_answers: &field_answers,
             seed_clears: &[],
         },
         beta_seed: seed,
@@ -3511,6 +3513,9 @@ fn learned_ceiling(
 
 const SEAT_LANE: &str = "claude-seat#claude-sonnet-4-5";
 
+/// How the note of a limit that is applied before sending starts.
+const LOWERED: &str = "Higher limits";
+
 /// The `(ceiling, ceiling_usable, action)` the built rows serve for `lane`'s
 /// output limit cell.
 fn served_limit(rows: &Value, lane: &str) -> Value {
@@ -3554,9 +3559,10 @@ fn field_prefix() -> String {
 
 /// A learned output limit with routing authority reads as the limit, on rows
 /// the real builders made, at 720 and 1440 px: named `Output limit`, a usable
-/// 8192 reads `8,192 tokens` with the one note `May use fallback above
-/// 8,192` while the lane routes away, the exact floor reads `4,096 tokens`
-/// with its note, and a value routing ignores (4095) reads `Unusable limit`
+/// 8192 reads `8,192 tokens` with the one note `Higher limits are normally
+/// lowered to 8,192`, the exact floor on a lane routectl does not repair before
+/// sending (its address is on this machine) reads `4,096 tokens` with `May use
+/// fallback above 4,096`, and a value routing ignores (4095) reads `Unusable limit`
 /// with `May use fallback when a request sets a limit`, no figure of it
 /// anywhere on the pane. None is marked as a capability the lane cannot use.
 /// A pending ceiling reads the suspicion words and `Does not affect routing`,
@@ -3566,10 +3572,11 @@ fn field_prefix() -> String {
 ///
 /// Mutation checks: show the figure for an unusable limit in
 /// modelsLimitWords -> red (the 4095 row); drop the authoritative test in
-/// modelsLimitOf -> red (the pending row reads `8,192 tokens`).
+/// modelsLimitOf -> red (the pending row reads `8,192 tokens`); draw the
+/// fallback note for `adjust` in modelsLimitNote -> red (the 8192 row).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_models_output_limits_read_their_tokens_and_fallback_notes() {
+fn page_browser_models_output_limits_read_their_tokens_and_notes() {
     let now = std::time::Instant::now();
     let entries = [
         learned_ceiling(SONNET_LANE, 8_192, Grade::Explicit, now),
@@ -3584,7 +3591,13 @@ fn page_browser_models_output_limits_read_their_tokens_and_fallback_notes() {
             now,
         ),
     ];
-    let rows = built_rows(&entries, now);
+    let mut config = crate::handlers::status::panel_fixtures::fixture_config();
+    config
+        .providers
+        .get_mut("compat")
+        .expect("the fixture's chat entry")
+        .base_url = Some("http://127.0.0.1:9/v1".to_string());
+    let rows = built_rows_over(config, &entries, now);
     assert_eq!(
         [
             served_limit(&rows, SONNET_LANE),
@@ -3592,7 +3605,7 @@ fn page_browser_models_output_limits_read_their_tokens_and_fallback_notes() {
             served_limit(&rows, SEAT_LANE),
         ],
         [
-            json!([8_192, true, "route_away"]),
+            json!([8_192, true, "adjust"]),
             json!([4_096, true, "route_away"]),
             json!([4_095, false, "route_away"]),
         ],
@@ -3612,7 +3625,7 @@ fn page_browser_models_output_limits_read_their_tokens_and_fallback_notes() {
                 "anthropic",
                 sonnet,
                 "8,192 tokens",
-                "May use fallback above 8,192",
+                "Higher limits are normally lowered to 8,192",
             ),
             (
                 "compat",
@@ -3676,11 +3689,11 @@ fn page_browser_models_output_limits_read_their_tokens_and_fallback_notes() {
 
 /// A learned limit whose entry has lapsed is served `reprobe`: the next
 /// request still goes to the lane, so neither a usable nor an unusable limit
-/// draws a fallback note, on rows the real builders made, at 720 and 1440 px.
+/// draws a note, on rows the real builders made, at 720 and 1440 px.
 /// The usable one reads `8,192 tokens` and the unusable one `Unusable limit`,
 /// and each tooltip still names `reprobe`. Positive control: in the same
-/// panel a usable and an unusable limit served `route_away` each draw their
-/// fallback note.
+/// panel a usable limit served `adjust` and an unusable one served
+/// `route_away` each draw their note.
 ///
 /// Mutation check: let any action other than `none` draw the unusable note in
 /// modelsLimitNote -> red (the lapsed unusable row gains a note).
@@ -3709,7 +3722,7 @@ fn page_browser_models_a_lapsed_limit_draws_no_fallback_note() {
             served_limit(&rows, &bed_lane()),
         ],
         [
-            json!([8_192, true, "route_away"]),
+            json!([8_192, true, "adjust"]),
             json!([4_095, false, "route_away"]),
             json!([8_192, true, "reprobe"]),
             json!([4_095, false, "reprobe"]),
@@ -3729,7 +3742,7 @@ fn page_browser_models_a_lapsed_limit_draws_no_fallback_note() {
                 "anthropic",
                 sonnet,
                 "8,192 tokens",
-                Some("May use fallback above 8,192"),
+                Some("Higher limits are normally lowered to 8,192"),
             ),
             (
                 "claude-seat",
@@ -3744,10 +3757,10 @@ fn page_browser_models_a_lapsed_limit_draws_no_fallback_note() {
             let (cap, notes) = limit_and_notes(lane_rows(view, lane), &at);
             assert_eq!(cap["value"], words, "{at}: {cap:#}");
             let title = cap["title"].as_str().expect("a tooltip");
-            let action = if note.is_some() {
-                "route_away"
-            } else {
-                "reprobe"
+            let action = match (note, lane) {
+                (None, _) => "reprobe",
+                (Some(_), "anthropic") => "adjust",
+                (Some(_), _) => "route_away",
             };
             assert!(
                 title.contains(&format!(", {action}")),
@@ -3759,7 +3772,10 @@ fn page_browser_models_a_lapsed_limit_draws_no_fallback_note() {
         }
         for view in [glm, bed] {
             let text = view["text"].as_str().expect("the pane text");
-            assert!(!text.contains("fallback"), "{at}: {text}");
+            assert!(
+                !text.contains("fallback") && !text.contains(LOWERED),
+                "{at}: {text}"
+            );
             assert_rows_fit(view, at);
             assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
         }
@@ -3768,7 +3784,7 @@ fn page_browser_models_a_lapsed_limit_draws_no_fallback_note() {
 
 /// With learning off, the served action on a learned limit is `none`: a
 /// usable limit still reads `8,192 tokens` and an unusable one `Unusable
-/// limit`, and neither draws a fallback note.
+/// limit`, and neither draws a note.
 ///
 /// Mutation check: drop the `route_away` test in modelsLimitNote -> red (both
 /// rows gain a note).
@@ -3805,7 +3821,10 @@ fn page_browser_models_a_limit_with_no_action_draws_no_fallback_note() {
         assert!(notes.is_empty(), "{lane}: no fallback note: {notes:#?}");
     }
     let text = sonnet["text"].as_str().expect("the pane text");
-    assert!(!text.contains("fallback"), "{text}");
+    assert!(
+        !text.contains("fallback") && !text.contains(LOWERED),
+        "{text}"
+    );
 }
 
 /// Every capability row the builders made is named by its cell's `label`
@@ -4090,7 +4109,9 @@ fn page_browser_models_learning_off_marks_each_learned_row_stored_not_in_use() {
             assert_eq!(pane["faults"], json!([]), "{at}: {pane:#}");
             let text = pane["text"].as_str().expect("the pane text");
             assert!(
-                !text.contains("fallback") && !text.contains(ROUTING_NOTE),
+                !text.contains("fallback")
+                    && !text.contains(LOWERED)
+                    && !text.contains(ROUTING_NOTE),
                 "{at}: no routing or fallback note: {text}"
             );
             for lane in pane["lanes"].as_array().expect("lanes") {
@@ -4111,7 +4132,7 @@ fn page_browser_models_learning_off_marks_each_learned_row_stored_not_in_use() {
 /// real builders made with the picked glm model focused: only the round
 /// with learning off draws `Stored, not in use` under every learned row
 /// (and no other note); the rounds with it on draw the routing notes and
-/// the limit's fallback note, and the round without the field draws the
+/// the limit's own note, and the round without the field draws the
 /// routing notes and no stored note. Values never change, and focus stays
 /// on the picked item throughout.
 ///
@@ -4141,14 +4162,14 @@ fn page_browser_models_learning_off_marks_follow_the_switch_across_polls() {
 
     let views = out["views"].as_array().expect("views");
     assert_eq!(views.len(), 4, "{out:#}");
-    let fallback: &[&str] = &["May use fallback above 4,096"];
+    let lowered: &[&str] = &["Higher limits are normally lowered to 4,096"];
     let stored: &[&str] = &[STORED_NOTE];
     let routing: &[&str] = &[ROUTING_NOTE];
     let none: &[&str] = &[];
     let rounds: [[&[&str]; 5]; 4] = [
-        [routing, routing, none, none, fallback],
+        [routing, routing, none, none, lowered],
         [stored, stored, stored, stored, stored],
-        [routing, routing, none, none, fallback],
+        [routing, routing, none, none, lowered],
         [routing, routing, none, none, none],
     ];
     let names = [

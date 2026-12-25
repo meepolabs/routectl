@@ -206,7 +206,7 @@ async fn with_a_store_both_drivers_run_a_restart_reads_no_reading_and_the_writer
     let (health, reading) = outcome;
 
     // Assert
-    assert_eq!(health["schema_version"], 9);
+    assert_eq!(health["schema_version"], 10);
     assert_eq!(health["data"]["seat_driver"]["running"], true);
     assert_eq!(health["data"]["usage_poll_driver"]["running"], true);
     assert_eq!(reading.report, ReportState::NoReading);

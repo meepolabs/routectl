@@ -579,6 +579,7 @@ fn each_knobs_row_names_model_config_learned_or_default() {
         learned_ceiling("masked#up-masked-provider", 8_192, now, live),
     ];
     let source = CapabilityMatrixSource::Available {
+        field_answers: LearnedFieldAnswers::default(),
         entries,
         now,
         now_ms: 1_000,

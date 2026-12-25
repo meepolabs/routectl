@@ -101,9 +101,9 @@ use routectl_auth::oauth::types::TokenRecord;
 use routectl_core::ProbeOutcome;
 use routectl_router::prices::{PriceSource, PriceSources};
 use routectl_router::{
-    BetaSeedScope, Config, DoctorPanels, DoctorReport, FillCeiling, Finding, LearnedRegistryEntry,
-    MatrixReplaySummary, MatrixWarm, PriceDimension, PriceTableDates, PricingConfig,
-    SeedClearMarker, Status, TuningRow, overall_exit,
+    BetaSeedScope, Config, DoctorPanels, DoctorReport, FillCeiling, Finding, LearnedFieldAnswers,
+    LearnedRegistryEntry, MatrixReplaySummary, MatrixWarm, PriceDimension, PriceTableDates,
+    PricingConfig, SeedClearMarker, Status, TuningRow, overall_exit,
 };
 
 use self::cache_section::section_cache;
@@ -334,7 +334,12 @@ pub(crate) use self::served::{
 ///
 /// v32 -> v33: `panels.would_trim` leaves the report, and its block leaves the
 /// human output. Doctor no longer reads the ledger's advisory trim columns.
-pub(crate) const SCHEMA_VERSION: u32 = 33;
+///
+/// v33 -> v34: a matrix cell's `action` gains `adjust`: a learned refusal of a
+/// request field that routectl removes or changes while the target keeps its
+/// place. `route_away` no longer covers it, and is left for a refusal that still
+/// moves the target. `none` on a refused field means it is sent as asked.
+pub(crate) const SCHEMA_VERSION: u32 = 34;
 
 /// A section-producer: pure mapping of the read-only [`DoctorContext`] to a
 /// section's findings.
@@ -627,6 +632,9 @@ enum CapabilityMatrixSource {
     /// skew-free basis.
     Available {
         entries: Vec<LearnedRegistryEntry>,
+        /// What each resident field refusal does to later requests: the
+        /// daemon's live answer, or what a start on the replayed ledger would do.
+        field_answers: LearnedFieldAnswers,
         now: Instant,
         /// The wall-clock anchor paired with `now`: a cell's epoch-ms
         /// timestamps are `now_ms` offset by the instant's distance from

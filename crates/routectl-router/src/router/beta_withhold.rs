@@ -45,7 +45,7 @@ impl BetaVerdict {
     const fn from_wire(wire: Wire) -> Self {
         match wire {
             Wire::Send => Self::Send,
-            Wire::Withhold | Wire::Strip => Self::Withhold,
+            Wire::Withhold | Wire::Strip | Wire::Adjust => Self::Withhold,
         }
     }
 }

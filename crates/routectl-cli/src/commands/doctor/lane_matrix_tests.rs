@@ -56,7 +56,6 @@ pub(super) fn context(config: Config, source: CapabilityMatrixSource) -> DoctorC
         panel_unavailable: None,
     };
     DoctorContext {
-        config,
         raw_config: None,
         config_load_error: None,
         accepted_config_version: None,
@@ -71,7 +70,8 @@ pub(super) fn context(config: Config, source: CapabilityMatrixSource) -> DoctorC
         now_unix: 1_000,
         binary_version: "test",
         capability,
-        capability_matrix: source,
+        capability_matrix: answered_at_start(&config, source),
+        config,
         matrix_origin: MatrixOrigin::LedgerReplay,
         beta_seed: routectl_router::BetaSeedScope::EMPTY,
         pricing: Vec::new(),
@@ -115,12 +115,39 @@ pub(super) fn ago(now: Instant, by: Duration) -> Instant {
         .expect("the monotonic clock reaches back this far")
 }
 
+/// `source` with the answers a daemon started under `config` on its entries
+/// would give, as the ledger replay fills them.
+pub(super) fn answered_at_start(
+    config: &Config,
+    source: CapabilityMatrixSource,
+) -> CapabilityMatrixSource {
+    match source {
+        CapabilityMatrixSource::Available {
+            entries,
+            now,
+            now_ms,
+            replay,
+            seed_clears,
+            ..
+        } => CapabilityMatrixSource::Available {
+            field_answers: LearnedFieldAnswers::at_start(config, &entries),
+            entries,
+            now,
+            now_ms,
+            replay,
+            seed_clears,
+        },
+        other => other,
+    }
+}
+
 pub(super) fn available(
     entries: Vec<LearnedRegistryEntry>,
     now: Instant,
     now_ms: i64,
 ) -> CapabilityMatrixSource {
     CapabilityMatrixSource::Available {
+        field_answers: LearnedFieldAnswers::default(),
         entries,
         now,
         now_ms,

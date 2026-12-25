@@ -43,6 +43,7 @@ use routectl_core::wire_check::EgressKind;
 use crate::config::{CapabilityConfig, Config, ProviderEntry};
 use crate::learned_capability::{BetaLaneReading, LearnedRegistryEntry, negative_is_advisory};
 use crate::override_registry::OverrideVerdict;
+use crate::router::FieldAnswer;
 
 mod display;
 
@@ -52,8 +53,11 @@ pub use display::{DisplayInputs, resolve_display};
 /// Action token: an operator route-away override hard-drops the target.
 pub const ACTION_DROP: &str = "drop";
 /// Action token: the target is demoted to the tail of its chain (an acting
-/// learned negative).
+/// learned negative no repair answers).
 pub const ACTION_ROUTE_AWAY: &str = "route_away";
+/// Action token: a refused request field is removed or changed, and the target
+/// keeps its place in the chain.
+pub const ACTION_ADJUST: &str = "adjust";
 /// Action token: the capability is stripped from the request in place.
 pub const ACTION_STRIP: &str = "strip";
 /// Action token: the negative's decay window has lapsed, so the next request
@@ -89,6 +93,9 @@ pub enum Wire {
     Withhold,
     /// The capability is stripped from the request in place.
     Strip,
+    /// The request field is removed or changed. Display mode only: dispatch
+    /// decides a field repair per request, in the chain filter and pre-flight.
+    Adjust,
 }
 
 /// What happens to the target in the chain.
@@ -480,6 +487,7 @@ impl Resolution {
             (Routing::Drop, _) => ACTION_DROP,
             (Routing::Tail, _) => ACTION_ROUTE_AWAY,
             (Routing::Keep, Wire::Strip) => ACTION_STRIP,
+            (Routing::Keep, Wire::Adjust) => ACTION_ADJUST,
             (Routing::Keep, Wire::Withhold) => ACTION_WITHHOLD,
             (Routing::Keep, Wire::Send) if self.reprobe() => ACTION_REPROBE,
             (Routing::Keep, Wire::Send) => match self.supported {
@@ -555,6 +563,7 @@ pub const fn resolve_operator(
         pinned,
         override_verdict,
         learned: None,
+        field_answer: None,
         seed: None,
         ctx,
     };
@@ -574,6 +583,7 @@ pub const fn resolve_open(
         pinned: cell.pinned,
         override_verdict: None,
         learned,
+        field_answer: None,
         seed,
         ctx: cell.ctx,
     };
@@ -609,7 +619,7 @@ const fn opinion(layer: Layer, inputs: DisplayInputs) -> Option<Resolution> {
         Layer::Pin => pin_opinion(inputs.pinned, inputs.ctx),
         Layer::Representability => representability_opinion(inputs.pinned, inputs.ctx),
         Layer::Override => override_opinion(inputs.pinned, inputs.override_verdict, inputs.ctx),
-        Layer::Learned => learned_opinion(inputs.learned, cell),
+        Layer::Learned => learned_opinion(inputs.learned, inputs.field_answer, cell),
         Layer::Seed => seed_opinion(inputs.seed, cell),
     }
 }
@@ -677,7 +687,11 @@ const fn override_opinion(
     }
 }
 
-const fn learned_opinion(learned: Option<LearnedInput>, cell: OpenCell) -> Option<Resolution> {
+const fn learned_opinion(
+    learned: Option<LearnedInput>,
+    field_answer: Option<FieldAnswer>,
+    cell: OpenCell,
+) -> Option<Resolution> {
     let Some(input) = learned else {
         return None;
     };
@@ -693,7 +707,11 @@ const fn learned_opinion(learned: Option<LearnedInput>, cell: OpenCell) -> Optio
             phase: FailurePhase::F1,
             ..
         } if cell.ctx.droppable && !cell.pinned => (Wire::Strip, Routing::Keep, false),
-        LearnedInput::Acting { .. } => (Wire::Send, Routing::Tail, false),
+        LearnedInput::Acting { .. } => match field_answer {
+            Some(FieldAnswer::Adjust) => (Wire::Adjust, Routing::Keep, false),
+            Some(FieldAnswer::SendAsAsked) => (Wire::Send, Routing::Keep, false),
+            Some(FieldAnswer::MoveTarget) | None => (Wire::Send, Routing::Tail, false),
+        },
     };
     let mut decided = Resolution::new(wire, routing, Layer::Learned, Some(supported), cell.pinned);
     decided.learned = Some(input);

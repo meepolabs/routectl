@@ -54,7 +54,9 @@
 //! in the chain ([`super::feature_filter`]). That question is asked through
 //! [`Router::preview_field_preflight`], which shares the lane read, the row walk
 //! and every gate with the planner and has none of its side effects, so the
-//! order and the request sent rest on one rule.
+//! order and the request sent rest on one rule. A surface with no request in
+//! hand asks [`super::field_answer`], which shares the parts of those gates that
+//! need none.
 //!
 //! # Fail-open discipline
 //!
@@ -109,8 +111,9 @@ use crate::field_verdict_value::VerdictValue;
 use super::class_observe::DispatchSurface;
 use super::edit_declare::{declare_field_edit, fidelity_dialect};
 use super::field_repair::{
-    AttributableLane, FieldRepairRow, FieldRepairTable, FieldSurface, FieldTransform,
-    TransformClass, field_repair_admits_kind, is_ranked, present_rows, ranked_pick,
+    AttributableLane, ClassRefusal, FieldRepairRow, FieldRepairTable, FieldSurface, FieldTransform,
+    TransformClass, field_repair_admits_kind, is_ranked, learned_ceiling_is_usable, present_rows,
+    ranked_pick,
 };
 use super::rejection_parser::{NamedRejection, RejectionKind};
 use super::repair_budget::RepairBudget;
@@ -252,7 +255,7 @@ pub(super) const FIELD_PREFLIGHT_ACTION_CEILING: &str = "field_preflight_ceiling
 
 /// The edit an authorized verdict makes to its row's surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PreflightEdit {
+pub(super) enum PreflightEdit {
     Drop,
     /// Rewrite to this member of the row's closed accepted set.
     Rewrite(&'static str),
@@ -756,32 +759,22 @@ impl Router {
         authorization: PreflightAuthorization,
         sent: u8,
     ) -> Result<PreflightEdit, &'static str> {
-        match row.transform {
-            FieldTransform::Drop => Ok(PreflightEdit::Drop),
-            FieldTransform::Ceiling => {
-                let Some(VerdictValue::Ceiling(ceiling)) = self
-                    .field_verdicts()
-                    .verdict_value(key, authorization.incarnation)
-                else {
-                    return Err(FIELD_PREFLIGHT_NO_STORED_VALUE);
-                };
-                if !row.surface.clamp_lowers(planned, ceiling) {
-                    return Err(FIELD_PREFLIGHT_WITHIN_CEILING);
-                }
-                Ok(PreflightEdit::Ceiling(ceiling))
+        let value = match row.transform {
+            FieldTransform::Drop => None,
+            _ => self
+                .field_verdicts()
+                .verdict_value(key, authorization.incarnation),
+        };
+        match stored_edit(&row, value)? {
+            PreflightEdit::Ceiling(ceiling) if !row.surface.clamp_lowers(planned, ceiling) => {
+                Err(FIELD_PREFLIGHT_WITHIN_CEILING)
             }
-            FieldTransform::Rewrite { .. } | FieldTransform::RankedRewrite { .. } => {
-                let Some(VerdictValue::Shape(value)) = self
-                    .field_verdicts()
-                    .verdict_value(key, authorization.incarnation)
-                else {
-                    return Err(FIELD_PREFLIGHT_NO_STORED_VALUE);
-                };
-                if row.surface.carries(planned, value) || emitted_before(&row, value, sent) {
-                    return Err(FIELD_PREFLIGHT_VALUE_ALREADY_SENT);
-                }
-                Ok(PreflightEdit::Rewrite(value))
+            PreflightEdit::Rewrite(value)
+                if row.surface.carries(planned, value) || emitted_before(&row, value, sent) =>
+            {
+                Err(FIELD_PREFLIGHT_VALUE_ALREADY_SENT)
             }
+            edit => Ok(edit),
         }
     }
 
@@ -1061,20 +1054,15 @@ impl Router {
             .field_verdicts()
             .preflight_authorization(key, generation, now)
             .ok_or(FIELD_PREFLIGHT_NOT_ELIGIBLE)?;
-        // This class's own quorum, against the SAME acknowledged count. A
-        // verdict that is not eligible at all reports `not_eligible`; one that
-        // is eligible but short of a higher quorum reports `below_quorum`.
-        if authorization.confirmations < class.required_quorum() {
-            return Err(FIELD_PREFLIGHT_BELOW_QUORUM);
+        // This class's own quorum, against the SAME acknowledged count, then
+        // the CONTENT gate: a prefix-impacting rewrite is never admitted. Last
+        // of the gates deliberately, so a verdict short of eligibility still
+        // reports that gate first, exactly as the status surface orders them.
+        match class.gate(authorization.confirmations, self.prefix_impact_admitted()) {
+            Ok(()) => Ok(authorization),
+            Err(ClassRefusal::BelowQuorum) => Err(FIELD_PREFLIGHT_BELOW_QUORUM),
+            Err(ClassRefusal::NoTargetOptIn) => Err(FIELD_PREFLIGHT_NO_TARGET_OPT_IN),
         }
-        // The CONTENT gate: a prefix-impacting rewrite is never admitted. Last
-        // of the gates deliberately, so a verdict short of eligibility or
-        // quorum still reports that gate first, exactly as the status surface
-        // orders them.
-        if class.requires_target_opt_in() && !self.prefix_impact_admitted() {
-            return Err(FIELD_PREFLIGHT_NO_TARGET_OPT_IN);
-        }
-        Ok(authorization)
     }
 
     /// Whether this Router admits prefix-impacting pre-flight. Reads
@@ -1204,6 +1192,35 @@ struct GateInputs<'g> {
     class: TransformClass,
     generation: u64,
     now: Instant,
+}
+
+/// The edit `row` makes with the `value` stored for its verdict, before any
+/// request is read, or the reason no request can get one.
+pub(super) fn stored_edit(
+    row: &FieldRepairRow,
+    value: Option<VerdictValue>,
+) -> Result<PreflightEdit, &'static str> {
+    match (row.transform, value) {
+        (FieldTransform::Drop, _) => Ok(PreflightEdit::Drop),
+        (FieldTransform::Ceiling, Some(VerdictValue::Ceiling(ceiling))) => {
+            if learned_ceiling_is_usable(ceiling) {
+                Ok(PreflightEdit::Ceiling(ceiling))
+            } else {
+                Err(FIELD_PREFLIGHT_WITHIN_CEILING)
+            }
+        }
+        (
+            FieldTransform::Rewrite { .. } | FieldTransform::RankedRewrite { .. },
+            Some(VerdictValue::Shape(value)),
+        ) => {
+            if emitted_before(row, value, ranked_level_bit(row)) {
+                Err(FIELD_PREFLIGHT_VALUE_ALREADY_SENT)
+            } else {
+                Ok(PreflightEdit::Rewrite(value))
+            }
+        }
+        _ => Err(FIELD_PREFLIGHT_NO_STORED_VALUE),
+    }
 }
 
 /// The edit one row's gates authorized, with what the authorization rests on.

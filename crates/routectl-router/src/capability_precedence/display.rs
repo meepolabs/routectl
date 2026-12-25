@@ -18,6 +18,7 @@ use crate::capability_display::{
     SOURCE_REPRESENTABILITY, SOURCE_SEED, VERDICT_UNREPRESENTABLE,
 };
 use crate::override_registry::OverrideVerdict;
+use crate::router::FieldAnswer;
 
 /// Every tier's inputs for one cell, for the display mode
 /// ([`resolve_display`]).
@@ -31,6 +32,10 @@ pub struct DisplayInputs {
     /// The learned registry's snapshot view of the cell
     /// ([`LearnedInput::from_entry`]).
     pub learned: Option<LearnedInput>,
+    /// What the cell's learned refusal of a request field normally does
+    /// ([`LearnedFieldAnswers::get`](crate::LearnedFieldAnswers::get)); `None`
+    /// for every other capability.
+    pub field_answer: Option<FieldAnswer>,
     /// The shipped beta seed's state on the cell.
     pub seed: Option<SeedCell>,
     /// The cell's context ([`CellContext::new`] or [`CellContext::for_lane`]).

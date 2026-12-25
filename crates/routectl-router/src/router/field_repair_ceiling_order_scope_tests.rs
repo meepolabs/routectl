@@ -499,6 +499,7 @@ async fn the_stored_ceiling_and_this_requests_routing_are_reported_apart() {
             pinned: false,
             override_verdict: None,
             learned,
+            field_answer: None,
             seed: None,
             ctx: crate::capability_precedence::CellContext::new(
                 &stored[0].feature_key,
