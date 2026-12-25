@@ -1580,17 +1580,14 @@ async fn a_fallback_chain_records_every_targets_decisions_in_planning_order() {
         .await;
 
     assert!(dispatched.result.is_err(), "premise: both seats refuse");
-    // Planning ORDER is the chain's order, and an acting field verdict demotes
-    // its own target to the tail through the capability pre-filter's
-    // learned-demotion partition -- so the eligible seat is visited SECOND.
-    // Asserting the order the seats were CONFIGURED in would pin a chain the
-    // router deliberately does not dispatch.
+    // Planning ORDER is the chain's order, and a verdict pre-flight repairs
+    // before sending leaves its target in place, so it is the configured one.
     let summary = record_summary(&dispatched.meta);
     assert_eq!(
         summary,
         vec![
-            ("m1".to_string(), false, FIELD_PREFLIGHT_NOT_ELIGIBLE),
             ("m0".to_string(), true, FIELD_PREFLIGHT_ACTION_DROP),
+            ("m1".to_string(), false, FIELD_PREFLIGHT_NOT_ELIGIBLE),
         ],
         "both targets' decisions survive, in planning order, each named",
     );

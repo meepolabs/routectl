@@ -232,3 +232,70 @@ async fn the_refusal_text_at_status_zero_repairs_nothing() {
         }
     }
 }
+
+/// An effort in the operator's `payload_extras` never reaches a Responses body,
+/// so it does not hide the client's refused level: the next target serves, as
+/// with a refusal nothing repairs. Without it the first target is kept, sent
+/// the learned level.
+///
+/// Mutation check: return early from `drop_withheld_operator_effort`
+/// -> red.
+#[tokio::test]
+async fn an_operator_effort_the_body_leaves_out_does_not_keep_the_first_target() {
+    const LANE: &str = "p0#gpt-5.6-terra";
+    let (_, api_key_toml, auth_kind) = RESPONSES_LANES[1];
+    for (extras, kept) in [
+        ("", true),
+        (
+            "payload_extras = { output_config = { effort = \"high\" } }\n",
+            false,
+        ),
+    ] {
+        // Arrange
+        let first = ChainSeat::new(Egress::OpenAiResponses(auth_kind), |_, _| None);
+        let second = ChainSeat::new(Egress::OpenAiResponses(auth_kind), |_, _| None);
+        let router = chain_router(
+            &[
+                (&format!("{api_key_toml}{extras}"), &first),
+                (api_key_toml, &second),
+            ],
+            ONE_ATTEMPT,
+        );
+        crate::plant_acting_field_verdict_for_tests(&router, LANE, MINIMAL_PATH, 1);
+        let verdict = crate::field_verdict::FieldVerdictKey::from_capability_key(
+            crate::state_key::StateKey::parse(LANE).expect("a lane"),
+            key(MINIMAL_PATH),
+            "openai-responses".into(),
+        );
+        let incarnation = router.learned_registry().resident_incarnation_for_tests(
+            LANE,
+            verdict.capability_key(),
+            verdict.provider_kind(),
+        );
+        router.field_verdicts().seed_value_from_rebuild(
+            &verdict,
+            incarnation,
+            Some(VerdictValue::Shape("low")),
+        );
+
+        // Act
+        let done = router
+            .complete_with_options(responses_effort_req("minimal"), RouterOptions::new())
+            .await;
+
+        // Assert
+        assert!(done.result.is_ok(), "kept={kept}");
+        let sent = |seat: &ChainSeat| -> Vec<Option<String>> {
+            seat.bodies()
+                .iter()
+                .map(|body| responses_effort(body).map(str::to_string))
+                .collect()
+        };
+        let expected = if kept {
+            (vec![Some("low".to_string())], vec![])
+        } else {
+            (vec![], vec![Some("minimal".to_string())])
+        };
+        assert_eq!((sent(&first), sent(&second)), expected, "kept={kept}");
+    }
+}

@@ -673,4 +673,5 @@ mod chain {
     }
 
     include!("preflight_daemon_local_evidence_tests.rs");
+    include!("preflight_daemon_order_tests.rs");
 }

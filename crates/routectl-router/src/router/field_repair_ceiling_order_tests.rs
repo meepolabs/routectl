@@ -335,11 +335,11 @@ async fn an_omitted_limit_keeps_the_preferred_seat_first_after_its_ceiling_is_le
     }
 }
 
-/// A limit above the preferred seat's learned ceiling is a request the
-/// ceiling applies to: the preferred seat is moved behind the fallback, which
-/// receives the client's limit and serves.
+/// A limit above the preferred seat's learned ceiling is lowered to it before
+/// sending, so the preferred seat stays first and serves; the fallback is never
+/// dialed.
 #[tokio::test]
-async fn a_limit_above_the_preferred_seats_ceiling_is_served_by_the_fallback() {
+async fn a_limit_above_the_preferred_seats_ceiling_is_served_there_at_the_ceiling() {
     const ABOVE: u32 = 16_384;
     for stream in [false, true] {
         // Arrange
@@ -347,75 +347,56 @@ async fn a_limit_above_the_preferred_seats_ceiling_is_served_by_the_fallback() {
         pair.learn_on_preferred().await;
 
         // Act
-        let (meta, served) = dispatch(&pair.router, stream, limit_req(Some(ABOVE))).await;
+        let seen = observe(&pair, stream, Some(ABOVE)).await;
 
         // Assert
-        assert!(served, "stream={stream}");
-        assert_eq!(pair.dials(), vec![FALLBACK], "stream={stream}: dial order");
         assert_eq!(
-            meta.served_model.as_deref(),
-            Some(FALLBACK),
-            "stream={stream}"
-        );
-        assert_eq!(
-            pair.fallback.sent_limits(),
-            vec![json!(ABOVE)],
-            "stream={stream}: the fallback receives the client's limit",
-        );
-        assert_eq!(
-            pair.preferred.sent_limits().len(),
-            2,
-            "stream={stream}: the preferred seat saw only the learning pair",
+            seen,
+            Observed {
+                served: true,
+                dials: vec![PREFERRED],
+                served_model: Some(PREFERRED.to_string()),
+                preferred_sent: vec![json!(NAMED_LIMIT)],
+                fallback_sent: Vec::new(),
+                preferred_preflight: Some(
+                    crate::router::field_preflight::FIELD_PREFLIGHT_ACTION_CEILING
+                ),
+                fallback_preflight: None,
+                reactive_repairs: 0,
+            },
+            "stream={stream}",
         );
     }
 }
 
 /// A preferred seat that fails on its own (a 503 at any limit it accepts)
-/// after its ceiling is learned: a limit within the ceiling still dials it
-/// first, with the client's limit, and the fallback serves only after it fails.
+/// after its ceiling is learned is still dialed first, with a limit it
+/// accepts; the fallback then serves with the client's own limit.
 #[tokio::test]
-async fn a_failing_preferred_seat_within_its_ceiling_is_tried_before_the_fallback() {
-    const BELOW: u32 = 4096;
-    // Arrange
-    let mut pair = OrderedPair::new(Seat::CapsThenServes, Seat::ServesAll);
-    pair.learn_on_preferred().await;
-    pair.swap_preferred(Seat::CapsThenUnavailable);
+async fn a_failing_preferred_seat_is_tried_before_the_fallback_at_any_limit() {
+    // (client limit, limit the preferred seat receives)
+    for (limit, preferred_receives) in [(4096, 4096), (16_384, NAMED_LIMIT)] {
+        // Arrange
+        let mut pair = OrderedPair::new(Seat::CapsThenServes, Seat::ServesAll);
+        pair.learn_on_preferred().await;
+        pair.swap_preferred(Seat::CapsThenUnavailable);
 
-    // Act
-    let (meta, served) = dispatch(&pair.router, false, limit_req(Some(BELOW))).await;
+        // Act
+        let (meta, served) = dispatch(&pair.router, false, limit_req(Some(limit))).await;
 
-    // Assert
-    assert!(served, "the fallback serves");
-    assert_eq!(pair.dials(), vec![PREFERRED, FALLBACK], "dial order");
-    assert_eq!(pair.preferred.sent_limits(), vec![json!(BELOW)]);
-    assert_eq!(pair.fallback.sent_limits(), vec![json!(BELOW)]);
-    assert_eq!(meta.served_model.as_deref(), Some(FALLBACK));
-}
-
-/// Above the ceiling with a fallback that is unavailable at any limit: the
-/// demoted preferred seat is still reached after the fallback fails, and
-/// pre-flight lowers the limit to its ceiling before sending.
-#[tokio::test]
-async fn a_limit_above_the_ceiling_reaches_the_preferred_seat_at_its_ceiling_after_the_fallback_fails()
- {
-    const ABOVE: u32 = 16_384;
-    // Arrange: a fallback whose model enforces no limit this test reaches.
-    let unavailable = ConverseSeat::naming(Seat::CapsThenUnavailable, u32::MAX);
-    let pair = OrderedPair::of(ConverseSeat::new(Seat::CapsThenServes), unavailable);
-    pair.learn_on_preferred().await;
-
-    // Act
-    let seen = observe(&pair, false, Some(ABOVE)).await;
-
-    // Assert
-    assert!(seen.served, "the preferred seat serves at its ceiling");
-    assert_eq!(seen.dials, vec![FALLBACK, PREFERRED], "dial order");
-    assert_eq!(seen.served_model.as_deref(), Some(PREFERRED));
-    assert_eq!(seen.fallback_sent, vec![json!(ABOVE)]);
-    assert_eq!(seen.preferred_sent, vec![json!(NAMED_LIMIT)]);
-    assert_eq!(
-        seen.preferred_preflight,
-        Some(crate::router::field_preflight::FIELD_PREFLIGHT_ACTION_CEILING),
-    );
-    assert_eq!(seen.reactive_repairs, 0);
+        // Assert
+        assert!(served, "limit={limit}: the fallback serves");
+        assert_eq!(pair.dials(), vec![PREFERRED, FALLBACK], "limit={limit}");
+        assert_eq!(
+            pair.preferred.sent_limits(),
+            vec![json!(preferred_receives)],
+            "limit={limit}"
+        );
+        assert_eq!(
+            pair.fallback.sent_limits(),
+            vec![json!(limit)],
+            "limit={limit}"
+        );
+        assert_eq!(meta.served_model.as_deref(), Some(FALLBACK));
+    }
 }

@@ -48,6 +48,14 @@
 //! sub-lane classifies through its region-derived endpoint and reads its own
 //! lane view, which carries only rows grounded on that sub-lane.
 //!
+//! # What the chain order takes from this module
+//!
+//! A target whose field refusals this planner will all repair keeps its place
+//! in the chain ([`super::feature_filter`]). That question is asked through
+//! [`Router::preview_field_preflight`], which shares the lane read, the row walk
+//! and every gate with the planner and has none of its side effects, so the
+//! order and the request sent rest on one rule.
+//!
 //! # Fail-open discipline
 //!
 //! An unknown transform, a stale canary incarnation, a request that does not
@@ -507,25 +515,18 @@ impl Router {
         target: &DispatchTarget,
         surface: DispatchSurface,
     ) -> (ChatRequest, Vec<FieldPreflight>, FieldPreflightPlan<'a>) {
-        // THE shared attributability read, once per target, so no stage of
-        // this walk can refuse a target the reactive arm would act on, or act
-        // on one it would refuse.
-        let lane = crate::router::field_repair::attributable_field_lane(
-            &self.config,
-            &target.provider_name,
-            target.use_forwarded_credential,
-        );
-        if let Some(reason) = self.preflight_lane_disagreement(target, lane.as_ref()) {
-            return (
-                original_req.clone(),
-                vec![unchanged_record(target, None, None, reason)],
-                FieldPreflightPlan::default(),
-            );
-        }
-        let table = self.preflight_view(target, lane.as_ref());
-        let mut rows = present_rows(table, original_req).peekable();
+        let PreflightLane { lane, table } = match self.preflight_lane(target) {
+            Ok(view) => view,
+            Err(reason) => {
+                return (
+                    original_req.clone(),
+                    vec![unchanged_record(target, None, None, reason)],
+                    FieldPreflightPlan::default(),
+                );
+            }
+        };
         let members = self.acting_member_verdicts(original_req, target, lane.as_ref());
-        if rows.peek().is_none() && members.is_empty() {
+        if present_rows(table, original_req).next().is_none() && members.is_empty() {
             return (
                 original_req.clone(),
                 vec![unchanged_record(
@@ -547,42 +548,82 @@ impl Router {
             wire: fidelity_dialect(target, original_req),
             ..FieldPreflightPlan::default()
         };
-        for row in rows {
+        walk_rows(original_req, &mut planned, table, |planned, row, sent| {
             // The canary slot is offered to a row only while it is still free:
             // the arm settles one plan, so a second claim could never be
             // reported. A row denied the slot still ticks its own cadence and
             // stays due, which is what stops a consistently-later row from
             // being starved of re-verification.
             let can_claim_canary = plan.canary.is_none();
-            let sent = ranked_level_bit(&row);
             let decided = self.plan_one_row(
-                &mut planned,
+                planned,
                 (target, lane.as_ref()),
                 row,
                 surface,
                 can_claim_canary,
                 sent,
             );
-            let chains = decided.record.acted && is_ranked(&row);
+            let acted = decided.record.acted;
             plan.absorb(&mut records, decided);
-            if chains {
-                let hops = self.follow_effort_chain(
-                    &mut planned,
-                    (target, lane.as_ref()),
-                    table,
-                    surface,
-                    sent,
-                );
-                for hop in hops {
-                    plan.absorb(&mut records, hop);
-                }
-            }
-        }
+            acted
+        });
         for member in members {
             let decided = self.plan_one_member(&mut planned, target, member);
             plan.absorb(&mut records, decided);
         }
         (planned, records, plan)
+    }
+
+    /// `attempt_req` as [`Self::plan_field_preflight`] would send it to
+    /// `target`, for a caller that only asks: no cadence advances, no canary
+    /// or re-probe is claimed, no exposure opens and nothing is counted.
+    ///
+    /// Same lane read, same walk and same gates as the planner. A row whose
+    /// canary is due is repaired here, though the planner restores it on the
+    /// request that claims the canary.
+    pub(super) fn preview_field_preflight(
+        &self,
+        attempt_req: &ChatRequest,
+        target: &DispatchTarget,
+    ) -> ChatRequest {
+        let mut planned = attempt_req.clone();
+        let Ok(PreflightLane { lane, table }) = self.preflight_lane(target) else {
+            return planned;
+        };
+        walk_rows(attempt_req, &mut planned, table, |planned, row, sent| {
+            let adopted = self
+                .decide_row(planned, (target, lane.as_ref()), row, sent)
+                .ok()
+                .and_then(|decision| apply_transform(planned, row.surface, decision.edit));
+            let acted = adopted.is_some();
+            if let Some(adopted) = adopted {
+                *planned = adopted;
+            }
+            acted
+        });
+        for member in self.acting_member_verdicts(attempt_req, target, lane.as_ref()) {
+            if let Ok(decision) = self.decide_member(&planned, target, &member) {
+                planned = decision.adopted;
+            }
+        }
+        planned
+    }
+
+    /// THE shared attributability read of `target`, once per walk, so no stage
+    /// can refuse a target the reactive arm would act on, or act on one it
+    /// would refuse, with the rows considered there. `Err` is the refusal the
+    /// target reports whole.
+    fn preflight_lane(&self, target: &DispatchTarget) -> Result<PreflightLane<'_>, &'static str> {
+        let lane = crate::router::field_repair::attributable_field_lane(
+            &self.config,
+            &target.provider_name,
+            target.use_forwarded_credential,
+        );
+        if let Some(reason) = self.preflight_lane_disagreement(target, lane.as_ref()) {
+            return Err(reason);
+        }
+        let table = self.preflight_view(target, lane.as_ref());
+        Ok(PreflightLane { lane, table })
     }
 
     /// Decide `row` for `target` and, when every gate clears, adopt its
@@ -614,31 +655,13 @@ impl Router {
             canary: None,
             accounting: None,
         };
-        let Some(provider_kind) = self.preflight_lane_admits(target) else {
-            return refuse(FIELD_PREFLIGHT_UNSUPPORTED_LANE);
-        };
-        let key = match preflight_identity(target, lane, row.path, provider_kind) {
-            Ok(key) => key,
-            Err(reason) => return refuse(reason),
-        };
-        let gates = GateInputs {
-            target,
-            key: &key,
-            provider_kind,
-            class: row.class,
-            generation: self.registry_generation(),
-            now: Instant::now(),
-        };
-        let generation = gates.generation;
-        let authorization = match self.preflight_authorization_for(gates) {
-            Ok(authorization) => authorization,
-            Err(reason) => return refuse(reason),
-        };
-        // Before the canary claim: a row this planner cannot apply has no
-        // pre-flight action for a canary to withhold, so restoring it would
-        // re-verify nothing.
-        let edit = match self.preflight_edit(planned, row, &key, authorization, sent) {
-            Ok(edit) => edit,
+        let RowEdit {
+            key,
+            edit,
+            authorization,
+            generation,
+        } = match self.decide_row(planned, (target, lane), row, sent) {
+            Ok(decision) => decision,
             Err(reason) => return refuse(reason),
         };
         // Only a DROP is canaried. The canary's repaired retry can only drop
@@ -681,6 +704,41 @@ impl Router {
             Ok(decision) => decision,
             Err(reason) => refuse(reason),
         }
+    }
+
+    /// Every gate one row must clear, and the edit it then makes to `planned`.
+    /// Reads only. `Err(reason)` is the refusal the row reports.
+    ///
+    /// The edit is decided here, ahead of any canary claim: a row this planner
+    /// cannot apply has no pre-flight action for a canary to withhold, so
+    /// restoring it would re-verify nothing.
+    fn decide_row(
+        &self,
+        planned: &ChatRequest,
+        (target, lane): PreflightTarget<'_>,
+        row: FieldRepairRow,
+        sent: u8,
+    ) -> Result<RowEdit, &'static str> {
+        let provider_kind = self
+            .preflight_lane_admits(target)
+            .ok_or(FIELD_PREFLIGHT_UNSUPPORTED_LANE)?;
+        let key = preflight_identity(target, lane, row.path, provider_kind)?;
+        let generation = self.registry_generation();
+        let authorization = self.preflight_authorization_for(GateInputs {
+            target,
+            key: &key,
+            provider_kind,
+            class: row.class,
+            generation,
+            now: Instant::now(),
+        })?;
+        let edit = self.preflight_edit(planned, row, &key, authorization, sent)?;
+        Ok(RowEdit {
+            key,
+            edit,
+            authorization,
+            generation,
+        })
     }
 
     /// The edit `row`'s authorized verdict makes, or the refusal reason when it
@@ -1146,6 +1204,20 @@ struct GateInputs<'g> {
     class: TransformClass,
     generation: u64,
     now: Instant,
+}
+
+/// The edit one row's gates authorized, with what the authorization rests on.
+struct RowEdit {
+    key: FieldVerdictKey,
+    edit: PreflightEdit,
+    authorization: PreflightAuthorization,
+    generation: u64,
+}
+
+/// A target's attributable lane, if it has one, and the rows considered there.
+struct PreflightLane<'c> {
+    lane: Option<AttributableLane<'c>>,
+    table: FieldRepairTable,
 }
 
 /// A target and its entry's attributable lane, as [`Router::plan_field_preflight`]

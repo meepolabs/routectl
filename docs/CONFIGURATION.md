@@ -4387,6 +4387,43 @@ The `routectl doctor` capability matrix flags a verified capability as
 stale once it was last seen more than 14 days ago. The hint is fixed and
 display-only: it never affects routing.
 
+### Which learned refusals change the order of a chain
+
+A learned refusal belongs to one provider entry and one upstream model. What
+it does to a chain depends on what was refused:
+
+| Refused | Later requests that carry it |
+|---|---|
+| A setting routectl removes: `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `thinking.display`, `parallel_tool_calls` | stay on the target and go out without it |
+| A setting routectl changes: an output limit above the learned limit, an effort level, a thinking type | stay on the target and go out with the learned value |
+| Something the request depends on: web search, computer use, structured output, a forced tool choice, or a capability listed in `essential` | try the target after the others |
+| The model itself, for one Codex account ([`model_access`](#a-model-one-codex-account-may-not-use-model_access)) | try the target after the others |
+
+A target keeps its place for a setting only when routectl will repair the
+request before sending it. Otherwise the target is tried after the others, as
+for something the request depends on. That is the case when:
+
+- the refusal is not yet confirmed by a saved record, or a write to the usage
+  database failed since routectl started;
+- the learned limit is unusable (below 4096 tokens), or no replacement value
+  is stored;
+- the replacement is itself refused there, for example an effort level whose
+  learned replacement is refused too;
+- the same request also carries something from the last two rows that the
+  target refused.
+
+`parallel_tool_calls` never changes the order, repaired before sending or
+after a refusal. With learning off no learned refusal changes the order, and
+`[capability.overrides]` decides before any of this.
+
+When the target then fails for another reason, the next one gets the client's
+own request, with the setting. The kept target is also tested again by
+ordinary traffic. A removed setting is sent to it on the first non-streaming
+request that carries it after a restart and on about one in 100 after that, and
+is sent again from then on if the provider accepts it; `thinking.display` on `anthropic-messages` is tested with
+a free token count instead. A changed setting is tested again after
+`decay_hours`.
+
 ### A model one Codex account may not use (`model_access`)
 
 Codex can refuse a model for the ChatGPT account that asked:
@@ -5870,10 +5907,12 @@ One structured panel renders after the sections:
   one that had an opinion, or null), the routing action dispatch takes
   (`drop` / `route_away` / `strip` / `withhold` / `reprobe` / `allow` /
   `none`; for a learned output ceiling, `route_away` describes the stored
-  fact, not a route: a usable ceiling exempts a request whose explicit limit
-  is at or below it from the demotion, while an unusable one exempts no
-  request, so any request that sets a limit may be demoted; a demoted target
-  stays in the chain behind the others), the learned
+  fact, not a route: a request whose explicit limit is at or below a usable
+  ceiling keeps the target, and so does one above it that routectl lowers
+  before sending ([which refusals change the
+  order](#which-learned-refusals-change-the-order-of-a-chain)), while an
+  unusable ceiling exempts no request, so any request that sets a limit may be
+  demoted; a demoted target stays in the chain behind the others), the learned
   entry's first-seen / last-seen / expiry times, its
   age, a staleness flag, and `value`: the value the learned verdict applies
   (`shape:<v>` / `ceiling:<n>`), null when no learned entry backs the cell or

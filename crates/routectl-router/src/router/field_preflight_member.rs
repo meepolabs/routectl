@@ -10,6 +10,14 @@ struct MemberVerdict {
     key: FieldVerdictKey,
 }
 
+/// The request without one member, the wire pointer the removal is declared
+/// under, and what the authorization rests on.
+struct MemberEdit {
+    adopted: ChatRequest,
+    pointer: String,
+    authorization: PreflightAuthorization,
+}
+
 impl Router {
     /// The carried members `req` sends whose learned drop acts on `target`'s
     /// lane, in path order.
@@ -52,6 +60,34 @@ impl Router {
             .collect()
     }
 
+    /// Every gate one member drop must clear, and the request without the
+    /// member. Reads only. `Err(reason)` is the refusal the member reports.
+    fn decide_member(
+        &self,
+        planned: &ChatRequest,
+        target: &DispatchTarget,
+        member: &MemberVerdict,
+    ) -> Result<MemberEdit, &'static str> {
+        let provider_kind = self
+            .preflight_lane_admits(target)
+            .ok_or(FIELD_PREFLIGHT_UNSUPPORTED_LANE)?;
+        let authorization = self.preflight_authorization_for(GateInputs {
+            target,
+            key: &member.key,
+            provider_kind,
+            class: TransformClass::Envelope,
+            generation: self.registry_generation(),
+            now: Instant::now(),
+        })?;
+        let (adopted, pointer) = super::field_repair::without_carried_member(planned, &member.path)
+            .ok_or(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION)?;
+        Ok(MemberEdit {
+            adopted,
+            pointer,
+            authorization,
+        })
+    }
+
     /// Decide one learned member drop and, when every envelope gate clears,
     /// remove the member from every carrier at its exact position on `planned`.
     ///
@@ -79,25 +115,13 @@ impl Router {
                 accounting: None,
             }
         };
-        let Some(provider_kind) = self.preflight_lane_admits(target) else {
-            return refuse(FIELD_PREFLIGHT_UNSUPPORTED_LANE);
-        };
-        let gates = GateInputs {
-            target,
-            key: &member.key,
-            provider_kind,
-            class: TransformClass::Envelope,
-            generation: self.registry_generation(),
-            now: Instant::now(),
-        };
-        let authorization = match self.preflight_authorization_for(gates) {
-            Ok(authorization) => authorization,
+        let MemberEdit {
+            adopted,
+            pointer,
+            authorization,
+        } = match self.decide_member(planned, target, &member) {
+            Ok(decision) => decision,
             Err(reason) => return refuse(reason),
-        };
-        let Some((adopted, pointer)) =
-            super::field_repair::without_carried_member(planned, &member.path)
-        else {
-            return refuse(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION);
         };
         let Some(accounting) = self
             .field_verdicts()

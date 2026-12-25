@@ -716,7 +716,8 @@ pub const fn learned_ceiling_is_usable(ceiling: u32) -> bool {
 
 /// Compare `limit` with `ceiling`: the one rule both the clamp (which lowers
 /// only an [`CeilingFit::Above`] limit) and the chain filter (which keeps a
-/// target only for a [`CeilingFit::Within`] limit) apply.
+/// target whose limit is [`CeilingFit::Within`], and one above it only when
+/// the clamp will lower it) apply.
 pub(super) const fn ceiling_fit(limit: u32, ceiling: u32) -> CeilingFit {
     if !learned_ceiling_is_usable(ceiling) {
         CeilingFit::Invalid
@@ -780,7 +781,7 @@ pub(super) fn max_tokens_path() -> Option<&'static str> {
 
 /// The `max_tokens` the request's egress sends: the client's value; else,
 /// on an egress that fills it, the value the provider resolves; else none.
-const fn emitted_max_tokens(req: &ChatRequest) -> Option<u32> {
+pub(super) const fn emitted_max_tokens(req: &ChatRequest) -> Option<u32> {
     match req.max_tokens {
         Some(client) => Some(client),
         None if req.routectl_internal.fills_max_tokens => {
@@ -1755,8 +1756,9 @@ pub(super) fn present_rows(
 /// Widens the chain's feature-key vocabulary with the `field:<path>` keys the
 /// closed table can mint today, so an acting field verdict participates in
 /// the existing stable partition
-/// ([`super::feature_filter::filter_chain_by_features`]) the same way a
-/// catalog capability does, through the same rows and the same
+/// ([`Router::filter_chain_for_request`]) as a catalog capability does, except
+/// that one pre-flight answers before sending keeps its target's place. Read
+/// through the same rows and the same
 /// carrier-presence check a repair itself uses: no second detector, no
 /// duplicated carrier logic. A request grounding no closed-table surface
 /// yields an empty vector, leaving every caller's derived key list exactly

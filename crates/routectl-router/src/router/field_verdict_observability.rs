@@ -320,7 +320,8 @@ impl Router {
 }
 
 /// One acting envelope-field verdict: the provenance status/doctor need to
-/// explain why a field is currently being soft-tailed for a target.
+/// explain why a target is sent a request without this field, or with another
+/// value in it, or is tried after the others for it.
 ///
 /// Both string fields are `sanitize_for_log`-SANITIZED at construction, and that
 /// is a property of this type rather than of its consumers: the value goes
@@ -348,12 +349,13 @@ pub struct ActingFieldVerdict {
     pub source: EvidenceSource,
 }
 
-/// Every ACTING (currently soft-tailing) field verdict among `entries`.
+/// Every ACTING field verdict among `entries`, whether pre-flight repairs the
+/// request before sending or the target is moved behind the others.
 ///
 /// Filters on three conditions: the entry sits in the field namespace --
 /// tested through the namespace owner's own predicate rather than a second
 /// spelling of the prefix; its verdict is `LearnedBroken`, the only
-/// discriminator chain preference and repair actually act on; and its
+/// discriminator chain order and repair actually act on; and its
 /// (phase, source) is not the one combination the learned-capability
 /// registry's own routing decision treats as advisory-only -- an F3
 /// negative sourced from live traffic, which awaits a probe rather than

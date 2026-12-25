@@ -2178,9 +2178,9 @@ async fn a_durably_purged_field_verdict_stops_tailing_its_target() {
         "premise: the minted verdict is resident before the purge"
     );
 
-    // Before the purge: the chain preference is already acting on the
-    // resident negative, so a request carrying the same field tries the
-    // clean leg first and never reaches the tailed one.
+    // Before the purge: the verdict acts, but its write is not acknowledged
+    // durable, so pre-flight does not repair the request for m0 and a request
+    // carrying the same field tries the clean leg first.
     let before = router
         .complete_with_options(req_on(ALIAS), RouterOptions::new())
         .await;

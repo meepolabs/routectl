@@ -25,44 +25,42 @@ impl<'a> FieldPreflightPlan<'a> {
     }
 }
 
-impl Router {
-    /// Follow the effort chain from the level a ranked row just wrote onto
-    /// `planned`: decide the row of the level the request now emits, and while
-    /// that row acts, the row of the level it wrote, and so on.
-    ///
-    /// Each hop is a full row decision through [`Router::plan_one_row`], so a
-    /// verdict that is not acting (decayed, not acknowledged, suspended, below
-    /// quorum) refuses its hop and ends the chain with the level before it on
-    /// the wire. `sent` is the rank bitmask of the levels this request has
-    /// emitted so far; a hop never writes one of them, which ends a chain two
-    /// verdicts would otherwise close into a loop. At most one hop per rank
-    /// member is taken however the store reads.
-    fn follow_effort_chain<'a>(
-        &'a self,
-        planned: &mut ChatRequest,
-        target: PreflightTarget<'_>,
-        table: FieldRepairTable,
-        surface: DispatchSurface,
-        mut sent: u8,
-    ) -> Vec<RowDecision<'a>> {
-        let mut hops = Vec::new();
+/// Offer every row of `table` that `original` carries to `step`, which decides
+/// it on `planned` and answers whether it changed it.
+///
+/// A ranked row that acted is followed: the row of the level the request now
+/// emits is offered next, and while that acts, the row of the level it wrote,
+/// and so on. Each hop is a full row decision, so a verdict that is not acting
+/// (decayed, not acknowledged, suspended, below quorum) refuses its hop and
+/// ends the chain with the level before it on the wire. `step` also takes the
+/// rank bitmask of the levels this request has emitted so far; a hop never
+/// writes one of them, which ends a chain two verdicts would otherwise close
+/// into a loop. At most one hop per rank member is taken however the store
+/// reads.
+fn walk_rows(
+    original: &ChatRequest,
+    planned: &mut ChatRequest,
+    table: FieldRepairTable,
+    mut step: impl FnMut(&mut ChatRequest, FieldRepairRow, u8) -> bool,
+) {
+    for row in present_rows(table, original) {
+        let mut sent = ranked_level_bit(&row);
+        if !step(planned, row, sent) || !is_ranked(&row) {
+            continue;
+        }
         for _ in 0..routectl_providers::effort::VALID_EFFORT_TOKENS.len() {
-            let Some(row) = table
+            let Some(hop) = table
                 .lane_rows()
                 .find(|row| is_ranked(row) && row.surface.present_in(planned))
                 .copied()
             else {
                 break;
             };
-            sent |= ranked_level_bit(&row);
-            let decided = self.plan_one_row(planned, target, row, surface, false, sent);
-            let acted = decided.record.acted;
-            hops.push(decided);
-            if !acted {
+            sent |= ranked_level_bit(&hop);
+            if !step(planned, hop, sent) {
                 break;
             }
         }
-        hops
     }
 }
 

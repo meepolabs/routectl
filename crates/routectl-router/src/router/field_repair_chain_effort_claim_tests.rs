@@ -124,7 +124,7 @@ fn refuse_xhigh_then_high_from_the_second_request(
 ///
 /// Mutation checks: drop `EditSite::Preflight` from `RANKED_EFFORT_SITES` ->
 /// red (the second request's refusal reaches the client); take only the
-/// first hop in `follow_effort_chain` -> red (the third request goes out at
+/// first hop in `walk_rows` -> red (the third request goes out at
 /// `high` and is refused).
 #[tokio::test]
 async fn a_preflight_written_level_refused_with_a_list_is_repaired_in_request() {

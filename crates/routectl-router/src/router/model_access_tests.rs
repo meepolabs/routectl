@@ -1571,3 +1571,49 @@ async fn the_account_refusal_is_returned_when_no_other_target_was_dialed() {
         }
     }
 }
+
+/// A refused effort level the account is sent without leaves it first; a model
+/// it may not use beside that level still moves it last.
+#[tokio::test]
+async fn a_restricted_model_moves_the_account_even_when_its_refused_effort_is_repaired() {
+    use crate::field_capability::field_capability_key;
+    use crate::field_verdict::FieldVerdictKey;
+    use crate::field_verdict_value::VerdictValue;
+    const REFUSED: &str = "output_config.effort.minimal";
+    for (restricted, first) in [(false, "acct-a/gpt-x"), (true, "acct-b/gpt-x")] {
+        // Arrange
+        let upstream = Arc::new(Upstream::default());
+        let router =
+            router_on(&upstream, base_config()).with_capability_writes_assumed_durable_for_tests();
+        crate::plant_acting_field_verdict_for_tests(&router, LANE_A_X, REFUSED, 1);
+        let key = FieldVerdictKey::from_capability_key(
+            crate::state_key::StateKey::parse(LANE_A_X).expect("a lane"),
+            field_capability_key(REFUSED).expect("a qualified path"),
+            KIND.into(),
+        );
+        let incarnation = router.learned_registry().resident_incarnation_for_tests(
+            LANE_A_X,
+            key.capability_key(),
+            KIND,
+        );
+        router.field_verdicts().seed_value_from_rebuild(
+            &key,
+            incarnation,
+            Some(VerdictValue::Shape("low")),
+        );
+        if restricted {
+            plant(&router, LANE_A_X, MODEL_ACCESS, FailurePhase::F1);
+        }
+        let mut req = request("x");
+        req.reasoning = Some(routectl_core::ReasoningConfig {
+            effort: Some("minimal".into()),
+            ..Default::default()
+        });
+
+        // Act
+        router.complete(req).await.expect("served");
+
+        // Assert
+        assert_eq!(upstream.take_dials(), [first], "restricted={restricted}");
+    }
+}

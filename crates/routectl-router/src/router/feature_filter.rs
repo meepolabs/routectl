@@ -6,6 +6,7 @@ use std::time::Instant;
 use routectl_core::capability::{MODEL_ACCESS, normalize_capability_key};
 use routectl_core::failure_class::MatchedBy;
 use routectl_core::tool_def::FreeformLoss;
+use routectl_core::wire_check::EgressKind;
 use routectl_core::{ChatRequest, Error, Result, ToolDef, sanitize_for_log};
 
 use crate::capability_precedence::{
@@ -14,13 +15,17 @@ use crate::capability_precedence::{
 };
 use crate::capability_strip::{Outcome, RequestInterceptor, StripContext, StripInterceptor};
 use crate::feature_keys::{FREEFORM_KEYS, SearchDelivery, freeform_withheld, search_delivery};
+use crate::field_capability::capability_key_is_field_verdict;
 use crate::learned_capability::{BetaLaneReading, ProbeClaim};
 
 use crate::field_verdict_value::VerdictValue;
 
 use super::class_observe::{DispatchSurface, UpstreamFacts, matched_by_label};
 use super::edit_declare::{declare_learned_strip, strip_before};
-use super::field_repair::{CeilingFit, ceiling_fit, max_tokens_path};
+use super::field_repair::{
+    CeilingFit, ceiling_fit, emitted_max_tokens, grounded_field_feature_keys, max_tokens_path,
+};
+use super::overlays::apply_layered_overlays;
 use super::{DispatchTarget, ProbeAdmission, Router};
 
 /// A request feature key (e.g. `web_search`, `structured_output`). Same
@@ -90,10 +95,11 @@ impl Router {
     /// before the claiming pass runs (see
     /// [`Self::refuse_if_excluded_everywhere`]).
     ///
-    /// `facts` is what the request says beyond its feature keys: a learned
-    /// output ceiling its explicit limit fits leaves the target in place (see
-    /// [`ExplicitLimit`]), and an optional hosted web search a target's body
-    /// leaves out is not a feature that target must support. Neither is a
+    /// `facts` is what the request says beyond its feature keys: learned field
+    /// refusals that pre-flight repairs before sending, and a learned output
+    /// ceiling the explicit limit fits (see [`ExplicitLimit`]), leave the
+    /// target in place. An optional hosted web search a target's body
+    /// leaves out is not a feature that target must support, nor is a
     /// freeform tool, or the choice lost with it, that no usable target sends.
     pub(super) fn filter_chain_for_request(
         &self,
@@ -240,11 +246,15 @@ impl Router {
     /// tail on [`MODEL_ACCESS`] alone keeps the strips: it says nothing about
     /// what the request carries.
     ///
-    /// A learned tail on the output-limit key is the one exception: when
-    /// `limit` fits the target's own valid learned ceiling, that verdict says
-    /// nothing about this request, so the cell resolves as if it had no
-    /// learned opinion. Every other feature, and every operator decision,
-    /// resolves as before.
+    /// A learned tail is set aside in two cases, and no operator decision is
+    /// touched by either:
+    ///
+    /// - the explicit limit fits the target's own valid learned ceiling, so
+    ///   that verdict says nothing about this request;
+    /// - every tail is a field refusal and pre-flight leaves none of them on
+    ///   the request before sending
+    ///   ([`Self::preflight_answers_every_refusal`]), so the target serves
+    ///   without them.
     ///
     /// A hosted web search key the target's body does not carry is skipped
     /// when the turn can run without search. When the client requires search
@@ -264,7 +274,7 @@ impl Router {
             ControlFlow::Continue(open) => open,
         };
         let now = Instant::now();
-        let resolved: Vec<(&FeatureKey, Resolution)> = open
+        let mut resolved: Vec<(&FeatureKey, Resolution)> = open
             .into_iter()
             .map(|(feature, ctx, cell)| {
                 let learned = if facts.leaves_out(target, feature) {
@@ -284,7 +294,109 @@ impl Router {
                 }
             })
             .collect();
+        if self.preflight_answers_every_refusal(target, &resolved, facts, now) {
+            resolved.retain(|(feature, resolution)| {
+                !capability_key_is_field_verdict(feature) || resolution.routing() != Routing::Tail
+            });
+        }
         map_resolutions(&resolved, target.provider_kind, strip_keys)
+    }
+
+    /// Whether every learned tail among `resolved` is a field refusal, and
+    /// pre-flight leaves none of them on the request before sending.
+    ///
+    /// Reads the request as this target would be sent it, overlays and strips
+    /// included, through the planner's own gates
+    /// ([`Self::preview_field_preflight`]), and claims nothing.
+    fn preflight_answers_every_refusal(
+        &self,
+        target: &DispatchTarget,
+        resolved: &[(&FeatureKey, Resolution)],
+        facts: &RequestFacts<'_>,
+        now: Instant,
+    ) -> bool {
+        let mut tails = resolved
+            .iter()
+            .filter(|(_, resolution)| resolution.routing() == Routing::Tail)
+            .peekable();
+        if tails.peek().is_none()
+            || !tails.all(|(feature, _)| capability_key_is_field_verdict(feature))
+        {
+            return false;
+        }
+        facts
+            .req
+            .and_then(|req| self.attempt_before_preflight(target, req, resolved))
+            .is_some_and(|attempt| {
+                let mut sent = self.preview_field_preflight(&attempt, target);
+                drop_withheld_operator_effort(target, &mut sent);
+                !self.carries_refused_field(target, &sent, resolved, now)
+            })
+    }
+
+    /// `req` as the pre-flight planner receives it for `target`: renamed, with
+    /// the operator's overlays, and without the capabilities `resolved` strips.
+    /// `None` when the strip rolls back, which sends the target nothing.
+    fn attempt_before_preflight(
+        &self,
+        target: &DispatchTarget,
+        req: &ChatRequest,
+        resolved: &[(&FeatureKey, Resolution)],
+    ) -> Option<ChatRequest> {
+        let mut attempt = req.clone();
+        if !target.use_forwarded_credential {
+            attempt.model.clone_from(&target.upstream);
+        }
+        apply_layered_overlays(&self.config, target, &mut attempt);
+        let ctx = StripContext {
+            keys: stripped_keys(resolved, target.provider_kind),
+        };
+        match StripInterceptor.apply(&mut attempt, &ctx) {
+            Outcome::Unchanged | Outcome::Stripped => Some(attempt),
+            Outcome::Reject(_) => None,
+        }
+    }
+
+    /// Whether `sent` carries a field this target is known to refuse. A field
+    /// of the client's request keeps its answer from `resolved`: this request
+    /// may hold that field's re-probe, which a second read would take for
+    /// another request's.
+    fn carries_refused_field(
+        &self,
+        target: &DispatchTarget,
+        sent: &ChatRequest,
+        resolved: &[(&FeatureKey, Resolution)],
+        now: Instant,
+    ) -> bool {
+        let limit = ExplicitLimit::sent_in(sent);
+        grounded_field_feature_keys(self.field_repair_table(), sent)
+            .iter()
+            .any(|field| {
+                let routing = resolved
+                    .iter()
+                    .find(|(feature, _)| *feature == field)
+                    .map_or_else(
+                        || self.peeked_routing(target, field, now),
+                        |(_, resolution)| resolution.routing(),
+                    );
+                let fits = || {
+                    limit.as_ref().is_some_and(|limit| {
+                        limit.names(field) && self.limit_fits_learned_ceiling(target, limit, now)
+                    })
+                };
+                routing != Routing::Keep && !fits()
+            })
+    }
+
+    /// The routing of one cell, from a learned read that claims nothing.
+    fn peeked_routing(&self, target: &DispatchTarget, feature: &str, now: Instant) -> Routing {
+        match self.operator_cell(target, feature).1 {
+            Stage::Decided(decided) => decided.routing(),
+            Stage::Open(cell) => {
+                let learned = self.peeked_learned_input(target, feature, cell, now);
+                resolve_open(learned, None, cell).routing()
+            }
+        }
     }
 
     /// Whether `limit` is at or below the output ceiling the target's lane
@@ -437,7 +549,7 @@ impl Router {
         let now = Instant::now();
         let Some(feature) = features.iter().find(|feature| {
             *feature != MODEL_ACCESS
-                && !crate::field_capability::capability_key_is_field_verdict(feature)
+                && !capability_key_is_field_verdict(feature)
                 && chain.iter().all(|target| {
                     facts.needs(target, feature) && self.cell_refuses_outright(target, feature, now)
                 })
@@ -804,7 +916,16 @@ pub(super) struct ExplicitLimit {
 impl ExplicitLimit {
     /// The explicit limit `req` carries, or `None` when the client sent none.
     pub(super) fn of(req: &ChatRequest) -> Option<Self> {
-        let value = req.max_tokens?;
+        Self::at(req.max_tokens?)
+    }
+
+    /// The limit the attempt `sent` puts on the wire, one its egress fills
+    /// included.
+    fn sent_in(sent: &ChatRequest) -> Option<Self> {
+        Self::at(emitted_max_tokens(sent)?)
+    }
+
+    fn at(value: u32) -> Option<Self> {
         let path = max_tokens_path()?;
         let key = crate::field_capability::field_capability_key(path)?;
         Some(Self { path, key, value })
@@ -848,17 +969,50 @@ fn map_resolutions(
     {
         return demoted;
     }
+    *strip_keys = stripped_keys(resolved, provider_kind);
+    demoted
+}
+
+/// The capabilities `resolved` strips in place, normalized and sorted.
+fn stripped_keys(
+    resolved: &[(&FeatureKey, Resolution)],
+    provider_kind: Option<&'static str>,
+) -> Vec<String> {
     let mut strip: Vec<String> = resolved
         .iter()
         .filter(|(_, resolution)| resolution.wire() == Wire::Strip)
         .map(|(feature, _)| normalize_capability_key(feature, provider_kind.unwrap_or("")))
         .collect();
-    if !strip.is_empty() {
-        strip.sort_unstable();
-        strip.dedup();
-        *strip_keys = strip;
+    strip.sort_unstable();
+    strip.dedup();
+    strip
+}
+
+/// Take an effort the operator's `payload_extras` set off `sent` when
+/// `target`'s egress leaves it out. Only an Anthropic Messages body carries the
+/// merged `output_config`; elsewhere the canonical effort is the one sent,
+/// while a field read takes the merged one for it.
+fn drop_withheld_operator_effort(target: &DispatchTarget, sent: &mut ChatRequest) {
+    let carries_output_config = matches!(
+        target.egress_kind,
+        Some(EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle | EgressKind::BedrockInvoke)
+    );
+    let operator_sets_effort = sent
+        .routectl_internal
+        .operator_payload_extras
+        .as_deref()
+        .and_then(|extras| extras.get("output_config")?.get("effort"))
+        .is_some();
+    if carries_output_config || !operator_sets_effort {
+        return;
     }
-    demoted
+    if let Some(output_config) = sent
+        .provider_extras
+        .as_mut()
+        .and_then(|extras| extras.get_mut("output_config")?.as_object_mut())
+    {
+        output_config.remove("effort");
+    }
 }
 
 /// Emit the stable FeatureUnsupported observability event at a dispatch

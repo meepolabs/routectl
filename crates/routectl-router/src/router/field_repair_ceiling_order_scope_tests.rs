@@ -50,9 +50,9 @@ fn plant_preferred_negative(
     );
 }
 
-/// The token-count walk resolves its chain through the same filter: a limit
-/// within the ceiling keeps the preferred seat first there too, and one above
-/// it moves the preferred seat behind the fallback.
+/// The token-count walk resolves its chain through the same filter: the
+/// preferred seat stays first there too, for a limit within the ceiling and for
+/// one above it, which is lowered before sending.
 #[tokio::test]
 async fn the_count_surface_orders_the_chain_by_the_same_ceiling_rule() {
     use crate::router::class_observe::DispatchSurface;
@@ -80,7 +80,7 @@ async fn the_count_surface_orders_the_chain_by_the_same_ceiling_rule() {
                     NAMED_LIMIT,
                     vec![PREFERRED.to_string(), FALLBACK.to_string()]
                 ),
-                (ABOVE, vec![FALLBACK.to_string(), PREFERRED.to_string()]),
+                (ABOVE, vec![PREFERRED.to_string(), FALLBACK.to_string()]),
             ],
             "surface={}",
             surface.as_str(),
@@ -119,9 +119,9 @@ async fn count_on(pair: &OrderedPair, limit: u32) -> Counted {
 
 /// A token count walks the chain the same ceiling rule orders: a limit at or
 /// below the preferred seat's learned ceiling counts on the preferred seat
-/// with the client's limit, and one above it counts on the fallback. The
-/// no-ceiling twin dials the preferred seat first at every limit, so the
-/// above-limit reorder is the learned ceiling's.
+/// with the client's limit, and one above it counts there at the ceiling. The
+/// no-ceiling twin is refused first, so the single call is the learned
+/// ceiling's.
 #[tokio::test]
 async fn a_token_count_dials_the_seats_in_the_ceiling_order() {
     let preferred_serves = |limit: u32| -> Counted {
@@ -152,10 +152,10 @@ async fn a_token_count_dials_the_seats_in_the_ceiling_order() {
             ABOVE,
             (
                 true,
-                vec![FALLBACK],
-                Some(FALLBACK.to_string()),
+                vec![PREFERRED],
+                Some(PREFERRED.to_string()),
+                vec![json!(NAMED_LIMIT)],
                 Vec::new(),
-                vec![json!(ABOVE)],
             ),
             (
                 true,
@@ -275,8 +275,8 @@ async fn a_lapsed_ceiling_keeps_the_preferred_seat_and_still_claims_its_recheck(
 }
 
 /// After a restart that replays the committed ceiling into a fresh router,
-/// the same rule holds: within the ceiling the preferred seat serves the
-/// client's limit; above it the fallback serves first.
+/// the same rule holds: the preferred seat serves, with the client's limit
+/// within the ceiling and at the ceiling above it.
 #[tokio::test]
 async fn after_a_warm_rebuild_the_restored_ceiling_orders_the_chain_the_same_way() {
     // Arrange: learn on one router, replay its committed row into a fresh one.
@@ -315,9 +315,9 @@ async fn after_a_warm_rebuild_the_restored_ceiling_orders_the_chain_the_same_way
     assert!(within.served && above.served);
     assert_eq!(within.dials, vec![PREFERRED]);
     assert_eq!(within.preferred_sent, vec![json!(BELOW)]);
-    assert_eq!(above.dials, vec![FALLBACK]);
-    assert_eq!(above.fallback_sent, vec![json!(ABOVE)]);
-    assert!(above.preferred_sent.is_empty());
+    assert_eq!(above.dials, vec![PREFERRED]);
+    assert_eq!(above.preferred_sent, vec![json!(NAMED_LIMIT)]);
+    assert!(above.fallback_sent.is_empty());
 }
 
 /// Operator overrides decide before any learned fact: a `force_supported`
@@ -448,12 +448,13 @@ async fn a_ceiling_without_a_value_for_its_incarnation_still_demotes_the_preferr
 
 /// What is stored and what one request did are reported apart. The stored
 /// ceiling stays resident and resolves to its route-away action for display
-/// after a request within it; only the request above it emits a `route_away`
-/// event, and only that request's pre-flight on the preferred seat differs.
+/// after every request. A `route_away` event is emitted only for the request
+/// above it that pre-flight does not lower, here because capability writes are
+/// not durable.
 #[tokio::test]
 async fn the_stored_ceiling_and_this_requests_routing_are_reported_apart() {
     // Arrange
-    let pair = OrderedPair::new(Seat::CapsThenServes, Seat::ServesAll);
+    let mut pair = OrderedPair::new(Seat::CapsThenServes, Seat::ServesAll);
     pair.learn_on_preferred().await;
     let route_aways = |events: &[routectl_testkit::CapturedEvent]| {
         events
@@ -469,6 +470,10 @@ async fn the_stored_ceiling_and_this_requests_routing_are_reported_apart() {
     pair.dials.lock().clear();
     let (above, above_events) =
         routectl_testkit::with_capture(observe(&pair, false, Some(ABOVE))).await;
+    pair.dials.lock().clear();
+    pair.router.capability_health = None;
+    let (not_lowered, not_lowered_events) =
+        routectl_testkit::with_capture(observe(&pair, false, Some(ABOVE))).await;
 
     // Assert: this request's routing.
     assert_eq!(within.dials, vec![PREFERRED]);
@@ -477,9 +482,14 @@ async fn the_stored_ceiling_and_this_requests_routing_are_reported_apart() {
         within.preferred_preflight,
         Some(crate::router::field_preflight::FIELD_PREFLIGHT_WITHIN_CEILING),
     );
-    assert_eq!(above.dials, vec![FALLBACK]);
-    assert_eq!(route_aways(&above_events), vec![PREFERRED.to_string()]);
-    // Assert: the stored fact, unchanged by either request.
+    assert_eq!(above.dials, vec![PREFERRED]);
+    assert_eq!(route_aways(&above_events), Vec::<String>::new());
+    assert_eq!(not_lowered.dials, vec![FALLBACK]);
+    assert_eq!(
+        route_aways(&not_lowered_events),
+        vec![PREFERRED.to_string()]
+    );
+    // Assert: the stored fact, unchanged by any request.
     let now = std::time::Instant::now();
     let stored = pair.router.learned_capability_snapshot();
     assert_eq!(stored.len(), 1);
