@@ -109,11 +109,12 @@ const UNSUPPORTED_MEDIA_TYPE: &str = "unsupported_media_type";
 /// Code for a purge whose durable clear did not commit.
 ///
 /// A DISTINCT code from every refusal above and from the clean no-op, because it
-/// is the one outcome where the operator must retry: the entry is unchanged and
-/// still acting, and nothing was persisted. It names the class only -- an
-/// unavailable writer, a full channel and a failed transaction are one answer on
-/// the wire, since which one it was tells a caller about the daemon's storage
-/// state rather than about its own request.
+/// is the one outcome where the operator must check the usage database and retry:
+/// nothing was persisted and the purge removed nothing. The entry still acts,
+/// unless an address change of its provider removed it meanwhile. It names the
+/// class only -- an unavailable writer, a full channel and a failed transaction
+/// are one answer on the wire, since which one it was tells a caller about the
+/// daemon's storage state rather than about its own request.
 const DURABILITY_FAILED: &str = "durability_failed";
 
 /// Code for a key another purge currently holds.
@@ -525,7 +526,8 @@ async fn settle(
 fn durability_refusal(failure: BatchCommit) -> Response {
     tracing::warn!(
         outcome = commit_token(failure),
-        "capability purge could not persist its clear; the entry is unchanged",
+        "capability purge could not persist its clear and removed nothing; check the usage \
+         database, then retry if still needed",
     );
     refused(StatusCode::SERVICE_UNAVAILABLE, DURABILITY_FAILED)
 }

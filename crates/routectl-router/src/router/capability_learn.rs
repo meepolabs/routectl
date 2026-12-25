@@ -484,8 +484,8 @@ impl Router {
     /// field-repair guard, through its own identity.
     ///
     /// Also reports `Stale`, with nothing recorded, when this Router has
-    /// learning disabled or a later publication that disabled learning closed
-    /// the learning lifetime this Router was published at.
+    /// learning disabled or the learning lifetime it was published at has
+    /// closed.
     pub fn observe_learned_capability(
         &self,
         key: LearnKey<'_>,
@@ -595,9 +595,8 @@ impl Router {
     }
 
     /// Clear a keyed entry (the probe settlement) through the generation
-    /// barrier. A clear on a Router with learning disabled, or after a
-    /// publication that disabled learning closed this Router's learning
-    /// lifetime, is a clear of learned state like any other: it reports
+    /// barrier. A clear on a Router with learning disabled, or whose
+    /// learning lifetime has closed, is a clear of learned state like any other: it reports
     /// `Stale` with nothing removed, so no cleared event rides out to the
     /// ledger.
     pub fn clear_learned_capability(
@@ -1198,8 +1197,8 @@ impl Router {
             return;
         }
 
-        // Through this Router's learning lifetime: a negative after a
-        // publication that disabled learning is refused, so it neither lands
+        // Through this Router's learning lifetime: a negative after
+        // that lifetime closed is refused, so it neither lands
         // in the shared registry nor rides an event out.
         let Some(admission) = self.learning_admission() else {
             dedupe.remove(&LearnDedupeKey::Capability {

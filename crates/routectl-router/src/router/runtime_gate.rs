@@ -512,8 +512,8 @@ pub(super) struct ProbeAdmission {
     /// Carried on the admission rather than sampled when the guard is built: the
     /// chain resolve sits between the two, and a boundary completing there would
     /// have the settlement validated against a generation that never admitted
-    /// it. The learning lifetime rides with it: a settlement after a
-    /// publication that disabled learning only releases the slot.
+    /// it. The learning lifetime rides with it: a settlement after that
+    /// lifetime closed only releases the slot.
     pub(super) admission: crate::learned_capability::LearningAdmission,
     /// The claim the read granted. Every settlement presents it, so a slot
     /// claimed again after an expiry or a replacement is not released here.
@@ -990,7 +990,7 @@ fn emit_lost_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted: 
     );
 }
 
-/// Record that a settlement was refused because learning was disabled after
+/// Record that a settlement was refused because learning was closed after
 /// the admission was granted. The slot was released; nothing else moved, so
 /// the ordinary settlement event is not emitted.
 fn emit_closed_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted: &str) {
@@ -1000,7 +1000,7 @@ fn emit_closed_probe_settlement(probe: &ProbeAdmission, surface: &str, attempted
         state_key = %routectl_core::sanitize_for_log(&probe.state_key),
         capability_key = %probe.feature,
         attempted_outcome = attempted,
-        "probe settlement refused: learning was disabled after the admission was granted"
+        "probe settlement refused: learning was closed after the admission was granted"
     );
 }
 

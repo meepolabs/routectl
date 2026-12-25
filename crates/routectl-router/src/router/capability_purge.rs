@@ -29,7 +29,7 @@
 //!    [`Router::finalize_learned_capability_purge`] remove the entry and release
 //!    the lease. Any other outcome goes to
 //!    [`Router::abandon_learned_capability_purge`], which releases the lease and
-//!    leaves the entry exactly as it was.
+//!    removes nothing.
 //!
 //! Reporting success before that commit is the failure this shape exists to
 //! prevent: the operator would be told the verdict is gone while the ledger
@@ -353,7 +353,8 @@ impl Router {
     }
 
     /// Release a reserved purge WITHOUT removing anything: the durable clear did
-    /// not commit, so the entry stays exactly as it was and keeps acting.
+    /// not commit. The entry keeps acting, unless its provider entry got another
+    /// address meanwhile, which removed it.
     ///
     /// There is nothing to put back -- the reservation never removed it -- which
     /// is why this path cannot restore the entry wrongly.
@@ -363,7 +364,8 @@ impl Router {
             event = "purge_abandoned",
             state_key = %routectl_core::sanitize_for_log(&reserved.state_key),
             capability_key = %routectl_core::sanitize_for_log(&reserved.capability_key),
-            "operator purge did not persist its clear; the entry is unchanged and still acting",
+            "operator purge did not persist its clear and removed nothing; check the usage \
+             database, then retry if still needed",
         );
     }
 }

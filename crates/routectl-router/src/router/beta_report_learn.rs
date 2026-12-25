@@ -110,7 +110,7 @@ impl Router {
         }) = outcome
         else {
             if outcome.is_err() {
-                // Learning was disabled after the probe was granted: nothing is
+                // Learning was closed after the probe was granted: nothing is
                 // recorded, but the claim is released so the slot is not stranded.
                 let _ = self.learned_capabilities.record_probe_outcome_admitted(
                     admission.admission,

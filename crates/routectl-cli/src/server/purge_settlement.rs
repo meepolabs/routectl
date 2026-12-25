@@ -150,8 +150,9 @@ pub enum SettlementOutcome {
     /// The clear committed and the seed was lifted for a cell with nothing
     /// resident.
     SeedLifted,
-    /// The clear did not commit, or the finalize refused: the entry is unchanged
-    /// and still acting, and the lease is released.
+    /// The clear did not commit: this purge removed nothing, and the lease is
+    /// released. The entry still acts, unless an address change of its provider
+    /// removed it meanwhile.
     Failed(BatchCommit),
     /// The clear committed but the resident entry no longer matched what the
     /// reservation captured, or the provider entry got another address after the

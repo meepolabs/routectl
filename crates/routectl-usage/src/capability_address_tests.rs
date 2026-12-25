@@ -215,7 +215,7 @@ fn a_full_queue_loses_no_address_change() {
     handle.begin_addresses(p1_at("a"), 1);
     let writer = UsageWriter::start_over_channel(path.clone(), 0, rx, counters);
 
-    // Assert: stored after the next message, not only at the stop.
+    // Assert: stored with the next message, not only at the stop.
     let stored = becomes(&path, ("a", 1));
     drop(handle);
     writer.shutdown();
@@ -272,49 +272,52 @@ fn no_capability_row_lands_until_the_address_is_stored() {
     assert_eq!(record(&path), Some(("b".to_string(), 1)));
 }
 
-/// The change arrives while the writer waits to store an earlier one: the row
-/// it was about to write is late all the same.
+/// Every entry name reads back as stored: when one entry moves, its old row
+/// stops counting and the row of every other entry keeps counting.
 #[test]
-fn a_change_arriving_while_the_writer_stores_another_still_drops_the_late_row() {
-    for batched in [false, true] {
-        // Arrange: another connection holds the write lock.
+fn a_move_covers_the_named_entry_only_whatever_its_name_holds() {
+    const NAMES: [&str; 11] = [
+        "p",
+        "p\0",
+        "p\0x",
+        "pq",
+        "p%",
+        "p_",
+        "%",
+        "p\nq",
+        "\u{e9}\u{4e2d}",
+        "capability_address:p",
+        "",
+    ];
+    for moved in NAMES {
+        // Arrange: one row per entry, all at address "a".
         let (_dir, path, handle, writer) = started();
-        assert!(write(&handle, event(RESTING, "broken"), 1).is_durable());
-        let other = Connection::open(&path).expect("second connection");
-        other.execute_batch("BEGIN IMMEDIATE").expect("lock");
-        let counters = Arc::clone(handle.counters());
-        while counters.is_handling_message() {
-            std::thread::yield_now();
+        handle.confirm_addresses(NAMES.map(|n| (n.to_string(), "a".to_string())).into());
+        for name in NAMES {
+            assert!(write(&handle, event(&format!("{name}#m"), "broken"), 1).is_durable());
         }
-        counters.addresses().hand_over(p1_at("a"), None);
 
         // Act
-        let superseded = std::thread::scope(|scope| {
-            let late = scope.spawn(|| {
-                let late = event(MOVED, "cleared");
-                if batched {
-                    handle.commit_capability_events_blocking_at(vec![late], 1, 5)
-                        == BatchCommit::Superseded
-                } else {
-                    write(&handle, late, 5) == CapabilityEventWrite::SupersededByAddressChange
-                }
-            });
-            while !counters.is_handling_message() {
-                std::thread::yield_now();
-            }
-            // Only a wrong order needs this: it lets the writer reach the lock.
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            handle.begin_addresses(p1_at("b"), 5);
-            other.execute_batch("COMMIT").expect("unlock");
-            late.join().expect("writer answers")
-        });
+        handle.begin_addresses([(moved.to_string(), "b".to_string())].into(), 1);
         drop(handle);
         writer.shutdown();
 
         // Assert
-        assert!(superseded, "batched: {batched}");
-        assert_eq!(rows(&path), [row(RESTING, "broken")]);
-        assert_eq!(record(&path), Some(("b".to_string(), 1)));
+        let conn = Connection::open(&path).expect("open");
+        let records = read_address_records(&conn).expect("records");
+        let mut names = NAMES.to_vec();
+        names.sort_unstable();
+        assert_eq!(records.keys().collect::<Vec<_>>(), names, "{moved:?}");
+        let stored = rows(&path);
+        assert_eq!(stored.len(), NAMES.len(), "{moved:?}");
+        for (id, (lane, _)) in (1..).zip(stored) {
+            let name = lane.strip_suffix("#m").expect("a lane of the fixture");
+            let now_at = if name == moved { "b" } else { "a" };
+            let counts = records[name].admits(now_at, id);
+            assert_eq!(counts, name != moved, "{moved:?} moved, row of {name:?}");
+        }
+        let next_row = i64::try_from(NAMES.len()).expect("small") + 1;
+        assert!(records[moved].admits("b", next_row), "{moved:?}");
     }
 }
 

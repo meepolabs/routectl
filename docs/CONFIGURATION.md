@@ -4478,8 +4478,13 @@ refused features, removed and changed settings, learned limits and purged beta
 defaults are forgotten, and the next request goes out as asked. Pointing the
 entry back starts fresh too. Another spelling of the same address (a trailing
 slash, the case of the host), a new credential and changes to other entries
-keep everything. Requests in flight during such a reload teach nothing. The
-usage database recognizes an address by a digest; it never holds the address.
+keep everything. Requests in flight during such a reload teach nothing.
+
+The usage database recognizes an address by a digest, one record per provider
+entry; it never holds the address itself. Someone with a copy of the database
+can still test guesses against the digest, so a secret in a `base_url` path
+should be long and random. The record stays in the database after the entry is
+removed from the config.
 
 ### Global essential capabilities (`essential`)
 
@@ -4659,11 +4664,12 @@ What it does and does not do:
   has already been persisted, so the next restart cannot bring the
   verdict back. When the write cannot commit -- the usage database is
   unavailable or failing, or the command is interrupted mid-commit --
-  nothing is removed, the entry keeps acting, and the command exits
-  non-zero telling you to retry. Three outcomes are reported distinctly,
-  because they need different responses from you:
+  the purge removes nothing and the command exits non-zero telling you to
+  check and retry. The entry keeps acting, unless its provider's address
+  changed meanwhile, which removes it. These outcomes are reported
+  distinctly, because they need different responses from you:
   - **could not persist** -- check the daemon's usage database, then run
-    the command again. Nothing changed.
+    the command again if still needed. This purge removed nothing.
   - **busy** -- something else holds that entry for the moment: another
     purge of the same key, an automatic re-probe of that entry that has
     not settled yet (a request testing whether the upstream now accepts
@@ -4678,14 +4684,14 @@ What it does and does not do:
     state before running it again.
   A `model_access` entry is the exception: it is kept in memory only, so its
   purge writes no row and does not need the usage database.
-  Retrying is always safe: every one of those leaves the entry exactly as
-  it was, and a purge of an already-purged key is a clean no-op rather
+  Retrying is always safe: in every one of those the purge removed
+  nothing, and a purge of an already-purged key is a clean no-op rather
   than a second removal.
 - **Interrupting the command does not interrupt the purge.** Once the
   daemon has accepted the work it owns it: closing the connection, or
   Ctrl-C-ing the CLI, leaves the daemon to finish committing and to
-  either complete the removal or leave the entry untouched. You lose the
-  answer, not the outcome -- run the command again to see where it
+  either complete the removal or remove nothing. You lose the answer,
+  not the outcome -- run the command again to see where it
   landed. A purge in flight briefly reports *busy* for that same key,
   which is the daemon telling you its own settlement still holds it.
 - **A purge and a configuration reload exclude each other.** Whichever

@@ -155,15 +155,17 @@ pub async fn run(config: &Config, lane: &str, capability: &str) -> i32 {
         // does not know, falls through with the line above alone -- guessing at
         // an unknown refusal would be worse than saying nothing.
         //
-        // The three below all leave the entry EXACTLY as it was, which is what
-        // makes retrying safe and worth telling the operator.
+        // None of the refusals below removed anything, which is what makes
+        // retrying safe and worth telling the operator.
         match raw_code {
             DURABILITY_FAILED_CODE => {
                 eprintln!(
-                    "       the clear could not be persisted, so nothing was removed and the \
-                     entry is unchanged."
+                    "       the clear could not be persisted, so this purge removed nothing."
                 );
-                eprintln!("       check the daemon's usage-database health, then run this again.");
+                eprintln!(
+                    "       check the daemon's usage-database health, then run this again if still \
+                     needed."
+                );
             }
             PURGE_BUSY_CODE => {
                 eprintln!(

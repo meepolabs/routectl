@@ -21,6 +21,7 @@ fn state_over(conn: Connection) -> WriterState {
         boundary_generation: 0,
         purge_floors: fresh_purge_floors(),
         gaps: GapTracker::default(),
+        is_address_store_failing: false,
     }
 }
 

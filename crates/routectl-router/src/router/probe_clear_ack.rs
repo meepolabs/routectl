@@ -81,8 +81,8 @@ pub trait ProbeClearAcknowledgement: Send + Sync {
     /// `None` when the writer did not take it, so nothing will be written.
     ///
     /// Called with the registry's guard held: the clear is decided at the
-    /// moment the writer takes it, so a disable published afterwards cannot
-    /// stop a row already queued, and one published before refuses the clear
+    /// moment the writer takes it, so closing learning afterwards cannot
+    /// stop a row already queued, and closing it before refuses the clear
     /// before anything is queued. An implementation therefore must not block,
     /// await, or call back into the router or its registry here, and the
     /// returned future must do its work only when polled; the caller polls it

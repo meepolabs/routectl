@@ -382,8 +382,8 @@ pub struct ReplayProbeGuard<'a> {
     /// facade rebuilds, and leaking it would latch the pair forever.
     ///
     /// The admission also carries the learning lifetime the carry was admitted
-    /// in: once a publication that disabled learning closes it, neither
-    /// settlement teaches, even after learning is enabled again.
+    /// in: once that lifetime is closed, neither settlement teaches, even
+    /// after learning is enabled again.
     admission: crate::learned_capability::LearningAdmission,
 }
 
@@ -402,7 +402,7 @@ impl ReplayProbeGuard<'_> {
     ///
     /// `request_features` is the request's derived in-flight feature set;
     /// no request body, artifact, or artifact id can enter the row.
-    /// `None` when learning was disabled after the carry was admitted, when
+    /// `None` when learning was closed after the carry was admitted, when
     /// an operator purge holds this pair's lease, or when the incarnation
     /// sequence is exhausted (a generation change alone refuses nothing) --
     /// nothing is persisted and no row rides out for any of them, because
@@ -448,7 +448,7 @@ impl ReplayProbeGuard<'_> {
                 event = "replay_learn_closed",
                 state_key = %key.lane.for_log(),
                 capability_key = %key.capability_key,
-                "reasoning-replay settlement refused: learning was disabled after \
+                "reasoning-replay settlement refused: learning was closed after \
                  this carry was admitted"
             );
             return None;
@@ -558,7 +558,7 @@ impl ReplayProbeGuard<'_> {
                 event = "replay_clear_closed",
                 state_key = %self.key.lane.for_log(),
                 capability_key = %self.key.capability_key,
-                "reasoning-replay clear refused: learning was disabled after this \
+                "reasoning-replay clear refused: learning was closed after this \
                  carry was admitted"
             );
             return None;

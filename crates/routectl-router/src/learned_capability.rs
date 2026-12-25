@@ -1082,13 +1082,12 @@ impl Drop for PurgeLease {
             return;
         }
         // Abandoned without settling -- a handler cancelled mid-commit. Release
-        // the lease and leave the entry exactly where it is: it was never
-        // removed, and the ledger still holds the negative, so keeping it acting
-        // is the only state consistent with what is on disk.
+        // the lease and remove nothing: the ledger still holds the negative, so
+        // an entry that is still resident has to keep acting to agree with it.
         self.leases.write().remove(&self.key);
         tracing::warn!(
-            "capability purge lease abandoned without settlement; the entry \
-             remains acting"
+            "capability purge lease abandoned without settlement; the purge removed \
+             nothing"
         );
     }
 }
@@ -3544,7 +3543,8 @@ impl LearnedCapabilityRegistry {
     }
 
     /// Release a reserved purge WITHOUT removing anything: the durable clear did
-    /// not commit, so the entry stays exactly as it was and keeps acting.
+    /// not commit. The entry keeps acting, unless its provider entry got another
+    /// address meanwhile, which removed it.
     ///
     /// There is nothing to put back -- prepare never removed it -- which is why
     /// this path cannot restore the entry wrongly.

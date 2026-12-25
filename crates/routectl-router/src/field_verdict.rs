@@ -604,7 +604,7 @@ impl FieldVerdictRegistry {
     /// vouches for nothing, so the identity's `modified_since_confirmation`
     /// tally must survive for a later disproof to charge to the alarm.
     ///
-    /// `None` too when learning was disabled after the canary was admitted,
+    /// `None` too when learning was closed after the canary was admitted,
     /// but that claim settles nothing, not even INCONCLUSIVE: it is released
     /// as an unsettled claim, so its cadence, tally and last outcome stay as
     /// they were and a later canary may claim the identity.
@@ -658,7 +658,7 @@ impl FieldVerdictRegistry {
                 event = "field_canary_confirmation_closed",
                 state_key = %routectl_core::sanitize_for_log(key.registry_key()),
                 capability_key = %key.capability_key,
-                "canary confirmation refused: learning was disabled after this \
+                "canary confirmation refused: learning was closed after this \
                  canary was admitted; its claim is released and nothing settles"
             );
             drop(claim);
@@ -736,11 +736,11 @@ impl FieldVerdictRegistry {
     /// suspends pre-flight and transfers the affected-request tally into the
     /// alarm, and both must be true before the durable clear is attempted -- the
     /// clear can be refused, and a verdict known to be wrong must stop moving
-    /// traffic regardless. The one exception is a canary admitted before a
-    /// publication that disabled learning: its evidence may no longer teach,
+    /// traffic regardless. The one exception is a canary whose learning
+    /// lifetime closed after it was admitted: its evidence may no longer teach,
     /// so it settles nothing, suspends nothing, charges nothing, and only
     /// releases its claim. The check and the settlement are one step against
-    /// that publication.
+    /// that close.
     ///
     /// The removal itself is the same one [`FieldRepairGuard::clear`] performs,
     /// for the same reason and through the same guarded call, so a disproof and an
@@ -784,7 +784,7 @@ impl FieldVerdictRegistry {
         // nothing durable may happen on behalf of a claim whose lifecycle was
         // already carried forward. The settlement suspends pre-flight and
         // charges the alarm, so it runs only while the admission may still
-        // teach, checked under the guard a disable publication must wait for.
+        // teach, checked under the guard that closing learning must wait for.
         // A refused settlement drops the claim unsettled, which releases it.
         let settled = self.learned.with_open_admission(admission, || {
             self.pause_before_canary_settle();
@@ -795,7 +795,7 @@ impl FieldVerdictRegistry {
                 event = "field_canary_disproof_closed",
                 state_key = %routectl_core::sanitize_for_log(key.registry_key()),
                 capability_key = %key.capability_key,
-                "canary disproof refused: learning was disabled after this canary \
+                "canary disproof refused: learning was closed after this canary \
                  was admitted; its claim is released and nothing settles"
             );
             return None;
@@ -1220,7 +1220,7 @@ impl FieldVerdictRegistry {
         let refusal = match removed {
             Err(crate::learned_capability::LearningClosed) => (
                 "field_verdict_clear_closed",
-                "field-verdict clear refused: learning was disabled after this request was admitted",
+                "field-verdict clear refused: learning was closed after this request was admitted",
             ),
             Ok(removed) => match removed {
                 crate::learned_capability::GenerationOutcome::Applied {
@@ -1362,7 +1362,7 @@ pub struct FieldRepairGuard<'a> {
     /// invalidated by a catalog revision.
     ///
     /// The admission also carries the learning lifetime the repair was admitted
-    /// in, which a publication disabling learning closes for good.
+    /// in. Once that lifetime is closed, this repair never teaches.
     admission: crate::learned_capability::LearningAdmission,
 }
 
@@ -1442,7 +1442,7 @@ impl FieldRepairGuard<'_> {
                 event = "field_verdict_commit_closed",
                 state_key = %routectl_core::sanitize_for_log(key.registry_key()),
                 capability_key = %key.capability_key,
-                "field-verdict commit refused: learning was disabled after this \
+                "field-verdict commit refused: learning was closed after this \
                  repair was admitted"
             );
             return None;

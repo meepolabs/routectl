@@ -218,8 +218,8 @@ pub struct EvidenceScope {
     /// The learning permission minted by the Router that ran the attempt, when
     /// the scope was taken. A scope settled through a different Router (the
     /// stream path reads the one published at the stream's end) still teaches
-    /// only under this stamp, so a publication that disabled learning in
-    /// between refuses it even if learning is on again by then.
+    /// only under this stamp, so it is refused once learning was closed in
+    /// between, even if learning is on again by then.
     admission: crate::learned_capability::LearningAdmission,
 }
 
@@ -451,7 +451,7 @@ impl Router {
                     }
                     // Suppressed by a negative, refused as stale, refused by
                     // a purge lease, refused for the field namespace, or
-                    // refused because learning was disabled after the scope
+                    // refused because learning was closed after the scope
                     // was taken: no metric, no event.
                     _ => None,
                 }

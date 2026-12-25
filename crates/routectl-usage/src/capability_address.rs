@@ -58,11 +58,19 @@ impl AddressRecord {
 pub fn read_address_records(
     conn: &Connection,
 ) -> Result<BTreeMap<String, AddressRecord>, rusqlite::Error> {
-    conn.prepare("SELECT substr(key, length(?1) + 1), value FROM meta WHERE instr(key, ?1) = 1")?
-        .query_map([RECORD_KEY_PREFIX], |row| {
-            Ok((row.get(0)?, AddressRecord::parse(&row.get::<_, String>(1)?)))
-        })?
-        .collect()
+    // The prefix is matched and cut here because SQLite's text functions can
+    // stop at a NUL, which an entry name may hold.
+    let mut statement = conn.prepare("SELECT key, value FROM meta")?;
+    let mut rows = statement.query([])?;
+    let mut records = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let key: String = row.get(0)?;
+        if let Some(entry) = key.strip_prefix(RECORD_KEY_PREFIX) {
+            let value: String = row.get(1)?;
+            records.insert(entry.to_string(), AddressRecord::parse(&value));
+        }
+    }
+    Ok(records)
 }
 
 /// The addresses handed over and not yet stored, and the rows each move
@@ -224,7 +232,7 @@ impl UsageHandle {
     fn hand_over_addresses(&self, digests: BTreeMap<String, String>, moved_at: Option<u64>) {
         self.counters().addresses().hand_over(digests, moved_at);
         // Only a wake-up. When the queue is full, the writer looks at the book
-        // after the next message anyway.
+        // before it handles the next message anyway.
         let _ = self
             .sender()
             .try_send(crate::writer::WriterMessage::addresses_changed());

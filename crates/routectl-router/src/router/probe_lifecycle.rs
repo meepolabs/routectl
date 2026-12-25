@@ -427,9 +427,9 @@ impl Router {
     /// (a purge holds its lease and may yet be abandoned) it retries.
     ///
     /// The clear is decided where the writer takes its row, under the same
-    /// guard as the learning lifetime check: once `admission` is closed by a
-    /// disable nothing is queued and the job retries (or settles stale, since
-    /// that publication retired it). A row the writer took before the disable
+    /// guard as the learning lifetime check: once `admission` is closed
+    /// nothing is queued and the job retries (or settles stale, when a
+    /// publication retired it). A row the writer took before the close
     /// drains: its removal follows the durable acknowledgement regardless of
     /// the lifetime, so memory ends where the ledger does.
     async fn settle_accepted_recheck(
@@ -459,7 +459,7 @@ impl Router {
                 tracing::debug!(
                     event = "probe_clear_learning_closed",
                     capability_key = %key.capability_key(),
-                    "re-check accepted after learning was disabled; nothing cleared",
+                    "re-check accepted after learning was closed; nothing cleared",
                 );
                 return ProbeSettlement::Retryable;
             }

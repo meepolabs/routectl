@@ -15,10 +15,10 @@
 //! # Where a clear is decided
 //!
 //! The clear is TEACHING and is checked against the probe's learning
-//! admission, in the same guard that hands the row to the writer. A disable
-//! publication closes the lifetime under that guard's write side, so a clear
-//! is either queued before the disable lands or refused after it, never
-//! half of each. Once queued it is a write accepted before the disable: the
+//! admission, in the same guard that hands the row to the writer. The
+//! lifetime is closed under that guard's write side, so a clear is either
+//! queued before the close lands or refused after it, never half of each.
+//! Once queued it is a write accepted before the close: the
 //! removal that follows its durable acknowledgement is drain, matched on the
 //! incarnation the row names and exempt from the lifetime, so memory and the
 //! ledger end in the same state. The refresh hands its row over under the same
@@ -233,8 +233,8 @@ impl LearnedCapabilityRegistry {
     }
 
     /// [`Self::refresh_field_verdict_at_incarnation`] under a learning
-    /// admission: refused with [`LearningClosed`], touching nothing, once a
-    /// disable publication closed the admission's lifetime.
+    /// admission: refused with [`LearningClosed`], touching nothing, once the
+    /// admission's lifetime is closed.
     ///
     /// `admit` hands the refreshed negative's row to the writer, given the
     /// phase it was learned in. It runs only when a negative was refreshed and

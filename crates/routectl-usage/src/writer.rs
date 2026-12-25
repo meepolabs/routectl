@@ -568,6 +568,10 @@ fn drain(
         };
         let Some(msg) = received else { break };
         let _handling = counters.begin_handling_message();
+        // Before every message, whatever it carries: a capability row must find
+        // the pending changes stored, and a change whose wake-up the full queue
+        // refused is stored with the next message.
+        state.store_addresses(counters);
         match msg.into_command() {
             WriterCommand::Request(record) => state.persist(&record, counters),
             WriterCommand::CapabilityEvent(event, stamp) => {
@@ -590,9 +594,6 @@ fn drain(
             }
             WriterCommand::AddressesChanged => {}
         }
-        // After every message, so a change whose wake-up the full queue refused
-        // is stored too.
-        state.store_addresses(counters);
         state.persist_ledger_gaps(counters);
     }
     // Drops counted after the last message (a burst right before shutdown)
@@ -756,6 +757,9 @@ pub(crate) struct WriterState {
     boundary_generation: u64,
     /// Queue-full drops already recorded as `ledger_gaps` rows.
     gaps: GapTracker,
+    /// The last [`Self::store_addresses`] failed. No capability row may land
+    /// then: the next start could not tell which address it was learned at.
+    is_address_store_failing: bool,
 }
 
 /// Run the one-shot legacy capability purge on a freshly opened DB.
@@ -847,6 +851,7 @@ impl WriterState {
                     boundary_generation: 0,
                     purge_floors: fresh_purge_floors(),
                     gaps: GapTracker::default(),
+                    is_address_store_failing: false,
                 }
             }
             Err(err) => {
@@ -862,6 +867,7 @@ impl WriterState {
                     boundary_generation: 0,
                     purge_floors: fresh_purge_floors(),
                     gaps: GapTracker::default(),
+                    is_address_store_failing: false,
                 }
             }
         }
@@ -1052,11 +1058,12 @@ impl WriterState {
             );
             return CapabilityEventWrite::SupersededByPurge;
         }
-        // Stored before the check, not after: a change arriving in between would
-        // otherwise be stored with a cutoff below the late row it supersedes.
-        if self.conn.is_some() && !self.store_addresses(counters) {
+        if self.is_address_store_failing {
             return CapabilityEventWrite::WriteFailed;
         }
+        // Looked for after the store at the start of the message, not before: a
+        // change arriving in between would otherwise be stored with a cutoff
+        // below the late row it supersedes.
         if counters
             .addresses()
             .supersedes(&event.lane_key, stamp.incarnation)
@@ -1111,8 +1118,7 @@ impl WriterState {
     ) {
         use crate::capability_batch::BatchCommit;
 
-        // Before the late rows are looked for, as for a single event.
-        if self.conn.is_some() && !self.store_addresses(counters) {
+        if self.is_address_store_failing {
             let _ = batch.ack.send(BatchCommit::WriteFailed);
             return;
         }
@@ -1176,27 +1182,25 @@ impl WriterState {
         }
     }
 
-    /// Store every address change still pending. `false` when one could not be
-    /// stored: no capability row may land then, because the next start could
-    /// not tell which address it was learned at. A missing connection is not
-    /// counted here; the write that needed it counts it.
-    fn store_addresses(&mut self, counters: &Arc<UsageCounters>) -> bool {
+    /// Store every address change still pending, in one attempt. A missing
+    /// connection is not counted here; the write that needed it counts it.
+    fn store_addresses(&mut self, counters: &Arc<UsageCounters>) {
+        self.is_address_store_failing = false;
         let pending = counters.addresses().unstored();
         if pending.is_empty() {
-            return true;
+            return;
         }
         let Some(conn) = self.conn.as_ref() else {
-            return false;
+            return;
         };
         match store_addresses(conn, &pending) {
             Ok(()) => {
                 counters.addresses().mark_stored(&pending);
                 self.mark_healthy();
-                true
             }
             Err(err) => {
+                self.is_address_store_failing = true;
                 self.record_failure(Some(err), counters);
-                false
             }
         }
     }
@@ -1267,9 +1271,10 @@ impl WriterState {
         }
     }
 
-    /// Log the degraded->healthy recovery edge exactly once.
+    /// Log the degraded->healthy recovery edge exactly once. A row that landed
+    /// is no recovery while an address change still cannot be stored.
     fn mark_healthy(&mut self) {
-        if self.degraded {
+        if self.degraded && !self.is_address_store_failing {
             self.degraded = false;
             tracing::info!(
                 target: "routectl_usage::writer",
@@ -1449,6 +1454,10 @@ INSERT OR IGNORE INTO requests (
     ?71, ?72,
     ?73, ?74
 )";
+
+#[cfg(test)]
+#[path = "writer_address_tests.rs"]
+mod address_tests;
 
 #[cfg(test)]
 #[path = "writer_history_tests.rs"]

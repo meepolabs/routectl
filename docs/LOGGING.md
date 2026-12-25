@@ -549,11 +549,11 @@ Two more DEBUG lines from the same target
 (`routectl_router::learned_replay`), with the same two fields, report a
 settlement refused because learning is CLOSED for it:
 `"replay_learn_closed"` (a commit) and `"replay_clear_closed"` (a clear).
-Closed means `[capability] enabled = false` was published after this
-carry was admitted. The refusal stands even if learning is turned back
-on before the carry settles: only work admitted after the re-enable may
-teach. Nothing is learned or cleared, no verdict event is produced, and
-the carry's in-flight slot is released.
+Closed means that, after this carry was admitted, `[capability] enabled =
+false` was published or a reload gave a provider entry another address. The
+refusal stands even if learning is turned back on before the carry settles:
+only work admitted after the close may teach. Nothing is learned or cleared,
+no verdict event is produced, and the carry's in-flight slot is released.
 
 ### Envelope-field repair WARN
 
@@ -652,13 +652,13 @@ Two more DEBUG lines from the same target
 (`routectl_router::field_verdict`), with the same two fields, report a
 commit or clear refused because learning is CLOSED for it:
 `"field_verdict_commit_closed"` and `"field_verdict_clear_closed"`.
-Closed means `[capability] enabled = false` was published after the
-request that would settle the verdict was admitted. The refusal stands
-even if learning is turned back on before the request settles: only
-work admitted after the re-enable may teach. Nothing is learned or
-cleared and no verdict event is produced. The request itself is still
-served, and a repair's single-flight slot, when it holds one, is
-released.
+Closed means that, after the request that would settle the verdict was
+admitted, `[capability] enabled = false` was published or a reload gave a
+provider entry another address. The refusal stands even if learning is
+turned back on before the request settles: only work admitted after the
+close may teach. Nothing is learned or cleared and no verdict event is
+produced. The request itself is still served, and a repair's single-flight
+slot, when it holds one, is released.
 
 A re-verification canary settles through the same registry and logs its
 own refusals at DEBUG from `routectl_router::field_verdict`, with the same
@@ -2588,9 +2588,10 @@ nor does a purge of `model_access`, which the ledger never holds.
 
 ### `purge_abandoned` (WARN)
 
-Emitted when a purge could NOT persist its clear. Nothing was removed: the
-entry is unchanged and still acting, and the operator received a non-2xx
-answer telling them to retry.
+Emitted when a purge could NOT persist its clear. The purge removed nothing,
+and the operator received a non-2xx answer: check the usage database, then
+retry if still needed. The entry still acts, unless its provider entry got
+another address while the purge ran, which removed it.
 
 Carries the same two display-safe key fields and nothing else. The wire
 answer collapses every cause to one code, but this line names the cause
@@ -2680,7 +2681,7 @@ lines report a settlement that was refused instead:
 | `event` | Module target | Meaning |
 |---|---|---|
 | `probe_settlement_stale` | `routectl_router::router::runtime_gate` / `routectl_router::router::count_tokens` / `routectl_router::router::beta_report_learn` | The settlement was refused because its admission predates the live capability generation (a reload landed while the request was out). Nothing was recorded. From `beta_report_learn` (an accepted beta re-probe, `attempted_outcome=beta_accepted`) it also covers every other refusal of that write, the learning-closed one included. For a `model_access` re-probe it also means that the login or the configuration the request started under was replaced meanwhile, or that a purge holds the entry; the re-probe slot is released. With `attempted_outcome=same_capability` it can also mean that the request no longer held the re-probe, because an override change dropped its hold or the entry was replaced since; the entry is left as it was |
-| `probe_settlement_closed` | `routectl_router::router::runtime_gate` | The settlement was refused because learning is CLOSED for it: `[capability] enabled = false` was published after the re-probe was admitted. The refusal stands even if learning was turned back on before the request settled; only work admitted after the re-enable may teach. Nothing was cleared or extended, and the re-probe slot is released so a later request can re-probe. Only a success or a same-capability settlement can be refused this way, since freeing the slot teaches nothing |
+| `probe_settlement_closed` | `routectl_router::router::runtime_gate` | The settlement was refused because learning is CLOSED for it: `[capability] enabled = false` was published, or a reload gave a provider entry another address, after the re-probe was admitted. The refusal stands even if learning was turned back on before the request settled; only work admitted after the close may teach. Nothing was cleared or extended, and the re-probe slot is released so a later request can re-probe. Only a success or a same-capability settlement can be refused this way, since freeing the slot teaches nothing |
 
 Both carry the sanitized `state_key` of the dispatch target, the
 normalized `capability_key`, and `attempted_outcome`, the settlement that
@@ -3206,7 +3207,7 @@ not ready to use.
 | WARN | `routectl_router::router::feature_filter` | `capability refused on every lane; request excluded before dispatch` | Every target refuses the capability outright, so the request was refused with a 400 before dispatch: purge a wrong negative, add `force_supported` for a lane that does support it, or route the alias to a capable lane. See [`hard_exclusion`](#hard_exclusion-warn). |
 | WARN | `routectl_router::router::feature_filter` | `alias chain filtered to empty by unsupported overrides` | No target supports the requested features per the overrides: add a capable target or relax the `unsupported` override. |
 | WARN | `routectl_router::router::chain` | `alias resolved to empty chain ...` | The alias has no usable target: fix the alias or re-enable a target. |
-| WARN | `routectl_router::learned_capability` | `capability purge lease abandoned without settlement ...` | The purge did not happen and the entry is still acting: re-issue the purge. |
+| WARN | `routectl_router::learned_capability` | `capability purge lease abandoned without settlement ...` | The purge did not happen: re-issue it if still needed. |
 | ERROR | `routectl_router::learned_capability` | `incarnation_exhausted` | Learned-capability mutations are refused: restart, and file a bug. |
 | ERROR | `routectl_router::learned_capability` | `purge_incarnation_mismatch` | A purge found the entry changed under its lease and removed nothing: file a bug. |
 | WARN | `routectl_router::learned_capability` | `evict` event (`registry_cap` / `beta_lane_cap` / `beta_lane_cap_leased`) | A safety valve fired: raise the registry cap or investigate learn churn or beta-flag churn on `state_key`. |
