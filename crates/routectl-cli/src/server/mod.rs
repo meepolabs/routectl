@@ -39,6 +39,7 @@ pub mod seat_driver;
 pub mod secrets;
 mod serve;
 pub mod status_gate;
+pub mod unread_cache_writes;
 pub(crate) mod usage_poll;
 
 pub(crate) use config_load::parse_config_only;
@@ -98,6 +99,10 @@ pub struct AppState {
     /// version already reported, and on the instance rather than in a
     /// process global so each test's traffic is its own.
     pub cc_pin_drift: cc_pin_drift::CcPinDriftGuard,
+    /// Repeated prompt-cache writes that nothing read, per provider and
+    /// upstream model. A SIBLING of `router`, like `cc_pin_drift`, so a config
+    /// reload neither loses a count nor warns again.
+    pub unread_cache_writes: Arc<unread_cache_writes::UnreadCacheWrites>,
     /// Tracks in-flight capability-purge settlements.
     ///
     /// A SIBLING of `router`, like `activation`: the settlement is the daemon's
@@ -182,6 +187,7 @@ impl AppState {
             activation: Arc::new(ArcSwap::from_pointee(ActivationState::default())),
             mitm_seam_nonce: Arc::new(crate::ingress::MitmSeamNonce::generate()),
             cc_pin_drift: cc_pin_drift::CcPinDriftGuard::new(),
+            unread_cache_writes: Arc::default(),
             purge_settlements: Arc::new(purge_settlement::SettlementTracker::new().0),
             confirmation_advances: Arc::new(confirmation_advance::ConfirmationTracker::new()),
             context_anchors: Arc::default(),
@@ -329,3 +335,7 @@ mod walk_counts_daemon_tests;
 #[cfg(test)]
 #[path = "cache_writes_daemon_tests.rs"]
 mod cache_writes_daemon_tests;
+
+#[cfg(test)]
+#[path = "unread_cache_writes_handler_tests.rs"]
+mod unread_cache_writes_handler_tests;

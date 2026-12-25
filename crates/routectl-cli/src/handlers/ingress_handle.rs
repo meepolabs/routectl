@@ -47,6 +47,7 @@ use crate::ingress::{
 use crate::server::AppState;
 use crate::server::confirmation_advance::ConfirmationTracker;
 use crate::server::request_id::RequestId;
+use crate::server::unread_cache_writes::UnreadCacheWrites;
 
 const DISABLE_FALLBACKS_HEADER: &str = "x-routectl-disable-fallbacks";
 
@@ -186,6 +187,7 @@ pub async fn ingress_handle<A: IngressAdapter + 'static>(
             opts,
             adapter,
             state.usage.clone(),
+            Arc::clone(&state.unread_cache_writes),
             confirmations,
             draft,
             meter,
@@ -200,6 +202,7 @@ pub async fn ingress_handle<A: IngressAdapter + 'static>(
             adapter,
             envelope,
             state.usage.clone(),
+            Arc::clone(&state.unread_cache_writes),
             confirmations,
             draft,
         )
@@ -512,9 +515,9 @@ fn ok_json_response(body: impl Into<Body>) -> Response {
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a distinct owned input or sink this walk needs for its \
-              whole life -- the adapter, the envelope shape, and the two daemon-owned \
-              sinks (usage, confirmations) are read at unrelated points, so bundling \
-              them would make one struct nobody reads as a unit"
+              whole life -- the adapter, the envelope shape, and the three daemon-owned \
+              sinks (usage, unread writes, confirmations) are read at unrelated points, so \
+              bundling them would make one struct nobody reads as a unit"
 )]
 async fn complete_response<A: IngressAdapter>(
     router: Arc<routectl_router::Router>,
@@ -523,10 +526,17 @@ async fn complete_response<A: IngressAdapter>(
     adapter: A,
     envelope: ErrorEnvelopeShape,
     usage: UsageHandle,
+    unread_writes: Arc<UnreadCacheWrites>,
     confirmations: Arc<ConfirmationTracker>,
     draft: UsageRecord,
 ) -> Response {
-    let mut capture = UsageCapture::for_request(draft, usage, adapter.id().to_string(), &mut req);
+    let mut capture = UsageCapture::for_request(
+        draft,
+        usage,
+        adapter.id().to_string(),
+        &mut req,
+        unread_writes,
+    );
     crate::ingress::openai_responses::tools::note_collisions_on_observation(&req);
     // Extract the canonical live session key BEFORE dispatch moves `req`
     // into the router. POST-response calibration recording (below)
@@ -623,12 +633,19 @@ async fn stream_response<A: IngressAdapter + 'static>(
     mut opts: RouterOptions,
     adapter: A,
     usage: UsageHandle,
+    unread_writes: Arc<UnreadCacheWrites>,
     confirmations: Arc<ConfirmationTracker>,
     draft: UsageRecord,
     meter: Option<OpeningMeter>,
     evidence: StreamEvidenceSlot,
 ) -> Response {
-    let capture = UsageCapture::for_request(draft, usage, adapter.id().to_string(), &mut req);
+    let capture = UsageCapture::for_request(
+        draft,
+        usage,
+        adapter.id().to_string(),
+        &mut req,
+        unread_writes,
+    );
     crate::ingress::openai_responses::tools::note_collisions_on_observation(&req);
     // Extract the canonical live session key BEFORE dispatch moves `req`
     // into the router; it rides into the render task for POST-response

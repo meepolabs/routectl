@@ -2182,6 +2182,7 @@ async fn a_render_failure_leaves_no_live_calibration_evidence() {
         },
         ErrorEnvelopeShape::OpenAi,
         rig.handle.clone().expect("rig handle present"),
+        Arc::default(),
         std::sync::Arc::new(crate::server::confirmation_advance::ConfirmationTracker::new()),
         draft,
     )
@@ -2224,6 +2225,7 @@ async fn a_clean_completion_records_live_calibration_evidence() {
         OpenAiIngress,
         ErrorEnvelopeShape::OpenAi,
         rig.handle.clone().expect("rig handle present"),
+        Arc::default(),
         std::sync::Arc::new(crate::server::confirmation_advance::ConfirmationTracker::new()),
         draft,
     )
@@ -2727,6 +2729,7 @@ async fn a_small_request_persists_its_estimate_and_records_one_calibration_sampl
         OpenAiIngress,
         ErrorEnvelopeShape::OpenAi,
         rig.handle.clone().expect("rig handle present"),
+        Arc::default(),
         Arc::new(crate::server::confirmation_advance::ConfirmationTracker::new()),
         draft,
     )

@@ -6989,6 +6989,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/server/cc_pin_drift.rs` -- `CcPinDriftGuard`: warns once per distinct
   ingress-observed Claude Code version differing from the compiled pin.
   `AppState`-owned
+- `src/server/unread_cache_writes.rs` -- `UnreadCacheWrites`: decides when
+  repeated unread prompt-cache writes of one provider and model are due a
+  warning. `AppState`-owned
 - `src/server/ledger_reader.rs` -- shared read-only bridge from the usage
   capability-event ledger to the `routectl-router` replay seam, constructed by
   BOTH the serve warm (`capability_rebuild.rs`) and the offline doctor gather

@@ -578,6 +578,7 @@ async fn serve_inner(
         activation: activation_swap.clone(),
         mitm_seam_nonce: mitm_seam_nonce.clone(),
         cc_pin_drift: crate::server::cc_pin_drift::CcPinDriftGuard::new(),
+        unread_cache_writes: Arc::default(),
         purge_settlements: Arc::clone(&purge_settlements),
         confirmation_advances: Arc::clone(&confirmation_advances),
         context_anchors: Arc::default(),

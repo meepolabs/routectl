@@ -247,6 +247,15 @@ fn outcome_levels(events: &[CapturedEvent]) -> Vec<tracing::Level> {
         .collect()
 }
 
+/// Each outcome line's level and the cache read it states.
+fn outcomes(events: &[CapturedEvent]) -> Vec<(tracing::Level, Option<String>)> {
+    events
+        .iter()
+        .filter(|e| e.message == "cache_auto_outcome")
+        .map(|e| (e.level, e.field("cache_read").map(str::to_owned)))
+        .collect()
+}
+
 fn summary(events: &[CapturedEvent]) -> Vec<&str> {
     events
         .iter()
@@ -258,13 +267,13 @@ fn summary(events: &[CapturedEvent]) -> Vec<&str> {
 #[test]
 fn the_cache_logs_read_the_write_total_of_any_lifetime() {
     // Arrange: an auto-emitted breakpoint that wrote only at a 30m lifetime
-    // and read nothing (the thrash signature), and a zero write as the
-    // control that must stay silent.
+    // and read nothing, and a zero write as the control that must stay
+    // silent.
     let rows: [(&str, &str, Vec<tracing::Level>, &str); 2] = [
         (
             "30m-only write with no read",
             r#"{"input_tokens":2,"output_tokens":7,"cache_creation_input_tokens":640,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_30m_input_tokens":640}}"#,
-            vec![tracing::Level::WARN],
+            vec![tracing::Level::DEBUG],
             "cache=0/642 (0%)",
         ),
         (
@@ -437,13 +446,14 @@ fn finalized(
 }
 
 #[test]
-fn the_cache_outcome_warns_on_a_stated_zero_read_and_is_silent_without_a_report() {
+fn one_cache_outcome_is_debug_with_its_read_and_silent_without_a_report() {
     use routectl_core::cache_decision::CALLER_SUPPLIED;
     use tracing::Level;
     // Arrange: every request writes 300 tokens beside 100 uncached ones.
     // (case, strategy, complete usage or stream opener, closing delta when
     // streamed, recorded read, outcome level, breadcrumb, read on the
-    // finished line).
+    // finished line). An outcome line also states the recorded read, which
+    // is what tells an unread write from a healthy one.
     const MISSING: &str =
         r#"{"input_tokens":100,"output_tokens":7,"cache_creation_input_tokens":300}"#;
     const ZERO: &str = r#"{"input_tokens":100,"output_tokens":7,"cache_creation_input_tokens":300,"cache_read_input_tokens":0}"#;
@@ -465,11 +475,11 @@ fn the_cache_outcome_warns_on_a_stated_zero_read_and_is_silent_without_a_report(
     #[rustfmt::skip]
     let rows: [Row; 11] = [
         ("complete, missing", AUTO_EMITTED, MISSING, None, None, None, NO_READ, "-"),
-        ("complete, zero", AUTO_EMITTED, ZERO, None, Some(0), Some(Level::WARN), NO_READ, "0"),
+        ("complete, zero", AUTO_EMITTED, ZERO, None, Some(0), Some(Level::DEBUG), NO_READ, "0"),
         ("complete, hit", AUTO_EMITTED, HIT, None, Some(600), Some(Level::DEBUG), READ, "600"),
         ("stream, missing", AUTO_EMITTED, MISSING, OUTPUT_ONLY, None, None, NO_READ, "-"),
-        ("stream, zero opener", AUTO_EMITTED, ZERO, OUTPUT_ONLY, Some(0), Some(Level::WARN), NO_READ, "0"),
-        ("stream, restated zero", AUTO_EMITTED, ZERO, Some(ZERO), Some(0), Some(Level::WARN), NO_READ, "0"),
+        ("stream, zero opener", AUTO_EMITTED, ZERO, OUTPUT_ONLY, Some(0), Some(Level::DEBUG), NO_READ, "0"),
+        ("stream, restated zero", AUTO_EMITTED, ZERO, Some(ZERO), Some(0), Some(Level::DEBUG), NO_READ, "0"),
         ("stream, hit", AUTO_EMITTED, HIT, OUTPUT_ONLY, Some(600), Some(Level::DEBUG), READ, "600"),
         ("caller's marker, zero", CALLER_SUPPLIED, ZERO, None, Some(0), None, NO_READ, "0"),
         ("caller's marker, stream zero", CALLER_SUPPLIED, ZERO, OUTPUT_ONLY, Some(0), None, NO_READ, "0"),
@@ -487,15 +497,13 @@ fn the_cache_outcome_warns_on_a_stated_zero_read_and_is_silent_without_a_report(
                     .iter()
                     .find(|e| e.message == "request finished")
                     .and_then(|e| e.field("cache_read"));
-                let got = (
-                    recorded,
-                    outcome_levels(&events),
-                    summary(&events),
-                    finished_read,
-                );
+                let got = (recorded, outcomes(&events), summary(&events), finished_read);
                 let want = (
                     read,
-                    level.into_iter().collect(),
+                    level
+                        .map(|l| (l, read.map(|n| n.to_string())))
+                        .into_iter()
+                        .collect(),
                     vec![breadcrumb],
                     Some(finished),
                 );
@@ -506,4 +514,57 @@ fn the_cache_outcome_warns_on_a_stated_zero_read_and_is_silent_without_a_report(
 
     // Assert
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The outcome levels of requests finalized in turn over one shared count,
+/// each writing 300 tokens under its strategy with the read it states.
+fn outcome_levels_over_one_count(requests: &[(&'static str, u64)]) -> Vec<tracing::Level> {
+    let unread_writes = Arc::<UnreadCacheWrites>::default();
+    let events = capture_events(|| {
+        for (strategy, read) in requests {
+            let (mut capture, _rx) = capture();
+            capture.unread_writes = Arc::clone(&unread_writes);
+            capture.cache_strategy = Some(strategy);
+            capture.record.cache_write_tokens = Some(300);
+            capture.record.cache_read = Some(*read);
+            capture.finalize(Outcome::Ok);
+        }
+    });
+    outcome_levels(&events)
+}
+
+#[test]
+fn reads_between_unread_writes_do_not_hold_back_the_warning() {
+    use tracing::Level;
+    // Arrange: every unread write is followed by a write that was read.
+    let requests = [(AUTO_EMITTED, 0), (AUTO_EMITTED, 600)].repeat(20);
+
+    // Act
+    let levels = outcome_levels_over_one_count(&requests);
+
+    // Assert: forty DEBUG lines, and the warning right after the 20th unread
+    // write's own.
+    let mut want = vec![Level::DEBUG; 41];
+    want[39] = Level::WARN;
+    assert_eq!(levels, want);
+}
+
+#[test]
+fn unread_writes_under_any_other_strategy_are_neither_logged_nor_counted() {
+    use tracing::Level;
+    // Arrange: twenty unread writes under every other decision, then nineteen
+    // of routectl's own, one short of the threshold.
+    let mut requests: Vec<(&str, u64)> = routectl_core::cache_decision::CACHE_DECISION_TOKENS
+        .iter()
+        .filter(|token| **token != AUTO_EMITTED)
+        .flat_map(|token| [(*token, 0); 20])
+        .collect();
+    assert_eq!(requests.len(), 180, "nine other decisions");
+    requests.extend([(AUTO_EMITTED, 0); 19]);
+
+    // Act
+    let levels = outcome_levels_over_one_count(&requests);
+
+    // Assert
+    assert_eq!(levels, [Level::DEBUG; 19]);
 }

@@ -114,6 +114,7 @@ impl Fixture {
             )),
             mitm_seam_nonce: Arc::new(crate::ingress::MitmSeamNonce::generate()),
             cc_pin_drift: crate::server::cc_pin_drift::CcPinDriftGuard::new(),
+            unread_cache_writes: std::sync::Arc::default(),
             purge_settlements: std::sync::Arc::new(
                 crate::server::purge_settlement::SettlementTracker::new().0,
             ),

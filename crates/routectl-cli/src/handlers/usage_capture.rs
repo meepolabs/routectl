@@ -15,6 +15,7 @@
 //! stay in `ingress_handle.rs` and call into this module.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use routectl_core::cache_decision::AUTO_EMITTED;
@@ -30,6 +31,7 @@ use serde_json::Value;
 
 use crate::handlers::opening_diagnostics::OpeningDiagnostics;
 use crate::handlers::request_finished_log::emit_request_finished;
+use crate::server::unread_cache_writes::UnreadCacheWrites;
 
 /// Seed a `UsageRecord` draft from the request shape + identity, before
 /// dispatch. The dispatch / token / outcome / timing columns are stamped
@@ -435,6 +437,7 @@ pub(crate) struct UsageCapture {
     /// the cache-outcome / cache-summary log emitters. Log-only: the ledger
     /// no longer persists it.
     cache_strategy: Option<&'static str>,
+    unread_writes: Arc<UnreadCacheWrites>,
     /// The request's observation slot; the router bumps the clone riding
     /// the request, and `finalize` reads it once into the row.
     observation: RequestObservation,
@@ -468,6 +471,7 @@ impl UsageCapture {
             observed_prompt_total: 0,
             served_forwarded_credential: false,
             cache_strategy: None,
+            unread_writes: Arc::default(),
         }
     }
 
@@ -479,10 +483,13 @@ impl UsageCapture {
         usage: UsageHandle,
         ingress_id: String,
         req: &mut routectl_core::ChatRequest,
+        unread_writes: Arc<UnreadCacheWrites>,
     ) -> Self {
         let observation = RequestObservation::new();
         req.routectl_internal.observation = Some(observation.clone());
-        Self::new(record, usage, ingress_id, observation)
+        let mut capture = Self::new(record, usage, ingress_id, observation);
+        capture.unread_writes = unread_writes;
+        capture
     }
 
     /// Record the first-byte marker (first stream chunk, or the
@@ -1435,46 +1442,39 @@ impl UsageCapture {
         Some(self.observed_prompt_total as u64)
     }
 
-    /// Emit the auto-cache outcome signal for an auto-emitted breakpoint:
-    /// WARN on thrash (created an entry, stated a zero read this request),
-    /// debug on the healthy created-and-read case. No-op for caller-supplied /
-    /// skipped strategies, when nothing was created and when no read was
-    /// reported. Counts only -- never message content / secrets.
-    /// `cache_creation` is the write total the row records, over every
-    /// lifetime and any unknown-lifetime remainder; `cache_read` is the read
-    /// count.
+    /// Emit an auto-emitted breakpoint's outcome at DEBUG, where `cache_read`
+    /// tells an unread write (0) from a healthy one, and one WARN when an
+    /// unread write makes its pair's warning due. No-op when nothing was
+    /// created or no read was reported. Counts only, never content.
     fn emit_cache_outcome(&self) {
-        let strategy = self.cache_strategy;
-        if strategy != Some(AUTO_EMITTED) {
-            return;
-        }
         let cache_creation = self.cache_write_total();
-        if cache_creation == 0 {
-            // Auto-emitted but the upstream reported no creation: not a
-            // thrash, not a confirmed-working cache. Nothing actionable.
-            return;
-        }
         let Some(cache_read) = self.record.cache_read else {
             return;
         };
+        if self.cache_strategy != Some(AUTO_EMITTED) || cache_creation == 0 {
+            return;
+        }
         let provider = self.record.provider.as_deref().unwrap_or("");
         let model = self.record.upstream.as_deref().unwrap_or("");
-        if is_cache_thrash(strategy, cache_creation, Some(cache_read)) {
+        tracing::debug!(
+            provider = %routectl_core::sanitize_for_log(provider),
+            model = %routectl_core::sanitize_for_log(model),
+            strategy = AUTO_EMITTED,
+            cache_creation = cache_creation,
+            cache_read = cache_read,
+            "cache_auto_outcome",
+        );
+        if is_cache_thrash(self.cache_strategy, cache_creation, Some(cache_read))
+            && let Some(run) =
+                (self.unread_writes).record(provider, model, cache_creation, Instant::now())
+        {
             tracing::warn!(
                 provider = %routectl_core::sanitize_for_log(provider),
                 model = %routectl_core::sanitize_for_log(model),
                 strategy = AUTO_EMITTED,
-                cache_creation = cache_creation,
-                cache_read = cache_read,
-                "cache_auto_outcome",
-            );
-        } else {
-            tracing::debug!(
-                provider = %routectl_core::sanitize_for_log(provider),
-                model = %routectl_core::sanitize_for_log(model),
-                strategy = AUTO_EMITTED,
-                cache_creation = cache_creation,
-                cache_read = cache_read,
+                unread_writes = run.writes,
+                unread_tokens = run.tokens,
+                span_secs = run.span.as_secs(),
                 "cache_auto_outcome",
             );
         }
