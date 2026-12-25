@@ -41,6 +41,23 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **A model that refused a setting routectl can remove or change keeps its place.** After a refusal of, for example,
+  `temperature`, an output limit, an effort level or a thinking type, later requests that carry the setting still go
+  to that model first, without the setting or with the value it accepts, instead of moving to the next model in the
+  chain. A refusal of something the request depends on, such as web search, still moves it, and so does a setting
+  routectl will not repair before sending. See "Which learned refusals change the order of a chain" in
+  `docs/CONFIGURATION.md`.
+- **routectl forgets what it learned about a provider entry when the entry gets another address.** Refused features,
+  removed or changed settings, learned limits and purged beta defaults end when `base_url`, or the `region` of its
+  `cloud`, changes, on a config reload and when the config was edited while routectl was stopped. Pointing the
+  entry back starts fresh too. A new credential, or another spelling of the same address, keeps everything. Requests in
+  flight during such a reload teach nothing. The usage database recognizes an address by a digest and never holds
+  the address itself.
+- **Doctor and the Models tab say when a refused setting is adjusted.** For a setting that routectl removes or changes
+  while the model keeps its place, the action is now `adjust`; `route_away` stays where the request still moves to
+  another model. An output limit that will be applied reads "Higher limits are normally lowered to 8,192".
+  `routectl doctor` without a running daemon says what a start would do. Schema versions: doctor 34, health 10,
+  models 2.
 - **A rate limit that a fallback handled is one INFO line in the log.** When a provider answers 429 and a later
   target serves the request, routectl writes one `fallback to next` line with `status=429` for each refused target,
   instead of two or more warnings for each. If the request fails, or the client leaves, every refused attempt is
