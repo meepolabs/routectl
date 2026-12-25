@@ -1613,8 +1613,9 @@ INFO request{method=POST path=/v1/messages request_id=probe-1}: routectl_cli::se
   request refused status=400 latency_ms=0
 ```
 
-It never names the reason: nothing from the body, the headers or the parse
-error is on it. The reason is in the reply. A provider's 4xx or 5xx is on
+It never names the reason, which is in the reply. Nothing from the body or the
+parse error is on it, and from the headers only the `x-request-id` a client
+sent, when it has a form routectl accepts. A provider's 4xx or 5xx is on
 `request finished`, not here. The read-only polling routes (`/health`,
 `/status` and the declared `/status/*` routes) never write either line, and a
 successful request with no usage row, such as `GET /v1/models`, writes none.
