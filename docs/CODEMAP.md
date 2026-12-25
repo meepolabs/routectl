@@ -80,7 +80,9 @@ license.
   finished body went out without
 - `src/request_observation.rs` -- `RequestObservation`, the content-free
   per-request observation slot shared across fallback hops: `ServedIdentity`,
-  `SkipCounts` (`add_skip`), `WalkCounts` (`set_walk_counts`), `snapshot`
+  `SkipCounts` (`add_skip`), `WalkCounts` (`set_walk_counts`), the lost content
+  kinds, `note_odd_event` (an upstream event that contradicted its stream with
+  no loss to show), `snapshot`
 - `src/config_dir.rs` -- the shared routectl config-folder rule: pure
   `config_dir_from` (absolute `XDG_CONFIG_HOME`, else absolute home +
   `.config`, joined with `routectl`; empty or relative counts as unset; on
@@ -865,7 +867,7 @@ license.
   (anthropic-api, openai-responses, bedrock invoke and converse,
   openai-compat, gemini); a
   terminated stream, a consumer drop before the end, and an openai-compat
-  mid-tool-call cut count nothing
+  mid-tool-call cut, with or without `[DONE]`, count nothing
 - `src/carried_excerpt_scrub_tests.rs` -- cross-lane upstream-error excerpt
   rendering regression tests
 - `src/upstream_error.rs` -- `UpstreamErrorRead` (+ `CarriedBody`): the one
@@ -1194,7 +1196,10 @@ license.
   chunk rather than replacing it. The closing delta's cache-write split: a delta
   stating its own write total keeps its non-empty split, else the opener's when
   it sums to at most that total (the uncovered rest stays unknown lifetime),
-  else none; a delta stating no total falls back per lifetime to the opener's. `is_terminal_event` (`message_stop` only) is
+  else none; a delta stating no total falls back per lifetime to the opener's.
+  Text in a `content_block_start` goes out at once; a tool input there
+  (`start_input`) is held until the block's stop and dropped at the first
+  `input_json_delta` with content. `is_terminal_event` (`message_stop` only) is
   the lane's `StreamCompletion` predicate
 - `src/anthropic_api/sse_carriage.rs` -- on a capturing stream, carries
   unmodeled `message_start` (incl. its `usage`) / `message_delta.delta` /
@@ -1274,7 +1279,9 @@ license.
   key in a `StaticToken`, `new_with_auth` takes any source); owns
   `ThinkTagAccumulator` for cross-chunk `<think>` state (`take_think_flush`
   emits held bytes before `[DONE]`, EOF, a transport error or an unusable
-  event); stream tail via `classify_stream_tail` and `missing_terminal`;
+  event); stream tail via `classify_stream_tail` and `missing_terminal`, and
+  `ChoiceTail::has_cut_call`, which ends `[DONE]` in an error while an
+  unfinished choice holds call arguments that are not whole JSON;
   the 2xx inline-error check (`detect_inline_error_2xx`) reuses the
   success body's parse through `UpstreamBody::from_parse` instead of
   parsing again; `map_openai_compat_upstream_error` builds the client
@@ -1627,14 +1634,16 @@ license.
   `translate_for_request` runs the codex-lane
   `EmptyOptionalFilter` against the request's tools; a `failed` /
   `cancelled` status is an error built by `upstream_error_from_failed`
-  (shared with `mod.rs` and `sse.rs`): the envelope's `error.type` /
+  (shared with `mod.rs` and `sse.rs`; `upstream_error_from_object` takes the
+  bare error object): the envelope's `error.type` /
   `error.code` ride as status 0, except a context-window refusal (code
   `context_length_exceeded`, or no code and Bedrock Mantle's context-window
   wording) rebuilt as a 400 with that code so it classifies `ContextWindow`
 - `src/openai_responses/failed_event_tests.rs` -- `#[path]` sidecar of
   `mod.rs`: a `response.failed` / `response.cancelled` event becomes an
   upstream error on the stream state machine, the draining `complete()` and
-  `stream()`; the context-window case is the 400, every other stays status 0
+  `stream()`; the context-window case is the 400, every other stays status 0.
+  A bare `error` event with a code ends the same way
 - `src/openai_responses/whole_reply_tests.rs` -- `complete()` keeps the text and
   the call order on every auth lane, whether the terminal body or only the item
   done events carry the items
@@ -1655,10 +1664,17 @@ license.
   `OpaqueSseEvent::OutputItem` chunk (`Passthrough` block), and the codex
   lane holds back a filterable call for the `EmptyOptionalFilter`;
   `call_chunks` names each open lower call to a Chat client before a later
-  call's first chunk.
+  call's first chunk. `HeldErrorEvent` keeps a coded `error` event until the
+  stream ends and is its error only when no terminal event came.
+  `report_stream_end`, which every ending of the upstream's stream passes,
+  compares the finished items with the opened ones (`ItemTally`); that, an
+  unplaced text delta and a done event naming another call each log one WARN
+  per reply (`warn_once`).
   `is_terminal_event`
   (completed / incomplete / failed / cancelled) is the lane's
   `StreamCompletion` predicate for both `complete()` and `stream()`
+- `src/openai_responses/sse_odd_stream_tests.rs` -- which streams log such a
+  WARN and note its kind once, at every ending, and which stay silent
 - `src/openai_responses/sse_carriage.rs` -- on a capturing stream
   (`captures_stream_unknowns`), carries an unmodeled stream event whole
   (`OpaqueSseEvent::UnknownEvent`)
@@ -3218,9 +3234,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   repaired, nothing is read, claimed or settled), in this order: an admitted kind
   (`anthropic-api`, `bedrock`, `openai-compat`, `openai-responses`; the
   per-lane row view is `FieldRepairTable::for_lane`) -> NOT a forwarded-credential
-  target -> `field_repair::attributable_field_lane` (entry present, admitted
-  kind, a `ProviderEntry::classifiable_egress_base_url`, NOT
-  `field_verdict::loopback_target_suppresses_minting` over it), yielding
+  target -> `repairable_field_lane` (entry present, admitted kind, a
+  `ProviderEntry::classifiable_egress_base_url`; `attributable_field_lane`, the
+  read of every stage that uses a verdict, is this and NOT
+  `field_verdict::loopback_target_suppresses_minting`), yielding
   `AttributableLane { provider_kind, egress, base_url }` -> the entry's
   kind and egress agree with the target's (`AttributableLane::matches_target`)
   -> then, PER PRESENT ROW, settlement
@@ -3229,15 +3246,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   Every present row is admitted rather than only the first, because the
   REJECTION decides which row is repaired and the upstream can name any carried
   field: an admission holding one row would leave a rejection naming a later row
-  unrepairable on that lane forever. Suppression sits
-  ABOVE the settlement-mode branch deliberately: the guard's own admission also
-  refuses a local target, but only a SETTLING walk reaches that admission, so
-  checking it there alone let a result-only walk mutate the body, spend the
-  shared allowance, and re-dispatch a target this stage cannot attribute a
-  rejection to. The forwarded exclusion is its own refusal for the same class of
-  reason: that target authenticates with the CLIENT's bearer, so one client's
+  unrepairable on that lane forever. A LOCAL target is planned `NonSettling`
+  before any admission is asked for: its rejection is repaired for the request
+  at hand, and the plan (`on_local_target`) reads no verdict, claims no slot and
+  learns nothing. The forwarded exclusion is a refusal to repair at all:
+  that target authenticates with the CLIENT's bearer, so one client's
   rejection must not mint a permanent verdict steering every other client
-  through the same entry. Suppression stays keyed on loopback `base_url` ONLY --
+  through the same entry. Local stays keyed on loopback `base_url` ONLY --
   deliberately not widened to private / link-local ranges, since an arbitrary
   private address can be a real upstream; pre-dispatch admission is what keeps BOTH
   settlements reachable, since a request whose field is accepted clears a
@@ -3301,7 +3316,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (a ranked effort row the admission did not carry is admitted on demand and
   claimed for its own key), `commit_pending` (each pending step on the effort
   field commits the level the last of them wrote), `moved_on_by`,
-  `settle_success`; `rerepairs_same_field` (the ranked effort rows)
+  `settle_success`; `rerepairs_same_field` (the ranked effort rows);
+  `repaired_local_target` (a repair was applied on a local target)
 - `src/router/field_repair_step_edit.rs` -- `FieldEdit` (`for_rejection`
   resolves a row's transform against the rejection that named it, `apply_to`,
   `declared_kind`) and `RepairStep`'s settlement half: `repair_action` (the
@@ -3728,7 +3744,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   failed attempt auth recovery did not retry. `admit_carries` takes the caller's
   `FieldSettlementMode`. On the `CountTokens` surface (derived once in `new`)
   `observe_generic` never mints: it only feeds
-  `observe_unlocalized_field_rejection` (or the transcript counter).
+  `observe_unlocalized_field_rejection` (or the transcript counter). After a
+  repair on a local target (`repaired_locally`) nothing the request ends in
+  teaches: `on_success` releases the held re-probes and returns no scope, and
+  `observe_generic` only counts a named capability.
   Arbitration precedence is pinned in
   `src/router/learn_engine_tests.rs`, the count-surface inputs against a
   complete control in its child module
@@ -3744,7 +3763,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   row, an outright carried success clears it; on the
   `CountTokens` surface the plan is dropped (slots released, nothing
   committed or cleared) and the degradation reports `repair_succeeded`
-  without `learned`. Field: a repaired success commits, an unrepaired one
+  without `learned`, as after a repair on a local target. Field: a repaired success commits, an unrepaired one
   clears (plus `settle_field_moved_on`); after either, and after a moved-on
   settlement that proves a pending effort step was read past, the effort
   level the accepted body carried clears its own verdict
@@ -4350,7 +4369,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   sets no base URL and egresses to the Mantle endpoint its region derives; its
   fixture rebuilds the entry on the `cloud` carrier and runs production
   validation so the entry is one an operator could write, then pins the base
-  as non-loopback so the row cannot collapse into the loopback row.
+  as non-loopback so the row cannot collapse into the loopback row. The
+  loopback row alone is still repaired, with nothing claimed.
   `the_mantle_sub_lane_is_attributable_and_reads_its_own_allowlist` pins that
   lane's attributed base and its view (`max_tokens` alone, not the direct
   sibling's re-check row), and
@@ -4413,7 +4433,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   counters and their class gate
 - `src/router/field_repair_sibling_tests.rs` -- child module of
   `field_repair`: a settling request whose field identity a sibling holds
-  repairs its own attempt but commits nothing
+  repairs its own attempt but commits nothing; on a loopback target every
+  sibling is repaired and none commits
+- `src/router/field_repair_local_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a local target is repaired again on each
+  request, and a walk that cannot settle holds no re-probe
+- `src/router/field_repair_local_forget_tests.rs` -- `include!`d fragment of
+  `field_repair_local_tests.rs`: a request repaired on a local target teaches no
+  learner however it ends, while the breaker and a remote target behind it
+  behave as usual
 - `src/router/field_repair_responses_param_tests.rs` -- `include!`d fragment
   of `field_repair_tests.rs`: parameter refusals on openai-responses (a
   `temperature` refusal names no row; a refusal naming an operator payload
@@ -7552,6 +7580,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/reply_lane_content_e2e_tests.rs` -- the reply shapes only some
   upstream dialects have, as clients receive them: several signed thinking
   blocks, stop sequences, interleaved items, incomplete and in-band error endings
+- `src/handlers/cut_tool_call_e2e_tests.rs` -- what each client and the usage
+  row hold when a Chat upstream ends inside a tool call, with and without
+  `[DONE]`
+- `src/handlers/reply_block_start_e2e_tests.rs` -- text and tool input inside a
+  Messages upstream's `content_block_start` reach every client once
+- `src/handlers/stream_choices_e2e_tests.rs` -- which choice of a stream of
+  several each client is shown, its usage row and the fallback
+- `src/handlers/stream_error_event_e2e_tests.rs` -- a bare `error` event of a
+  Responses upstream against `response.failed` with the same error: client
+  bytes, routing and ledger row
 - `src/handlers/reply_block_order_e2e_tests.rs` -- the order of the content
   blocks a Messages client gets, whole and streamed, and the next upstream's
   body when that reply comes back as history
@@ -7716,7 +7754,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   trace-summary line. Owns the outcome-mapping helpers
   (`outcome_for_dispatch_err`, `error_class_of`; a `LocallyUnavailable` is
   class `locally_unavailable`) and copies the observation's six skip counts
-  and five walk counts onto the row, plus the cache-write total and
+  and five walk counts onto the row, with the lost and odd kinds under
+  `extra.translation_kinds` (`stamp_translation_kinds`), plus the cache-write total and
   per-lifetime split as one pair from one usage object (the effective total --
   stated, else the split's sum -- is also what input subtracts); `mark_body_delivered` stamps the 200; also the auto-cache outcome
   signal (`is_cache_thrash` + `emit_cache_outcome`: `cache_auto_outcome` at
@@ -9056,8 +9095,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/ingress/shown_choice.rs` -- `only_shown_choice`: wraps the upstream
   chunk stream in `drive_stream` for a dialect whose reply holds one answer
   (`IngressAdapter::holds_one_answer`): choice 0 once it has content, else
-  the lowest index with content once choice 0 finishes empty or the stream
-  ends. `has_content` mirrors the router's `is_content_bearing`
+  the lowest index with content when choice 0 finishes empty or the stream
+  ends, else the first to send some after that. `has_content` mirrors the
+  router's `is_content_bearing`. Tests: `shown_choice_tests.rs`
 - `src/ingress/shown_opening.rs` -- `ShownOpening`: an in-flight attempt's
   first-event `OpeningUsage` read from a router `AttemptOpening` slot
   (`snapshot`), carried on `StreamRequestContext::early_opening` for the
@@ -9159,7 +9199,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `StreamRequestContext`; `emit_message_start` renders the opening chunk's
   `upstream_meta.opening_usage` field for field (input plus disjoint cache
   fields and TTL breakdown) when present, else the seeded opening count
-  (`output_tokens` stays 0); `declare_sent_start_edits` declares an
+  (`output_tokens` stays 0); usage reported before the finish is held
+  (`hold_usage`) for the closing `message_delta`; `declare_sent_start_edits` declares an
   early-frame shown opening only when its attempt did not serve
 - `src/ingress/openai_responses/mod.rs` -- `ResponsesIngress` impl (`POST
   /v1/responses`, OpenAI Responses dialect / Codex client) + streaming state
@@ -10560,7 +10601,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   that ledger does not resurrect the negative), and
   `preflight_daemon_chain_tests.rs` (two refused fields in one client request
   over a real anthropic-api egress: both repairs converge and both verdicts
-  land on the ledger; a loopback base URL repairs nothing; a refused verdict
+  land on the ledger; a loopback base URL is repaired on every request and
+  learns nothing, also across a restart, in its nested fragment
+  `preflight_daemon_local_evidence_tests.rs`; a refused verdict
   write still serves, is reported on `capability_writes`, and lands no row),
   and `preflight_daemon_effort_tests.rs` (an adaptive turn's `xhigh` refused
   with the committed `Supported levels` capture over a real anthropic-api
@@ -10570,7 +10613,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `preflight_daemon_one_call_tests.rs` (a refused `parallel_tool_calls` on a
   direct Chat egress, for a Messages, a Responses and a Chat client: retried
   once without it, learned, left out next time, retested after a restart; the
-  chain order, `payload_extras`, and the Responses and Mantle lanes),
+  chain order, `payload_extras`, and the Responses and Mantle lanes; a local
+  server, retried once per request and unknown after a restart, in its nested
+  fragment `preflight_daemon_local_server_tests.rs`),
   `preflight_daemon_thinking_adaptive_tests.rs` (a `thinking.type.adaptive`
   turn refused on a Bedrock Converse model behind an inference profile is
   retried as `enabled` and learned; a Claude model's accepted turn is
