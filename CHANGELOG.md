@@ -368,8 +368,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
   streams, routectl dropped content that the provider put into `content_block_start`. The text is now sent first.
   The tool input is used when no input follows in the block's deltas.
 - **One answer instead of a mix.** When a provider streams several choices, Messages and Responses clients, whose
-  formats hold one answer, got them mixed together. They now get choice 0, or the lowest choice with content when
-  choice 0 has none. In that case the text can arrive in one piece at the end. Chat clients still get every choice.
+  formats hold one answer, got them mixed together. They now get choice 0. When choice 0 has no content, they get
+  another choice: the lowest one that has content by the time choice 0 or the stream ends, or else the first to send
+  any after that. In that case the text can arrive in one piece at the end. Chat clients still get every choice.
 - **A Responses provider's `error` event keeps its code.** When a stream ended after such an event, the client read a
   generic error. Chat and Responses clients now get the provider's code, and routing treats the error as it treats
   `response.failed`. An exceeded context window moves on to another model; when no model can take the request, or

@@ -4,6 +4,7 @@
 //! Choice 0 is shown as soon as it has content. Content of a later choice is
 //! held until choice 0 finishes without any, or the stream ends: then the
 //! lowest index with content is shown, in its own order and live from there.
+//! If none has content when choice 0 finishes, the first to send any is shown.
 //! What is held is the content of the undecided choices, bounded only by what
 //! the upstream sends.
 

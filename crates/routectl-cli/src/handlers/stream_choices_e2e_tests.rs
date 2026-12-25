@@ -289,8 +289,9 @@ fn rows() -> Vec<Row> {
 }
 
 /// A Messages or Responses client is shown one choice of the reply: choice 0
-/// when it has content, else the lowest index that has. Its finish reason is
-/// the one the client and the usage row get, beside the usage as sent.
+/// when it has content, else the lowest index that has some when choice 0 or
+/// the stream ends, else the first to send any after that. Its finish reason
+/// is the one the client and the usage row get, beside the usage as sent.
 #[tokio::test]
 async fn a_one_answer_client_is_shown_one_choice_of_a_stream() {
     for client in ONE_ANSWER {
