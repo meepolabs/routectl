@@ -582,10 +582,12 @@ value:
 A repair on a server on this machine (a loopback `base_url`) reads the same
 except that `learned` is always `false`, whatever the `action`: the refusal
 is not learned, and the next request is repaired again. Nor does such a
-request, once repaired, teach any other capability or settle a re-probe,
-however it ends. Its usage row, token counts and effect on the breaker are
-those of any request. A request that needed no repair can still teach, for
-example when the server refuses a capability by name.
+request, once repaired, teach any other capability, however it ends. A
+re-probe it held is let go: the DEBUG line `probe_settlement` shows
+`outcome=other_error`, and the learned entry stays as it was. Its usage row,
+token counts and effect on the breaker are those of any request. A request
+that needed no repair can still teach, for example when the server refuses a
+capability by name.
 
 The three effort fields are rank tokens, never text read out of the
 rejection. A repair that is neither an effort rewrite nor a member repair

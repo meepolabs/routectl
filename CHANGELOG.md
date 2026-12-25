@@ -12,6 +12,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Added
 
+- **The usage database records which kinds of content a request lost, not only how many.** A row whose
+  `translation_drops` is above 0 now names them in its `extra` JSON under `translation_kinds.dropped`, as
+  routectl's own fixed names and never as content. Older rows are unchanged. `docs/LOGGING.md` has the shape
+  and an example query. For Rust users, `ObservationSnapshot` gains `translation_drop_kinds` and `odd_event_kinds`.
+- **A warning when a Responses provider streams something routectl cannot place.** A tool call or text that arrives only
+  at the end of a stream, text that belongs to no open message, and a finished call that names a different call
+  each log one warning per reply and are named on the usage row. Replies are unchanged. See "Responses stream
+  events that fit no open item" in `docs/LOGGING.md`.
 - **`/status/query` splits its estimated cost by the credential each request was served with.** Every group, the
   totals and every series bucket carry `credential_sources`: per source (`managed_login`,
   `configured_credential`, `client_provided` or `unknown`) the `requests` and the `estimated_cost_usd`, which
@@ -33,6 +41,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **A model server on this machine gets refused fields repaired too.** When a provider at a loopback address such as
+  `127.0.0.1` or `localhost` refuses a request field, routectl now retries once within the request, without the
+  field or with a value the server accepts, as it does for remote providers. The refusal is not remembered, so
+  every request that carries the field costs one extra call while the server refuses it.
+- **Messages streams send token usage together with the stop reason.** Some Chat providers report usage before the
+  finish reason. A Messages client got it early, and the closing `message_delta` had none. It now arrives on the
+  `message_delta` that carries the stop reason, so a client that shows usage while the reply runs sees it only
+  at the end.
 - **A refused effort level is remembered when the request leaves thinking out.** When a Claude model answers that
   it does not support the effort level sent, routectl already retried at a level the model takes. For a request
   with no `thinking` it now also remembers the answer for that provider entry and model, so later requests go
@@ -43,8 +59,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
   that provider entry and model, and leaves the field out from then on, for Messages, Responses and Chat clients. The
   model may then make several calls in one reply, so leaving the field out is logged and counted for each provider
   and model it happens on, also when a Chat client's own `false` is dropped, which was reported as no loss before.
-  This covers `openai-chat` providers with a `base_url` that is not a loopback address, and the refusal wordings
-  listed in `docs/PROVIDER-QUIRKS.md` under "One tool call at a time". Chain order does not change. To notice a
+  This covers `openai-chat` providers and the refusal wordings listed in `docs/PROVIDER-QUIRKS.md` under "One tool
+  call at a time". A model server on this machine gets the retry, but its refusal is not remembered. Chain order does
+  not change. To notice a
   provider that starts accepting the setting, routectl sends it again on the first non-streaming request after a
   restart that carries the setting, on about one in 100 after that, and once the memory has expired; if it is still
   refused, that request costs one extra upstream call. New counter: `rc_field_preflight_lossy_drops_total`.
@@ -343,6 +360,23 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A tool call cut off before `[DONE]` is no longer a normal finish.** When an OpenAI-compatible provider sent
+  `[DONE]` in the middle of a tool call, with no finish reason, a client could take the partial arguments as
+  complete. The stream now ends with an error, as it already did without `[DONE]`. The same applies when several
+  calls arrive without an `index` and their arguments run together. Complete calls are unchanged.
+- **Text and tool input in a block's opening event are no longer lost.** On `anthropic-api` and Bedrock Invoke
+  streams, routectl dropped content that the provider put into `content_block_start`. The text is now sent first.
+  The tool input is used when no input follows in the block's deltas.
+- **One answer instead of a mix.** When a provider streams several choices, Messages and Responses clients, whose
+  formats hold one answer, got them mixed together. They now get choice 0, or the lowest choice with content when
+  choice 0 has none. In that case the text can arrive in one piece at the end. Chat clients still get every choice.
+- **A Responses provider's `error` event keeps its code.** When a stream ended after such an event, the client read a
+  generic error. Chat and Responses clients now get the provider's code, and routing treats the error as it treats
+  `response.failed`. An exceeded context window moves on to another model; when no model can take the request, or
+  part of the reply was already sent, the client reads the provider's message, with HTTP 400 instead of 502 when
+  nothing was sent. A usage limit with a reset time rests the account until then.
+- **Long Responses streams with alternating items use less memory.** routectl kept an item's id again each time the
+  item continued after another one. It now keeps it once. What clients receive is unchanged.
 - **A restart keeps the result of a capability recheck.** When a learned restriction expires, one request tests it
   again. If the provider refused again, routectl waits longer before the next test, but a restart used to forget
   that and test too early. If the test passed and the reply also proved the feature works, a restart used to
