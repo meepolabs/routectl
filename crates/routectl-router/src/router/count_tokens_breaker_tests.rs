@@ -344,8 +344,8 @@ async fn health_5xx_still_debits_breaker() {
 async fn walk_reruns_gate_on_next_seat_and_respects_open_breaker() {
     // Guardrail: the capability walk must re-run the gate on each new
     // seat. If the next capable seat's breaker is open, the walk must
-    // NOT bypass it -- the gate blocks the dispatch and the
-    // circuit-open error surfaces (the seat is never called).
+    // NOT bypass it -- the gate blocks the dispatch (the seat is never
+    // called) and the count returns the dialed seat's 501.
     let (router, counters) = build_router(vec![
         Leg {
             nickname: "anthropic-first",
@@ -373,14 +373,8 @@ async fn walk_reruns_gate_on_next_seat_and_respects_open_breaker() {
     let err = router.count_tokens(count_req()).await.unwrap_err();
 
     assert!(
-        matches!(
-            err,
-            Error::LocallyUnavailable {
-                reason: routectl_core::EligibilityReason::BreakerOpen,
-                retry_after: Some(_),
-            }
-        ),
-        "the walk must re-gate the second seat and surface its breaker_open refusal; got {err:?}",
+        matches!(err, Error::Upstream { status: 501, .. }),
+        "the breaker refusal must not replace the dialed seat's 501; got {err:?}",
     );
     assert_eq!(
         counters[0].load(Ordering::SeqCst),

@@ -123,7 +123,8 @@ pub(super) enum ErrorDisposition {
     /// Learner repair, then the failure decision: the common path.
     Common,
     /// The target cannot serve this surface after all: free its probe slot
-    /// without a breaker debit, record no last error, and walk on.
+    /// without a breaker debit, keep its answer only against a refusal that
+    /// follows ([`ChainError::note_incapable`]), and walk on.
     WalkWithoutDebit,
 }
 
@@ -508,7 +509,7 @@ impl Router {
                 StripDecision::Proceed => {}
                 StripDecision::RouteAway(err) => {
                     self.count_refusal_error(&refusal_origin, target, &err);
-                    if A::SURFACE.holds_recovered_errors() {
+                    if A::SURFACE.records_strip_refusals() {
                         log_refused_walk_on(target, has_next(walk), &mut chain_err, err);
                     }
                     if opts.disable_fallbacks {
@@ -616,7 +617,7 @@ impl Router {
                             && gate_kind != CREDENTIAL_UNUSABLE_GATE_KIND
                             && !A::SURFACE.gate_refusal_walks()
                         {
-                            return Err(gate_err);
+                            return Err(chain_err.end_on_gate_refusal(gate_err));
                         }
                         // A local refusal never displaces an earlier entry's
                         // genuine upstream failure, or the client would see
@@ -850,14 +851,13 @@ impl Router {
                             // re-gate. If the re-gate then refuses
                             // (CircuitOpen / RPM), the refusal cannot displace
                             // it, so the client sees the true 401.
-                            if A::SURFACE.holds_recovered_errors() {
-                                chain_err.hold_recovered(e, &cf.class);
-                            }
+                            chain_err.hold_recovered(e, &cf.class);
                             continue;
                         }
                         learning.settle_failure();
                         if adapter.disposition(target, &e) == ErrorDisposition::WalkWithoutDebit {
                             probe_guard.release();
+                            chain_err.note_incapable(e, &cf.class);
                             if opts.disable_fallbacks {
                                 break 'chain;
                             }
@@ -904,9 +904,7 @@ impl Router {
                             // the repaired attempt: if the re-gate refuses
                             // (CircuitOpen / RPM), the refusal cannot displace
                             // the real upstream rejection.
-                            if A::SURFACE.holds_recovered_errors() {
-                                chain_err.hold_recovered(last_err_body_free.unwrap_or(e), verdict);
-                            }
+                            chain_err.hold_recovered(last_err_body_free.unwrap_or(e), verdict);
                             continue;
                         }
 

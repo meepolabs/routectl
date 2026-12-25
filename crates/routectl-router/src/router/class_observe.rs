@@ -82,10 +82,10 @@ impl DispatchSurface {
         }
     }
 
-    /// Whether an error the walk recovered from or routed past (an auth
-    /// refresh, a learner repair, a strip route-away) is held as the walk's
-    /// last error. A count's exhaustion names why no seat counted instead.
-    pub(super) const fn holds_recovered_errors(self) -> bool {
+    /// Whether the refusal of a target whose strip was rolled back is recorded
+    /// as one of the walk's errors. A count's exhaustion names why no seat
+    /// counted instead.
+    pub(super) const fn records_strip_refusals(self) -> bool {
         match self {
             Self::Complete | Self::Stream => true,
             Self::CountTokens => false,

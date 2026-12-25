@@ -168,11 +168,10 @@ impl SurfaceAdapter for CountAdapter {
     }
 
     fn exhausted(&self, exhaustion: Exhaustion<'_>) -> Error {
-        // The walk holds only a timed-out attempt's error or a parked or
-        // unusable seat's refusal (a timeout is kept over either refusal,
-        // either way round), and any of them outranks both 501 shapes below.
-        if let Some(parked) = exhaustion.chosen {
-            return parked;
+        // A dialed seat's error or a parked or unusable seat's refusal
+        // outranks both 501 shapes below.
+        if let Some(chosen) = exhaustion.chosen {
+            return chosen;
         }
         // Two distinct terminal shapes, both mapping to a 501 at the
         // handler: no capable seat existed at all, versus capable seats
@@ -358,12 +357,12 @@ impl Router {
     /// shared with the two messages walks, so total upstream calls never exceed
     /// `2 * chain.len() + REPAIRS_PER_REQUEST` -- the repair term is added
     /// once for the whole walk, not once per seat. When no capable seat
-    /// serves a count, the last timed-out attempt's error is returned, else a
-    /// parked seat's refusal; failing both (none capable, or every capable
-    /// seat returned a capability error), this returns
-    /// `Error::NotImplemented` naming the alias -- the handler maps that to
-    /// a stable 501, and the last upstream's raw 501 body is never leaked
-    /// to the client.
+    /// serves a count, the error of a dialed seat is returned (a timeout, a
+    /// 401 or 400 the walk recovered from whose second attempt was refused
+    /// before dialing, or a wire 501 a refusal followed), else the refusal;
+    /// failing both (none capable, or every capable seat returned a
+    /// capability error), this returns `Error::NotImplemented` naming the
+    /// alias -- the handler maps that to a stable 501.
     ///
     /// count_tokens calls consume the same RPM bucket and honor the same
     /// circuit breaker as messages calls: the gate runs on EACH seat

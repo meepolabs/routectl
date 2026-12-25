@@ -8,7 +8,8 @@
 //! 2. `BadRequest`, `ContentPolicy`
 //! 3. every other class (`FeatureUnsupported`, `Auth`, `RateLimited`,
 //!    `Overloaded`, `ServerError`, `NetworkError`, `Timeout`, `Unknown`)
-//! 4. an upstream's refusal of the target's model for the account that asked
+//! 4. an upstream's refusal of the target's model for the account that asked,
+//!    or its answer that it cannot count tokens
 //! 5. a refusal raised before dialing a target, whatever its class
 //!
 //! A higher tier wins; on an equal tier the later error wins, so a walk whose
@@ -39,7 +40,8 @@ const CONTEXT_WINDOW_TIER: u8 = 4;
 const REQUEST_FAULT_TIER: u8 = 3;
 /// Tier of every failure that depends on the target that answered it.
 const TARGET_TIER: u8 = 2;
-/// Tier of a model refused for the one account that asked.
+/// Tier of a model refused for the one account that asked, and of a target
+/// that cannot count tokens: neither says anything about another target.
 const ACCOUNT_REFUSAL_TIER: u8 = 1;
 /// Tier of a refusal raised before its target was dialed.
 const REFUSAL_TIER: u8 = 0;
@@ -135,6 +137,10 @@ pub(super) struct ChainError {
     pending: Option<Ranked>,
     /// The name of the last refusal recorded.
     last_refusal: Option<&'static str>,
+    /// The last 501 a token count walked past. It is ranked only once a
+    /// refusal follows it: a count that ends on such answers alone reports
+    /// that no target can count.
+    incapable: Option<Ranked>,
     /// The local gate refusals, folded into one.
     gate_refusal: Option<Error>,
     /// Whether `gate_refusal` holds the refusal of a login that was dialed.
@@ -172,6 +178,7 @@ impl ChainError {
     /// Record a refusal raised before dialing a target, unclassified, and say
     /// what the walk would return now.
     pub(super) fn record_local(&mut self, err: Error) -> Returned {
+        self.rank_incapable();
         let class = classify(&err, None).class;
         let returned = self.returned_after(&err, &class);
         self.record(err, &class);
@@ -183,9 +190,40 @@ impl ChainError {
         self.pending = Some(Ranked::classified(err, verdict.into()));
     }
 
+    /// Note that a token count's target answered `err`, that it cannot count.
+    /// Only a dialed target's answer supersedes the error held across its
+    /// re-dispatch.
+    pub(super) fn note_incapable(&mut self, err: Error, class: &FailureClass) {
+        if matches!(err, Error::Upstream { .. }) {
+            self.pending = None;
+            self.incapable = Some(Ranked {
+                err,
+                tier: ACCOUNT_REFUSAL_TIER,
+                class: class_label(class),
+            });
+        }
+    }
+
+    fn rank_incapable(&mut self) {
+        if let Some(incapable) = self.incapable.take() {
+            self.rank_in(incapable);
+        }
+    }
+
     /// Fold a local gate refusal. It never displaces a recorded error.
     pub(super) fn merge_refusal(&mut self, refusal: Error) {
+        self.rank_incapable();
         merge_gate_refusal(&mut self.gate_refusal, refusal);
+    }
+
+    /// The error of a walk a local gate `refusal` ends: a dialed target's, if
+    /// any, else `refusal` itself, whatever other refusals were folded.
+    pub(super) fn end_on_gate_refusal(mut self, refusal: Error) -> Error {
+        if !self.dialed_login {
+            self.gate_refusal = None;
+        }
+        self.merge_refusal(refusal);
+        self.into_error().expect("the refusal was just folded")
     }
 
     /// Fold the refusal of a login that was dialed and can no longer be
@@ -288,3 +326,7 @@ mod exit_tests;
 #[cfg(test)]
 #[path = "chain_error_login_tests.rs"]
 mod login_tests;
+
+#[cfg(test)]
+#[path = "chain_error_count_tests.rs"]
+mod count_tests;

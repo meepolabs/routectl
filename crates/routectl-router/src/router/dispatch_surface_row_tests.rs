@@ -74,9 +74,9 @@ fn only_the_message_surfaces_shape_an_attempt_as_a_message() {
 }
 
 #[test]
-fn only_the_message_surfaces_hold_a_recovered_error_as_the_last_error() {
+fn only_the_message_surfaces_record_the_refusal_of_a_rolled_back_strip() {
     assert_eq!(
-        row(DispatchSurface::holds_recovered_errors),
+        row(DispatchSurface::records_strip_refusals),
         [
             ("complete", true),
             ("stream", true),

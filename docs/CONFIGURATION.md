@@ -2291,8 +2291,8 @@ If a target was dialed and failed, its own error is returned instead. An
 upstream 429 is passed through with the upstream's status and error type,
 and its `Retry-After` rounded up to whole seconds and capped at 3600 s. A
 token count stops at the first target whose breaker or RPM gate refuses it
-rather than trying the next one; it still answers 503 with that target's
-token.
+rather than trying the next one. It answers 503 with that target's token,
+or with the error of a target it dialed before the refusal.
 
 ## Retry and fallback defaults
 
@@ -2433,15 +2433,16 @@ the request for its wire (a part that egress cannot represent, a schema
 past its limits). When every target refused, the last refusal is
 returned. A refusal that ends the request still ends it: no later
 target is dialed, and an earlier dialed error is what the client gets.
-A token count still returns the refusal after a 501 from a dialed
-target, and after an error it recovered from on the same target (a 401
-refresh, a repair resend) when the second attempt is refused before
-dialing.
+On a token count a 501, which says only that its target cannot count,
+ranks like the account's model refusal above. It is returned in place of
+a refusal that follows it, a local gate refusal included; a count that met
+nothing but such answers gets routectl's own 501.
 
 A local gate refusal (a breaker, rate limit or parked credential that
 kept a target from being dialed) is returned only when the walk
-recorded no other error. The exception is a token count, which a
-breaker or rate-limit refusal ends with that refusal.
+recorded no other error. A breaker or rate-limit refusal ends a token
+count, which then returns an earlier dialed error if there was one, else
+that refusal.
 
 A managed login that was dialed, answered 401 and had its refresh token
 refused is returned as `credential_unusable`, except on an availability
@@ -2452,8 +2453,7 @@ dialed target wins over it.
 
 An error held across a same-target recovery (a 401 refresh, a repair
 resend) is replaced by the second attempt's error when that attempt was
-dialed, and kept when it was refused before dialing. A token count holds
-no such error.
+dialed, and kept when it was refused before dialing.
 
 Every attempt is still logged; see the exhausted-chain WARN in
 [LOGGING.md](LOGGING.md).

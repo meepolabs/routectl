@@ -5,8 +5,8 @@
 //! failure's exclusion hides a later target.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use super::super::scripted_provider_test_support::ok_response;
 use super::super::{Router, RouterOptions};
-use crate::config::{AliasValue, Auth, Config, ProviderEntry};
+use crate::config::{AliasValue, Auth, Config, ProviderEntry, ProviderRuntimePolicy};
 use crate::learned_capability::{EntryVerdict, ExportedEntry};
 use crate::resolved::ResolvedModel;
 use crate::runtime_state::{CREDENTIAL_PARK_BACKSTOP, UnusableCause};
@@ -45,6 +45,8 @@ pub(super) const MESSAGE_SURFACES: [Surface; 2] = [Surface::Complete, Surface::S
 #[derive(Clone, Copy)]
 pub(super) enum Step {
     Fails(fn() -> Error),
+    /// Fails, and the target is blocked as the entry says before a second attempt.
+    FailsAndBlocks(fn() -> Error, Entry),
     Hangs,
     Serves,
 }
@@ -60,6 +62,10 @@ pub(super) enum Entry {
     UnusableLogin,
     /// Its login was parked before the request.
     ParkedLogin,
+    /// Its breaker was open before the request.
+    OpenBreaker,
+    /// Admits this many requests a minute.
+    Rpm(u32),
     /// Has no provider.
     Providerless,
     /// Needs the client's own credential, which no request here carries.
@@ -97,11 +103,11 @@ pub(super) const fn refused_by_router(entry: Entry) -> Leg {
 
 pub(super) const OUTAGE: Leg = dialed(&[Step::Fails(unavailable)]);
 pub(super) const TIMES_OUT: Leg = dialed(&[Step::Hangs]);
-const SERVES: Leg = dialed(&[Step::Serves]);
+pub(super) const SERVES: Leg = dialed(&[Step::Serves]);
 /// Refuses the request while building it for its wire.
 pub(super) const UNREPRESENTABLE: Leg = dialed(&[Step::Fails(unrepresentable)]);
 /// Refuses the request for a reason whose class ends the request.
-const FIELD_TYPE: Leg = dialed(&[Step::Fails(field_type)]);
+pub(super) const FIELD_TYPE: Leg = dialed(&[Step::Fails(field_type)]);
 
 fn unavailable() -> Error {
     Error::upstream("scripted", 503, "unavailable")
@@ -120,6 +126,8 @@ fn field_type() -> Error {
 }
 
 struct Scripted {
+    name: &'static str,
+    router: OnceLock<Weak<Router>>,
     script: &'static [Step],
     refuses_refresh: bool,
     calls: AtomicUsize,
@@ -130,6 +138,11 @@ impl Scripted {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         match self.script[call.min(self.script.len() - 1)] {
             Step::Fails(make) => Err(make()),
+            Step::FailsAndBlocks(make, blocked) => {
+                let router = self.router.get().and_then(Weak::upgrade).expect("set");
+                block(&router, self.name, blocked);
+                Err(make())
+            }
             Step::Hangs => std::future::pending().await,
             Step::Serves => Ok(()),
         }
@@ -176,6 +189,22 @@ impl Provider for Scripted {
     }
 }
 
+/// Block `name` as `entry` says, if it says so.
+fn block(router: &Router, name: &str, entry: Entry) {
+    assert!(match entry {
+        Entry::UnusableLogin => {
+            router.mark_credential_unusable_for_tests(name, UnusableCause::Revoked)
+        }
+        Entry::ParkedLogin => router.park_credential_for_tests(
+            name,
+            UpstreamReason::CredentialExpired,
+            Instant::now() + CREDENTIAL_PARK_BACKSTOP,
+        ),
+        Entry::OpenBreaker => router.force_open_breaker(name, Duration::from_mins(1)),
+        _ => true,
+    });
+}
+
 fn provider_entry(entry: Entry, idx: usize) -> ProviderEntry {
     let own = || {
         ProviderEntry::anthropic_api("literal:k")
@@ -186,8 +215,13 @@ fn provider_entry(entry: Entry, idx: usize) -> ProviderEntry {
         | Entry::RefusedLogin
         | Entry::UnusableLogin
         | Entry::ParkedLogin
+        | Entry::OpenBreaker
         | Entry::Providerless
         | Entry::Stripped => own(),
+        Entry::Rpm(limit) => own().with_runtime(ProviderRuntimePolicy {
+            rpm_limit: Some(limit),
+            ..Default::default()
+        }),
         Entry::Forwarded => own().with_credential("forwarded").with_auth(Auth::Bearer),
         #[cfg(feature = "gemini")]
         Entry::Gemini => entry_from(&format!(
@@ -229,7 +263,7 @@ fn advisor_negative(state_key: String) -> ExportedEntry {
 }
 
 /// A router walking `legs`, with `max_attempts` calls per target.
-fn router_over(legs: &[Leg], max_attempts: u32) -> (Router, Vec<Arc<Scripted>>) {
+fn router_over(legs: &[Leg], max_attempts: u32) -> (Arc<Router>, Vec<Arc<Scripted>>) {
     let mut config = Config::default();
     config.retry.max_attempts = max_attempts;
     config.retry.initial_backoff_ms = 0;
@@ -249,6 +283,8 @@ fn router_over(legs: &[Leg], max_attempts: u32) -> (Router, Vec<Arc<Scripted>>) 
             negatives.push(advisor_negative(format!("{name}#{upstream}")));
         }
         let target = Arc::new(Scripted {
+            name,
+            router: OnceLock::new(),
             script: leg.script,
             refuses_refresh: leg.entry == Entry::RefusedLogin,
             calls: AtomicUsize::new(0),
@@ -268,20 +304,14 @@ fn router_over(legs: &[Leg], max_attempts: u32) -> (Router, Vec<Arc<Scripted>>) 
     router.install_resolved_models(models);
     router.learned_capabilities.import_entries(negatives);
     for (leg, name) in legs.iter().zip(NICKNAMES) {
-        match leg.entry {
-            Entry::UnusableLogin => {
-                assert!(router.mark_credential_unusable_for_tests(name, UnusableCause::Revoked));
-            }
-            Entry::ParkedLogin => assert!(router.park_credential_for_tests(
-                name,
-                UpstreamReason::CredentialExpired,
-                Instant::now() + CREDENTIAL_PARK_BACKSTOP,
-            )),
-            _ => {}
-        }
+        block(&router, name, leg.entry);
     }
     if let Some(idx) = legs.iter().position(|l| l.entry == Entry::Providerless) {
         router = router.with_providerless_model_for_tests(NICKNAMES[idx]);
+    }
+    let router = Arc::new(router);
+    for target in &targets {
+        let _ = target.router.set(Arc::downgrade(&router));
     }
     (router, targets)
 }
@@ -332,6 +362,7 @@ fn identity(err: &Error) -> String {
     match err {
         Error::Upstream { status, .. } => format!("upstream {status}"),
         Error::UnknownProvider(_) => "refusal unknown-provider".into(),
+        Error::NotImplemented(..) => "not implemented".into(),
         Error::LocallyUnavailable {
             reason,
             retry_after,
