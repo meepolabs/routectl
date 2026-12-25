@@ -24,7 +24,8 @@ impl Rig {
     }
 
     fn write_as(&self, provider: &str, model: &str, at: Duration) -> Option<UnreadRun> {
-        self.writes.record(provider, model, TOKENS, self.start + at)
+        self.writes
+            .record_at(provider, model, TOKENS, || self.start + at)
     }
 
     /// `count` writes of one pair, `every` apart from `from` on: the 1-based
@@ -215,11 +216,62 @@ fn what_one_pair_keeps_does_not_grow_with_its_writes_or_its_names() {
 }
 
 #[test]
+fn a_write_that_reads_its_time_first_is_counted_first() {
+    // Arrange: one write at zero, and `(count, when)` groups after it. The
+    // rivals run once that write has read its time, or as soon after as the
+    // counter is free; the rest follow. (case, rivals, the rest, warnings when
+    // the writes are counted in the order of their times).
+    type Groups = &'static [(u32, Duration)];
+    const HOUR_LATER: Duration = Duration::from_secs(3_601);
+    let rows: [(&str, Groups, Groups, usize); 2] = [
+        (
+            "the twentieth write is over an hour after the first",
+            &[(18, SECOND), (1, HOUR_LATER)],
+            &[],
+            0,
+        ),
+        (
+            "a second burst comes under a day after the warning",
+            &[(20, MINUTE)],
+            &[(20, DAY)],
+            1,
+        ),
+    ];
+
+    for (name, rivals, rest, want) in rows {
+        let rig = Rig::new();
+        let warnings = |groups: Groups| -> usize {
+            groups
+                .iter()
+                .map(|(count, at)| rig.run(*count, *at, Duration::ZERO).len())
+                .sum()
+        };
+        let mut overtaken = None;
+
+        // Act
+        let first = rig.writes.record_at("p", "m", TOKENS, || {
+            if !rig.writes.pairs.is_locked() {
+                overtaken = Some(warnings(rivals));
+            }
+            rig.start
+        });
+        let rival_warnings = overtaken.unwrap_or_else(|| warnings(rivals));
+        let got = usize::from(first.is_some()) + rival_warnings + warnings(rest);
+
+        // Assert
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
 fn parallel_writes_across_the_threshold_warn_exactly_once() {
-    // Arrange
+    // Arrange: a clock that moves on at every reading, so that twenty writes
+    // fill the hour and a write counted out of its turn changes the span.
     const THREADS: usize = 64;
+    let step = HOUR / 19;
     for round in 0..50 {
         let rig = Rig::new();
+        let readings = std::sync::atomic::AtomicU32::new(0);
         let gate = std::sync::Barrier::new(THREADS);
 
         // Act
@@ -228,7 +280,11 @@ fn parallel_writes_across_the_threshold_warn_exactly_once() {
                 .map(|_| {
                     scope.spawn(|| {
                         gate.wait();
-                        rig.write_as("p", "m", Duration::ZERO)
+                        rig.writes.record_at("p", "m", TOKENS, || {
+                            let n = readings.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            std::thread::yield_now();
+                            rig.start + step * n
+                        })
                     })
                 })
                 .collect();
@@ -239,6 +295,6 @@ fn parallel_writes_across_the_threshold_warn_exactly_once() {
         });
 
         // Assert
-        assert_eq!(runs, [run_of(20, Duration::ZERO)], "round {round}");
+        assert_eq!(runs, [run_of(20, step * 19)], "round {round}");
     }
 }

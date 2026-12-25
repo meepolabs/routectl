@@ -1683,6 +1683,9 @@ a config reload keeps them, a restart does not. routectl counts at most 256
 pairs and drops the least recently seen one for a new one; a dropped pair
 that returns starts from zero and can warn again before its 24 hours are over.
 
+Writes that never reach 20 within an hour never warn, however long they go
+on: for example one every 190 seconds, about 450 a day.
+
 **What the WARN means:** the stable prefix is being cached over and over
 without being re-read, so the premium cache-write tokens are spent for no
 payoff. **Remedy:** stop the terminal marker for that provider by
@@ -1691,6 +1694,14 @@ false`, or turn auto-emit off everywhere with `[cache]
 auto_emit_top_level_breakpoint = false` (see CONFIGURATION.md). A
 caller-supplied or skipped strategy is never counted -- routectl only warns
 on decisions it made itself.
+
+**After the first remedy, look at the usage rows instead.** The DEBUG line
+and the count follow the terminal marker only. A provider that takes the front
+marker (`anthropic-messages` on `api.anthropic.com` or the AWS `cloud`) still
+gets it after the terminal marker is stopped, and what the front marker alone
+writes shows in neither. Its usage rows still show it: `cache_write_tokens`
+above 0 with `cache_read` 0. Turning auto-emit off everywhere stops both
+markers.
 
 **To see single unread writes,** add
 `routectl_cli::handlers::usage_capture=debug` to `ROUTECTL_LOG` and look for

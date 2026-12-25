@@ -56,18 +56,27 @@ pub(crate) struct UnreadRun {
 }
 
 impl UnreadCacheWrites {
-    /// Count one unread write of `tokens` at `now`. `Some` when it makes the
-    /// pair's warning due; the caller logs it. Concurrent calls get one `Some`
+    /// Count one unread write of `tokens` now. `Some` when it makes the pair's
+    /// warning due; the caller logs it. Concurrent calls get one `Some`
     /// between them, since counting and deciding share one lock.
-    pub(crate) fn record(
+    pub(crate) fn record(&self, provider: &str, model: &str, tokens: u64) -> Option<UnreadRun> {
+        self.record_at(provider, model, tokens, Instant::now)
+    }
+
+    /// [`Self::record`] with the clock to read, private so that only this
+    /// module's tests can supply another one.
+    fn record_at(
         &self,
         provider: &str,
         model: &str,
         tokens: u64,
-        now: Instant,
+        clock: impl FnOnce() -> Instant,
     ) -> Option<UnreadRun> {
         let key = (sanitize_for_log(provider), sanitize_for_log(model));
         let mut pairs = self.pairs.lock();
+        // Read under the lock, so that writes are counted in the order of
+        // their times: `Instant` never runs backwards, whichever thread asks.
+        let now = clock();
         if pairs.len() >= MAX_PAIRS && !pairs.contains_key(&key) {
             let oldest = pairs.iter().min_by_key(|(_, pair)| pair.last_seen);
             if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {

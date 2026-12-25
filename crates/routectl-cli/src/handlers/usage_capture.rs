@@ -1465,8 +1465,7 @@ impl UsageCapture {
             "cache_auto_outcome",
         );
         if is_cache_thrash(self.cache_strategy, cache_creation, Some(cache_read))
-            && let Some(run) =
-                (self.unread_writes).record(provider, model, cache_creation, Instant::now())
+            && let Some(run) = (self.unread_writes).record(provider, model, cache_creation)
         {
             tracing::warn!(
                 provider = %routectl_core::sanitize_for_log(provider),

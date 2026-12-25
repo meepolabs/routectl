@@ -3,6 +3,7 @@
 //! requests, with every ledger row as it would be without it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use axum::body::{Bytes, to_bytes};
@@ -23,6 +24,8 @@ use super::test_support::{drain_usage_writer_strict, isolate_usage_db, never_shu
 use crate::handlers::ingress_handle::ingress_handle;
 use crate::ingress::anthropic::AnthropicIngress;
 
+/// Far longer than a row takes to land, so only a lost one reaches it.
+const ROW_DEADLINE: Duration = Duration::from_secs(30);
 const WRITTEN: u64 = 2_281;
 const PROMPT: &str = "synthetic-prompt-text";
 const REPLY: &str = "synthetic-reply-text";
@@ -102,9 +105,13 @@ async fn turn(state: &Arc<AppState>, id: usize, stream: bool) -> Vec<CapturedEve
             .await
             .expect("the client body");
         // The row and its lines follow the body on the request's own task.
-        while state.usage.counters().persisted() < id as u64 {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        tokio::time::timeout(ROW_DEADLINE, async {
+            while state.usage.counters().persisted() < id as u64 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("request {id}: no usage row within {ROW_DEADLINE:?}"));
     })
     .await;
     events
