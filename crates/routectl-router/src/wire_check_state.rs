@@ -171,7 +171,9 @@ pub enum FieldRepairOutcome {
     Repaired,
     /// Repaired by dropping or replacing what the client asked for.
     RepairedLossy,
-    /// Not repaired; the client received the rejection.
+    /// Not repaired: no repair answered the rejection, or the repaired retry
+    /// failed. A later attempt or another target may still have answered the
+    /// client.
     Unrepaired,
 }
 

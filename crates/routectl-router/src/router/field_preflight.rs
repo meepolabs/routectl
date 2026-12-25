@@ -111,9 +111,9 @@ use crate::field_verdict_value::VerdictValue;
 use super::class_observe::DispatchSurface;
 use super::edit_declare::{declare_field_edit, fidelity_dialect};
 use super::field_repair::{
-    AttributableLane, ClassRefusal, FieldRepairRow, FieldRepairTable, FieldSurface, FieldTransform,
-    TransformClass, field_repair_admits_kind, is_ranked, learned_ceiling_is_usable, present_rows,
-    ranked_pick,
+    AttributableLane, ClassRefusal, FIELD_ACTION_DROP_REPAIR, FIELD_ACTION_LOSSY_DROP_REPAIR,
+    FieldRepairRow, FieldRepairTable, FieldSurface, FieldTransform, TransformClass,
+    field_repair_admits_kind, is_ranked, learned_ceiling_is_usable, present_rows, ranked_pick,
 };
 use super::rejection_parser::{NamedRejection, RejectionKind};
 use super::repair_budget::RepairBudget;
@@ -1092,8 +1092,8 @@ impl Router {
     /// what the drop acts on. What it proves depends on what was refused:
     ///
     /// - a refused FIELD is the rejection the verdict predicts, so the repaired
-    ///   retry's later success re-confirms it (the caller settles that),
-    ///   recorded as a lossy repair when the drop loses a client's choice;
+    ///   retry's later success re-confirms it (the caller settles that), and
+    ///   the repair is lossy only when the drop loses a client's choice;
     /// - a refused VALUE settles the canary INCONCLUSIVE here, before any
     ///   repair: the verdict stays resident, nothing is confirmed, and the
     ///   canary slot is free for a later request. Recognizing the field's
@@ -1130,8 +1130,11 @@ impl Router {
             return None;
         }
         let is_value_refused = named.kind == RejectionKind::InvalidValue;
-        let lossy_path =
-            (is_value_refused || surface.drop_loses_choice(attempt_req)).then_some(named.row.path);
+        let action = if is_value_refused || surface.drop_loses_choice(attempt_req) {
+            FIELD_ACTION_LOSSY_DROP_REPAIR
+        } else {
+            FIELD_ACTION_DROP_REPAIR
+        };
         if is_value_refused && let Some(canary) = plan.canary.take() {
             canary.settle_inconclusive();
         }
@@ -1161,7 +1164,8 @@ impl Router {
             status: super::class_observe::upstream_facts(err)
                 .status
                 .unwrap_or(0),
-            lossy_path,
+            field_path: named.row.path,
+            action,
         })
     }
 }
@@ -1171,11 +1175,11 @@ impl Router {
 pub(super) struct CanaryRepair {
     /// The upstream status of the rejection the repair answered.
     pub(super) status: u16,
-    /// The dropped row's path when the repair is lossy and must be recorded as
-    /// such: the rejection refused a VALUE, or the drop took a choice of the
-    /// client's off the wire. `None` for any other refused field, whose repair
-    /// the canary's own settlement accounts for.
-    pub(super) lossy_path: Option<&'static str>,
+    /// The dropped row's path, for the repair's record.
+    pub(super) field_path: &'static str,
+    /// The record's action token: lossy when the rejection refused a VALUE, or
+    /// the drop took a choice of the client's off the wire.
+    pub(super) action: &'static str,
 }
 
 /// The inputs the VERDICT gates read, grouped so the call site is one argument

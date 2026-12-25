@@ -573,7 +573,7 @@ emits ONE WARN PER REPAIR at resolution -- `"envelope_field_repaired"`
 resolution rather than per attempt. A request whose walk never repairs
 twice (the common case) emits exactly one line, unchanged in shape. A
 request that repaired several fields, on one target or across a fallback
-walk (for example a re-verification canary's lossy repair on one
+walk (for example a re-verification canary's repair on one
 target and a reactive repair on the next), emits one line per repair in
 the order they fired, each carrying its own `state_key`, `field_path`,
 and outcome, so one target can contribute several lines. An earlier line
@@ -581,12 +581,12 @@ of a chain reads `repair_succeeded=true` when a later refusal of a
 different field proved it, even if the request then failed. The request
 repair allowance bounds the count, so a request never emits more than five.
 
-A re-verification canary's repair emits this line only when it is lossy:
-a refused VALUE (`learned=false`), or a refused `parallel_tool_calls`
-on a direct `openai-chat` provider from a client that asked for one tool
-call at a time, where
-`learned=true` means the refusal was confirmed again. A canary repair
-that loses nothing emits no such line.
+A re-verification canary's repair emits this line and moves the counters
+below like any other repair. `learned=true` means the refusal was confirmed
+again; a refused VALUE confirms nothing (`learned=false`). Its
+`repair_succeeded` reports the repaired retry itself: when that retry fails
+for any reason, a refusal of another field included, it stays `false`, even
+if a later attempt on the same target succeeds.
 
 The line is content-free by construction. `field_path` is the repair
 table's OWN path literal, not text read out of the rejection, so no
@@ -603,7 +603,7 @@ value:
 | `field_path` | The closed-table qualified dotted path that was repaired |
 | `reason` | Why the repair fired (`upstream_field_rejection`) |
 | `repair_attempted` | The repair arm fired |
-| `repair_succeeded` | The repaired re-dispatch reached success / first chunk / a count, or was refused for a different field the sent body carried (which proves this repair) |
+| `repair_succeeded` | The repaired re-dispatch reached success / first chunk / a count, or was refused for a different field the sent body carried (which proves this repair, except a re-verification canary's) |
 | `learned` | The confirmed verdict was STAGED: admitted into the in-memory learned registry. The durable write is separate and can still be refused; a refused write shows on the doctor panel's `capability_writes`, never here |
 | `refused_level` | Effort rewrites only: the refused effort level, a member of the effort rank (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`) |
 | `chosen_level` | Effort rewrites only: the level written in its place, a member of the same rank |
@@ -768,7 +768,7 @@ WARNs share the target `routectl_router::wire_check`:
 | Message | Meaning | Fields |
 |---|---|---|
 | `wire check found an unexplained difference` | A checked attempt's body lost, moved, changed or gained a member that no routectl transform declared. Fires once per (lane, path, path class) | `lane`, `leg`, `path`, `path_class` |
-| `upstream rejected a request field and it was not repaired` | An upstream rejection named a request path and field repair did not fix it, so the client received the rejection. Fires once per (lane, path); repaired rejections never WARN | `lane`, `leg`, `path`, `provenance`, `field_repair_outcome` |
+| `upstream rejected a request field and it was not repaired` | An upstream rejection named a request path and field repair did not fix it: nothing repaired it, or the repaired retry failed. The client then normally received that rejection or the retry's error, unless a later attempt or another target answered the request. Fires once per (lane, path); repaired rejections never WARN | `lane`, `leg`, `path`, `provenance`, `field_repair_outcome` |
 | `wire check warning dedup is full; new paths are counted but no longer warned` | One kind's dedup set reached its cap. Emitted once per kind; later new paths of that kind stay silent while their counters and findings still record | `kind` (`loss` / `rejection`), `cap` |
 
 A rejection naming client `anthropic-beta` flags carries no body path,
@@ -3197,7 +3197,7 @@ not ready to use.
 | WARN | `routectl_router::router` | `rejecting invalid alias glob pattern; entry ignored`, `refusing resolved model: its runtime state key is ambiguous` (boot / reload) | Fix the `[aliases]` glob, or rename the model or pool member so its state key is unique. |
 | WARN | `routectl_router::router::count_tokens` | `alias chain has no count_tokens-capable provider` | Add a token-count-capable provider to the alias, or expect 501s. |
 | WARN | `routectl_router::router::{field_preflight,field_repair}` | `envelope_field_preflight` (acted), `envelope_field_repaired` (once per repair) | A learned verdict rewrote a client request, or an upstream rejected a field that was then dropped: review `field_path`, `lane` and provenance, and purge the verdict if it is wrong. |
-| WARN | `routectl_router::wire_check` | `wire check found an unexplained difference` (once per `lane`, `path` and `path_class`), `upstream rejected a request field and it was not repaired` (once per `lane` and `path`), `wire check warning dedup is full; new paths are counted but no longer warned` (once per kind, at 1024 entries) | Unexplained difference: routectl changed a body in a way none of its transforms declared; file a bug with `lane`, `leg`, `path` and `path_class`. Not repaired: the client received the upstream's rejection of the field at `path`. `provenance` says where the field came from: on `client_unchanged` fix the client or route the alias to a provider that accepts the field; on `client_changed` or `routectl_added` the rejected field is one routectl wrote, so file a bug. Dedup full: later findings of that `kind` are still listed under `wire_check` in `/status/health`. See [Live wire-check WARNs](#live-wire-check-warns-routectl_routerwire_check). |
+| WARN | `routectl_router::wire_check` | `wire check found an unexplained difference` (once per `lane`, `path` and `path_class`), `upstream rejected a request field and it was not repaired` (once per `lane` and `path`), `wire check warning dedup is full; new paths are counted but no longer warned` (once per kind, at 1024 entries) | Unexplained difference: routectl changed a body in a way none of its transforms declared; file a bug with `lane`, `leg`, `path` and `path_class`. Not repaired: the upstream rejected the field at `path`, and the client normally received that error unless a later attempt or another target answered. `provenance` says where the field came from: on `client_unchanged` fix the client or route the alias to a provider that accepts the field; on `client_changed` or `routectl_added` the rejected field is one routectl wrote, so file a bug. Dedup full: later findings of that `kind` are still listed under `wire_check` in `/status/health`. See [Live wire-check WARNs](#live-wire-check-warns-routectl_routerwire_check). |
 | WARN | `routectl_router::router::{probe_lifecycle,probe_payload_capture}` | `probe_activation_refused`, `probe_payload_retention_refused` (once per router incarnation) | The probe queue is full (check `queued` / `in_flight` / `backing_off` for a stuck upstream), or a client's beta context breached retention bounds (review `payload_refusals_total`). |
 | WARN | `routectl_router::router::window_gate` | `window_gate_skip` (throttled); fields `state_key`, `model`, `estimated_tokens`, `corrected_tokens`, `reserve_tokens`, `window_tokens`, `skips_total` | Requests exceed the target model's context window: add a larger-window target or reduce request size. |
 | WARN | `routectl_router::router::{capability_learn,capability_observe,beta_report_learn,feature_filter,capability_purge}` | capability events `learn`, `observe`, `route_away` (tail-only arm), `strip`, `suppression`, `purge_abandoned` | Learned state changed which target serves traffic or what a request carries: review `capability_key` on `state_key` and `routectl capability purge` it if wrong. `suppression`: remove a contradicted `force_supported` override; the `phase=f2` variant needs no action, it records that a rejection was not learned because the same request had already seen that capability refused on an earlier target. `purge_abandoned`: the purge did not persist; check the capability store writer and retry. See [Capability intelligence events](#capability-intelligence-events). |

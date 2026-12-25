@@ -2326,7 +2326,7 @@ impl Router {
 
     /// Record a field repair by the path it repaired and its action token:
     /// the shared recorder behind [`Self::note_field_repair`] and the canary's
-    /// lossy repair, so both report through one summary and one set
+    /// repair, so both report through one summary and one set
     /// of counters, and the lossy counter reads [`repair_action_is_lossy`].
     pub(super) fn note_field_repair_at(
         &self,

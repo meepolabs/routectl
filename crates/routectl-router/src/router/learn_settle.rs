@@ -195,12 +195,11 @@ impl AttemptLearning<'_> {
     /// proves the verdict wrong, while a success that arrived only after the
     /// canary's same-field repaired retry re-confirms it. A refused-VALUE
     /// rejection already settled the canary as inconclusive in the repair
-    /// branch, so no plan is left here and its lossy repair only reports
-    /// success. A lossy repair of a refused FIELD reports whether the
-    /// confirmation was learned.
+    /// branch, so no plan is left here and its repair only reports success. The
+    /// repair of a refused FIELD reports whether the confirmation was learned.
     pub(super) fn settle_canary_success(&mut self, req: &ChatRequest, meta: &mut DispatchMeta) {
         let learned = self.settle_canary_verdict(req, meta);
-        if let Some(repair) = self.canary_lossy_repair {
+        if let Some(repair) = self.canary_repair {
             self.router
                 .note_field_repair_succeeded(meta, repair, learned);
         }

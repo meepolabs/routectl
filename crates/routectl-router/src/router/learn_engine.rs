@@ -37,8 +37,7 @@ use super::capability_observe::{EvidenceScope, UntranslatedCapabilities};
 use super::class_observe::{DispatchSurface, upstream_facts};
 use super::field_preflight::FieldPreflightPlan;
 use super::field_repair::{
-    FIELD_ACTION_LOSSY_DROP_REPAIR, FieldRepairHandle, FieldRepairPlan, FieldRepairRow,
-    FieldRepairTable, FieldSettlementMode,
+    FieldRepairHandle, FieldRepairPlan, FieldRepairRow, FieldRepairTable, FieldSettlementMode,
 };
 use super::learn_proposers::{
     BetaProposer, CapabilityProposer, CarriedMemberProposer, FieldRowProposer, ReplayProposer,
@@ -425,7 +424,7 @@ pub(super) struct AttemptLearning<'a> {
     /// canary's repair branch and never inferred from the request's shape.
     canary_repair_attempted: bool,
     canary_reject_status: u16,
-    canary_lossy_repair: Option<FieldRepairHandle>,
+    canary_repair: Option<FieldRepairHandle>,
     /// The client beta flags this target's beta repair withheld; empty until
     /// one takes. Settled as `beta:` negatives only by a later success.
     repaired_betas: Vec<String>,
@@ -471,7 +470,7 @@ impl<'a> AttemptLearning<'a> {
             replay_reject_status: 0,
             canary_repair_attempted: false,
             canary_reject_status: 0,
-            canary_lossy_repair: None,
+            canary_repair: None,
             repaired_betas: Vec::new(),
             beta_rejection: None,
             tool_changes_repaired: false,
@@ -534,13 +533,13 @@ impl<'a> AttemptLearning<'a> {
     /// re-sent did not succeed. An auth-refresh retry re-sends the same body,
     /// so a revert awaiting its outcome must survive it.
     ///
-    /// The canary's lossy repair record ends here for the same reason: it is
+    /// The canary's repair record ends here for the same reason: it is
     /// settled only by the success of ITS re-dispatched body, so any failure
     /// auth recovery does not re-send (including a second rejection a later
     /// repair then fixes) leaves it unsucceeded.
     pub(super) const fn settle_failure(&mut self) {
         self.revert.on_failure();
-        self.canary_lossy_repair = None;
+        self.canary_repair = None;
     }
 
     /// Reasoning-replay strip repair: when the optimistically carried variant
@@ -686,14 +685,12 @@ impl<'a> AttemptLearning<'a> {
         };
         self.canary_repair_attempted = true;
         self.canary_reject_status = repair.status;
-        if let Some(path) = repair.lossy_path {
-            self.canary_lossy_repair = Some(self.router.note_field_repair_at(
-                meta,
-                target.repair_target(),
-                path,
-                FIELD_ACTION_LOSSY_DROP_REPAIR,
-            ));
-        }
+        self.canary_repair = Some(self.router.note_field_repair_at(
+            meta,
+            target.repair_target(),
+            repair.field_path,
+            repair.action,
+        ));
         self.skip_replay_backoff = true;
         true
     }
