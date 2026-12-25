@@ -169,7 +169,7 @@ class CoverageTests(unittest.TestCase):
 
                     lost = [b for b in d.newly_broken if b.lost_coverage is not None]
                     self.assertEqual(len(lost), int(not completed and name != "unrun"))
-                    self.assertEqual(d.not_run_now, int(name == "unrun"))
+                    self.assertEqual(len(d.not_run_now), int(name == "unrun"))
                     self.assertEqual([b.new for b in d.newly_broken], [()] * len(d.newly_broken))
                     if name in ("failed", "no exit recorded", "wrong format"):
                         source = (compare.SOURCE_SESSION if now.outcome is Outcome.FINDING
@@ -184,7 +184,7 @@ class CoverageTests(unittest.TestCase):
 
                     d = compare.compare_cells([now], [then], frozenset())
 
-                    self.assertEqual((d.newly_broken, d.not_run_now), ((), 0))
+                    self.assertEqual((d.newly_broken, d.not_run_now), ((), ()))
 
 
 class ChangeLabelTests(unittest.TestCase):

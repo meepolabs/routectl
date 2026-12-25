@@ -560,19 +560,31 @@ Baseline); it is never looked up. It is loaded and checked against the
 run before anything is classified or staged. A refused baseline logs
 `event=baseline-refused reason=<token>`, exits 2 and publishes nothing:
 re-run with a right baseline or none. Without `--baseline` the header
-reads `Baseline: none (every finding is new)`; with one it reads
+reads `Baseline: none (every finding not set apart is new)`; with one it reads
 `Baseline: report-<stamp> (commit <c>)`, never a path. Under a baseline
 whose `cells.jsonl` has an earlier schema the header also says what that
-schema could not record.
+schema could not record. When the `run.json` of the run or of the baseline
+is schema 2, which records neither the `--only` globs nor file digests, one
+header line per such side says that the report cannot tell a missing test
+from one left out on purpose, or see an edited prompt or config. That alone
+never makes a run INCOMPLETE.
 
 `report.md` leads with `## Changes`: newly broken cells (a finding key
 the baseline cell lacks, or covered in the baseline and now `FAILED`,
 `TIMEOUT`, `CAP_REACHED`, `INTERRUPTED`, `INCOMPLETE` or a `FINDING` that
 does not cover its row, even when the finding itself is standing), newly
 fixed cells (a baseline `FINDING` or `FAILED` now `PASS`), cells new and gone,
-the count of covered cells now `NOT_RUN` (and how many it leaves out
-because the baseline's coverage of them is not known), models new, gone and changed,
-and harness and compiled-client versions changed. A harness pin change
+the covered cells now `NOT_RUN`, each with its reason, and their count (and
+how many it leaves out because the baseline's coverage of them is not
+known), the failing cells the baseline did not cover, models new, gone and
+changed, harness and compiled-client versions changed, and the case files
+and lane configs edited. A failing cell is one that ran now, does not cover
+its row and is not already under newly broken: the baseline did not cover it
+either, did not hold it, or ran another model under its nickname, so no
+coverage was lost. A file is edited when both runs recorded it
+with another digest; a run records only the files its own cells use, so a
+name only one run has is not listed. When either run recorded no digests
+the two lists read `not known`. A harness pin change
 never splits a cell; a model whose upstream changed under the same
 nickname is a different model, and its cells have no baseline. Cells are
 matched by cell id, and findings by (cell id, wire lane, leg, path class,
@@ -846,9 +858,18 @@ it stays a wire result.
 
 The header is `COMPLETE` only when `run.json`, `cells.tsv` and `paid_lanes.tsv` load, `run.json`
 was expanded from the `cells.tsv` and `models.tsv` on disk (a digest that
-differs is named in the header), and no cell is `INCOMPLETE`,
+differs is named in the header), no planned cell is missing from `run.json`,
+and no cell is `INCOMPLETE`,
 `TIMEOUT`, `CAP_REACHED`, `INTERRUPTED` or unfinished; otherwise it lists
-every reason. `COMPLETE` does not say that every reply arrived whole: such a
+every reason. A missing cell (`left_out.py`) is one the on-disk matrix plans
+and the run's `--only` globs did not leave out, with no record in
+`run.json`; each is named. A cell that `--only` left out is not missing, and
+neither is a held, over-budget or otherwise `NOT_RUN` one, which has a
+record. When `cells.tsv` or `models.tsv` changed since the run, that is the
+one reason given and no cell is named, and a `run.json` with no cells gives
+only that reason. The plan comes from the checkout: a case added, or a case
+or lane config edited so that more cells are planned, after the run makes
+those cells read as missing, so report from the checkout the run used. `COMPLETE` does not say that every reply arrived whole: such a
 run can hold a `FINDING` cell whose reply was cut off. The lane
 verdict table has one row per `cells.tsv` lane. Its
 rows are every cell `matrix.expand` plans for that lane from the on-disk

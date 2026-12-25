@@ -12,7 +12,8 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   limit (run.json cell_timeout_s), image, harness
                   pins (with their as_of) and the compiled-vs-harness
                   client lines the run recorded (harness_summary), and
-                  the baseline by stamp and commit; then what changed
+                  the baseline by stamp and commit, and what an older
+                  run.json of either cannot say (left_out); then what changed
                   against the baseline and one row per new finding
                   (compare, rendered by decide_md); the per-lane
                   verdict; per lane, how many PASS or FINDING cells had
@@ -65,7 +66,11 @@ against disk. The compiled-vs-harness gap is shown, never part of the
 status. The run is COMPLETE only when run.json, cells.tsv and
 paid_lanes.tsv load, run.json was expanded from the cells.tsv and
 models.tsv on disk, the planned matrix expands (lane_verdict.denominator
-over the on-disk cells.tsv, models.tsv, lane configs and cases), run.json
+over the on-disk cells.tsv, models.tsv, lane configs and cases), every
+planned cell the run's --only globs did not leave out has a record in
+run.json (left_out; each one without is named, except under a table that
+changed, which is the one reason then, and in a run.json from before the
+globs were recorded), run.json
 records no run_stop (shown as the reason), and no cell is INCOMPLETE,
 TIMEOUT, CAP_REACHED, INTERRUPTED or non-terminal. FAILED and NOT_RUN
 cells (NOT_RUN(token-budget) included) do not make a run incomplete, and
@@ -134,6 +139,7 @@ import decide_md  # noqa: E402
 import harness_summary  # noqa: E402
 import lane_use  # noqa: E402
 import lane_verdict  # noqa: E402
+import left_out  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
 import mdtext  # noqa: E402
@@ -246,6 +252,7 @@ def _digest_drift(path: str, recorded: str, name: str) -> Optional[Md]:
 def load_run(run_dir: str, paths: matrix.Paths) -> Run:
     problems: List[Md] = []
     rows: Tuple[matrix.CellRow, ...] = ()
+    drifts: List[Md] = []
     run_json = _read_run_json(run_dir, problems)
     led = _load_ledger(run_json, problems)
     try:
@@ -261,9 +268,12 @@ def load_run(run_dir: str, paths: matrix.Paths) -> Run:
         for path, recorded, name in checks:
             drift = _digest_drift(path, recorded, name)
             if drift is not None:
-                problems.append(drift)
+                drifts.append(drift)
+    problems += drifts
     paid = _load_paid(paths, problems)
     planned = _load_planned(paths, rows, problems)
+    if led is not None and planned is not None and not drifts:
+        problems += left_out.missing_reasons(led, planned)
     return Run(led=led, rows=rows, problems=tuple(problems), paid=paid, planned=planned, run_json=run_json)
 
 
@@ -442,7 +452,7 @@ BASELINE_EARLIER_LINE = ("The baseline did not record request errors, a wire che
 def _baseline_line(kept: Optional[baseline_mod.Baseline]) -> List[Md]:
     """Named by stamp and commit, never by path, with what its schema lacks."""
     if kept is None:
-        return [lit("Baseline: none (every finding is new)"), lit("")]
+        return [lit("Baseline: none (every finding not set apart is new)"), lit("")]
     lines = [cat(lit("Baseline: " + REPORT_PREFIX), esc(kept.stamp), lit(" (commit "), esc(kept.commit), lit(")"))]
     if kept.header.schema == cells_record.SCHEMA_V1:
         lines.append(lit(BASELINE_V1_LINE))
@@ -456,7 +466,7 @@ def _header(complete: bool, why: Sequence[Md], generated: str, led: Optional[Run
     lines = [lit("# Wire watch report"), lit(""), cat(lit("Generated: "), lit(generated)), lit("")]
     if led is not None:
         lines += _identity(led.identity) + _cell_timeout(led.cell_timeout_s) + _recorded_inputs(led.inputs)
-    lines += _baseline_line(kept)
+    lines += _baseline_line(kept) + left_out.older_lines(led, None if kept is None else kept.ledger)
     lines.append(lit("Status: COMPLETE") if complete else lit("Status: INCOMPLETE"))
     lines.append(lit(""))
     lines += [cat(lit("- "), reason) for reason in why]

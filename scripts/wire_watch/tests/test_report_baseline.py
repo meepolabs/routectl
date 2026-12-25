@@ -94,10 +94,12 @@ class BaselineCase(unittest.TestCase):
         return tempfile.mkdtemp(prefix="run-", dir=self._tmp.name)
 
     def kept(self, plans: Sequence[CellPlan], stamp: str = STAMP, triage: bool = True,
-             **kw: object) -> str:
+             schema2: bool = False, **kw: object) -> str:
         """Run 1 built, published into the store and triaged."""
         run_dir = self.run_dir()
         rc.build_run(run_dir, plans, **kw)  # type: ignore[arg-type]
+        if schema2:
+            rc.as_run_schema2(run_dir)
         built = report.build(run_dir, rc.PATHS, report.context(rc.PATHS, None), GENERATED)
         final = report.publish(self.store, stamp, built.files, built.raw_texts)
         if triage:
@@ -150,7 +152,7 @@ class NoBaselineTests(BaselineCase):
 
         text = self.report_md(run_dir, None)
 
-        self.assertIn("Baseline: none (every finding is new)", text.splitlines())
+        self.assertIn("Baseline: none (every finding not set apart is new)", text.splitlines())
         self.assertEqual(ids_in(section(text, "## New findings"), now), [4])
         self.assertEqual(section(text, "## Standing findings").strip().splitlines()[-1], "- none")
         self.assertEqual(table_rows(text, "Lane verdict")[FP], ["new-findings", "18 of 18", "PASS 17, FINDING 1", "1", "0", "0"])

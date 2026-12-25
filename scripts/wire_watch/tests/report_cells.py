@@ -11,12 +11,13 @@ daemon's usage shape (welded in test_evidence).
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import subprocess
 import sys
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIRE_WATCH = os.path.dirname(HERE)
@@ -276,6 +277,11 @@ IMAGE = "routectl-capture:default"
 CELL_TIMEOUT_S = 600
 
 
+@functools.lru_cache(maxsize=None)
+def planned_ids() -> FrozenSet[str]:
+    return frozenset(s.id for s in matrix.expand(PATHS, matrix.load_rows(PATHS)))
+
+
 def build_run(
     run_dir: str,
     plans: Sequence[CellPlan],
@@ -284,11 +290,17 @@ def build_run(
     identity: Optional[RunIdentity] = IDENTITY,
     token_budgets: Optional[Dict[str, int]] = None,
     cell_timeout_s: Optional[float] = CELL_TIMEOUT_S,
+    only: Optional[Sequence[str]] = None,
 ) -> RunLedger:
-    """run.json as run.py writes it, image and cell time limit included;
+    """run.json as run.py writes it, image and cell time limit included.
+    `only` None records no glob for plans that hold every planned cell and
+    each plan's id otherwise, as the `--only` run that kept them would;
     identity=None writes a null identity, image and cell_timeout_s, as
     `matrix.py expand` does; cell_timeout_s=None leaves only the limit null."""
-    led = RunLedger.new(inputs or matrix.run_inputs(PATHS), [p.spec() for p in plans])
+    if only is None:
+        ids = [p.cell_id for p in plans]
+        only = () if planned_ids() <= set(ids) else ids
+    led = RunLedger.new(inputs or matrix.run_inputs(PATHS), [p.spec() for p in plans]).with_only(only)
     if identity is not None:
         led = led.with_identity(identity).with_image(IMAGE)
         if cell_timeout_s is not None:
@@ -310,6 +322,20 @@ def build_run(
                 handle.write(plan.runner_log)
     ledger.write_atomic(os.path.join(run_dir, "run.json"), led)
     return led
+
+
+def as_run_schema2(run_dir: str) -> None:
+    """Rewrite run.json as the schema 2 writer left the same run: without
+    the three inputs schema 3 added, the one difference test_ledger holds
+    the recorded schema 2 sample to."""
+    path = os.path.join(run_dir, "run.json")
+    with open(path, encoding="ascii") as handle:
+        doc = json.load(handle)
+    doc["schema"] = ledger.SCHEMA_V2
+    for name in ("only", "case_files", "lane_configs"):
+        del doc["inputs"][name]
+    with open(path, "w", encoding="ascii") as handle:
+        handle.write(json.dumps(doc, indent=2, sort_keys=True) + "\n")
 
 
 def planned(driver: str, lane: str, **kw: Any) -> List[CellPlan]:

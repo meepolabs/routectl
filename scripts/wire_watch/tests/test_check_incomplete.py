@@ -305,7 +305,7 @@ class EarlierBaselineTests(unittest.TestCase):
             with self.subTest(then, schema=version):
                 d = compared("none-unrun", record(then, version))
 
-                self.assertEqual((d.not_run_now, d.not_run_unknown), counts)
+                self.assertEqual((len(d.not_run_now), d.not_run_unknown), counts)
                 self.assertEqual(d.newly_broken, ())
 
     def test_an_unknown_baseline_finding_now_pass_is_newly_fixed(self) -> None:

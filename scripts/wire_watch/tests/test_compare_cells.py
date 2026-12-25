@@ -79,6 +79,14 @@ PAIRS: Tuple[Tuple[str, Optional[CellPlan], Optional[CellPlan]], ...] = (
     ("standing", cell("standing", LOSS), cell("standing", LOSS)),
     ("covered-to-failed", cell("covered-to-failed"), cell("covered-to-failed", driver_rc=1)),
     ("covered-to-not-run", cell("covered-to-not-run"), not_run("covered-to-not-run")),
+    ("unrun-to-failed", not_run("unrun-to-failed"), cell("unrun-to-failed", driver_rc=1)),
+    ("unrun-to-timeout", not_run("unrun-to-timeout"), cell("unrun-to-timeout", state=CellState.TIMEOUT)),
+    ("unrun-to-pass", not_run("unrun-to-pass"), cell("unrun-to-pass")),
+    ("unrun-twice", not_run("unrun-twice"), not_run("unrun-twice")),
+    ("unrun-to-finding", not_run("unrun-to-finding"), cell("unrun-to-finding", LOSS, driver_rc=1)),
+    ("failed-twice", cell("failed-twice", driver_rc=1), cell("failed-twice", driver_rc=1)),
+    ("failed-to-unrun", cell("failed-to-unrun", driver_rc=1), not_run("failed-to-unrun")),
+    ("new-failed", None, cell("new-failed", driver_rc=1)),
     ("cell-new", None, cell("cell-new")),
     ("cell-gone", cell("cell-gone"), None),
     ("index-other", cell("index-other", _loss_health("/tools/17/x")), cell("index-other", _loss_health("/tools/18/x"))),
@@ -199,7 +207,8 @@ class TransitionTests(unittest.TestCase):
             with self.subTest(model):
                 self.assertEqual(lists_holding(d, model), lists)
 
-        self.assertEqual(d.not_run_now, 1)
+        self.assertEqual(d.not_run_now, (
+            compare.NotRunCell(cell_id("covered-to-not-run"), Outcome.PASS, "credential"),))
         self.assertEqual(record("covered-to-not-run").outcome, Outcome.NOT_RUN)
         failed = next(b for b in d.newly_broken if b.cell == cell_id("covered-to-failed"))
         self.assertEqual((failed.outcome, failed.reason, failed.was, failed.new), (Outcome.FAILED, "driver",
@@ -208,6 +217,49 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(keys_of(d, "standing").standing_keys, compare.finding_keys(record("standing")))
         fixed = next(f for f in d.newly_fixed if f.cell == cell_id("finding-to-pass"))
         self.assertEqual(fixed.was, Outcome.FINDING)
+
+
+class FailingTests(unittest.TestCase):
+    def failing(self, d: CellsDiff) -> Dict[str, compare.FailingCell]:
+        return {f.cell: f for f in d.failing}
+
+    def test_a_cell_the_baseline_did_not_cover_that_fails_now_is_listed(self) -> None:
+        got = self.failing(diff())
+
+        not_run_then = dict(was=Outcome.NOT_RUN, was_reason="credential")
+        self.assertEqual(got, {f.cell: f for f in (
+            compare.FailingCell(cell_id("unrun-to-failed"), outcome=Outcome.FAILED, reason="driver",
+                                source=compare.SOURCE_HARNESS, **not_run_then),
+            compare.FailingCell(cell_id("unrun-to-timeout"), outcome=Outcome.TIMEOUT, reason=None,
+                                source=compare.SOURCE_RIG, **not_run_then),
+            compare.FailingCell(cell_id("failed-twice"), Outcome.FAILED, "driver", Outcome.FAILED, "driver",
+                                compare.SOURCE_HARNESS),
+            compare.FailingCell(cell_id("new-failed"), None, None, Outcome.FAILED, "driver", compare.SOURCE_HARNESS),
+        )})
+
+    def test_a_failing_cell_is_listed_once(self) -> None:
+        d = diff()
+
+        broken = {b.cell for b in d.newly_broken}
+        self.assertLessEqual({cell_id("covered-to-failed"), cell_id("unrun-to-finding")}, broken)
+        self.assertEqual(broken & set(self.failing(d)), set())
+
+    def test_an_uncovered_finding_with_no_new_key_is_listed(self) -> None:
+        pair = _Pair.get()
+
+        d = compare.compare_cells(pair.current, pair.baseline, frozenset(), lambda record, finding: "apart")
+
+        self.assertNotIn(cell_id("unrun-to-finding"), [b.cell for b in d.newly_broken])
+        found = self.failing(d)[cell_id("unrun-to-finding")]
+        self.assertEqual((found.outcome, found.source), (Outcome.FINDING, compare.SOURCE_SESSION))
+
+    def test_a_failing_cell_whose_model_changed_has_no_baseline(self) -> None:
+        d = diff(frozenset({(LANE, "covered-to-failed"), (LANE, "covered-to-not-run")}))
+
+        found = self.failing(d)[cell_id("covered-to-failed")]
+        self.assertEqual((found.was, found.no_baseline), (None, True))
+        self.assertFalse(self.failing(d)[cell_id("new-failed")].no_baseline)
+        self.assertEqual(d.not_run_now, ())
 
 
 class IndexNormalizationTests(unittest.TestCase):
@@ -249,7 +301,8 @@ class MarkerKeyTests(unittest.TestCase):
         self.assertEqual([c.standing for c in d.cells], [()] * len(d.cells))
         self.assertEqual({b.cell for b in d.newly_broken},
                          {r.id for r in current if compare.finding_keys(r)})
-        self.assertEqual((d.newly_fixed, d.cells_new, d.cells_gone, d.not_run_now), ((), (), (), 0))
+        self.assertEqual((d.newly_fixed, d.cells_new, d.cells_gone, d.not_run_now, d.failing),
+                         ((), (), (), (), ()))
 
 
 class BaselineLessTests(unittest.TestCase):

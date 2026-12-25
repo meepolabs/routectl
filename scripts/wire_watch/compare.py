@@ -9,8 +9,11 @@ The comparison has two halves.
 Inputs: what each run was given, from the two recorded ledger.RunInputs.
 `diff_inputs` lists models new, gone, tier changed and upstream changed,
 keyed by (lane, nickname) from `inputs.models`, and each harness pin and
-compiled client version that changed, as old -> new. A version change
-never splits a cell: cells still match by cell id. A (lane, nickname)
+compiled client version that changed, as old -> new, and the case files and
+lane configs both runs recorded with another digest. A run records only the
+files its own cells use, so a name one side lacks is no edit; when a side
+recorded no digests (schema 2) the edits are not known, None. A version
+or file change never splits a cell: cells still match by cell id. A (lane, nickname)
 whose upstream changed is a different model under the same name, so it is
 put in `baseline_less`: its cells get no baseline.
 
@@ -33,9 +36,12 @@ another. A finding's count is never part of it. `compare_cells` lists:
                 could not record keep it from covering
   newly fixed   a baseline FINDING or FAILED cell that is now PASS
   new, gone     cell ids in only the current or only the baseline run
-  not run now   the count of baseline-covered cells now NOT_RUN, and apart
-                from it the count of those whose baseline coverage is not
-                known
+  not run now   the baseline-covered cells now NOT_RUN, each with its reason,
+                and apart from them the count of those whose baseline
+                coverage is not known
+  failing       cells that ran now without being covered and are not newly
+                broken: the baseline did not cover them either (or did not
+                hold them, or their model changed), so no coverage was lost
   per cell      every current cell with a key: its new and standing keys,
                 and one item per raw finding, marker or learned verdict
                 behind them
@@ -124,6 +130,7 @@ Public API
   Change                       a newly broken cell's label against the
                                baseline
   BrokenCell, FixedCell        one newly broken / newly fixed cell
+  NotRunCell, FailingCell      one cell of not run now / failing
   CellsDiff                    the cells half
   items(cell, findings, markers, learned, label=None)
                                the sorted Items of one cell's findings,
@@ -189,6 +196,9 @@ class InputsDiff:
     harness: Tuple[VersionChange, ...]
     compiled_clients: Tuple[VersionChange, ...]
     baseline_less: FrozenSet[ModelKey]
+    # Names of the files edited since the baseline; None = not known.
+    case_files: Optional[Tuple[str, ...]]
+    lane_configs: Optional[Tuple[str, ...]]
 
 
 def _models_by_key(inputs: RunInputs, side: str) -> Dict[ModelKey, ModelRow]:
@@ -237,6 +247,12 @@ def _compiled(inputs: RunInputs, side: str) -> CompiledClients:
     return inputs.compiled_clients
 
 
+def _edited(baseline: Optional[Mapping[str, str]], current: Optional[Mapping[str, str]]) -> Optional[Tuple[str, ...]]:
+    if baseline is None or current is None:
+        return None
+    return tuple(sorted(name for name in baseline.keys() & current.keys() if baseline[name] != current[name]))
+
+
 def diff_inputs(baseline: RunInputs, current: RunInputs) -> InputsDiff:
     old_models = _models_by_key(baseline, "baseline")
     new_models = _models_by_key(current, "current")
@@ -251,6 +267,8 @@ def diff_inputs(baseline: RunInputs, current: RunInputs) -> InputsDiff:
             _compiled(baseline, "baseline"), _compiled(current, "current"), PRESENTED_CLIENTS,
         ),
         baseline_less=frozenset((change.lane, change.nickname) for change in upstream_changed),
+        case_files=_edited(baseline.case_files, current.case_files),
+        lane_configs=_edited(baseline.lane_configs, current.lane_configs),
     )
 
 
@@ -368,6 +386,29 @@ class FixedCell:
 
 
 @dataclass(frozen=True)
+class NotRunCell:
+    """A cell the baseline covered (its outcome `was`), now NOT_RUN."""
+
+    cell: str
+    was: Outcome
+    reason: Optional[str]
+
+
+@dataclass(frozen=True)
+class FailingCell:
+    """was is the baseline outcome, None when the baseline did not hold the
+    cell or, with no_baseline, when its model changed."""
+
+    cell: str
+    was: Optional[Outcome]
+    was_reason: Optional[str]
+    outcome: Outcome
+    reason: Optional[str]
+    source: str
+    no_baseline: bool = False
+
+
+@dataclass(frozen=True)
 class CellsDiff:
     """Every tuple in current run order (gone: baseline run order)."""
 
@@ -375,7 +416,8 @@ class CellsDiff:
     newly_fixed: Tuple[FixedCell, ...]
     cells_new: Tuple[str, ...]
     cells_gone: Tuple[str, ...]
-    not_run_now: int
+    not_run_now: Tuple[NotRunCell, ...]
+    failing: Tuple[FailingCell, ...]
     cells: Tuple[CellKeys, ...]
     # Cells now NOT_RUN whose baseline coverage is not known; never in
     # not_run_now.
@@ -588,9 +630,18 @@ def _fixed(record: Record, was: Optional[Record]) -> Optional[FixedCell]:
     return FixedCell(cell=record.id, was=was.outcome, was_reason=was.reason)
 
 
-def _count_not_run(current: Sequence[Record], matched: Mapping[str, Record],
-                   counts: Callable[[Record], bool]) -> int:
-    return sum(1 for r in current if r.outcome is Outcome.NOT_RUN and r.id in matched and counts(matched[r.id]))
+def _not_run(current: Sequence[Record], matched: Mapping[str, Record],
+             was: Callable[[Record], bool]) -> Tuple[NotRunCell, ...]:
+    return tuple(NotRunCell(cell=r.id, was=matched[r.id].outcome, reason=r.reason) for r in current
+                 if r.outcome is Outcome.NOT_RUN and r.id in matched and was(matched[r.id]))
+
+
+def _failing(record: Record, was: Optional[Record], no_baseline: bool) -> Optional[FailingCell]:
+    if record.outcome is Outcome.NOT_RUN or _covered(record):
+        return None
+    return FailingCell(cell=record.id, was=None if was is None else was.outcome,
+                       was_reason=None if was is None else was.reason, outcome=record.outcome, reason=record.reason,
+                       source=cell_source(record, record.markers), no_baseline=no_baseline)
 
 
 def _present(items: Iterable[Optional[_X]]) -> Tuple[_X, ...]:
@@ -606,13 +657,18 @@ def compare_cells(
     matched = _baselines(current, then, baseline_less)
     known = _known_keys(matched)
     keyed: List[CellKeys] = [_cell_keys(r, known, apart) for r in current]
+    broken = _present(_broken(r, matched.get(r.id), k, _has_no_baseline(r.id, then, baseline_less))
+                      for r, k in zip(current, keyed))
+    listed = {b.cell for b in broken}
     return CellsDiff(
-        newly_broken=_present(_broken(r, matched.get(r.id), k, _has_no_baseline(r.id, then, baseline_less))
-                              for r, k in zip(current, keyed)),
+        newly_broken=broken,
         newly_fixed=_present(_fixed(r, matched.get(r.id)) for r in current),
         cells_new=() if then is None else tuple(r.id for r in current if r.id not in then),
         cells_gone=() if baseline is None else tuple(r.id for r in baseline if r.id not in now),
-        not_run_now=_count_not_run(current, matched, _covered),
+        not_run_now=_not_run(current, matched, _covered),
+        failing=() if then is None else _present(
+            _failing(r, matched.get(r.id), _has_no_baseline(r.id, then, baseline_less))
+            for r in current if r.id not in listed),
         cells=tuple(k for k in keyed if k.new or k.standing or k.apart),
-        not_run_unknown=_count_not_run(current, matched, _coverage_unknown),
+        not_run_unknown=len(_not_run(current, matched, _coverage_unknown)),
     )

@@ -17,13 +17,17 @@ tables count findings, not cells, in the same three columns.
 
 The comparison sections render compare.py output and decide nothing:
   `## Changes`          one `###` list each: newly broken cells, newly
-                        fixed cells, new cells, gone cells, models new,
-                        gone and changed (tier or upstream), harness
+                        fixed cells, new cells, gone cells,
+                        baseline-covered cells now NOT_RUN with the reason,
+                        failing cells the baseline did not cover, models
+                        new, gone and changed (tier or upstream), harness
                         versions changed, compiled-client versions
-                        changed; an empty list is `- none`. One line gives
-                        the count of baseline-covered cells now NOT_RUN,
-                        and any left out because the baseline's coverage
-                        of them is not known.
+                        changed, case files and lane configs edited; an
+                        empty list is `- none`, and the last two read
+                        NOT_KNOWN when a run recorded no file digests. One
+                        line counts the cells now NOT_RUN, and any left out
+                        because the baseline's coverage of them is not
+                        known.
                         With no baseline (inputs_diff None) only newly
                         broken is listed and every other list reads
                         NOT_COMPARED.
@@ -83,7 +87,7 @@ Public API
                                    the parts of a cell's detail that count
                                    its requests and say why it is not covered
   UNAVAILABLE, HARNESS_UNAVAILABLE, RIG_REFUSED_HEADING, DATE_RE, NONE_LISTED, NOT_COMPARED,
-  NO_EXIT, EXCERPT_CAP, SOURCES, MODEL_ID_RE
+  NOT_KNOWN, NO_EXIT, EXCERPT_CAP, SOURCES, MODEL_ID_RE
 """
 
 from __future__ import annotations
@@ -103,7 +107,8 @@ from cells_record import SOURCE_LOSS, SOURCE_REJECTED, finding_records  # noqa: 
 from classify import (LEARNED_MAX_CHARS, MARKER_LOCAL_REFUSAL, MARKER_REQUEST_ERROR, PROVENANCES,  # noqa: E402
                       REFUSAL_REASONS, REQUEST_ERROR_CLASSES, UNCOVERING_MARKERS, UNFINISHED_CHECKS, CellResult,
                       LearnedVerdict, Requests, Uncounted)
-from compare import BrokenCell, CellsDiff, Change, InputsDiff, Item, ModelChange, VersionChange  # noqa: E402
+from compare import (BrokenCell, CellsDiff, Change, FailingCell, InputsDiff, Item, ModelChange,  # noqa: E402
+                     VersionChange)
 from lane_verdict import HarnessLaneRow, LaneVerdict, Verdicts, family  # noqa: E402
 from ledger import (COMMIT_RE, VERSION_RE, CompiledClients, HarnessPins, ModelRow, Outcome,  # noqa: E402
                     RunIdentity, RunInputs)
@@ -269,6 +274,7 @@ def harness_lane_section(rows: Optional[Sequence[HarnessLaneRow]], inputs: Optio
 
 NONE_LISTED = "- none"
 NOT_COMPARED = "- not compared: no baseline"
+NOT_KNOWN = "- not known: a run compared here recorded no file digests"
 NO_EXIT = "no driver exit recorded"
 EXCERPT_CAP = 160
 EARLIER_CAUSE = "; in the baseline: "
@@ -278,6 +284,7 @@ VERSION_FIELDS_COMMIT = frozenset({"hermes_commit"})
 # A model upstream as models.tsv spells it (Bedrock ids hold `.` and `:`);
 # shown as a code span so no autolink pass reads it as a domain or scheme.
 MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*")
+FILE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9.-]*")
 SOURCES: FrozenSet[str] = frozenset(
     {SOURCE_LOSS, compare.SOURCE_HARNESS, compare.SOURCE_SESSION, compare.SOURCE_CHECK, compare.SOURCE_BUDGET,
      compare.SOURCE_CUT, compare.SOURCE_RIG, compare.SOURCE_UNKNOWN}
@@ -342,9 +349,18 @@ def _label_counts(labels: Sequence[Change]) -> Md:
     return cat(lit(" ("), join(counts), lit(")"))
 
 
+def _absent(no_baseline: bool) -> Md:
+    return lit("no baseline" if no_baseline else "not in the baseline")
+
+
+def _failing_line(f: FailingCell) -> Md:
+    was = _absent(f.no_baseline) if f.was is None else _outcome(f.was, f.was_reason)
+    return cat(esc(f.cell), lit(": "), was, lit(" -> "), _outcome(f.outcome, f.reason), lit("; source "),
+               _source(f.source))
+
+
 def _broken_line(b: BrokenCell) -> Md:
-    absent = "no baseline" if b.change is Change.NO_BASELINE else "not in the baseline"
-    was = lit(absent if b.was is None else b.was.value)
+    was = _absent(b.change is Change.NO_BASELINE) if b.was is None else lit(b.was.value)
     parts = [cat(esc(b.cell), lit(": "), was, lit(" -> "), _outcome(b.outcome, b.reason))]
     labels = [item.change or b.change for item in b.new]
     mixed = any(label is not b.change for label in labels)
@@ -380,11 +396,18 @@ def _version_change(change: VersionChange) -> Md:
     return cat(lit(change.label), lit(": "), code(change.old, pattern), lit(" -> "), code(change.new, pattern))
 
 
+def _edited(names: Optional[Sequence[str]]) -> List[Md]:
+    if names is None:
+        return [lit(NOT_KNOWN)]
+    return _bullets([code(name, FILE_NAME_RE) for name in names])
+
+
 def _input_lists(diff: Optional[InputsDiff]) -> List[Md]:
     if diff is None:
         body = [lit(NOT_COMPARED)]
         return (_list("Models new", body) + _list("Models gone", body) + _list("Models changed", body)
-                + _list("Harness versions changed", body) + _list("Compiled-client versions changed", body))
+                + _list("Harness versions changed", body) + _list("Compiled-client versions changed", body)
+                + _list("Case files edited", body) + _list("Lane configs edited", body))
     changed = ([_model_change(c, "tier") for c in diff.tier_changed]
                + [_model_change(c, "upstream") for c in diff.upstream_changed])
     return (_list("Models new", _bullets([_model_row(r) for r in diff.models_new]))
@@ -392,11 +415,13 @@ def _input_lists(diff: Optional[InputsDiff]) -> List[Md]:
             + _list("Models changed", _bullets(changed))
             + _list("Harness versions changed", _bullets([_version_change(c) for c in diff.harness]))
             + _list("Compiled-client versions changed",
-                    _bullets([_version_change(c) for c in diff.compiled_clients])))
+                    _bullets([_version_change(c) for c in diff.compiled_clients]))
+            + _list("Case files edited", _edited(diff.case_files))
+            + _list("Lane configs edited", _edited(diff.lane_configs)))
 
 
 def _not_run_line(cells: CellsDiff) -> Md:
-    line = cat(lit("Covered in the baseline, now NOT_RUN: "), num(cells.not_run_now))
+    line = cat(lit("Covered in the baseline, now NOT_RUN: "), num(len(cells.not_run_now)))
     if not cells.not_run_unknown:
         return line
     return cat(line, lit(" (left out: "), num(cells.not_run_unknown),
@@ -413,9 +438,13 @@ def changes_section(inputs_diff: Optional[InputsDiff], cells: CellsDiff) -> List
         lines += _list("Newly fixed cells", _bullets(fixed))
         lines += _list("New cells", _bullets([esc(c) for c in cells.cells_new]))
         lines += _list("Gone cells", _bullets([esc(c) for c in cells.cells_gone]))
-        lines += [_not_run_line(cells), lit("")]
+        unrun = [cat(esc(c.cell), lit(": "), lit(c.was.value), lit(" -> "), _outcome(Outcome.NOT_RUN, c.reason))
+                 for c in cells.not_run_now]
+        lines += _list("Covered cells now NOT_RUN", _bullets(unrun)) + [_not_run_line(cells), lit("")]
+        lines += _list("Failing cells the baseline did not cover", _bullets([_failing_line(f) for f in cells.failing]))
     else:
-        for heading in ("Newly fixed cells", "New cells", "Gone cells"):
+        for heading in ("Newly fixed cells", "New cells", "Gone cells", "Covered cells now NOT_RUN",
+                        "Failing cells the baseline did not cover"):
             lines += _list(heading, [lit(NOT_COMPARED)])
     return lines + _input_lists(inputs_diff)
 
