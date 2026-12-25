@@ -229,8 +229,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   can still be repaired after a rejection. Machine-readable output only gains fields: `evidence`, `ceiling`
   and `ceiling_usable` on doctor matrix cells (and `evidence` on each `nickname_actions` entry), the same on
   Models capability cells with `label`, `ceiling` and `ceiling_usable` on `/status/health` learned rows, and
-  `learning_enabled` on `/status/models`. Existing tokens and the doctor, models and health schema versions
-  are unchanged.
+  `learning_enabled` on `/status/models`. These fields change no existing token and raise no schema
+  version; the new action `adjust`, in its own entry above, does both.
 - **The dashboard's error rate leaves out cancelled and disconnected requests.** Traffic's Error rate is now
   errors divided by successes plus errors, where it used to divide by every request, so cancellations and
   client disconnects no longer lower it. A group with neither a success nor an error reads `-` instead of
@@ -360,7 +360,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **`routectl doctor` no longer reports a hypothetical trim (doctor schema 33).** The would-trim block is gone
   from the text output, and `panels.would_trim` is gone from `routectl doctor --json` and `/status/doctor`: it
   estimated a trim that was never applied to a request. The key is absent, not `null`, so a script that reads
-  `panels.would_trim` must stop expecting it, and one that checks `schema_version` must accept 33. Every other
+  `panels.would_trim` must stop expecting it. One that checks `schema_version` must accept 34, the version this
+  release ships. Every other
   finding and panel, `panels.cache_markers` included, is unchanged. For Rust users this is a source break:
   `routectl_router::WouldTrimPanel` and the field `DoctorPanels::would_trim` are removed, so drop the field from
   any `DoctorPanels` literal.

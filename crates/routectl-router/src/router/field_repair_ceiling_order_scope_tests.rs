@@ -447,10 +447,10 @@ async fn a_ceiling_without_a_value_for_its_incarnation_still_demotes_the_preferr
 }
 
 /// What is stored and what one request did are reported apart. The stored
-/// ceiling stays resident and resolves to its route-away action for display
-/// after every request. A `route_away` event is emitted only for the request
-/// above it that pre-flight does not lower, here because capability writes are
-/// not durable.
+/// ceiling stays resident after every request, and its cell resolved without a
+/// field answer, as here, reads route-away. A `route_away` event is emitted only
+/// for the request above it that pre-flight does not lower, here because
+/// capability writes are not durable.
 #[tokio::test]
 async fn the_stored_ceiling_and_this_requests_routing_are_reported_apart() {
     // Arrange

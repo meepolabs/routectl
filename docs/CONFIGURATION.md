@@ -4481,10 +4481,9 @@ slash, the case of the host), a new credential and changes to other entries
 keep everything. Requests in flight during such a reload teach nothing.
 
 The usage database recognizes an address by a digest, one record per provider
-entry; it never holds the address itself. Someone with a copy of the database
-can still test guesses against the digest, so a secret in a `base_url` path
-should be long and random. The record stays in the database after the entry is
-removed from the config.
+entry; it never holds the address itself. The digest is not salted, so a secret
+in a `base_url` path should be long and random. The record stays in the
+database after the entry is removed from the config.
 
 ### Global essential capabilities (`essential`)
 
@@ -5495,7 +5494,9 @@ evaluated; or `"unavailable"` with the same `code` the check names
 (`no_data` here, with no usage data). It joined schema 32 without a version
 change. Schema 33 removed `panels.would_trim`, an estimate of a trim routectl
 never applied: the key is absent, not `null`, so a script that reads it must
-stop expecting it.
+stop expecting it. Schema 34 added the action `adjust` to the capability
+matrix, for refused settings that read `route_away` before although the target
+keeps its place.
 
 #### The needs-attention block and the `attention` member
 
@@ -6862,7 +6863,7 @@ a field or token, or changing what one means, bumps it.
 
 #### Model rows on `/status/models`
 
-The running daemon's `/status/models` panel (schema 1, also under
+The running daemon's `/status/models` panel (schema 2, also under
 `panels.models` on the `/status` aggregate) has one row per
 learned lane the served config dispatches to: a `[providers]` entry and the
 upstream model id it sends, the key the learned capability store and
