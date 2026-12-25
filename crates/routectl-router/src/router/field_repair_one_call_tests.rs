@@ -310,6 +310,58 @@ mod one_call {
         }
     }
 
+    /// Only a body that states one call tests the refusal again: another value
+    /// neither takes a due retest nor clears the memory, due or lapsed, and
+    /// the next one-call request, from any client, does both.
+    #[tokio::test]
+    async fn only_a_body_that_states_one_call_retests_a_learned_refusal() {
+        let mut null = request(From::OpenaiIngress, None);
+        null.provider_extras = Some(json!({ FIELD: null }));
+        let mut toolless = request(From::OpenaiIngress, Some(false));
+        toolless.tools = None;
+        toolless.tool_choice = None;
+        let mut forbidden = request(From::OpenaiIngress, Some(false));
+        forbidden.tool_choice = Some(json!("none"));
+        let cases = [
+            (
+                "several allowed",
+                request(From::OpenaiIngress, Some(true)),
+                json!(true),
+            ),
+            ("null", null, json!(null)),
+            ("no tools", toolless, json!(false)),
+            ("tools forbidden", forbidden, json!(false)),
+        ];
+        for (value, req, sent) in cases {
+            for lapsed in [false, true] {
+                for from in CLIENTS {
+                    let name = format!("{value}, lapsed {lapsed}, then {from:?}");
+                    let seat = chat_seat(accept);
+                    let router = chat_router(&seat, "");
+                    plant(&router, lapsed);
+                    if !lapsed {
+                        crate::make_field_canary_due_for_tests(&router, LANE, FIELD);
+                    }
+
+                    let other = send(&router, req.clone()).await;
+
+                    assert!(other.result.is_ok(), "{name}");
+                    let expected = lapsed.then_some(&sent);
+                    assert_eq!(seat.bodies()[0].get(FIELD), expected, "{name}");
+                    assert!(other.meta.cleared_capabilities.is_empty(), "{name}");
+                    assert_eq!(router.field_verdicts().snapshot_len(), 1, "{name}: kept");
+
+                    let one_call = send(&router, request(from, Some(false))).await;
+
+                    assert!(one_call.result.is_ok(), "{name}");
+                    assert_eq!(seat.bodies()[1][FIELD], json!(false), "{name}: retested");
+                    assert_eq!(one_call.meta.cleared_capabilities.len(), 1, "{name}");
+                    assert_eq!(router.field_verdicts().snapshot_len(), 0, "{name}: cleared");
+                }
+            }
+        }
+    }
+
     /// How long past its last refusal the one resident verdict is kept.
     fn remembered_for(router: &Router) -> std::time::Duration {
         let entries = router.learned_capability_snapshot();

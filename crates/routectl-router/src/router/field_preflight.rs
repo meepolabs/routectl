@@ -640,7 +640,9 @@ impl Router {
     /// `can_claim_canary` is whether the request's sole settlement slot is still
     /// free. A row denied it still ticks its own cadence and stays DUE, so being
     /// second in the closed table delays a re-verification by one request rather
-    /// than starving it.
+    /// than starving it. So does a row whose value tests no refusal
+    /// ([`FieldSurface::retests_refusal`]): it is repaired and the trip waits for
+    /// a request that does.
     ///
     /// The target's lane is the one [`Self::plan_field_preflight`] read for
     /// the whole walk, already checked to agree with the target.
@@ -686,7 +688,7 @@ impl Router {
                 key,
                 row,
                 surface,
-                can_claim_canary,
+                can_claim_canary && row.surface.retests_refusal(planned),
                 authorization,
                 generation,
             );

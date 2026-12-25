@@ -162,9 +162,9 @@ impl<'a> FieldRepairCandidate<'a> {
         }
     }
 
-    /// A row first carried after admission, keyed on `key` and claimed only
-    /// when a step repairs it.
-    const fn claimable(row: FieldRepairRow, key: FieldVerdictKey) -> Self {
+    /// A row first carried after admission, or whose value tests no refusal,
+    /// keyed on `key` and claimed only when a step repairs it.
+    pub(super) const fn claimable(row: FieldRepairRow, key: FieldVerdictKey) -> Self {
         Self {
             row,
             key: Some(key),

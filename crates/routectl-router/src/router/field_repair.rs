@@ -371,6 +371,15 @@ impl FieldSurface {
             && routectl_providers::openai_compat::chat_states_one_call(req)
     }
 
+    /// Whether the answer to `req`, which carries this surface, tests a learned
+    /// refusal of it. A host may refuse only a request for one tool call and
+    /// take every other value, so for that choice only a body stating one call
+    /// does.
+    pub(super) fn retests_refusal(&self, req: &ChatRequest) -> bool {
+        !matches!(self, Self::ParallelToolCalls)
+            || routectl_providers::openai_compat::chat_states_one_call(req)
+    }
+
     /// Whether a rejection of `kind` may be answered by repairing this surface.
     /// One tool call per reply is dropped only when the field itself is
     /// refused: an error about its value leaves the client's choice standing.
@@ -2042,7 +2051,9 @@ impl Router {
     ///   admission is refused (a purge lease, a stale read) -- which drops that
     ///   ROW from the plan, leaving its siblings admitted. A row whose slot a
     ///   concurrent request holds, or whose acting verdict pre-flight stood
-    ///   down for, stays admitted without a guard.
+    ///   down for, stays admitted without a guard. So does a row whose value
+    ///   does not test a refusal ([`FieldSurface::retests_refusal`]): its
+    ///   success clears nothing, and a repair of it claims the slot then.
     ///
     /// `None` when NO row survived, so a caller's `Some` always names at least
     /// one repairable candidate.
@@ -2126,6 +2137,9 @@ impl Router {
                 };
                 let key =
                     FieldVerdictKey::new(target.learned_lane.as_ref()?, row.path, provider_kind)?;
+                if !row.surface.retests_refusal(attempt_req) {
+                    return Some(FieldRepairCandidate::claimable(row, key));
+                }
                 match self.field_verdicts().admit_provisional_as(
                     &key,
                     &lane.base_url,
