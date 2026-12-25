@@ -63,23 +63,28 @@ and never counted as lost coverage. With no baseline every key is new,
 only key-carrying cells are newly broken, and no cell is new or gone.
 
 Every new item of a newly broken cell carries its own Change, and the cell
-one for its coverage (for its items when it lost none):
+one for its coverage (for its items when it lost none). An item with
+`earlier` is a REGRESSION, else one the baseline's record could not hold is
+NOT_RECORDED, else it takes the label the baseline's coverage gives:
   REGRESSION     the baseline covered the cell and did not record this
-                 finding, or covered it where this run did not
+                 finding, or covered it where this run did not; or the
+                 baseline recorded another cause at the item's place,
+                 whichever run covered the cell and whatever the baseline's
+                 schema
   FIRST_COVERAGE the baseline ran but did not cover the cell (or did not
                  hold it), and this run covers it
   NOT_COVERED    neither run covers it
   UNKNOWN        the baseline's coverage of the cell is not known, whatever
-                 this run did; it then holds for every item
+                 this run did
   NOT_RECORDED   the baseline's record could not hold this item
-                 (cells_record.Record.unrecorded), whether or not it covered
+                 (cells_record.Record.unrecorded), whatever its coverage of
                  the cell; for the cell, only such markers keep it from
                  covering, so it is not covered now and not lost coverage
   NO_BASELINE    no baseline run, or a model in `baseline_less`
-A baseline that did not cover a cell never makes a REGRESSION, whatever
-its driver's exit: the record of a refused session keeps none of its
-findings. A REGRESSION says what the baseline recorded, not what was
-absent: a baseline that recorded only an overflow count has no paths to
+Without a changed cause, a baseline that did not cover a cell never makes a
+REGRESSION, whatever its driver's exit: the record of a refused session keeps
+none of its findings. A REGRESSION says what the baseline recorded, not what
+was absent: a baseline that recorded only an overflow count has no paths to
 compare with.
 
 Every new item, and every cell broken by lost coverage, names one closed
@@ -545,15 +550,20 @@ def _unrecorded(item: Item, was: Record) -> bool:
     return (UNRECORDED_LEARNED if item.key.learned is not None else item.marker) in was.unrecorded
 
 
-def _item_change(item: Item, was: Optional[Record], cell_change: Change) -> Change:
-    if was is None or cell_change is Change.UNKNOWN or not _unrecorded(item, was):
-        return cell_change
-    return Change.NOT_RECORDED
+def _labelled(item: Item, was: Optional[Record], cell_change: Change) -> Item:
+    earlier = _earlier(item, was)
+    if earlier:
+        change = Change.REGRESSION
+    elif was is not None and _unrecorded(item, was):
+        change = Change.NOT_RECORDED
+    else:
+        change = cell_change
+    return replace(item, change=change, earlier=earlier)
 
 
 def _broken(record: Record, was: Optional[Record], keys: CellKeys, no_baseline: bool) -> Optional[BrokenCell]:
     change = _change(record, was, no_baseline)
-    new = tuple(replace(i, change=_item_change(i, was, change), earlier=_earlier(i, was)) for i in keys.new)
+    new = tuple(_labelled(i, was, change) for i in keys.new)
     lost = uncovered = None
     if was is not None and record.outcome is not Outcome.NOT_RUN and not _covered(record):
         known = tuple(m for m in record.markers if m not in was.unrecorded)

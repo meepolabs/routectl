@@ -389,8 +389,7 @@ class ComparisonTests(unittest.TestCase):
             ("covered neither time", "failed", 2, "loss-cut",
              [("/input", "not covered in the baseline or now"), cut], None),
             ("finding then", "loss", 2, "other-cut", [("/tools", "regression"), cut], CUT_SOURCE),
-            ("completion not known", "loss", 1, "other-cut", [("/tools", not_known), (CUT_MARKER, not_known)],
-             CUT_SOURCE),
+            ("completion not known", "loss", 1, "other-cut", [("/tools", not_known), cut], CUT_SOURCE),
         ]
         for name, then, schema, now, items, uncovered in rows:
             with self.subTest(name):

@@ -252,12 +252,14 @@ EARLIER: Tuple[Tuple[str, int, str, Optional[Shape]], ...] = (
     *((("none-finished", v, "none-incomplete", (((INC, REG),), INCOMPLETE_SOURCE, None, REG))) for v in (1, 2, 3)),
     *((("none-finished", v, "none-budget", (((BUD, REG),), BUDGET_SOURCE, None, REG))) for v in (1, 2, 3)),
     *((("none-finished", v, "loss-finished", ((("loss", REG),), None, None, REG))) for v in (1, 2, 3)),
-    # A schema 1 finding with exit 0: completion not known, one label for all.
+    # A schema 1 finding with exit 0: completion not known, except for
+    # an item it could not record.
     ("loss-finished", 1, "loss-finished", None),
-    ("loss-finished", 1, "loss-incomplete", (((INC, UNKNOWN),), None, INCOMPLETE_SOURCE, UNKNOWN)),
-    ("loss-incomplete", 1, "loss-incomplete", (((INC, UNKNOWN),), None, INCOMPLETE_SOURCE, UNKNOWN)),
-    ("loss-finished", 1, "loss-budget", (((BUD, UNKNOWN),), None, BUDGET_SOURCE, UNKNOWN)),
+    ("loss-finished", 1, "loss-incomplete", (((INC, NR),), None, INCOMPLETE_SOURCE, UNKNOWN)),
+    ("loss-incomplete", 1, "loss-incomplete", (((INC, NR),), None, INCOMPLETE_SOURCE, UNKNOWN)),
+    ("loss-finished", 1, "loss-budget", (((BUD, NR),), None, BUDGET_SOURCE, UNKNOWN)),
     ("other-finished", 1, "loss-finished", ((("loss", UNKNOWN),), None, None, UNKNOWN)),
+    ("other-finished", 1, "loss-budget", ((("loss", UNKNOWN), (BUD, NR)), None, BUDGET_SOURCE, UNKNOWN)),
     ("loss-finished", 1, "loss-failed", ((), None, SESSION, UNKNOWN)),
     # A schema 1 finding with exit 1 did not cover, and still could not say.
     ("loss-failed", 1, "loss-incomplete", (((INC, NR),), None, None, NR)),
@@ -378,7 +380,7 @@ class RenderedTests(BaselineCase):
         self.assertNotIn(report.BASELINE_EARLIER_LINE, text)
         self.assertNotIn("left out", section(text, "### Gone cells"))
 
-    def test_an_earlier_baseline_is_named_and_never_makes_a_regression(self) -> None:
+    def test_an_earlier_baseline_is_named_and_its_silence_is_no_regression(self) -> None:
         kept = self.kept(full_run(front_proxy(**STANDING)))
         self.downgrade(kept)
         now = front_proxy(
@@ -394,13 +396,14 @@ class RenderedTests(BaselineCase):
         self.assertIn(report.BASELINE_EARLIER_LINE, header)
         broken = section(text, "### Newly broken cells")
         self.assertEqual([line for line in broken.splitlines() if line.startswith("- ")], [
-            f"- {mdtext.esc(now[4].cell_id)}: FINDING -> FINDING; 1 new; not covered now, source "
-            f"{INCOMPLETE_SOURCE}; baseline completion not known",
+            f"- {mdtext.esc(now[4].cell_id)}: FINDING -> FINDING; 1 new (1 the baseline could not record "
+            f"this); not covered now, source {INCOMPLETE_SOURCE} (baseline completion not known)",
             f"- {mdtext.esc(now[5].cell_id)}: FINDING -> FINDING; 1 new; baseline completion not known",
         ])
-        self.assertEqual({(row[0], row[7], row[-1]) for row in section_rows(text, "## New findings")}, {
-            (mdtext.esc(now[4].cell_id), compare.SOURCE_CHECK, Change.UNKNOWN.value),
-            (mdtext.esc(now[5].cell_id), "routectl: undeclared change", Change.UNKNOWN.value),
+        self.assertEqual({(row[0], row[6][:6], row[7], row[-1]) for row in section_rows(text, "## New findings")}, {
+            (mdtext.esc(now[4].cell_id), "-", compare.SOURCE_CHECK, Change.UNKNOWN.value),
+            (mdtext.esc(now[4].cell_id), "marker", compare.SOURCE_CHECK, Change.NOT_RECORDED.value),
+            (mdtext.esc(now[5].cell_id), "respon", "routectl: undeclared change", Change.UNKNOWN.value),
         })
         self.assertIn("Covered in the baseline, now NOT_RUN: 0 (left out: 1 now NOT_RUN whose baseline completion "
                       "is not known)", text.splitlines())

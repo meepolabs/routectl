@@ -290,10 +290,11 @@ FINDING_HEADINGS = ("Cell", "Lane", "Harness", "Model", "Case", "Outcome", "Wire
 NEW_FINDING_HEADINGS = FINDING_HEADINGS + ("Against the baseline",)
 CHANGE_LEGEND = (
     "Against the baseline: regression, the baseline covered the cell and did not record this finding, or covered "
-    "it where this run did not; first coverage, the baseline did not cover the cell and this run does; baseline "
-    "completion not known, the baseline does not record whether a wire check of the cell ended incomplete, so it "
-    "is neither lost coverage nor a regression; the baseline could not record this, a record of the baseline's "
-    "schema has no place for this finding, so it may have been there unseen; otherwise "
+    "it where this run did not, or the baseline held the same place or capability with another cause, which the row "
+    "names, whichever run covered the cell; first coverage, the baseline did not cover the cell and this run does; "
+    "baseline completion not known, the baseline does not record whether a wire check of the cell ended incomplete, "
+    "so its coverage alone makes neither lost coverage nor a regression; the baseline could not record this, a "
+    "record of the baseline's schema has no place for this finding, so it may have been there unseen; otherwise "
     "the row says why it is neither"
 )
 UNCOUNTED_HEADING = "Findings kept from stopped or refused sessions"

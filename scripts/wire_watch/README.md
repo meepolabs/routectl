@@ -599,20 +599,25 @@ one cell can carry different ones:
 - `regression`: the baseline covered the cell and did not record this
   finding, or covered it where this run did not. It does not show that
   the finding was absent: a baseline that recorded only an overflow count
-  has no paths to compare with.
+  has no paths to compare with. A changed cause is a `regression` too,
+  whichever run covered the cell and whatever the baseline's schema: the
+  baseline recorded the same place or capability with another cause, and
+  the row names it.
 - `first coverage`: the baseline did not cover the cell, or did not hold
   it, and this run covers it.
 - `not covered in the baseline or now`: neither.
 - `baseline completion not known`: the baseline cell is a `FINDING` with
   driver exit 0 in a `routectl-wire-watch-cells/1` record, which does not
   say whether a wire check ended `incomplete`. The baseline neither covered
-  the cell nor failed to, so a new finding is not called a regression, and
-  a cell not covered now is listed as `not covered now`, never as lost
-  coverage. The report header says when the baseline is such a record.
+  the cell nor failed to, so a new finding takes this label unless its
+  cause changed or the baseline could not record it, and a cell not
+  covered now is listed as `not covered now`, never as lost coverage. The
+  report header says when the baseline is such a record.
 - `the baseline could not record this`: the schema of the baseline's record
   has no place for this finding (see Cells record), so it may have been
-  there unseen. A cell that only such markers keep from covering is listed
-  as `not covered now`, never as lost coverage.
+  there unseen, whatever the baseline's coverage of the cell. A cell that
+  only such markers keep from covering is listed as `not covered now`,
+  never as lost coverage.
 - `no baseline to compare with`: no `--baseline`, or a model whose
   upstream changed.
 
