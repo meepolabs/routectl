@@ -11200,7 +11200,8 @@ new section or a second doc.
   vocabularies in `load_rows` (keyless providers in `KEYLESS_PROVIDERS`,
   managed logins in `OAUTH_PROVIDERS`), expands it into cells (a
   `switch_model` case only on `switch_lanes` and outside
-  `SWITCH_EXCLUDED_DRIVERS`), records the run's inputs (`run_inputs`),
+  `SWITCH_EXCLUDED_DRIVERS`), records the run's inputs (`run_inputs`, with
+  the digest of each case file and lane config the planned cells use),
   applies lane holds (`read_holds`, `add_flag_holds`, `apply_holds`),
   preflights key files (`open_key_file`, `preflight`, `build_ledger`)
 - `wire_watch/held_lanes.tsv` -- the held-lanes table: one row per lane the
@@ -11208,10 +11209,11 @@ new section or a second doc.
 - `wire_watch/ledger.py` -- the run ledger: `CellState` / `Outcome` /
   reason vocabularies (`held` among the NOT_RUN reasons), the `advance`
   state machine, `ran`, `RunLedger` with its run identity, token budgets
-  and `cell_timeout_s`, atomic `run.json` (schema 2 written,
-  schema 1 read; `write_atomic`, `load`); `RunInputs` records the harness
-  pins, compiled clients, every `models.tsv` and `model_sources.tsv` row
-  and the image
+  and `cell_timeout_s`, atomic `run.json` (schema 3 written,
+  schemas 2 and 1 read; `write_atomic`, `load`); `RunInputs` records the
+  harness pins, compiled clients, every `models.tsv` and `model_sources.tsv`
+  row, the image, the `--only` globs and the case file and lane config
+  digests
 - `wire_watch/evidence.py` -- reader of one cell's `.cell-evidence/` into
   `CellEvidence` or `Incomplete(IncompleteReason)` (`read_dir`, `read_cell`)
 - `wire_watch/run.py` -- the matrix runner: one `container/run_capture.sh`
@@ -11264,39 +11266,49 @@ new section or a second doc.
   seat token's expiry, read on the host, and the time one seat cell needs
 - `wire_watch/report.py` -- turns a run dir into a dated `report-<stamp>/`
   holding `report.md` (run identity, cell time limit, image, harness pins,
-  baseline, changes, new findings, lane verdict, harness x lane table, wire
-  shape not verified, standing findings, findings set apart, findings kept
-  from stopped or refused sessions, model sources, use per lane),
-  `cells.jsonl` and a byte copy of `run.json`,
+  baseline, changes, new findings, lane verdict, wire shape not verified,
+  harness x lane table, standing findings, findings set apart, findings kept
+  from stopped or refused sessions, failed attempts, counts shown only, model
+  sources, use per lane, cells), `cells.jsonl` and a byte copy of `run.json`,
   published only after a scrub check (`--report-dir`, `--key-dir`,
   `--root`, `--baseline`)
 - `wire_watch/classify.py` -- `classify`: one final outcome per cell from
   `run.json` and the cell's evidence, keeping a rejection finding's
   provenance, the refusal reason, `driver_rc`, the shown-only `rig_rc`, the
-  FINDING markers and, apart, what a stopped, refused or wrong-format
-  session found (`Uncounted`); `completed` / `covers`: the one coverage rule
-  (PASS or FINDING, driver exit 0, no wire check that ended `incomplete`)
+  request counts, the learned verdicts, the FINDING markers (request errors,
+  no request answered and unfinished wire checks among them) and, apart, what
+  a stopped, refused or wrong-format session found (`Uncounted`);
+  `completed` / `covers`: the one coverage rule (PASS or FINDING, driver exit
+  0, none of `UNCOVERING_MARKERS`)
 - `wire_watch/cells_record.py` -- `records` / `text` / `load`: writer and
   strict loader of `cells.jsonl`, the per-cell record kept with every
-  report (writes schema `routectl-wire-watch-cells/2`; also reads `/1`, whose
-  findings do not say whether a wire check ended `incomplete`)
+  report (writes schema `routectl-wire-watch-cells/3`; also reads `/2` and
+  `/1`, with what each could not say about a cell in `Record.unrecorded`)
 - `wire_watch/compare.py` -- `diff_inputs` / `compare_cells` /
-  `finding_keys`: the inputs diff and per-cell comparison of two runs, each
-  newly broken cell labelled against the baseline (`Change`)
+  `finding_keys`: the inputs diff (edited case files and lane configs
+  included) and per-cell comparison of two runs, each newly broken cell and
+  each of its new items labelled against the baseline (`Change`), a changed
+  cause with the one the baseline held
+- `wire_watch/left_out.py` -- `missing_cells` / `missing_reasons` /
+  `older_lines`: the planned cells `run.json` has no record of and no `--only`
+  glob left out, and the header lines for a `run.json` too old to tell
 - `wire_watch/set_apart.py` -- `classifier`: the findings `report.md` shows
   apart instead of as new keys (tool rows the cloak's rename and sort move on
   lanes whose config sorts tools, and an overflow row beside detailed rows of
   the same lane and class)
 - `wire_watch/baseline.py` -- `load` / `check`: loads a named kept report
-  dir as the baseline and refuses an ineligible one by token; `--check DIR
-  [--root REPO]` checks it before a run
+  dir (`run.json` schema 2 or later) as the baseline and refuses an
+  ineligible one by token; `--check DIR [--root REPO]` checks it before a run
 - `wire_watch/lane_verdict.py` -- `denominator` / `verdicts` /
-  `harness_lane_rows`: the per-lane verdict over the full planned matrix
-  and the harness x lane rows
+  `harness_lane_rows`: the per-lane verdict (`LaneState`) and finding counts
+  (`FindingCounts`: new, standing, set apart and not in the baseline) over
+  the full planned matrix, and the harness x lane rows
 - `wire_watch/decide_md.py` -- renders the lane verdict, the harness x lane
-  table, the changes, the new and standing findings, the findings kept from
-  stopped or refused sessions (`uncounted_section`), and the wire shape not
-  verified (`rig_refused_section`) sections of `report.md`
+  table, the changes, the new and standing findings, the findings set apart
+  (`set_apart_section`), the findings kept from stopped or refused sessions
+  (`uncounted_section`), and the wire shape not verified
+  (`rig_refused_section`) sections of `report.md`, and the cell details on
+  request counts and lost coverage
 - `wire_watch/traffic.py` -- `read`: one cell's shown-only usage counts, the
   targets that answered it and its failed upstream attempts; decides nothing
 - `wire_watch/traffic_md.py` -- renders the counts and failed attempts
@@ -11333,14 +11345,30 @@ new section or a second doc.
   `test_lane_verdict.py`, `test_mdtext.py` -- unit tests of the module each
   names
 - `wire_watch/tests/test_classify_facts.py` -- unit tests of the facts
-  `classify.py` keeps beside an outcome (provenance, driver exit, markers)
+  `classify.py` keeps beside an outcome (provenance, driver exit, markers,
+  learned verdicts)
 - `wire_watch/tests/test_completion.py` -- tests of coverage by completed
   session through the lane verdict, the comparison and the rendered report,
   the baseline labels, and findings kept from stopped or refused sessions
 - `wire_watch/tests/test_check_incomplete.py` -- tests that a wire check that
-  ended `incomplete` removes coverage and keeps the finding, against
-  baselines of both record schemas
-- `wire_watch/tests/inputs_fixture.py` -- a schema 2 `RunInputs` for tests
+  did not finish is a finding by itself and removes coverage, against
+  baselines of each record schema
+- `wire_watch/tests/test_request_errors.py` -- tests of request errors and
+  sessions with no answered request through the outcome, coverage, the
+  comparison and the report; welds the error classes to the Rust source
+- `wire_watch/tests/test_cause_change.py` -- tests that a changed rejection
+  cause or learned verdict is new and names the one the baseline held
+- `wire_watch/tests/test_lane_states.py` -- tests of the states and finding
+  counts in the lane verdict and harness x lane tables
+- `wire_watch/tests/test_left_out.py` -- tests of planned cells with no
+  record, edited case files and lane configs, and older `run.json` files in
+  the report
+- `wire_watch/tests/test_traffic.py` -- tests of the counts, failed attempts,
+  answering targets and translated-route notes, and that none changes a
+  result; welds the count names to the Rust source
+- `wire_watch/tests/test_wire_dialects.py` -- unit tests of
+  `wire_dialects.py`, welded to the Rust source
+- `wire_watch/tests/inputs_fixture.py` -- a schema 3 `RunInputs` for tests
   that do not test the inputs, plus a copier of the committed files
   `matrix.run_inputs` reads into a throwaway repo root
 - `wire_watch/tests/held_clock_run.py` -- launcher that runs `run.py`'s
@@ -11361,9 +11389,13 @@ new section or a second doc.
   request-row count, the usage verdict and `settle`, driven through
   `cell_evidence.py` against a lagging stub ledger
 - `wire_watch/testdata/run-schema1.json` -- a schema 1 `run.json` sample
-  the ledger, lane-use, plan and report tests read back
+  the ledger, lane-use, plan, baseline and report tests read back
+- `wire_watch/testdata/run-schema2.json` -- a schema 2 `run.json` sample
+  the ledger, plan, baseline and report tests read back
 - `wire_watch/testdata/cells-schema1.jsonl` -- a schema 1 `cells.jsonl`
   sample, written from synthetic cells
+- `wire_watch/testdata/cells-schema2.jsonl` -- a schema 2 `cells.jsonl`
+  sample, written from the same cells
 - `wire_watch/testdata/clean-control.health.json` -- recorded `/status/health`
   snapshot of the planted-drop clean-control cell
 - `wire_watch/testdata/request-leg-plant.health.json` -- recorded
