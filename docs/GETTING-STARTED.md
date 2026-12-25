@@ -144,7 +144,8 @@ Claude Code asked for a model name of its own, and routectl sent the request to 
 `default` alias: the config line, written by `routectl init`, that sends every model name routectl does not
 know to your model.
 
-If no `request finished` line appears, Claude Code is still talking to Anthropic directly. See
+A `request refused` line means that the request reached routectl, which refused it. If neither line appears,
+Claude Code is still talking to Anthropic directly. See
 [What commonly goes wrong](CONNECT-A-HARNESS.md#what-commonly-goes-wrong).
 
 Lines marked `WARN` can appear next to it. One of them contains

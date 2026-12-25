@@ -116,7 +116,8 @@ The default `info` log is meant to be read, so the levels follow one rule set:
    request that gets a usage row writes one
    [`request finished`](#request-finished-info) line carrying its outcome,
    served target, attempts, timing, tokens and per-request counts. Any other
-   request that fails, except on the read-only polling routes, writes one
+   request that reaches routectl's own HTTP routes and fails, except on the
+   read-only polling routes, writes one
    [`request refused`](#request-refused-info) line, or one saying that it
    ended with no answer. What happened on the way (a capability demotion, a
    cloak decision, a content-filter finish, an opaque SSE block) logs at
@@ -125,9 +126,11 @@ The default `info` log is meant to be read, so the levels follow one rule set:
    request itself caused, adds one
    [`walk summary`](#walk-summary-info-line) line with the counts.
 7. **A rate limit is reported once, by its outcome.** An upstream 429 is not
-   logged at INFO or above when it arrives, with two exceptions: a 429 on a
+   logged at INFO or above when it arrives, with these exceptions: a 429 on a
    client's forwarded credential logs the WARN `forwarded-token upstream auth
-   failure surfaced verbatim` at once, and the background re-check of a learned
+   failure surfaced verbatim` at once, one that arrives inside a stream after
+   its content has started logs the WARN `upstream stream error -- emitting
+   terminal error event` at once, and the background re-check of a learned
    capability keeps the provider's own WARN. When a later chain entry or
    account serves the request, each rate-limited target gets one INFO line
    `fallback to next` with `status=429` and `refused_attempts`. On every other
@@ -1588,9 +1591,9 @@ closed sets in `opening_diagnostics.rs`.
 
 ### `request refused` (INFO)
 
-A request that ends without a usage row, and so without a `request finished`
-line, writes one INFO line, target `routectl_cli::server::request_id`, when
-it failed:
+A request to routectl's own HTTP routes that ends without a usage row, and so
+without a `request finished` line, writes one INFO line, target
+`routectl_cli::server::request_id`, when it failed:
 
 | Message | When | Fields |
 |---|---|---|
@@ -1604,6 +1607,12 @@ unknown path and a wrong method. A client that leaves while its body is still
 being read shows as `request refused` with `status=400`: routectl answers the
 cut body, and nobody receives the answer. A refusal that has a WARN of its
 own, such as `listener auth rejected`, writes both lines.
+
+Two kinds of failed request never reach those routes and write neither line:
+
+- one whose HTTP head cannot be read, for example a malformed header line or
+  headers that are too large: the HTTP library answers it with a 400 or 431;
+- one that the MITM front proxy passes on to the vendor and the vendor refuses.
 
 The line is written inside the request span, so it also carries `method`,
 `path` and `request_id`:

@@ -213,7 +213,8 @@ Send one message from the harness, then look in either place:
 - Open `http://127.0.0.1:8787/` in a browser. On the Traffic tab, the Requests figure of the model that
   answered goes up by one.
 - Read the terminal where `routectl serve` runs. A request that worked ends with a log line that
-  contains `request finished` and `http_status=200`.
+  contains `request finished` and `http_status=200`. A line that contains `request refused` means that
+  the request reached routectl, which refused it.
 
 If neither shows the request, the harness is still talking to its vendor directly.
 
