@@ -25,21 +25,31 @@ API format it speaks.
 
 Each row below is one harness on one provider route, over every cell the run planned for it.
 
-- **clean**: every planned cell is covered, and none showed a problem that was not already known. A
-  known problem is one an earlier run found and the project accepted as described; clean does not mean no
-  findings.
-- **partial**: some planned cells are covered and some are not.
+- **clean**: every planned cell is covered, and none showed a problem of any kind.
+- **no-new-findings**: every planned cell is covered, and some showed a problem, none of them new. This does not
+  mean that the project accepted those problems.
 - **new-findings**: every planned cell is covered, and at least one showed a new problem.
+- **partial**: some planned cells are covered and some are not.
 - **not-tested**: no planned cell is covered.
 
 "Covered" counts, out of the cells planned, those whose result is PASS or FINDING, whose harness exited
-successfully at the end of the session, and in which no wire check ended incomplete. A wire check compares what
-one side sent with what the other received; it ends incomplete when there was nothing complete to compare, for
-example because a reply was cut or cancelled. A session that failed, or that had such a check, is not covered,
-even when it showed a problem. A successful exit does not prove that every reply was complete.
+successfully at the end of the session, in which no reply was cut off or failed to arrive, and in which every wire
+check that started also finished. A wire check compares what one side sent with what the other received; it does not
+finish when there was no whole reply to compare or when the reply was too large. A session that fails one of these
+is not covered, even when it showed a problem. A successful exit does not prove that every reply was complete.
 
-The table below was published under an earlier rule, which looked only at the result: a FINDING cell whose harness
-did not exit successfully, or that had an incomplete check, could count as covered.
+On a provider route whose API format differs from the harness's, routectl translates. The wire check compares only
+part of the request there and never the reply, so neither PASS nor clean proves that the content is right on such a
+route.
+
+The table below was published under earlier rules, and its rows are unchanged:
+
+- **clean** meant that every planned cell was covered and none showed a new problem. A clean row can hold problems
+  that an earlier run had already found, or that the report lists apart and never counts as new. There was no
+  no-new-findings.
+- "Covered" looked only at the result. A FINDING cell whose harness did not exit successfully, or whose wire check
+  did not finish, could count as covered.
+- A reply that was cut off on a translated route could read PASS when the harness exited successfully.
 
 A harness is TESTED when it ran in the release run at a named version, as the [support policy](SUPPORT.md)
 defines it; the verdicts say how much of each provider route the run covered for it, and why a row fell short is
