@@ -72,17 +72,34 @@ def recorded_doc(name: str) -> dict:
     return json.loads(recorded(name))
 
 
+# (provider, model, requests answered, requests that ended in an error)
+Target = Tuple[Optional[str], Optional[str], int, int]
+
+
+def _group(provider: Optional[str], model: Optional[str], ok: int, errors: int) -> dict:
+    return {
+        "alias": "a", "provider": provider, "model": model, "upstream": "u", "requests": ok + errors, "ok": ok,
+        "errors": errors, "input_tokens": 3, "output_tokens": 1, "reasoning_tokens": 0, "cache_read_peak": 0,
+        "cache_read_billed": 0, "cache_write_5m": 0, "cache_write_1h": 0, "server_tool_calls": 0, "stream_count": 0,
+        "client_disconnect_total": 0, "cancelled_total": 0, "errors_by_class": {}, "cache_read_present": 0,
+        "cache_write_tokens": 0, "cache_write_present": 0,
+    }
+
+
 def usage_text(ok: int = 1, request_errors: Optional[Dict[str, int]] = None, disconnected: int = 0,
-               cancelled: int = 0) -> str:
+               cancelled: int = 0, targets: Optional[Sequence["Target"]] = None,
+               counts: Optional[Dict[str, int]] = None) -> str:
     """A /status/usage body in the daemon's current shape, for `ok` answered
     requests, the given error requests per class and the requests whose
     client left or that were cancelled; its key sets are welded to the
-    daemon's DTOs in test_report."""
+    daemon's DTOs in test_report. `targets` splits the answered and error
+    requests over its groups (default: one target); `counts` sets further
+    totals or observation counts."""
     by_class = dict(request_errors or {})
     errors = sum(by_class.values())
     totals = {
-        "requests": ok + errors + disconnected + cancelled, "ok": ok, "errors": errors, "input_tokens": 3, "output_tokens": 1,
-        "reasoning_tokens": 0, "cache_read_billed": 0, "server_tool_calls": 0,
+        "requests": ok + errors + disconnected + cancelled, "ok": ok, "errors": errors, "input_tokens": 3,
+        "output_tokens": 1, "reasoning_tokens": 0, "cache_read_billed": 0, "server_tool_calls": 0,
         "errors_by_class": by_class, "client_disconnect_total": disconnected, "cancelled_total": cancelled,
         "cache_read_present": 0, "cache_write_tokens": 0, "cache_write_present": 0,
     }
@@ -92,8 +109,12 @@ def usage_text(ok: int = 1, request_errors: Optional[Dict[str, int]] = None, dis
         "excluded_model": 0, "excluded_target": 0, "excluded_probe_run": 0, "gap_rows": 0, "gap_dropped": 0,
         "complete": True,
     }
+    for name, count in (counts or {}).items():
+        (totals if name in totals else observation)[name] = count
+    if targets is None:
+        targets = [("p", "m", ok, errors)] if totals["requests"] else []
     data = {
-        "window": "all", "from_ms": 0, "to_ms": 1, "totals": totals, "groups": [],
+        "window": "all", "from_ms": 0, "to_ms": 1, "totals": totals, "groups": [_group(*t) for t in targets],
         "observation": observation,
     }
     return json.dumps({
@@ -130,6 +151,8 @@ class CellPlan:
     request_errors: Dict[str, int] = field(default_factory=dict)
     disconnected: int = 0
     cancelled: int = 0
+    targets: Optional[Tuple[Target, ...]] = None
+    counts: Dict[str, int] = field(default_factory=dict)
     learned: int = 0
     unlocalized: int = 0
     # None = no --driver-rc, so client_result.json records null.
@@ -192,7 +215,8 @@ def write_evidence(cell_dir: str, plan: CellPlan) -> None:
         with open(os.path.join(ev, "health.json"), "w", encoding="utf-8") as handle:
             handle.write(plan.health or recorded("clean-control"))
     with open(os.path.join(ev, "usage.json"), "w", encoding="utf-8") as handle:
-        handle.write(usage_text(plan.ok, plan.request_errors, plan.disconnected, plan.cancelled))
+        handle.write(usage_text(plan.ok, plan.request_errors, plan.disconnected, plan.cancelled, plan.targets,
+                                plan.counts))
     trace = os.path.join(cell_dir, "trace.log")
     with open(trace, "w", encoding="utf-8") as handle:
         handle.write(_trace(plan))

@@ -169,6 +169,9 @@ def lane_verdict_section(verdicts: Optional[Verdicts]) -> List[Md]:
             "Covered"),
         lit(COUNTS_LEGEND),
         lit("A driver exit of 0 does not show that every reply was complete"),
+        lit("On a translated route (client and upstream speak different formats) the wire check compares only the "
+            "request's extra fields and never the reply, so neither PASS nor clean proves that the content is right "
+            "there; a reply cut after its finish reason leaves no trace there"),
         lit("clean: every row covered, no finding of any kind; no-new-findings: every row covered, some finding "
             "standing or set apart, none new; new-findings: every row covered, some finding new; partial: some rows "
             "covered; not-tested: none"),

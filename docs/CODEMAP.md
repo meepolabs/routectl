@@ -11297,6 +11297,13 @@ new section or a second doc.
   table, the changes, the new and standing findings, the findings kept from
   stopped or refused sessions (`uncounted_section`), and the wire shape not
   verified (`rig_refused_section`) sections of `report.md`
+- `wire_watch/traffic.py` -- `read`: one cell's shown-only usage counts, the
+  targets that answered it and its failed upstream attempts; decides nothing
+- `wire_watch/traffic_md.py` -- renders the counts and failed attempts
+  sections of `report.md` and the cell details for a refused cell that was
+  answered and a PASS on a translated route
+- `wire_watch/wire_dialects.py` -- `is_translated`: whether a wire lane's
+  client and upstream speak different dialects
 - `wire_watch/legs.py` -- `landing_leaf` / `legs_captured`: a cell's fixture
   directory name and which of the four wire legs that landed fixture holds
 - `wire_watch/refusal.py` -- `load_rules` / `first_match` over

@@ -84,6 +84,7 @@ import legs  # noqa: E402
 import mdtext  # noqa: E402
 import refusal  # noqa: E402
 import report  # noqa: E402
+import traffic  # noqa: E402
 import ledger  # noqa: E402
 from ledger import CellState, Outcome, RunStop, Tokens  # noqa: E402
 
@@ -375,7 +376,7 @@ class RingOverflowTests(RunCase):
             ("two-classes-short", RING_LANE, [("missing", 300), ("changed", 40)],
              [("missing", 100), ("changed", 28)], [("changed", 12), ("missing", 200)]),
             ("lane-from-the-counter", other_lane, [("added", 9)], [], [("added", 9)]),
-            ("count-at-the-bound", RING_LANE, [("missing", classify.COUNT_MAX)], [],
+            ("count-at-the-bound", RING_LANE, [("missing", traffic.COUNT_MAX)], [],
              [("missing", 2**32)]),
         ]
         for name, counter_lane, counters, retained, expected in cases:
@@ -1023,7 +1024,7 @@ class HostileTextTests(RunCase):
         text = self.build([self.excerpt_cell(CAP_BOUNDARY_WWW)]).files[report.REPORT_MD]
 
         row = next(line for line in text.splitlines() if "upstream 403" in line)
-        self.assertIn(" www" + mdtext.TRUNCATED + " |", row)
+        self.assertIn(" www" + mdtext.TRUNCATED + "; the session was answered anyway", row)
         self.assertNotRegex(row, r"www[.:@]")
 
     def report_literals(self) -> List[str]:
@@ -1594,6 +1595,7 @@ class WeldTests(unittest.TestCase):
         cases = [
             ("UsagePanel", sorted(data), "usage.rs"),
             ("UsageTotals", sorted(data["totals"]), "usage.rs"),
+            ("UsageGroup", sorted(data["groups"][0]), "usage.rs"),
             ("WindowObservation", sorted(data["observation"]), "usage_health.rs"),
         ]
         for struct, keys, source in cases:

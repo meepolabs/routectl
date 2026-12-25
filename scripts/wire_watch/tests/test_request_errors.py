@@ -249,7 +249,7 @@ class DetailTests(unittest.TestCase):
         self.assertEqual(shown_detail("limited"), "requests: 1 answered (ok), 2 ended in an error at the client "
                                                   "(rate-limited 2)")
         self.assertEqual(shown_detail("same-cut").count("so the cell is not covered"), 2)
-        self.assertEqual(shown_detail("xlat-ok"), "-")
+        self.assertEqual(shown_detail("same-ok"), "-")
 
 
 def _usage(edit: Callable[[dict], None]) -> Dict[str, str]:

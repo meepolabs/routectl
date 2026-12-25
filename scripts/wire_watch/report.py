@@ -24,6 +24,8 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   (set_apart: kept in the cell's outcome, never new);
                   the findings kept from stopped or refused sessions
                   (classify uncounted: shown, never coverage or new);
+                  the failed attempts and who answered, and the counts
+                  that decide nothing (traffic_md);
                   the per-lane model sources table and "models refreshed:
                   N of M lanes" (sources_summary); the use per lane
                   (lane_use; paid lanes from the root's paid_lanes.tsv
@@ -139,6 +141,7 @@ import paid_lanes  # noqa: E402
 import refusal  # noqa: E402
 import set_apart  # noqa: E402
 import sources_summary  # noqa: E402
+import traffic_md  # noqa: E402
 from classify import CellResult, Context  # noqa: E402
 from lane_use import LaneUse  # noqa: E402
 from lane_verdict import FindingCounts, Verdicts  # noqa: E402
@@ -565,6 +568,7 @@ def _detail(result: CellResult) -> Md:
                          lit(" - "), esc(error.excerpt, EXCERPT_CAP)))
     if result.detail:
         parts.append(esc(result.detail))
+    parts += traffic_md.answered_anyway_detail(result)
     parts += decide_md.requests_detail(result.requests, result.markers)
     if result.outcome is Outcome.FINDING and not classify.completed(result.driver_rc):
         exit_code = lit("no driver exit recorded") if result.driver_rc is None else cat(
@@ -574,6 +578,7 @@ def _detail(result: CellResult) -> Md:
     if result.outcome is Outcome.FAILED and result.reason == "ingress":
         traced = join([esc(t) for t in result.ingress_kinds]) if result.ingress_kinds else lit("none")
         parts.append(cat(lit("traced ingress: "), traced))
+    parts += traffic_md.translated_detail(result)
     return join(parts, lit("; ")) if parts else lit("-")
 
 
@@ -602,6 +607,7 @@ def render(complete: bool, why: Sequence[Md], generated: str, run: Run, cmp: Com
     lines += decide_md.standing_findings_section(cmp.cells, results, inputs)
     lines += decide_md.set_apart_section(cmp.cells, results, inputs)
     lines += decide_md.uncounted_section(results, inputs)
+    lines += traffic_md.failed_attempts_section(results) + traffic_md.counts_section(results)
     lines += sources_table(inputs)
     if led is not None:
         lines += use_table(lane_use.use_by_lane(led), led.token_budgets, run.paid)
@@ -620,11 +626,13 @@ def container_texts(results: Sequence[CellResult]) -> List[str]:
     too closes that gap."""
     texts: List[str] = []
     for r in results:
-        texts += [r.reason or "", r.detail or "", *r.ingress_kinds, *learned_texts(r.learned)]
+        texts += [r.reason or "", r.detail or "", *r.ingress_kinds, *learned_texts(r.learned),
+                  *traffic_md.texts(r.traffic)]
         findings = r.findings
         if r.uncounted is not None:
             findings += r.uncounted.findings
-            texts += [r.uncounted.unreadable or "", r.uncounted.detail or "", *learned_texts(r.uncounted.learned)]
+            texts += [r.uncounted.unreadable or "", r.uncounted.detail or "", *learned_texts(r.uncounted.learned),
+                      *traffic_md.texts(r.uncounted.traffic)]
         texts += [f.path or "" for f in findings] + [f.lane for f in findings]
         if r.refused_by is not None:
             texts += [r.refused_by.provider_kind, r.refused_by.excerpt]

@@ -95,9 +95,15 @@ def usage_body() -> dict:
             "window": "all",
             "totals": {
                 "requests": 2, "ok": 2, "errors": 0, "errors_by_class": {}, "client_disconnect_total": 0,
-                "cancelled_total": 0, "input_tokens": 17, "output_tokens": 5,
+                "cancelled_total": 0, "input_tokens": 17, "output_tokens": 5, "server_tool_calls": 0,
+                "cache_read_present": 0, "cache_write_present": 0,
             },
-            "observation": {"complete": True},
+            "groups": [{"provider": "p", "model": "m", "ok": 2, "errors": 0}],
+            "observation": {
+                "wire_losses": 0, "translation_drops": 0, "local_refusals": 0, "field_repairs": 0,
+                "missing_terminals": 0, "request_caused_failures": 0, "excluded_endpoint": 0, "excluded_model": 0,
+                "excluded_target": 0, "excluded_probe_run": 0, "gap_rows": 0, "gap_dropped": 0, "complete": True,
+            },
         },
         "unavailable": None,
     }
@@ -881,7 +887,7 @@ def _rust_struct_fields(path: str, struct: str) -> list:
     body = re.search(rf"struct {struct} \{{(.*?)\n\}}", text, re.DOTALL)
     if body is None:
         raise AssertionError(f"struct {struct} not found in {path}")
-    return re.findall(r"^\s+(?:pub(?:\([a-z]+\))? )?([a-z_]+):", body.group(1), re.MULTILINE)
+    return re.findall(r"^\s+(?:pub(?:\([a-z]+\))? )?([a-z0-9_]+):", body.group(1), re.MULTILINE)
 
 
 @unittest.skipUnless(os.path.isdir(STATUS_SRC), "crates/ absent: no source to weld against")

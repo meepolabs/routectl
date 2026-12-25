@@ -12,7 +12,7 @@ Order, first that applies:
                                                    TIMEOUT / CAP_REACHED /
                                                    INTERRUPTED, from detail
   4. Evidence the reader refuses                   INCOMPLETE(<reason>)
-  5. A health row or a usage request count this module cannot read
+  5. A health row, or a usage count or group, this module cannot read
                                                    INCOMPLETE(snapshot-shape)
      A last fidelity line without both counters    INCOMPLETE(artifact-missing)
   6. An upstream refusal (refusal_rules.tsv)       its NOT_RUN / FAILED
@@ -77,6 +77,10 @@ What a result keeps besides its outcome:
               the reader refused
   requests    usage.json's request counts (Requests), on every cell whose
               evidence was usable; None otherwise
+  traffic     the counts, answering targets and failed attempts report.md
+              shows (traffic.Traffic), on the same cells; decides nothing
+  translated  whether a wire check with a positive count ran on a translated
+              wire lane (wire_dialects); shown on a PASS, decides nothing
   rig_rc      client_result.json's capture rig exit, kept the same way;
               shown only: a non-zero rig_rc (the rig refused the fixture
               its shape check produced) changes no outcome
@@ -142,9 +146,12 @@ import evidence  # noqa: E402
 import ledger  # noqa: E402
 import nofollow  # noqa: E402
 import refusal  # noqa: E402
+import traffic  # noqa: E402
+import wire_dialects  # noqa: E402
 from evidence import CellEvidence, Incomplete, IncompleteReason, UpstreamError  # noqa: E402
 from ledger import CellState, Entry, Outcome  # noqa: E402
 from legs import NONE_CAPTURED, legs_captured  # noqa: E402
+from traffic import Shape as _Shape, Traffic, count_field as _count_field  # noqa: E402
 
 LEGS = ("request", "response")
 # The leg of an overflow finding: the counters say how many losses the
@@ -190,10 +197,6 @@ _PATH_SEGMENT_RE = re.compile(
     % (PATH_KEY_MAX_CHARS - 1, re.escape(PATH_WILDCARD), "|".join(re.escape(k) for k in PATH_SCHEMA_SIGIL_KEYWORDS)),
     re.ASCII,
 )
-# The largest count read from a health row. The daemon adds one per event
-# within a single cell, far below it, and a JSON reader loses integer
-# precision past 2**53.
-COUNT_MAX = 2**32
 PARSER_UNLOCALIZED = "rc_parser_unlocalized_total"
 VERDICTS_LEARNED = "rc_field_verdicts_learned_total"
 # The learned_negatives verdict token of a VerifiedWorking positive.
@@ -275,6 +278,7 @@ class Uncounted:
     driver_rc: Optional[int] = None
     requests: Optional[Requests] = None
     learned: Tuple[LearnedVerdict, ...] = ()
+    traffic: Optional[Traffic] = None
 
 
 @dataclass(frozen=True)
@@ -297,6 +301,8 @@ class CellResult:
     uncounted: Optional[Uncounted] = None
     requests: Optional[Requests] = None
     learned: Tuple[LearnedVerdict, ...] = ()
+    traffic: Optional[Traffic] = None
+    translated: bool = False
 
 
 COVERING = frozenset({Outcome.PASS, Outcome.FINDING})
@@ -335,10 +341,6 @@ def is_wire_path(path: str) -> bool:
     return len(segments) <= PATH_MAX_DEPTH and all(_PATH_SEGMENT_RE.fullmatch(seg) for seg in segments)
 
 
-class _Shape(Exception):
-    """A health row or usage count this module cannot read."""
-
-
 class _Unreadable(Exception):
     """Evidence whose findings cannot be trusted; carries reason and detail."""
 
@@ -351,13 +353,6 @@ class _Unreadable(Exception):
 def _str_field(row: object, key: str) -> str:
     value = row.get(key) if isinstance(row, dict) else None
     if not isinstance(value, str):
-        raise _Shape(key)
-    return value
-
-
-def _count_field(row: object, key: str) -> int:
-    value = row.get(key) if isinstance(row, dict) else None
-    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= COUNT_MAX:
         raise _Shape(key)
     return value
 
@@ -425,7 +420,9 @@ class _Rows:
     checks: Tuple[Tuple[str, int], ...]
     # The distinct learned_negatives verdicts that are not VERDICT_VERIFIED.
     learned: Tuple[LearnedVerdict, ...]
+    translated: bool
     requests: Requests
+    traffic: Traffic
 
 
 def _list(container: Mapping[str, object], key: str) -> list:
@@ -450,7 +447,11 @@ def _requests(totals: Mapping[str, object]) -> Requests:
     )
 
 
-def _rows(ev: CellEvidence, requests: Requests) -> _Rows:
+def _checked_translated(checks: Sequence[dict]) -> bool:
+    return any(_count_field(row, "count") > 0 and wire_dialects.is_translated(row.get("lane")) for row in checks)
+
+
+def _rows(ev: CellEvidence, requests: Requests, seen: Traffic) -> _Rows:
     wc = ev.wire_check
     findings = [_loss_finding(r) for r in _list(wc, "loss_findings")]
     findings += [_rejection(r) for r in _list(wc, "unrepaired_rejections")]
@@ -469,7 +470,9 @@ def _rows(ev: CellEvidence, requests: Requests) -> _Rows:
         local_refusals=tuple(sorted({reason for reason, count in refusals if count > 0})),
         checks=tuple((_str_field(r, "outcome"), _count_field(r, "count")) for r in _list(wc, "checks")),
         learned=tuple(sorted((v for v in verdicts if v.verdict != VERDICT_VERIFIED), key=learned_order)),
+        translated=_checked_translated(_list(wc, "checks")),
         requests=requests,
+        traffic=seen,
     )
 
 
@@ -585,10 +588,11 @@ def _unreadable(artifact: str, shape: _Shape) -> _Unreadable:
 def _usable_rows(ev: CellEvidence) -> _Rows:
     try:
         requests = _requests(ev.usage_totals)
+        seen = traffic.read(ev.usage, ev.upstream_errors)
     except _Shape as shape:
         raise _unreadable("usage.json", shape) from None
     try:
-        rows = _rows(ev, requests)
+        rows = _rows(ev, requests, seen)
     except _Shape as shape:
         raise _unreadable("health.json", shape) from None
     if PARSER_UNLOCALIZED not in ev.fidelity_counters or VERDICTS_LEARNED not in ev.fidelity_counters:
@@ -616,7 +620,7 @@ def _uncounted(ev: CellEvidence) -> Uncounted:
         return Uncounted(unreadable=bad.reason, detail=bad.detail, driver_rc=ev.driver_rc)
     markers = _with_request_errors(_markers(rows, ev.fidelity_counters), rows.requests)
     return Uncounted(findings=findings, markers=markers, detail=detail, driver_rc=ev.driver_rc,
-                     requests=rows.requests, learned=rows.learned)
+                     requests=rows.requests, learned=rows.learned, traffic=rows.traffic)
 
 
 def _incomplete_detail(read: Incomplete) -> Optional[str]:
@@ -638,7 +642,7 @@ def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Conte
         rows = _usable_rows(ev)
     except _Unreadable as bad:
         return replace(base, reason=bad.reason, detail=bad.detail)
-    base = replace(base, requests=rows.requests)
+    base = replace(base, requests=rows.requests, traffic=rows.traffic, translated=rows.translated)
     entry = base.entry
     bedrock = entry.spec.lane in ctx.bedrock_lanes
     hit = refusal.first_match(ctx.rules, entry.spec.lane, bedrock, ev.upstream_errors,
