@@ -32,7 +32,6 @@ import matrix  # noqa: E402
 import mdtext  # noqa: E402
 import report  # noqa: E402
 from ledger import CellState  # noqa: E402
-from lane_verdict import LaneState  # noqa: E402
 
 HEADING = "Lane verdict"
 OLLAMA = "openai-compat.ollama"
@@ -54,8 +53,8 @@ class VerdictCase(RunCase):
         return built.files[report.REPORT_MD]
 
     def verdict_rows(self, built: report.Built) -> Dict[str, List[str]]:
-        """{lane: [verdict, covered, outcomes, new findings]}; {} when the
-        report has no verdict section."""
+        """{lane: [verdict, covered, outcomes, new, standing, set apart and
+        not in the baseline]}; {} when the report has no verdict section."""
         if f"## {HEADING}" not in self.text(built).splitlines():
             return {}
         return table_rows(self.text(built), HEADING)
@@ -138,21 +137,8 @@ class CleanAndNewFindingsTests(VerdictCase):
         self.fresh()
         found = self.row(self.build([finding if p is plans[3] else p for p in plans]), FRONT_PROXY)
 
-        self.assertEqual(clean, ["clean", "18 of 18", "PASS 18", "0"])
-        self.assertEqual(found, ["new-findings", "18 of 18", "PASS 17, FINDING 1", "1"])
-
-
-class NewKeyPredicateTests(VerdictCase):
-    def test_predicate_is_asked_of_finding_rows_only(self) -> None:
-        results = self.build(front_proxy_passing()).results
-        planned_cells = lane_verdict.denominator(rc.PATHS, matrix.load_rows(rc.PATHS))
-
-        lanes = {v.lane: v for v in lane_verdict.verdicts(planned_cells, results, lambda _r: True).lanes}
-        rows = {(r.family, r.verdict.lane): r.verdict
-                for r in lane_verdict.harness_lane_rows(planned_cells, results, lambda _r: True)}
-
-        for verdict in (lanes[FRONT_PROXY], rows[("claude", FRONT_PROXY)]):
-            self.assertEqual((verdict.state, verdict.covered, verdict.new_findings), (LaneState.CLEAN, 18, 0))
+        self.assertEqual(clean, ["clean", "18 of 18", "PASS 18", "0", "0", "0"])
+        self.assertEqual(found, ["new-findings", "18 of 18", "PASS 17, FINDING 1", "1", "0", "0"])
 
 
 class OutsideTheMatrixTests(VerdictCase):
@@ -283,11 +269,12 @@ class HarnessLaneTableTests(VerdictCase):
         fp, ol, an = mdtext.esc(FRONT_PROXY), mdtext.esc(OLLAMA), mdtext.esc(ANTHROPIC)
         expected = {
             ("claude", FRONT_PROXY): ["claude", "`2.0.0`", f"`{PRESENTED_CLAUDE}`", fp, "clean",
-                                      "18 of 18", commit, date],
-            ("codex", OLLAMA): ["codex", "`0.100.0`", "`0.100.0`", ol, "not-tested", "0 of 9", commit, date],
+                                      "18 of 18", "0", "0", "0", commit, date],
+            ("codex", OLLAMA): ["codex", "`0.100.0`", "`0.100.0`", ol, "not-tested", "0 of 9", "0", "0", "0",
+                                commit, date],
             ("hermes", OLLAMA): ["hermes", f"`{h.hermes}` (commit `{h.hermes_commit}`)", "-", ol,
-                                 "clean", "9 of 9", commit, date],
-            ("pi", ANTHROPIC): ["pi", "`0.50.0`", "-", an, "not-tested", "0 of 27", commit, date],
+                                 "clean", "9 of 9", "0", "0", "0", commit, date],
+            ("pi", ANTHROPIC): ["pi", "`0.50.0`", "-", an, "not-tested", "0 of 27", "0", "0", "0", commit, date],
         }
 
         rows = self.table(front_proxy_passing() + passing("hermes-chat.sh", OLLAMA))

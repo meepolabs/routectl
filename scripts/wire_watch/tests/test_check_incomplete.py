@@ -355,9 +355,11 @@ class RenderedTests(BaselineCase):
         finished = self.report_md(self.current(full_run(front_proxy(**STANDING) + [apart])), kept)
         text = self.report_md(self.current(full_run(now + [apart_cut])), kept)
 
-        self.assertEqual(table_rows(finished, "Lane verdict")[FP], ["clean", "18 of 18", "PASS 14, FINDING 4", "0"])
+        self.assertEqual(table_rows(finished, "Lane verdict")[FP], ["no-new-findings", "18 of 18", "PASS 14, FINDING 4",
+                                                                 "0", "4", "0"])
         self.assertNotIn(DETAIL, finished)
-        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["partial", "15 of 18", "PASS 13, FINDING 5", "3"])
+        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["partial", "15 of 18", "PASS 13, FINDING 5",
+                                                             "4", "4", "0"])
         self.assertEqual(self.harness_verdict(text, FRONT_PROXY), "partial")
         self.assertEqual((finished.count("Status: COMPLETE"), text.count("Status: COMPLETE")), (1, 1))
         self.assertIn("a COMPLETE run can hold a FINDING cell whose reply was cut off", text)

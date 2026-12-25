@@ -776,12 +776,17 @@ exit or none, one whose wire check ended `incomplete`, `FAILED`,
 `INTERRUPTED`, `INCOMPLETE` and absent never do, and one lane passing never
 covers another lane of the same harness. A lane reads `not-tested` (no row
 covered), `partial` (some rows), `new-findings` (every row, at least one
-finding new) or `clean` (every row, no new finding). A `FINDING` row is
-new unless every key it carries is standing in the baseline, so with no
-baseline every finding is new and no lane reads better than
-`new-findings`. Each row shows covered N of M, the count
-per outcome and the new-finding count; those two are raw, so a `FINDING`
-that does not cover its row still shows there. A `run.json` cell outside the
+finding new), `no-new-findings` (every row, at least one finding, all of
+them standing or set apart) or `clean` (every row, no finding of any kind).
+No state means that a finding was accepted: the report does not read
+`triage.md`. With no baseline every finding that is not set apart is new.
+Each row shows covered N of M and the count per outcome, both in cells, and
+then three counts of findings, not cells: new, standing, and set apart but
+not held by the same baseline cell (with no baseline, none was held). A
+set-apart finding that cell did hold is in none of the three. A marker and
+a learned verdict count as one finding each. The outcome and
+finding counts are raw, so a `FINDING` that does not cover its row still
+shows there, on a `partial` row too. A `run.json` cell outside the
 planned matrix (a drifted case or lane config) is listed under the table
 and never counts as coverage. The verdict is not run health: a `COMPLETE`
 run can hold a `not-tested` lane. When the planned matrix cannot be
@@ -813,9 +818,9 @@ any other driver (such as `external-agent-cli.sh`) makes `report.py` exit
 of the table. Each row shows the harness, its pin from `run.json`
 (Hermes with its exact commit), the client version routectl presents
 upstream (`compiled_clients`; Claude Code and Codex only, `-` for pi and
-Hermes), the lane, the verdict, covered N of M, the run commit and the
-date the report was generated. Versions, commits and the date render as
-code spans, and only values the ledger's version and commit rules accept
+Hermes), the lane, the verdict, covered N of M, the same three finding
+counts, the run commit and the date the report was generated. Versions,
+commits and the date render as code spans, and only values the ledger's version and commit rules accept
 reach them. Each
 cell row shows its tokens (from `run.json`) and which of the four legs the
 capture landed -- client request, upstream request, upstream response,

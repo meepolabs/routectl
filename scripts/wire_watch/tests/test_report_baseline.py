@@ -153,7 +153,7 @@ class NoBaselineTests(BaselineCase):
         self.assertIn("Baseline: none (every finding is new)", text.splitlines())
         self.assertEqual(ids_in(section(text, "## New findings"), now), [4])
         self.assertEqual(section(text, "## Standing findings").strip().splitlines()[-1], "- none")
-        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["new-findings", "18 of 18", "PASS 17, FINDING 1", "1"])
+        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["new-findings", "18 of 18", "PASS 17, FINDING 1", "1", "0", "0"])
         self.assertEqual(self.harness_verdict(text, FRONT_PROXY), "new-findings")
         self.assertIn("- not compared: no baseline", section(text, "### Newly fixed cells"))
 
@@ -184,7 +184,7 @@ class EarlierRunJsonBaselineTests(BaselineCase):
 
 
 class StandingFindingTests(BaselineCase):
-    def test_standing_findings_keep_lane_clean(self) -> None:
+    def test_standing_findings_are_not_new_with_their_baseline_and_new_without(self) -> None:
         plans = front_proxy(c4={"health": FINDING})
         kept = self.kept(full_run(plans))
         run_dir = self.current(full_run(plans))
@@ -192,8 +192,9 @@ class StandingFindingTests(BaselineCase):
         compared = self.report_md(run_dir, kept)
         alone = self.report_md(run_dir, None)
 
-        self.assertEqual(table_rows(compared, "Lane verdict")[FP], ["clean", "18 of 18", "PASS 17, FINDING 1", "0"])
-        self.assertEqual(self.harness_verdict(compared, FRONT_PROXY), "clean")
+        self.assertEqual(table_rows(compared, "Lane verdict")[FP], ["no-new-findings", "18 of 18", "PASS 17, FINDING 1",
+                                                                 "0", "1", "0"])
+        self.assertEqual(self.harness_verdict(compared, FRONT_PROXY), "no-new-findings")
         self.assertEqual(ids_in(section(compared, "## Standing findings"), plans), [4])
         self.assertEqual(ids_in(section(compared, "## New findings"), plans), [])
         self.assertEqual(table_rows(alone, "Lane verdict")[FP][0], "new-findings")
@@ -236,7 +237,7 @@ class InputsChangeTests(BaselineCase):
                          f"- claude: `{old}` -> `{inputs.harness.claude}`")  # type: ignore[union-attr]
         self.assertEqual(ids_in(section(text, "## Standing findings"), plans), [4])
         self.assertEqual(ids_in(section(text, "### Newly broken cells"), plans), [])
-        self.assertEqual(table_rows(text, "Lane verdict")[FP][0], "clean")
+        self.assertEqual(table_rows(text, "Lane verdict")[FP][0], "no-new-findings")
 
     def test_model_upstream_changed(self) -> None:
         text, plans, _ = self.compared(front_proxy_upstream)

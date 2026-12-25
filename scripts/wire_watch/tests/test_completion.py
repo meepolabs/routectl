@@ -228,7 +228,8 @@ class RenderedTests(BaselineCase):
 
         text = self.report_md(self.current(full_run(now)), kept)
 
-        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["partial", "17 of 18", "PASS 17, FINDING 1", "0"])
+        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["partial", "17 of 18", "PASS 17, FINDING 1",
+                                                             "0", "1", "0"])
         self.assertEqual(self.harness_verdict(text, "anthropic-api.front-proxy"), "partial")
         self.assertEqual(ids_in(section(text, "## Standing findings"), now), [4])
         self.assertEqual(ids_in(section(text, "### Newly broken cells"), now), [4])
@@ -301,7 +302,8 @@ class UncountedSectionTests(unittest.TestCase):
         new = {row[0] for row in section_rows(self.text("finding"), "## New findings")}
 
         self.assertEqual(new, {mdtext.esc(_Runs.get().plans[n].cell_id) for n in COUNTED})
-        self.assertEqual(table_rows(self.text("finding"), "Lane verdict")[FP][1::2], ["1 of 18", str(len(COUNTED))])
+        self.assertEqual(table_rows(self.text("finding"), "Lane verdict")[FP][1::2],
+                         ["1 of 18", str(len(COUNTED)), "0"])
 
     def test_the_run_status_does_not_depend_on_kept_findings(self) -> None:
         def status(side: str) -> str:

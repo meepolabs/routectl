@@ -43,7 +43,9 @@ another. A finding's count is never part of it. `compare_cells` lists:
                 labels (a rig-side class the report shows on its own):
                 never a key, so never new, standing or newly broken; a
                 cell whose every other key is standing, or that has none,
-                reads as carrying no new key
+                reads as carrying no new key. `apart_unheld` holds those
+                whose key the baseline cell did not hold, all of them
+                when the cell has no baseline
 Covered is classify.covers on both sides. A cell covered in neither run is
 not lost coverage. A baseline FINDING that would cover but
 whose record could not say whether a check ended incomplete
@@ -321,6 +323,8 @@ class CellKeys:
     new: Tuple[Item, ...]
     standing: Tuple[Item, ...]
     apart: Tuple[Item, ...] = ()
+    # Those of `apart` the baseline cell did not hold.
+    apart_unheld: Tuple[Item, ...] = ()
 
     @property
     def new_keys(self) -> FrozenSet[FindingKey]:
@@ -502,10 +506,11 @@ def _known_keys(matched: Mapping[str, Record]) -> FrozenSet[FindingKey]:
 def _cell_keys(record: Record, known: FrozenSet[FindingKey], apart: Optional[Apart]) -> CellKeys:
     every = _items(record, apart)
     keyed = [i for i in every if i.apart is None]
+    apart_items = tuple(i for i in every if i.apart is not None)
     return CellKeys(cell=record.id, outcome=record.outcome,
                     new=tuple(i for i in keyed if i.key not in known),
                     standing=tuple(i for i in keyed if i.key in known),
-                    apart=tuple(i for i in every if i.apart is not None))
+                    apart=apart_items, apart_unheld=tuple(i for i in apart_items if i.key not in known))
 
 
 def _change(record: Record, was: Optional[Record], no_baseline: bool) -> Change:

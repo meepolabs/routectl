@@ -3,7 +3,8 @@
 Stdlib only, pure. A set-apart finding stays in its cell's record and
 outcome (the cell is still a FINDING); it is never a comparison key, so it
 never makes a cell newly broken or counts as a new finding in a lane
-verdict. Two classes, each as narrow as the evidence allows:
+verdict, which counts it in its own column when the baseline cell did not
+hold it. Two classes, each as narrow as the evidence allows:
 
   tool sort      On a lane whose config presents the Claude Code identity
                  with tool normalization on (matrix.tool_sort_lanes), the

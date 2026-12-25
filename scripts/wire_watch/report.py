@@ -78,10 +78,10 @@ not expand the verdict section says so and shows no lane.
 step's triage.md) and is loaded by baseline.load before anything is
 classified or staged; a refused one exits 2 naming its token and nothing
 is published. An accepted one is compared cell by cell
-(compare.diff_inputs, compare.compare_cells): a FINDING row is new unless
-every key it carries is standing or set apart, and the lane verdict and
-harness x lane rows both ask that one predicate. Without --baseline every finding is
-new. No block or pass is computed.
+(compare.diff_inputs, compare.compare_cells), and the lane verdict and
+harness x lane rows both count each cell's new, standing and set-apart
+findings from that one comparison. Without --baseline every finding that is not
+set apart is new. No block or pass is computed.
 
 Every driver a cells.tsv row or a run.json entry names must belong to a
 harness family (lane_verdict.family); one that does not is refused with
@@ -119,7 +119,7 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -141,7 +141,7 @@ import set_apart  # noqa: E402
 import sources_summary  # noqa: E402
 from classify import CellResult, Context  # noqa: E402
 from lane_use import LaneUse  # noqa: E402
-from lane_verdict import Verdicts  # noqa: E402
+from lane_verdict import FindingCounts, Verdicts  # noqa: E402
 from ledger import CellSpec, Outcome, RunIdentity, RunInputs, RunLedger  # noqa: E402
 from paid_lanes import PaidLane  # noqa: E402
 from mdtext import Md, cat, esc, join, lit, num  # noqa: E402
@@ -316,14 +316,14 @@ def run_problems(run: Run, results: Sequence[CellResult]) -> List[Md]:
 def lane_verdicts(run: Run, results: Sequence[CellResult], cmp: Comparison) -> Optional[Verdicts]:
     if run.planned is None:
         return None
-    return lane_verdict.verdicts(run.planned, results, cmp.has_new_key)
+    return lane_verdict.verdicts(run.planned, results, cmp.counts)
 
 
 def harness_rows(run: Run, results: Sequence[CellResult],
                  cmp: Comparison) -> Optional[Tuple[lane_verdict.HarnessLaneRow, ...]]:
     if run.planned is None:
         return None
-    return lane_verdict.harness_lane_rows(run.planned, results, cmp.has_new_key)
+    return lane_verdict.harness_lane_rows(run.planned, results, cmp.counts)
 
 
 def check_drivers(run: Run) -> None:
@@ -341,12 +341,11 @@ class Comparison:
     baseline: Optional[baseline_mod.Baseline]
     inputs: Optional[compare.InputsDiff]
     cells: compare.CellsDiff
-    # Cells whose every key is standing or set apart; a FINDING with no
-    # key at all reads new.
-    no_new_key: FrozenSet[str]
+    # Per cell id, for the cells with a finding.
+    findings: Mapping[str, FindingCounts]
 
-    def has_new_key(self, result: CellResult) -> bool:
-        return result.entry.spec.id not in self.no_new_key
+    def counts(self, result: CellResult) -> FindingCounts:
+        return self.findings.get(result.entry.spec.id, FindingCounts())
 
 
 def load_baseline(run: Run, directory: str) -> baseline_mod.Baseline:
@@ -366,8 +365,9 @@ def compare_run(led: Optional[RunLedger], kept: Optional[baseline_mod.Baseline],
         cells = compare.compare_cells(current, None, frozenset(), apart)
     else:
         cells = compare.compare_cells(current, kept.records, inputs.baseline_less, apart)
-    no_new_key = frozenset(k.cell for k in cells.cells if (k.standing or k.apart) and not k.new)
-    return Comparison(None if inputs is None else kept, inputs, cells, no_new_key)
+    findings = {k.cell: FindingCounts(new=len(k.new), standing=len(k.standing), apart_unheld=len(k.apart_unheld))
+                for k in cells.cells}
+    return Comparison(None if inputs is None else kept, inputs, cells, findings)
 
 
 def set_apart_rule(paths: matrix.Paths) -> compare.Apart:

@@ -437,7 +437,7 @@ class RenderedTests(BaselineCase):
                 older = schema == 2
                 label = NOT_RECORDED if older else "regression"
                 self.assertEqual(table_rows(text, "Lane verdict")[FP],
-                                 ["partial", "16 of 18", "PASS 15, FINDING 3", "3"])
+                                 ["partial", "16 of 18", "PASS 15, FINDING 3", "4", "0", "0"])
                 self.assertEqual({(row[0], row[6], row[7], row[-1]) for row in section_rows(text, "## New findings")}, {
                     (ids[3], "-", CUT_SOURCE, label),
                     (ids[3], "marker request-error network-error", CUT_SOURCE, label),

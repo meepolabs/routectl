@@ -11,8 +11,9 @@ COMMIT_RE values (and DATE_RE for the date).
 The harness x lane table shows, per (family, lane) row: the family's
 harness pin (Hermes with its commit), the client version routectl
 presents upstream for that family (compiled_clients; Claude and Codex
-only, else `-`), the lane, its verdict, covered N of M, the run commit
-and the date the report was generated.
+only, else `-`), the lane, its verdict, covered N of M, the finding
+counts, the run commit and the date the report was generated. Both verdict
+tables count findings, not cells, in the same three columns.
 
 The comparison sections render compare.py output and decide nothing:
   `## Changes`          one `###` list each: newly broken cells, newly
@@ -111,12 +112,22 @@ from mdtext import Md, cat, code, esc, join, lit, num  # noqa: E402
 UNAVAILABLE = "Unavailable: the planned matrix could not be expanded, so no lane has a verdict"
 HARNESS_UNAVAILABLE = ("Unavailable: the planned matrix or the run's recorded harness versions and "
                        "identity are missing, so no harness has a row")
-VERDICT_HEADINGS = ("Lane", "Verdict", "Covered", "Outcomes", "New findings")
+COUNT_HEADINGS = ("New (findings)", "Standing (findings)", "Set apart, not in the baseline (findings)")
+VERDICT_HEADINGS = ("Lane", "Verdict", "Covered (cells)", "Outcomes (cells)") + COUNT_HEADINGS
+COUNTS_LEGEND = (
+    "New, standing and set apart count findings, not cells, over every cell of the row, covered or not; a marker "
+    "and a learned verdict are one finding each. New: the same baseline cell did not hold it. Standing: it did. Set "
+    "apart, not in the baseline: listed under Findings set apart, never counted new, and not held by the same baseline "
+    "cell. With no baseline none was held. A set-apart finding that cell did hold is in none of the three, so "
+    "no-new-findings can stand beside three zeros"
+)
+ACCEPTED_LEGEND = "No state means that a finding was accepted: the report does not read triage.md"
 RIG_REFUSED_HEADING = "Wire shape not verified"
 # The outcomes the shape counts are taken over: not a coverage rule.
 SHAPE_OUTCOMES = frozenset({Outcome.PASS, Outcome.FINDING})
 RIG_REFUSED_HEADINGS = ("Lane", "PASS or FINDING", "Rig refused the fixture", "Shape not applicable")
-HARNESS_HEADINGS = ("Harness", "Version", "Presented client", "Lane", "Verdict", "Covered", "Commit", "Date")
+HARNESS_HEADINGS = (("Harness", "Version", "Presented client", "Lane", "Verdict", "Covered (cells)") + COUNT_HEADINGS
+                    + ("Commit", "Date"))
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # The generated stamp is `YYYY-MM-DDTHH:MM:SSZ`; the table shows its date.
 DATE_CHARS = 10
@@ -128,10 +139,15 @@ def _row(cells: Sequence[Md]) -> Md:
     return cat(lit("| "), join(cells, lit(" | ")), lit(" |"))
 
 
+def _finding_counts(v: LaneVerdict) -> List[Md]:
+    """The COUNT_HEADINGS columns."""
+    return [num(n) for n in (v.findings.new, v.findings.standing, v.findings.apart_unheld)]
+
+
 def _verdict_row(v: LaneVerdict) -> Md:
     outcomes = join([cat(lit(o), lit(" "), num(n)) for o, n in v.outcomes])
     covered = cat(num(v.covered), lit(" of "), num(v.planned))
-    return _row([esc(v.lane), lit(v.state.value), covered, outcomes, num(v.new_findings)])
+    return _row([esc(v.lane), lit(v.state.value), covered, outcomes, *_finding_counts(v)])
 
 
 def _outside(ids: Sequence[str]) -> List[Md]:
@@ -149,11 +165,14 @@ def lane_verdict_section(verdicts: Optional[Verdicts]) -> List[Md]:
         lit("Rows are every cell the on-disk matrix plans for the lane; a row is covered only by a PASS or "
             "FINDING cell whose session completed (driver exit 0), in which every wire check that started "
             "finished, and in which no request ended in network-error (the reply was cut off or never arrived)"),
-        lit("Outcomes and new findings count every cell, so a FINDING that does not cover its row is counted "
-            "there and not under Covered"),
+        lit("Outcomes count every cell, so a FINDING that does not cover its row is counted there and not under "
+            "Covered"),
+        lit(COUNTS_LEGEND),
         lit("A driver exit of 0 does not show that every reply was complete"),
-        lit("clean: every row covered, no new finding; new-findings: every row covered, some finding new; "
-            "partial: some rows covered; not-tested: none"),
+        lit("clean: every row covered, no finding of any kind; no-new-findings: every row covered, some finding "
+            "standing or set apart, none new; new-findings: every row covered, some finding new; partial: some rows "
+            "covered; not-tested: none"),
+        lit(ACCEPTED_LEGEND),
         lit("A FINDING that does not cover its row can alone make a lane partial; the Cells detail names why"),
         lit("Run health (COMPLETE / INCOMPLETE) is separate from these verdicts: it says whether Wire Watch itself "
             "worked, so a COMPLETE run can hold a FINDING cell whose reply was cut off"),
@@ -217,7 +236,7 @@ def _harness_row(row: HarnessLaneRow, harness: HarnessPins, compiled: CompiledCl
     v = row.verdict
     covered = cat(num(v.covered), lit(" of "), num(v.planned))
     return _row([lit(row.family), _version(row.family, harness), _presented(row.family, compiled),
-                 esc(v.lane), lit(v.state.value), covered, commit, date])
+                 esc(v.lane), lit(v.state.value), covered, *_finding_counts(v), commit, date])
 
 
 def harness_lane_section(rows: Optional[Sequence[HarnessLaneRow]], inputs: Optional[RunInputs],
@@ -231,6 +250,8 @@ def harness_lane_section(rows: Optional[Sequence[HarnessLaneRow]], inputs: Optio
         lit("Each row is the lane verdict over the planned cells of that harness's drivers on the lane"),
         lit("Version is the harness pin the capture image built; presented client is the version "
             "routectl presents upstream for that harness"),
+        lit(COUNTS_LEGEND),
+        lit(ACCEPTED_LEGEND),
         lit(""),
         _row([lit(h) for h in HARNESS_HEADINGS]),
         _row([lit("---")] * len(HARNESS_HEADINGS)),

@@ -29,6 +29,7 @@ import matrix  # noqa: E402
 import report  # noqa: E402
 import set_apart  # noqa: E402
 from compare import CellKeys  # noqa: E402
+from lane_verdict import FindingCounts  # noqa: E402
 from ledger import Outcome  # noqa: E402
 
 GENERATED = "2026-10-12T18:00:00Z"
@@ -115,8 +116,9 @@ class ToolSortTests(unittest.TestCase):
 
         self.assertEqual(result.outcome, Outcome.FINDING)
         self.assertEqual(self.keys("tools-only").new, ())
-        self.assertFalse(cmp.has_new_key(result))
-        self.assertTrue(cmp.has_new_key(next(r for r in self.built.results if r.entry.spec.model == "recorded")))
+        self.assertEqual(cmp.counts(result), FindingCounts(apart_unheld=len(tool_rows())))
+        recorded = next(r for r in self.built.results if r.entry.spec.model == "recorded")
+        self.assertEqual(cmp.counts(recorded).new, len(recorded_rows()) - len(tool_rows()))
 
     def test_tool_rows_outside_the_class_stay_new(self) -> None:
         for model in ("on-invoke", "claude-client", "moved-class", "whole-tool-or-array"):
