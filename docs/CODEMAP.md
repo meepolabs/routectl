@@ -2227,7 +2227,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   share (format, normalized destination, auth, OAuth vendor, effective
   `cloak_mode` / `cloak_strict_mode`), its `differing_fields` comparison read
   by `validate_pools`, and `ProviderEntry::effective_cloak`, the one
-  resolution of an entry's cloak settings that the build path also reads
+  resolution of an entry's cloak settings that the build path also reads.
+  `normalized_base_url` is the form two spellings of one base URL share
 - `src/config/provider_descriptor.rs` -- the provider descriptor: the public
   `Format` enum and two const tables. `FORMAT_ROWS` gives per format the stored
   family token and, per carrier (base URL or AWS), the `EgressKind` and accepted
@@ -3434,7 +3435,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `FieldVerdictKey`), and `preflight_authorization_for` (mask, eligibility,
   quorum, opt-in) -- each returning the closed-set token its refusal reports.
   `preflight_identity` and `unchanged_record` are free functions rather than
-  methods because they read nothing from the router.
+  methods because they read nothing from the router. `decide_row` runs one
+  row's gates and picks its edit, reading only; the planner and
+  `Router::preview_field_preflight` (the request as pre-flight would send it,
+  with nothing claimed or counted, for the chain filter) both call it.
   Past those gates the CADENCE decides between two outcomes for that row. Only
   `DispatchSurface::Complete` ticks `FieldCanaryRegistry::tick_cadence`, and the
   exclusion sits upstream of both the tick and the claim rather than filtering a
@@ -3546,9 +3550,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   under this file's size ceiling; the types and imports they render stay
   in `field_preflight.rs`. The effort chain lives in
   `src/router/field_preflight_effort_chain.rs`, also an `include!`d fragment:
-  after a ranked effort row rewrites the level, `follow_effort_chain` decides
-  the row of the level now emitted through the same `plan_one_row`, and keeps
-  going while each hop acts, never writing a level the request already
+  `walk_rows` offers each present row to the planner's or the preview's step
+  and, after a ranked effort row rewrites the level, the row of the level now
+  emitted, going on while each hop acts, never writing a level the request already
   emitted (a `value_already_sent` refusal) and taking at most one hop per
   rank member. Each adopted hop is its own record, accounting guard and
   `rc_field_preflight_actions_total` count; the effort pointer is declared
@@ -4000,7 +4004,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   application: `filter_chain_for_request` (alias-chain pre-filter with the
   learned soft-drop tail; a learned `max_tokens` ceiling the request's
   `ExplicitLimit` fits, per `field_repair::ceiling_fit` against the lane's
-  acting verdict value, leaves its target in place;
+  acting verdict value, leaves its target in place, and so do learned field
+  refusals when they are the only learned reason to move it and pre-flight
+  leaves none of them on the request, `preflight_answers_every_refusal`;
   `filter_chain_by_features` is its `cfg(test)` form with no request behind
   the keys), `RequestFacts` (that explicit limit plus the request, read for
   `DispatchTarget::search_delivery`: a hosted web search tool the target's
@@ -4430,6 +4436,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   an effort-only request, the effort surface's wire pointers, and the chain
   through learned levels (two hops, a lapsed hop, two verdicts naming each
   other, one declaration at the effort pointer)
+- `src/router/field_preflight_order_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: which target of a chain serves a request that
+  carries a field the first one refused, and the body each target is sent
+- `src/router/field_answer_agreement_tests.rs` -- `include!`d fragment of
+  `field_preflight_order_tests.rs`: the action a read-only surface shows for a
+  learned field refusal, against what dispatch does on the same router
 - `src/router/field_repair_chain_later_attempt_tests.rs` -- `include!`d fragment
   of `field_repair_chain_tests.rs`: the whole body a second repair, a
   same-target retry and a fallback to another format each send
@@ -4665,7 +4677,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `capability_owner::owner_decision`. Run by `carry_over_learned_from` on
   every reload. `with_restated_value` fills the recorded row's `LearnedRegistryEntry.value` with the
   field verdict's value at the snapshotted incarnation, only for a row whose
-  repair row writes one (every catalog key and every drop restates with none)
+  repair row writes one (every catalog key and every drop restates with none).
+  `begin_moved_addresses(previous)`, run at a config reload's commit point,
+  drops what was learned about each entry whose address changed or that is new
+  (a `model_access` restriction is left to the reload) and returns the
+  `MovedAddresses` the usage writer is handed
 - `src/router/capability_purge.rs` -- operator-initiated purge of ONE
   `(StateKey, capability)` learned entry, as a TWO-PHASE protocol whose ORDER is the contract (a purge is
   a memory mutation plus a SQLite transaction, and the transaction must not be
@@ -4678,15 +4694,18 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   lease, an unsettled re-probe, or an admitted-but-unsettled boundary);
   `Stale` is retained vocabulary with no current producer;
   `SeedLift` is a seeded
-  `beta:` cell with nothing resident and no marker yet, whose incarnation-0
-  `cleared` row commits before `Router::finalize_seed_lift` records the marker,
-  and `Router::abandon_seed_lift` records nothing); the caller commits `ReservedPurge::settlement`
+  `beta:` cell with nothing resident and no marker yet, whose `cleared` row, at
+  an incarnation reserved for it, commits before `Router::finalize_seed_lift`
+  records the marker (none, returning `false`, when the provider entry got
+  another address meanwhile), and `Router::abandon_seed_lift` records nothing);
+  the caller commits `ReservedPurge::settlement`
   durably (`UsageHandle::admit_capability_batch` + `BatchReceipt::await_outcome`,
   never a best-effort send) holding NO lock; and only on a committed
-  acknowledgement does `Router::finalize_learned_capability_purge` remove the
+  acknowledgement, or one superseded by an address change (which then removes
+  nothing), does `Router::finalize_learned_capability_purge` remove the
   entry, release the lease, and emit the one content-free `purge` audit record.
   Every other outcome goes to `Router::abandon_learned_capability_purge`, which
-  releases the lease, leaves the entry untouched and still acting, and logs
+  releases the lease, removes nothing, and logs
   `purge_abandoned`; `Router::audit_absent_purge` audits the no-op so an operator
   can tell it from a removal. `ReservedPurge::generation` carries the EFFECTIVE
   generation out of the reservation, so the settlement is stamped with the
@@ -5115,7 +5134,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `BackedOff`, `HoldLost` or `NoNegative`, ...) that refuse a closed stamp inside the
   same critical section as the mutation, plus `with_open_admission` for
   canary state kept beside the registry. A refused probe Success or
-  same-capability settlement still releases its slot
+  same-capability settlement still releases its slot. `begin_addresses` ->
+  `AddressChange` closes the lifetime too and drops the entries and seed-clear
+  markers of provider entries that got another address
 - `src/learned_capability_probe_clear.rs` -- the field-verdict operations a
   re-check settles through, keyed by the minted `FieldVerdictKey`:
   `field_verdict_presence_in_generation` (resident stamp, absent, or unreadable
@@ -5136,7 +5157,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   different kinds coexist, and an outgoing Router's in-flight read or write
   after a kind-flip reload neither acts for nor removes the current kind's
   facts. Nothing on the read or write path removes another kind's version;
-  that happens only in the reload owner sweep and at boot replay, and a stray
+  that happens only in the reload owner sweep, on a change of the provider
+  entry's address and at boot replay, and a stray
   version counts toward the cap until then. `owned_snapshot(current_kind)` is
   the display read (only each lane's current-kind version; a row recorded under
   the empty kind is never returned), `owned_recorded_snapshot` the same rows
@@ -5185,7 +5207,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   boundary or a purge lease land between the two).
   Lock order is documented on the `generation` field and is the same
   everywhere: `generation` -> `learning_lifetime` -> `pending_generation` ->
-  `entries` -> `purge_leases` -> `seed_clears` -> `tuning` (the lifetime and
+  `entries` -> `purge_leases` -> `seed_clears` -> `tuning`, with
+  `address_marks` a leaf taken only under `entries` (the lifetime and
   its stamped doors live in `learned_capability_admission.rs`; the checked
   form of the shared helper is `guarded_keyed_checked`). Seed-clear markers
   (`seed_cleared`, `seed_clear_snapshot` / `SeedClearMarker`) sit beside
@@ -5193,7 +5216,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `BetaSeedScope` (`set_seed_scope`; only a seeded cell is marked): a seeded
   `beta:` key's replayed `cleared` row (`replay_cleared`), probe-success clear
   or finalized purge records one, an acting learned negative lifts it, and
-  the reload owner sweep drops unowned ones, and the boot
+  the reload owner sweep drops unowned ones, an address change drops the moved
+  entry's, and the boot
   restatement re-appends the surviving ones as `cleared` rows past its fresh
   tombstone. A path needing
   only a subset still takes what it needs in that sequence, including
@@ -5485,7 +5509,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   per-entry and start at zero, so a relearned row typically returns on the same
   incarnation and the monotonic admission reads it as current, reseeding nothing.
   It is lifted by dropping the state: a clear that applies, a completed operator
-  purge, or a restart's cold rebuild. The eligibility predicate deliberately does
+  purge, a change of the provider entry's address (`forget`), or a restart's cold
+  rebuild. The eligibility predicate deliberately does
   NOT compare incarnations on the suspension branch -- a stale snapshot already
   fails its confirmation check, so the comparison would be dead logic.
   An operator purge lease on the guard's own key refuses `commit`/`clear` the
@@ -5606,9 +5631,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   cadence cycle before its first post-boot canary. `reset(key)` drops all
   resident state for a key, called from both a probe-settled clear
   (`FieldVerdictRegistry::clear`), a canary disproof
-  (`FieldVerdictRegistry::record_canary_disproof`) and a completed operator purge
+  (`FieldVerdictRegistry::record_canary_disproof`), a completed operator purge
   (`Router::finalize_learned_capability_purge`, see
-  `src/router/capability_purge.rs`), so a later re-learn of the same identity
+  `src/router/capability_purge.rs`) and an address change
+  (`FieldVerdictRegistry::forget`), so a later re-learn of the same identity
   never inherits a stale cadence, claim, or confirmation count from an
   incarnation that no longer exists
 - `src/field_canary_tests.rs` -- `include!`d unit coverage of the registry's
@@ -5748,8 +5774,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`Owned | EntryRemoved | KindChanged | KindUnrecorded`): a learned fact
   belongs to its lane's `[providers]` entry only while that entry exists under
   the recorded kind; an empty recorded kind is unowned. Shared by boot replay
-  (`skipped_owner`) and the hot-reload owner sweep; a same-kind `base_url`
-  repoint stays owned. `recorded_kind_decision(recorded, current)` is the
+  (`skipped_owner`) and the hot-reload owner sweep. It sees no address:
+  `address_digests(providers)` gives each entry's address digest and
+  `moved_addresses(previous, next)` the entries whose address differs or is
+  new, which the reload and the ledger read use to leave out facts learned
+  elsewhere. `recorded_kind_decision(recorded, current)` is the
   kind-only half the registry's acting lookups apply to each resident entry
 - `src/capability_matcher.rs` -- the single shared closed-set resolver mapping
   a use-time upstream rejection to the CANONICAL capability it names, in the
@@ -5890,7 +5919,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   override_verdict, CellContext) -> Stage { Decided(Resolution) |
   Open(OpenCell) }`, then `resolve_open(learned: Option<LearnedInput>, seed,
   OpenCell) -> Resolution`. `Resolution` has two axes, `Wire { Send |
-  Withhold | Strip }` and `Routing { Keep | Tail | Drop }`, plus `layer`
+  Withhold | Strip | Adjust }` (`Adjust`, a refused request field removed or
+  changed, in display mode only) and `Routing { Keep | Tail | Drop }`, plus `layer`
   (`Layer::as_str`: `pin` / `representability` / `override` / `learned` /
   `seed`), `supported`, `as_str` (the `ACTION_*` tokens) and
   `hard_exclusion_eligible`. A pin decides a beta key outright (send) and on
@@ -6328,7 +6358,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   in `query/capability.rs` (agreement pinned by the round-trip test)
 - `src/capability_ack.rs` -- the ACKNOWLEDGED SINGLE capability-event write: one
   ordinary event whose outcome the caller awaits. `CapabilityEventWrite`
-  (`Committed` / `SupersededByBoundary` / `SupersededByPurge` / `WriteFailed`,
+  (`Committed` / `SupersededByBoundary` / `SupersededByPurge` /
+  `SupersededByAddressChange` / `WriteFailed`,
   with `is_durable()` the ONE predicate every consumer asks and `as_str()` the
   closed log token; no timed-out variant, for the same reason `BatchCommit` has
   none), `AcknowledgedCapabilityEvent` (the row + its `EventStamp` + the one-shot
@@ -6362,7 +6393,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/capability_batch.rs` -- the ACKNOWLEDGED atomic capability-event batch,
   the crate's batch non-best-effort write. `BatchCommit`
   (`Committed{rows}` / `Unavailable` / `ChannelFull` /
-  `WriteFailed` -- every non-commit is a NAMED outcome so a caller can hold
+  `WriteFailed` / `Superseded`, every row learned before its provider entry got
+  another address -- every non-commit is a NAMED outcome so a caller can hold
   its old state rather than proceed on an unpersisted boundary),
   `CapabilityBatch` (rows + the one-shot ack sender, carried as a single
   `WriterMessage` so the batch keeps its place in the writer's append order),
@@ -6418,7 +6450,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   capability_events_dropped_full / capability_events_persisted, and the five
   `account_readings_*` history counters, and the in-hand flag: `begin_handling_message`
   returns the crate-internal `HandlingMessage` guard that clears it on drop, unwind included,
-  and the shutdown drain reads it through `is_handling_message`); `try_send_account_readings`
+  and the shutdown drain reads it through `is_handling_message`), which also
+  carry the mutex-guarded `AddressBook` (see `src/capability_address.rs`); `try_send_account_readings`
   hands one observation's history rows to the writer, best effort
 - `src/ledger_gap.rs` -- `GapTracker`: the writer thread's record of
   queue-full request drops, appended to `ledger_gaps` as they occur
@@ -6703,7 +6736,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/writer.rs` -- `UsageWriter`, the single writer thread: opens the DB (`start`)
   or takes an open that already ran (`start_opened`), a no-op drain after a
   failed one, drains the opaque `WriterMessage` channel into
-  `requests` / `capability_events` / `account_readings`, records `ledger_gaps`,
+  `requests` / `capability_events` / `account_readings`, stores pending
+  provider address changes ahead of each message, records `ledger_gaps`,
   and `shutdown` -> `ShutdownOutcome` (`TimedOut { queue: QueueAtDeadline }` is
   `Empty`, `Abandoned(n)` with n = queued writer messages plus the one in hand, or
   `Unknown`; `queue_at_deadline` computes it and `log_drain_timed_out` logs INFO for
@@ -6920,6 +6954,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   two durable beta-flag facts (a learned beta negative, an operator seed lift):
   a real Router behind a recording seat, persisted through the production
   writer and read back by a second Router; declared from `server/mod.rs`
+- `src/server/address_change_tests.rs` -- what a provider entry's learned facts
+  do when its address changes, by a config reload and by a restart, over the
+  real usage writer and ledger; declared from `server/mod.rs`
 - `src/server/recheck_restart_tests.rs` -- what a refused or passed capability
   re-check taught, compared between the live process, a config reload and one
   or two restarts on the same ledger; Linux only; declared from `server/mod.rs`
@@ -6974,7 +7011,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   loaded_rows }` (`WarmOutcome::as_str` is the stable token: `not_run`,
   `replayed`, `restated`, `restate_failed`, `cold`, `no_tombstone`,
   `unreadable` carrying its path-free class) that `serve` hands to
-  `StatusState::with_warm_report` for the served doctor, and classifies the boundary via
+  `StatusState::with_warm_report` for the served doctor, hands the usage writer
+  each provider entry's address digest (`confirm_addresses`) before anything
+  else is written, and classifies the boundary via
   `ledger_reader::classify_boundary` and either replays the post-boundary
   slice through `Router::rebuild_learned_from_ledger` (matching-revision
   tombstone), restates survivors on a stale-revision tombstone, or fails
@@ -7037,7 +7076,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Lane-key contract: the persisted `lane_key` IS the registry `state_key` and
   the persisted `capability` is already normalized; the persisted
   `provider_kind` (empty for NULL) is carried into the replay row for the
-  owner check. Tests in the `#[path]`-included `ledger_reader_tests.rs`
+  owner check. A row learned at another address of its provider entry is
+  skipped (`AddressRecord::admits`). Tests in the `#[path]`-included `ledger_reader_tests.rs`
 - `src/server/router_build.rs` -- Router construction from a parsed config:
   `build_router_from_config` (the shared build path reused by boot and every
   hot-reload -- runs the whole shared `collect_config_validation` suite and
@@ -7082,7 +7122,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (`lift_entry_credential_parks`); every lift, the carried-slot retune and the
   placeholder marks (`Router::commit_carried_state`) reach the live router
   only at the commit point, so a reload that fails leaves the
-  live credential state untouched; `log_lifted_parks` logs the lifted parks and cleared
+  live credential state untouched; a config reload also runs
+  `Router::begin_moved_addresses` there and hands the answer to the usage
+  writer before publication; `log_lifted_parks` logs the lifted parks and cleared
   unusable marks from the `AccountReset`s; a changed record for a placeholder
   seat's account (`is_placeholder_account`) forces the seat-set rebuild, since
   a lift alone cannot readmit an unbuilt seat. Bounded interval drivers ride
@@ -7279,7 +7321,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   closed flag + an unaccounted-settlement channel), `SettlingPurge` (a learned
   purge or a seed lift, one settlement order for both), `SettlementOutcome`
   (`Purged` / `SeedLifted` / `Superseded` / `Failed(BatchCommit)`, because a
-  committed clear whose finalize found a changed entry removed nothing and is
+  clear whose finalize found a changed entry, or another address on its
+  provider entry, removed nothing and is
   neither a success nor a durability failure), and the private `settle_owned`
   that awaits the receipt then finalizes or abandons. `settle` takes ownership of
   the reservation, the receipt and an `Arc<Router>` and spawns BEFORE the first
@@ -7396,8 +7439,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   boot's warm rebuild resurrects the negative, so reporting success first would
   tell the operator a still-acting verdict was gone). Every failure to persist --
   an unavailable writer, a full channel, a failed transaction, or a caller that
-  cancelled mid-commit -- releases the lease, leaves the entry acting, and
-  answers a non-2xx `durability_failed`. An entry kept in memory only
+  cancelled mid-commit -- releases the lease, removes nothing, and
+  answers a non-2xx `durability_failed`. An entry that changed, or whose
+  provider entry got another address, while the purge ran answers
+  `purge_superseded`. An entry kept in memory only
   (`ReservedPurge::is_memory_only`) has no such row and is finalized at once
   (`purge_in_memory`); a leased key, an entry whose admitted
   re-probe has not settled (`in_flight`), or an admitted-but-unsettled
@@ -8038,7 +8083,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   chain position, a nested alias step owns its expansion; remainders
   `off_chain` and `not_dispatched`; a label with no chain (or one nested past
   the depth bound) has `steps: []`
-- `src/handlers/status/models.rs` -- `/status/models` (schema_version 1):
+- `src/handlers/status/models.rs` -- `/status/models` (schema_version 2):
   one row per learned lane (`provider#upstream`) the live router dispatches
   to, with nicknames, account, live state (`ModelState::of` over the gate
   reading; `BreakerRetrying` for a lapsed window or a probe in flight),
@@ -8237,7 +8282,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   deadline inside the blocking closure and `collect` installs a single
   `DeadlineGuard` on the per-request connection, so all three reads share one
   budget and an overrun sheds `query_timeout` instead of starving a worker
-- `src/handlers/status/health.rs` -- `/status/health` (schema_version 9).
+- `src/handlers/status/health.rs` -- `/status/health` (schema_version 10).
   Snapshots the router through the read-only facade ONCE (`router.view()`) and
   reads `route_targets`, `pool_eligibility` + `learned_capabilities` from that
   single view, mapping to `HealthPanel` (per-target
@@ -8902,7 +8947,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `modelsIsDefaultWithhold`; a learned refusal's value rides its capability
   row's tooltip), each row followed by at most one note row
   (`modelsCapNote` / `modelsNoteRow`: a suspicion's "does not affect
-  routing", a limit's `route_away` fallback note, or, while the panel's
+  routing", a limit's `route_away` fallback note or its `adjust` note that
+  higher limits are normally lowered, or, while the panel's
   `learning_enabled` is false, a learned cell's "Stored, not in use"; a
   default-withhold row's note names its learned fact instead), the
   raw tokens leading the tooltip; an empty list and an unmeasured transit draw
@@ -9693,7 +9739,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   with unrouted learned keys, each `LaneMeta` carrying its provider entry, upstream, kind and mapped
   models); `resolve_cell(meta, capability, &CellSources) -> LaneCell` gathers
   every tier's inputs (`operator_pins_capability` per nickname,
-  `OverrideRegistry::resolve`, `LearnedInput::from_entry`,
+  `OverrideRegistry::resolve`, `LearnedInput::from_entry`, the snapshot's
+  `LearnedFieldAnswers` for a refused request field,
   `beta_seed_state_for_key` over the snapshot's seed-clear markers,
   `CellContext::for_lane`) and runs the router's
   `resolve_display` once per nickname. `LaneCell::{shown, layer, action,
@@ -10109,7 +10156,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   new section (producer + `section_title`); `NO_NETWORK_SECTIONS` is that list
   MINUS `probe` for the offline status surface. `DoctorContext` (plus the
   `CapabilityInputs` config-unavailable line, the `CapabilityMatrixSource`
-  availability tri-state -- `Available { entries, now, now_ms } | Empty |
+  availability tri-state -- `Available { entries, field_answers, now, now_ms, .. } | Empty |
   Unavailable(class)`, consumed by the capability matrix panel -- the
   `PricingRow`s (resolved prices, their `PriceSources` and the
   `PriceTableDates`, plus the subscription class), the `KnobRow`s (the
@@ -10416,7 +10463,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   withhold, else the verdict; a learned suspicion says `routing unaffected`
   and names a deciding seed after `; `; an authoritative learned output
   ceiling reads `limit <n> tokens` or `unusable limit` with a fallback note
-  under `route_away`; with learning off a learned withhold reads `not in use`
+  under `route_away`, or a usable one's lowered-limit note under `adjust`; with learning off a learned withhold reads `not in use`
   over the seed's) with a `(stale)` marker and an `(unrouted)` lane tag
 - `src/commands/daemon_client.rs` -- the CLI's client for the local daemon
   (crate-private module). `control_url(bind, port, path)` derives the URL from
@@ -10630,7 +10677,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   land on the ledger; a loopback base URL is repaired on every request and
   learns nothing, also across a restart, in its nested fragment
   `preflight_daemon_local_evidence_tests.rs`; a refused verdict
-  write still serves, is reported on `capability_writes`, and lands no row),
+  write still serves, is reported on `capability_writes`, and lands no row; which
+  of two targets serves after the first refused a setting, and what it is sent,
+  also across a restart, in its nested fragment `preflight_daemon_order_tests.rs`),
   and `preflight_daemon_effort_tests.rs` (an adaptive turn's `xhigh` refused
   with the committed `Supported levels` capture over a real anthropic-api
   egress is retried at `high` and learned with its value on the ledger; the
