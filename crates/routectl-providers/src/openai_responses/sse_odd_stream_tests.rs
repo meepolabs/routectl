@@ -12,6 +12,7 @@ use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
+use crate::openai_responses::failed_event_tests::serve_raw;
 use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use crate::openai_responses::{LANE, OpenAiResponsesConfig};
 
@@ -194,8 +195,8 @@ fn warned(logs: &[CapturedEvent]) -> Vec<Warned> {
         .collect()
 }
 
-/// The chunks of `events` up to the first error, what they left on `slot`,
-/// and every log line.
+/// The chunks of `events` up to the first error or the end of the stream,
+/// what they left on `slot`, and every log line.
 fn serve(
     provenance: RequestProvenance,
     slot: &RequestObservation,
@@ -213,6 +214,7 @@ fn serve(
                 Err(_) => break,
             }
         }
+        state.report_stream_end("p");
     });
     let snapshot = slot.snapshot();
     assert_eq!(
@@ -450,14 +452,16 @@ fn unplaced_text_that_a_closing_event_repeats_is_one_kind() {
 }
 
 /// A recorded stream of five parallel calls, which its body lists again.
-#[test]
-fn a_recorded_stream_leaves_no_record_until_its_body_lists_one_more_call() {
-    let lines =
-        include_str!("../../tests/fixtures/openai_responses/args_done_only_parallel_calls.jsonl");
-    let mut events: Vec<Value> = lines
+fn recorded_stream() -> Vec<Value> {
+    include_str!("../../tests/fixtures/openai_responses/args_done_only_parallel_calls.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).expect("fixture line"))
-        .collect();
+        .collect()
+}
+
+#[test]
+fn a_recorded_stream_leaves_no_record_until_its_body_lists_one_more_call() {
+    let mut events = recorded_stream();
     let client = RequestProvenance::AnthropicIngress;
 
     let ordinary = record(client, &events);
@@ -599,9 +603,9 @@ fn body_pairs() -> Vec<Pair> {
             left: (LATE, COMPLETED),
         },
         Pair {
-            name: "a reply that failed",
-            silent: vec![done(0, &call("a")), ending("response.failed", &[])],
-            control: vec![done(0, &call("a")), whole(&[])],
+            name: "a call only in the body of a reply that failed",
+            silent: vec![ending("response.failed", &[call("a")])],
+            control: vec![done(0, &call("a")), ending("response.failed", &[])],
             left: (LATE, ITEM_DONE),
         },
     ]
@@ -926,4 +930,188 @@ async fn a_whole_reply_delivers_late_content_and_leaves_no_record() {
     let snapshot = slot.snapshot();
     assert_eq!(snapshot.translation_drops, 0);
     assert_eq!(snapshot.odd_event_kinds, BTreeSet::new());
+}
+
+// ---------------------------------------------------------------------------
+// However the upstream's stream ends
+// ---------------------------------------------------------------------------
+
+/// How an upstream's stream ends: what it sends last, and whether the
+/// connection then breaks instead of closing.
+struct Ending {
+    name: &'static str,
+    last: String,
+    breaks: bool,
+}
+
+fn endings() -> Vec<Ending> {
+    let line = |event: &Value| format!("data: {event}\n\n");
+    let closes = |name, last| Ending {
+        name,
+        last,
+        breaks: false,
+    };
+    let error = line(&json!({"type": "error", "code": "server_error", "message": "stopped"}));
+    let bad_json = "data: {not json\n\n";
+    vec![
+        closes("completed", line(&whole(&[]))),
+        closes("incomplete", line(&ending(INCOMPLETE, &[]))),
+        closes("failed", line(&ending("response.failed", &[]))),
+        closes("cancelled", line(&ending("response.cancelled", &[]))),
+        closes(
+            "completed without a body",
+            line(&json!({"type": COMPLETED})),
+        ),
+        closes("a plain end", String::new()),
+        closes("[DONE]", "data: [DONE]\n\n".to_owned()),
+        closes("bad JSON", bad_json.to_owned()),
+        closes("an error event", error.clone()),
+        closes(
+            "an error event, then bad JSON",
+            format!("{error}{bad_json}"),
+        ),
+        Ending {
+            name: "a broken connection",
+            last: String::new(),
+            breaks: true,
+        },
+        Ending {
+            name: "an error event, then a broken connection",
+            last: error,
+            breaks: true,
+        },
+    ]
+}
+
+/// The reply a provider gives for a stream of `events` that ends as `end`
+/// says, read until `items` came or it ended, and what it left behind.
+async fn read_until(
+    events: &[Value],
+    end: &Ending,
+    items: usize,
+) -> (Vec<Result<ChatChunk>>, Record) {
+    let mut wire: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+    wire.push_str(&end.last);
+    let length = wire.len() + usize::from(end.breaks);
+    let provider = provider(
+        &serve_raw(format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+         content-length: {length}\r\nconnection: close\r\n\r\n{wire}"
+        ))
+        .await,
+    );
+    let slot = RequestObservation::new();
+    let (reply, logs) = with_capture(async {
+        let stream = provider.stream(request(&slot)).await.expect("stream opens");
+        stream.take(items).collect::<Vec<_>>().await
+    })
+    .await;
+    let snapshot = slot.snapshot();
+    let record = Record {
+        warned: warned(&logs),
+        lost: snapshot.translation_drop_kinds,
+        odd: snapshot.odd_event_kinds,
+    };
+    (reply, record)
+}
+
+#[tokio::test]
+async fn a_late_item_in_a_done_event_is_recorded_however_the_stream_ends() {
+    let ordinary = joined(&[&streamed_message(0), &streamed_call(1)]);
+    let rows = [
+        ("ordinary", vec![], vec![]),
+        (
+            "a late call",
+            vec![done(2, &call("b"))],
+            vec![(LATE, ITEM_DONE)],
+        ),
+        (
+            "late text",
+            vec![done(2, &said("b"))],
+            vec![(LATE, ITEM_DONE)],
+        ),
+        (
+            "late text beside an unplaced delta",
+            vec![words(2), done(2, &said("b"))],
+            vec![(UNPLACED, TEXT_DELTA)],
+        ),
+    ];
+    for end in endings() {
+        for (name, late, left) in &rows {
+            // Act
+            let events = joined(&[&ordinary, late]);
+            let (reply, got) = read_until(&events, &end, usize::MAX).await;
+
+            // Assert
+            let row = format!("{name}, {}", end.name);
+            assert_eq!(got, Record::of(left), "{row}");
+            let is_success = ["completed", "incomplete"].contains(&end.name);
+            let errors = reply.iter().filter(|item| item.is_err()).count();
+            assert_eq!(errors, usize::from(!is_success), "{row}: {reply:?}");
+            // A caller stops reading at the error or the finish.
+            let (_, at_the_end) = read_until(&events, &end, reply.len()).await;
+            assert_eq!(at_the_end, got, "{row}, read no further");
+        }
+    }
+}
+
+/// Whoever stops reading before the upstream ends gets no verdict on what
+/// the rest might have opened.
+#[tokio::test]
+async fn a_reader_that_leaves_early_leaves_no_record() {
+    let events = joined(&[&[done(2, &call("b"))], &streamed_message(0)]);
+    let end = &endings()[0];
+
+    let (one, left_early) = read_until(&events, end, 1).await;
+    let (all, read_out) = read_until(&events, end, usize::MAX).await;
+
+    assert_eq!(one.len(), 1);
+    assert!(all.len() > 1, "{all:?}");
+    assert_eq!(left_early, Record::of(&[]));
+    assert_eq!(read_out, Record::of(&[(LATE, ITEM_DONE)]));
+}
+
+/// Every item of an ordinary stream opens before it finishes, so no cut of
+/// one shows a late item.
+#[test]
+fn a_stream_cut_after_any_event_records_only_items_that_finished_unopened() {
+    let late = (LATE, ITEM_DONE);
+    let two_late = [
+        added(0, &call("a")),
+        done(0, &call("a")),
+        done(1, &call("b")),
+        done(2, &call("c")),
+    ];
+    // (row, stream, the first cut that shows a late item)
+    let rows = [
+        ("recorded", recorded_stream(), usize::MAX),
+        (
+            "ordinary",
+            joined(&[&streamed_message(0), &streamed_call(1)]),
+            usize::MAX,
+        ),
+        ("between done events", two_late.to_vec(), 3),
+        (
+            "a done event before its item opens",
+            vec![done(0, &call("a")), added(0, &call("a"))],
+            1,
+        ),
+    ];
+    for (name, events, first_late) in rows {
+        for cut in 0..=events.len() {
+            let is_balanced = name.starts_with("a done event") && cut == 2;
+            let left = if cut >= first_late && !is_balanced {
+                vec![late]
+            } else {
+                vec![]
+            };
+            for client in CLIENTS {
+                assert_eq!(
+                    record(client, &events[..cut]),
+                    Record::of(&left),
+                    "{name}, cut after {cut}, {client:?}"
+                );
+            }
+        }
+    }
 }

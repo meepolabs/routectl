@@ -313,14 +313,22 @@ impl ResponsesStreamState {
         let carried = self.event_carriage(&kind, &event);
         let result = self.dispatch_event(provider_id, &kind, event);
         if is_terminal_event(&kind) {
-            self.report_removed_empty_optionals(provider_id);
+            self.report_stream_end(provider_id);
         }
         result.map(|chunks| self.attach_carriage(chunks, carried))
     }
 
+    /// Record what is known only once the upstream's stream ends. Every way
+    /// it can end passes here before the client gets the error or the finish,
+    /// some twice; a reader that leaves early does not.
+    pub(crate) fn report_stream_end(&mut self, provider_id: &str) {
+        self.report_late_finished(provider_id);
+        self.report_removed_empty_optionals(provider_id);
+    }
+
     /// Count, log and declare the empty optional arguments this stream
-    /// removed, at most once: called when the stream ends, whichever way.
-    pub(crate) fn report_removed_empty_optionals(&mut self, provider_id: &str) {
+    /// removed, at most once.
+    fn report_removed_empty_optionals(&mut self, provider_id: &str) {
         let Some(filter) = self.empty_optional.as_mut() else {
             return;
         };
@@ -1006,7 +1014,7 @@ impl ResponsesStreamState {
                 ));
             }
         };
-        self.report_late_content(provider_id, &event.kind, &resp_value);
+        self.report_late_body(provider_id, &event.kind, &resp_value);
         let unsettled_items = self.flush_unsettled_passthrough(provider_id, &resp_value);
         let mut resp = ResponsesResponse::deserialize(&resp_value).unwrap_or_default_resp();
         let response_members = std::mem::take(&mut resp.extras);
@@ -1325,31 +1333,44 @@ impl ResponsesStreamState {
         );
     }
 
-    /// Record calls and texts that only a closing event holds. The ids and
-    /// indexes of a streamed item may differ in that event, so only a closing
-    /// event with more items than the stream opened proves one. Text beside
-    /// an unplaced delta is not told apart from that delta's.
-    fn report_late_content(&mut self, provider_id: &str, terminal: &str, body: &Value) {
-        if self.opened_untyped {
-            return;
-        }
+    /// Record the calls and texts only the terminal `body` holds, unless the
+    /// done events already showed one.
+    fn report_late_body(&mut self, provider_id: &str, terminal: &str, body: &Value) {
+        self.report_late_finished(provider_id);
         let output = body.get("output").and_then(Value::as_array);
         let (calls, messages): (Vec<&Value>, _) = output
             .into_iter()
             .flatten()
             .filter(|item| item_type_of(item) == "function_call" || holds_text(item))
             .partition(|item| item_type_of(item) == "function_call");
+        let (calls, messages) = (distinct_items(&calls), distinct_items(&messages));
+        self.report_late_items(provider_id, terminal, calls, messages);
+    }
+
+    /// Record the calls and texts only a done event holds. Not at that event:
+    /// the item may still open after it.
+    fn report_late_finished(&mut self, provider_id: &str) {
+        let (calls, messages) = (self.calls.finished, self.messages.finished);
+        self.report_late_items(provider_id, "response.output_item.done", calls, messages);
+    }
+
+    /// Record late content when `event_type` shows more `calls`, or more
+    /// `messages` with text, than the stream opened. The ids and indexes of a
+    /// streamed item may differ in a closing event, so only their number
+    /// proves one. Text beside an unplaced delta is not told apart from that
+    /// delta's.
+    fn report_late_items(
+        &mut self,
+        provider_id: &str,
+        event_type: &str,
+        calls: usize,
+        messages: usize,
+    ) {
         let reads_text = !self.warned.contains(UNPLACED_TEXT);
-        let is_late = |calls: usize, messages: usize| {
-            calls > self.calls.opened || (reads_text && messages > self.messages.opened)
-        };
-        let event_type = if is_late(self.calls.finished, self.messages.finished) {
-            "response.output_item.done"
-        } else if is_late(distinct_items(&calls), distinct_items(&messages)) {
-            terminal
-        } else {
+        let is_late = calls > self.calls.opened || (reads_text && messages > self.messages.opened);
+        if self.opened_untyped || !is_late {
             return;
-        };
+        }
         if !self.warn_once(provider_id, "late_content_never_opened", event_type) {
             return;
         }

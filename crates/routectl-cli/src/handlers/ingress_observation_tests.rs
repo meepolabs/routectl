@@ -641,6 +641,43 @@ async fn an_odd_responses_stream_names_its_kind_on_the_row_alone_and_after_a_fal
     }
 }
 
+/// A late call that only a done event shows is on the row when the stream
+/// then fails or is cut: before content the next target answers, after it the
+/// request ends in the error.
+#[tokio::test]
+#[serial_test::serial(translation_drop_globals)]
+async fn a_late_call_of_a_stream_that_breaks_off_names_its_kind_on_the_row() {
+    let late = item_done(1, &odd_call("late", r#"{"q":"hidden"}"#));
+    let failed = ended("failed", &json!([]));
+    let kinds = json!({"dropped": [LATE]});
+    for client in CLIENTS {
+        for (before, outcome, fallbacks) in
+            [(vec![], "ok", 1), (served_message(), "upstream_error", 0)]
+        {
+            for (end, last) in [("cut", None), ("failed", Some(&failed))] {
+                for (shown, drops, extra) in [(None, 0, None), (Some(&late), 1, Some(&kinds))] {
+                    // Arrange
+                    let mut events = before.clone();
+                    events.extend(shown.cloned());
+                    events.extend(last.cloned());
+
+                    // Act
+                    let (reply, row) = after_responses_stream(client, true, &events).await;
+
+                    // Assert
+                    let expected = LossRow {
+                        outcome: outcome.to_string(),
+                        fallback_count: fallbacks,
+                        translation_drops: Some(drops),
+                        extra: extra.cloned(),
+                    };
+                    assert_eq!(row, expected, "{end}, {outcome}, {client:?}: {reply}");
+                }
+            }
+        }
+    }
+}
+
 /// A stream without an odd event, and a whole reply, which is read from the
 /// closing events alone.
 #[tokio::test]

@@ -1024,7 +1024,7 @@ fn drops_across_one_stream_count_once_in_the_census_and_the_observation() {
 
     // Act
     let chunks = drive(&mut state, events);
-    state.report_removed_empty_optionals("test");
+    state.report_stream_end("test");
 
     // Assert
     assert_eq!(tool_deltas(&chunks).len(), 2);

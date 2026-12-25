@@ -3158,7 +3158,14 @@ event). Never text, arguments, tool names or ids.
 `late_content_never_opened` says that there were more items than were opened,
 not that content was certainly lost: an upstream that repeats one item in its
 closing events under a new id (and, in done events, a new index) each time looks
-the same.
+the same. So does an upstream that finishes an item before it opens it, when its
+stream ends in between.
+
+Done events are counted against the opened items when the upstream's stream ends,
+however it ends: completed, incomplete, failed, cancelled, on an `error` event,
+on a line that is not JSON, at `[DONE]`, or cut off. The line is logged and the
+row names the kind also when that reply failed and another target answered. The
+final output is read only of a completed or incomplete reply.
 
 No line is no proof that a reply was whole:
 
@@ -3171,6 +3178,9 @@ No line is no proof that a reply was whole:
   opened without a type.
 - Late text in a reply that also had a `text_delta_without_open_item` is recorded
   as that one kind.
+- When the client leaves, or the reply is dropped for another reason before the
+  upstream's stream ended, no `late_content_never_opened` is logged: the item
+  might still have opened.
 - A late refusal is delivered. Late reasoning is lost without a record.
 - After the item cap (`output_item.added beyond cap`), text deltas that name no
   open message are part of that record.

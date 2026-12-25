@@ -397,7 +397,6 @@ fn nested_error(error: Value) -> Value {
 /// A loopback upstream that answers every request with `events` and `after`,
 /// closing the connection each time.
 async fn serve_ending(events: &[Value], after: After) -> OpenAiResponsesProvider {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
     match after {
         After::Close | After::Drop => {}
@@ -409,6 +408,13 @@ async fn serve_ending(events: &[Value], after: After) -> OpenAiResponsesProvider
         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
          content-length: {announced}\r\nconnection: close\r\n\r\n{body}"
     );
+    provider_for(&serve_raw(reply).await)
+}
+
+/// The base URL of a loopback upstream that answers every request with the
+/// bytes of `reply` and closes the connection.
+pub(super) async fn serve_raw(reply: String) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback");
@@ -427,7 +433,7 @@ async fn serve_ending(events: &[Value], after: After) -> OpenAiResponsesProvider
             let _ = socket.shutdown().await;
         }
     });
-    provider_for(&base)
+    base
 }
 
 /// What an error tells the router and the client, and how many missing

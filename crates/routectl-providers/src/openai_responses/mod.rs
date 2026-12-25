@@ -564,7 +564,7 @@ impl Provider for OpenAiResponsesProvider {
             while let Some(result) = event_stream.next().await {
                 match result {
                     Err(e) => {
-                        state.report_removed_empty_optionals(&provider_id);
+                        state.report_stream_end(&provider_id);
                         yield Err(held_error.take_or(&provider_id, Error::Streaming(e.to_string())));
                         return;
                     }
@@ -583,7 +583,7 @@ impl Provider for OpenAiResponsesProvider {
                         let parsed = match sse::parse_data_line(&provider_id, &event.data) {
                             Ok(p) => p,
                             Err(e) => {
-                                state.report_removed_empty_optionals(&provider_id);
+                                state.report_stream_end(&provider_id);
                                 yield Err(held_error.take_or(&provider_id, e));
                                 return;
                             }
@@ -617,7 +617,7 @@ impl Provider for OpenAiResponsesProvider {
                     }
                 }
             }
-            state.report_removed_empty_optionals(&provider_id);
+            state.report_stream_end(&provider_id);
             if let Some(e) = held_error.take(&provider_id) {
                 yield Err(e);
                 return;
