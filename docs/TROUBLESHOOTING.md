@@ -66,11 +66,12 @@ The dashboard at `http://127.0.0.1:8787/` has six tabs: Now, Accounts, Traffic, 
 Now shows what needs attention. Traffic shows the requests of the chosen range in groups, by model, alias,
 provider or account, with the error rate of each group; it does not list single requests.
 
-routectl writes its log to the terminal, on standard error. Every request ends with one line that contains
-`request finished`, the outcome and the HTTP status. When a provider refused the request, `WARN` lines above
-it name the provider and the status it returned. A rate limit (status 429) that another entry or account
-made up for is an `INFO` line that contains `fallback to next`, not a `WARN`. A request that routectl itself refused has no such lines;
-its reason is in the reply.
+routectl writes its log to the terminal, on standard error. A request that routectl could read ends with one
+line that contains `request finished`, the outcome and the HTTP status. One that it refused before that, for
+example because the body is not valid JSON, has a line with `request refused` and the status instead. When a
+provider refused the request, `WARN` lines above `request finished` name the provider and the status it
+returned. A rate limit (status 429) that another entry or account made up for is an `INFO` line that contains
+`fallback to next`, not a `WARN`. When routectl itself refused the request, the reason is in the reply.
 
 For more detail, raise the log level for one run:
 

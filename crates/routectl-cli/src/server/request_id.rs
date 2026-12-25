@@ -21,12 +21,18 @@
 //!   3. Echoed in the response `x-request-id` header so the client
 //!      can correlate its logs with ours.
 //!
+//! A request that fails without a usage row has no `request finished` line,
+//! so this middleware writes its one INFO line (see `UnrecordedEnd`).
+//!
 //! Replaces `tower_http::trace::TraceLayer` -- the span we create
 //! here serves the same purpose with our chosen field shape.
 
+use std::cell::Cell;
+use std::time::Instant;
+
 use axum::{
     extract::Request,
-    http::{HeaderValue, header::HeaderName},
+    http::{HeaderValue, StatusCode, header::HeaderName},
     middleware::Next,
     response::Response,
 };
@@ -98,7 +104,47 @@ pub(crate) fn uncovered_by_span(
     }
 }
 
+tokio::task_local! {
+    /// Whether the current request has a usage row, and so its own
+    /// `request finished` line.
+    static RECORDED: Cell<bool>;
+}
+
+/// Note that the current request writes a `request finished` line. Outside a
+/// request there is nothing to note.
+pub(crate) fn mark_recorded() {
+    let _ = RECORDED.try_with(|recorded| recorded.set(true));
+}
+
+/// Logs, when dropped, a request that failed without a usage row: answered
+/// with an error status, or dropped before it had an answer. It must drop
+/// inside the request's span and its `RECORDED` scope.
+struct UnrecordedEnd {
+    start: Instant,
+    status: Option<StatusCode>,
+}
+
+impl Drop for UnrecordedEnd {
+    fn drop(&mut self) {
+        if RECORDED.try_with(Cell::get).unwrap_or(false) {
+            return;
+        }
+        let latency_ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match self.status {
+            None => tracing::info!(
+                latency_ms,
+                "request ended with no answer: the client left or routectl stopped"
+            ),
+            Some(status) if status.as_u16() >= 400 => {
+                tracing::info!(status = status.as_u16(), latency_ms, "request refused");
+            }
+            Some(_) => {}
+        }
+    }
+}
+
 pub async fn middleware(mut req: Request, next: Next) -> Response {
+    let start = Instant::now();
     let request_id = req
         .headers()
         .get(&X_REQUEST_ID)
@@ -119,7 +165,8 @@ pub async fn middleware(mut req: Request, next: Next) -> Response {
     let path = sanitize_for_log(req.uri().path());
 
     // Tracing callsites are static, so each level needs its own macro site.
-    let span = if is_polling_path(req.uri().path()) {
+    let is_poll = is_polling_path(req.uri().path());
+    let span = if is_poll {
         tracing::debug_span!(
             "request",
             method = %method,
@@ -142,15 +189,25 @@ pub async fn middleware(mut req: Request, next: Next) -> Response {
     // insertion below and any future log we might add here -- still
     // inherits `request_id`. Future-proofs against silent context loss
     // if a maintainer adds tracing in the post-response section.
-    async move {
+    let handled = async move {
+        // Built lazily: a discarded guard would log as it drops.
+        let mut end = (!is_poll).then(|| UnrecordedEnd {
+            start,
+            status: None,
+        });
         let mut response = next.run(req).await;
+        if let Some(end) = &mut end {
+            end.status = Some(response.status());
+        }
         if let Ok(hv) = HeaderValue::from_str(&request_id) {
             response.headers_mut().insert(X_REQUEST_ID, hv);
         }
         response
-    }
-    .instrument(span)
-    .await
+    };
+    RECORDED
+        .scope(Cell::new(false), handled)
+        .instrument(span)
+        .await
 }
 
 #[cfg(test)]

@@ -477,7 +477,8 @@ impl UsageCapture {
 
     /// A capture for `req`: installs a fresh observation slot on the request
     /// before it is dispatched and keeps the other clone, so whatever the
-    /// router counts against this request reaches its row.
+    /// router counts against this request reaches its row. Called on the
+    /// request's own task, whose failure line the row's own line replaces.
     pub(crate) fn for_request(
         record: UsageRecord,
         usage: UsageHandle,
@@ -489,6 +490,7 @@ impl UsageCapture {
         req.routectl_internal.observation = Some(observation.clone());
         let mut capture = Self::new(record, usage, ingress_id, observation);
         capture.unread_writes = unread_writes;
+        crate::server::request_id::mark_recorded();
         capture
     }
 

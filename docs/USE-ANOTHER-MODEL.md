@@ -302,9 +302,9 @@ total        1    0      9       7           -     -
 
 Both tables are from a test run after the one request of step 4. Your counts differ.
 
-**The log** is in the terminal where `routectl serve` runs. Each request ends with one line that contains
-`request finished`. On that line, `alias` is the name that was asked for, `model` is the model entry that
-answered, and `upstream` is the id that went to the provider:
+**The log** is in the terminal where `routectl serve` runs. A request that was answered ends with one line
+that contains `request finished`. On that line, `alias` is the name that was asked for, `model` is the model
+entry that answered, and `upstream` is the id that went to the provider:
 
 ```
 ... request finished ... outcome=ok http_status=200 ... alias="claude-haiku-test" model="gpt-mini" upstream="gpt-6-luna" ...

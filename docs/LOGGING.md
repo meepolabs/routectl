@@ -106,22 +106,29 @@ The default `info` log is meant to be read, so the levels follow one rule set:
 5. **Span close lines need a debug directive.** A span's close line
    (`... close time.busy=... time.idle=...`) is routine timing, so it is written
    only when the filter lets some target log at DEBUG or finer. At `info`,
-   `warn` and the default there is none; `request finished` gives a request's
-   result and total time. The request span itself stays INFO, so its fields are
-   on every line inside a request at `info`, except for the read-only polling
-   routes (`/health`, `/status` and the declared `/status/*` routes), whose
-   span is DEBUG.
+   `warn` and the default there is none; `request finished` gives a recorded
+   request's result and total time, and [`request refused`](#request-refused-info)
+   those of a request that failed before it was recorded. The request span
+   itself stays INFO, so its fields are on every line inside a request at
+   `info`, except for the read-only polling routes (`/health`, `/status` and
+   the declared `/status/*` routes), whose span is DEBUG.
 6. **One INFO line per finished request.** Every inference and token-count
-   request writes one [`request finished`](#request-finished-info) line
-   carrying its outcome, served target, attempts, timing, tokens and
-   per-request counts. What happened on the way (a capability demotion, a
+   request that gets a usage row writes one
+   [`request finished`](#request-finished-info) line carrying its outcome,
+   served target, attempts, timing, tokens and per-request counts. Any other
+   request that fails, except on the read-only polling routes, writes one
+   [`request refused`](#request-refused-info) line, or one saying that it
+   ended with no answer. What happened on the way (a capability demotion, a
    cloak decision, a content-filter finish, an opaque SSE block) logs at
    DEBUG; a failure an operator can act on stays WARN or ERROR. A request
    whose walk retried or skipped targets, or met an upstream failure the
    request itself caused, adds one
    [`walk summary`](#walk-summary-info-line) line with the counts.
 7. **A rate limit is reported once, by its outcome.** An upstream 429 is not
-   logged at INFO or above when it arrives. When a later chain entry or
+   logged at INFO or above when it arrives, with two exceptions: a 429 on a
+   client's forwarded credential logs the WARN `forwarded-token upstream auth
+   failure surfaced verbatim` at once, and the background re-check of a learned
+   capability keeps the provider's own WARN. When a later chain entry or
    account serves the request, each rate-limited target gets one INFO line
    `fallback to next` with `status=429` and `refused_attempts`. On every other
    end (the request fails, the same target serves on a retry, the client
@@ -169,7 +176,7 @@ ROUTECTL_LOG=info,aws_config=warn ./routectl serve 2>&1 | grep -F probe-1
 shows every event for one specific request (here the one sent with
 `x-request-id: probe-1`): request parsing, alias resolution, fallback hops,
 retry attempts, upstream calls, response shape, errors. Search for the bare
-id. The one `request finished` line quotes its value
+id. The `request finished` line, where the request has one, quotes its value
 (`request_id="probe-1"`), so `grep request_id=probe-1` misses it; see
 [`request finished` (INFO)](#request-finished-info).
 
@@ -1431,6 +1438,9 @@ probe-1` matches both. The request span, not its close line, carries
 default level; a filter that leaves out INFO, such as `ROUTECTL_LOG=warn`,
 turns the span off.
 
+A request that ends before its usage row exists has no `request finished`
+line; see [`request refused`](#request-refused-info).
+
 A request row the writer channel refuses is counted by cause and never
 silently lost. A FULL channel (the writer is alive but behind) counts
 `dropped_full`; a CLOSED channel (the writer is stopping or never started)
@@ -1575,6 +1585,39 @@ also logs the source, reason, provisional and terminal labels on the
 (CONFIGURATION.md, "Context meter opening accuracy"); it treats a label
 outside these sets as a data defect, so adding a label means extending the
 closed sets in `opening_diagnostics.rs`.
+
+### `request refused` (INFO)
+
+A request that ends without a usage row, and so without a `request finished`
+line, writes one INFO line, target `routectl_cli::server::request_id`, when
+it failed:
+
+| Message | When | Fields |
+|---|---|---|
+| `request refused` | The answer had status 400 or above. | `status`, `latency_ms` |
+| `request ended with no answer: the client left or routectl stopped` | The request was dropped before there was an answer. | `latency_ms` |
+
+`latency_ms` is the time from the request's head to its end, in milliseconds.
+Examples of a refusal are a body that is not valid JSON, lacks a required
+field or is larger than `[server].max_body_bytes`, a wrong content type, an
+unknown path and a wrong method. A client that leaves while its body is still
+being read shows as `request refused` with `status=400`: routectl answers the
+cut body, and nobody receives the answer. A refusal that has a WARN of its
+own, such as `listener auth rejected`, writes both lines.
+
+The line is written inside the request span, so it also carries `method`,
+`path` and `request_id`:
+
+```
+INFO request{method=POST path=/v1/messages request_id=probe-1}: routectl_cli::server::request_id:
+  request refused status=400 latency_ms=0
+```
+
+It never names the reason: nothing from the body, the headers or the parse
+error is on it. The reason is in the reply. A provider's 4xx or 5xx is on
+`request finished`, not here. The read-only polling routes (`/health`,
+`/status` and the declared `/status/*` routes) never write either line, and a
+successful request with no usage row, such as `GET /v1/models`, writes none.
 
 ## Config-edit audit shape
 
@@ -3301,7 +3344,7 @@ Gemini, which several rows name, is under development, not ready to use.
 | Feature-naming rejection with no matching template (`feature_naming_unmatched`) | `rc_feature_naming_unmatched_total` on the metrics snapshot. |
 | Per-row capability warm-rebuild skips (`rebuild_skip`) | The `skipped_*` tallies on the INFO `warmed learned-capability registry from usage ledger` line; `routectl_router::capability_rebuild=debug` for the per-row reasons. |
 | Calibration warm row-cap note | `rows_loaded` equal to `row_cap` on its INFO warm line. |
-| Span close lines (`... close time.busy=... time.idle=...`), one per request and per inner span | `outcome` and `latency_ms` on the INFO `request finished` line. Any directive that lets some target log at DEBUG or finer, for example `routectl_cli::server::request_id=debug`, brings the lines back, at their span's own level, for every enabled span and not only for the named target. |
+| Span close lines (`... close time.busy=... time.idle=...`), one per request and per inner span | `outcome` and `latency_ms` on the INFO `request finished` line, or `status` and `latency_ms` on the INFO [`request refused`](#request-refused-info) line of a request that failed before it was recorded. A successful request with no usage row, such as `GET /v1/models`, has neither. Any directive that lets some target log at DEBUG or finer, for example `routectl_cli::server::request_id=debug`, brings the lines back, at their span's own level, for every enabled span and not only for the named target. |
 | Read-only polling access lines (`/health`, `/status`, the declared `/status/*` routes) | `routectl_cli::server::request_id=debug`. Unchanged snapshots from those polls are folded by the field-verdict gate (on change plus an hourly heartbeat). |
 | Per-request cache breadcrumb (`cache=READ/PROMPT (PCT%)`) | `cache_read` and `input_tokens` on the INFO `request finished` line; `routectl_cli::handlers::usage_capture=debug` for the line. |
 | A single unread cache write (`cache_auto_outcome` with `cache_read=0`) | `cache_write_tokens` and `cache_read` on the usage row; `routectl_cli::handlers::usage_capture=debug` for the line. 20 within an hour for one provider and model raise the `cache_auto_outcome` WARN, at most once per 24 hours. |

@@ -10876,6 +10876,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   while a later chain entry holds the request leaves the earlier entry's 429
   as one WARN with its `request_id`, through the real server and the
   production sink
+- `tests/request_refused_log.rs` -- a request that fails without a usage row
+  leaves one INFO line at the default filter; recorded requests, successful
+  unrecorded ones and polls leave none
 - `tests/cross_dialect_render.rs` -- pins the per-egress-allowlist contract;
   asserts that a foreign upstream (openai-compat DeepSeek dialect) through
   canonical normalize and Anthropic ingress render does not leak vendor
