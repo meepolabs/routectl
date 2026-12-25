@@ -36,10 +36,13 @@ impl io::Write for Buffer {
 }
 
 impl Buffer {
-    fn lines_with(&self, text: &str) -> Vec<String> {
+    /// The lines written inside the span of request `id`, which renders the
+    /// id as its last field.
+    fn lines_of_request(&self, id: &str) -> Vec<String> {
+        let field = format!(" request_id={id}}}");
         String::from_utf8_lossy(&self.0.lock().expect("buffer lock"))
             .lines()
-            .filter(|line| line.contains(text))
+            .filter(|line| line.contains(&field))
             .map(str::to_owned)
             .collect()
     }
@@ -118,9 +121,9 @@ async fn a_client_that_leaves_mid_walk_leaves_one_warn_with_its_request_id() {
         .await;
     let base = serve(&first.uri(), &second.uri()).await;
     let rows = [
-        ("complete", false, Leaves::BeforeTheHead),
-        ("stream", true, Leaves::BeforeTheHead),
-        ("stream-head-sent", true, Leaves::AfterTheHead),
+        ("gone-complete", false, Leaves::BeforeTheHead),
+        ("gone-before-head", true, Leaves::BeforeTheHead),
+        ("gone-after-head", true, Leaves::AfterTheHead),
     ];
     for (id, stream, leaves) in rows {
         let send = reqwest::Client::new()
@@ -150,11 +153,11 @@ async fn a_client_that_leaves_mid_walk_leaves_one_warn_with_its_request_id() {
             }
         }
 
-        let own = || buffer.lines_with(id);
+        let own = || buffer.lines_of_request(id);
         let refused = || -> Vec<String> {
             own()
                 .into_iter()
-                .filter(|line| line.contains("status=429"))
+                .filter(|line| line.contains(" status=429 "))
                 .collect()
         };
         tokio::time::timeout(WAIT, async {
