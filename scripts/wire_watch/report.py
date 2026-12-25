@@ -74,12 +74,12 @@ globs were recorded), run.json
 records no run_stop (shown as the reason), and no cell is INCOMPLETE,
 TIMEOUT, CAP_REACHED, INTERRUPTED or non-terminal. FAILED and NOT_RUN
 cells (NOT_RUN(token-budget) included) do not make a run incomplete, and
-neither does a FINDING whose driver failed, whose wire check did not finish
-or whose reply was cut off; they leave their row uncovered in the lane
-verdict (classify.covers), which is never run health: the run's status says
-whether Wire Watch itself worked, and a COMPLETE run can hold a not-tested
-lane. When the planned matrix does
-not expand the verdict section says so and shows no lane.
+neither does a FINDING whose driver failed, whose wire check did not finish,
+whose reply was cut off or in which no request was answered; they leave
+their row uncovered in the lane verdict (classify.covers), which is never run
+health: the run's status says whether Wire Watch itself worked, and a COMPLETE
+run can hold a not-tested lane. When the planned matrix does not expand the
+verdict section says so and shows no lane.
 
 --baseline names a kept report dir (a published dir plus the triage
 step's triage.md) and is loaded by baseline.load before anything is
@@ -444,9 +444,10 @@ def _recorded_inputs(inputs: Optional[RunInputs]) -> List[Md]:
 
 BASELINE_V1_LINE = ("The baseline does not record whether a wire check ended incomplete, so whether it covered a "
                     "FINDING cell with driver exit 0 is not known")
-BASELINE_EARLIER_LINE = ("The baseline did not record request errors, a wire check beside a finding that stopped at "
-                         "its size limit, or which verdict was learned; a finding of these kinds that it could not "
-                         "hold is marked so, never as a regression")
+BASELINE_EARLIER_LINE = ("The baseline did not record request errors, a session in which no request was answered, "
+                         "a wire check beside a finding that stopped at its size limit, or which verdict was "
+                         "learned; a finding of these kinds that it could not hold is marked so, never as a "
+                         "regression")
 
 
 def _baseline_line(kept: Optional[baseline_mod.Baseline]) -> List[Md]:

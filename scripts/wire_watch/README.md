@@ -603,7 +603,8 @@ say whether the harness, routectl or the upstream caused it. With exit 0,
 a `FINDING` that does not cover takes the first source that applies: `the
 reply was cut off or never arrived` (a `network-error` request), `a wire
 check had no whole reply to compare` (a check that ended `incomplete`), `a
-wire check stopped at its size limit` (`budget`). Any other request error
+wire check stopped at its size limit` (`budget`), `no request of the session
+was answered` (`no-request-answered`). Any other request error
 reads `a request failed at the client (<class>)`. Each
 newly broken cell and each of its rows carries one label, and the rows of
 one cell can carry different ones:
@@ -754,7 +755,7 @@ the runner's exit code:
 | `INCOMPLETE(reason)` | the cell never finished, or its evidence is missing, truncated, at an unknown schema, or holds a row or a request count the report cannot read; or it retains loss findings for a (lane, path_class) whose loss counter is absent, zero or below them, so the rows disagree (`findings-truncated`); or, with no finding and a driver exit of 0, no clean wire check was counted or a check ended in any other way (`wire-check`) |
 | `NOT_RUN(model-access)`, `FAILED(credential)`, `FAILED(permission)` | an upstream refusal matched `refusal_rules.tsv` (below); its wire rows are shown apart, never counted |
 | `FAILED(ingress)` | the traced ingress dialect is not the one the row expects |
-| `FINDING` | any loss row or finding, unrepaired rejection, local refusal (its `reason` one of the daemon's `RefusalReason` tokens), learned verdict that is not `verified`, nonzero `rc_parser_unlocalized_total` or nonzero `rc_field_verdicts_learned_total`; a wire check that started and did not finish (`incomplete` or `budget`), whatever the driver's exit; a request that ended in an error at the client, when at least one wire check ran; when every (lane, path_class) with retained loss findings has a counter at or above them and at least one counter runs past its retained findings (the daemon's 128-entry finding ring per kind dropped the oldest, or the status window hid them), the cell's findings add one row per short (lane, path_class) at leg `unknown` with no path, counting the difference, and its detail reads `<retained> of <counted> losses detailed (finding ring or status window)` |
+| `FINDING` | any loss row or finding, unrepaired rejection, local refusal (its `reason` one of the daemon's `RefusalReason` tokens), learned verdict that is not `verified`, nonzero `rc_parser_unlocalized_total` or nonzero `rc_field_verdicts_learned_total`; a wire check that started and did not finish (`incomplete` or `budget`), whatever the driver's exit; a request that ended in an error at the client, or no request answered at all, when at least one wire check ran; when every (lane, path_class) with retained loss findings has a counter at or above them and at least one counter runs past its retained findings (the daemon's 128-entry finding ring per kind dropped the oldest, or the status window hid them), the cell's findings add one row per short (lane, path_class) at leg `unknown` with no path, counting the difference, and its detail reads `<retained> of <counted> losses detailed (finding ring or status window)` |
 | `FAILED(driver)` | the driver exited nonzero with nothing else to report |
 | `PASS` | everything above is clean and at least one clean check was counted |
 
@@ -777,16 +778,29 @@ errors make no `FINDING`: the cell stays `INCOMPLETE(wire-check)`, or
 that are missing or malformed, name an unknown class or do not add up to
 `errors` make the cell `INCOMPLETE(snapshot-shape)`.
 
+A session in which no request was answered (`totals.ok` is 0) has the marker
+`no-request-answered`. By itself it is a `FINDING` under the same condition as
+a request error, whatever the driver's exit, and it is added beside any other
+cause: a client that left before any answer is a `FINDING` too. An `ok` that is
+missing or malformed is never read as 0: the cell is
+`INCOMPLETE(snapshot-shape)`. `ok` counts inference requests that ended `ok`.
+Token-count requests are left out of it, and model lists and health checks are
+not recorded as requests. A client's own availability check, a request for one
+output token, is counted, because `usage.json` does not tell it apart. One that
+was answered therefore hides this marker, even when no other request of the
+session was answered.
+
 A `FINDING` does not cover its row when its driver exit is not 0, when a
 request ended in `network-error` (the reply was cut off or never arrived:
-the evidence does not tell the two apart), or when a wire check ended
+the evidence does not tell the two apart), when a wire check ended
 `incomplete` (it had no whole reply to compare) or `budget` (it stopped at
-its size limit). The cell keeps its outcome and findings, and the Cells
-table says why it is not covered; for an unfinished check it also counts the
-requests whose client disconnected and those cancelled. A request error of
-any other class, and a check that ended `loss`, remove no coverage from a
-`FINDING`. A `loss` check on a cell with no finding is never `PASS`, which
-needs every check clean.
+its size limit), or when no request was answered. The cell keeps its outcome
+and findings, and the Cells table says why it is not covered; for an
+unfinished check it also counts the requests whose client disconnected and
+those cancelled. A request error of any other class beside an answered
+request, and a check that ended `loss`, remove no coverage from a `FINDING`. A
+`loss` check on a cell with no finding is never `PASS`, which needs every
+check clean.
 
 An unrepaired-rejection finding keeps the daemon's
 provenance label (`client_unchanged`, `client_changed`, `routectl_added`,
@@ -794,8 +808,9 @@ provenance label (`client_unchanged`, `client_changed`, `routectl_added`,
 from routectl. A `FINDING` lists its causes that have no finding row as
 markers, on every `FINDING` including a ring overflow: `local-refusal:<reason>`
 for each refusal reason with a positive count, `parser-unlocalized`,
-`verdicts-learned`, `check-incomplete`, `check-budget`, and
-`request-error:<class>` for each class of request error. A check that ended
+`verdicts-learned`, `check-incomplete`, `check-budget`,
+`request-error:<class>` for each class of request error, and
+`no-request-answered`. A check that ended
 `loss` is no marker: its losses are counted and stand as loss rows. A
 `FINDING` also keeps each distinct learned verdict that is not `verified`:
 its capability, value and verdict. A provenance, refusal reason or request
@@ -876,10 +891,10 @@ rows are every cell `matrix.expand` plans for that lane from the on-disk
 `cells.tsv`, `models.tsv`, lane configs and cases, matched to `run.json`
 by exact cell id; a planned cell missing from `run.json` counts as
 `absent`. Only a `PASS` or `FINDING` cell whose session completed (a
-recorded driver exit of 0), in which every wire check that started finished
-and no request ended in `network-error`, covers its row, the one rule
-(`classify.covers`) the comparison uses too: a `FINDING` with any other
-exit or none, one with such a check or request, `FAILED`,
+recorded driver exit of 0), in which every wire check that started finished,
+at least one request was answered and none ended in `network-error`, covers
+its row, the one rule (`classify.covers`) the comparison uses too: a `FINDING`
+that fails any part of it, `FAILED`,
 `NOT_RUN` (token-budget and held included), `TIMEOUT`, `CAP_REACHED`,
 `INTERRUPTED`, `INCOMPLETE` and absent never do, and one lane passing never
 covers another lane of the same harness. A lane reads `not-tested` (no row
@@ -1033,8 +1048,9 @@ two markers `/3` refuses, `learned-negative` (some verdict was learned) and
 `check_incomplete`, and a true one on a `FINDING` loads as the marker
 `check-incomplete`.
 
-What they could not say is loaded as not known, never as absent: the request
-errors of any record; on a `FINDING`, whether a check stopped at its size
+What they could not say is loaded as not known, never as absent: on any
+record, a `PASS` included, the request errors and whether no request was
+answered; on a `FINDING`, whether a check stopped at its size
 limit and, with `learned-negative`, which verdict was learned; and on a `/1`
 `FINDING`, whether a check ended `incomplete`. A `PASS` of any schema needed
 every check clean, so it hides no unfinished check.

@@ -29,8 +29,9 @@ another. A finding's count is never part of it. `compare_cells` lists:
                 a cell covered in the baseline that ran now and is not
                 covered: FAILED, TIMEOUT, CAP_REACHED, INTERRUPTED,
                 INCOMPLETE, or a FINDING that does not cover (its session
-                did not complete, a wire check did not finish, or a request
-                ended in network-error), even when that finding is
+                did not complete, a wire check did not finish, a request
+                ended in network-error, or none was answered), even when
+                that finding is
                 standing; and the same cell when the baseline's
                 coverage is not known, or when only markers the baseline
                 could not record keep it from covering
@@ -99,7 +100,8 @@ source: a finding's own record source; `routectl refused locally
 and FAILED(ingress); for a request-error marker, `the reply was cut off or
 never arrived` when its class is network-error, else `a request failed at the
 client (<class>)`; `a wire check had no whole reply to compare` and `a wire
-check stopped at its size limit` for the two unfinished-check markers. A
+check stopped at its size limit` for the two unfinished-check markers; `no
+request of the session was answered` for `no-request-answered`. A
 FINDING with exit 0 that does not cover takes the source of the first
 classify.UNCOVERING_MARKERS it carries;
 `session did not complete` for a FINDING without a
@@ -154,8 +156,8 @@ from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional,
 
 from cells_record import UNRECORDED_LEARNED, FindingRecord, Record
 from classify import (COVERING, MARKER_CHECK_BUDGET, MARKER_CHECK_INCOMPLETE, MARKER_LOCAL_REFUSAL,
-                      MARKER_NETWORK_ERROR, MARKER_REQUEST_ERROR, REJECTION_CLASS, UNCOVERING_MARKERS,
-                      LearnedVerdict, completed, covers, learned_order)
+                      MARKER_NETWORK_ERROR, MARKER_REQUEST_ERROR, MARKER_UNANSWERED, REJECTION_CLASS,
+                      UNCOVERING_MARKERS, LearnedVerdict, completed, covers, learned_order)
 from harness_summary import HARNESS_LABELS, PRESENTED_CLIENTS
 from ledger import CONNECTION_MODES, CompiledClients, HarnessPins, ModelRow, Outcome, RunInputs
 
@@ -281,6 +283,7 @@ SOURCE_CHECK = "a wire check had no whole reply to compare"
 SOURCE_BUDGET = "a wire check stopped at its size limit"
 SOURCE_CUT = "the reply was cut off or never arrived"
 SOURCE_REQUEST_ERROR = "a request failed at the client ({})"
+SOURCE_UNANSWERED = "no request of the session was answered"
 SOURCE_RIG = "rig"
 SOURCE_UNKNOWN = "unknown"
 INDEX_SEGMENT = "N"
@@ -292,6 +295,7 @@ MARKER_SOURCES: Mapping[str, str] = {
     MARKER_NETWORK_ERROR: SOURCE_CUT,
     MARKER_CHECK_INCOMPLETE: SOURCE_CHECK,
     MARKER_CHECK_BUDGET: SOURCE_BUDGET,
+    MARKER_UNANSWERED: SOURCE_UNANSWERED,
 }
 
 

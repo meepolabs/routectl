@@ -40,9 +40,10 @@ Order, first that applies:
      check that started and did not finish (`incomplete` or `budget` with
      a positive count)
                                                    FINDING
-     A request that ended in an error at the client, when at least one
-     wire check ran (a positive count)             FINDING
-     A FINDING carries the request errors too, whatever its cause
+     A request that ended in an error at the client, or no request
+     answered at all (`ok` is 0), when at least one wire check ran (a
+     positive count)                               FINDING
+     A FINDING carries both of these too, whatever its cause
  10. The driver exited nonzero or never ran        FAILED(driver)
  11. No clean check with a positive count, or a check with a positive
      count that did not end clean                  INCOMPLETE(wire-check)
@@ -53,17 +54,21 @@ requests that ended in an error, not attempts. One that routectl's own retry
 or fallback served is not among them. One the client sent again is, as its
 own row, and nothing links the two rows, so a cell says how many requests
 ended in an error and how many were answered, never that one was recovered.
-Where no check ran the errors make no FINDING: the cell keeps the outcome of
-step 10 or 11 and `requests` still counts them.
+Where no check ran, neither the errors nor the lack of an answer make a
+FINDING: the cell keeps the outcome of step 10 or 11 and `requests` still
+counts them. `ok` counts inference requests whose outcome is ok: a token count
+is left out, and a client's own one-token availability check that was answered
+is counted, because the totals do not tell it apart.
 
 Completion is separate from the outcome. A session completed only when its
 recorded driver exit is 0 (`completed`), and a cell covers its row only when
 it ended PASS or FINDING, its session completed and it carries none of
-UNCOVERING_MARKERS (`covers`): a check that did not finish, or a
-`network-error` request, whose reply was cut off or never arrived. A FINDING
-that fails one of these keeps its outcome and findings and covers nothing. A
-check that ended `loss`, a request error of any other class, and a refused
-or skipped shape check remove no coverage from a FINDING. With no finding, a
+UNCOVERING_MARKERS (`covers`): a check that did not finish, a
+`network-error` request, whose reply was cut off or never arrived, or no
+request answered. A FINDING that fails one of these keeps its outcome and
+findings and covers nothing. A check that ended `loss`, a request error of any
+other class beside an answered request, and a refused or skipped shape check
+remove no coverage from a FINDING. With no finding, a
 check that ended `loss` leaves the cell INCOMPLETE(wire-check) (step 11),
 because PASS needs every check clean.
 A driver exit of 0 does not show that every reply was complete.
@@ -98,7 +103,8 @@ What a result keeps besides its outcome:
               `parser-unlocalized`, `verdicts-learned`,
               `check-incomplete` and `check-budget` for a check that did
               not finish, `request-error:<class>` per class of request
-              error (REQUEST_ERROR_CLASSES); the overflow
+              error (REQUEST_ERROR_CLASSES), `no-request-answered` when
+              `requests.ok` is 0; the overflow
               FINDING of step 8 carries them too. A check that ended
               `loss` is no marker: the daemon counts each of its losses
               in rc_wire_loss_total before it counts the check, with the
@@ -216,14 +222,15 @@ MARKER_REQUEST_ERROR = "request-error:"
 MARKER_NETWORK_ERROR = MARKER_REQUEST_ERROR + "network-error"
 MARKER_CHECK_INCOMPLETE = "check-incomplete"
 MARKER_CHECK_BUDGET = "check-budget"
+MARKER_UNANSWERED = "no-request-answered"
 # A check that started and did not finish, by its outcome label.
 UNFINISHED_CHECKS: Mapping[str, str] = {
     CHECK_INCOMPLETE: MARKER_CHECK_INCOMPLETE,
     CHECK_BUDGET: MARKER_CHECK_BUDGET,
 }
-# The markers that by themselves keep a cell from covering its row, the
-# likelier cause first.
-UNCOVERING_MARKERS = (MARKER_NETWORK_ERROR, MARKER_CHECK_INCOMPLETE, MARKER_CHECK_BUDGET)
+# The markers that by themselves keep a cell from covering its row, the one
+# that says most about the cause first: a cell names the first it carries.
+UNCOVERING_MARKERS = (MARKER_NETWORK_ERROR, MARKER_CHECK_INCOMPLETE, MARKER_CHECK_BUDGET, MARKER_UNANSWERED)
 # An EXITED cell carries in its detail the stop the runner made (EXITED(9))
 # or the run cap it was the one to record (run-size). Keys are
 # ledger.STOP_DETAILS.
@@ -554,8 +561,11 @@ def _markers(rows: _Rows, counters: Mapping[str, int]) -> Tuple[str, ...]:
     return tuple(sorted(causes))
 
 
-def _with_request_errors(markers: Sequence[str], requests: Requests) -> Tuple[str, ...]:
-    return tuple(sorted([*markers, *(MARKER_REQUEST_ERROR + name for name, _ in requests.errors)]))
+def _request_markers(requests: Requests) -> Tuple[str, ...]:
+    """The markers of how the cell's requests ended. By themselves they make
+    a FINDING only when a wire check ran."""
+    errors = tuple(MARKER_REQUEST_ERROR + name for name, _ in requests.errors)
+    return errors if requests.ok > 0 else (*errors, MARKER_UNANSWERED)
 
 
 def _retained_losses(rows: _Rows) -> int:
@@ -618,7 +628,7 @@ def _uncounted(ev: CellEvidence) -> Uncounted:
         findings, detail = _all_findings(rows)
     except _Unreadable as bad:
         return Uncounted(unreadable=bad.reason, detail=bad.detail, driver_rc=ev.driver_rc)
-    markers = _with_request_errors(_markers(rows, ev.fidelity_counters), rows.requests)
+    markers = tuple(sorted(_markers(rows, ev.fidelity_counters) + _request_markers(rows.requests)))
     return Uncounted(findings=findings, markers=markers, detail=detail, driver_rc=ev.driver_rc,
                      requests=rows.requests, learned=rows.learned, traffic=rows.traffic)
 
@@ -657,10 +667,10 @@ def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Conte
         findings, detail = _all_findings(rows)
     except _Unreadable as bad:
         return replace(base, reason=bad.reason, detail=bad.detail)
-    markers = _markers(rows, counters)
-    if findings or markers or rows.learned or (rows.requests.errors and _ran(rows)):
+    markers, request_markers = _markers(rows, counters), _request_markers(rows.requests)
+    if findings or markers or rows.learned or (request_markers and _ran(rows)):
         return replace(base, outcome=Outcome.FINDING, findings=findings, detail=detail,
-                       markers=_with_request_errors(markers, rows.requests), learned=rows.learned)
+                       markers=tuple(sorted(markers + request_markers)), learned=rows.learned)
     if not completed(ev.driver_rc):
         return replace(base, outcome=Outcome.FAILED, reason="driver")
     clean_runs = sum(count for outcome, count in rows.checks if outcome == CHECK_CLEAN)

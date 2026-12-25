@@ -378,13 +378,13 @@ def edited_health(name: str, edit: "callable") -> str:  # type: ignore[valid-typ
 
 def as_schema(text: str, version: int) -> str:
     """This writer's cells.jsonl as an earlier writer left the same cells:
-    request errors and budget checks unsaid, a learned verdict only as a
-    marker, and an incomplete check as schema 2's key. test_cells_record
+    request errors, unanswered sessions and budget checks unsaid, a learned
+    verdict only as a marker, and an incomplete check as schema 2's key. test_cells_record
     holds both earlier layouts to files their writers wrote."""
     docs = [json.loads(line) for line in text.splitlines()]
     docs[0]["schema"] = f"routectl-wire-watch-cells/{version}"
     for doc in docs[1:] if version < 3 else ():
-        markers = [m for m in doc["markers"] if not m.startswith(("request-error:", "check-"))]
+        markers = [m for m in doc["markers"] if not m.startswith(("request-error:", "no-request-answered", "check-"))]
         is_incomplete = "check-incomplete" in doc["markers"]
         doc["markers"] = markers + (["learned-negative"] if doc.pop("learned") else [])
         if version == 2:

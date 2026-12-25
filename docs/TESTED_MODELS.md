@@ -33,10 +33,11 @@ Each row below is one harness on one provider route, over every cell the run pla
 - **not-tested**: no planned cell is covered.
 
 "Covered" counts, out of the cells planned, those whose result is PASS or FINDING, whose harness exited
-successfully at the end of the session, in which no reply was cut off or failed to arrive, and in which every wire
-check that started also finished. A wire check compares what one side sent with what the other received; it does not
-finish when there was no whole reply to compare or when the reply was too large. A session that fails one of these
-is not covered, even when it showed a problem. A successful exit does not prove that every reply was complete.
+successfully at the end of the session, in which at least one request was answered, in which no reply was cut off
+or failed to arrive, and in which every wire check that started also finished. A wire check compares what one side
+sent with what the other received; it does not finish when there was no whole reply to compare or when the reply
+was too large. A session that fails one of these is not covered, even when it showed a problem. A successful exit
+does not prove that every reply was complete.
 
 On a provider route whose API format differs from the harness's, routectl translates. The wire check compares only
 part of the request there and never the reply, so neither PASS nor clean proves that the content is right on such a
@@ -49,7 +50,8 @@ The table below was published under earlier rules, and its rows are unchanged:
   no-new-findings.
 - "Covered" looked only at the result. A FINDING cell whose harness did not exit successfully, or whose wire check
   did not finish, could count as covered.
-- A reply that was cut off on a translated route could read PASS when the harness exited successfully.
+- A session on a translated route whose reply was cut off, or in which no request was answered, could read PASS
+  when the harness exited successfully.
 
 A harness is TESTED when it ran in the release run at a named version, as the [support policy](SUPPORT.md)
 defines it; the verdicts say how much of each provider route the run covered for it, and why a row fell short is

@@ -169,7 +169,8 @@ def lane_verdict_section(verdicts: Optional[Verdicts]) -> List[Md]:
     lines += [
         lit("Rows are every cell the on-disk matrix plans for the lane; a row is covered only by a PASS or "
             "FINDING cell whose session completed (driver exit 0), in which every wire check that started "
-            "finished, and in which no request ended in network-error (the reply was cut off or never arrived)"),
+            "finished, in which at least one request was answered, and in which no request ended in network-error "
+            "(the reply was cut off or never arrived)"),
         lit("Outcomes count every cell, so a FINDING that does not cover its row is counted there and not under "
             "Covered"),
         lit(COUNTS_LEGEND),
@@ -287,7 +288,7 @@ MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*")
 FILE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9.-]*")
 SOURCES: FrozenSet[str] = frozenset(
     {SOURCE_LOSS, compare.SOURCE_HARNESS, compare.SOURCE_SESSION, compare.SOURCE_CHECK, compare.SOURCE_BUDGET,
-     compare.SOURCE_CUT, compare.SOURCE_RIG, compare.SOURCE_UNKNOWN}
+     compare.SOURCE_CUT, compare.SOURCE_UNANSWERED, compare.SOURCE_RIG, compare.SOURCE_UNKNOWN}
     | {SOURCE_REJECTED.format(p) for p in PROVENANCES}
     | {compare.SOURCE_LOCAL_REFUSAL.format(r) for r in REFUSAL_REASONS}
     | {compare.SOURCE_REQUEST_ERROR.format(c) for c in REQUEST_ERROR_CLASSES}

@@ -1,6 +1,6 @@
-"""Requests that ended in an error at the client: the marker, the outcome,
-coverage, the comparison with a baseline of each record schema, and the
-report.
+"""Requests that ended in an error at the client, and sessions in which no
+request was answered: the markers, the outcome, coverage, the comparison with
+a baseline of each record schema, and the report.
 
 Every cell comes from report_cells: the real ledger writer and evidence
 writer, with usage.json counting the error requests, and as_schema for a
@@ -48,6 +48,10 @@ LIMIT_MARKER = "request-error:rate-limited"
 CUT_SOURCE = "the reply was cut off or never arrived"
 CUT_DETAIL = CUT_SOURCE + ", so the cell is not covered"
 CHECK_MARKER = "check-incomplete"
+UNANSWERED = "no-request-answered"
+UNANSWERED_SOURCE = "no request of the session was answered"
+UNANSWERED_DETAIL = UNANSWERED_SOURCE + ", so the cell is not covered"
+REFUSED = {"bad-request": 2}
 NOT_RECORDED = "the baseline could not record this"
 UNCOUNTED = "## Findings kept from stopped or refused sessions"
 
@@ -108,6 +112,18 @@ PLANS = (
     same("refused", request_errors={"auth": 1}, errors=REFUSED_403),
     same("wrong-format", request_errors=CUT, trace_ingress="openai"),
     same("stopped", request_errors=CUT, state=CellState.TIMEOUT, stopped_evidence=True, driver_rc=None),
+    translated("none-400", request_errors=REFUSED, ok=0),
+    translated("none-400-failed", request_errors=REFUSED, ok=0, driver_rc=1),
+    translated("none-overloaded", request_errors={"overloaded": 1}, ok=0),
+    translated("none-cut", request_errors=CUT, ok=0),
+    translated("none-left", disconnected=1, ok=0), translated("left-later", disconnected=1),
+    same("none-unfinished", WITH_INCOMPLETE, disconnected=1, ok=0),
+    same("none-budget", (("clean", 1), ("budget", 1)), disconnected=1, ok=0),
+    translated("none-loss", loss="/input", disconnected=1, ok=0),
+    translated("none-loss-no-check", (), loss="/input", disconnected=1, ok=0),
+    same("none-no-check", (), request_errors={"server-error": 2}, ok=0),
+    same("none-no-check-failed", (), request_errors={"server-error": 2}, ok=0, driver_rc=1),
+    same("none-stopped", disconnected=1, ok=0, state=CellState.TIMEOUT, stopped_evidence=True, driver_rc=None),
 )
 
 
@@ -218,6 +234,37 @@ class OutcomeTests(unittest.TestCase):
                 self.assertIn("1 ended in an error at the client (network-error 1)", shown_detail(name))
         self.assertIn("no checks ran", shown_detail("no-check"))
 
+    def test_no_answered_request_is_a_finding_when_a_check_ran(self) -> None:
+        self.assert_outcomes([
+            ("none-400", Outcome.FINDING, None, (UNANSWERED, "request-error:bad-request")),
+            ("none-400-failed", Outcome.FINDING, None, (UNANSWERED, "request-error:bad-request")),
+            ("none-overloaded", Outcome.FINDING, None, (UNANSWERED, "request-error:overloaded")),
+            ("none-cut", Outcome.FINDING, None, (UNANSWERED, CUT_MARKER)),
+            ("none-left", Outcome.FINDING, None, (UNANSWERED,)),
+        ])
+
+    def test_no_answered_request_is_added_beside_another_cause(self) -> None:
+        self.assert_outcomes([
+            ("none-unfinished", Outcome.FINDING, None, (CHECK_MARKER, UNANSWERED)),
+            ("none-budget", Outcome.FINDING, None, ("check-budget", UNANSWERED)),
+            ("none-loss", Outcome.FINDING, None, (UNANSWERED,)),
+            ("none-loss-no-check", Outcome.FINDING, None, (UNANSWERED,)),
+        ])
+        for name in ("none-loss", "none-loss-no-check"):
+            self.assertEqual([f.path for f in result(name).findings], ["/input"])
+        kept = result("none-stopped").uncounted
+        assert kept is not None
+        self.assertEqual((result("none-stopped").markers, kept.markers), ((), (UNANSWERED,)))
+
+    def test_no_answered_request_changes_nothing_when_no_check_ran(self) -> None:
+        self.assert_outcomes([
+            ("none-no-check", Outcome.INCOMPLETE, "wire-check", ()),
+            ("none-no-check-failed", Outcome.FAILED, "driver", ()),
+        ])
+
+    def test_a_client_that_left_after_an_answer_is_no_finding(self) -> None:
+        self.assert_outcomes([("left-later", Outcome.PASS, None, ())])
+
     def test_a_refusal_a_wrong_format_and_a_stop_still_decide_first(self) -> None:
         self.assert_outcomes([
             ("refused", Outcome.FAILED, "permission", ()), ("wrong-format", Outcome.FAILED, "ingress", ()),
@@ -234,9 +281,11 @@ class OutcomeTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
-    def test_only_a_network_error_removes_coverage_by_itself(self) -> None:
+    def test_a_network_error_and_no_answered_request_each_remove_coverage(self) -> None:
         rows = [("same-ok", 1), ("xlat-ok", 1), ("same-cut", 0), ("xlat-cut", 0), ("mixed", 0), ("loss", 1),
-                ("loss-cut", 0), ("limited", 1), ("loss-limited", 1), ("limited-failed", 0)]
+                ("loss-cut", 0), ("limited", 1), ("loss-limited", 1), ("limited-failed", 0),
+                ("none-400", 0), ("none-400-failed", 0), ("none-overloaded", 0), ("none-cut", 0), ("none-left", 0),
+                ("none-loss", 0), ("left-later", 1)]
         for name, count in rows:
             with self.subTest(name):
                 self.assertEqual(covered(name), count)
@@ -250,6 +299,12 @@ class DetailTests(unittest.TestCase):
                                                   "(rate-limited 2)")
         self.assertEqual(shown_detail("same-cut").count("so the cell is not covered"), 2)
         self.assertEqual(shown_detail("same-ok"), "-")
+        self.assertEqual(shown_detail("none-left"), UNANSWERED_DETAIL)
+        self.assertTrue(shown_detail("none-cut").endswith(f"; {CUT_DETAIL}; {UNANSWERED_DETAIL}"))
+
+    def test_the_verdict_legend_names_an_answered_request(self) -> None:
+        self.assertIn("in which at least one request was answered",
+                      section(_Run.get().built.files[report.REPORT_MD], "## Lane verdict"))
 
 
 def _usage(edit: Callable[[dict], None]) -> Dict[str, str]:
@@ -304,6 +359,26 @@ class UnreadableCountsTests(unittest.TestCase):
         kept = alone.results[0].uncounted
         assert kept is not None
         self.assertEqual((alone.results[0].outcome, kept.unreadable), (Outcome.TIMEOUT, "snapshot-shape"))
+
+    def test_a_bad_answered_count_is_never_read_as_none_answered(self) -> None:
+        """The groups hold no answer either, so only the bad count itself can
+        refuse the cell."""
+        def edited(edit: Callable[[dict], None]) -> CellPlan:
+            doc = json.loads(rc.usage_text(0, REFUSED))
+            edit(doc["data"]["totals"])
+            return translated("counted", extra_files={"usage.json": json.dumps(doc)})
+
+        rows: List[Tuple[str, Callable[[dict], None]]] = [
+            ("zero", lambda t: None), ("missing", lambda t: t.pop("ok")), ("null", _put("ok", None)),
+            ("negative", _put("ok", -1)), ("a string", _put("ok", "0")), ("false", _put("ok", False)),
+        ]
+        for name, edit in rows:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                (got,) = build(tmp, [edited(edit)]).results
+
+                expected = ((Outcome.FINDING, None, (UNANSWERED, "request-error:bad-request")) if name == "zero"
+                            else (Outcome.INCOMPLETE, "snapshot-shape", ()))
+                self.assertEqual((got.outcome, got.reason, got.markers), expected)
 
 
 class RunStatusTests(unittest.TestCase):
@@ -380,6 +455,30 @@ class ComparisonTests(unittest.TestCase):
             for now, items, source in rows:
                 with self.subTest(schema, now=now):
                     self.assertEqual(rows_of(now, "xlat-ok", schema), (items, source, None))
+
+    def test_a_cell_only_an_unanswered_session_uncovers_against_each_schema(self) -> None:
+        not_known = "baseline completion not known"
+        for then, schema, item, cell, is_lost in (
+            ("xlat-ok", 1, NOT_RECORDED, NOT_RECORDED, False), ("xlat-ok", 2, NOT_RECORDED, NOT_RECORDED, False),
+            ("xlat-ok", 3, "regression", "regression", True),
+            ("loss", 1, NOT_RECORDED, not_known, False), ("loss", 2, NOT_RECORDED, NOT_RECORDED, False),
+            ("loss", 3, "regression", "regression", True),
+        ):
+            with self.subTest(then, schema=schema):
+                broken = compare.compare_cells([record("none-left")], [record(then, schema)],
+                                               frozenset()).newly_broken
+
+                coverage = (UNANSWERED_SOURCE, None) if is_lost else (None, UNANSWERED_SOURCE)
+                self.assertEqual([(b.lost_coverage, b.uncovered_now, b.change) for b in broken], [(*coverage, cell)])
+                self.assertEqual([(i.marker, i.change, i.source) for b in broken for i in b.new],
+                                 [(UNANSWERED, item, UNANSWERED_SOURCE)])
+
+    def test_the_source_of_an_uncovered_cell_names_a_cut_or_an_unfinished_check_first(self) -> None:
+        for now, source in (("none-cut", CUT_SOURCE), ("none-unfinished", compare.SOURCE_CHECK),
+                            ("none-budget", compare.SOURCE_BUDGET),
+                            ("none-400", UNANSWERED_SOURCE), ("none-400-failed", compare.SOURCE_SESSION)):
+            with self.subTest(now):
+                self.assertEqual(rows_of(now, "xlat-ok", 3)[1:], (source, None))
 
     def test_the_other_items_keep_the_label_of_the_baselines_coverage(self) -> None:
         limited, cut = (LIMIT_MARKER, NOT_RECORDED), (CUT_MARKER, NOT_RECORDED)

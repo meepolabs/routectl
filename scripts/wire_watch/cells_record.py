@@ -38,8 +38,8 @@ Format (ASCII, one JSON object per line, every line ending in "\\n"):
                  `local-refusal:<reason>` (classify.REFUSAL_REASONS),
                  `parser-unlocalized`, `verdicts-learned`,
                  `check-incomplete` and `check-budget` (a wire check that
-                 started and did not finish), and `request-error:<class>`
-                 (classify.REQUEST_ERROR_CLASSES)
+                 started and did not finish), `request-error:<class>`
+                 (classify.REQUEST_ERROR_CLASSES) and `no-request-answered`
       learned    one object per distinct learned verdict that is not
                  `verified`, sorted: {"capability": "<text>",
                  "value": "<text>" | null, "verdict": "<text>"}, each text
@@ -87,7 +87,9 @@ and markers. Both have no `learned` and use two markers SCHEMA refuses:
 
 `Record.unrecorded` names what the record's schema could not say about the
 cell, so a comparison never reads silence as absence:
-  every record of SCHEMA_V1 or SCHEMA_V2   the request-error markers
+  every record of SCHEMA_V1 or SCHEMA_V2   the request-error markers and
+                                           `no-request-answered`, a PASS
+                                           included
   a FINDING of either                      `check-budget`
   a FINDING of SCHEMA_V1                   `check-incomplete`
   a FINDING of either with `learned-negative`
@@ -154,8 +156,10 @@ _COMMON_MARKERS: FrozenSet[str] = frozenset(
 )
 REQUEST_ERROR_MARKERS: FrozenSet[str] = frozenset(
     classify.MARKER_REQUEST_ERROR + name for name in classify.REQUEST_ERROR_CLASSES)
+# How a cell's requests ended: no earlier schema could say any of it.
+_REQUEST_MARKERS: FrozenSet[str] = REQUEST_ERROR_MARKERS | {classify.MARKER_UNANSWERED}
 MARKERS: FrozenSet[str] = (
-    _COMMON_MARKERS | REQUEST_ERROR_MARKERS | {classify.MARKER_CHECK_INCOMPLETE, classify.MARKER_CHECK_BUDGET})
+    _COMMON_MARKERS | _REQUEST_MARKERS | {classify.MARKER_CHECK_INCOMPLETE, classify.MARKER_CHECK_BUDGET})
 # Markers only the earlier schemas hold; classify emits neither.
 MARKER_LEARNED_NEGATIVE = "learned-negative"
 RETIRED_MARKERS: FrozenSet[str] = frozenset({MARKER_LEARNED_NEGATIVE, "check-loss"})
@@ -445,13 +449,13 @@ def _unrecorded(schema: str, record: Record) -> FrozenSet[str]:
     if schema == SCHEMA:
         return frozenset()
     if record.outcome is not Outcome.FINDING:
-        return REQUEST_ERROR_MARKERS
+        return _REQUEST_MARKERS
     silent = {classify.MARKER_CHECK_BUDGET}
     if schema == SCHEMA_V1:
         silent.add(classify.MARKER_CHECK_INCOMPLETE)
     if MARKER_LEARNED_NEGATIVE in record.markers:
         silent.add(UNRECORDED_LEARNED)
-    return REQUEST_ERROR_MARKERS | silent
+    return _REQUEST_MARKERS | silent
 
 
 def _record(doc: object, schema: str) -> Record:

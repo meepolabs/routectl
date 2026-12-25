@@ -9,11 +9,12 @@ apart as outside the planned matrix and never counts as coverage, so a
 drifted case or lane config cannot make a lane look tested.
 
 A row is covered only by a PASS or FINDING result whose session completed,
-a recorded driver exit of 0, in which every wire check that started finished
-and no request ended in network-error (classify.covers). A FINDING whose
-driver failed or left no exit, or that has such a check or request, FAILED, NOT_RUN (token-budget included), TIMEOUT,
-CAP_REACHED, INTERRUPTED, INCOMPLETE and absent never cover. The outcome
-and finding counts are raw: they count a FINDING that does not cover.
+a recorded driver exit of 0, in which every wire check that started finished,
+at least one request was answered and none ended in network-error
+(classify.covers). A FINDING that fails one of these, FAILED, NOT_RUN
+(token-budget included), TIMEOUT, CAP_REACHED, INTERRUPTED, INCOMPLETE and
+absent never cover. The outcome and finding counts are raw: they count a
+FINDING that does not cover.
 States, first match wins:
   not-tested       no row covered
   partial          some row covered, some not
