@@ -103,11 +103,14 @@ The default `info` log is meant to be read, so the levels follow one rule set:
    [field-verdict snapshot](#field-verdict-snapshot-info-status--doctor))
    emits when its content changes, plus an hourly heartbeat. Nothing emits it
    on a timer of its own: with no poller there is no line.
-5. **Read-only polling access lines are DEBUG.** The request span of
-   `/health`, `/status`, and the declared `/status/*` routes opens at DEBUG, so a
-   dashboard refreshing every few seconds adds no access lines at INFO.
-   Inference request lines -- and `/v1/messages/count_tokens`, which calls the
-   upstream -- stay INFO.
+5. **Span close lines need a debug directive.** A span's close line
+   (`... close time.busy=... time.idle=...`) is routine timing, so it is written
+   only when the filter lets some target log at DEBUG or finer. At `info`,
+   `warn` and the default there is none; `request finished` gives a request's
+   result and total time. The request span itself stays INFO, so its fields are
+   on every line inside a request at `info`, except for the read-only polling
+   routes (`/health`, `/status` and the declared `/status/*` routes), whose
+   span is DEBUG.
 6. **One INFO line per finished request.** Every inference and token-count
    request writes one [`request finished`](#request-finished-info) line
    carrying its outcome, served target, attempts, timing, tokens and
@@ -163,11 +166,10 @@ id. The one `request finished` line quotes its value
 **Polling paths are the exception.** The request span of the read-only
 polling endpoints (`/health`, `/status`, and the declared `/status/*`
 routes: `usage`, `health`, `config`, `doctor`, `accounts`, `attention`,
-`models`, `query`) is a DEBUG span, so
-at the default `info` level it is disabled: no span-close access line is
-written, and an event emitted while serving such a request (the
-field-verdict snapshot INFO included) carries NO `request_id` field. Any
-other path under `/status/` is not a poll and keeps its INFO access line.
+`models`, `query`) is a DEBUG span, so at the default `info` level it is
+disabled: an event emitted while serving such a request (the field-verdict
+snapshot INFO included) carries NO `request_id` field. Any other path
+under `/status/` is not a poll and keeps its INFO span.
 Rejections still carry `request_id` at `info`: the `listener auth
 rejected` WARN and the sampled status-gate WARNs (disallowed authority
 claim, overload shed) add it as an explicit field when the request span is
@@ -178,6 +180,15 @@ id, enable the span:
 ```bash
 ROUTECTL_LOG=info,aws_config=warn,routectl_cli::server::request_id=debug ./routectl serve
 ```
+
+**Span close lines.** That filter also writes one line each time a span
+closes, `... close time.busy=... time.idle=...`, with the time spent in it.
+Close lines are one switch for the whole log: any directive that lets some
+target log at DEBUG or finer (`routectl_router=debug`, or a bare target name,
+which means TRACE) brings them back for every enabled span, not only for the
+target it names. A directive that filters on a span field's value
+(`[request{path=/v1/messages}]=info`) does the same, whatever level it names.
+At `info`, `warn` and the default there are none.
 
 ## Triage recipes (full bodies on demand)
 
@@ -1405,8 +1416,10 @@ The line names `request_id` as its own field because it is not always written
 inside the request span (a complete body's row is finalized after the handler
 has returned the response). Because the value is quoted here, `grep
 request_id=probe-1` matches the span-carried lines but not this one; `grep
-probe-1` matches both. The span-close access line is unchanged: it is what carries `request_id`
-onto WARNs emitted inside the request.
+probe-1` matches both. The request span, not its close line, carries
+`request_id` onto the WARNs emitted inside the request. It does so at the
+default level; a filter that leaves out INFO, such as `ROUTECTL_LOG=warn`,
+turns the span off.
 
 A request row the writer channel refuses is counted by cause and never
 silently lost. A FULL channel (the writer is alive but behind) counts
@@ -3239,6 +3252,7 @@ Gemini, which several rows name, is under development, not ready to use.
 | Feature-naming rejection with no matching template (`feature_naming_unmatched`) | `rc_feature_naming_unmatched_total` on the metrics snapshot. |
 | Per-row capability warm-rebuild skips (`rebuild_skip`) | The `skipped_*` tallies on the INFO `warmed learned-capability registry from usage ledger` line; `routectl_router::capability_rebuild=debug` for the per-row reasons. |
 | Calibration warm row-cap note | `rows_loaded` equal to `row_cap` on its INFO warm line. |
+| Span close lines (`... close time.busy=... time.idle=...`), one per request and per inner span | `outcome` and `latency_ms` on the INFO `request finished` line. Any directive that lets some target log at DEBUG or finer, for example `routectl_cli::server::request_id=debug`, brings the lines back, at their span's own level, for every enabled span and not only for the named target. |
 | Read-only polling access lines (`/health`, `/status`, the declared `/status/*` routes) | `routectl_cli::server::request_id=debug`. Unchanged snapshots from those polls are folded by the field-verdict gate (on change plus an hourly heartbeat). |
 | Per-request cache breadcrumb (`cache=READ/PROMPT (PCT%)`) | `cache_read` and `input_tokens` on the INFO `request finished` line; `routectl_cli::handlers::usage_capture=debug` for the line. The auto-cache thrash WARN is unchanged. |
 | Capability tail demotion with a supported alternative left (`route_away`, `capability negative de-prioritized this target to the tail`) | `routectl_router::router::feature_filter=debug`. The tail-only arm (the request survives only on the demoted target) stays WARN. |

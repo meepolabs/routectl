@@ -6391,9 +6391,9 @@ file value applies in most sessions."
 claude --print "say hi"
 ```
 
-The `routectl serve` log should show one
-`INFO request{method=POST path=/v1/messages ...}: ... close
-time.busy=N time.idle=N` line per request. routectl refreshes the
+The `routectl serve` log should show one `INFO` line per request with
+`request finished ... outcome=ok http_status=200 harness=claude_code`; see
+[`request finished`](LOGGING.md#request-finished-info). routectl refreshes the
 `oauth://anthropic` token itself (see
 [Background refresh of managed logins](#background-refresh-of-managed-logins)),
 and on an upstream 401 it refreshes once and retries. A stored login

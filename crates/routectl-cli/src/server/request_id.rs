@@ -12,8 +12,7 @@
 //!      `request_id=<id>` to follow one request across fallback hops,
 //!      retries, and provider calls. The span is INFO, except for the
 //!      read-only polling paths (see `POLLING_PATHS`), whose span is
-//!      DEBUG so the span-close access line stays out of the default
-//!      INFO log; events inside such a request then carry no
+//!      DEBUG; events inside such a request then carry no
 //!      `request_id` span field at INFO (rejection WARNs add it
 //!      explicitly, via `uncovered_by_span`, only when the span is off).
 //!   2. Stashed on `req.extensions` as a `RequestId` so handlers /
@@ -64,7 +63,7 @@ fn is_safe_request_id(s: &str) -> bool {
 }
 
 /// The read-only polling routes, matched exactly: an undeclared path under
-/// `/status/` is a 404 probe, not a poll, and keeps its INFO access line.
+/// `/status/` is a 404 probe, not a poll, and keeps its INFO span.
 /// `polling_paths_match_the_declared_status_routes` welds this list to the
 /// router's declared route inventory.
 const POLLING_PATHS: &[&str] = &[

@@ -102,6 +102,10 @@ pub enum Clock {
 /// Build the production subscriber: `filter` selects records, `writer` is
 /// the sink, `ansi` styles only the formatter's own level/target decoration
 /// (field text is never styled), and `clock` picks [`Clock`].
+///
+/// Span close lines are written only when `filter` lets some target log at
+/// DEBUG or finer, and then for every enabled span. Lowering the spans' own
+/// level instead would drop their fields from INFO and WARN records.
 pub fn subscriber<W>(
     filter: EnvFilter,
     writer: W,
@@ -111,11 +115,16 @@ pub fn subscriber<W>(
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
+    let span_events = if filter.max_level_hint() >= Some(tracing::Level::DEBUG.into()) {
+        FmtSpan::CLOSE
+    } else {
+        FmtSpan::NONE
+    };
     let configured = tracing_subscriber::fmt()
         .fmt_fields(EscapingFields)
         .with_env_filter(filter)
         .with_target(true)
-        .with_span_events(FmtSpan::CLOSE)
+        .with_span_events(span_events)
         .with_ansi(ansi)
         .with_writer(writer);
     match clock {

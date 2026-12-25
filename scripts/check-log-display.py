@@ -63,11 +63,16 @@ APPROVED_USES = [
     "use tracing_subscriber::util::SubscriberInitExt as _;",
 ]
 APPROVED_BUILDER = [
+    "let span_events = if filter.max_level_hint() >= Some(tracing::Level::DEBUG.into()) {",
+    "FmtSpan::CLOSE",
+    "} else {",
+    "FmtSpan::NONE",
+    "};",
     "let configured = tracing_subscriber::fmt()",
     ".fmt_fields(EscapingFields)",
     ".with_env_filter(filter)",
     ".with_target(true)",
-    ".with_span_events(FmtSpan::CLOSE)",
+    ".with_span_events(span_events)",
     ".with_ansi(ansi)",
     ".with_writer(writer);",
     "match clock {",

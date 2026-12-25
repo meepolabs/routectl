@@ -157,6 +157,17 @@ fn routectl_dir(xdg: &Path) -> PathBuf {
 /// prompt) never sends, so `recv_timeout` fails the test instead of stalling
 /// the suite. This is the no-hang budget -- enforced without a fixed sleep.
 fn run_bounded(xdg: &Path, config: &Path, args: &[&str]) -> CmdResult {
+    run_bounded_logging(xdg, config, args, None)
+}
+
+/// [`run_bounded`] with `ROUTECTL_LOG` set to `directive`, when one is given.
+fn run_bounded_logging(
+    xdg: &Path,
+    config: &Path,
+    args: &[&str],
+    directive: Option<&str>,
+) -> CmdResult {
+    let directive = directive.map(str::to_owned);
     let xdg = xdg.to_path_buf();
     let config = config.to_path_buf();
     let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
@@ -170,14 +181,18 @@ fn run_bounded(xdg: &Path, config: &Path, args: &[&str]) -> CmdResult {
         }
         // Scope the child's config root and clear the two ambient variables
         // that could otherwise steer resolution away from the tempdir.
-        // ROUTECTL_LOG is deliberately left unset: the binary routes tracing
-        // to stderr, so default-level logs never contaminate `--json` stdout.
+        // ROUTECTL_LOG stays unset unless the case names a directive: the
+        // binary routes tracing to stderr, so default-level logs never
+        // contaminate `--json` stdout.
         cmd.env("XDG_CONFIG_HOME", &xdg)
             .env_remove("ROUTECTL_CONFIG")
             .env_remove("ANTHROPIC_API_KEY")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(directive) = directive {
+            cmd.env("ROUTECTL_LOG", directive);
+        }
         let _ = tx.send(cmd.output());
     });
 
@@ -620,45 +635,54 @@ fn doctor_exit_is_zero_when_healthy_and_nonzero_with_an_unreachable_provider() {
 // --json is valid JSON carrying schema_version, for both commands.
 // ---------------------------------------------------------------------
 
+/// The unreachable provider forces a real provider build (the probe constructs
+/// it to attempt the connection), whose instrument span closes at INFO. That
+/// close line reaches stderr only under a debug directive, not in the default
+/// log nor in the one an unusable `ROUTECTL_LOG` falls back to, and never
+/// reaches `--json` stdout.
 #[test]
-fn json_stdout_stays_clean_while_a_provider_is_built_without_a_log_override() {
+fn json_stdout_stays_clean_and_build_close_lines_need_a_debug_directive() {
     let xdg = tempfile::tempdir().unwrap();
     seed_credentials(xdg.path(), OAUTH_PROVIDER);
     seed_overlay(xdg.path());
     seed_usage_db(xdg.path());
-    // The unreachable provider forces a real provider build (the probe
-    // constructs it to attempt the connection), whose instrument span closes
-    // at the default INFO level -- the exact tracing that used to interleave
-    // with `--json` stdout. `run_bounded` sets no ROUTECTL_LOG, so this pins
-    // the default-level contract, not a suppressed one.
     let config = write_config(xdg.path(), &mixed_config());
 
     for args in [
         ["provider", "probe", "--json"].as_slice(),
         ["doctor", "--json"].as_slice(),
     ] {
-        let run = run_bounded(xdg.path(), &config, args);
-        // A single clean JSON document: serde_json rejects any interleaved log
-        // line as trailing/leading garbage, so a successful parse proves stdout
-        // carries nothing but the document.
-        let value = parse_json(&run);
-        assert!(
-            value.get("schema_version").is_some(),
-            "{args:?} stdout must be a single clean JSON document:\n{}",
-            run.context()
-        );
-        // Logging is moved off stdout, not disabled: the provider-build span
-        // still emits on stderr at the default level.
-        assert!(
-            run.stderr.contains("provider"),
-            "{args:?} must still emit provider-build tracing on stderr:\n{}",
-            run.context()
-        );
-        assert!(
-            !run.stdout.contains("time.busy"),
-            "{args:?} stdout must carry no span-close tracing:\n{}",
-            run.context()
-        );
+        for (directive, close_lines_expected) in [
+            (None, false),
+            (Some("routectl_router=not-a-level"), false),
+            (Some("debug,aws_config=warn"), true),
+        ] {
+            let run = run_bounded_logging(xdg.path(), &config, args, directive);
+            // A single clean JSON document: serde_json rejects any interleaved
+            // log line as trailing/leading garbage, so a successful parse
+            // proves stdout carries nothing but the document.
+            let value = parse_json(&run);
+            assert!(
+                value.get("schema_version").is_some(),
+                "{args:?} stdout must be a single clean JSON document:\n{}",
+                run.context()
+            );
+            let build_close_line = run
+                .stderr
+                .lines()
+                .any(|l| l.contains("build_provider") && l.contains("time.busy"));
+            assert_eq!(
+                build_close_line,
+                close_lines_expected,
+                "{args:?} under {directive:?}:\n{}",
+                run.context()
+            );
+            assert!(
+                !run.stdout.contains("time.busy"),
+                "{args:?} stdout must carry no span-close tracing:\n{}",
+                run.context()
+            );
+        }
     }
 }
 

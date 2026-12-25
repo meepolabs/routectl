@@ -64,7 +64,8 @@ const OVERLAY_REVISION: i64 = 3;
 const DEFECT_SELECTOR: &str = "openai-compat:grok-*";
 
 /// Directive the child logs under: the default level plus the per-row
-/// rebuild-skip lines, so a replay is visible in the log.
+/// rebuild-skip lines, so a replay is visible in the log. The barrier needs a
+/// debug directive too: without one no span close line is written.
 const LOG_DIRECTIVE: &str = "info,routectl_router::capability_rebuild=debug";
 
 const FIELD_VERDICT_MESSAGE: &str = "envelope field verdict snapshot";
