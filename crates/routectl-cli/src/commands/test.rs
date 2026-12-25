@@ -1,11 +1,13 @@
 //! `routectl test <target> [--prompt ...]` -- one-shot completion against
 //! a configured alias or `[models.X]` nickname.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use routectl_core::{ChatRequest, Error, Message, Result, Role, schema::MessageContent};
 use routectl_router::{
-    BuildOptions, Config, Router, build_resolved_models, collect_config_validation,
+    BuildOptions, Config, Router, alias_steps, build_resolved_models, collect_config_validation,
+    resolve_alias_value,
 };
 
 use crate::server::CompositeStore;
@@ -34,35 +36,11 @@ pub async fn run(config: Config, target: &str, prompt: &str) -> Result<()> {
     // exercises exactly the production translation contract.
     let opts = BuildOptions::new().with_normalize_tools(config.cache.normalize_tools);
 
-    // v0.6.0: build per-model resolved providers from the `[models]`
-    // table once. Failures only become fatal when the requested
-    // `target` references a model whose provider couldn't build.
+    // Failures only become fatal when no model of the target's chain
+    // could be built.
     let (resolved_models, failed) = build_resolved_models(&config, secrets, opts).await?;
     router.install_resolved_models(resolved_models);
-
-    // Mirror serve's "fail loudly when a referenced model can't
-    // build" guard so `routectl test heavy` against a broken
-    // `[aliases.heavy]` chain produces a precise startup error
-    // instead of an `UnknownAlias` at dispatch.
-    if !failed.is_empty() {
-        let failed_models: std::collections::HashSet<&str> =
-            failed.iter().map(|(n, _)| n.as_str()).collect();
-        let referenced = if let Some(alias) = config.aliases.get(target) {
-            alias.nicknames().any(|nick| failed_models.contains(nick))
-        } else {
-            failed_models.contains(target)
-        };
-        if referenced {
-            let detail = failed
-                .iter()
-                .map(|(n, e)| format!("  - {n}: {e}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            return Err(Error::Config(format!(
-                "target `{target}` references model(s) that failed to build:\n{detail}"
-            )));
-        }
-    }
+    report_unbuilt_chain_models(&config, target, &failed)?;
 
     let req = ChatRequest {
         model: target.to_string(),
@@ -86,6 +64,44 @@ pub async fn run(config: Config, target: &str, prompt: &str) -> Result<()> {
     let mut resp = router.complete(req).await?;
     crate::ingress::join_text_kept_apart(&mut resp);
     print_response(&resp);
+    Ok(())
+}
+
+/// Name on stderr the models of `target`'s chain that could not be built, so
+/// that stdout holds the answer alone. Runs before the request, so the names
+/// show even when no other model answers.
+///
+/// # Errors
+/// `Error::Config` naming them when the chain has no other model. Dispatch
+/// would fall through to a nickname or `default` there, and the answer would
+/// hide that the target itself is broken.
+fn report_unbuilt_chain_models(
+    config: &Config,
+    target: &str,
+    failed: &[(String, String)],
+) -> Result<()> {
+    let Some(value) = resolve_alias_value(config, target) else {
+        return Ok(());
+    };
+    let chain: HashSet<String> = alias_steps(config, &value)?
+        .into_iter()
+        .flat_map(|step| step.models)
+        .collect();
+    let unbuilt: Vec<String> = failed
+        .iter()
+        .filter(|(model, _)| chain.contains(model))
+        .map(|(model, reason)| format!("  - {model}: {reason}"))
+        .collect();
+    if unbuilt.is_empty() {
+        return Ok(());
+    }
+    let detail = unbuilt.join("\n");
+    if unbuilt.len() == chain.len() {
+        return Err(Error::Config(format!(
+            "target `{target}` references model(s) that failed to build:\n{detail}"
+        )));
+    }
+    eprintln!("note: target `{target}` skips model(s) that failed to build:\n{detail}");
     Ok(())
 }
 

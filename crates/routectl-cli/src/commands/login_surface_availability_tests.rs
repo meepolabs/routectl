@@ -6,9 +6,9 @@
 //! upstream model id -- a plausible-looking wrong id is a 404 at the
 //! operator's first request.
 
-use routectl_router::Config;
+use routectl_router::{AliasValue, Config, alias_steps, resolve_alias_value};
 
-use super::{UPSTREAM_PLACEHOLDER, availability_gap};
+use super::{NICKNAME_PLACEHOLDER, UPSTREAM_PLACEHOLDER, availability_gap};
 
 fn parse(text: &str) -> Config {
     toml::from_str(text).expect("fixture config parses")
@@ -159,6 +159,10 @@ fn any_alias_leading_to_the_model_counts_as_reachable() {
             "two nested aliases",
             "default = \"mid\"\nmid = \"inner\"\ninner = \"opus\"\n",
         ),
+        (
+            "a glob key matching the model name, which no chain entry follows",
+            "default = \"opus\"\n\"op*\" = \"default\"\n",
+        ),
     ] {
         let config = pooled(&format!(
             "[models.opus]\n\
@@ -218,4 +222,111 @@ fn a_pool_name_needing_toml_quoting_is_quoted_in_the_model_shape() {
     let gap = availability_gap(&config, "anthropic-default", Some("a.b")).expect("gap");
 
     assert!(gap.contains(r#"provider = "a.b""#), "{gap}");
+}
+
+/// The first model `wire` leads to.
+fn first_model(config: &Config, wire: &str) -> Option<String> {
+    let value = resolve_alias_value(config, wire)?;
+    let steps = alias_steps(config, &value).expect("within the depth bound");
+    steps.into_iter().flat_map(|step| step.models).next()
+}
+
+/// `config` after the operator follows `gap`: `renamed` takes the place of
+/// the placeholder, a shown model header renames the model `from`, and the
+/// shown aliases are written.
+fn following_the_advice(mut config: Config, gap: &str, from: &str) -> Config {
+    let block = gap.split_once("\n\n").expect("a sentence, then TOML").1;
+    let shown: toml::Table = block
+        .replace(NICKNAME_PLACEHOLDER, "renamed")
+        .parse()
+        .expect("the advice is TOML");
+    if shown.contains_key("models") {
+        let model = config.models.remove(from).expect("the model exists");
+        config.models.insert("renamed".into(), model);
+    }
+    for (key, target) in shown["aliases"].as_table().expect("an alias table") {
+        let target = target.as_str().expect("one model").to_owned();
+        config
+            .aliases
+            .insert(key.clone(), AliasValue::Single(target));
+    }
+    config
+}
+
+/// Each row leaves the account without an alias; doing what the hint says
+/// must send a request there and end the hint.
+#[test]
+fn following_the_alias_advice_routes_a_request_to_the_account() {
+    const OPUS: &str = "[models.opus]\nprovider = \"anthropic\"\nupstream = \"u\"\n";
+    const SONNET: &str = "[models.sonnet]\nprovider = \"anthropic\"\nupstream = \"u\"\n";
+    const DEFAULT: &str = "[models.default]\nprovider = \"anthropic\"\nupstream = \"u\"\n";
+    for (case, from, models, aliases) in [
+        ("no alias", "opus", OPUS.to_owned(), ""),
+        (
+            "an alias has the model's name",
+            "opus",
+            OPUS.to_owned(),
+            "opus = \"other\"",
+        ),
+        (
+            "the only entry naming the model means that alias",
+            "opus",
+            OPUS.to_owned(),
+            "opus = \"other\"\nouter = \"opus\"",
+        ),
+        (
+            "the model's name was already tried as default",
+            "opus",
+            OPUS.to_owned(),
+            "opus = \"other\"\ndefault = \"opus\"",
+        ),
+        (
+            "only the first of two models shares its name",
+            "opus",
+            [OPUS, SONNET].concat(),
+            "opus = \"other\"",
+        ),
+        (
+            "a glob key matches the model's name",
+            "opus",
+            OPUS.to_owned(),
+            "\"op*\" = \"other\"",
+        ),
+        (
+            "the model is named default",
+            "default",
+            DEFAULT.to_owned(),
+            "",
+        ),
+    ] {
+        // Arrange
+        let config = pooled(&format!(
+            "[providers.elsewhere]\n\
+             format = \"openai-chat\"\n\
+             base_url = \"http://127.0.0.1:1\"\n\
+             credential = \"env://OTHER_KEY\"\n\
+             auth = \"bearer\"\n\
+             [models.other]\n\
+             provider = \"elsewhere\"\n\
+             upstream = \"u\"\n\
+             {models}[aliases]\n{aliases}\n"
+        ));
+
+        // Act
+        let gap = availability_gap(&config, "anthropic-default", Some("anthropic"))
+            .unwrap_or_else(|| panic!("{case}: the hint is missing"));
+        let config = following_the_advice(config, &gap, from);
+
+        // Assert
+        let errors = routectl_router::collect_config_validation(&config).errors;
+        assert!(errors.is_empty(), "{case}: {errors:?}");
+        let reached = first_model(&config, "an-unlisted-name")
+            .unwrap_or_else(|| panic!("{case}: nothing answers"));
+        assert_eq!(
+            config.models[&reached].provider, "anthropic",
+            "{case}: {gap}"
+        );
+        let after = availability_gap(&config, "anthropic-default", Some("anthropic"));
+        assert!(after.is_none(), "{case}: {after:?}");
+    }
 }

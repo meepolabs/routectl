@@ -25,6 +25,9 @@ const UPSTREAM_PLACEHOLDER: &str = "<upstream model id>";
 /// The placeholder nickname of a suggested `[models.<nickname>]` block.
 const NICKNAME_PLACEHOLDER: &str = "<nickname>";
 
+/// The alias key the alias hint suggests writing.
+const SUGGESTED_ALIAS: &str = "default";
+
 /// The routing gap between the seat served by `entry_name` (pooled as
 /// `pool`, when it is pooled) and a servable request, or `None` when a
 /// model names the seat AND an alias reaches that model.
@@ -39,7 +42,7 @@ pub fn availability_gap(config: &Config, entry_name: &str, pool: Option<&str>) -
         return Some(missing_model_hint(entry_name, pool));
     }
     if aliases_reaching(config, &models).is_empty() {
-        return Some(missing_alias_hint(&models));
+        return Some(missing_alias_hint(config, &models));
     }
     None
 }
@@ -59,15 +62,16 @@ fn models_naming(config: &Config, entry_name: &str, pool: Option<&str>) -> Vec<S
         .collect()
 }
 
-/// Alias names whose chain reaches any of `models`.
+/// Alias names whose chain reaches any of `models`. An entry that is itself
+/// an alias key leads to that alias, never to the model of the same name.
 fn aliases_reaching(config: &Config, models: &[String]) -> Vec<String> {
     config
         .aliases
         .iter()
         .filter(|(_, value)| {
-            value
-                .nicknames()
-                .any(|nickname| models.iter().any(|m| m == nickname))
+            value.nicknames().any(|nickname| {
+                !config.aliases.contains_key(nickname) && models.iter().any(|m| m == nickname)
+            })
         })
         .map(|(name, _)| name.clone())
         .collect()
@@ -93,16 +97,33 @@ fn missing_model_hint(entry_name: &str, pool: Option<&str>) -> String {
 
 /// The alias gap: a model reaches the seat but no alias reaches the model,
 /// so a client asking for an alias never lands there.
-fn missing_alias_hint(models: &[String]) -> String {
+fn missing_alias_hint(config: &Config, models: &[String]) -> String {
     let listed: Vec<String> = models.iter().map(|m| toml_key(m)).collect();
-    format!(
+    let gap = format!(
         "Model(s) {} route to this account, but no alias reaches them, so a client \
-         asking for an alias never lands there. Point one at a model:\n\n\
-         [aliases]\n\
-         default = {}",
+         asking for an alias never lands there.",
         listed.join(", "),
-        toml_string(&models[0]),
-    )
+    );
+    let reachable = models
+        .iter()
+        .find(|m| *m != SUGGESTED_ALIAS && !config.aliases.contains_key(*m));
+    match reachable {
+        Some(model) => format!(
+            "{gap} Point one at a model:\n\n\
+             [aliases]\n\
+             {SUGGESTED_ALIAS} = {}",
+            toml_string(model),
+        ),
+        None => format!(
+            "{gap} An alias cannot point at a model that has the name of an alias. \
+             Rename the model, then point an alias at the new name:\n\n\
+             [models.{NICKNAME_PLACEHOLDER}]  # was [models.{}]\n\n\
+             [aliases]\n\
+             {SUGGESTED_ALIAS} = {}",
+            listed[0],
+            toml_string(NICKNAME_PLACEHOLDER),
+        ),
+    }
 }
 
 #[cfg(test)]

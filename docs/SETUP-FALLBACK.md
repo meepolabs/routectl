@@ -261,6 +261,11 @@ it. Read the `WARN` lines above `fallback to next` in the log for the provider's
 `fallback to next` with `status=429` means the first entry is being rate-limited. Then ask for the first
 entry by its own name with `routectl test sonnet` to see the error.
 
+**`routectl test default` prints an answer under `note: target ... skips model(s) that failed to build`.**
+routectl could not set up the entries the note lists, for example because a key variable is not set.
+Another entry answered. The reason stands beside each name; correct it, because `routectl serve` refuses to
+start while an alias lists such an entry.
+
 **The log says `chain exhausted; no fallback target available; request will fail`.** The last entry failed
 too, or the name the harness asked for did not reach the chain. Its `error` field is the last entry's
 error; `returned_class` and `returned_status` name the error the harness gets, which an earlier entry may

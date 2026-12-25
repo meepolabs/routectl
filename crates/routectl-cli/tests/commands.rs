@@ -620,6 +620,16 @@ async fn test_command_runs_a_target_that_does_not_reach_the_unbuildable_model() 
             "bad",
             [("bad", "fast-mini")].as_slice(),
         ),
+        (
+            "the target leads to an alias of its name",
+            "outer",
+            [("outer", "bad"), ("bad", "fast-mini")].as_slice(),
+        ),
+        (
+            "the target is its name, matched by a glob key",
+            "bad",
+            [("ba*", "fast-mini")].as_slice(),
+        ),
     ] {
         let mock = answering_upstream().await;
         let config = config_with_unbuildable_model(&mock.uri(), aliases);
@@ -629,6 +639,239 @@ async fn test_command_runs_a_target_that_does_not_reach_the_unbuildable_model() 
         assert!(result.is_ok(), "{case}: {result:?}");
         let requests = mock.received_requests().await.expect("recording is on");
         assert_eq!(requests.len(), 1, "{case}");
+    }
+}
+
+/// An upstream answering every call with `status`.
+async fn failing_upstream(status: u16) -> MockServer {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(status).set_body_string("no"))
+        .mount(&mock)
+        .await;
+    mock
+}
+
+/// `routectl test <target>` for a config with these models and `aliases` as
+/// its alias table: `good` answers, `down` and `limited` fail every call, and `bad`,
+/// `bad-too` and `unrelated` cannot be built. `log` is the log filter.
+/// Returns the exit code, stdout, stderr and the number of calls to `good`.
+async fn test_command_on_a_partly_broken_config(
+    aliases: &str,
+    target: &str,
+    log: &'static str,
+) -> (i32, String, String, usize) {
+    let good = answering_upstream().await;
+    let down = failing_upstream(500).await;
+    let limited = failing_upstream(429).await;
+    let entry = |name: &str, url: &str, credential: &str| {
+        format!(
+            "[providers.p-{name}]\n\
+             format = \"openai-chat\"\n\
+             base_url = \"{url}/v1\"\n\
+             credential = \"{credential}\"\n\
+             auth = \"bearer\"\n\
+             [models.{name}]\n\
+             provider = \"p-{name}\"\n\
+             upstream = \"gpt-4o-mini\"\n"
+        )
+    };
+    let key = common::file_ref("test-key");
+    let config = [
+        format!("version = {CURRENT}\n[retry]\nmax_attempts = 1\n"),
+        entry("good", &good.uri(), &key),
+        entry("down", &down.uri(), &key),
+        entry("limited", &limited.uri(), &key),
+        entry("bad", "http://127.0.0.1:1", "env://ROUTECTL_TEST_ABSENT"),
+        entry(
+            "bad-too",
+            "http://127.0.0.1:1",
+            "env://ROUTECTL_TEST_ABSENT_TOO",
+        ),
+        entry(
+            "unrelated",
+            "http://127.0.0.1:1",
+            "env://ROUTECTL_TEST_ABSENT_UNRELATED",
+        ),
+        format!("[aliases]\n{aliases}\n"),
+    ]
+    .concat();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("config.toml");
+    std::fs::write(&config_path, config).expect("write config");
+    let target = target.to_owned();
+    let out = tokio::task::spawn_blocking(move || {
+        sandboxed(
+            &mut std::process::Command::new(env!("CARGO_BIN_EXE_routectl")),
+            tmp.path(),
+        )
+        .env("ROUTECTL_LOG", log)
+        .env("NO_COLOR", "1")
+        .arg("--config")
+        .arg(&config_path)
+        .args(["test", &target])
+        .output()
+        .expect("spawn routectl binary")
+    })
+    .await
+    .expect("command thread");
+    let calls = good.received_requests().await.expect("recording is on");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        calls.len(),
+    )
+}
+
+const BAD: &str = "  - bad: auth: env var ROUTECTL_TEST_ABSENT not set\n";
+const BAD_TOO: &str = "  - bad-too: auth: env var ROUTECTL_TEST_ABSENT_TOO not set\n";
+
+/// The answer stays alone on stdout; the note beside it goes to stderr.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_answers_and_names_only_the_chain_models_that_cannot_build() {
+    let both = [BAD, BAD_TOO].concat();
+    let mut wrong = Vec::new();
+    for (case, target, aliases, named) in [
+        ("nothing broken", "a", "a = \"good\"", ""),
+        ("direct chain", "a", "a = [\"bad\", \"good\"]", BAD),
+        ("broken model last", "a", "a = [\"good\", \"bad\"]", BAD),
+        (
+            "nested chain",
+            "outer",
+            "outer = \"inner\"\ninner = [\"bad\", \"good\"]",
+            BAD,
+        ),
+        (
+            "glob key",
+            "claude-z",
+            "\"claude-*\" = [\"bad\", \"good\"]",
+            BAD,
+        ),
+        ("default", "unlisted", "default = [\"bad\", \"good\"]", BAD),
+        (
+            "one model reached twice",
+            "outer",
+            "outer = [\"inner\", \"bad\", \"good\"]\ninner = \"bad\"",
+            BAD,
+        ),
+        (
+            "two broken models",
+            "a",
+            "a = [\"bad\", \"bad-too\", \"good\"]",
+            both.as_str(),
+        ),
+    ] {
+        // Act
+        let (code, stdout, stderr, _) =
+            test_command_on_a_partly_broken_config(aliases, target, "off").await;
+
+        // Assert
+        let answer = format!("[provider: p-good, model: {target}]\nok\n");
+        let note = if named.is_empty() {
+            String::new()
+        } else {
+            format!("note: target `{target}` skips model(s) that failed to build:\n{named}")
+        };
+        if code != 0 || stdout != answer || stderr != note {
+            wrong.push(format!(
+                "{case}: exit {code}, stdout {stdout:?}, stderr {stderr:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A healthy `default` is not part of the target's chain, so it does not
+/// answer in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_fails_naming_the_models_when_the_whole_chain_cannot_build() {
+    let both = [BAD, BAD_TOO].concat();
+    let mut wrong = Vec::new();
+    for (case, target, aliases, named) in [
+        (
+            "direct chain",
+            "a",
+            "a = [\"bad\", \"bad-too\"]",
+            both.as_str(),
+        ),
+        (
+            "nested alias",
+            "outer",
+            "outer = \"inner\"\ninner = \"bad\"",
+            BAD,
+        ),
+        (
+            "nested alias beside a healthy default",
+            "outer",
+            "outer = \"inner\"\ninner = \"bad\"\ndefault = \"good\"",
+            BAD,
+        ),
+        ("glob key", "claude-z", "\"claude-*\" = \"bad\"", BAD),
+        ("default", "unlisted", "default = \"bad\"", BAD),
+        (
+            "one model reached twice",
+            "outer",
+            "outer = [\"inner\", \"bad\"]\ninner = \"bad\"",
+            BAD,
+        ),
+    ] {
+        // Act
+        let (code, stdout, stderr, calls) =
+            test_command_on_a_partly_broken_config(aliases, target, "off").await;
+
+        // Assert
+        let error = format!(
+            "error: config: target `{target}` references model(s) that failed to build:\n{named}"
+        );
+        if code != 1 || !stdout.is_empty() || stderr.trim_end() != error.trim_end() || calls != 0 {
+            wrong.push(format!(
+                "{case}: exit {code}, stdout {stdout:?}, stderr {stderr:?}, {calls} calls"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_names_the_unbuildable_model_when_the_rest_of_the_chain_fails() {
+    // Act
+    let (code, stdout, stderr, _) =
+        test_command_on_a_partly_broken_config("a = [\"bad\", \"down\"]", "a", "off").await;
+
+    // Assert
+    assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+    let note = format!("note: target `a` skips model(s) that failed to build:\n{BAD}");
+    let error = stderr.strip_prefix(&note).unwrap_or_else(|| {
+        panic!("the note comes first: {stderr:?}");
+    });
+    assert!(
+        error.starts_with("error: provider `openai-compat:p-down`: upstream HTTP 500"),
+        "{stderr}"
+    );
+}
+
+/// The fallback log line reaches the terminal at the default log level.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command_output_names_a_chain_model_that_fails_when_called() {
+    for (case, model, status) in [
+        ("server error", "down", "status: 500"),
+        ("rate limit", "limited", "status=429"),
+    ] {
+        // Act
+        let aliases = format!("a = [\"{model}\", \"good\"]");
+        let (code, stdout, stderr, _) =
+            test_command_on_a_partly_broken_config(&aliases, "a", "info").await;
+
+        // Assert
+        assert_eq!(code, 0, "{case}: {stderr}");
+        assert!(stdout.contains("provider: p-good"), "{case}: {stdout}");
+        let named = stderr.lines().any(|line| {
+            line.contains("fallback to next")
+                && line.contains(&format!("model={model} "))
+                && line.contains(status)
+        });
+        assert!(named, "{case}: {stderr}");
     }
 }
 
