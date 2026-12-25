@@ -220,6 +220,18 @@ impl std::error::Error for ForwardBodyError {
     }
 }
 
+/// Response extension on every answer that came from the upstream itself.
+/// Absent on the empty 4xx/5xx [`forward`] builds when there was none, whose
+/// status says nothing about the upstream.
+#[derive(Debug, Clone, Copy)]
+struct FromUpstream;
+
+/// Whether `response`, as returned by [`forward`], is the upstream's own
+/// answer. When it is not, [`forward`] has already logged why.
+pub(crate) fn is_from_upstream(response: &Response<ForwardBody>) -> bool {
+    response.extensions().get::<FromUpstream>().is_some()
+}
+
 /// The response body type [`forward`] returns. See the module doc for
 /// why this is `http_body_util`'s `UnsyncBoxBody` rather than a
 /// hyper-specific type.
@@ -397,6 +409,7 @@ fn build_streaming_response(
     let mut response = Response::new(body);
     *response.status_mut() = status;
     *response.headers_mut() = headers;
+    response.extensions_mut().insert(FromUpstream);
     response
 }
 

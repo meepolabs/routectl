@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::proxy::forward::{
     DEFAULT_MAX_CONCURRENT_STREAMS, ForwardBody, ForwardRequest, ForwardState, STREAM_IDLE_WINDOW,
-    forward,
+    forward, is_from_upstream,
 };
 use crate::proxy::metrics::{Leg, PathClass, ProxyMetrics};
 use crate::server::AppState;
@@ -252,6 +252,13 @@ async fn proxy_models_through(base_url: &str, headers: HeaderMap) -> Option<Resp
     .await;
 
     if !response.status().is_success() {
+        if is_from_upstream(&response) {
+            tracing::warn!(
+                status = response.status().as_u16(),
+                "the upstream did not return its model list for a forwarded /v1/models \
+                 request; serving the local model list"
+            );
+        }
         return None;
     }
     Some(into_axum_response(response))
@@ -711,6 +718,81 @@ mod tests {
         // (BAD_GATEWAY), which must also degrade to the local list.
         let resp = proxy_models_through("http://127.0.0.1:1", HeaderMap::new()).await;
         assert!(resp.is_none());
+    }
+
+    /// The WARN and ERROR lines one relayed list request writes, with whether
+    /// it was answered by the upstream's own list.
+    async fn relayed(base_url: &str) -> (bool, Vec<routectl_testkit::CapturedEvent>) {
+        let (resp, events) =
+            routectl_testkit::with_capture(proxy_models_through(base_url, HeaderMap::new())).await;
+        let loud = events
+            .into_iter()
+            .filter(|e| e.level <= tracing::Level::WARN)
+            .collect();
+        (resp.is_some(), loud)
+    }
+
+    #[tokio::test]
+    async fn a_list_the_upstream_does_not_give_is_logged_once_with_its_status() {
+        for status in [302_u16, 401, 404, 500] {
+            // Arrange
+            let mock = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v1/models"))
+                .respond_with(ResponseTemplate::new(status).set_body_string("reply-text"))
+                .mount(&mock)
+                .await;
+
+            // Act
+            let (is_relayed, events) = relayed(&mock.uri()).await;
+
+            // Assert
+            assert!(!is_relayed, "{status}");
+            assert_eq!(events.len(), 1, "{status}: {events:#?}");
+            assert_eq!(events[0].level, tracing::Level::WARN, "{status}");
+            assert_eq!(events[0].target, "routectl_cli::handlers::models");
+            assert_eq!(
+                events[0].message,
+                "the upstream did not return its model list for a forwarded /v1/models \
+                 request; serving the local model list"
+            );
+            assert_eq!(
+                events[0].fields,
+                [("status".to_string(), status.to_string())],
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upstream_that_never_answered_is_logged_without_a_status() {
+        // Arrange: a bound socket that does not listen, so connecting fails
+        // and no other test can take the port.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let base_url = format!("http://{}", socket.local_addr().unwrap());
+
+        // Act
+        let (is_relayed, events) = relayed(&base_url).await;
+
+        // Assert
+        assert!(!is_relayed);
+        let messages: Vec<&str> = events.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages, ["upstream unreachable"]);
+        assert_eq!(events[0].field("status"), None);
+    }
+
+    #[tokio::test]
+    async fn a_relayed_list_writes_no_warning() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+            .mount(&mock)
+            .await;
+
+        let (is_relayed, events) = relayed(&mock.uri()).await;
+
+        assert!(is_relayed);
+        assert!(events.is_empty(), "{events:#?}");
     }
 
     // ---- list_models end-to-end: fallback paths never 5xx or hang on a live host ----
