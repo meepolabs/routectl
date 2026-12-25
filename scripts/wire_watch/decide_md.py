@@ -50,7 +50,8 @@ The comparison sections render compare.py output and decide nothing:
                         From the results, never from a comparison.
 A row shows cell, lane, harness family with its pin, model (nickname, and
 the recorded upstream when inputs list it), case, outcome, wire lane /
-leg / path_class / raw path (or the marker), source and what the client
+leg / path_class / raw path (or the marker, or the learned verdict), source
+(with the baseline's own cause where that changed) and what the client
 saw: `exit <driver_rc>` (or NO_EXIT) plus `upstream <status> <kind> -
 <excerpt>` when the cell carries refused_by. A source outside the closed
 set compare.py and cells_record name is escaped, never rewritten; model
@@ -77,6 +78,9 @@ Public API
                                    one per cell id the diff names, else
                                    ValueError; inputs: the current run's
   uncounted_section(results, inputs)
+  requests_detail(requests, markers), uncovered_detail(markers)
+                                   the parts of a cell's detail that count
+                                   its requests and say why it is not covered
   UNAVAILABLE, HARNESS_UNAVAILABLE, RIG_REFUSED_HEADING, DATE_RE, NONE_LISTED, NOT_COMPARED,
   NO_EXIT, EXCERPT_CAP, SOURCES, MODEL_ID_RE
 """
@@ -95,7 +99,9 @@ sys.path.insert(0, HERE)
 import compare  # noqa: E402
 import set_apart  # noqa: E402
 from cells_record import SOURCE_LOSS, SOURCE_REJECTED, finding_records  # noqa: E402
-from classify import MARKER_LOCAL_REFUSAL, PROVENANCES, REFUSAL_REASONS, CellResult, Uncounted  # noqa: E402
+from classify import (LEARNED_MAX_CHARS, MARKER_LOCAL_REFUSAL, MARKER_REQUEST_ERROR, PROVENANCES,  # noqa: E402
+                      REFUSAL_REASONS, REQUEST_ERROR_CLASSES, UNCOVERING_MARKERS, UNFINISHED_CHECKS, CellResult,
+                      LearnedVerdict, Requests, Uncounted)
 from compare import BrokenCell, CellsDiff, Change, InputsDiff, Item, ModelChange, VersionChange  # noqa: E402
 from lane_verdict import HarnessLaneRow, LaneVerdict, Verdicts, family  # noqa: E402
 from ledger import (COMMIT_RE, VERSION_RE, CompiledClients, HarnessPins, ModelRow, Outcome,  # noqa: E402
@@ -141,16 +147,16 @@ def lane_verdict_section(verdicts: Optional[Verdicts]) -> List[Md]:
         return lines + [lit(UNAVAILABLE), lit("")]
     lines += [
         lit("Rows are every cell the on-disk matrix plans for the lane; a row is covered only by a PASS or "
-            "FINDING cell whose session completed (driver exit 0) and in which no wire check ended incomplete"),
-        lit("Outcomes and new findings count every cell, so a FINDING whose session did not complete or whose "
-            "wire check ended incomplete is counted there and not under Covered"),
+            "FINDING cell whose session completed (driver exit 0), in which every wire check that started "
+            "finished, and in which no request ended in network-error (the reply was cut off or never arrived)"),
+        lit("Outcomes and new findings count every cell, so a FINDING that does not cover its row is counted "
+            "there and not under Covered"),
         lit("A driver exit of 0 does not show that every reply was complete"),
         lit("clean: every row covered, no new finding; new-findings: every row covered, some finding new; "
             "partial: some rows covered; not-tested: none"),
-        lit("A FINDING whose wire check ended incomplete leaves its row uncovered, which alone can make a lane "
-            "partial; the Cells detail names it"),
-        lit("Run health (COMPLETE / INCOMPLETE) is separate from these verdicts: a COMPLETE run can hold a FINDING "
-            "cell whose wire check ended incomplete"),
+        lit("A FINDING that does not cover its row can alone make a lane partial; the Cells detail names why"),
+        lit("Run health (COMPLETE / INCOMPLETE) is separate from these verdicts: it says whether Wire Watch itself "
+            "worked, so a COMPLETE run can hold a FINDING cell whose reply was cut off"),
         lit(""),
         _row([lit(h) for h in VERDICT_HEADINGS]),
         _row([lit("---")] * len(VERDICT_HEADINGS)),
@@ -241,15 +247,19 @@ NONE_LISTED = "- none"
 NOT_COMPARED = "- not compared: no baseline"
 NO_EXIT = "no driver exit recorded"
 EXCERPT_CAP = 160
+EARLIER_CAUSE = "; in the baseline: "
+# mdtext.esc writes one printable character as at most `\xNN`.
+ESCAPED_CHAR_MAX = 4
 VERSION_FIELDS_COMMIT = frozenset({"hermes_commit"})
 # A model upstream as models.tsv spells it (Bedrock ids hold `.` and `:`);
 # shown as a code span so no autolink pass reads it as a domain or scheme.
 MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*")
 SOURCES: FrozenSet[str] = frozenset(
-    {SOURCE_LOSS, compare.SOURCE_HARNESS, compare.SOURCE_SESSION, compare.SOURCE_CHECK, compare.SOURCE_RIG,
-     compare.SOURCE_UNKNOWN}
+    {SOURCE_LOSS, compare.SOURCE_HARNESS, compare.SOURCE_SESSION, compare.SOURCE_CHECK, compare.SOURCE_BUDGET,
+     compare.SOURCE_CUT, compare.SOURCE_RIG, compare.SOURCE_UNKNOWN}
     | {SOURCE_REJECTED.format(p) for p in PROVENANCES}
     | {compare.SOURCE_LOCAL_REFUSAL.format(r) for r in REFUSAL_REASONS}
+    | {compare.SOURCE_REQUEST_ERROR.format(c) for c in REQUEST_ERROR_CLASSES}
 )
 FINDING_HEADINGS = ("Cell", "Lane", "Harness", "Model", "Case", "Outcome", "Wire lane / leg / class / path",
                     "Source", "Client saw")
@@ -258,7 +268,8 @@ CHANGE_LEGEND = (
     "Against the baseline: regression, the baseline covered the cell and did not record this finding, or covered "
     "it where this run did not; first coverage, the baseline did not cover the cell and this run does; baseline "
     "completion not known, the baseline does not record whether a wire check of the cell ended incomplete, so it "
-    "is neither lost coverage nor a regression; otherwise "
+    "is neither lost coverage nor a regression; the baseline could not record this, a record of the baseline's "
+    "schema has no place for this finding, so it may have been there unseen; otherwise "
     "the row says why it is neither"
 )
 UNCOUNTED_HEADING = "Findings kept from stopped or refused sessions"
@@ -301,17 +312,27 @@ def _model_id(text: str) -> Md:
         return esc(text)
 
 
+def _label_counts(labels: Sequence[Change]) -> Md:
+    counts = [cat(num(labels.count(change)), lit(" " + change.value)) for change in Change if change in labels]
+    return cat(lit(" ("), join(counts), lit(")"))
+
+
 def _broken_line(b: BrokenCell) -> Md:
     absent = "no baseline" if b.change is Change.NO_BASELINE else "not in the baseline"
     was = lit(absent if b.was is None else b.was.value)
     parts = [cat(esc(b.cell), lit(": "), was, lit(" -> "), _outcome(b.outcome, b.reason))]
+    labels = [item.change or b.change for item in b.new]
+    mixed = any(label is not b.change for label in labels)
     if b.new:
-        parts.append(cat(num(len(b.new)), lit(" new")))
+        parts.append(cat(num(len(b.new)), lit(" new"), _label_counts(labels) if mixed else lit("")))
     if b.lost_coverage is not None:
         parts.append(cat(lit("lost coverage, source "), _source(b.lost_coverage)))
     if b.uncovered_now is not None:
         parts.append(cat(lit("not covered now, source "), _source(b.uncovered_now)))
-    parts.append(lit(b.change.value))
+    if not mixed:
+        parts.append(lit(b.change.value))
+    elif b.lost_coverage is not None or b.uncovered_now is not None:
+        parts[-1] = cat(parts[-1], lit(f" ({b.change.value})"))
     return join(parts, lit("; "))
 
 
@@ -403,14 +424,37 @@ def _model(result: CellResult, inputs: Optional[RunInputs]) -> Md:
     return cat(esc(spec.model), lit(" ("), _model_id(upstream), lit(")"))
 
 
+def _learned_text(text: str) -> Md:
+    """The whole text: two verdicts that differ only at the end stay apart."""
+    return esc(text, LEARNED_MAX_CHARS * ESCAPED_CHAR_MAX)
+
+
+def _verdict(learned: LearnedVerdict) -> Md:
+    value = lit("no value") if learned.value is None else cat(lit("value "), _learned_text(learned.value))
+    return cat(_learned_text(learned.verdict), lit(" ("), value, lit(")"))
+
+
+def _item_source(item: Item) -> Md:
+    """The item's source, with the cause the baseline held at its place."""
+    source = _source(item.source)
+    if not item.earlier:
+        return source
+    causes = [_source(old.source) if old.key.learned is None else _verdict(old.key.learned) for old in item.earlier]
+    return cat(source, lit(EARLIER_CAUSE), join(causes))
+
+
 def _what(item: Optional[Item]) -> Md:
     if item is None:
         return lit(NONE_SHOWN)
+    if item.key.learned is not None:
+        learned = item.key.learned
+        return cat(lit("learned "), _learned_text(learned.capability), lit(": "), _verdict(learned))
     f = item.finding
     if f is None:
         marker = item.marker or ""
-        if marker.startswith(MARKER_LOCAL_REFUSAL):
-            return cat(lit("marker local-refusal "), esc(marker[len(MARKER_LOCAL_REFUSAL):]))
+        for prefix in (MARKER_LOCAL_REFUSAL, MARKER_REQUEST_ERROR):
+            if marker.startswith(prefix):
+                return cat(lit(f"marker {prefix[:-1]} "), esc(marker[len(prefix):]))
         return cat(lit("marker "), esc(marker))
     path = lit(NONE_SHOWN) if f.path is None else esc(f.path)
     return join([esc(f.lane), esc(f.leg), esc(f.path_class), path], lit(" / "))
@@ -448,14 +492,14 @@ def new_findings_section(cells: CellsDiff, results: Sequence[CellResult],
     rows: List[Md] = []
     for b in cells.newly_broken:
         result, change = _result(by_id, b.cell), lit(b.change.value)
-        shown: List[Tuple[Optional[Item], str]] = [(item, item.source) for item in b.new]
         uncovered = b.lost_coverage or b.uncovered_now
         if uncovered is not None:
-            shown.insert(0, (None, uncovered))
-        rows += [_row(_finding_cells(result, _what(item), _source(source), inputs) + [change])
-                 for item, source in shown]
+            rows.append(_row(_finding_cells(result, _what(None), _source(uncovered), inputs) + [change]))
+        rows += [_row(_finding_cells(result, _what(item), _item_source(item), inputs)
+                      + [lit((item.change or b.change).value)]) for item in b.new]
     return _table("New findings", "Findings no baseline cell holds, and cells that ran now and are not covered "
-                  "though the baseline covered them or its completion is not known", NEW_FINDING_HEADINGS, rows)
+                  "though the baseline covered them or its completion is not known. A changed cause names the one the "
+                  "baseline held", NEW_FINDING_HEADINGS, rows)
 
 
 def standing_findings_section(cells: CellsDiff, results: Sequence[CellResult],
@@ -466,13 +510,39 @@ def standing_findings_section(cells: CellsDiff, results: Sequence[CellResult],
     return _table("Standing findings", "Findings the same baseline cell already held", FINDING_HEADINGS, rows)
 
 
+def requests_detail(requests: Optional[Requests], markers: Sequence[str]) -> List[Md]:
+    """The request counts a cell's detail states: with a request error, or
+    with a check that did not finish, which adds the clients that left."""
+    if requests is None:
+        return []
+    unfinished = any(marker in UNFINISHED_CHECKS.values() for marker in markers)
+    if not requests.errors and not unfinished:
+        return []
+    parts = [cat(num(requests.ok), lit(" answered (ok)"))]
+    if requests.errors:
+        classes = join([cat(lit(name + " "), num(count)) for name, count in requests.errors])
+        parts.append(cat(num(sum(count for _, count in requests.errors)),
+                         lit(" ended in an error at the client ("), classes, lit(")")))
+    if unfinished:
+        parts += [cat(num(requests.disconnected), lit(" ended when the client disconnected")),
+                  cat(num(requests.cancelled), lit(" cancelled"))]
+    return [cat(lit("requests: "), join(parts))]
+
+
+def uncovered_detail(markers: Sequence[str]) -> List[Md]:
+    """Why a cell's markers keep it from covering its row."""
+    return [lit(compare.marker_source(marker) + ", so the cell is not covered")
+            for marker in UNCOVERING_MARKERS if marker in markers]
+
+
 def _uncounted_rows(result: CellResult, kept: Uncounted, inputs: Optional[RunInputs]) -> List[Md]:
-    detail = esc(kept.detail) if kept.detail else lit(NONE_SHOWN)
+    parts = ([esc(kept.detail)] if kept.detail else []) + requests_detail(kept.requests, kept.markers)
+    detail = join(parts, lit("; ")) if parts else lit(NONE_SHOWN)
     result = replace(result, driver_rc=kept.driver_rc)
     if kept.unreadable is not None:
         what = cat(lit("evidence cannot be read: "), esc(kept.unreadable))
         return [_row(_finding_cells(result, what, lit(NONE_SHOWN), inputs) + [detail])]
-    shown = compare.items(result.entry.spec.id, finding_records(kept.findings), kept.markers)
+    shown = compare.items(result.entry.spec.id, finding_records(kept.findings), kept.markers, kept.learned)
     return [_row(_finding_cells(result, _what(item), _source(item.source), inputs) + [detail]) for item in shown]
 
 

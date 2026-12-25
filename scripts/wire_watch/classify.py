@@ -12,7 +12,8 @@ Order, first that applies:
                                                    TIMEOUT / CAP_REACHED /
                                                    INTERRUPTED, from detail
   4. Evidence the reader refuses                   INCOMPLETE(<reason>)
-  5. A health row this module cannot read          INCOMPLETE(snapshot-shape)
+  5. A health row or a usage request count this module cannot read
+                                                   INCOMPLETE(snapshot-shape)
      A last fidelity line without both counters    INCOMPLETE(artifact-missing)
   6. An upstream refusal (refusal_rules.tsv)       its NOT_RUN / FAILED
   7. Traced ingress lacks the expected one         FAILED(ingress)
@@ -35,23 +36,36 @@ Order, first that applies:
      rc_field_verdicts_learned_total, or any learned_negatives row whose
      verdict is not `verified` (the daemon is fresh per cell, so every
      row was minted by this cell; a verified positive is not a defect,
-     and a verdict token this module does not know counts)
+     and a verdict token this module does not know counts), or a wire
+     check that started and did not finish (`incomplete` or `budget` with
+     a positive count)
                                                    FINDING
+     A request that ended in an error at the client, when at least one
+     wire check ran (a positive count)             FINDING
+     A FINDING carries the request errors too, whatever its cause
  10. The driver exited nonzero or never ran        FAILED(driver)
- 11. No clean check with a positive count, or a check that did not
-     end clean                                     INCOMPLETE(wire-check)
+ 11. No clean check with a positive count, or a check with a positive
+     count that did not end clean                  INCOMPLETE(wire-check)
  12. Otherwise                                     PASS
+
+Request errors are usage.json's `errors` and `errors_by_class`: client
+requests that ended in an error, not attempts. One that routectl's own retry
+or fallback served is not among them. One the client sent again is, as its
+own row, and nothing links the two rows, so a cell says how many requests
+ended in an error and how many were answered, never that one was recovered.
+Where no check ran the errors make no FINDING: the cell keeps the outcome of
+step 10 or 11 and `requests` still counts them.
 
 Completion is separate from the outcome. A session completed only when its
 recorded driver exit is 0 (`completed`), and a cell covers its row only when
-it ended PASS or FINDING, its session completed and it is known that no wire
-check ended `incomplete` (`covers`). A FINDING whose driver failed, or that
-has such a check, keeps its outcome and findings and covers nothing. When
-only that last fact is missing, whether the cell covers is not known
-(`coverage_unknown`), and `covers` is false. A check that ended `loss` or
-`budget`, and a refused or skipped shape check, remove no coverage from a
-FINDING. With no finding, a check that ended `loss` or `budget` leaves the
-cell INCOMPLETE(wire-check) (step 11), because PASS needs every check clean.
+it ended PASS or FINDING, its session completed and it carries none of
+UNCOVERING_MARKERS (`covers`): a check that did not finish, or a
+`network-error` request, whose reply was cut off or never arrived. A FINDING
+that fails one of these keeps its outcome and findings and covers nothing. A
+check that ended `loss`, a request error of any other class, and a refused
+or skipped shape check remove no coverage from a FINDING. With no finding, a
+check that ended `loss` leaves the cell INCOMPLETE(wire-check) (step 11),
+because PASS needs every check clean.
 A driver exit of 0 does not show that every reply was complete.
 
 Step 11 is why an empty finding set is never read as clean: a cell whose
@@ -61,11 +75,8 @@ What a result keeps besides its outcome:
   driver_rc   client_result.json's driver exit, on every cell whose evidence
               was read; None on a cell the ledger decided or whose evidence
               the reader refused
-  check_incomplete
-              whether a wire check ended `incomplete` with a positive count
-              (for example a cut or cancelled reply, or a stream over the
-              size limit); None when that is not known: the ledger decided
-              the cell, or its evidence was refused
+  requests    usage.json's request counts (Requests), on every cell whose
+              evidence was usable; None otherwise
   rig_rc      client_result.json's capture rig exit, kept the same way;
               shown only: a non-zero rig_rc (the rig refused the fixture
               its shape check produced) changes no outcome
@@ -75,38 +86,44 @@ What a result keeps besides its outcome:
   provenance  on an unrepaired-rejection finding, the daemon's label for
               where the rejected path came from (PROVENANCES); None on a
               loss finding
-  markers     on a FINDING, one per cause that carries no finding row,
+  learned     on a FINDING, the distinct learned verdicts of the cell that
+              are not `verified`, sorted: capability, value and verdict
+  markers     on a FINDING, one per other cause that carries no finding row,
               sorted: `local-refusal:<reason>` per refusal reason with a
-              positive count (REFUSAL_REASONS), `learned-negative`,
-              `parser-unlocalized`, `verdicts-learned`; the overflow
+              positive count (REFUSAL_REASONS),
+              `parser-unlocalized`, `verdicts-learned`,
+              `check-incomplete` and `check-budget` for a check that did
+              not finish, `request-error:<class>` per class of request
+              error (REQUEST_ERROR_CLASSES); the overflow
               FINDING of step 8 carries them too. A check that ended
               `loss` is no marker: the daemon counts each of its losses
               in rc_wire_loss_total before it counts the check, with the
               same stamp, so they stand as loss rows (steps 8-9); a loss
               check with no loss counted is never PASS (steps 10-11)
   uncounted   what the evidence of a cell ended by steps 2-3 (once its
-              runner started), 6 or 7 holds: its findings and markers, or
-              why they cannot be read. Kept apart from `findings` and
+              runner started), 6 or 7 holds: its findings, markers and learned
+              verdicts, or why they cannot be read. Kept apart from `findings` and
               `markers`, so it reaches report.md only: never cells.jsonl,
               a comparison key, a new-finding count or coverage. None on
               every other cell
-A provenance or refusal reason outside its replica is a row this module
+A provenance, refusal reason or request error class outside its replica, or
+class counts that do not add up to `errors`, or a learned verdict whose text
+is not printable ASCII without spaces, is a row this module
 cannot read (step 5).
 
 Public API
-  Finding, Uncounted, CellResult, Context
+  Finding, LearnedVerdict, Requests, Uncounted, CellResult, Context
                                   frozen dataclasses
   classify(entry, cell_dir, ctx)  CellResult
   completed(driver_rc)            whether a session completed
-  covers(outcome, driver_rc, check_incomplete)
+  covers(outcome, driver_rc, markers)
                                   whether a cell covers its row; the one
                                   definition of coverage
-  coverage_unknown(outcome, driver_rc, check_incomplete)
-                                  whether only the missing check fact keeps
-                                  that from being decided
+  is_learned_text(text)           whether a learned verdict may hold a text
+  learned_order(learned)          the sort key of learned verdicts
   is_wire_path(path)              whether a path has the daemon's pointer shape
   LEGS, LEG_UNKNOWN, PATH_CLASSES, REJECTION_CLASS, PARSER_UNLOCALIZED, VERDICTS_LEARNED
-  PROVENANCES, REFUSAL_REASONS, MARKER_*
+  PROVENANCES, REFUSAL_REASONS, REQUEST_ERROR_CLASSES, MARKER_*, UNCOVERING_MARKERS
 """
 
 from __future__ import annotations
@@ -146,8 +163,17 @@ REFUSAL_REASONS = (
     "beta-header-cap", "schema-depth", "schema-size", "translation-accounting", "tool-pairing",
     "unrepresentable", "forwarded-bearer-missing", "cloak-relocation", "gemini-seed", "unparseable",
 )
+# FailureClass::class_token (routectl-core/src/failure_class.rs), then the
+# label the ledger query gives a request with no class.
+REQUEST_ERROR_CLASSES = (
+    "rate-limited", "auth", "bad-request", "content-policy", "context-window", "server-error", "timeout",
+    "network-error", "overloaded", "feature-unsupported", "unclassified",
+)
 CHECK_CLEAN = "clean"
+CHECK_LOSS = "loss"
+CHECK_BUDGET = "budget"
 CHECK_INCOMPLETE = "incomplete"
+CHECK_OUTCOMES = frozenset({CHECK_CLEAN, CHECK_LOSS, CHECK_BUDGET, CHECK_INCOMPLETE})
 FINDINGS_TRUNCATED = "findings-truncated"
 LANE_LABEL_RE = re.compile(r"^(anthropic|chat|responses)->[a-z0-9-]{1,40}$")
 # The daemon's sanitized pointer (crates/routectl-core/src/wire_check/path.rs,
@@ -172,11 +198,29 @@ PARSER_UNLOCALIZED = "rc_parser_unlocalized_total"
 VERDICTS_LEARNED = "rc_field_verdicts_learned_total"
 # The learned_negatives verdict token of a VerifiedWorking positive.
 VERDICT_VERIFIED = "verified"
+# A learned capability, value and verdict can hold text an upstream wrote.
+# The daemon admits printable ASCII without spaces; its longest key is
+# `field:` and a path of 128 bytes (router field_capability.rs).
+LEARNED_MAX_CHARS = 160
+_LEARNED_TEXT_RE = re.compile(r"[!-~]{1,%d}" % LEARNED_MAX_CHARS, re.ASCII)
 # The causes of a FINDING that carry no finding row.
 MARKER_LOCAL_REFUSAL = "local-refusal:"
-MARKER_LEARNED_NEGATIVE = "learned-negative"
 MARKER_PARSER_UNLOCALIZED = "parser-unlocalized"
 MARKER_VERDICTS_LEARNED = "verdicts-learned"
+MARKER_REQUEST_ERROR = "request-error:"
+# The class of every reply cut off upstream, and of a connection that never
+# opened: the evidence does not tell the two apart.
+MARKER_NETWORK_ERROR = MARKER_REQUEST_ERROR + "network-error"
+MARKER_CHECK_INCOMPLETE = "check-incomplete"
+MARKER_CHECK_BUDGET = "check-budget"
+# A check that started and did not finish, by its outcome label.
+UNFINISHED_CHECKS: Mapping[str, str] = {
+    CHECK_INCOMPLETE: MARKER_CHECK_INCOMPLETE,
+    CHECK_BUDGET: MARKER_CHECK_BUDGET,
+}
+# The markers that by themselves keep a cell from covering its row, the
+# likelier cause first.
+UNCOVERING_MARKERS = (MARKER_NETWORK_ERROR, MARKER_CHECK_INCOMPLETE, MARKER_CHECK_BUDGET)
 # An EXITED cell carries in its detail the stop the runner made (EXITED(9))
 # or the run cap it was the one to record (run-size). Keys are
 # ledger.STOP_DETAILS.
@@ -201,6 +245,24 @@ class Finding:
 
 
 @dataclass(frozen=True)
+class LearnedVerdict:
+    capability: str
+    value: Optional[str]
+    verdict: str
+
+
+@dataclass(frozen=True)
+class Requests:
+    """How the cell's client requests ended, as usage.json counts them."""
+
+    ok: int
+    # (class, positive count), REQUEST_ERROR_CLASSES order.
+    errors: Tuple[Tuple[str, int], ...]
+    disconnected: int
+    cancelled: int
+
+
+@dataclass(frozen=True)
 class Uncounted:
     findings: Tuple[Finding, ...] = ()
     markers: Tuple[str, ...] = ()
@@ -211,6 +273,8 @@ class Uncounted:
     # The exit this evidence records. On a stopped cell CellResult.driver_rc
     # stays None, so the exit is shown and never read as completion.
     driver_rc: Optional[int] = None
+    requests: Optional[Requests] = None
+    learned: Tuple[LearnedVerdict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -231,7 +295,8 @@ class CellResult:
     rig_skipped: str = ""
     markers: Tuple[str, ...] = ()
     uncounted: Optional[Uncounted] = None
-    check_incomplete: Optional[bool] = None
+    requests: Optional[Requests] = None
+    learned: Tuple[LearnedVerdict, ...] = ()
 
 
 COVERING = frozenset({Outcome.PASS, Outcome.FINDING})
@@ -241,14 +306,12 @@ def completed(driver_rc: Optional[int]) -> bool:
     return driver_rc == 0
 
 
-def covers(outcome: Outcome, driver_rc: Optional[int], check_incomplete: Optional[bool]) -> bool:
-    """False when check_incomplete is None: coverage is never assumed.
-    coverage_unknown tells that case from a cell known not to cover."""
-    return outcome in COVERING and completed(driver_rc) and check_incomplete is False
+def covers(outcome: Outcome, driver_rc: Optional[int], markers: Sequence[str]) -> bool:
+    return outcome in COVERING and completed(driver_rc) and not any(m in UNCOVERING_MARKERS for m in markers)
 
 
-def coverage_unknown(outcome: Outcome, driver_rc: Optional[int], check_incomplete: Optional[bool]) -> bool:
-    return outcome in COVERING and completed(driver_rc) and check_incomplete is None
+def is_learned_text(text: object) -> bool:
+    return isinstance(text, str) and _LEARNED_TEXT_RE.fullmatch(text) is not None
 
 
 def _no_expiry(_key_dir: str, _name: str) -> Optional[datetime]:
@@ -273,7 +336,7 @@ def is_wire_path(path: str) -> bool:
 
 
 class _Shape(Exception):
-    """A health row this module cannot read."""
+    """A health row or usage count this module cannot read."""
 
 
 class _Unreadable(Exception):
@@ -334,6 +397,23 @@ def _refusal_reason(row: object) -> Tuple[str, int]:
     return reason, count
 
 
+def _learned_text(row: object, key: str) -> str:
+    text = _str_field(row, key)
+    if not is_learned_text(text):
+        raise _Shape(f"learned {key}")
+    return text
+
+
+def _learned_verdict(row: object) -> LearnedVerdict:
+    is_valueless = isinstance(row, dict) and "value" in row and row["value"] is None
+    return LearnedVerdict(capability=_learned_text(row, "capability_key"), verdict=_learned_text(row, "verdict"),
+                          value=None if is_valueless else _learned_text(row, "value"))
+
+
+def learned_order(learned: LearnedVerdict) -> Tuple[str, bool, str, str]:
+    return (learned.capability, learned.value is not None, learned.value or "", learned.verdict)
+
+
 @dataclass(frozen=True)
 class _Rows:
     findings: Tuple[Finding, ...]
@@ -343,8 +423,9 @@ class _Rows:
     # The reasons of local_refusals rows with a positive count, sorted.
     local_refusals: Tuple[str, ...]
     checks: Tuple[Tuple[str, int], ...]
-    # learned_negatives rows whose verdict is not VERDICT_VERIFIED.
-    learned: int
+    # The distinct learned_negatives verdicts that are not VERDICT_VERIFIED.
+    learned: Tuple[LearnedVerdict, ...]
+    requests: Requests
 
 
 def _list(container: Mapping[str, object], key: str) -> list:
@@ -354,11 +435,26 @@ def _list(container: Mapping[str, object], key: str) -> list:
     return value
 
 
-def _rows(ev: CellEvidence) -> _Rows:
+def _requests(totals: Mapping[str, object]) -> Requests:
+    by_class = totals.get("errors_by_class")
+    if not isinstance(by_class, dict) or not set(by_class) <= set(REQUEST_ERROR_CLASSES):
+        raise _Shape("errors_by_class")
+    counts = [(name, _count_field(by_class, name)) for name in REQUEST_ERROR_CLASSES if name in by_class]
+    if sum(count for _, count in counts) != _count_field(totals, "errors"):
+        raise _Shape("errors_by_class does not add up to errors")
+    return Requests(
+        ok=_count_field(totals, "ok"),
+        errors=tuple((name, count) for name, count in counts if count > 0),
+        disconnected=_count_field(totals, "client_disconnect_total"),
+        cancelled=_count_field(totals, "cancelled_total"),
+    )
+
+
+def _rows(ev: CellEvidence, requests: Requests) -> _Rows:
     wc = ev.wire_check
     findings = [_loss_finding(r) for r in _list(wc, "loss_findings")]
     findings += [_rejection(r) for r in _list(wc, "unrepaired_rejections")]
-    verdicts = [_str_field(row, "verdict") for row in _list(ev.health, "learned_negatives")]
+    verdicts = {_learned_verdict(row) for row in _list(ev.health, "learned_negatives")}
     refusals = [_refusal_reason(r) for r in _list(wc, "local_refusals")]
     loss_counts: Dict[Tuple[str, str], int] = {}
     for row in _list(wc, "loss"):
@@ -372,7 +468,8 @@ def _rows(ev: CellEvidence) -> _Rows:
         loss_counts=tuple(sorted(loss_counts.items())),
         local_refusals=tuple(sorted({reason for reason, count in refusals if count > 0})),
         checks=tuple((_str_field(r, "outcome"), _count_field(r, "count")) for r in _list(wc, "checks")),
-        learned=sum(1 for verdict in verdicts if verdict != VERDICT_VERIFIED),
+        learned=tuple(sorted((v for v in verdicts if v.verdict != VERDICT_VERIFIED), key=learned_order)),
+        requests=requests,
     )
 
 
@@ -446,12 +543,16 @@ def _ledger_outcome(entry: Entry) -> Optional[CellResult]:
 def _markers(rows: _Rows, counters: Mapping[str, int]) -> Tuple[str, ...]:
     causes = [MARKER_LOCAL_REFUSAL + reason for reason in rows.local_refusals]
     flagged = (
-        (MARKER_LEARNED_NEGATIVE, rows.learned),
         (MARKER_PARSER_UNLOCALIZED, counters[PARSER_UNLOCALIZED]),
         (MARKER_VERDICTS_LEARNED, counters[VERDICTS_LEARNED]),
     )
     causes += [marker for marker, present in flagged if present]
+    causes += [UNFINISHED_CHECKS[outcome] for outcome in _ran(rows) if outcome in UNFINISHED_CHECKS]
     return tuple(sorted(causes))
+
+
+def _with_request_errors(markers: Sequence[str], requests: Requests) -> Tuple[str, ...]:
+    return tuple(sorted([*markers, *(MARKER_REQUEST_ERROR + name for name, _ in requests.errors)]))
 
 
 def _retained_losses(rows: _Rows) -> int:
@@ -472,15 +573,24 @@ def _check_summary(checks: Sequence[Tuple[str, int]]) -> str:
     return ", ".join(f"{outcome} {count}" for outcome, count in checks)
 
 
-def _check_incomplete(rows: _Rows) -> bool:
-    return any(outcome == CHECK_INCOMPLETE and count > 0 for outcome, count in rows.checks)
+def _ran(rows: _Rows) -> FrozenSet[str]:
+    """The known outcomes some wire check of the cell ended with."""
+    return frozenset(outcome for outcome, count in rows.checks if count > 0) & CHECK_OUTCOMES
+
+
+def _unreadable(artifact: str, shape: _Shape) -> _Unreadable:
+    return _Unreadable(IncompleteReason.SNAPSHOT_SHAPE.value, f"{artifact} {shape}")
 
 
 def _usable_rows(ev: CellEvidence) -> _Rows:
     try:
-        rows = _rows(ev)
+        requests = _requests(ev.usage_totals)
     except _Shape as shape:
-        raise _Unreadable(IncompleteReason.SNAPSHOT_SHAPE.value, f"health.json {shape}") from None
+        raise _unreadable("usage.json", shape) from None
+    try:
+        rows = _rows(ev, requests)
+    except _Shape as shape:
+        raise _unreadable("health.json", shape) from None
     if PARSER_UNLOCALIZED not in ev.fidelity_counters or VERDICTS_LEARNED not in ev.fidelity_counters:
         raise _Unreadable(IncompleteReason.ARTIFACT_MISSING.value, "fidelity.log counters")
     return rows
@@ -492,7 +602,7 @@ def _all_findings(rows: _Rows) -> Tuple[Tuple[Finding, ...], Optional[str]]:
     try:
         overflow = _overflow(rows)
     except _Shape as shape:
-        raise _Unreadable(IncompleteReason.SNAPSHOT_SHAPE.value, f"health.json {shape}") from None
+        raise _unreadable("health.json", shape) from None
     if overflow is None:
         raise _Unreadable(FINDINGS_TRUNCATED, _loss_summary(rows))
     return rows.findings + overflow, _overflow_summary(rows) if overflow else None
@@ -504,8 +614,9 @@ def _uncounted(ev: CellEvidence) -> Uncounted:
         findings, detail = _all_findings(rows)
     except _Unreadable as bad:
         return Uncounted(unreadable=bad.reason, detail=bad.detail, driver_rc=ev.driver_rc)
-    return Uncounted(findings=findings, markers=_markers(rows, ev.fidelity_counters), detail=detail,
-                     driver_rc=ev.driver_rc)
+    markers = _with_request_errors(_markers(rows, ev.fidelity_counters), rows.requests)
+    return Uncounted(findings=findings, markers=markers, detail=detail, driver_rc=ev.driver_rc,
+                     requests=rows.requests, learned=rows.learned)
 
 
 def _incomplete_detail(read: Incomplete) -> Optional[str]:
@@ -527,7 +638,7 @@ def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Conte
         rows = _usable_rows(ev)
     except _Unreadable as bad:
         return replace(base, reason=bad.reason, detail=bad.detail)
-    base = replace(base, check_incomplete=_check_incomplete(rows))
+    base = replace(base, requests=rows.requests)
     entry = base.entry
     bedrock = entry.spec.lane in ctx.bedrock_lanes
     hit = refusal.first_match(ctx.rules, entry.spec.lane, bedrock, ev.upstream_errors,
@@ -543,12 +654,13 @@ def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Conte
     except _Unreadable as bad:
         return replace(base, reason=bad.reason, detail=bad.detail)
     markers = _markers(rows, counters)
-    if findings or markers:
-        return replace(base, outcome=Outcome.FINDING, findings=findings, detail=detail, markers=markers)
+    if findings or markers or rows.learned or (rows.requests.errors and _ran(rows)):
+        return replace(base, outcome=Outcome.FINDING, findings=findings, detail=detail,
+                       markers=_with_request_errors(markers, rows.requests), learned=rows.learned)
     if not completed(ev.driver_rc):
         return replace(base, outcome=Outcome.FAILED, reason="driver")
     clean_runs = sum(count for outcome, count in rows.checks if outcome == CHECK_CLEAN)
-    if clean_runs == 0 or any(outcome != CHECK_CLEAN for outcome, _ in rows.checks):
+    if clean_runs == 0 or any(outcome != CHECK_CLEAN and count > 0 for outcome, count in rows.checks):
         return replace(base, reason="wire-check", detail=_check_summary(rows.checks))
     return replace(base, outcome=Outcome.PASS)
 

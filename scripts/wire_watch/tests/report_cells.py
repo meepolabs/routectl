@@ -72,14 +72,19 @@ def recorded_doc(name: str) -> dict:
     return json.loads(recorded(name))
 
 
-def usage_text() -> str:
-    """A /status/usage body in the daemon's current shape; its key sets are
-    welded to the daemon's DTOs in test_report."""
+def usage_text(ok: int = 1, request_errors: Optional[Dict[str, int]] = None, disconnected: int = 0,
+               cancelled: int = 0) -> str:
+    """A /status/usage body in the daemon's current shape, for `ok` answered
+    requests, the given error requests per class and the requests whose
+    client left or that were cancelled; its key sets are welded to the
+    daemon's DTOs in test_report."""
+    by_class = dict(request_errors or {})
+    errors = sum(by_class.values())
     totals = {
-        "requests": 1, "ok": 1, "errors": 0, "input_tokens": 3, "output_tokens": 1,
+        "requests": ok + errors + disconnected + cancelled, "ok": ok, "errors": errors, "input_tokens": 3, "output_tokens": 1,
         "reasoning_tokens": 0, "cache_read_billed": 0, "server_tool_calls": 0,
-        "errors_by_class": {}, "client_disconnect_total": 0, "cancelled_total": 0, "cache_read_present": 0,
-        "cache_write_tokens": 0, "cache_write_present": 0,
+        "errors_by_class": by_class, "client_disconnect_total": disconnected, "cancelled_total": cancelled,
+        "cache_read_present": 0, "cache_write_tokens": 0, "cache_write_present": 0,
     }
     observation = {
         "from_ms": 0, "to_ms": 1, "wire_losses": 0, "translation_drops": 0, "local_refusals": 0,
@@ -119,6 +124,12 @@ class CellPlan:
     health_status: str = "ok"
     trace_ingress: Optional[str] = "same"
     errors: Tuple[str, ...] = ()
+    # What usage.json counts: requests answered, and requests that ended in
+    # an error at the client, per failure class.
+    ok: int = 1
+    request_errors: Dict[str, int] = field(default_factory=dict)
+    disconnected: int = 0
+    cancelled: int = 0
     learned: int = 0
     unlocalized: int = 0
     # None = no --driver-rc, so client_result.json records null.
@@ -155,12 +166,15 @@ def _row(plan: CellPlan) -> matrix.CellRow:
                           connection_mode=plan.connection_mode, providers=("p",), key_file=None, sweep=())
 
 
-def request_finished_line() -> str:
-    """The one request row usage_text() counts."""
-    return (
+def request_finished_lines(plan: CellPlan) -> str:
+    """One line per request row the cell's usage.json counts."""
+    outcomes = (["ok"] * plan.ok + ["upstream_error"] * sum(plan.request_errors.values())
+                + ["client_disconnect"] * plan.disconnected + ["cancelled"] * plan.cancelled)
+    return "".join(
         "2026-10-12T17:52:46.400000Z  INFO request{method=POST path=/v1/x}: "
         + styled("routectl_cli::handlers::request_finished_log")
-        + ' request finished request_id="r-1" operation=inference outcome=ok\n'
+        + f' request finished request_id="r-{n}" operation=inference outcome={outcome}\n'
+        for n, outcome in enumerate(outcomes, 1)
     )
 
 
@@ -168,7 +182,7 @@ def _trace(plan: CellPlan) -> str:
     token = plan.ingress if plan.trace_ingress == "same" else plan.trace_ingress
     out = ingress_line(token) if token else ""
     out += "".join(plan.errors)
-    return out + request_finished_line() + fidelity_line(plan.learned, plan.unlocalized)
+    return out + request_finished_lines(plan) + fidelity_line(plan.learned, plan.unlocalized)
 
 
 def write_evidence(cell_dir: str, plan: CellPlan) -> None:
@@ -178,7 +192,7 @@ def write_evidence(cell_dir: str, plan: CellPlan) -> None:
         with open(os.path.join(ev, "health.json"), "w", encoding="utf-8") as handle:
             handle.write(plan.health or recorded("clean-control"))
     with open(os.path.join(ev, "usage.json"), "w", encoding="utf-8") as handle:
-        handle.write(usage_text())
+        handle.write(usage_text(plan.ok, plan.request_errors, plan.disconnected, plan.cancelled))
     trace = os.path.join(cell_dir, "trace.log")
     with open(trace, "w", encoding="utf-8") as handle:
         handle.write(_trace(plan))
@@ -310,6 +324,22 @@ def edited_health(name: str, edit: "callable") -> str:  # type: ignore[valid-typ
     doc = recorded_doc(name)
     edit(doc["data"])
     return json.dumps(doc)
+
+
+def as_schema(text: str, version: int) -> str:
+    """This writer's cells.jsonl as an earlier writer left the same cells:
+    request errors and budget checks unsaid, a learned verdict only as a
+    marker, and an incomplete check as schema 2's key. test_cells_record
+    holds both earlier layouts to files their writers wrote."""
+    docs = [json.loads(line) for line in text.splitlines()]
+    docs[0]["schema"] = f"routectl-wire-watch-cells/{version}"
+    for doc in docs[1:] if version < 3 else ():
+        markers = [m for m in doc["markers"] if not m.startswith(("request-error:", "check-"))]
+        is_incomplete = "check-incomplete" in doc["markers"]
+        doc["markers"] = markers + (["learned-negative"] if doc.pop("learned") else [])
+        if version == 2:
+            doc["check_incomplete"] = None if doc["driver_rc"] is None else is_incomplete
+    return "".join(json.dumps(doc, ensure_ascii=True, sort_keys=True) + "\n" for doc in docs)
 
 
 def read_jsonl(path: str) -> List[dict]:

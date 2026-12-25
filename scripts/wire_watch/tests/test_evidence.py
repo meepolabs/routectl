@@ -93,7 +93,10 @@ def usage_body() -> dict:
         "as_of": "2026-08-25T10:00:01Z",
         "data": {
             "window": "all",
-            "totals": {"requests": 2, "input_tokens": 17, "output_tokens": 5},
+            "totals": {
+                "requests": 2, "ok": 2, "errors": 0, "errors_by_class": {}, "client_disconnect_total": 0,
+                "cancelled_total": 0, "input_tokens": 17, "output_tokens": 5,
+            },
             "observation": {"complete": True},
         },
         "unavailable": None,

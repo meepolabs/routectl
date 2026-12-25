@@ -539,10 +539,8 @@ class FindingTests(RunCase):
         plan = plant("clean-control", health=self.learned_rows("verified", "broken"))
 
         result = self.one(plan)
-        read = evidence.read_cell(os.path.join(self.run_dir, "cells", plan.cell_id))
 
-        assert isinstance(read, evidence.CellEvidence), read
-        self.assertEqual(classify._rows(read).learned, 1)
+        self.assertEqual([v.verdict for v in result.learned], ["broken"])
         self.assertEqual(result.outcome, Outcome.FINDING)
 
     def test_a_nonzero_parser_unlocalized_counter_is_a_finding(self) -> None:
@@ -1617,6 +1615,21 @@ class WeldTests(unittest.TestCase):
         labels = _rust_labels(source, "RefusalReason", "as_str")
 
         self.assertEqual(list(classify.REFUSAL_REASONS), labels)
+
+    def test_check_outcomes_match_the_daemon(self) -> None:
+        source = os.path.join(rc.REPO, "crates", "routectl-router", "src", "wire_check_state.rs")
+
+        self.assertEqual(sorted(classify.CHECK_OUTCOMES), sorted(_rust_labels(source, "CheckOutcome", "label")))
+
+    def test_the_longest_key_the_daemon_learns_is_readable(self) -> None:
+        source = os.path.join(rc.REPO, "crates", "routectl-router", "src", "field_capability.rs")
+        with open(source, encoding="utf-8") as handle:
+            text = handle.read()
+        prefix = re.search(r'const FIELD_CAPABILITY_PREFIX: &str = "([^"]+)";', text)
+        cap = re.search(r"const MAX_FIELD_PATH_BYTES: usize = (\d+);", text)
+        assert prefix is not None and cap is not None
+
+        self.assertTrue(classify.is_learned_text(prefix.group(1) + "x" * int(cap.group(1))))
 
     def test_legs_match_the_daemon(self) -> None:
         self.assertEqual(list(classify.LEGS), _rust_labels(os.path.join(CORE_WIRE_CHECK, "lane.rs"), "Leg"))

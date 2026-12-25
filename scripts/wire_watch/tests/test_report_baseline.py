@@ -357,7 +357,7 @@ class RefusalTests(BaselineCase):
 
         self.assertEqual(done.returncode, report.EXIT_USAGE, done.stderr)
         self.assertIn(f"event=baseline-refused reason={baseline.SCHEMA} ", done.stderr)
-        self.assertIn("PASS record carries findings or markers", done.stderr)
+        self.assertIn("PASS record carries findings, markers or learned verdicts", done.stderr)
         self.assertEqual(done.stdout, "")
         self.assertEqual(sorted(os.listdir(run_dir)), before)
 

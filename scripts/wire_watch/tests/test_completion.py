@@ -268,7 +268,7 @@ class RenderedTests(BaselineCase):
         kept = self.kept(full_run(plans))
         path = os.path.join(kept, report.CELLS_JSONL)
         with open(path, encoding="ascii") as handle:
-            docs = [json.loads(line) for line in handle]
+            docs = [json.loads(line) for line in rc.as_schema(handle.read(), 2).splitlines()]
         for doc in docs[1:]:
             if doc["outcome"] == "FINDING":
                 doc["markers"] = ["check-loss"]

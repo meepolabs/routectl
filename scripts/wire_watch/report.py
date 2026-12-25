@@ -35,8 +35,7 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   ids differ from the planned matrix (`partial`, also
                   true when the matrix does not expand) and the sha256 of
                   the run.json copy; then each cell's outcome, reason,
-                  driver exit, whether a wire check ended incomplete,
-                  findings and markers
+                  driver exit, findings, markers and learned verdicts
   run.json        the exact bytes read from <report-dir>/run.json, read
                   once: the ledger, the copy and the header digest all
                   come from those bytes. A run.json that cannot be
@@ -68,10 +67,11 @@ over the on-disk cells.tsv, models.tsv, lane configs and cases), run.json
 records no run_stop (shown as the reason), and no cell is INCOMPLETE,
 TIMEOUT, CAP_REACHED, INTERRUPTED or non-terminal. FAILED and NOT_RUN
 cells (NOT_RUN(token-budget) included) do not make a run incomplete, and
-neither does a FINDING whose driver failed or whose wire check ended
-incomplete; they leave their row uncovered in the lane verdict
-(classify.covers), which is never run health: a COMPLETE run can hold a
-not-tested lane, or a FINDING cell whose wire check ended incomplete. When the planned matrix does
+neither does a FINDING whose driver failed, whose wire check did not finish
+or whose reply was cut off; they leave their row uncovered in the lane
+verdict (classify.covers), which is never run health: the run's status says
+whether Wire Watch itself worked, and a COMPLETE run can hold a not-tested
+lane. When the planned matrix does
 not expand the verdict section says so and shows no lane.
 
 --baseline names a kept report dir (a published dir plus the triage
@@ -431,6 +431,9 @@ def _recorded_inputs(inputs: Optional[RunInputs]) -> List[Md]:
 
 BASELINE_V1_LINE = ("The baseline does not record whether a wire check ended incomplete, so whether it covered a "
                     "FINDING cell with driver exit 0 is not known")
+BASELINE_EARLIER_LINE = ("The baseline did not record request errors, a wire check beside a finding that stopped at "
+                         "its size limit, or which verdict was learned; a finding of these kinds that it could not "
+                         "hold is marked so, never as a regression")
 
 
 def _baseline_line(kept: Optional[baseline_mod.Baseline]) -> List[Md]:
@@ -440,6 +443,8 @@ def _baseline_line(kept: Optional[baseline_mod.Baseline]) -> List[Md]:
     lines = [cat(lit("Baseline: " + REPORT_PREFIX), esc(kept.stamp), lit(" (commit "), esc(kept.commit), lit(")"))]
     if kept.header.schema == cells_record.SCHEMA_V1:
         lines.append(lit(BASELINE_V1_LINE))
+    if kept.header.schema != cells_record.SCHEMA:
+        lines.append(lit(BASELINE_EARLIER_LINE))
     return lines + [lit("")]
 
 
@@ -560,12 +565,12 @@ def _detail(result: CellResult) -> Md:
                          lit(" - "), esc(error.excerpt, EXCERPT_CAP)))
     if result.detail:
         parts.append(esc(result.detail))
+    parts += decide_md.requests_detail(result.requests, result.markers)
     if result.outcome is Outcome.FINDING and not classify.completed(result.driver_rc):
         exit_code = lit("no driver exit recorded") if result.driver_rc is None else cat(
             lit("driver exit "), num(result.driver_rc))
         parts.append(cat(exit_code, lit(", so the session did not complete and the cell is not covered")))
-    if result.outcome is Outcome.FINDING and result.check_incomplete:
-        parts.append(lit("a wire check ended incomplete, so the cell is not covered"))
+    parts += decide_md.uncovered_detail(result.markers)
     if result.outcome is Outcome.FAILED and result.reason == "ingress":
         traced = join([esc(t) for t in result.ingress_kinds]) if result.ingress_kinds else lit("none")
         parts.append(cat(lit("traced ingress: "), traced))
@@ -604,6 +609,10 @@ def render(complete: bool, why: Sequence[Md], generated: str, run: Run, cmp: Com
     return mdtext.lines_text(lines)
 
 
+def learned_texts(learned: Sequence[classify.LearnedVerdict]) -> List[str]:
+    return [text for v in learned for text in (v.capability, v.value or "", v.verdict) if text]
+
+
 def container_texts(results: Sequence[CellResult]) -> List[str]:
     """Every container-sourced string the report shows, unescaped. The
     escaper can split a key-shaped string (`sk\\-...`) so that the scrub
@@ -611,11 +620,11 @@ def container_texts(results: Sequence[CellResult]) -> List[str]:
     too closes that gap."""
     texts: List[str] = []
     for r in results:
-        texts += [r.reason or "", r.detail or "", *r.ingress_kinds]
+        texts += [r.reason or "", r.detail or "", *r.ingress_kinds, *learned_texts(r.learned)]
         findings = r.findings
         if r.uncounted is not None:
             findings += r.uncounted.findings
-            texts += [r.uncounted.unreadable or "", r.uncounted.detail or ""]
+            texts += [r.uncounted.unreadable or "", r.uncounted.detail or "", *learned_texts(r.uncounted.learned)]
         texts += [f.path or "" for f in findings] + [f.lane for f in findings]
         if r.refused_by is not None:
             texts += [r.refused_by.provider_kind, r.refused_by.excerpt]
@@ -750,7 +759,9 @@ def build(run_dir: str, paths: matrix.Paths, ctx: Context, generated: str,
     cmp = compare_run(run.led, kept, results, set_apart_rule(paths))
     text = render(not why, why, generated, run, cmp, results)
     files = published_files(run, not why, results, text)
-    raw = container_texts(results) + recorded_texts(run.led) + recorded_texts(None if kept is None else kept.ledger)
+    raw = container_texts(results) + recorded_texts(run.led)
+    if kept is not None:
+        raw += recorded_texts(kept.ledger) + [t for r in kept.records for t in learned_texts(r.learned)]
     return Built(not why, files, tuple(raw), tuple(results))
 
 

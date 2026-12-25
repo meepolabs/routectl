@@ -44,6 +44,14 @@ def clean_with(edit: Callable[[dict], None]) -> str:
     return rc.edited_health("clean-control", edit)
 
 
+def learned_health(*rows: dict) -> str:
+    """The control with these learned rows, each LEARNED_ROW edited."""
+    def edit(data: dict) -> None:
+        data["learned_negatives"] = [dict(LEARNED_ROW, **row) for row in rows]
+
+    return clean_with(edit)
+
+
 def refusals(*rows: dict) -> str:
     def edit(data: dict) -> None:
         data["wire_check"]["local_refusals"] = list(rows)
@@ -140,10 +148,6 @@ class DriverRcTests(FactsCase):
                 self.assertEqual((result.outcome, result.driver_rc), (outcome, driver_rc))
 
 
-def _learned(data: dict) -> None:
-    data["learned_negatives"] = [dict(LEARNED_ROW)]
-
-
 def _check_loss(data: dict) -> None:
     checks = data["wire_check"]["checks"]
     checks.append(dict(checks[0], outcome="loss", count=1))
@@ -158,7 +162,6 @@ class MarkerTests(FactsCase):
              plant("clean-control", health=refusals(refusal_row("schema-size"), refusal_row("cache-ttl-order"),
                                                     refusal_row("schema-size", lane=RING_LANE))),
              ("local-refusal:cache-ttl-order", "local-refusal:schema-size")),
-            ("learned-negative", plant("clean-control", health=clean_with(_learned)), ("learned-negative",)),
             ("parser-unlocalized", plant("clean-control", unlocalized=2), ("parser-unlocalized",)),
             ("verdicts-learned", plant("clean-control", learned=1), ("verdicts-learned",)),
             ("local-refusal-on-ring-overflow",
@@ -196,6 +199,47 @@ class MarkerTests(FactsCase):
         result = self.one(plant("clean-control", unlocalized=2, trace_ingress="anthropic"))
 
         self.assertEqual((result.outcome, result.reason, result.markers), (Outcome.FAILED, "ingress", ()))
+
+
+class LearnedVerdictTests(FactsCase):
+    def test_each_distinct_verdict_is_kept_sorted_with_its_value(self) -> None:
+        health = learned_health(
+            {"capability_key": "field:thinking.budget", "value": "ceiling:32000"}, {}, {"state_key": "other#upstream"},
+            {"capability_key": "field:thinking.budget"}, {"verdict": "suspect"}, {"verdict": "verified"})
+
+        result = self.one(plant("clean-control", health=health))
+
+        self.assertEqual((result.outcome, result.markers, result.findings), (Outcome.FINDING, (), ()))
+        self.assertEqual([(v.capability, v.value, v.verdict) for v in result.learned], [
+            ("field:thinking.budget", None, "broken"), ("field:thinking.budget", "ceiling:32000", "broken"),
+            ("web_search", None, "broken"), ("web_search", None, "suspect"),
+        ])
+
+    def test_text_the_daemon_cannot_have_admitted_is_snapshot_shape(self) -> None:
+        longest = "k" * classify.LEARNED_MAX_CHARS
+        rows = [("space", "web search"), ("empty", ""), ("too long", longest + "k"), ("newline", "web\n"),
+                ("control byte", "a\x1b[2m"), ("non-ascii", "recherche-\u00e9"), ("number", 7)]
+        cases = [(f"{key} {name}", {key: value}, "INCOMPLETE") for key in ("capability_key", "value", "verdict")
+                 for name, value in rows]
+        cases += [("null capability", {"capability_key": None}, "INCOMPLETE"),
+                  ("null verdict", {"verdict": None}, "INCOMPLETE")]
+        cases += [(f"longest {key}", {key: longest}, "FINDING") for key in ("capability_key", "value", "verdict")]
+        cases += [("a verified row is read too", {"verdict": "verified", "value": "a b"}, "INCOMPLETE")]
+        plans = [plant("clean-control", model=f"m{n}", health=learned_health(row))
+                 for n, (_, row, _) in enumerate(cases)]
+
+        for (name, _, outcome), result in zip(cases, self.classify(plans)):
+            with self.subTest(name):
+                self.assertEqual((result.outcome.value, result.reason),
+                                 (outcome, "snapshot-shape" if outcome == "INCOMPLETE" else None))
+
+    def test_a_missing_value_is_snapshot_shape(self) -> None:
+        def edit(data: dict) -> None:
+            data["learned_negatives"] = [{k: v for k, v in LEARNED_ROW.items() if k != "value"}]
+
+        result = self.one(plant("clean-control", health=clean_with(edit)))
+
+        self.assertEqual((result.outcome, result.reason), (Outcome.INCOMPLETE, "snapshot-shape"))
 
 
 if __name__ == "__main__":

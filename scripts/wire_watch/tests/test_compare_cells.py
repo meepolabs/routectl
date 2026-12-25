@@ -293,7 +293,7 @@ class SourceTests(unittest.TestCase):
              ["upstream rejected (client_unchanged)"]),
             ("local-refusal", item_source("src-refusal", lambda i: True),
              ["routectl refused locally (tool-pairing)"]),
-            ("learned-negative", item_source("src-learned", lambda i: True), ["unknown"]),
+            ("learned-verdict", item_source("src-learned", lambda i: i.key.learned is not None), ["unknown"]),
         ]
         rows += [
             (model, [broken[cell_id(model)].lost_coverage or "none"], [source])

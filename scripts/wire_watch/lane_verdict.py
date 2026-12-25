@@ -9,9 +9,9 @@ apart as outside the planned matrix and never counts as coverage, so a
 drifted case or lane config cannot make a lane look tested.
 
 A row is covered only by a PASS or FINDING result whose session completed,
-a recorded driver exit of 0, and in which no wire check ended incomplete
-(classify.covers). A FINDING whose driver failed or left no exit, or whose
-wire check ended incomplete, FAILED, NOT_RUN (token-budget included), TIMEOUT,
+a recorded driver exit of 0, in which every wire check that started finished
+and no request ended in network-error (classify.covers). A FINDING whose
+driver failed or left no exit, or that has such a check or request, FAILED, NOT_RUN (token-budget included), TIMEOUT,
 CAP_REACHED, INTERRUPTED, INCOMPLETE and absent never cover. The outcome
 and new-finding counts are raw: they count a FINDING that does not cover.
 States, first match wins:
@@ -168,7 +168,7 @@ def _lane_verdict(lane: str, ids: Sequence[str], by_id: Mapping[str, CellResult]
     absent = len(ids) - len(mine)
     if absent:
         outcomes.append((ABSENT, absent))
-    covered = sum(1 for r in mine if covers(r.outcome, r.driver_rc, r.check_incomplete))
+    covered = sum(1 for r in mine if covers(r.outcome, r.driver_rc, r.markers))
     new = sum(1 for r in mine if r.outcome is Outcome.FINDING and has_new_key(r))
     return LaneVerdict(lane, _state(covered, len(ids), new), covered, len(ids), tuple(outcomes), new)
 

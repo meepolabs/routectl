@@ -131,7 +131,7 @@ class RigRefusedIsShownOnlyTests(RunCase):
 
         self.assertEqual(cells_record.text(stored.header, cells_record.records(without)),
                          built.files[report.CELLS_JSONL])
-        self.assertEqual(cells_record.SCHEMA, "routectl-wire-watch-cells/2")
+        self.assertEqual(cells_record.SCHEMA, "routectl-wire-watch-cells/3")
 
 
 if __name__ == "__main__":

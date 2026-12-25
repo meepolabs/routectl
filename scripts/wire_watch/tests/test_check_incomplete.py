@@ -1,13 +1,11 @@
-"""A wire check that ended incomplete removes coverage, whatever else the
-cell reports.
+"""A wire check that started and did not finish is a finding by itself and
+removes coverage, whatever else the cell reports.
 
-Finished and incomplete checks are paired with no finding, a new one, a
-standing one and a set-apart one, and read through classify, both consumers
-of coverage (lane_verdict and compare) and the rendered report. Runs come
-from report_cells: the real ledger writer and evidence writer. Baselines of
-the earlier cells.jsonl schema are this writer's text with the one key and
-the schema string taken back; test_cells_record holds that layout to a file
-the earlier writer wrote.
+Finished, incomplete and budget checks are paired with no finding, a new one,
+a standing one and a set-apart one, and with each driver exit, and read
+through classify, both consumers of coverage (lane_verdict and compare) and
+the rendered report. Runs come from report_cells: the real ledger writer and
+evidence writer, and as_schema for a baseline an earlier writer left.
 """
 
 from __future__ import annotations
@@ -46,7 +44,11 @@ from ledger import CellState, Outcome  # noqa: E402
 
 CLEAN = rc.recorded("clean-control")
 RESPONSE_ROWS = [r for r in recorded_rows() if r["leg"] == "response"]
-DETAIL = "a wire check ended incomplete, so the cell is not covered"
+INCOMPLETE_SOURCE = "a wire check had no whole reply to compare"
+BUDGET_SOURCE = "a wire check stopped at its size limit"
+DETAIL = INCOMPLETE_SOURCE + ", so the cell is not covered"
+# end of a check -> (its marker, its source)
+UNFINISHED = {"incomplete": ("check-incomplete", INCOMPLETE_SOURCE), "budget": ("check-budget", BUDGET_SOURCE)}
 
 
 def with_check(health: str, outcome: str, count: int = 1) -> str:
@@ -81,24 +83,29 @@ def plan(name: str, health: Optional[str], **kw: object) -> CellPlan:
 def _plans() -> List[CellPlan]:
     out = []
     for kind, health in KINDS.items():
-        cut = with_check(health, "incomplete")
-        out += [plan(f"{kind}-finished", health), plan(f"{kind}-cut", cut),
-                plan(f"{kind}-failed", health, driver_rc=1), plan(f"{kind}-cut-failed", cut, driver_rc=1)]
-    loss = KINDS["loss"]
+        out += [plan(f"{kind}-finished", health), plan(f"{kind}-failed", health, driver_rc=1)]
+        for end in UNFINISHED:
+            cut = with_check(health, end)
+            out += [plan(f"{kind}-{end}", cut), plan(f"{kind}-{end}-failed", cut, driver_rc=1)]
+    loss, only = KINDS["loss"], [dict(json.loads(CLEAN)["data"]["wire_check"]["checks"][0], count=1)]
     out += [
         plan("loss-shape-refused", loss, rig_rc=1),
         plan("loss-shape-skipped", loss, rig_rc=None, rig_skipped=SKIPPED),
-        plan("loss-check-loss", with_check(loss, "loss")),
-        plan("loss-check-budget", with_check(loss, "budget")),
-        plan("loss-zero-count", with_check(loss, "incomplete", count=0)),
-        plan("none-check-loss", with_check(CLEAN, "loss")),
-        plan("none-check-budget", with_check(CLEAN, "budget")),
+        plan("loss-check-loss", with_check(loss, "loss")), plan("none-check-loss", with_check(CLEAN, "loss")),
+        plan("none-check-unknown", with_check(CLEAN, "skipped")),
+        plan("none-counts", with_check(CLEAN, "incomplete"), disconnected=2, cancelled=1),
         plan("none-refused", with_check(CLEAN, "incomplete"), errors=REFUSED),
-        plan("none-unreadable", CLEAN, health_status="http 500"),
         plan("none-stopped", with_check(CLEAN, "incomplete"), state=CellState.TIMEOUT, stopped_evidence=True,
              driver_rc=None),
         plan("none-unrun", CLEAN, state=CellState.NOT_RUN, reason="credential", detail="missing"),
     ]
+    for end in UNFINISHED:
+        def edit(data: dict, end: str = end) -> None:
+            data["wire_check"]["checks"] = [dict(only[0], outcome=end)]
+
+        out += [plan(f"only-{end}", rc.edited_health("clean-control", edit)),
+                plan(f"loss-zero-{end}", with_check(loss, end, count=0)),
+                plan(f"none-zero-{end}", with_check(CLEAN, end, count=0))]
     return out
 
 
@@ -126,22 +133,14 @@ def tearDownModule() -> None:
         _Run._tmp.cleanup()
 
 
-def as_v1(text: str) -> str:
-    docs = [json.loads(line) for line in text.splitlines()]
-    docs[0]["schema"] = cells_record.SCHEMA_V1
-    for doc in docs[1:]:
-        del doc["check_incomplete"]
-    return report.jsonl_lines(docs)
-
-
-def record(name: str, v1: bool = False) -> Record:
-    """The cell's record as the loader reads it, every cell under one id so
-    any two can be compared."""
-    text = _Run.get().text
-    loaded = cells_record.load(as_v1(text) if v1 else text).records
+def record(name: str, version: int = 3) -> Record:
+    """The cell's record as the loader reads it from that schema, every cell
+    under one id so any two can be compared."""
+    header, *lines = _Run.get().text.splitlines(keepends=True)
     cell = _Run.get().results[name].entry.spec.id
-    one = next(r for r in loaded if r.id == cell)
-    return replace(one, id=plan("cell", None).cell_id)
+    mine = next(line for line in lines if json.loads(line)["id"] == cell)
+    loaded = cells_record.load(rc.as_schema(header + mine, version)).records[0]
+    return replace(loaded, id=plan("cell", None).cell_id)
 
 
 def compared(now: str, then: Record) -> CellsDiff:
@@ -154,81 +153,84 @@ def covered(name: str) -> int:
 
 
 class ClassifyTests(unittest.TestCase):
-    def test_the_fact_is_kept_beside_an_unchanged_outcome(self) -> None:
-        rows: List[Tuple[str, Outcome, Optional[bool]]] = [
-            ("none-finished", Outcome.PASS, False), ("none-cut", Outcome.INCOMPLETE, True),
-            ("loss-finished", Outcome.FINDING, False), ("loss-cut", Outcome.FINDING, True),
-            ("apart-finished", Outcome.FINDING, False), ("apart-cut", Outcome.FINDING, True),
-            ("loss-cut-failed", Outcome.FINDING, True), ("loss-check-loss", Outcome.FINDING, False),
-            ("loss-check-budget", Outcome.FINDING, False), ("loss-zero-count", Outcome.FINDING, False),
-            ("none-refused", Outcome.FAILED, True), ("none-unreadable", Outcome.INCOMPLETE, None),
-            ("none-stopped", Outcome.TIMEOUT, None), ("none-unrun", Outcome.NOT_RUN, None),
+    def test_an_unfinished_check_is_a_finding_by_itself_whatever_the_exit(self) -> None:
+        for end, (marker, _) in UNFINISHED.items():
+            for name in (f"none-{end}", f"none-{end}-failed", f"only-{end}"):
+                with self.subTest(name):
+                    got = _Run.get().results[name]
+
+                    self.assertEqual((got.outcome, got.reason, got.findings, got.markers),
+                                     (Outcome.FINDING, None, (), (marker,)))
+
+    def test_an_unfinished_check_removes_no_finding(self) -> None:
+        for kind in ("loss", "other", "apart"):
+            finished = record(f"{kind}-finished")
+            self.assertTrue(finished.findings)
+            self.assertEqual(finished.markers, ())
+            for end, (marker, _) in UNFINISHED.items():
+                for name in (f"{kind}-{end}", f"{kind}-{end}-failed"):
+                    with self.subTest(name):
+                        self.assertEqual((record(name).findings, record(name).markers), (finished.findings, (marker,)))
+
+    def test_every_other_check_row_keeps_its_outcome(self) -> None:
+        rows: List[Tuple[str, Outcome, Optional[str]]] = [
+            ("none-finished", Outcome.PASS, None), ("none-failed", Outcome.FAILED, "driver"),
+            ("none-zero-incomplete", Outcome.PASS, None), ("none-zero-budget", Outcome.PASS, None),
+            ("loss-zero-incomplete", Outcome.FINDING, None), ("loss-zero-budget", Outcome.FINDING, None),
+            ("loss-check-loss", Outcome.FINDING, None), ("none-check-loss", Outcome.INCOMPLETE, "wire-check"),
+            ("none-check-unknown", Outcome.INCOMPLETE, "wire-check"), ("none-refused", Outcome.FAILED, "permission"),
+            ("none-stopped", Outcome.TIMEOUT, None), ("none-unrun", Outcome.NOT_RUN, "credential"),
         ]
-        for name, outcome, fact in rows:
+        for name, outcome, reason in rows:
             with self.subTest(name):
                 got = _Run.get().results[name]
 
-                self.assertEqual((got.outcome, got.check_incomplete), (outcome, fact))
-                self.assertIs(record(name).check_incomplete, fact)
-
-    def test_an_incomplete_check_removes_no_finding(self) -> None:
-        for kind in ("loss", "other", "apart"):
-            with self.subTest(kind):
-                finished, cut = record(f"{kind}-finished"), record(f"{kind}-cut")
-
-                self.assertTrue(finished.findings)
-                self.assertEqual(cut.findings, finished.findings)
+                self.assertEqual((got.outcome, got.reason, got.markers), (outcome, reason, ()))
 
 
 class CoverageTests(unittest.TestCase):
-    def test_a_cell_covers_only_when_it_is_known_that_no_check_ended_incomplete(self) -> None:
-        # (outcome, driver exit, check_incomplete, covers, coverage unknown)
-        rows = [
-            (Outcome.FINDING, 0, False, True, False), (Outcome.FINDING, 0, True, False, False),
-            (Outcome.FINDING, 0, None, False, True), (Outcome.PASS, 0, None, False, True),
-            (Outcome.FINDING, 1, None, False, False), (Outcome.FINDING, None, None, False, False),
-            (Outcome.INCOMPLETE, 0, None, False, False),
+    def test_the_outcome_the_exit_and_the_uncovering_markers_decide(self) -> None:
+        rows: List[Tuple[Outcome, Optional[int], Tuple[str, ...], bool]] = [
+            (Outcome.PASS, 0, (), True), (Outcome.FINDING, 0, (), True), (Outcome.FINDING, 1, (), False),
+            (Outcome.FINDING, None, (), False), (Outcome.INCOMPLETE, 0, (), False),
+            (Outcome.FINDING, 0, ("check-incomplete",), False), (Outcome.FINDING, 0, ("check-budget",), False),
+            (Outcome.FINDING, 0, ("request-error:network-error",), False),
+            (Outcome.FINDING, 0, ("request-error:rate-limited", "verdicts-learned"), True),
         ]
-        for outcome, driver_rc, fact, covers, unknown in rows:
-            with self.subTest(outcome.value, driver_rc=driver_rc, check_incomplete=fact):
-                self.assertIs(classify.covers(outcome, driver_rc, fact), covers)
-                self.assertIs(classify.coverage_unknown(outcome, driver_rc, fact), unknown)
+        for outcome, driver_rc, markers, covers in rows:
+            with self.subTest(outcome.value, driver_rc=driver_rc, markers=markers):
+                self.assertIs(classify.covers(outcome, driver_rc, markers), covers)
 
-    def test_the_lane_verdict_covers_no_cell_with_an_incomplete_check(self) -> None:
+    def test_the_lane_verdict_covers_no_cell_with_an_unfinished_check(self) -> None:
         for kind in KINDS:
             with self.subTest(kind):
-                self.assertEqual((covered(f"{kind}-finished"), covered(f"{kind}-cut")), (1, 0))
+                self.assertEqual([covered(f"{kind}-{end}") for end in ("finished", *UNFINISHED)], [1, 0, 0])
 
     def test_other_checks_and_the_shape_check_remove_no_coverage_from_a_finding(self) -> None:
         self.assertEqual(_Run.get().results["loss-shape-refused"].rig_rc, 1)
         self.assertEqual(_Run.get().results["loss-shape-skipped"].rig_skipped, SKIPPED)
-        for name in ("loss-shape-refused", "loss-shape-skipped", "loss-check-loss", "loss-check-budget",
-                     "loss-zero-count"):
+        for name in ("loss-shape-refused", "loss-shape-skipped", "loss-check-loss", "loss-zero-incomplete",
+                     "loss-zero-budget"):
             with self.subTest(name):
                 self.assertEqual(covered(name), 1)
                 self.assertEqual(compared(name, record("loss-finished")).newly_broken, ())
 
-    def test_a_budget_check_with_no_finding_is_incomplete_and_not_covered(self) -> None:
-        got = _Run.get().results["none-check-budget"]
-
-        self.assertEqual((got.outcome, got.reason, got.check_incomplete), (Outcome.INCOMPLETE, "wire-check", False))
-        self.assertEqual(covered("none-check-budget"), 0)
-
-    def test_an_incomplete_check_is_lost_coverage_with_its_own_source(self) -> None:
-        # (now, then, new items); the baseline covered the cell in every row.
+    def test_an_unfinished_check_is_lost_coverage_with_its_own_source(self) -> None:
+        # (now, then, new items beside the check); the baseline covered the cell in every row.
         rows = [("none", "none-finished", 0), ("loss", "none-finished", 1), ("loss", "loss-finished", 0),
                 ("apart", "apart-finished", 0)]
         for kind, then, new in rows:
-            with self.subTest(kind, then=then):
-                cut = compared(f"{kind}-cut", record(then)).newly_broken
-                finished = compared(f"{kind}-finished", record(then)).newly_broken
+            for end, (_, source) in UNFINISHED.items():
+                with self.subTest(kind, then=then, end=end):
+                    cut = compared(f"{kind}-{end}", record(then)).newly_broken
+                    finished = compared(f"{kind}-finished", record(then)).newly_broken
 
-                self.assertEqual([(b.lost_coverage, len(b.new), b.change) for b in cut],
-                                 [("a wire check did not finish", new, Change.REGRESSION)])
-                self.assertEqual([(b.lost_coverage, len(b.new)) for b in finished], [(None, new)] if new else [])
+                    self.assertEqual([(b.lost_coverage, len(b.new), b.change) for b in cut],
+                                     [(source, new + 1, Change.REGRESSION)])
+                    self.assertEqual([(b.lost_coverage, len(b.new)) for b in finished], [(None, new)] if new else [])
 
-    def test_the_check_source_needs_an_incomplete_check_and_a_good_exit(self) -> None:
-        rows = [("loss-cut-failed", compare.SOURCE_SESSION), ("none-cut-failed", compare.SOURCE_HARNESS),
+    def test_the_check_source_needs_a_good_exit_and_a_finding(self) -> None:
+        rows = [("loss-incomplete-failed", compare.SOURCE_SESSION), ("none-budget-failed", compare.SOURCE_SESSION),
                 ("none-check-loss", compare.SOURCE_RIG), ("none-refused", compare.SOURCE_UNKNOWN)]
         for name, source in rows:
             with self.subTest(name):
@@ -237,66 +239,75 @@ class CoverageTests(unittest.TestCase):
                 self.assertEqual([b.lost_coverage for b in broken], [source])
 
 
-COVERED, NOT_COVERED, NOT_KNOWN = "covered", "not covered", "not known"
-# (name, baseline cell without its finding kind, earlier schema, its coverage)
-BASELINES: Tuple[Tuple[str, str, bool, str], ...] = (
-    ("v1 finding, exit 0", "finished", True, NOT_KNOWN),
-    ("v1 finding, exit 0, check incomplete", "cut", True, NOT_KNOWN),
-    ("v1 finding, exit 1", "failed", True, NOT_COVERED),
-    ("v2 finding, finished", "finished", False, COVERED),
-    ("v2 finding, incomplete", "cut", False, NOT_COVERED),
+REG, UNKNOWN, NR = Change.REGRESSION, Change.UNKNOWN, Change.NOT_RECORDED
+NC, FC = Change.NOT_COVERED, Change.FIRST_COVERAGE
+SESSION = compare.SOURCE_SESSION
+Shape = Tuple[Tuple[Tuple[str, Change], ...], Optional[str], Optional[str], Change]
+INC, BUD = "check-incomplete", "check-budget"
+# (baseline cell, schema, cell now, (new marker or "loss" with its label, lost
+# coverage, not covered now, the cell's label), or None when not listed).
+# The baseline's own finding is the one the cell now holds, unless it is `other`.
+EARLIER: Tuple[Tuple[str, int, str, Optional[Shape]], ...] = (
+    # A PASS of any schema had every check clean.
+    *((("none-finished", v, "none-incomplete", (((INC, REG),), INCOMPLETE_SOURCE, None, REG))) for v in (1, 2, 3)),
+    *((("none-finished", v, "none-budget", (((BUD, REG),), BUDGET_SOURCE, None, REG))) for v in (1, 2, 3)),
+    *((("none-finished", v, "loss-finished", ((("loss", REG),), None, None, REG))) for v in (1, 2, 3)),
+    # A schema 1 finding with exit 0: completion not known, one label for all.
+    ("loss-finished", 1, "loss-finished", None),
+    ("loss-finished", 1, "loss-incomplete", (((INC, UNKNOWN),), None, INCOMPLETE_SOURCE, UNKNOWN)),
+    ("loss-incomplete", 1, "loss-incomplete", (((INC, UNKNOWN),), None, INCOMPLETE_SOURCE, UNKNOWN)),
+    ("loss-finished", 1, "loss-budget", (((BUD, UNKNOWN),), None, BUDGET_SOURCE, UNKNOWN)),
+    ("other-finished", 1, "loss-finished", ((("loss", UNKNOWN),), None, None, UNKNOWN)),
+    ("loss-finished", 1, "loss-failed", ((), None, SESSION, UNKNOWN)),
+    # A schema 1 finding with exit 1 did not cover, and still could not say.
+    ("loss-failed", 1, "loss-incomplete", (((INC, NR),), None, None, NR)),
+    ("loss-failed", 1, "loss-budget", (((BUD, NR),), None, None, NR)),
+    ("other-failed", 1, "loss-finished", ((("loss", FC),), None, None, FC)),
+    ("other-failed", 1, "loss-budget", ((("loss", NC), (BUD, NR)), None, None, NC)),
+    # A schema 2 finding says whether a check ended incomplete, not budget.
+    ("loss-finished", 2, "loss-incomplete", (((INC, REG),), INCOMPLETE_SOURCE, None, REG)),
+    ("loss-incomplete", 2, "loss-incomplete", None),
+    ("loss-finished", 2, "loss-budget", (((BUD, NR),), None, BUDGET_SOURCE, NR)),
+    ("other-finished", 2, "loss-budget", ((("loss", REG), (BUD, NR)), None, BUDGET_SOURCE, NR)),
+    ("loss-finished", 2, "loss-budget-failed", (((BUD, NR),), SESSION, None, REG)),
+    ("loss-finished", 2, "loss-failed", ((), SESSION, None, REG)),
+    ("other-incomplete", 2, "loss-finished", ((("loss", FC),), None, None, FC)),
+    # Schema 3 says both.
+    ("loss-finished", 3, "loss-budget", (((BUD, REG),), BUDGET_SOURCE, None, REG)),
+    ("loss-finished", 3, "loss-incomplete", (((INC, REG),), INCOMPLETE_SOURCE, None, REG)),
+    ("loss-budget", 3, "loss-budget", None),
+    ("loss-budget", 3, "loss-finished", None),
+    ("other-budget", 3, "loss-budget", ((("loss", NC),), None, None, NC)),
 )
-# (cell now, the source when it is not covered)
-NOWS: Tuple[Tuple[str, Optional[str]], ...] = (
-    ("finished", None), ("cut", compare.SOURCE_CHECK), ("failed", compare.SOURCE_SESSION),
-)
 
 
-def expected(coverage: str, source: Optional[str], new: int) -> List[Tuple[object, ...]]:
-    """(new items, lost coverage, not covered now, label) of the one broken
-    cell, or nothing when the cell is not listed."""
-    if coverage == COVERED:
-        return [(new, source, None, Change.REGRESSION)] if new or source else []
-    if coverage == NOT_KNOWN:
-        return [(new, None, source, Change.UNKNOWN)] if new or source else []
-    return [(new, None, None, Change.NOT_COVERED if source else Change.FIRST_COVERAGE)] if new else []
+def shape(broken: Sequence[BrokenCell]) -> Optional[Shape]:
+    if not broken:
+        return None
+    b = broken[0]
+    return (tuple((i.marker or "loss", i.change) for i in b.new),  # type: ignore[misc]
+            b.lost_coverage, b.uncovered_now, b.change)
 
 
-def shape(broken: Sequence[BrokenCell]) -> List[Tuple[object, ...]]:
-    return [(len(b.new), b.lost_coverage, b.uncovered_now, b.change) for b in broken]
-
-
-class BaselineCoverageTests(unittest.TestCase):
-    def test_a_finding_baseline_against_each_end_now(self) -> None:
-        for name, then, v1, coverage in BASELINES:
-            for end, source in NOWS:
-                for kind, new in (("loss", 0), ("other", 1)):
-                    with self.subTest(name, now=end, new=new):
-                        d = compared(f"loss-{end}", record(f"{kind}-{then}", v1))
-
-                        self.assertEqual(shape(d.newly_broken), expected(coverage, source, new))
-                        self.assertEqual(len(d.cells[0].standing), 1 - new)
-
-    def test_a_pass_baseline_is_covered_under_both_schemas(self) -> None:
-        for v1 in (True, False):
-            for end, source in NOWS:
-                with self.subTest(v1=v1, now=end):
-                    d = compared(f"loss-{end}", record("none-finished", v1))
-
-                    self.assertEqual(shape(d.newly_broken), expected(COVERED, source, 1))
+class EarlierBaselineTests(unittest.TestCase):
+    def test_a_baseline_of_each_schema_against_an_unfinished_check_and_a_loss(self) -> None:
+        for then, version, now, expected in EARLIER:
+            with self.subTest(then=then, schema=version, now=now):
+                self.assertEqual(shape(compared(now, record(then, version)).newly_broken), expected)
 
     def test_not_run_counts_known_coverage_and_counts_unknown_apart(self) -> None:
-        rows = [("none-finished", True, (1, 0)), ("loss-finished", True, (0, 1)), ("loss-failed", True, (0, 0)),
-                ("loss-finished", False, (1, 0)), ("loss-cut", False, (0, 0))]
-        for then, v1, counts in rows:
-            with self.subTest(then, v1=v1):
-                d = compared("none-unrun", record(then, v1))
+        rows = [("none-finished", 1, (1, 0)), ("loss-finished", 1, (0, 1)), ("loss-failed", 1, (0, 0)),
+                ("loss-finished", 2, (1, 0)), ("loss-incomplete", 2, (0, 0)), ("loss-finished", 3, (1, 0)),
+                ("loss-budget", 3, (0, 0))]
+        for then, version, counts in rows:
+            with self.subTest(then, schema=version):
+                d = compared("none-unrun", record(then, version))
 
                 self.assertEqual((d.not_run_now, d.not_run_unknown), counts)
                 self.assertEqual(d.newly_broken, ())
 
     def test_an_unknown_baseline_finding_now_pass_is_newly_fixed(self) -> None:
-        d = compared("none-finished", record("loss-finished", True))
+        d = compared("none-finished", record("loss-finished", 1))
 
         self.assertEqual([f.was for f in d.newly_fixed], [Outcome.FINDING])
 
@@ -319,7 +330,20 @@ class RenderedTests(BaselineCase):
         with open(path, encoding="ascii") as handle:
             text = handle.read()
         with open(path, "w", encoding="ascii") as handle:
-            handle.write(as_v1(text))
+            handle.write(rc.as_schema(text, 1))
+
+    def test_the_detail_counts_the_clients_that_left(self) -> None:
+        shown = table_rows(self.report_md(self.current([p for p in _plans() if p.model in (
+            "none-counts", "none-budget", "none-finished")]), None), "Cells")
+
+        details = {name: shown[mdtext.esc(plan(name, None).cell_id)][-1].replace("\\", "")
+                   for name in ("none-counts", "none-budget", "none-finished")}
+        self.assertEqual(details, {
+            "none-counts": "requests: 1 answered (ok), 2 ended when the client disconnected, 1 cancelled; " + DETAIL,
+            "none-budget": "requests: 1 answered (ok), 0 ended when the client disconnected, 0 cancelled; "
+                           + BUDGET_SOURCE + ", so the cell is not covered",
+            "none-finished": "-",
+        })
 
     def test_the_report_with_finished_and_with_incomplete_checks(self) -> None:
         apart = pi_cell(KINDS["apart"])
@@ -333,10 +357,10 @@ class RenderedTests(BaselineCase):
 
         self.assertEqual(table_rows(finished, "Lane verdict")[FP], ["clean", "18 of 18", "PASS 14, FINDING 4", "0"])
         self.assertNotIn(DETAIL, finished)
-        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["partial", "15 of 18", "PASS 13, FINDING 5", "1"])
+        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["partial", "15 of 18", "PASS 13, FINDING 5", "3"])
         self.assertEqual(self.harness_verdict(text, FRONT_PROXY), "partial")
         self.assertEqual((finished.count("Status: COMPLETE"), text.count("Status: COMPLETE")), (1, 1))
-        self.assertIn("a COMPLETE run can hold a FINDING cell whose wire check ended incomplete", text)
+        self.assertIn("a COMPLETE run can hold a FINDING cell whose reply was cut off", text)
         self.assertEqual([DETAIL in self.detail(text, p) for p in (now[3], now[4], now[5], now[7], apart_cut)],
                          [False, True, True, True, True])
         self.assertIn("driver exit 1, so the session did not complete", self.detail(text, now[5]))
@@ -344,11 +368,12 @@ class RenderedTests(BaselineCase):
         self.assertIn(mdtext.esc(apart_cut.cell_id), section(text, "## Findings set apart"))
         broken = section(text, "### Newly broken cells")
         self.assertEqual(ids_in(broken, now), [4, 5, 7])
-        lost = "lost coverage, source a wire check did not finish; regression"
-        self.assertIn(f"{mdtext.esc(now[4].cell_id)}: FINDING -> FINDING; {lost}", broken)
-        self.assertIn(f"{mdtext.esc(now[7].cell_id)}: PASS -> FINDING; 1 new; {lost}", broken)
-        self.assertIn(f"{mdtext.esc(apart_cut.cell_id)}: FINDING -> FINDING; {lost}", broken)
+        lost = f"lost coverage, source {INCOMPLETE_SOURCE}; regression"
+        self.assertIn(f"{mdtext.esc(now[4].cell_id)}: FINDING -> FINDING; 1 new; {lost}", broken)
+        self.assertIn(f"{mdtext.esc(now[7].cell_id)}: PASS -> FINDING; 2 new; {lost}", broken)
+        self.assertIn(f"{mdtext.esc(apart_cut.cell_id)}: FINDING -> FINDING; 1 new; {lost}", broken)
         self.assertNotIn(report.BASELINE_V1_LINE, text)
+        self.assertNotIn(report.BASELINE_EARLIER_LINE, text)
         self.assertNotIn("left out", section(text, "### Gone cells"))
 
     def test_an_earlier_baseline_is_named_and_never_makes_a_regression(self) -> None:
@@ -362,11 +387,13 @@ class RenderedTests(BaselineCase):
 
         text = self.report_md(self.current(full_run(now)), kept)
 
-        self.assertIn(report.BASELINE_V1_LINE, text[:text.index("## Changes")].splitlines())
+        header = text[:text.index("## Changes")].splitlines()
+        self.assertIn(report.BASELINE_V1_LINE, header)
+        self.assertIn(report.BASELINE_EARLIER_LINE, header)
         broken = section(text, "### Newly broken cells")
         self.assertEqual([line for line in broken.splitlines() if line.startswith("- ")], [
-            f"- {mdtext.esc(now[4].cell_id)}: FINDING -> FINDING; not covered now, source a wire check did not "
-            "finish; baseline completion not known",
+            f"- {mdtext.esc(now[4].cell_id)}: FINDING -> FINDING; 1 new; not covered now, source "
+            f"{INCOMPLETE_SOURCE}; baseline completion not known",
             f"- {mdtext.esc(now[5].cell_id)}: FINDING -> FINDING; 1 new; baseline completion not known",
         ])
         self.assertEqual({(row[0], row[7], row[-1]) for row in section_rows(text, "## New findings")}, {
