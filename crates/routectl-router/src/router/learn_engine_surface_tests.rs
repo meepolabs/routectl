@@ -712,3 +712,58 @@ fn a_replay_strip_beside_a_local_field_repair_commits_nothing() {
         );
     }
 }
+
+/// A retest clears the verdict only when the body that succeeded carried the
+/// field; a success without it proves nothing and leaves the slot free.
+///
+/// Mutation check: settle the canary as disproved whatever `sent` carries ->
+/// red on the row without the field.
+#[test]
+fn a_retest_success_clears_the_verdict_only_when_the_field_was_sent() {
+    const FIELD: &str = "temperature";
+    for carried in [true, false] {
+        // Arrange
+        let router = router(OPENAI_COMPAT, ReplayScheme::Gray)
+            .with_capability_writes_assumed_durable_for_tests();
+        crate::plant_acting_field_verdict_for_tests(&router, WIRE_LANE, FIELD, 1);
+        crate::make_field_canary_due_for_tests(&router, WIRE_LANE, FIELD);
+        let mut req = request();
+        req.temperature = Some(0.5);
+        let target = target(&router, &req);
+        let (mut sent, _, plan) =
+            router.plan_field_preflight(&req, &target, DispatchSurface::Complete);
+        assert!(plan.canary_surface().is_some(), "premise: a retest");
+        let mut learning = AttemptLearning::new(
+            &router,
+            DispatchSurface::Complete,
+            LearnedProbeGuard::inert(),
+        );
+        learning.hold_preflight(plan);
+        if !carried {
+            sent.temperature = None;
+        }
+        let mut meta = DispatchMeta::for_alias(NICKNAME);
+
+        // Act
+        let _scope = learning.on_success(
+            &UntranslatedCapabilities::default(),
+            &target,
+            &req,
+            &sent,
+            &mut HashSet::new(),
+            &mut meta,
+        );
+
+        // Assert
+        assert_eq!(
+            meta.cleared_capabilities.len(),
+            usize::from(carried),
+            "carried {carried}"
+        );
+        assert_eq!(
+            router.field_verdicts().snapshot_len(),
+            usize::from(!carried),
+            "carried {carried}"
+        );
+    }
+}

@@ -274,4 +274,128 @@ mod retest {
             }
         }
     }
+
+    /// Whether the verdict lapses between the retest's planning and the
+    /// admission of the ordinary repair, and whether another request then
+    /// holds that repair's slot.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Lapse {
+        No,
+        SlotFree,
+        SlotHeld,
+    }
+
+    /// Mutation check: ask for the admission of a row pre-flight handled -> red
+    /// (the refused lapse rows leave no record of the retest).
+    #[tokio::test]
+    async fn a_verdict_that_lapses_under_its_retest_is_settled_by_the_retest_alone() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn accept(_: &serde_json::Value, _: usize) -> Option<Error> {
+            None
+        }
+        async fn run(
+            respond: Respond,
+            lapse: Lapse,
+            at_read: usize,
+        ) -> (usize, bool, usize, Vec<bool>) {
+            let seat = ChainSeat::new(Egress::OpenAiCompat, respond);
+            let router = Arc::new(chain_router(&[(OPENAI_COMPAT_TOML, &seat)], ONE_ATTEMPT));
+            make_retest_due(&router, FIELD);
+            let reads = Arc::new(AtomicUsize::new(0));
+            let hook = {
+                let (router, reads) = (Arc::clone(&router), Arc::clone(&reads));
+                move || {
+                    let read = reads.fetch_add(1, Ordering::SeqCst) + 1;
+                    if lapse == Lapse::No || read != at_read {
+                        return;
+                    }
+                    let now = std::time::Instant::now();
+                    assert!(router.learned_registry().expire_keyed(
+                        LANE,
+                        &key(FIELD),
+                        "openai-compat",
+                        now,
+                    ));
+                    if lapse == Lapse::SlotHeld {
+                        let lane = crate::StateKey::parse(LANE).expect("a lane");
+                        let field = crate::field_verdict::FieldVerdictKey::new(
+                            &lane,
+                            FIELD,
+                            "openai-compat",
+                        )
+                        .expect("a key");
+                        let held = router.field_verdicts().admit_provisional(
+                            &field,
+                            "https://example.test/v1",
+                            router.registry_generation(),
+                            now,
+                        );
+                        assert!(matches!(
+                            held,
+                            crate::field_verdict::FieldAdmission::Admitted(_)
+                        ));
+                        // The other request outlives this one.
+                        std::mem::forget(held);
+                    }
+                }
+            };
+            let interposed = crate::field_verdict::eligibility_interpose::install(hook);
+            let done = router
+                .complete_with_options(compat_req(&[FIELD]), RouterOptions::new())
+                .await;
+            drop(interposed);
+            assert!(done.result.is_ok(), "{lapse:?}");
+            assert!(
+                done.meta
+                    .field_preflight
+                    .iter()
+                    .any(|record| record.reason == "canary_restored"),
+                "{lapse:?}: premise: the request is the retest",
+            );
+            let outcome = router
+                .field_verdicts()
+                .canaries()
+                .snapshot(
+                    &crate::field_verdict::FieldVerdictKey::new(
+                        &crate::StateKey::parse(LANE).expect("a lane"),
+                        FIELD,
+                        "openai-compat",
+                    )
+                    .expect("a key"),
+                )
+                .and_then(|state| state.last_outcome);
+            assert_eq!(
+                outcome == Some(crate::field_canary::CanaryOutcome::Confirmed),
+                seat.calls() == 2,
+                "{lapse:?}: a refused retest confirms, an accepted one does not",
+            );
+            (
+                reads.load(Ordering::SeqCst),
+                done.meta.cleared_capabilities.is_empty(),
+                router.field_verdicts().snapshot_len(),
+                seat.bodies()
+                    .iter()
+                    .map(|body| body.get(FIELD).is_some())
+                    .collect(),
+            )
+        }
+
+        // The planner's own read is the last one of an undisturbed request.
+        let (planning_read, ..) = run(accept, Lapse::No, 0).await;
+        for lapse in [Lapse::No, Lapse::SlotFree, Lapse::SlotHeld] {
+            let (_, kept, resident, carried) = run(refuse_sampling, lapse, planning_read).await;
+            assert_eq!(carried, [true, false], "{lapse:?}: refused, then repaired");
+            assert!(
+                kept,
+                "{lapse:?}: a success without the field clears nothing"
+            );
+            assert_eq!(resident, 1, "{lapse:?}: still remembered");
+
+            let (_, kept, resident, carried) = run(accept, lapse, planning_read).await;
+            assert_eq!(carried, [true], "{lapse:?}: accepted");
+            assert!(!kept, "{lapse:?}: an accepted field clears the verdict");
+            assert_eq!(resident, 0, "{lapse:?}: forgotten");
+        }
+    }
 }

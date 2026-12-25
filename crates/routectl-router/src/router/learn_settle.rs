@@ -197,8 +197,16 @@ impl AttemptLearning<'_> {
     /// rejection already settled the canary as inconclusive in the repair
     /// branch, so no plan is left here and its repair only reports success. The
     /// repair of a refused FIELD reports whether the confirmation was learned.
-    pub(super) fn settle_canary_success(&mut self, req: &ChatRequest, meta: &mut DispatchMeta) {
-        let learned = self.settle_canary_verdict(req, meta);
+    ///
+    /// A success of a body `sent` that no longer carries the canary's field
+    /// says nothing about it, so it settles inconclusive.
+    pub(super) fn settle_canary_success(
+        &mut self,
+        req: &ChatRequest,
+        sent: &ChatRequest,
+        meta: &mut DispatchMeta,
+    ) {
+        let learned = self.settle_canary_verdict(req, sent, meta);
         if let Some(repair) = self.canary_repair {
             self.router
                 .note_field_repair_succeeded(meta, repair, learned);
@@ -207,7 +215,12 @@ impl AttemptLearning<'_> {
 
     /// Settle the canary plan's verdict, returning whether its confirmation
     /// was learned.
-    fn settle_canary_verdict(&mut self, req: &ChatRequest, meta: &mut DispatchMeta) -> bool {
+    fn settle_canary_verdict(
+        &mut self,
+        req: &ChatRequest,
+        sent: &ChatRequest,
+        meta: &mut DispatchMeta,
+    ) -> bool {
         let Some(plan) = std::mem::take(&mut self.preflight).into_canary() else {
             return false;
         };
@@ -225,6 +238,9 @@ impl AttemptLearning<'_> {
             let learned = confirmed.is_some();
             meta.learned_capabilities.extend(confirmed);
             learned
+        } else if !plan.is_carried_by(sent) {
+            plan.settle_inconclusive();
+            false
         } else {
             meta.cleared_capabilities
                 .extend(plan.settle_disproved(self.router.field_verdicts()));

@@ -846,7 +846,7 @@ impl<'a> AttemptLearning<'a> {
         self.settle_replay_success(req, meta);
         self.settle_field_success(req, sent, target, meta);
         if self.canary_enabled {
-            self.settle_canary_success(req, meta);
+            self.settle_canary_success(req, sent, meta);
         }
         if teaches_nothing {
             return None;

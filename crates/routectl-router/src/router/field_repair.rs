@@ -2047,7 +2047,7 @@ impl Router {
     ///   change what goes upstream;
     /// - the lane would rewrite the minted key, so no verdict may be minted for
     ///   it;
-    /// - for a given row, pre-flight already handled its acting verdict, or the
+    /// - for a given row, pre-flight already handled its verdict, or the
     ///   admission is refused (a purge lease, a stale read) -- which drops that
     ///   ROW from the plan, leaving its siblings admitted. A row whose slot a
     ///   concurrent request holds, or whose acting verdict pre-flight stood
@@ -2137,6 +2137,12 @@ impl Router {
                 };
                 let key =
                     FieldVerdictKey::new(target.learned_lane.as_ref()?, row.path, provider_kind)?;
+                // Pre-flight already rewrote this row, or restored it as its
+                // canary, which alone settles it. Read before the admission: the
+                // verdict may have lapsed since, and no longer answer as acting.
+                if preflighted.contains(&key) {
+                    return None;
+                }
                 if !row.surface.retests_refusal(attempt_req) {
                     return Some(FieldRepairCandidate::claimable(row, key));
                 }
@@ -2149,10 +2155,6 @@ impl Router {
                     FieldAdmission::Admitted(guard) => {
                         Some(FieldRepairCandidate::admitted(row, key, guard))
                     }
-                    // Pre-flight already rewrote this row, or restored it as its
-                    // canary: the verdict is handled before dispatch, and a
-                    // canary's rejection belongs to the canary's own retry.
-                    FieldAdmission::Acting if preflighted.contains(&key) => None,
                     // A sibling holds the slot, or a verdict already acts but the
                     // field still went out because pre-flight stood down: repair
                     // this attempt from the same deterministic derivation,

@@ -447,6 +447,11 @@ impl CanaryPlan<'_> {
         )
     }
 
+    /// Whether `sent` still carries the field this canary restored.
+    pub(super) fn is_carried_by(&self, sent: &ChatRequest) -> bool {
+        self.surface.present_in(sent)
+    }
+
     /// Settle as INCONCLUSIVE: the answer proves nothing about the verdict, so
     /// it stays resident and the claim is released for a later canary.
     pub(super) fn settle_inconclusive(mut self) {
