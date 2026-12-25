@@ -553,6 +553,7 @@ impl Provider for OpenAiResponsesProvider {
             req.tools.as_deref().unwrap_or_default(),
             crate::wire_declare::tap(&req).cloned(),
         );
+        state.requested_model.clone_from(&req.model);
 
         let stream = async_stream::stream! {
             let mut pending_upstream_meta = upstream_meta;

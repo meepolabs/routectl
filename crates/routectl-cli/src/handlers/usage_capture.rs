@@ -1329,13 +1329,13 @@ impl UsageCapture {
 
     /// Copy the request's observation into the row: the five counts, the six
     /// skip counts, the five walk counts and the probe flag always; the kinds
-    /// of lost content only when there are any; the served identity only when
-    /// `observe_meta` never ran (a dispatch dropped mid-flight), so a row
-    /// still names the last target tried.
+    /// of lost content and odd events only when there are any; the served
+    /// identity only when `observe_meta` never ran (a dispatch dropped
+    /// mid-flight), so a row still names the last target tried.
     fn stamp_observation(&mut self, snapshot: ObservationSnapshot) {
         self.record.wire_losses = snapshot.wire_losses;
         self.record.translation_drops = snapshot.translation_drops;
-        self.stamp_translation_kinds(&snapshot.translation_drop_kinds);
+        self.stamp_translation_kinds(&snapshot.translation_drop_kinds, &snapshot.odd_event_kinds);
         self.record.local_refusals = snapshot.local_refusals;
         self.record.field_repairs = snapshot.field_repairs;
         self.record.missing_terminals = snapshot.missing_terminals;
@@ -1360,19 +1360,26 @@ impl UsageCapture {
 
     /// Name the lost content under `extra.translation_kinds.dropped` as sorted
     /// `lane/class` strings. Only losses belong under `dropped`: its length is
-    /// the row's `translation_drops`. A request that lost nothing gets no key.
-    fn stamp_translation_kinds(&mut self, dropped: &BTreeSet<(&'static str, &'static str)>) {
-        if dropped.is_empty() {
-            return;
+    /// the row's `translation_drops`. Upstream events that contradicted their
+    /// stream with no loss to show go under `odd_events`. An empty list gets no
+    /// key, and a request with neither gets no `translation_kinds`.
+    fn stamp_translation_kinds(
+        &mut self,
+        dropped: &BTreeSet<(&'static str, &'static str)>,
+        odd_events: &BTreeSet<(&'static str, &'static str)>,
+    ) {
+        let kinds: serde_json::Map<String, serde_json::Value> =
+            [("dropped", dropped), ("odd_events", odd_events)]
+                .into_iter()
+                .filter(|(_, pairs)| !pairs.is_empty())
+                .map(|(key, pairs)| {
+                    let names = pairs.iter().map(|(lane, kind)| format!("{lane}/{kind}"));
+                    (key.to_owned(), names.collect())
+                })
+                .collect();
+        if !kinds.is_empty() {
+            self.stamp_extra_value("translation_kinds", kinds.into());
         }
-        let dropped: Vec<String> = dropped
-            .iter()
-            .map(|(lane, class)| format!("{lane}/{class}"))
-            .collect();
-        self.stamp_extra_value(
-            "translation_kinds",
-            serde_json::json!({ "dropped": dropped }),
-        );
     }
 
     fn stamp_served_identity(&mut self, target: ServedIdentity) {

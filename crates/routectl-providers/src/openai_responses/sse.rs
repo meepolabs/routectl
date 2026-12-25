@@ -33,7 +33,8 @@
 //! Reference: `codex-rs/codex-api/src/sse/responses.rs:297-431` --
 //! the event dispatch surface in codex.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -155,6 +156,41 @@ impl BlockState {
     }
 }
 
+/// How many items of one type (calls, or messages) a stream opened, and how
+/// many its `output_item.done` events prove there are. An upstream may change
+/// an item's id or index between events, so a done event proves one more item
+/// only when both are new.
+#[derive(Debug, Default)]
+struct ItemTally {
+    opened: usize,
+    finished: usize,
+    /// The indexes and ids of finished items, at most [`MAX_OUTPUT_BLOCKS`]
+    /// of each.
+    indexes: HashSet<u32>,
+    /// Digests, so that a long id costs no more than a short one.
+    ids: HashSet<u64>,
+    /// Set once a done event lacked an id or an index: it may have been any
+    /// item, so no later one proves another.
+    ambiguous: bool,
+}
+
+impl ItemTally {
+    fn note_finished(&mut self, index: Option<u32>, id: Option<&str>) {
+        let is_first = self.finished == 0;
+        let is_new = if let (Some(index), Some(id)) = (index, id)
+            && self.indexes.len().max(self.ids.len()) < MAX_OUTPUT_BLOCKS
+        {
+            let digest = BuildHasherDefault::<DefaultHasher>::default().hash_one(id);
+            // Both are noted, whichever is new.
+            self.indexes.insert(index) & self.ids.insert(digest)
+        } else {
+            self.ambiguous = true;
+            false
+        };
+        self.finished += usize::from(is_first || (is_new && !self.ambiguous));
+    }
+}
+
 /// Persistent state across all SSE events for one streaming response.
 #[derive(Debug, Default)]
 pub struct ResponsesStreamState {
@@ -164,6 +200,9 @@ pub struct ResponsesStreamState {
     pub(crate) response_id: String,
     /// Set from `response.created.response.model`.
     pub(crate) model: String,
+    /// The model id sent upstream, for log lines. The reply's own `model` is
+    /// the upstream's word: it may be missing, or name a dated variant.
+    pub(crate) requested_model: String,
     /// Per-output-item state. Keyed on `output_index`.
     blocks: HashMap<u32, BlockState>,
     /// `output_index` and `content_index` of the `output_text` part the
@@ -225,6 +264,14 @@ pub struct ResponsesStreamState {
     /// itself is carried to the client. Marks the terminal chunk's carrier
     /// refused.
     saw_refusal: bool,
+    calls: ItemTally,
+    /// Message items; finished ones only when they hold text.
+    messages: ItemTally,
+    /// Set once an item opened without a type: it may be any item a closing
+    /// event holds.
+    opened_untyped: bool,
+    /// The events of [`Self::warn_once`] already logged.
+    warned: BTreeSet<&'static str>,
 }
 
 impl ResponsesStreamState {
@@ -389,6 +436,12 @@ impl ResponsesStreamState {
         provider_id: &str,
         event: &ResponsesStreamEvent,
     ) -> Vec<ChatChunk> {
+        match event.item.as_ref().map_or("", item_type_of) {
+            "function_call" => self.calls.opened += 1,
+            "message" => self.messages.opened += 1,
+            "" => self.opened_untyped = true,
+            _ => {}
+        }
         let Some(idx) = event.output_index else {
             tracing::debug!(
                 provider = provider_id,
@@ -507,8 +560,9 @@ impl ResponsesStreamState {
         // text delta for an unknown index or a non-Text block is a
         // wire-protocol bug (or a never-before-seen interleaving) and
         // routing it through the Text accumulator would corrupt the
-        // assistant's output. Drop with a debug log so forward-compat
-        // surprises are visible during triage without flooding WARN.
+        // assistant's output. Each dropped delta logs at DEBUG below; the
+        // first one with text in it also logs the reply's one WARN.
+        self.report_unplaced_text(provider_id, event, delta);
         let Some(output_index) = event.output_index else {
             tracing::debug!(
                 provider = provider_id,
@@ -636,6 +690,7 @@ impl ResponsesStreamState {
         provider_id: &str,
         event: &ResponsesStreamEvent,
     ) -> Vec<ChatChunk> {
+        self.report_other_call(provider_id, event, event.call_id.as_deref());
         let (Some(idx), Some(final_args)) = (event.output_index, event.arguments.as_deref()) else {
             return Vec::new();
         };
@@ -768,6 +823,21 @@ impl ResponsesStreamState {
         provider_id: &str,
         event: &ResponsesStreamEvent,
     ) -> Vec<ChatChunk> {
+        if let Some(item) = event.item.as_ref() {
+            self.report_other_call(
+                provider_id,
+                event,
+                item.get("call_id").and_then(Value::as_str),
+            );
+            let tally = match item_type_of(item) {
+                "function_call" => Some(&mut self.calls),
+                _ if holds_text(item) => Some(&mut self.messages),
+                _ => None,
+            };
+            if let Some(tally) = tally {
+                tally.note_finished(event.output_index, item_name(item));
+            }
+        }
         let mut chunks = self.settle_item_refusals(event);
         let Some(idx) = event.output_index else {
             return chunks;
@@ -936,6 +1006,7 @@ impl ResponsesStreamState {
                 ));
             }
         };
+        self.report_late_content(provider_id, &event.kind, &resp_value);
         let unsettled_items = self.flush_unsettled_passthrough(provider_id, &resp_value);
         let mut resp = ResponsesResponse::deserialize(&resp_value).unwrap_or_default_resp();
         let response_members = std::mem::take(&mut resp.extras);
@@ -1206,6 +1277,114 @@ impl ResponsesStreamState {
             super::LANE,
             "output_item_unrepresentable",
         );
+    }
+
+    /// Log `event` at its first occurrence in this reply; `false` later.
+    fn warn_once(&mut self, provider_id: &str, event: &'static str, event_type: &str) -> bool {
+        let is_first = self.warned.insert(event);
+        if is_first {
+            tracing::warn!(
+                event,
+                provider = provider_id,
+                model = %routectl_core::sanitize_for_log(&self.requested_model),
+                event_type = %routectl_core::upstream_text_for_log(event_type),
+                "openai-responses: stream event does not fit the items the stream opened"
+            );
+        }
+        is_first
+    }
+
+    /// Record a text delta that names no open message item. Text of an item
+    /// this parser does not model, or left out at the cap, is part of what
+    /// was recorded for that item.
+    fn report_unplaced_text(
+        &mut self,
+        provider_id: &str,
+        event: &ResponsesStreamEvent,
+        delta: &str,
+    ) {
+        let block = event.output_index.and_then(|idx| self.blocks.get(&idx));
+        let is_placed_or_recorded = matches!(
+            block,
+            Some(BlockState::Text { .. } | BlockState::Passthrough { .. })
+        );
+        if delta.is_empty()
+            || is_placed_or_recorded
+            || self.cap_warned
+            || !self.warn_once(provider_id, UNPLACED_TEXT, &event.kind)
+        {
+            return;
+        }
+        let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(
+            self.observation.as_ref(),
+        );
+        // TRANSLATION-DROP: lane=openai-responses class=text_delta_without_open_item test=each_odd_event_is_recorded_once_however_often_it_occurs
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "text_delta_without_open_item",
+        );
+    }
+
+    /// Record calls and texts that only a closing event holds. The ids and
+    /// indexes of a streamed item may differ in that event, so only a closing
+    /// event with more items than the stream opened proves one. Text beside
+    /// an unplaced delta is not told apart from that delta's.
+    fn report_late_content(&mut self, provider_id: &str, terminal: &str, body: &Value) {
+        if self.opened_untyped {
+            return;
+        }
+        let output = body.get("output").and_then(Value::as_array);
+        let (calls, messages): (Vec<&Value>, _) = output
+            .into_iter()
+            .flatten()
+            .filter(|item| item_type_of(item) == "function_call" || holds_text(item))
+            .partition(|item| item_type_of(item) == "function_call");
+        let reads_text = !self.warned.contains(UNPLACED_TEXT);
+        let is_late = |calls: usize, messages: usize| {
+            calls > self.calls.opened || (reads_text && messages > self.messages.opened)
+        };
+        let event_type = if is_late(self.calls.finished, self.messages.finished) {
+            "response.output_item.done"
+        } else if is_late(distinct_items(&calls), distinct_items(&messages)) {
+            terminal
+        } else {
+            return;
+        };
+        if !self.warn_once(provider_id, "late_content_never_opened", event_type) {
+            return;
+        }
+        let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(
+            self.observation.as_ref(),
+        );
+        // TRANSLATION-DROP: lane=openai-responses class=late_content_never_opened test=each_odd_event_is_recorded_once_however_often_it_occurs
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "late_content_never_opened",
+        );
+    }
+
+    /// Record a done event whose `named` call is not the one open at its
+    /// index. The open call still takes the event's arguments, so nothing is
+    /// known to be lost.
+    fn report_other_call(
+        &mut self,
+        provider_id: &str,
+        event: &ResponsesStreamEvent,
+        named: Option<&str>,
+    ) {
+        let block = event.output_index.and_then(|idx| self.blocks.get(&idx));
+        let (Some(BlockState::ToolUse { call_id, .. }), Some(named)) = (block, named) else {
+            return;
+        };
+        if call_id.is_empty() || named.is_empty() || call_id == named {
+            return;
+        }
+        let kind = "done_event_names_other_call";
+        if self.warn_once(provider_id, kind, &event.kind)
+            && let Some(slot) = self.observation.as_ref()
+        {
+            slot.note_odd_event(super::LANE, kind);
+        }
     }
 
     fn handle_incomplete(
@@ -1481,6 +1660,37 @@ fn text_part_meta(
             .with_wire_dialect(IngressDialect::Responses),
     )
 }
+
+/// The event name and drop class of a text delta that names no open message.
+const UNPLACED_TEXT: &str = "text_delta_without_open_item";
+
+/// The identity a call or message has across events: its `call_id` or `id`.
+fn item_name(item: &Value) -> Option<&str> {
+    let key = if item_type_of(item) == "function_call" {
+        "call_id"
+    } else {
+        "id"
+    };
+    item.get(key)?.as_str().filter(|id| !id.is_empty())
+}
+
+/// How many items the identities of `items` prove them to be: those without
+/// one may all be the same item, or one of the others.
+fn distinct_items(items: &[&Value]) -> usize {
+    let ids: HashSet<_> = items.iter().map(|item| item_name(item)).collect();
+    ids.iter().flatten().count().max(ids.len().min(1))
+}
+
+/// Whether `item` is a message with non-empty `output_text`.
+fn holds_text(item: &Value) -> bool {
+    let parts = item.get("content").and_then(Value::as_array);
+    item_type_of(item) == "message"
+        && parts.into_iter().flatten().any(|part| {
+            item_type_of(part) == "output_text"
+                && part["text"].as_str().is_some_and(|t| !t.is_empty())
+        })
+}
+
 fn item_type_of(item: &Value) -> &str {
     item.get("type").and_then(Value::as_str).unwrap_or("")
 }
@@ -1677,3 +1887,7 @@ mod reasoning_part_tests;
 #[cfg(test)]
 #[path = "sse_refusal_tests.rs"]
 mod refusal_tests;
+
+#[cfg(test)]
+#[path = "sse_odd_stream_tests.rs"]
+mod odd_stream_tests;

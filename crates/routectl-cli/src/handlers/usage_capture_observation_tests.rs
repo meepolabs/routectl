@@ -521,6 +521,59 @@ fn a_row_names_each_kind_of_lost_content_once_beside_its_other_extra_keys() {
 }
 
 #[test]
+fn a_row_names_odd_events_apart_from_what_was_lost_and_outside_the_number() {
+    type Pairs = &'static [(&'static str, &'static str)];
+    let odd: Pairs = &[
+        ("lane-b", "odd-a"),
+        ("lane-a", "odd-b"),
+        ("lane-b", "odd-a"),
+    ];
+    let named = json!(["lane-a/odd-b", "lane-b/odd-a"]);
+    let rows: [(&str, Pairs, Pairs, i64, Value); 3] = [
+        ("alone", odd, &[], 0, json!({"odd_events": named})),
+        (
+            "beside a loss",
+            odd,
+            &[("lane-a", "class-a")],
+            1,
+            json!({"dropped": ["lane-a/class-a"], "odd_events": named}),
+        ),
+        (
+            "none, beside a loss",
+            &[],
+            &[("lane-a", "class-a")],
+            1,
+            json!({"dropped": ["lane-a/class-a"]}),
+        ),
+    ];
+    for (name, odd, lost, count, expected) in rows {
+        // Arrange
+        let rig = rig();
+        for (lane, kind) in odd {
+            rig.slot.note_odd_event(lane, kind);
+        }
+        for (lane, class) in lost {
+            rig.slot.note_translation_drop(lane, class);
+        }
+        let db_path = rig.db_path.clone();
+
+        // Act
+        let dir = rig.persist_keeping_dir(finalize_ok);
+
+        // Assert
+        let (drops, extra) = read_drops_and_extra(&db_path);
+        let extra: Option<Value> =
+            extra.map(|text| serde_json::from_str(&text).expect("extra is JSON"));
+        assert_eq!(
+            (drops, extra),
+            (Some(count), Some(json!({"translation_kinds": expected}))),
+            "{name}"
+        );
+        drop(dir);
+    }
+}
+
+#[test]
 fn a_row_that_lost_nothing_keeps_the_extra_it_had() {
     let rows: [(&str, Finish, Option<&str>); 3] = [
         ("no other key", finalize_ok, None),

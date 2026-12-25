@@ -39,6 +39,7 @@ The first half is for operators (filtering, triage, redaction); the
   [quota readings](#quota-reading-info-lines),
   [Bedrock Converse unknown model vendor](#bedrock-converse-unknown-model-vendor-info)
 - [WARN and ERROR catalog](#warn-and-error-catalog)
+- [Responses stream events that fit no open item](#responses-stream-events-that-fit-no-open-item)
 - [Visibility moved to DEBUG](#visibility-moved-to-debug)
 
 ## Env filter and default level
@@ -1483,10 +1484,16 @@ source, never content, a tool name or a configured name. The `TRANSLATION-DROP:`
 markers in the provider sources are the inventory of the provider formats'
 classes (see [WIRE-DROP-AUDIT.md](WIRE-DROP-AUDIT.md)), and
 [Visibility moved to DEBUG](#visibility-moved-to-debug) describes many of
-them. A row that lost nothing has no `translation_kinds` key, and neither has a
+them. A row that lost nothing has no `dropped` list, and neither has a
 row written before routectl saved the kinds, whatever its number. To count
 requests by kind: `SELECT value, count(*) FROM requests, json_each(extra,
 '$.translation_kinds.dropped') GROUP BY value`.
+
+Beside `dropped`, `translation_kinds.odd_events` lists, in the same form,
+upstream events that contradicted their own stream without a loss routectl can
+show. They are not in `translation_drops`, and a row without one has no such
+list. The only one is `openai-responses/done_event_names_other_call`: see
+[Responses stream events that fit no open item](#responses-stream-events-that-fit-no-open-item).
 
 A request refused because every lane in its chain has a confirmed negative
 for a capability it needs records `error_class = capability_unsupported`
@@ -3027,6 +3034,7 @@ not ready to use.
 | WARN | `routectl_providers::gemini::request` | image, file, and document content dropped; tool def or `tool_choice` dropped; `response_format` dropped; `gemini: dropping an unrecognized reasoning effort token`; `gemini: caller schema exceeds the cleaning ceiling; refusing ...`; `gemini: could not recover tool name for functionResponse`; `gemini: payload_extras attempted to override ...` | Client content or intent was lost or the request refused: send base64 media, offer function tools, fix the client's effort or schema, fix the transcript's tool history, or remove the managed key from `payload_extras`. |
 | WARN | `routectl_providers::openai_compat::wire_lift` | `openai-compat egress: dropping unrepresentable shape`, `... tool_choice ...`, `... output format ...` | The named content never reaches the model: route to a capable provider or fix the client. |
 | WARN | `routectl_providers::openai_compat::request` | `openai-compat egress: assistant reasoning_content stripped ...`, `extras attempted to override routectl-managed key ...` | If the upstream 400s on echo-back, set `history_reasoning = "preserve"` on the model (`[models.<name>]`). Remove the managed key from `payload_extras`. |
+| WARN | `routectl_providers::openai_responses::sse` | `openai-responses: stream event does not fit the items the stream opened` (`event=late_content_never_opened`, `text_delta_without_open_item` or `done_event_names_other_call`; fields `provider`, `model`, `event_type`) | The upstream sent a stream routectl does not know. See [Responses stream events that fit no open item](#responses-stream-events-that-fit-no-open-item). |
 | WARN | `routectl_providers::openai_responses::{extras,tools}` | `response_format ...; dropping ...`, `... tool_choice ...; dropping ...`, `dropping Chat freeform tools`, `dropping a tool_choice that names a freeform tool or demands a call` | Structured output, tool choice or a freeform tool was lost (a choice that demands a call is dropped only when no tool is sent): fix the client, or route a client that needs freeform tools to a provider that speaks its own format. |
 | WARN | `routectl_providers::openai_responses::messages` | `dropping ... content part on Responses egress`, `dropping image part with unknown source kind ...`, `dropping document part with unknown source kind ...`, `dropping non-text block inside a document ...`, `dropping unsupported tool result part ...`, `tool_result content failed to serialize ...` | The named part never reaches the model: route that content to a capable provider, send images as url or base64, and send documents with a base64, text, content or url source. A serialize failure is a bug: file it. |
 
@@ -3128,6 +3136,42 @@ identified. None of them needs action on this version.
 | DEBUG | `routectl_router::router::dispatch` | `near_lossless_candidate priced (log-only, not persisted)` | A long request held repeated or superseded tool content, priced as if it had been dropped. The request was sent unchanged. |
 | WARN | `routectl_cli::server::k_rebuild` | `usage ledger read failed during K-estimator startup warm; leaving store cold` | The usage DB could not be read at startup, so the in-memory record of each session's cache reuse started empty. routectl no longer keeps that record. |
 | INFO / DEBUG | `routectl_cli::server::k_rebuild` | `warmed K-estimator session store from usage ledger` (INFO); `K-estimator warm rebuild hit the row cap; warm state may be truncated` (DEBUG) | At startup the record of each session's cache reuse was refilled from the usage DB; the DEBUG line meant only the newest 5000 rows were read. |
+
+## Responses stream events that fit no open item
+
+A Responses upstream opens each output item before it streams into it. A
+streamed reply that breaks this logs one WARN per `event` on
+`routectl_providers::openai_responses::sse`, however often it happens in that
+reply, and names the kind on the usage row once per request. The reply itself is
+not changed. Fields: `event`, `provider`, `model` (the model id sent upstream,
+the `upstream` of the `request finished` line) and `event_type` (the upstream
+event). Never text, arguments, tool names or ids.
+
+| `event` | What the stream did | On the usage row |
+|---|---|---|
+| `late_content_never_opened` | A closing event (`response.output_item.done`, or the output of `response.completed` or `response.incomplete`) shows more function calls, or more messages with text, than the stream opened. The client did not receive the extra ones. | `translation_kinds.dropped`, counted in `translation_drops` |
+| `text_delta_without_open_item` | A text delta named no open message. That delta did not reach the client. | `translation_kinds.dropped`, counted in `translation_drops` |
+| `done_event_names_other_call` | A done event carried another `call_id` than the call open at its index. The open call was still finished with that event's arguments when it had none, so nothing is known to be lost, but the arguments may belong to the other call. | `translation_kinds.odd_events`, not counted |
+
+`late_content_never_opened` says that there were more items than were opened,
+not that content was certainly lost: an upstream that repeats one item in its
+closing events under a new id (and, in done events, a new index) each time looks
+the same.
+
+No line is no proof that a reply was whole:
+
+- A reply the client did not ask to be streamed is read from the closing events
+  alone, not by this parser. It delivers late content and never logs these.
+- Items are counted, not compared, and the done events and the final output are
+  each counted on their own. A late item stays silent when, in that count,
+  another item of its type that did open is missing (or, for a message, holds
+  no text), when ids or indexes are missing or used again, and when an item
+  opened without a type.
+- Late text in a reply that also had a `text_delta_without_open_item` is recorded
+  as that one kind.
+- A late refusal is delivered. Late reasoning is lost without a record.
+- After the item cap (`output_item.added beyond cap`), text deltas that name no
+  open message are part of that record.
 
 ## Visibility moved to DEBUG
 

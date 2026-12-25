@@ -169,6 +169,27 @@ fn note_translation_drop_is_true_once_per_distinct_pair() {
 }
 
 #[test]
+fn an_odd_event_is_kept_once_per_pair_and_is_no_translation_drop() {
+    let slot = RequestObservation::new();
+
+    for (lane, kind) in [
+        ("lane-a", "kind-b"),
+        ("lane-a", "kind-a"),
+        ("lane-a", "kind-b"),
+    ] {
+        slot.note_odd_event(lane, kind);
+    }
+
+    let snap = slot.snapshot();
+    assert_eq!(
+        snap.odd_event_kinds,
+        BTreeSet::from([("lane-a", "kind-a"), ("lane-a", "kind-b")])
+    );
+    assert_eq!(snap.translation_drops, 0);
+    assert_eq!(snap.translation_drop_kinds, BTreeSet::new());
+}
+
+#[test]
 fn a_new_slot_sees_a_pair_for_the_first_time_again() {
     let earlier = RequestObservation::new();
     assert!(earlier.note_translation_drop("lane-a", "class-a"));

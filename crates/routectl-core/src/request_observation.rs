@@ -160,6 +160,10 @@ pub struct ObservationSnapshot {
     pub translation_drops: u64,
     /// The pairs [`translation_drops`](Self::translation_drops) counts.
     pub translation_drop_kinds: BTreeSet<(&'static str, &'static str)>,
+    /// Distinct `(lane, kind)` upstream events that contradicted their own
+    /// stream without a loss routectl can show. Never in
+    /// [`translation_drops`](Self::translation_drops).
+    pub odd_event_kinds: BTreeSet<(&'static str, &'static str)>,
     /// Requests routectl refused locally without contacting an upstream.
     pub local_refusals: u64,
     /// Field repairs applied to the dispatch, as last stamped.
@@ -183,6 +187,7 @@ struct State {
     field_repairs: u64,
     missing_terminals: u64,
     translation_drops: BTreeSet<(&'static str, &'static str)>,
+    odd_events: BTreeSet<(&'static str, &'static str)>,
     lanes_seen: BTreeSet<&'static str>,
     skips: SkipCounts,
     walk: WalkCounts,
@@ -237,6 +242,12 @@ impl RequestObservation {
         self.with_state(|s| s.translation_drops.insert((lane, class)))
     }
 
+    /// Note an upstream event of `kind` on `lane` that contradicted its own
+    /// stream without a loss routectl can show.
+    pub fn note_odd_event(&self, lane: &'static str, kind: &'static str) {
+        self.with_state(|s| s.odd_events.insert((lane, kind)));
+    }
+
     /// Note that `lane` processed this request. Returns `true` only the first
     /// time this request reaches the lane.
     pub fn note_lane_seen(&self, lane: &'static str) -> bool {
@@ -270,6 +281,7 @@ impl RequestObservation {
             wire_losses: s.wire_losses,
             translation_drops: u64::try_from(s.translation_drops.len()).unwrap_or(u64::MAX),
             translation_drop_kinds: s.translation_drops.clone(),
+            odd_event_kinds: s.odd_events.clone(),
             local_refusals: s.local_refusals,
             field_repairs: s.field_repairs,
             missing_terminals: s.missing_terminals,
