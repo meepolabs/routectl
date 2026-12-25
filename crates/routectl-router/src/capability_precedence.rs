@@ -43,7 +43,7 @@ use routectl_core::wire_check::EgressKind;
 use crate::config::{CapabilityConfig, Config, ProviderEntry};
 use crate::learned_capability::{BetaLaneReading, LearnedRegistryEntry, negative_is_advisory};
 use crate::override_registry::OverrideVerdict;
-use crate::router::FieldAnswer;
+use crate::router::{FieldAnswer, RequestEdit};
 
 mod display;
 
@@ -107,6 +107,44 @@ pub enum Routing {
     Tail,
     /// The target is dropped from the chain.
     Drop,
+}
+
+/// What an acting learned refusal normally does to a request that carries what
+/// was refused, where the router confirms that dispatch does it. Display mode
+/// only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalEffect {
+    /// The refused setting is edited before sending; the target keeps its place.
+    Edited(RequestEdit),
+    /// The target is tried after the others in its chain.
+    MayMove,
+}
+
+impl RefusalEffect {
+    /// The stable token the status surface renders.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Edited(RequestEdit::Removed) => "removed",
+            Self::Edited(RequestEdit::Changed) => "changed",
+            Self::MayMove => "may_move",
+        }
+    }
+
+    /// The effect of the decided axes, confirmed by the router's `answer`.
+    const fn confirmed(wire: Wire, routing: Routing, answer: Option<FieldAnswer>) -> Option<Self> {
+        match (routing, wire, answer) {
+            (Routing::Keep, Wire::Adjust, Some(FieldAnswer::Adjust(Some(edit)))) => {
+                Some(Self::Edited(edit))
+            }
+            (Routing::Keep, Wire::Strip | Wire::Withhold, Some(FieldAnswer::AsResolved)) => {
+                Some(Self::Edited(RequestEdit::Removed))
+            }
+            (Routing::Tail, _, Some(FieldAnswer::MoveTarget | FieldAnswer::AsResolved)) => {
+                Some(Self::MayMove)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A precedence tier. Tiers order strongest first, by their position in the
@@ -414,6 +452,7 @@ pub struct Resolution {
     learned: Option<LearnedInput>,
     pinned: bool,
     shown: Option<Shown>,
+    refusal_effect: Option<RefusalEffect>,
 }
 
 impl Resolution {
@@ -433,6 +472,7 @@ impl Resolution {
             learned: None,
             pinned,
             shown: None,
+            refusal_effect: None,
         }
     }
 
@@ -468,6 +508,13 @@ impl Resolution {
     /// The learned input that decided the cell, when the learned tier won.
     pub const fn learned(&self) -> Option<LearnedInput> {
         self.learned
+    }
+
+    /// What the learned refusal that decided the cell does to a request, or
+    /// `None` when none did or dispatch does not do what the cell resolves to.
+    /// Filled by the display mode only.
+    pub const fn refusal_effect(&self) -> Option<RefusalEffect> {
+        self.refusal_effect
     }
 
     /// Whether an operator wire floor pins the capability on the target.
@@ -708,13 +755,16 @@ const fn learned_opinion(
             ..
         } if cell.ctx.droppable && !cell.pinned => (Wire::Strip, Routing::Keep, false),
         LearnedInput::Acting { .. } => match field_answer {
-            Some(FieldAnswer::Adjust) => (Wire::Adjust, Routing::Keep, false),
+            Some(FieldAnswer::Adjust(_)) => (Wire::Adjust, Routing::Keep, false),
             Some(FieldAnswer::SendAsAsked) => (Wire::Send, Routing::Keep, false),
-            Some(FieldAnswer::MoveTarget) | None => (Wire::Send, Routing::Tail, false),
+            Some(FieldAnswer::MoveTarget | FieldAnswer::AsResolved) | None => {
+                (Wire::Send, Routing::Tail, false)
+            }
         },
     };
     let mut decided = Resolution::new(wire, routing, Layer::Learned, Some(supported), cell.pinned);
     decided.learned = Some(input);
+    decided.refusal_effect = RefusalEffect::confirmed(wire, routing, field_answer);
     Some(decided)
 }
 
@@ -748,6 +798,7 @@ const fn no_opinion(pinned: bool) -> Resolution {
         learned: None,
         pinned,
         shown: None,
+        refusal_effect: None,
     }
 }
 

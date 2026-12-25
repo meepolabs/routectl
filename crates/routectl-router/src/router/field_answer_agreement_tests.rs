@@ -3,8 +3,12 @@
 // An `include!`d FRAGMENT of `field_preflight_order_tests.rs`, inside its
 // `order` module, sharing the pair of targets and the per-row requests.
 
-use crate::capability_precedence::{CellContext, DisplayInputs, LearnedInput, resolve_display};
+use crate::capability_precedence::RefusalEffect;
 use crate::router::LearnedFieldAnswers;
+
+/// What a status surface says about a refusal: its action token, and what the
+/// refusal does to a request before it is sent, when the router confirms that.
+type Said = (&'static str, Option<&'static str>);
 
 /// What became of the field on one request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,59 +21,70 @@ enum Seen {
     AsAsked,
 }
 
-/// The action the display mode resolves for `path` on the first target's lane
-/// under `nickname`, with the learned layer read as the status surfaces read it.
-fn shown_action(pair: &Pair, nickname: &str, path: &str) -> &'static str {
+/// What the display mode says for `path` on the first target's lane under
+/// `nickname`, with the learned layer read as the status surfaces read it.
+fn shown_for(pair: &Pair, nickname: &str, path: &str) -> Said {
     let entries = pair.router.learned_capability_snapshot();
     let now = std::time::Instant::now();
     let answers = pair.router.learned_field_answers(&entries, now);
-    action_with(pair, nickname, path, &answers)
+    said_with(pair, nickname, path, &answers)
 }
 
-fn action_with(
-    pair: &Pair,
-    nickname: &str,
-    path: &str,
-    answers: &LearnedFieldAnswers,
-) -> &'static str {
-    let capability = key(path);
-    let lane = crate::state_key::StateKey::parse(pair.lane).expect("a lane");
-    let entry = pair
+fn said_with(pair: &Pair, nickname: &str, path: &str, answers: &LearnedFieldAnswers) -> Said {
+    let shown = pair
         .router
-        .learned_capability_snapshot()
-        .into_iter()
-        .find(|entry| entry.state_key == pair.lane && entry.feature_key == capability)
-        .expect("the refusal is resident");
-    resolve_display(DisplayInputs {
-        pinned: false,
-        override_verdict: pair.router.override_registry().resolve(
-            lane.provider_entry(),
-            nickname,
-            &capability,
-            pair.router.provider_kind_for_state_key(pair.lane),
-        ),
-        learned: LearnedInput::from_entry(&entry, std::time::Instant::now()),
-        field_answer: answers.get(pair.lane, &capability),
-        seed: None,
-        ctx: CellContext::for_lane(
-            &pair.router.config,
-            lane.provider_entry(),
-            lane.upstream(),
-            &capability,
-        ),
-    })
-    .as_str()
+        .displayed_refusal_for_tests(pair.lane, nickname, &key(path), answers);
+    (
+        shown.as_str(),
+        shown.refusal_effect().map(RefusalEffect::as_str),
+    )
+}
+
+/// Whether `body` carries what is refused at `path`: a table row's field or
+/// the client member.
+fn carries_at(path: &str, body: &serde_json::Value) -> bool {
+    if path == MEMBER {
+        carries_member(body)
+    } else {
+        carries(path, body)
+    }
+}
+
+/// Where a body states what the refusal at `path` names, whatever its value.
+fn pointer_of(path: &str) -> String {
+    match path {
+        MEMBER => "/messages/1/content/0/caller".into(),
+        "thinking.enabled.display" => "/thinking/display".into(),
+        path if path.starts_with("thinking.type.") => "/thinking/type".into(),
+        path if path.starts_with("output_config.effort.") => "/output_config/effort".into(),
+        field => format!("/{field}"),
+    }
+}
+
+/// The effect a request shows by the first body any target was sent.
+fn effect_seen(
+    path: &str,
+    a: &[serde_json::Value],
+    b: &[serde_json::Value],
+) -> Option<&'static str> {
+    match a.first() {
+        None => Some("may_move").filter(|_| !b.is_empty()),
+        Some(first) if carries_at(path, first) => None,
+        Some(first) if first.pointer(&pointer_of(path)).is_some() => Some("changed"),
+        Some(_) => Some("removed"),
+    }
 }
 
 /// Send one request and read off the bodies what became of the field.
-async fn seen(pair: &Pair, req: ChatRequest, carries: impl Fn(&serde_json::Value) -> bool) -> Seen {
+async fn seen(pair: &Pair, req: ChatRequest, path: &str) -> (Seen, Option<&'static str>) {
     let (a, b) = pair.bodies_of(Surface::Whole, req).await;
-    match (a.last(), b.last()) {
-        (Some(last), None) if carries(last) => Seen::AsAsked,
+    let did = match (a.last(), b.last()) {
+        (Some(last), None) if carries_at(path, last) => Seen::AsAsked,
         (Some(_), None) => Seen::Adjusted,
         (None, Some(_)) => Seen::Moved,
         other => panic!("one target serves the request: {other:?}"),
-    }
+    };
+    (did, effect_seen(path, &a, &b))
 }
 
 /// The action that is true for a refusal in force when dispatch did `seen`.
@@ -83,11 +98,15 @@ const fn action_of(seen: Seen) -> &'static str {
 
 /// Every table row that can order a chain, on its direct entry and on a Mantle
 /// one: the shown action is the one dispatch takes, confirmed or not, and what
-/// a start on this ledger would do is what the confirmed router does.
+/// a start on this ledger would do is what the confirmed router does. The shown
+/// effect is the one the sent body has: removed for a row that drops its
+/// field, changed for every other.
 ///
 /// Mutation checks: answer `Adjust` whatever `blocked_reason` says -> red on
 /// every unconfirmed row; answer `MoveTarget` always -> red on every confirmed
-/// one; read zero confirmations in `LearnedFieldAnswers::at_start` -> red.
+/// one; read zero confirmations in `LearnedFieldAnswers::at_start` -> red;
+/// map `PreflightEdit::Rewrite` or `PreflightEdit::Ceiling` to `Removed`, or
+/// `PreflightEdit::Drop` to `Changed`, in `RequestEdit::of` -> red.
 #[tokio::test]
 async fn the_shown_action_is_what_dispatch_does_for_every_table_row() {
     for (entry, row, first) in ordering_rows() {
@@ -98,16 +117,27 @@ async fn the_shown_action_is_what_dispatch_does_for_every_table_row() {
             pair.refuse(row.path, repair_value(row), confirmations);
 
             // Act: the display first, so the request cannot change what it reads.
-            let shown = shown_action(&pair, "m0", row.path);
+            let shown = shown_for(&pair, "m0", row.path);
             let entries = pair.router.learned_capability_snapshot();
             let at_start = LearnedFieldAnswers::at_start(&pair.router.config, &entries);
-            let at_start = action_with(&pair, "m0", row.path, &at_start);
-            let did = seen(&pair, req_carrying(row), |body| carries(row.path, body)).await;
+            let at_start = said_with(&pair, "m0", row.path, &at_start);
+            let (did, effect) = seen(&pair, req_carrying(row), row.path).await;
+            let repair = match row.transform {
+                FieldTransform::Drop => "removed",
+                _ => "changed",
+            };
 
             // Assert
             assert_eq!(did, expected, "{name}");
-            assert_eq!(shown, action_of(did), "{name}");
-            assert_eq!(at_start, "adjust", "{name}: a start confirms the refusal");
+            assert_eq!(shown, (action_of(did), effect), "{name}");
+            assert_eq!(
+                at_start,
+                ("adjust", Some(repair)),
+                "{name}: a start confirms the refusal"
+            );
+            if confirmations == 1 {
+                assert_eq!(effect, Some(repair), "{name}: the sent body");
+            }
         }
     }
 }
@@ -214,11 +244,12 @@ async fn the_shown_action_is_what_dispatch_does_behind_every_gate() {
             Some(routectl_core::schema::ForwardedBearer::new("t".into()));
 
         // Act
-        let word = shown_action(&pair, "m0", path);
-        let happened = seen(&pair, req, |body| carries(path, body)).await;
+        let (word, effect) = shown_for(&pair, "m0", path);
+        let (happened, sent) = seen(&pair, req, path).await;
 
         // Assert
         assert_eq!((happened, word), (did, shown), "{name}");
+        assert_eq!(effect, sent, "{name}: the effect on what is sent first");
     }
 }
 
@@ -236,9 +267,9 @@ fn an_override_for_one_nickname_leaves_the_others_shown_action() {
     );
     pair.refuse("temperature", None, 1);
 
-    let shown = ["m0", "other"].map(|nickname| shown_action(&pair, nickname, "temperature"));
+    let shown = ["m0", "other"].map(|nickname| shown_for(&pair, nickname, "temperature"));
 
-    assert_eq!(shown, ["allow", "adjust"]);
+    assert_eq!(shown, [("allow", None), ("adjust", Some("removed"))]);
 }
 
 fn one_call_req() -> ChatRequest {
@@ -274,9 +305,12 @@ fn refuse_member(body: &serde_json::Value, _: usize) -> Option<Error> {
 /// and on a target on this machine. It does not hold where nothing is repaired:
 /// an entry that now sends the client's own credential, and a stored key this
 /// build knows no repair for. There the field goes out as asked: `none`.
+/// `removed` is said only of the confirmed refusal, the one whose field is gone
+/// from the first body sent.
 ///
-/// Mutation check: answer `Adjust` for every key outside the table -> red on
-/// both forwarded rows and on the unknown key.
+/// Mutation checks: answer `Adjust` for every key outside the table -> red on
+/// both forwarded rows and on the unknown key; name the edit whatever
+/// `blocked_reason` says -> red on the unconfirmed, not durable and local rows.
 #[tokio::test]
 async fn a_key_that_never_orders_a_chain_shows_adjust_only_where_it_is_repaired() {
     type Arrange = fn(&mut Pair);
@@ -351,21 +385,27 @@ async fn a_key_that_never_orders_a_chain_shows_adjust_only_where_it_is_repaired(
             let mut pair = Pair::with_first(egress, respond, &entry);
             pair.refuse(path, None, confirmations);
             arrange(&mut pair);
-            let (mut req, carries): (ChatRequest, fn(&serde_json::Value) -> bool) =
-                if path == ONE_CALL {
-                    (one_call_req(), |body| body.get(ONE_CALL).is_some())
-                } else {
-                    (member_req(), carries_member)
-                };
+            let mut req = if path == ONE_CALL {
+                one_call_req()
+            } else {
+                member_req()
+            };
             req.routectl_internal.forwarded_bearer =
                 Some(routectl_core::schema::ForwardedBearer::new("t".into()));
 
             // Act
-            let word = shown_action(&pair, "m0", path);
-            let happened = seen(&pair, req, carries).await;
+            let (word, effect) = shown_for(&pair, "m0", path);
+            let (happened, sent) = seen(&pair, req, path).await;
 
             // Assert
             assert_eq!((happened, word), (did, shown), "{path}: {name}");
+            assert_eq!(effect, sent, "{path}: {name}: the first body sent");
+            let is_confirmed = name == "confirmed";
+            assert_eq!(
+                effect,
+                is_confirmed.then_some("removed"),
+                "{path}: {name}: the shown effect"
+            );
         }
     }
 
@@ -373,10 +413,11 @@ async fn a_key_that_never_orders_a_chain_shows_adjust_only_where_it_is_repaired(
     // build models, so no row and no member repair names it.
     let pair = Pair::new(Egress::Anthropic, accept);
     pair.refuse("stop_sequences", None, 1);
-    let word = shown_action(&pair, "m0", "stop_sequences");
-    let happened = seen(&pair, anthropic_req(1024, true), |body| {
-        body.get("stop_sequences").is_some()
-    })
-    .await;
-    assert_eq!((happened, word), (Seen::AsAsked, "none"), "an unknown key");
+    let shown = shown_for(&pair, "m0", "stop_sequences");
+    let happened = seen(&pair, anthropic_req(1024, true), "stop_sequences").await;
+    assert_eq!(
+        (happened, shown),
+        ((Seen::AsAsked, None), ("none", None)),
+        "an unknown key"
+    );
 }

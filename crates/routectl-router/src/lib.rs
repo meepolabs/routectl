@@ -93,8 +93,8 @@ pub use capability_owner::address_digests;
 pub use capability_precedence::{
     ACTION_ADJUST, ACTION_ALLOW, ACTION_DROP, ACTION_MIXED, ACTION_NONE, ACTION_REPROBE,
     ACTION_ROUTE_AWAY, ACTION_STRIP, ACTION_WITHHOLD, CellContext, DisplayInputs, Layer,
-    LearnedInput, OpenCell, Resolution, Routing, SeedCell, Stage, Wire, operator_pins_capability,
-    resolve_display, resolve_open, resolve_operator,
+    LearnedInput, OpenCell, RefusalEffect, Resolution, Routing, SeedCell, Stage, Wire,
+    operator_pins_capability, resolve_display, resolve_open, resolve_operator,
 };
 pub use capability_rebuild::{
     CapabilityEventRow, CapabilityLedgerReader, CapabilityRebuildSummary, FROZEN_CATALOG_VERSION,
@@ -177,7 +177,7 @@ pub use router::{
     LaneBudgetExhaustions, LaneLossyRepairs, LearnedFieldAnswers, LearnedFills,
     LearnedLaneProjection, LiveSampleSink, OpeningLane, PLACEMENT_RULE, PlacementBirths,
     PlacementEvent, PlacementMoves, PlacementRecord, PlacementStatus, PolledUsageRejection,
-    PoolEligibility, PoolPlacement, PreflightBlockedReason, ProbeClearAcknowledgement,
+    PoolEligibility, PoolPlacement, PreflightBlockedReason, ProbeClearAcknowledgement, RequestEdit,
     ResolvedLearnedLane, ResponseCheck, Router, RouterOptions, SeatPlacement, StreamEvidence,
     acting_field_verdicts, class_debits, learned_ceiling_is_usable,
 };

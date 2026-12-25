@@ -86,6 +86,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **Doctor and the Models tab say when a refused setting is adjusted.** For a setting that routectl removes or changes
   while the model keeps its place, the action is now `adjust`; `route_away` stays where the request still moves to
   another model. An output limit that will be applied reads "Higher limits are normally lowered to 8,192".
+  On the Models tab a line under a "Refused" row says what happens to a request: "Normally removed before sending",
+  "Normally changed before sending" or "May use fallback when requested". It shows only where routectl can tell, and
+  `/status/models` carries it as the new cell field `refusal_effect`.
   `routectl doctor` without a running daemon says what a start would do. Schema versions: doctor 34, health 10,
   models 2.
 - **A rate limit that a fallback handled is one INFO line in the log.** When a provider answers 429 and a later

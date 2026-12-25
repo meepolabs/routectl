@@ -51,7 +51,9 @@ has not verified the failure that matters most.
   line or under its count, each lane's capabilities one aligned row each,
   named by their plain label, a learned output limit as its grouped token
   count or `Unusable limit` with its one note only when the cell reports
-  `adjust` or `route_away`, every learned row's one `Stored, not in use` note in place of
+  `adjust` or `route_away`, a learned `Refused` row's one note saying what
+  happens to a request, and none where the panel serves no known
+  `refusal_effect`, every learned row's one `Stored, not in use` note in place of
   any other while learning is off and none on a row another tier decides,
   a learned row without force over a seed-withheld flag reading `Withheld
   by default` with one note naming the learned evidence, a plain label set
@@ -450,8 +452,9 @@ banner, no retry signal -- silently mislabeled data.
   ignored`. Each is followed by its own row with an empty name cell and
   `Does not affect routing` in the value column (visible text, not only a
   tooltip), and neither is marked as a capability the lane cannot use. An
-  explicit or probe-confirmed refusal reads `Refused`, marked, with no note
-  row; a confirmed positive reads `Verified`. An override on a capability
+  explicit or probe-confirmed refusal reads `Refused`, marked, with one note
+  row saying what happens to a request (its own item below); a confirmed
+  positive reads `Verified`. An override on a capability
   that also has a learned suspicion reads `Supported by config` or
   `Unsupported by config` with no note row. Check at 720 and 1440 px that
   each word and note sits on its own row and nothing scrolls sideways.
@@ -472,11 +475,24 @@ banner, no retry signal -- silently mislabeled data.
   limit` with no note under it, since a note follows only an `adjust` or a
   `route_away` cell. A ceiling seen once on an inferred signal reads `Suspected (1
   observation)` with `Does not affect routing`, never a limit. A learned
-  temperature drop reads `Temperature` beside `Refused`, with no note and
-  `adjust` in its tooltip; a refused web search keeps `route_away`. A
+  temperature drop reads `Temperature` beside `Refused`, with `adjust` in its
+  tooltip and the note below; a refused web search keeps `route_away`. A
   limit row never carries two notes. Check at 720 and 1440 px, light and
   dark, and at 1440 px with 200% text: each fact on its own row and nothing
   scrolls sideways.
+- A learned `Refused` row says what happens to a request, as visible text in
+  the note row under it. Seed on a chat lane a temperature refusal and an
+  advisor refusal: each reads `Normally removed before sending`. Seed
+  `field:output_config.effort.xhigh` with `shape:high` on an Anthropic lane:
+  `Normally changed before sending`. Seed a web search refusal: `May use
+  fallback when requested`. Seed a beta flag on an API-key Anthropic lane:
+  `Normally removed before sending`; the same flag on an entry with
+  `credential = "forwarded"`, and `reasoning_replay:codex` on any lane, read
+  `Refused` with no note. Let the temperature refusal lapse: its note goes
+  (`reprobe` in the tooltip). Tab through the page: focus passes from the
+  list item past these rows, none of them takes it, and the notes are
+  readable without hovering. Check at 720, 1024 and 1440 px, light and dark,
+  and at 1440 px with 200% text.
 - Learning off. Keep the learned rows above (a suspicion seen once, an
   advisory one, a refusal, a verified row, a usable and an unusable output
   limit) and an override on one of their capabilities, then set
@@ -486,8 +502,8 @@ banner, no retry signal -- silently mislabeled data.
   limit.` On Models each learned row keeps its value (`Suspected (1
   observation)`, `Possibly ignored`, `Refused`, `Verified`, `8,192 tokens`,
   `Unusable limit`) and has exactly one note row under it, `Stored, not in
-  use`; no `Does not affect routing`, `May use fallback` or `Higher limits`
-  text shows anywhere on the pane. The one exception is a learned row on a flag the
+  use`; no `Does not affect routing`, `May use fallback`, `Normally removed`,
+  `Normally changed` or `Higher limits` text shows anywhere on the pane. The one exception is a learned row on a flag the
   shipped seed withholds, below. The overridden row, a Bedrock lane's
   `Withheld by default` rows and a capability whose nicknames disagree get
   no note. With the model picked and its list item focused, turn learning
@@ -497,14 +513,15 @@ banner, no retry signal -- silently mislabeled data.
   count is the same as with learning on. Check at 720 and 1440 px.
 - On a Bedrock entry, a beta flag the shipped seed withholds reads
   `Withheld by default`, never `Refused`; once that lane has learned an
-  actual refusal of the same flag it reads `Refused` (learning on).
+  actual refusal of the same flag it reads `Refused` with `Normally removed
+  before sending` (learning on).
 - A learned row whose evidence has no force over a flag the shipped seed
   withholds still shows the default withhold as its value. On a Bedrock
   lane, seed a suspicion seen once and a live F3 suspicion seen twice of two
   seeded flags, and an explicit refusal of the third. With learning on, each
   suspicion reads `Withheld by default`, marked like the seed-only lane's
   row, with one note `Learned suspicion does not affect routing`; the
-  refusal reads `Refused`, marked, no note. Set `[capability] enabled =
+  refusal reads `Refused`, marked, with `Normally removed before sending`. Set `[capability] enabled =
   false` and reload: both suspicions read `Withheld by default` with
   `Learned suspicion not in use`, and the refusal reads `Withheld by
   default` with `Learned refusal not in use`. The tooltip of each of these

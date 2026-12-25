@@ -70,7 +70,7 @@ fn is_refusal_of(err: &Error, model: &str) -> bool {
 /// that login's own. `None` when the entry sends any other credential or
 /// names another source for the account id, since the refusal then says
 /// nothing about one known login.
-fn own_codex_login(entry: &ProviderEntry) -> Option<SecretRef> {
+pub(super) fn own_codex_login(entry: &ProviderEntry) -> Option<SecretRef> {
     if !entry.is_chatgpt_oauth_responses() {
         return None;
     }

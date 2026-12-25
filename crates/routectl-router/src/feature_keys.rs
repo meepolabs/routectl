@@ -38,11 +38,16 @@
 
 pub use routectl_core::capability::FORCED_TOOL_CHOICE;
 use routectl_core::capability::STRUCTURED_OUTPUT as STRUCTURED_OUTPUT_KEY;
-use routectl_core::capability::{COMPUTER_USE, MODEL_ACCESS};
+use routectl_core::capability::{
+    COMPUTER_USE, MODEL_ACCESS, PROMPT_CACHING, REASONING_REPLAY, THINKING,
+};
 use routectl_core::tool_def::{demands_some_call, freeform_tool_name, is_chat_freeform_tool};
 use routectl_core::{ChatRequest, ContentPart, Message, MessageContent, Role, ToolDef};
 use routectl_providers::anthropic_api::is_hosted_search_type;
 use serde_json::Value;
+
+use crate::capability_matcher::PREFILL;
+use crate::capability_strip::CONTEXT_MANAGEMENT;
 
 /// Derive feature keys from the request's `tools` array and
 /// `provider_extras`. Tool-type keys come from `ToolDef::Other(v)
@@ -105,6 +110,34 @@ pub fn derive_feature_keys(
         keys.push(STRUCTURED_OUTPUT_KEY.to_string());
     }
     keys
+}
+
+/// Capabilities no request yields as a feature key by using them: each is read
+/// off a response or a rejection, or handled outside the chain filter. A client
+/// tool type of the same name says nothing about them.
+const NOT_REQUEST_KEYS: [&str; 5] = [
+    THINKING,
+    PROMPT_CACHING,
+    REASONING_REPLAY,
+    PREFILL,
+    CONTEXT_MANAGEMENT,
+];
+
+/// Whether a request that uses the capability `key` names can yield `key` as a
+/// feature key, so the chain filter reads a learned refusal of it. `key` is a
+/// catalog, tool or history key; the field and beta namespaces and
+/// [`MODEL_ACCESS`] have their own readers and answer `false`.
+///
+/// The namespace of a qualified key (`reasoning_replay:<scheme>`) decides for
+/// it. A key in a form [`derive_feature_keys`] never stores (a dated tool type)
+/// is one no request looks up.
+pub fn request_can_yield(key: &str) -> bool {
+    let namespace = key.split_once(':').map_or(key, |(namespace, _)| namespace);
+    if NOT_REQUEST_KEYS.contains(&namespace) {
+        return false;
+    }
+    let tool = ToolDef::Other(serde_json::json!({ "type": key }));
+    derive_feature_keys(&[tool], None, None) == [key]
 }
 
 /// Capability key for `tool_addition` / `tool_removal` blocks carried in a

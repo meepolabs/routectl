@@ -17,6 +17,7 @@ use std::time::Instant;
 use axum::Json;
 use axum::extract::State;
 use routectl_core::EligibilityReason;
+use routectl_router::RefusalEffect;
 use routectl_router::router::RouteTargetStatus;
 use routectl_router::runtime_state::{CircuitPhase, ProviderGateStatus};
 use routectl_router::wire_check_state::{LaneTransitRow, TransitLane, WireTransitSnapshot};
@@ -146,6 +147,14 @@ struct CapabilityCell {
     evidence: Option<&'static str>,
     /// The routing action dispatch takes on the cell, or `mixed`.
     action: &'static str,
+    /// What the learned refusal that decides the cell normally does to a
+    /// request that carries the capability, where the router confirms it:
+    /// `removed` or `changed` before sending with the lane keeping its place,
+    /// or `may_move` when the lane is tried after the others in its chain.
+    /// `None` when no learned refusal acts, when the request is sent as asked
+    /// or repaired only after a rejection, when dispatch does not carry the
+    /// `action` out on this lane, and when the nicknames differ.
+    refusal_effect: Option<&'static str>,
     /// The output ceiling the resident learned entry names, in tokens;
     /// `None` when its verdict writes no ceiling or no entry backs the cell.
     ceiling: Option<u32>,
@@ -424,6 +433,7 @@ fn capability_cell(cell: &ResolvedCell) -> CapabilityCell {
         layer: cell.layer,
         evidence: cell.shown.and_then(|s| s.evidence),
         action: cell.action,
+        refusal_effect: cell.refusal_effect.map(RefusalEffect::as_str),
         ceiling: ceiling.map(|c| c.tokens),
         ceiling_usable: ceiling.map(|c| c.usable),
     }

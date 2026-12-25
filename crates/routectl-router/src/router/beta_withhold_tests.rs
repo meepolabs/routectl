@@ -401,6 +401,42 @@ fn a_forwarded_target_withholds_nothing() {
     );
 }
 
+/// The same learned refusal on an own-credential entry and on a forwarded one:
+/// the shown effect says `removed` only where the flag is withheld.
+///
+/// Mutation check: drop the forwarded test from `resolution_holds` -> red on
+/// the forwarded entry.
+#[test]
+fn a_learned_refusal_shows_removed_only_where_the_flag_is_withheld() {
+    for (entry, effect) in [("bed", Some("removed")), ("fw", None)] {
+        // Arrange
+        let router = router(&capability(true));
+        let target = target_on(&router, entry);
+        router.learned_capabilities.observe(
+            crate::learned_capability::LearnKey {
+                state_key: &lane_of(&target),
+                feature_key_raw: &key("fx-unknown"),
+                provider_kind: target.provider_kind.expect("a configured entry"),
+            },
+            crate::learned_capability::NegativeEvidence {
+                tier: SignalTier::SelfIdentifying,
+                phase: FailurePhase::F1,
+                source: EvidenceSource::Live,
+                evidence_class: None,
+            },
+            Instant::now(),
+        );
+
+        // Act
+        let shown = router.shown_refusal_for_tests(&lane_of(&target), &key("fx-unknown"));
+        let out = withheld(&router, &target, &["fx-unknown"]);
+
+        // Assert
+        assert_eq!(shown, ("withhold", effect), "{entry}");
+        assert_eq!(!out.is_empty(), effect.is_some(), "{entry}: {out:?}");
+    }
+}
+
 /// The `bed` router with one installed model `m` whose provider records.
 fn dispatch_router(seed_fixture: bool) -> (Router, Arc<RecordingProvider>) {
     let mut router = if seed_fixture {

@@ -14,6 +14,7 @@ mod validate_region;
 mod validate_state_keys;
 mod warnings;
 
+pub use beta_floor_warnings::egress_ships_withheld_flag;
 #[cfg(test)]
 pub use build::apply_model_knobs;
 pub use build::ipv4_compatible_embedded;

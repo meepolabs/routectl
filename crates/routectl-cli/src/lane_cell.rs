@@ -22,8 +22,8 @@ use routectl_core::capability::Verdict;
 use routectl_router::{
     ACTION_MIXED, BetaSeedScope, CellContext, Config, DisplayInputs, FieldAnswer, Layer,
     LearnedFieldAnswers, LearnedInput, LearnedLaneProjection, LearnedRegistryEntry, ModelEntry,
-    OverrideRegistry, ProviderEntry, RECHECK_BACKSTOP, Resolution, SeedCell, SeedClearMarker,
-    StateKey, VerdictValue, beta_seed_state_for_key, learned_ceiling_is_usable,
+    OverrideRegistry, ProviderEntry, RECHECK_BACKSTOP, RefusalEffect, Resolution, SeedCell,
+    SeedClearMarker, StateKey, VerdictValue, beta_seed_state_for_key, learned_ceiling_is_usable,
     operator_pins_capability, resolve_display,
 };
 
@@ -118,7 +118,7 @@ fn provider_kind_for(config: &Config, provider: &str) -> &'static str {
 
 /// The learned registry snapshot a cell reads: the entries, the pinned
 /// monotonic and epoch-ms clock anchors they were read against (`None` when
-/// nothing is resident), what the resident field refusals do to later requests,
+/// nothing is resident), what the resident refusals do to later requests,
 /// and the seed-clear markers the registry holds.
 #[derive(Clone, Copy)]
 pub struct LearnedSnapshot<'a> {
@@ -202,6 +202,13 @@ impl LaneCell<'_> {
             .map(Layer::as_str)
     }
 
+    /// What the learned refusal behind the cell does to a request; `None` when
+    /// none acts, when the router confirms no effect, or when the nicknames
+    /// disagree.
+    pub fn refusal_effect(&self) -> Option<RefusalEffect> {
+        self.agreed(Resolution::refusal_effect).flatten()
+    }
+
     /// Whether every nickname agrees on the shown signal and the action. The
     /// overridden tier alone does not split a cell: it explains the winner,
     /// and [`Self::overrode_layer`] is simply absent when it differs.
@@ -265,6 +272,9 @@ pub struct ResolvedCell {
     pub shown: Option<Shown>,
     /// The action every nickname resolves, or `mixed` when any two differ.
     pub action: &'static str,
+    /// What the learned refusal behind the cell does to a request; see
+    /// [`LaneCell::refusal_effect`].
+    pub refusal_effect: Option<RefusalEffect>,
     pub layer: Option<&'static str>,
     pub entry: Option<LearnedRegistryEntry>,
 }
@@ -295,6 +305,7 @@ pub fn resolve_lanes(
                         capability: capability.clone(),
                         shown: cell.shown(),
                         action: cell.action().unwrap_or(ACTION_MIXED),
+                        refusal_effect: cell.refusal_effect(),
                         layer: cell.layer(),
                         entry: cell.entry.cloned(),
                     }

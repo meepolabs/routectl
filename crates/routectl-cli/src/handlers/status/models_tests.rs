@@ -817,6 +817,177 @@ fn capability_cells_carry_the_ceiling_and_whether_routing_acts_on_it() {
     assert_eq!(got, want);
 }
 
+/// Each capability cell says what the learned refusal behind it does to a
+/// request, and carries a null where the router confirms nothing: a refusal
+/// no request looks up, one due for a re-test, a suspicion, a cell no learned
+/// entry backs, any cell while learning is off, and a cell whose nicknames
+/// differ.
+///
+/// Mutation checks: fill `refusal_effect` with `None` in `capability_cell` ->
+/// red on the rows with an effect; take the first nickname's effect in
+/// `LaneCell::refusal_effect` -> red on the nicknames that differ.
+#[test]
+fn capability_cells_say_what_a_refusal_does_and_null_where_nothing_is_confirmed() {
+    // Arrange
+    let now = Instant::now();
+    let field = super::super::health::fixture::field_key;
+    let flag =
+        routectl_router::beta_capability_key("some-flag-2026-01-01").expect("a well-formed flag");
+    let glm = "compat#glm-5";
+    let sonnet = "anthropic#claude-sonnet-4-5";
+    let entry = |lane: &str, key: &str, value| LearnedRegistryEntry {
+        value,
+        ..learned_entry(
+            lane,
+            key.to_string(),
+            Verdict::LearnedBroken(FailurePhase::F1),
+            now,
+        )
+    };
+    let limit = Some(routectl_router::VerdictValue::Ceiling(8_192));
+    let entries = vec![
+        entry(glm, &field("temperature"), None),
+        entry(sonnet, &field("max_tokens"), limit),
+        entry(glm, &field("max_tokens"), None),
+        entry(glm, "web_search", None),
+        entry(glm, "tool_changes", None),
+        entry(sonnet, &flag, None),
+        entry(glm, "reasoning_replay:codex", None),
+        LearnedRegistryEntry {
+            expires_at: now.checked_sub(Duration::from_secs(1)).expect("a lapse"),
+            ..entry(glm, &field("top_p"), None)
+        },
+        LearnedRegistryEntry {
+            signal_tier: SignalTier::Inferred,
+            observations: 1,
+            ..entry(glm, "forced_tool_choice", None)
+        },
+    ];
+    let wire = |config: &Config, lane: &str, key: &str| -> Value {
+        let panel = models_panel(ModelInputs {
+            now_ms: FIXTURE_NOW_MS,
+            targets: fixture_targets(),
+            credentials: BTreeMap::new(),
+            lanes: resolved_lanes(config, &entries, now),
+            transit: WireCheckState::default().transit_snapshot(),
+            learning_enabled: config.capability.enabled,
+        });
+        let json = serde_json::to_value(&panel).expect("panel serializes");
+        let cell = json["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|r| r["lane"] == lane)
+            .unwrap_or_else(|| panic!("no row {lane}"))["capabilities"]
+            .as_array()
+            .expect("capabilities")
+            .iter()
+            .find(|c| c["capability"] == key)
+            .unwrap_or_else(|| panic!("{lane} {key} cell"))
+            .clone();
+        serde_json::json!([cell["action"], present(&cell, "refusal_effect")])
+    };
+    let on = fixture_config();
+    let mut off = fixture_config();
+    off.capability.enabled = false;
+    let mut split = fixture_config();
+    split
+        .models
+        .insert("glm-two".into(), split.models["glm"].clone());
+    split.capability.overrides.insert(
+        "compat:glm-two".into(),
+        toml::from_str("force_supported = [\"web_search\"]").expect("an override entry"),
+    );
+    let temperature = field("temperature");
+    let max_tokens = field("max_tokens");
+    let top_p = field("top_p");
+    let cases = [
+        (
+            "a dropped field",
+            &on,
+            glm,
+            temperature.as_str(),
+            "adjust",
+            Some("removed"),
+        ),
+        (
+            "a lowered limit",
+            &on,
+            sonnet,
+            &max_tokens,
+            "adjust",
+            Some("changed"),
+        ),
+        (
+            "no stored limit",
+            &on,
+            glm,
+            &max_tokens,
+            "route_away",
+            Some("may_move"),
+        ),
+        (
+            "a refused tool",
+            &on,
+            glm,
+            "web_search",
+            "route_away",
+            Some("may_move"),
+        ),
+        (
+            "a strip",
+            &on,
+            glm,
+            "tool_changes",
+            "strip",
+            Some("removed"),
+        ),
+        (
+            "a beta flag",
+            &on,
+            sonnet,
+            &flag,
+            "withhold",
+            Some("removed"),
+        ),
+        (
+            "a key no request yields",
+            &on,
+            glm,
+            "reasoning_replay:codex",
+            "route_away",
+            None,
+        ),
+        ("a lapsed refusal", &on, glm, &top_p, "reprobe", None),
+        ("a suspicion", &on, glm, "forced_tool_choice", "none", None),
+        (
+            "no learned entry",
+            &on,
+            glm,
+            "structured_output",
+            "none",
+            None,
+        ),
+        ("learning off", &off, glm, &temperature, "none", None),
+        (
+            "nicknames that differ",
+            &split,
+            glm,
+            "web_search",
+            "mixed",
+            None,
+        ),
+    ];
+
+    for (name, config, lane, key, action, effect) in cases {
+        // Act
+        let got = wire(config, lane, key);
+
+        // Assert
+        assert_eq!(got, serde_json::json!([action, effect]), "{name}");
+    }
+}
+
 // ------------------------------------------------------------------- transit
 
 /// A lane the wire check never sampled, and one first seen after the tally

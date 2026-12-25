@@ -32,9 +32,10 @@ pub struct DisplayInputs {
     /// The learned registry's snapshot view of the cell
     /// ([`LearnedInput::from_entry`]).
     pub learned: Option<LearnedInput>,
-    /// What the cell's learned refusal of a request field normally does
-    /// ([`LearnedFieldAnswers::get`](crate::LearnedFieldAnswers::get)); `None`
-    /// for every other capability.
+    /// What the cell's learned refusal normally does
+    /// ([`LearnedFieldAnswers::get`](crate::LearnedFieldAnswers::get)). It
+    /// decides the action for a request field only; for every other capability
+    /// it confirms the resolved one.
     pub field_answer: Option<FieldAnswer>,
     /// The shipped beta seed's state on the cell.
     pub seed: Option<SeedCell>,

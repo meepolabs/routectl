@@ -371,6 +371,8 @@ pub(crate) mod anthropic_error;
 // build carries it and an openai-compat-only build does not.
 #[cfg(any(feature = "anthropic-api", feature = "bedrock"))]
 pub(crate) mod beta_withhold;
+#[cfg(any(feature = "anthropic-api", feature = "bedrock"))]
+pub use beta_withhold::THINKING_DISPLAY_UPDATES_BETA;
 
 // Shared redaction + token lift for AWS/Bedrock upstream error envelopes. A
 // 403 AccessDenied body names the caller principal ARN, account id, and

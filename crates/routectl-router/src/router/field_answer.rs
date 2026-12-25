@@ -1,5 +1,10 @@
-//! What a learned `field:` refusal does to later requests on its lane, for the
-//! surfaces that show one without a request in hand.
+//! What a learned refusal does to later requests on its lane, for the surfaces
+//! that show one without a request in hand.
+//!
+//! A `field:` refusal is answered from the gates pre-flight clears, below. Any
+//! other key's action is the precedence resolution's; what is answered here is
+//! whether dispatch carries that action out on this lane
+//! ([`resolution_holds`]).
 //!
 //! [`blocked_reason`] is the lane-level reading of the gates pre-flight clears
 //! before it repairs a request. The fidelity status row and [`FieldAnswer`] both
@@ -15,7 +20,12 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use routectl_core::capability::MODEL_ACCESS;
+
+use crate::beta_capability::beta_flag_of;
 use crate::config::Config;
+use crate::factory::egress_ships_withheld_flag;
+use crate::feature_keys::request_can_yield;
 use crate::field_capability::capability_key_is_field_verdict;
 use crate::field_verdict::FieldVerdictKey;
 use crate::field_verdict_value::VerdictValue;
@@ -24,27 +34,50 @@ use crate::state_key::StateKey;
 
 use super::Router;
 use super::fidelity_status::PreflightBlockedReason;
-use super::field_preflight::stored_edit;
+use super::field_preflight::{PreflightEdit, stored_edit};
 use super::field_repair::{
     AttributableLane, ClassRefusal, FieldRepairTable, attributable_field_lane,
     carried_member_path_of_capability_key, repairable_field_lane,
     transform_class_of_capability_key,
 };
+use super::model_access::own_codex_login;
 
-/// What an acting learned refusal of a request field normally does to a later
-/// request that carries the field.
+/// What routectl does before sending to a refused setting on a request whose
+/// target keeps its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestEdit {
+    /// The setting is left out of the request.
+    Removed,
+    /// The setting is sent with another value.
+    Changed,
+}
+
+impl RequestEdit {
+    const fn of(edit: PreflightEdit) -> Self {
+        match edit {
+            PreflightEdit::Drop => Self::Removed,
+            PreflightEdit::Rewrite(_) | PreflightEdit::Ceiling(_) => Self::Changed,
+        }
+    }
+}
+
+/// What an acting learned refusal normally does to a later request that carries
+/// what was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldAnswer {
     /// The field is removed or changed and the target keeps its place.
-    Adjust,
+    /// `None` when that happens only after the target has refused the request.
+    Adjust(Option<RequestEdit>),
     /// The target is tried after the others in its chain.
     MoveTarget,
     /// Neither: the target keeps its place and gets the field as asked.
     SendAsAsked,
+    /// Not a field refusal: dispatch does what the precedence resolution
+    /// decides for the capability.
+    AsResolved,
 }
 
-/// The [`FieldAnswer`] of each resident field refusal, by lane and capability
-/// key.
+/// The [`FieldAnswer`] of each resident refusal, by lane and capability key.
 #[derive(Debug, Clone, Default)]
 pub struct LearnedFieldAnswers(BTreeMap<(String, String), FieldAnswer>);
 
@@ -54,7 +87,7 @@ impl LearnedFieldAnswers {
     /// observed, suspends none, and begins with a healthy writer.
     #[must_use]
     pub fn at_start(config: &Config, entries: &[LearnedRegistryEntry]) -> Self {
-        Self::collect(entries, |lane, entry| {
+        Self::collect(config, entries, |lane, entry| {
             let gates = FieldGates {
                 config,
                 table: FieldRepairTable::default(),
@@ -70,8 +103,9 @@ impl LearnedFieldAnswers {
         })
     }
 
-    /// The answer for `capability_key` on `lane`; `None` for a key that is no
-    /// resident field refusal.
+    /// The answer for `capability_key` on `lane`; `None` for a key with no
+    /// resident entry, and for one whose resolved action dispatch does not
+    /// carry out there.
     #[must_use]
     pub fn get(&self, lane: &str, capability_key: &str) -> Option<FieldAnswer> {
         self.0
@@ -80,19 +114,23 @@ impl LearnedFieldAnswers {
     }
 
     fn collect(
+        config: &Config,
         entries: &[LearnedRegistryEntry],
         answer_of: impl Fn(&StateKey, &LearnedRegistryEntry) -> FieldAnswer,
     ) -> Self {
         Self(
             entries
                 .iter()
-                .filter(|entry| capability_key_is_field_verdict(&entry.feature_key))
                 .filter_map(|entry| {
                     let lane = StateKey::parse(&entry.state_key)?;
-                    Some((
-                        (entry.state_key.clone(), entry.feature_key.clone()),
-                        answer_of(&lane, entry),
-                    ))
+                    let answer = if capability_key_is_field_verdict(&entry.feature_key) {
+                        answer_of(&lane, entry)
+                    } else if resolution_holds(config, &lane, &entry.feature_key) {
+                        FieldAnswer::AsResolved
+                    } else {
+                        return None;
+                    };
+                    Some(((entry.state_key.clone(), entry.feature_key.clone()), answer))
                 })
                 .collect(),
         )
@@ -100,7 +138,7 @@ impl LearnedFieldAnswers {
 }
 
 impl Router {
-    /// The answer of each field refusal in `entries`, a snapshot of this
+    /// The answer of each refusal in `entries`, a snapshot of this
     /// router's registry read before `now`, against its live state.
     ///
     /// Takes the registry's lock once for all entries and mutates nothing, so a
@@ -119,7 +157,7 @@ impl Router {
                 self.provider_kind_for_state_key(state_key)
             });
         let writes_durable = self.capability_writes_durable();
-        LearnedFieldAnswers::collect(entries, |lane, entry| {
+        LearnedFieldAnswers::collect(&self.config, entries, |lane, entry| {
             let key = FieldVerdictKey::from_capability_key(
                 lane.clone(),
                 entry.feature_key.clone(),
@@ -148,6 +186,97 @@ impl Router {
         })
     }
 }
+
+/// Whether dispatch carries out on `lane` what the precedence resolution decides
+/// for a learned refusal of `capability_key`, a key outside the field namespace.
+///
+/// - A beta flag: the router withholds it, and the egress does not ship it
+///   anyway. A forwarded credential withholds nothing.
+/// - Model access: the chain filter reads it for a stored Codex login only.
+/// - Any other key: the chain filter can read it off a request, which is what
+///   both the reorder and the strip in place start from.
+fn resolution_holds(config: &Config, lane: &StateKey, capability_key: &str) -> bool {
+    let Some(entry) = config.providers.get(lane.provider_entry()) else {
+        return false;
+    };
+    if let Some(flag) = beta_flag_of(capability_key) {
+        return entry.forwarded_base_url().is_none()
+            && !egress_ships_withheld_flag(config, entry, flag);
+    }
+    if capability_key == MODEL_ACCESS {
+        return own_codex_login(entry).is_some();
+    }
+    request_can_yield(capability_key)
+}
+
+#[cfg(test)]
+impl Router {
+    /// The display-mode resolution of the resident refusal of `capability_key`
+    /// on `lane` for the model `nickname`, with `answers` standing for the
+    /// router's own reading.
+    pub(super) fn displayed_refusal_for_tests(
+        &self,
+        lane: &str,
+        nickname: &str,
+        capability_key: &str,
+        answers: &LearnedFieldAnswers,
+    ) -> crate::capability_precedence::Resolution {
+        use crate::capability_precedence::{
+            CellContext, DisplayInputs, LearnedInput, operator_pins_capability, resolve_display,
+        };
+        let state_key = StateKey::parse(lane).expect("a lane key");
+        let entry = self
+            .learned_capability_snapshot()
+            .into_iter()
+            .find(|entry| entry.state_key == lane && entry.feature_key == capability_key)
+            .expect("the refusal is resident");
+        resolve_display(DisplayInputs {
+            pinned: operator_pins_capability(
+                &self.config,
+                state_key.provider_entry(),
+                &BTreeMap::new(),
+                capability_key,
+            ),
+            override_verdict: self.override_registry().resolve(
+                state_key.provider_entry(),
+                nickname,
+                capability_key,
+                self.provider_kind_for_state_key(lane),
+            ),
+            learned: LearnedInput::from_entry(&entry, Instant::now()),
+            field_answer: answers.get(lane, capability_key),
+            seed: None,
+            ctx: CellContext::for_lane(
+                &self.config,
+                state_key.provider_entry(),
+                state_key.upstream(),
+                capability_key,
+            ),
+        })
+    }
+
+    /// The `(action, refusal effect)` tokens a status surface shows for the
+    /// resident refusal of `capability_key` on `lane`.
+    pub(super) fn shown_refusal_for_tests(
+        &self,
+        lane: &str,
+        capability_key: &str,
+    ) -> (&'static str, Option<&'static str>) {
+        let entries = self.learned_capability_snapshot();
+        let answers = self.learned_field_answers(&entries, Instant::now());
+        let shown = self.displayed_refusal_for_tests(lane, "", capability_key, &answers);
+        (
+            shown.as_str(),
+            shown
+                .refusal_effect()
+                .map(crate::capability_precedence::RefusalEffect::as_str),
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "field_answer_catalog_tests.rs"]
+mod field_answer_catalog_tests;
 
 /// What the lane-level gates of one resident verdict are decided from.
 pub(super) struct FieldGates<'a> {
@@ -273,7 +402,8 @@ fn lane_view_carries(gates: &FieldGates<'_>, lane: &AttributableLane<'_>) -> boo
 ///
 /// The unscoped table is the vocabulary a request's field keys are read from, so
 /// a key outside it never orders a chain: its field is repaired before sending
-/// or after a refusal, wherever this build repairs the lane at all.
+/// or after a refusal, wherever this build repairs the lane at all. The row or
+/// the carried member it names is only ever dropped.
 fn answer(gates: &FieldGates<'_>, value: Option<VerdictValue>) -> FieldAnswer {
     let Some(row) = gates.table.names_row(gates.capability_key) else {
         let is_repaired = repairable_field_lane(
@@ -283,14 +413,19 @@ fn answer(gates: &FieldGates<'_>, value: Option<VerdictValue>) -> FieldAnswer {
         )
         .is_some_and(|lane| lane_view_carries(gates, &lane));
         return if is_repaired {
-            FieldAnswer::Adjust
+            FieldAnswer::Adjust(
+                blocked_reason(gates)
+                    .is_none()
+                    .then_some(RequestEdit::Removed),
+            )
         } else {
             FieldAnswer::SendAsAsked
         };
     };
-    if blocked_reason(gates).is_none() && stored_edit(row, value).is_ok() {
-        FieldAnswer::Adjust
-    } else {
-        FieldAnswer::MoveTarget
+    match stored_edit(row, value) {
+        Ok(edit) if blocked_reason(gates).is_none() => {
+            FieldAnswer::Adjust(Some(RequestEdit::of(edit)))
+        }
+        _ => FieldAnswer::MoveTarget,
     }
 }

@@ -15,7 +15,8 @@
 //                     and which no cause line covers
 //   extraCapabilities `[{capability, verdict, ...}, ...]`: add those
 //                     resolved capability cells to every lane; `supported`,
-//                     `layer`, `evidence` and `action` are copied when given
+//                     `layer`, `evidence`, `action` and `refusal_effect` are
+//                     copied when given
 //   builtRounds       `[[row, ...], ...]`: serve the models panel's rows as
 //                     a test built them, the first entry until a scenario
 //                     moves `builtRound` on
@@ -84,7 +85,7 @@
           layer: null,
           action: 'none'
         };
-        ['supported', 'layer', 'evidence', 'action'].forEach(function (k) {
+        ['supported', 'layer', 'evidence', 'action', 'refusal_effect'].forEach(function (k) {
           if (k in extra) { cell[k] = extra[k]; }
         });
         row.capabilities.push(cell);
@@ -1534,7 +1535,7 @@
 
   // One row of a lane as drawn: a capability row, a note row or another,
   // its two cells' shown text and boxes, its name cell's element, its
-  // tooltip and its mark.
+  // tooltip, its place in the tab order and its mark.
   function evidenceRow(row) {
     var name = row.querySelector(':scope > .models-row-name');
     var value = row.querySelector(':scope > .models-row-value');
@@ -1547,6 +1548,7 @@
       name_tag: name ? name.tagName.toLowerCase() : null,
       value: d.shownText(value),
       title: row.title,
+      tab_index: row.tabIndex,
       unsupported: row.classList.contains('models-cap--unsupported'),
       name_box: box(name),
       value_box: box(value),

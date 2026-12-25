@@ -326,6 +326,11 @@ async fn a_later_request_on_the_lane_is_stripped_before_dispatch() {
         "the second request reaches the upstream once, already stripped",
     );
     assert_eq!(
+        router.shown_refusal_for_tests(LANE, TOOL_CHANGES),
+        ("strip", Some("removed")),
+        "a status surface says what the second request met",
+    );
+    assert_eq!(
         system_turn_text(&provider, 2),
         json!([{"type": "text", "text": "lookup is available"}]),
     );

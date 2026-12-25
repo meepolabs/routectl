@@ -125,7 +125,7 @@ type FeatureKey = String;
 /// learn: learn-side output is not yet a subset of the act-side vocabulary.
 /// The table and matcher stay wired so the day an act-side derivation lands,
 /// the loop closes with no matcher change.
-const PREFILL: &str = "prefill";
+pub const PREFILL: &str = "prefill";
 
 /// One inferred-rejection phrase: a free-text `error.message` that names
 /// `capability`. Comparison is case-insensitive over the trimmed message.

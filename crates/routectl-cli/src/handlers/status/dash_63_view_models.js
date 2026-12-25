@@ -856,6 +856,21 @@
     return limit.isUsable ? 'May use fallback above ' + groupedDigits(limit.tokens) : MODELS_UNUSABLE_NOTE;
   }
 
+  // What a refusal does to a request that carries the capability, by the
+  // panel's `refusal_effect`. The router confirms the effect; a value not
+  // listed here, or none, says nothing certain and gets no note.
+  var MODELS_REFUSAL_NOTES = {
+    removed: 'Normally removed before sending',
+    changed: 'Normally changed before sending',
+    may_move: 'May use fallback when requested'
+  };
+
+  function modelsRefusalNote(cell) {
+    var effect = cell.refusal_effect;
+    return modelsEvidence(cell) === MODELS_AUTHORITATIVE && typeof effect === 'string' &&
+      Object.prototype.hasOwnProperty.call(MODELS_REFUSAL_NOTES, effect) ? MODELS_REFUSAL_NOTES[effect] : null;
+  }
+
   // While learning is off, a cell the learned tier decides keeps showing
   // what is stored, and this note in place of any other says routing does
   // not use it. A cell another tier decides, or whose nicknames disagree
@@ -894,7 +909,7 @@
     if (isLearningOff && cell.layer === MODELS_LEARNED_LAYER) { return MODELS_STORED_NOTE; }
     if (modelsIsSuspicion(cell)) { return MODELS_ROUTING_NOTE; }
     var limit = modelsLimitOf(cell);
-    return limit ? modelsLimitNote(limit, cell.action) : null;
+    return limit ? modelsLimitNote(limit, cell.action) : modelsRefusalNote(cell);
   }
 
   function modelsHasLabel(cell) {

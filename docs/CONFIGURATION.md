@@ -4374,7 +4374,8 @@ essential = []
   (`refused[live] not in use; withheld by default[seed]->withhold`). With
   learning on, the same Models row reads "Withheld by default" for a learned
   suspicion (pending or advisory) with the note "Learned suspicion does not
-  affect routing"; a learned refusal with learning on reads "Refused".
+  affect routing"; a learned refusal with learning on reads "Refused", with a
+  note saying what happens to a request where routectl can tell.
 - **`decay_hours`** (u64, default 48) -- how long a learned negative acts
   before it lapses into a single re-probe. A field negative a free token
   count re-checks (on a lane that has such a count) does not lapse at that
@@ -6929,10 +6930,25 @@ database read and no doctor gather.
     matrix's own token: `pending`, `advisory`, `authoritative` or
     `verified` for a learned cell, otherwise null), `label` (the
     capability's plain-language name, for example `Output limit`;
-    `capability` stays the technical key), and `ceiling` / `ceiling_usable`
-    as on the matrix cell. Both are resolved the
+    `capability` stays the technical key), `refusal_effect`, and `ceiling` /
+    `ceiling_usable` as on the matrix cell. Both are resolved the
     way dispatch resolves them, so an override that outranks a learned
     negative removes it from `refusals`.
+  - `refusal_effect`, on each `capabilities` cell: what the learned refusal
+    that decides the cell normally does to a request that carries the
+    capability. `removed` or `changed`: routectl leaves it out, or sends
+    another value, before sending, and the lane keeps its place. `may_move`:
+    the lane is tried after the others in its chain. It is null when no
+    learned refusal acts (learning off, a suspicion, a refusal due for a
+    re-test), when the request goes out as asked or is repaired only after a
+    rejection, when the nicknames on the lane differ, and when requests on
+    the lane do not get what `action` names. Examples of the last: a beta flag
+    on an entry that uses the client's own credential, a beta flag the entry
+    adds back, and replayed reasoning, which is left out although its `action`
+    reads `route_away`. On the dashboard's Models tab the note under a
+    `Refused` row reads `Normally removed before sending`, `Normally changed
+    before sending` or `May use fallback when requested`, and null shows no
+    note. An output limit keeps its own note.
   - `transit`: `checked` (responses the wire check compared), `changed`
     (those with at least one changed field) and `top_paths` (`path` and
     `count`: the 16 most changed paths, most first, then one `other` entry

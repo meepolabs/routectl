@@ -269,6 +269,7 @@ fn each_fixture_shows_its_conditional_fields_in_both_states() {
                 "data.rows[].capabilities[].source",
                 "data.rows[].capabilities[].layer",
                 "data.rows[].capabilities[].evidence",
+                "data.rows[].capabilities[].refusal_effect",
                 "data.rows[].capabilities[].ceiling",
                 "data.rows[].capabilities[].ceiling_usable",
             ],

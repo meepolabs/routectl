@@ -2678,7 +2678,9 @@ fn page_browser_models_list_and_pane_sit_side_by_side_or_stack() {
 /// `Possibly ignored`, each followed by its own `Does not affect routing`
 /// note row, and its probe-confirmed refusal reads `Refused`; the second
 /// seat's suspicion under the operator's override reads the override's
-/// words with no note. Those two notes are the only ones. Positive control:
+/// words with no note. The three refusals a request can look up each add their
+/// own `May use fallback when requested`, and no other note is drawn. Positive
+/// control:
 /// a planted lane with a comma-joined row, one joined with no space, a row
 /// extending `Stored, not in use` into a comma list and a row of two value
 /// elements is reported four times, and its rows that are exactly `Stored,
@@ -2733,7 +2735,17 @@ fn page_browser_models_pane_has_no_comma_list_or_chip_row() {
         }
     }
     assert!(saw_refusal, "positive control: a refused row: {out:#}");
-    assert_eq!(notes, ["Does not affect routing"; 2], "{out:#}");
+    assert_eq!(
+        notes,
+        [
+            MAY_MOVE_NOTE,
+            MAY_MOVE_NOTE,
+            ROUTING_NOTE,
+            MAY_MOVE_NOTE,
+            ROUTING_NOTE
+        ],
+        "one note under each refused or suspected row: {out:#}"
+    );
     for (seat, row) in [
         ("seat-3", "Web search Suspected (1 observation)"),
         ("seat-3", "Extended thinking Possibly ignored"),
@@ -3302,8 +3314,9 @@ fn page_browser_models_capability_rows_read_their_evidence_words() {
 /// The shipped seed's withhold and an actual learned refusal of the same
 /// flag on the same lane, served one after the other: the seed reads
 /// `Withheld by default` (its token still `broken`, decided by seed, no
-/// evidence), the learned refusal `Refused` with its evidence, both marked,
-/// neither noted, and focus stays on the picked item.
+/// evidence) with no note, the learned refusal `Refused` with its evidence and
+/// `Normally removed before sending`, both marked, and focus stays on the
+/// picked item.
 ///
 /// Mutation check: drop the seed arm of modelsCellWords -> red (the seed
 /// round reads `Refused`).
@@ -3357,17 +3370,20 @@ fn page_browser_models_a_seed_withhold_reads_withheld_and_a_learned_refusal_read
     for view in views {
         assert_eq!(view["focused"], format!("item {BED_MODEL}"), "{view:#}");
         assert_eq!(view["pane_upstream"], BED_MODEL, "{view:#}");
-        assert!(
-            !is_note(cap_and_next(lane_rows(view, "bed"), &name).1),
-            "no routing note: {view:#}"
-        );
     }
+    let none: &[&str] = &[];
+    assert_eq!(notes_under(lane_rows(&views[0], "bed"), &name), none);
+    assert_eq!(
+        notes_under(lane_rows(&views[1], "bed"), &name),
+        [REMOVED_NOTE]
+    );
 }
 
 /// A poll that moves a picked model's learned cell from advisory to
 /// verified, back to advisory, then to authoritative, all built by the real
-/// builders: the words, the note row and the mark follow each round, and
-/// focus stays on the picked item throughout.
+/// builders: the words, the note row (a suspicion's, then the refusal's own)
+/// and the mark follow each round, and focus stays on the picked item
+/// throughout.
 ///
 /// Mutation check: map `advisory` to `Refused` in MODELS_EVIDENCE_WORDS ->
 /// red (the advisory rounds).
@@ -3401,12 +3417,12 @@ fn page_browser_models_a_poll_swaps_evidence_words_and_keeps_focus() {
     let views = out["views"].as_array().expect("views");
     assert_eq!(views.len(), 4, "{out:#}");
     let want = [
-        ("Possibly ignored", false, true),
-        ("Verified", false, false),
-        ("Possibly ignored", false, true),
-        ("Refused", true, false),
+        ("Possibly ignored", false, Some(ROUTING_NOTE)),
+        ("Verified", false, None),
+        ("Possibly ignored", false, Some(ROUTING_NOTE)),
+        ("Refused", true, Some(MAY_MOVE_NOTE)),
     ];
-    for (i, (view, (words, unsupported, noted))) in views.iter().zip(want).enumerate() {
+    for (i, (view, (words, unsupported, note))) in views.iter().zip(want).enumerate() {
         let at = format!("round {i}");
         assert_eq!(
             view["focused"],
@@ -3415,16 +3431,13 @@ fn page_browser_models_a_poll_swaps_evidence_words_and_keeps_focus() {
         );
         assert_eq!(view["pane_upstream"], GLM_MODEL, "{at}: {view:#}");
         let rows = lane_rows(view, "compat");
-        let (cap, next) = cap_and_next(rows, "Web search");
+        let (cap, _) = cap_and_next(rows, "Web search");
         assert_eq!(cap["value"], words, "{at}: {cap:#}");
         assert_eq!(cap["unsupported"], unsupported, "{at}: {cap:#}");
-        assert_eq!(is_note(next), noted, "{at}: {rows:#?}");
+        let want: Vec<&str> = note.into_iter().collect();
+        assert_eq!(notes_under(rows, "Web search"), want, "{at}: {rows:#?}");
         let notes = rows.iter().filter(|r| r["kind"] == "note").count();
-        assert_eq!(
-            notes,
-            usize::from(noted),
-            "{at}: one note at most: {rows:#?}"
-        );
+        assert_eq!(notes, want.len(), "{at}: one note at most: {rows:#?}");
     }
 }
 
@@ -3473,6 +3486,218 @@ fn page_browser_models_an_unknown_or_absent_evidence_reads_the_verdict_words() {
         ),
         "{oddly:#}"
     );
+}
+
+// ---- what a refusal does ---------------------------------------------------
+
+const REMOVED_NOTE: &str = "Normally removed before sending";
+const CHANGED_NOTE: &str = "Normally changed before sending";
+const MAY_MOVE_NOTE: &str = "May use fallback when requested";
+
+/// The learned refusals of every effect: on the glm chat lane a dropped
+/// temperature, a refused web search, a stripped tool type and a replayed
+/// artifact; on the sonnet API-key lane an effort level written as another
+/// and a withheld beta flag; and a dropped field due for a re-test.
+fn refusals_of_every_effect(now: std::time::Instant) -> Vec<routectl_router::LearnedRegistryEntry> {
+    let field = crate::handlers::status::health::fixture::field_key;
+    let refusal = |lane, key: String, value| learned_value(lane, key, value, Grade::Explicit, now);
+    vec![
+        refusal(GLM_LANE, field("temperature"), None),
+        refusal(GLM_LANE, "web_search".into(), None),
+        refusal(GLM_LANE, "advisor".into(), None),
+        refusal(GLM_LANE, "reasoning_replay:codex".into(), None),
+        refusal(
+            SONNET_LANE,
+            field("output_config.effort.xhigh"),
+            Some(routectl_router::VerdictValue::Shape("high")),
+        ),
+        refusal(SONNET_LANE, unseeded_flag_key(), None),
+        routectl_router::LearnedRegistryEntry {
+            expires_at: now
+                .checked_sub(std::time::Duration::from_secs(1))
+                .expect("a lapsed expiry"),
+            ..refusal(SONNET_LANE, field("temperature"), None)
+        },
+    ]
+}
+
+/// The key of a beta flag no shipped seed names.
+fn unseeded_flag_key() -> String {
+    routectl_router::beta_capability_key("some-flag-2026-01-01").expect("a well-formed flag")
+}
+
+/// Each learned `Refused` row says what happens to a request in one note row
+/// of ordinary text under it, on rows the real builders made, at 720 and
+/// 1440 px: a dropped setting, a stripped tool and a withheld flag `Normally
+/// removed before sending`, a value written as another `Normally changed
+/// before sending`, and a refused web search `May use fallback when
+/// requested`. The rows with nothing certain to say read `Refused` with no
+/// note: a replayed artifact, a refusal due for a re-test, and cells whose
+/// effect is absent, null or a value this page does not know, or whose action
+/// is `none` or `mixed`; a known effect on a row that is no confirmed refusal
+/// draws none either. No row or note is a tab stop, and each tooltip keeps its
+/// raw tokens.
+///
+/// Mutation checks: swap two texts in MODELS_REFUSAL_NOTES -> red; draw a note
+/// by `cell.action` in modelsRefusalNote -> red (the replay row and the cells
+/// with no known effect); drop its own-property test -> red (the `toString`
+/// cell); drop its authoritative test -> red (the graded-oddly cell).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_refused_row_says_what_happens_to_a_request() {
+    let now = std::time::Instant::now();
+    let rows = built_rows(&refusals_of_every_effect(now), now);
+    let cell = |name: &str, action: &str, evidence: &str, effect: Option<Value>| {
+        let mut cell = json!({
+            "capability": name, "verdict": "broken", "supported": false,
+            "layer": "learned", "evidence": evidence, "action": action
+        });
+        if let Some(effect) = effect {
+            cell["refusal_effect"] = effect;
+        }
+        cell
+    };
+    let sure = "authoritative";
+    let extra = json!([
+        cell("effect_absent", "adjust", sure, None),
+        cell("effect_null", "adjust", sure, Some(Value::Null)),
+        cell("effect_unknown", "adjust", sure, Some(json!("reworded"))),
+        cell("effect_builtin", "adjust", sure, Some(json!("toString"))),
+        cell("effect_moved_absent", "route_away", sure, None),
+        cell("action_none", "none", sure, Some(Value::Null)),
+        cell("action_mixed", "mixed", sure, Some(Value::Null)),
+        cell(
+            "graded_oddly",
+            "adjust",
+            "tentative",
+            Some(json!("removed"))
+        ),
+    ]);
+    let input = learning_input(
+        &[json!({ "rows": rows, "learning_enabled": true })],
+        GLM_MODEL,
+        Some(&extra),
+    );
+    let field = crate::handlers::status::health::fixture::field_key;
+    let label = routectl_router::capability_label;
+
+    for (at, window) in EVIDENCE_SETUPS {
+        let out = evidence_run("models-evidence", input, window);
+
+        let glm = pane_view(&out, GLM_MODEL);
+        let sonnet = pane_view(&out, SONNET_MODEL);
+        let (chat, api) = (lane_rows(glm, "compat"), lane_rows(sonnet, "anthropic"));
+        for (rows, key, action, note) in [
+            (chat, field("temperature"), "adjust", Some(REMOVED_NOTE)),
+            (chat, "web_search".into(), "route_away", Some(MAY_MOVE_NOTE)),
+            (chat, "advisor".into(), "strip", Some(REMOVED_NOTE)),
+            (chat, "reasoning_replay:codex".into(), "route_away", None),
+            (
+                api,
+                field("output_config.effort.xhigh"),
+                "adjust",
+                Some(CHANGED_NOTE),
+            ),
+            (api, unseeded_flag_key(), "withhold", Some(REMOVED_NOTE)),
+            (api, field("temperature"), "reprobe", None),
+        ] {
+            let name = label(&key);
+            let (cap, next) = cap_and_next(rows, &name);
+            let want: Vec<&str> = note.into_iter().collect();
+            assert_eq!(cap["value"], "Refused", "{at} `{key}`: {cap:#}");
+            assert_eq!(notes_under(rows, &name), want, "{at} `{key}`: {rows:#?}");
+            let title = cap["title"].as_str().expect("a tooltip");
+            assert!(
+                title.starts_with(&format!("{key} - broken, {action}")),
+                "{at} `{key}`: {title}"
+            );
+            assert_eq!(cap["tab_index"], -1, "{at} `{key}`: no tab stop");
+            if let Some(note_row) = next.filter(|_| note.is_some()) {
+                assert_note_under(cap, note_row, at);
+                assert_eq!(note_row["tab_index"], -1, "{at} `{key}`: no tab stop");
+                assert_eq!(note_row["title"], "", "{at} `{key}`: visible text only");
+            }
+        }
+        for name in [
+            "effect absent",
+            "effect null",
+            "effect unknown",
+            "effect builtin",
+            "effect moved absent",
+            "action none",
+            "action mixed",
+            "graded oddly",
+        ] {
+            assert_eq!(
+                cap_and_next(chat, name).0["value"],
+                "Refused",
+                "{at} {name}"
+            );
+            assert_eq!(
+                notes_under(chat, name),
+                Vec::<&str>::new(),
+                "{at} `{name}`: {chat:#?}"
+            );
+        }
+        for view in [glm, sonnet] {
+            assert_rows_fit(view, at);
+            assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+        }
+    }
+}
+
+/// Polls that change what a refusal does while the pane stays open, on rows
+/// the real builders made: the temperature row says it is removed, then that
+/// fallback may serve (the entry now points at this machine, where nothing is
+/// repaired before sending), then only `Stored, not in use` with learning off,
+/// then removed again. The refused web search beside it follows the same rounds. The value stays
+/// `Refused` and focus stays on the picked item.
+///
+/// Mutation check: read modelsRefusalNote ahead of the learning-off test in
+/// modelsCapNote, with the effect served -> red (the learning-off round).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_refusals_note_follows_each_poll() {
+    let now = std::time::Instant::now();
+    let entries = refusals_of_every_effect(now);
+    let on = built_panel_over(config_learning(true), &entries, now);
+    let mut local = config_learning(true);
+    local
+        .providers
+        .get_mut("compat")
+        .expect("the fixture's chat entry")
+        .base_url = Some("http://127.0.0.1:9/v1".to_string());
+    let moved = built_panel_over(local, &entries, now);
+    // The effect a just-read panel held, served beside the switch turned off:
+    // the page must not repeat it.
+    let mut off = on.clone();
+    off["learning_enabled"] = json!(false);
+    let input = learning_input(&[on.clone(), moved, off, on], GLM_MODEL, None);
+
+    let out = evidence_run("models-evidence-swap", input, WIDE);
+
+    let views = out["views"].as_array().expect("views");
+    let rounds: [(&[&str], &[&str]); 4] = [
+        (&[REMOVED_NOTE], &[MAY_MOVE_NOTE]),
+        (&[MAY_MOVE_NOTE], &[MAY_MOVE_NOTE]),
+        (&[STORED_NOTE], &[STORED_NOTE]),
+        (&[REMOVED_NOTE], &[MAY_MOVE_NOTE]),
+    ];
+    assert_eq!(views.len(), rounds.len(), "{out:#}");
+    for (i, (view, (temperature, search))) in views.iter().zip(rounds).enumerate() {
+        let at = format!("round {i}");
+        let rows = lane_rows(view, "compat");
+        for (name, want) in [("Temperature", temperature), ("Web search", search)] {
+            assert_eq!(
+                cap_and_next(rows, name).0["value"],
+                "Refused",
+                "{at} {name}"
+            );
+            assert_eq!(notes_under(rows, name), want, "{at} {name}: {rows:#?}");
+        }
+        assert_eq!(view["focused"], format!("item {GLM_MODEL}"), "{at}");
+        assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+    }
 }
 
 // ---- output limits and capability labels ----------------------------------
@@ -3566,8 +3791,9 @@ fn field_prefix() -> String {
 /// with `May use fallback when a request sets a limit`, no figure of it
 /// anywhere on the pane. None is marked as a capability the lane cannot use.
 /// A pending ceiling reads the suspicion words and `Does not affect routing`,
-/// not a limit; a learned temperature drop reads `Temperature` and `Refused`
-/// with no note. Each tooltip still starts with the raw key; no visible text
+/// not a limit; a learned temperature refusal on the lane routectl does not
+/// repair reads `Temperature` and `Refused` with the refusal's note, never a
+/// limit's. Each tooltip still starts with the raw key; no visible text
 /// carries the field prefix; one value per row and nothing scrolls sideways.
 ///
 /// Mutation checks: show the figure for an unusable limit in
@@ -3671,9 +3897,14 @@ fn page_browser_models_output_limits_read_their_tokens_and_notes() {
         assert_eq!(notes.len(), 1, "{at}: {notes:#?}");
         assert_eq!(notes[0]["value"], ROUTING_NOTE, "{at}: {notes:#?}");
 
-        let (drop, next) = cap_and_next(lane_rows(glm, "compat"), "Temperature");
+        let glm_rows = lane_rows(glm, "compat");
+        let (drop, _) = cap_and_next(glm_rows, "Temperature");
         assert_eq!(drop["value"], "Refused", "{at}: {drop:#}");
-        assert!(!is_note(next), "{at}: no note under a drop: {drop:#}");
+        assert_eq!(
+            notes_under(glm_rows, "Temperature"),
+            [MAY_MOVE_NOTE],
+            "{at}: {drop:#}"
+        );
 
         for view in [sonnet, glm, bed] {
             assert_rows_fit(view, at);
@@ -4298,7 +4529,7 @@ fn served_cell(panel: &Value, key: &str) -> (Value, Value, Value) {
 ///   seeded flag reads `Withheld by default` with `Learned refusal not in
 ///   use`;
 /// - controls: the explicit refusal with learning on stays `Refused`, marked,
-///   no note, credited to the learned tier; with nothing learned each seeded
+///   with `Normally removed before sending`, credited to the learned tier; with nothing learned each seeded
 ///   flag reads `Withheld by default` with no note; a suspicion of a non-beta
 ///   capability on the same lane (served action `none`) keeps `Suspected (1
 ///   observation)` with `Does not affect routing`, or `Stored, not in use`
@@ -4369,7 +4600,7 @@ fn page_browser_models_a_learned_cell_without_force_reads_the_default_withhold()
                     words: "Refused",
                     unsupported: true,
                     decided_by: "learned",
-                    notes: &[],
+                    notes: &[REMOVED_NOTE],
                 },
             ),
             (

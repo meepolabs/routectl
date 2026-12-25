@@ -332,6 +332,11 @@ async fn the_next_request_dials_the_restricted_account_last_and_only_for_that_mo
             ["acct-b/gpt-x", "acct-a/gpt-y"],
             "{mode:?}"
         );
+        assert_eq!(
+            router.shown_refusal_for_tests(LANE_A_X, MODEL_ACCESS),
+            ("route_away", Some("may_move")),
+            "{mode:?}: a status surface says what the request met"
+        );
     }
 }
 

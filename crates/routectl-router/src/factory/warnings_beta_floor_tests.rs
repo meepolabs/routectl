@@ -63,7 +63,7 @@
 //! operator's intent cannot hold for that traffic. The text says "whenever",
 //! never "always".
 
-use super::beta_floor_override_warnings;
+use super::{beta_floor_override_warnings, egress_ships_withheld_flag};
 use crate::config::Config;
 use routectl_core::identity::anthropic::{
     EFFORT_BETA, OAUTH_ANTHROPIC_BETA, REDACT_THINKING_BETA, STRUCTURED_OUTPUTS_BETA,
@@ -173,6 +173,75 @@ fn check(row: &str, config: &Config, expect: &Expect) {
                 );
             }
         }
+    }
+}
+
+/// Which withheld flags the provider entry's own egress can still ship. The
+/// Converse row is the display flag its body union adds; the same flag on
+/// Invoke is not.
+///
+/// Mutation check: drop the Converse arm -> red on that row; compare flags
+/// exactly -> red on the upper-case row.
+#[test]
+fn a_withheld_flag_ships_only_where_the_entry_adds_it_back() {
+    const BEDROCK: &str = "cloud = { name = \"aws\", region = \"us-east-1\" }\n\
+                           credential = \"aws://chain\"\nauth = \"aws-sigv4\"\n";
+    let bedrock = |format: &str| -> Config {
+        toml::from_str(&format!(
+            "version = 5\n[providers.p]\nformat = \"{format}\"\n{BEDROCK}"
+        ))
+        .expect("fixture must parse")
+    };
+    let display = routectl_providers::THINKING_DISPLAY_UPDATES_BETA;
+    let upper = STRUCTURED_OUTPUTS_BETA.to_ascii_uppercase();
+    let rows = [
+        ("unpinned, api key", config(API_KEY, ""), UNPINNED, false),
+        (
+            "structured outputs, api key",
+            config(API_KEY, ""),
+            STRUCTURED_OUTPUTS_BETA,
+            true,
+        ),
+        (
+            "structured outputs in capitals",
+            config(API_KEY, ""),
+            upper.as_str(),
+            true,
+        ),
+        (
+            "provider pin",
+            config(API_KEY, &provider_pin(PIN)),
+            PIN,
+            true,
+        ),
+        ("effort, api key", config(API_KEY, ""), EFFORT_BETA, false),
+        (
+            "effort, managed login",
+            config(MANAGED_LOGIN, ""),
+            EFFORT_BETA,
+            true,
+        ),
+        ("display, api key", config(API_KEY, ""), display, false),
+        (
+            "display, converse",
+            bedrock("bedrock-converse"),
+            display,
+            true,
+        ),
+        ("display, invoke", bedrock("bedrock-invoke"), display, false),
+        (
+            "structured outputs, invoke",
+            bedrock("bedrock-invoke"),
+            STRUCTURED_OUTPUTS_BETA,
+            false,
+        ),
+    ];
+    for (row, config, flag, ships) in rows {
+        assert_eq!(
+            egress_ships_withheld_flag(&config, &config.providers["p"], flag),
+            ships,
+            "{row}"
+        );
     }
 }
 

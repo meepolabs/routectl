@@ -326,6 +326,11 @@ async fn disabled_learning_carries_past_a_resident_replay_negative() {
         let row = format!("{surface:?} enabled={enabled}");
         assert!(served, "{row}: served");
         assert_eq!(
+            router.shown_refusal_for_tests(LANE, CODEX_REPLAY_KEY),
+            (if enabled { "route_away" } else { "none" }, None),
+            "{row}: no request is moved over a replayed artifact"
+        );
+        assert_eq!(
             provider.carried(),
             vec![!enabled],
             "{row}: what each upstream call carried",

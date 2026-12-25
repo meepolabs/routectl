@@ -19,6 +19,8 @@ use routectl_core::identity::anthropic::{
     EFFORT_BETA, OAUTH_ANTHROPIC_BETA, REDACT_THINKING_BETA, STRUCTURED_OUTPUTS_BETA,
     default_claude_code_anthropic_betas, is_anthropic_api_host, is_anthropic_api_https_base,
 };
+use routectl_core::wire_check::EgressKind;
+use routectl_providers::THINKING_DISPLAY_UPDATES_BETA;
 use routectl_providers::anthropic_api::{CONTEXT_MANAGEMENT_BETA, CloakMode};
 
 use crate::beta_capability::{beta_flag_of, beta_override_key};
@@ -342,6 +344,19 @@ fn egress_reassertions(
         .chain(model_pins)
         .filter_map(|site| lane.after_removals(site))
         .collect()
+}
+
+/// Whether `provider`'s egress can ship the beta `flag` on a request the router
+/// withheld it from: a site above mints it, or the Converse body carries the
+/// display mode that implies it. A model's own pin is not read here; the
+/// precedence resolution decides a pinned flag per nickname.
+pub fn egress_ships_withheld_flag(config: &Config, provider: &ProviderEntry, flag: &str) -> bool {
+    let is_implied_on_converse = provider.egress_kind() == EgressKind::BedrockConverse
+        && flag.eq_ignore_ascii_case(THINKING_DISPLAY_UPDATES_BETA);
+    is_implied_on_converse
+        || egress_reassertions(config, provider, &[])
+            .iter()
+            .any(|site| site.flag.eq_ignore_ascii_case(flag))
 }
 
 #[cfg(test)]
