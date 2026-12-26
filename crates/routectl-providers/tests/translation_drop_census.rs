@@ -89,13 +89,13 @@ use marker::{
 /// surface's total, which is precisely how the test-code cut described above
 /// would have hidden the `gemini/schema.rs` markers.
 const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
-    ("anthropic_api/request.rs", 19),
+    ("anthropic_api/request.rs", 20),
     ("bedrock/converse/extras.rs", 6),
     ("bedrock/converse/messages.rs", 25),
-    ("bedrock/converse/request.rs", 3),
+    ("bedrock/converse/request.rs", 4),
     ("bedrock/converse/system.rs", 7),
     ("bedrock/converse/tools.rs", 14),
-    ("bedrock/invoke.rs", 9),
+    ("bedrock/invoke.rs", 10),
     ("gemini/cloudcode.rs", 2),
     ("gemini/mod.rs", 1),
     ("gemini/request.rs", 28),
@@ -113,8 +113,8 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("openai_responses/item_members.rs", 1),
     ("openai_responses/mantle_guard.rs", 3),
     ("openai_responses/messages.rs", 12),
-    ("openai_responses/mod.rs", 1),
-    ("openai_responses/request.rs", 7),
+    ("openai_responses/mod.rs", 2),
+    ("openai_responses/request.rs", 8),
     ("openai_responses/response.rs", 1),
     ("openai_responses/sse.rs", 5),
     ("openai_responses/system.rs", 4),
@@ -123,7 +123,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 147;
+const EXPECTED_LANE_MARKERS: usize = 152;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 30;
 const EXPECTED_STRUCTURAL_MARKERS: usize = 55;
 

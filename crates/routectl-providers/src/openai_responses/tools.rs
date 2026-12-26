@@ -293,11 +293,12 @@ pub(super) fn body_tool_choice(
 }
 
 /// Whether the wire `tool_choice` `choice` forces a call: `"required"`, or an
-/// object typed `function`, `custom`, `mcp`, or `allowed_tools` with
-/// `mode: "required"`. [`body_tool_choice`] emits only the first three today.
+/// object typed `function`, `custom`, `web_search`, `mcp`, or `allowed_tools`
+/// with `mode: "required"`. The body carries only the first four today; the
+/// fourth is a converted search choice.
 pub fn is_forcing(choice: &Value) -> bool {
     match choice.get("type").and_then(Value::as_str) {
-        Some("function" | "custom" | "mcp") => true,
+        Some("function" | "custom" | "mcp" | "web_search") => true,
         Some("allowed_tools") => choice.get("mode").is_some_and(|mode| mode == "required"),
         Some(_) => false,
         None => choice == "required",

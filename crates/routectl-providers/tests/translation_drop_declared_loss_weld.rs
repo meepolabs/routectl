@@ -352,6 +352,7 @@ const EXPECTED_UNMARKED_LOSS_LOGS: &[(&str, &str, &str, &str)] = &[
 /// `(file, symbol)`, so a count that moves either way is a review moment.
 const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("anthropic_api/request.rs", "build_wire_system", 1),
+    ("anthropic_api/request.rs", "count_own_search_blocks", 1),
     ("anthropic_api/request.rs", "count_plaintext_reasoning", 1),
     ("anthropic_api/request.rs", "count_reasoning_remainder", 1),
     ("anthropic_api/request.rs", "flush_foreign_dialect_tally", 1),
@@ -400,6 +401,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "withhold_developer_billing_block",
         1,
     ),
+    ("bedrock/converse/request.rs", "count_own_search_blocks", 1),
     (
         "bedrock/converse/request.rs",
         "count_plaintext_reasoning",
@@ -453,6 +455,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "translate_typed_tool_choice",
         3,
     ),
+    ("bedrock/invoke.rs", "count_own_search_blocks", 1),
     ("bedrock/invoke.rs", "count_plaintext_reasoning", 1),
     ("bedrock/invoke.rs", "count_reasoning_remainder", 1),
     ("bedrock/invoke.rs", "flush_foreign_dialect_tally", 1),
@@ -535,10 +538,12 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("openai_responses/messages.rs", "translate_user_message", 1),
     ("openai_responses/messages.rs", "unknown_content_part", 1),
     ("openai_responses/messages.rs", "walk_assistant_part", 3),
+    ("openai_responses/mod.rs", "count_citations_left_out", 1),
     ("openai_responses/mod.rs", "gate_unmodeled_output_items", 1),
     ("openai_responses/sse.rs", "drop_unrepresentable_item", 1),
     ("openai_responses/sse.rs", "skip_item_beyond_cap", 2),
     ("openai_responses/sse.rs", "report_refusal_cap", 1),
+    ("openai_responses/request.rs", "apply_search_limit", 1),
     (
         "openai_responses/request.rs",
         "count_plaintext_reasoning",

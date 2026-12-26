@@ -64,7 +64,8 @@ pub(super) const MAX_OUTPUT_BLOCKS: usize = 4096;
 
 use super::empty_optional::EmptyOptionalFilter;
 use super::response::{
-    cache_details, map_finish_reason, upstream_error_from_failed, upstream_error_from_object,
+    cache_details, map_finish_reason, search_count, upstream_error_from_failed,
+    upstream_error_from_object,
 };
 use super::response_types::{
     OUTPUT_FUNCTION_CALL_ITEM_KEYS, OUTPUT_MESSAGE_ITEM_KEYS, ResponsesResponse,
@@ -272,6 +273,12 @@ pub struct ResponsesStreamState {
     opened_untyped: bool,
     /// The events of [`Self::warn_once`] already logged.
     warned: BTreeSet<&'static str>,
+    /// The web searches the upstream finished, whatever the client.
+    searches: usize,
+    /// The searches converted for a Messages client so far.
+    converted: crate::hosted_search::ConvertedReply,
+    /// Set once this stream counted citations it did not send.
+    citations_counted: bool,
 }
 
 impl ResponsesStreamState {
@@ -845,6 +852,7 @@ impl ResponsesStreamState {
             if let Some(tally) = tally {
                 tally.note_finished(event.output_index, item_name(item));
             }
+            self.count_citations(item);
         }
         let mut chunks = self.settle_item_refusals(event);
         let Some(idx) = event.output_index else {
@@ -1015,6 +1023,9 @@ impl ResponsesStreamState {
             }
         };
         self.report_late_body(provider_id, &event.kind, &resp_value);
+        for item in resp_value["output"].as_array().into_iter().flatten() {
+            self.count_citations(item);
+        }
         let unsettled_items = self.flush_unsettled_passthrough(provider_id, &resp_value);
         let mut resp = ResponsesResponse::deserialize(&resp_value).unwrap_or_default_resp();
         let response_members = std::mem::take(&mut resp.extras);
@@ -1066,8 +1077,8 @@ impl ResponsesStreamState {
                 cache_creation_input_tokens: cache.write_total,
                 cache_read_input_tokens: cache.read,
                 cache_creation: cache.write_split,
+                server_tool_use: search_count(self.searches),
                 extras: u.carried_members(),
-                ..Default::default()
             }
         });
 
@@ -1165,7 +1176,8 @@ impl ResponsesStreamState {
     }
 
     /// Settle the passthrough block at `idx`: emit the finalized item when
-    /// the client's dialect can carry it, otherwise count the loss. The block
+    /// the client's dialect can carry it, or a web search in the client's own
+    /// form when it is converted, otherwise count the loss. The block
     /// leaves the map here, so a later completion never settles it twice.
     fn settle_passthrough(
         &mut self,
@@ -1176,15 +1188,71 @@ impl ResponsesStreamState {
         let Some(BlockState::Passthrough { item: added }) = self.blocks.remove(&idx) else {
             return Vec::new();
         };
-        let item = final_item
-            .filter(|v| same_item_type(v, &added))
-            .cloned()
-            .unwrap_or(added);
+        let final_item = final_item.filter(|v| same_item_type(v, &added));
+        let is_final = final_item.is_some();
+        let item = final_item.cloned().unwrap_or(added);
+        self.searches += usize::from(crate::hosted_search::counts_as_search(&item, is_final));
+        if let Some(chunk) = self.converted_search_chunk(provider_id, idx, &item, is_final) {
+            return vec![chunk];
+        }
         if !super::client_carries_unmodeled_items(self.provenance) {
             self.drop_unrepresentable_item(provider_id, idx, item_type_of(&item));
             return Vec::new();
         }
-        vec![self.output_item_chunk(item)]
+        vec![self.opaque_chunk(vec![OpaqueSseEvent::OutputItem { item }])]
+    }
+
+    /// The chunk that opens, fills and closes the two blocks of the search
+    /// `item`, for a client whose searches are converted; `None` for any
+    /// other client or item. The query rides a delta, as Claude streams it: a
+    /// client rebuilds a block's input from its deltas.
+    fn converted_search_chunk(
+        &mut self,
+        provider_id: &str,
+        idx: u32,
+        item: &Value,
+        is_final: bool,
+    ) -> Option<ChatChunk> {
+        if !super::converts_search(self.provenance, self.auth_kind) {
+            return None;
+        }
+        let [mut used, result] = self.converted.convert(item, is_final)?;
+        let input = std::mem::replace(&mut used["input"], json!({}));
+        let start = |block: &Value| OpaqueSseEvent::ContentBlockStart {
+            upstream_index: idx,
+            type_tag: item_type_of(block).to_owned(),
+            raw_data: block.to_string().into_bytes(),
+        };
+        let stop = || OpaqueSseEvent::ContentBlockStop {
+            upstream_index: idx,
+        };
+        let delta = json!({"type": "input_json_delta", "partial_json": input.to_string()});
+        let events = vec![
+            start(&used),
+            OpaqueSseEvent::ContentBlockDelta {
+                upstream_index: idx,
+                raw_delta: delta.to_string().into_bytes(),
+            },
+            stop(),
+            start(&result),
+            stop(),
+        ];
+        if self.converted.take_cut() {
+            self.drop_unrepresentable_item(provider_id, idx, super::CUT_SEARCH);
+        }
+        Some(self.opaque_chunk(events))
+    }
+
+    /// Count, once per stream, that `item` cites a page for a client whose
+    /// searches are converted: the citations are not sent.
+    fn count_citations(&mut self, item: &Value) {
+        if !self.citations_counted
+            && super::converts_search(self.provenance, self.auth_kind)
+            && crate::hosted_search::has_url_citation(item)
+        {
+            self.citations_counted = true;
+            super::count_citations_left_out(self.observation.as_ref());
+        }
     }
 
     /// Settle, in output order, every passthrough block that got no
@@ -1584,7 +1652,7 @@ impl ResponsesStreamState {
         }
     }
 
-    fn output_item_chunk(&self, item: Value) -> ChatChunk {
+    fn opaque_chunk(&self, opaque_events: Vec<OpaqueSseEvent>) -> ChatChunk {
         ChatChunk {
             id: self.response_id.clone(),
             model: self.model.clone(),
@@ -1595,7 +1663,7 @@ impl ResponsesStreamState {
                 matched_stop_sequence: None,
             }],
             usage: None,
-            opaque_events: vec![OpaqueSseEvent::OutputItem { item }],
+            opaque_events,
             upstream_meta: None,
         }
     }

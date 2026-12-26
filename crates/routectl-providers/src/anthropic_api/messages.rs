@@ -87,6 +87,9 @@ use super::types::{AnthropicContent, AnthropicMessage, AnthropicRole, ContentBlo
 ///   there is no dialect-default concept for this egress, so Auto means
 ///   strip, which is real-Anthropic-safe. Only explicit `Preserve`
 ///   changes behavior.
+/// - Leave out every search block made here from another provider's reply
+///   (`hosted_search::is_own_block`), under every policy: Claude refuses the
+///   request for one. Each lane declares and counts them at its own entry.
 /// - When stripping leaves a message with no content blocks AND no
 ///   `reasoning_details` AND no `tool_calls`, drop the whole message.
 ///   Anthropic's wire spec rejects `content: []`; emitting the empty
@@ -191,6 +194,7 @@ pub(super) fn normalize_replay_invariants_tracked<'a>(
     let needs_rebuild = req.messages.iter().any(|m| {
         (strip_unsigned && message_has_unsigned_thinking(m))
             || message_has_omitted_envelope(m, envelopes)
+            || message_has_own_search_block(m)
     });
     if !needs_rebuild {
         return Ok(ReplayKept {
@@ -243,6 +247,8 @@ pub(super) fn normalize_replay_invariants_tracked<'a>(
             dropped_turn_indices.push(i);
             let site = if rebuilt.unsigned_stripped > 0 {
                 routectl_core::wire_check::EditSite::SignatureStrip
+            } else if message_has_own_search_block(msg) {
+                routectl_core::wire_check::EditSite::DialectFieldStrip
             } else {
                 routectl_core::wire_check::EditSite::HistoryReasoningStrip
             };
@@ -313,10 +319,10 @@ struct RebuiltMessage {
     content_empty: bool,
 }
 
-/// Remove from `msg` the unsigned thinking blocks (when `strip_unsigned`)
-/// and every `redacted_thinking` block or `Encrypted` reasoning detail
-/// whose data the target omits, declaring each removed content block at
-/// its client index.
+/// Remove from `msg` the search blocks made here, which the lane entry
+/// declares, and, declaring each at its client index, the unsigned thinking
+/// blocks (when `strip_unsigned`) and every `redacted_thinking` block or
+/// `Encrypted` reasoning detail whose data the target omits.
 fn rebuild_message(
     index: usize,
     msg: &Message,
@@ -338,6 +344,9 @@ fn rebuild_message(
             }
             let mut kept: Vec<ContentPart> = Vec::with_capacity(parts.len());
             for (block, part) in parts.iter().enumerate() {
+                if crate::hosted_search::is_own_block(part) {
+                    continue;
+                }
                 if strip_unsigned && is_unsigned_thinking_part(part) {
                     unsigned_stripped += 1;
                 } else if omits_envelope_part(part, envelopes) {
@@ -504,6 +513,12 @@ fn message_has_unsigned_thinking(msg: &Message) -> bool {
     } else {
         false
     }
+}
+
+/// Whether `msg` holds a search block made here from another provider's reply.
+fn message_has_own_search_block(msg: &Message) -> bool {
+    matches!(&msg.content, MessageContent::Parts(parts)
+        if parts.iter().any(crate::hosted_search::is_own_block))
 }
 
 /// Whether the turn about to be appended to `out` follows a system turn that

@@ -103,6 +103,21 @@ fn identity_of(td: &ToolDef) -> String {
     }
 }
 
+/// The [`identity`] `td` has on the wire of `egress`. A Messages client's
+/// dated search tool goes to OpenAI as OpenAI's own, which has no name.
+fn sent_identity(egress: EgressKind, from: RequestProvenance, td: &ToolDef) -> String {
+    let is_converted = egress == EgressKind::OpenaiResponses
+        && from == RequestProvenance::AnthropicIngress
+        && matches!(td, ToolDef::Other(v) if ["web_search_20250305", "web_search_20260209"]
+            .iter()
+            .any(|dated| v["type"] == *dated));
+    if is_converted {
+        "web_search".into()
+    } else {
+        identity_of(td)
+    }
+}
+
 /// The identity of each tool `body` holds, sorted, over every slot a wire
 /// keeps tools in.
 fn tools_on_wire(body: &Value) -> Vec<String> {
@@ -258,7 +273,7 @@ fn the_carried_tool_rule_matches_the_body_every_egress_builds() {
                             let mut carried: Vec<String> = tools
                                 .iter()
                                 .filter(|td| egress_carries_tool(egress, model_id, &req, td))
-                                .map(identity_of)
+                                .map(|td| sent_identity(egress, from, td))
                                 .collect();
                             carried.sort_unstable();
 

@@ -2412,6 +2412,22 @@ fn cross_dialect_responses_cases() -> Vec<Case> {
     ]
 }
 
+/// A history whose first answer holds a search converted from an OpenAI reply
+/// beside text, and whose second holds nothing else.
+fn past_converted_search_body() -> Value {
+    let id = "srvtoolu_routectl_1_ws_1";
+    let search = json!({"type": "server_tool_use", "id": id, "name": "web_search",
+                        "input": {"query": "q"}});
+    let found = json!({"type": "web_search_tool_result", "tool_use_id": id, "content": [
+        {"type": "web_search_result", "url": "https://example.com/a", "title": "t"}]});
+    json!({"model": ALIAS, "max_tokens": 16, "messages": [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": [search, found, {"type": "text", "text": "ok"}]},
+        {"role": "user", "content": "again"},
+        {"role": "assistant", "content": [search, found]},
+        {"role": "user", "content": "more"}]})
+}
+
 /// An Anthropic request carrying an unmodeled member at each carrier level:
 /// a per-message `output_config`, a part `caller` and a custom-tool extra.
 fn sub_level_unknowns_body(max_tokens: u32) -> Value {
@@ -2438,6 +2454,13 @@ fn anthropic_cases() -> Vec<Case> {
             "anthropic/plain",
             Ingress::Anthropic,
             json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
+            anthropic_complete(),
+            anthropic_provider,
+        ),
+        case(
+            "anthropic/past-converted-search",
+            Ingress::Anthropic,
+            past_converted_search_body(),
             anthropic_complete(),
             anthropic_provider,
         ),
@@ -2706,6 +2729,10 @@ fn bedrock_invoke_cases() -> Vec<Case> {
             json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
         ),
         invoke(
+            "bedrock-invoke/past-converted-search",
+            past_converted_search_body(),
+        ),
+        invoke(
             "bedrock-invoke/sub-level-unknowns",
             sub_level_unknowns_body(16),
         ),
@@ -2830,6 +2857,10 @@ fn bedrock_converse_cases() -> Vec<Case> {
         converse(
             "bedrock-converse/plain",
             json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
+        ),
+        converse(
+            "bedrock-converse/past-converted-search",
+            past_converted_search_body(),
         ),
         converse(
             "bedrock-converse/sampling",

@@ -32,6 +32,7 @@ use super::tools::{body_tool_choice, translate_tools};
 use super::types::{ResponseInput, ResponseInputItem, ResponsesContentItem, ResponsesRequest};
 use super::{AuthKind, OpenAiResponsesConfig, extras};
 use crate::conversation_identity::Row;
+use crate::hosted_search::{ConvertedSearch, convert_request};
 use crate::managed_keys::{
     ForeignDialectExtraTally, declare_foreign_keys, withhold_carried_members,
 };
@@ -107,8 +108,15 @@ pub fn translate_with_row(
             return Err(e);
         }
     };
-    let tools = translate_tools(req, cfg.auth_kind, tap, &mut member_withheld);
-    let tool_choice = body_tool_choice(req, cfg.auth_kind, tap, &mut member_withheld);
+    let search = super::converts_search(req.routectl_internal.provenance, cfg.auth_kind)
+        .then(|| convert_request(req))
+        .flatten();
+    let tooled = search.as_ref().map_or(req, |search| &search.request);
+    let tools = translate_tools(tooled, cfg.auth_kind, tap, &mut member_withheld);
+    let tool_choice = search
+        .as_ref()
+        .and_then(|search| search.choice.clone())
+        .or_else(|| body_tool_choice(tooled, cfg.auth_kind, tap, &mut member_withheld));
 
     let mut request = ResponsesRequest {
         model: req.model.clone(),
@@ -179,8 +187,56 @@ pub fn translate_with_row(
     // Runs after merge_provider_extras so an explicit `include` wins over
     // the encrypted-reasoning default.
     extras::finalize_reasoning_include(&mut request, req, tap);
+    if let Some(search) = &search {
+        extras::include_search_sources(&mut request, req);
+        apply_search_limit(&mut request, search, cfg.auth_kind, tap);
+    }
 
     Ok(request)
+}
+
+/// Send the client's limit on searches as `max_tool_calls`, and count once a
+/// search setting that is left out. That field limits every built-in tool
+/// together, so it stands for the client's only when search is the one there
+/// is.
+///
+/// Baked seed verdict: whether the ChatGPT login takes the field is not known,
+/// this provider kind sits outside field repair, and a refusal would fail
+/// every search.
+/// SEED-VERDICT: acceptance-seed -- the refusal can arrive mid-stream outside
+/// field repair, so the limit is withheld before send.
+/// TRANSLATION-DROP: lane=openai-responses class=search_setting_unsupported test=a_search_limit_is_sent_only_where_it_means_the_same_and_counts_where_it_is_not
+fn apply_search_limit(
+    request: &mut ResponsesRequest,
+    search: &ConvertedSearch,
+    auth_kind: AuthKind,
+    tap: Option<&WireTap>,
+) {
+    let is_sent = search.is_only_builtin && !auth_kind.is_codex_lane();
+    match &search.max_uses {
+        Some(limit) if is_sent => {
+            request
+                .carried
+                .insert("max_tool_calls".into(), limit.clone());
+        }
+        Some(_) => {
+            if let Some(tap) = tap {
+                let site = if search.is_only_builtin {
+                    EditSite::AuthSurfaceGate
+                } else {
+                    EditSite::DialectFieldStrip
+                };
+                crate::wire_declare::declare(tap, site, "/tools/*/max_uses", EditKind::Remove);
+            }
+        }
+        None => {}
+    }
+    if search.lost_member || (search.max_uses.is_some() && !is_sent) {
+        record_translation_drop(super::LANE, "search_setting_unsupported");
+        tracing::debug!(
+            "openai-responses egress: dropping a web search setting this request cannot carry"
+        );
+    }
 }
 
 /// The per-request tallies the input build records withholds on.

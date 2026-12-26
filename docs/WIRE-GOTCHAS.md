@@ -205,6 +205,19 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   (`RESPONSES_HOSTED_WEB_SEARCH_TYPES` in
   `crates/routectl-providers/src/anthropic_api/tools.rs`).
 
+- **A search result needs Claude's own encrypted copy.** Claude refuses a
+  request whose history holds a `web_search_tool_result` it cannot decrypt.
+  A search that ran at OpenAI has no such copy, so the blocks routectl makes
+  from one (`crates/routectl-providers/src/hosted_search.rs`) get ids that
+  start with `srvtoolu_routectl_`, and every block with such an id is left
+  out of the anthropic-api, Bedrock Mantle, Bedrock Invoke and Bedrock
+  Converse bodies. Each half is judged by its own id, and a turn left empty
+  is dropped. The id alone decides: Claude's own failed and empty results
+  have no encrypted copy either, and they stay. Each client request counts
+  once as the `foreign_search_result` drop class on its lane
+  (`converted_search_blocks_are_declared_and_counted_once_on_every_claude_lane`,
+  `only_blocks_with_an_own_id_are_left_out_of_a_claude_body`).
+
 - **A mispaired tool transcript is forwarded; of its pairing defects only
   a Gemini target refuses one.** A transcript whose tool calls and tool
   results carry ids but do not pair up (a result answering no call, a call
@@ -622,8 +635,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
     baked in rather than learned because the rejection names no field
     path, so the rejection parser cannot attribute it, and no envelope of
     it is captured to ground a learned repair. Its Claude Code trigger is
-    the WebSearch sub-request, which forces `web_search` beside adaptive
-    thinking.
+    the WebSearch sub-request, in the versions that force `web_search`
+    beside adaptive thinking. Newer versions are reported to send
+    `tool_choice: {"type":"auto"}` with the search as the only tool.
 
   A thinking type the upstream refuses (`thinking.type.enabled` on Opus
   4.7+, `thinking.type.disabled` on Opus 5.5 and Bedrock Sonnet 5.5) is

@@ -984,6 +984,16 @@ license.
   Invoke body while Anthropic's dated web search tool still ships unchanged,
   each withhold is declared, counted once per client request and reported,
   and a fidelity-lane withhold leaves no undeclared tools difference
+- `src/hosted_search.rs` -- a provider-run web search between Claude's format
+  and OpenAI Responses, as pure functions. `convert_request`: a Messages
+  client's `web_search_<date>` tools and the choice that names one, in OpenAI's
+  form, with what has no match reported. `ConvertedReply`: a `web_search_call`
+  item as a `server_tool_use` and a `web_search_tool_result` block with own ids
+  (`srvtoolu_routectl_`), inside the capture limits. `counts_as_search`: which
+  item is one search in usage. `is_own_block` / `declare_own_blocks_left_out`:
+  the blocks made here, which no Claude-format body carries
+- `src/hosted_search_tests.rs` -- its settings, choice, losses, ids, limits and
+  logs, and which clients, surfaces and history blocks it leaves alone
 - `src/carried_tool_egress_tests.rs` -- cross-lane guard:
   `egress_carries_tool` agrees with the tools in the real body of every egress
   kind, and which tool types count as hosted web search
@@ -7713,6 +7723,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/reply_call_order_e2e_tests.rs` -- the parallel calls a Chat
   client that places them by arrival holds of a Responses upstream, when a
   later call's arguments come first, at every ending
+- `src/handlers/converted_search_e2e_tests.rs` -- a Messages client's web search
+  on an openai-responses target through the real ingress: the body sent, the
+  blocks, usage and ledger row the reply becomes, whole and streamed, what other
+  clients of the lane get, and the reply sent back as history to each upstream
 - `src/handlers/reply_citations_e2e_tests.rs` -- the text blocks, citations and
   server tool counts of a Messages upstream reply as each client receives them,
   and as the next upstream gets them back

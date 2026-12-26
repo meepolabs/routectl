@@ -324,6 +324,25 @@ fn count_plaintext_reasoning(id: &str, req: &ChatRequest) {
     }
 }
 
+/// Declare the search blocks an earlier OpenAI reply was converted to left out
+/// of the body and count the request once on the anthropic lane when it holds
+/// one: Claude refuses a search result without its own encrypted copy. Bedrock
+/// Mantle Anthropic counts here too. Takes the request so a background probe
+/// records nothing.
+/// TRANSLATION-DROP: lane=anthropic class=foreign_search_result test=converted_search_blocks_are_declared_and_counted_once_on_every_claude_lane
+fn count_own_search_blocks(id: &str, req: &ChatRequest) {
+    if crate::hosted_search::declare_own_blocks_left_out(req) && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "foreign_search_result",
+        );
+        tracing::debug!(
+            provider = id,
+            "anthropic-api egress: dropping search blocks converted from another provider's reply",
+        );
+    }
+}
+
 /// Declare a Responses client's reasoning remainder removed from the body
 /// and count the request once on the anthropic lane when a control in it has
 /// no slot here. Bedrock Mantle Anthropic counts here too. Takes the request
@@ -1662,6 +1681,7 @@ pub(crate) fn normalize_for_lane(
     }
     crate::tool_calls::refuse_past_freeform_calls(id, &req.messages)?;
     count_plaintext_reasoning(id, req);
+    count_own_search_blocks(id, req);
     let mut fingerprint = ClientFingerprintStripTally::default();
     let mut hosted = HostedToolWithholdTally::default();
     let mut response_format = ResponseFormatTally::default();

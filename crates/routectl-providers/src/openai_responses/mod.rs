@@ -333,6 +333,7 @@ impl Provider for OpenAiResponsesProvider {
         let mut completion = StreamCompletion::new(PROVIDER_KIND, sse::is_terminal_event)
             .with_observation(req.routectl_internal.observation.clone());
         let mut accumulated_items: Vec<Value> = Vec::new();
+        let mut open_searches = OpenSearches::for_request(&req, self.cfg.auth_kind);
         let mut held_error = sse::HeldErrorEvent::default();
         while let Some(result) = event_stream.next().await {
             let event = result
@@ -350,6 +351,7 @@ impl Provider for OpenAiResponsesProvider {
             let kind = parsed.get("type").and_then(|v| v.as_str()).unwrap_or("");
             completion.observe(kind);
             held_error.observe(kind, &event.data);
+            open_searches.observe(kind, &parsed);
             match kind {
                 "response.output_item.done" => {
                     if let Some(item) = parsed.get("item") {
@@ -409,6 +411,7 @@ impl Provider for OpenAiResponsesProvider {
             terminal_kind.as_deref(),
             Some("response.completed" | "response.incomplete")
         );
+        accumulated_items.extend(open_searches.into_items());
         if backfill_terminal && !accumulated_items.is_empty() {
             let needs_backfill = raw_body
                 .get("output")
@@ -453,13 +456,16 @@ impl Provider for OpenAiResponsesProvider {
             return Err(err);
         }
 
+        let mut search_reply =
+            converts_search(req.routectl_internal.provenance, self.cfg.auth_kind)
+                .then(|| read_citations(&req, &raw_body));
         let mut chat_resp = response::translate_for_request(
             &self.cfg.id,
             self.cfg.auth_kind,
             self.typed_response(raw_body)?,
             &req,
         )?;
-        gate_unmodeled_output_items(&req, &mut chat_resp);
+        gate_unmodeled_output_items(&req, &mut chat_resp, search_reply.as_mut());
         move_refusal_text(&req, &mut chat_resp);
         chat_resp.routectl_provider = Some(self.cfg.id.clone());
         chat_resp.upstream_meta = match (upstream_meta, chat_resp.upstream_meta.take()) {
@@ -714,20 +720,109 @@ impl OpenAiResponsesProvider {
     }
 }
 
+/// Whether a web search is converted between the client's format and this
+/// lane's: a Messages client on the API-key and ChatGPT surfaces. Bedrock
+/// Mantle is sent no search tool.
+fn converts_search(provenance: routectl_core::RequestProvenance, auth_kind: AuthKind) -> bool {
+    provenance == routectl_core::RequestProvenance::AnthropicIngress
+        && auth_kind != AuthKind::BedrockMantle
+}
+
+/// The searches a drained stream opened and did not finish, by
+/// `output_index`, for a client whose searches are converted: when the
+/// terminal body lists no items, only these show that a search ran.
+struct OpenSearches {
+    is_kept: bool,
+    items: std::collections::BTreeMap<u64, Value>,
+}
+
+impl OpenSearches {
+    fn for_request(req: &ChatRequest, auth_kind: AuthKind) -> Self {
+        Self {
+            is_kept: converts_search(req.routectl_internal.provenance, auth_kind),
+            items: std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn observe(&mut self, kind: &str, event: &Value) {
+        if !self.is_kept {
+            return;
+        }
+        let Some(index) = event.get("output_index").and_then(Value::as_u64) else {
+            return;
+        };
+        match (kind, event.get("item")) {
+            ("response.output_item.done", _) => {
+                self.items.remove(&index);
+            }
+            ("response.output_item.added", Some(item))
+                if item.get("type").and_then(Value::as_str) == Some("web_search_call")
+                    && self.items.len() < sse::MAX_OUTPUT_BLOCKS =>
+            {
+                let mut item = item.clone();
+                if let Some(members) = item.as_object_mut() {
+                    members.insert("status".into(), Value::String("incomplete".into()));
+                }
+                self.items.insert(index, item);
+            }
+            _ => {}
+        }
+    }
+
+    fn into_items(self) -> impl Iterator<Item = Value> {
+        self.items.into_values()
+    }
+}
+
+/// The state to convert a whole reply's searches with, given the titles its
+/// citations hold. The citations themselves are not sent: Claude's have an
+/// encrypted index, and these have none.
+fn read_citations(req: &ChatRequest, body: &Value) -> crate::hosted_search::ConvertedReply {
+    let output = body.get("output").and_then(Value::as_array);
+    let output = output.map_or(&[][..], Vec::as_slice);
+    if output.iter().any(crate::hosted_search::has_url_citation) {
+        count_citations_left_out(req.routectl_internal.observation.as_ref());
+    }
+    crate::hosted_search::ConvertedReply::of_output(output)
+}
+
+/// Count, once per reply, the citations a Messages client is not sent.
+/// TRANSLATION-DROP: lane=openai-responses class=citation_unrepresentable test=citations_count_once_per_reply_for_a_messages_client_alone
+fn count_citations_left_out(observation: Option<&routectl_core::RequestObservation>) {
+    tracing::debug!(
+        lane = LANE,
+        "openai-responses: dropping citations with no encrypted index"
+    );
+    let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(observation);
+    crate::translation_drop_metrics::record_translation_drop(LANE, "citation_unrepresentable");
+}
+
+/// What a search is reported as when its query or sources did not all fit.
+const CUT_SEARCH: &str = "web_search_call past the size limit";
+
 /// Remove the parts `normalize_response` keeps for unmodeled upstream output
 /// items unless the client speaks Responses, the only dialect with a shape to
-/// carry one. A refusal part is no such item: see [`move_refusal_text`]. The
-/// loss is census-only (counted and logged): it reaches only a translation
+/// carry one. With `searches`, a web search becomes the client's own blocks
+/// in its place instead. A refusal part is no such item: see
+/// [`move_refusal_text`]. The loss is census-only (counted and logged): it reaches only a translation
 /// lane, whose tap never compares the response leg, so a response-leg
 /// declaration here would be unreachable. Synchronous: the observation scope
 /// it opens must never span an `.await`.
-fn gate_unmodeled_output_items(req: &ChatRequest, resp: &mut ChatResponse) {
+fn gate_unmodeled_output_items(
+    req: &ChatRequest,
+    resp: &mut ChatResponse,
+    mut searches: Option<&mut crate::hosted_search::ConvertedReply>,
+) {
     if client_carries_unmodeled_items(req.routectl_internal.provenance) {
         return;
     }
     let mut dropped: Vec<String> = Vec::new();
     for choice in &mut resp.choices {
-        drop_unmodeled_parts(&mut choice.message.content, &mut dropped);
+        let content = &mut choice.message.content;
+        drop_unmodeled_parts(content, &mut dropped, searches.as_deref_mut());
+    }
+    if searches.is_some_and(crate::hosted_search::ConvertedReply::take_cut) {
+        dropped.push(CUT_SEARCH.to_owned());
     }
     if dropped.is_empty() {
         return;
@@ -753,26 +848,66 @@ pub(super) fn client_carries_unmodeled_items(provenance: routectl_core::RequestP
     provenance == routectl_core::RequestProvenance::ResponsesIngress
 }
 
-/// Drop every non-refusal `ContentPart::Other`, naming each in `dropped`; what
-/// is left as text alone collapses to the text shape of a text-only answer.
-fn drop_unmodeled_parts(content: &mut routectl_core::MessageContent, dropped: &mut Vec<String>) {
+/// Drop every non-refusal `ContentPart::Other` that is no search `searches`
+/// converts, naming each in `dropped`; what is left as text alone collapses to
+/// the text shape of a text-only answer.
+fn drop_unmodeled_parts(
+    content: &mut routectl_core::MessageContent,
+    dropped: &mut Vec<String>,
+    mut searches: Option<&mut crate::hosted_search::ConvertedReply>,
+) {
     use routectl_core::{ContentPart, MessageContent};
     let MessageContent::Parts(parts) = content else {
         return;
     };
     let before = dropped.len();
-    parts.retain(|part| match part {
-        ContentPart::Other { type_tag, .. } if type_tag != REFUSAL_TYPE_TAG => {
-            dropped.push(type_tag.clone());
-            false
+    let mut kept = Vec::with_capacity(parts.len());
+    for part in std::mem::take(parts) {
+        let ContentPart::Other {
+            type_tag, extras, ..
+        } = &part
+        else {
+            kept.push(part);
+            continue;
+        };
+        if type_tag == REFUSAL_TYPE_TAG {
+            kept.push(part);
+            continue;
         }
-        _ => true,
-    });
+        let converted = searches.as_deref_mut().and_then(|searches| {
+            let mut item = extras.clone();
+            item.insert("type".into(), Value::String(type_tag.clone()));
+            searches.convert(&Value::Object(item), true)
+        });
+        match converted {
+            Some(blocks) => kept.extend(blocks.map(opaque_part)),
+            None => dropped.push(type_tag.clone()),
+        }
+    }
+    *parts = kept;
     if dropped.len() == before {
         return;
     }
     if let Some(text) = joined_text(parts) {
         *content = MessageContent::Text(text);
+    }
+}
+
+/// `block` as a part canonical does not model.
+fn opaque_part(block: Value) -> routectl_core::ContentPart {
+    let mut extras = match block {
+        Value::Object(members) => members,
+        _ => serde_json::Map::new(),
+    };
+    let type_tag = extras.remove("type");
+    routectl_core::ContentPart::Other {
+        type_tag: type_tag
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        cache_control: None,
+        extras,
     }
 }
 

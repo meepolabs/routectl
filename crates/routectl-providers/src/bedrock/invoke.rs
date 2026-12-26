@@ -65,6 +65,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     crate::translation_drop_metrics::record_translation_lane_seen(LANE);
     crate::tool_calls::refuse_past_freeform_calls(&cfg.id, &req.messages)?;
     count_plaintext_reasoning(&cfg.id, req);
+    count_own_search_blocks(&cfg.id, req);
     let mut response_format = crate::anthropic_api::request::ResponseFormatTally::default();
     let mut foreign = crate::anthropic_api::request::ForeignDialectExtraTally::default();
     let mut system_parts = crate::anthropic_api::request::SystemPartDropTally::default();
@@ -425,6 +426,21 @@ fn count_plaintext_reasoning(provider_id: &str, req: &ChatRequest) {
             provider = %provider_id,
             "bedrock-invoke egress: plain-text history reasoning dropped; the body replays \
              only signed thinking blocks",
+        );
+    }
+}
+
+/// Declare the search blocks an earlier OpenAI reply was converted to left out
+/// of the body and count the request once on the Invoke lane when it holds
+/// one: Claude refuses a search result without its own encrypted copy. The
+/// shared Anthropic assembly leaves them out.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=foreign_search_result test=converted_search_blocks_are_declared_and_counted_once_on_every_claude_lane
+fn count_own_search_blocks(provider_id: &str, req: &ChatRequest) {
+    if crate::hosted_search::declare_own_blocks_left_out(req) {
+        crate::translation_drop_metrics::record_translation_drop(LANE, "foreign_search_result");
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-invoke egress: dropping search blocks converted from another provider's reply",
         );
     }
 }

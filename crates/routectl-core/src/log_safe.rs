@@ -1395,9 +1395,13 @@ fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>)
         {
             redact_keys(map, &["lines"]);
         }
-        // `url` too: an opened page's address can carry the query.
+        // `url` too: an opened page's address can carry the query. So can
+        // the address of a page found, so the source list goes whole.
         Some("web_search_call") => {
             redact_child_keys(map, "action", &["query", "queries", "pattern", "url"]);
+            if let Some(sources) = map.get_mut("action").and_then(|a| a.get_mut("sources")) {
+                *sources = redacted_object();
+            }
         }
         Some("image_generation_call") => redact_keys(map, &["revised_prompt", "result"]),
         _ => {}

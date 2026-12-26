@@ -439,7 +439,7 @@ mod tests {
             (json!({"type": "required"}), [false, false, false]),
             (json!({"any": {}}), [false, false, false]),
             (json!({"tool": {"name": "f"}}), [false, false, false]),
-            (json!({"type": "web_search"}), [false, false, false]),
+            (json!({"type": "web_search"}), [false, false, true]),
             (
                 json!({"type": "future", "name": "f"}),
                 [false, false, false],

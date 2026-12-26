@@ -130,6 +130,7 @@ fn translate_tallied(
     count_dropped_system_parts(req);
     count_dropped_marker_members(req);
     count_plaintext_reasoning(&cfg.id, req);
+    count_own_search_blocks(&cfg.id, req);
     let mut placement = SystemTurnPlacement::default();
     let messages = build_messages_counted(&cfg.id, &req.messages, &mut placement, fingerprint);
     // Built before the message result is unwrapped, so a request whose
@@ -278,6 +279,24 @@ fn count_plaintext_reasoning(provider_id: &str, req: &ChatRequest) {
             provider = %provider_id,
             "bedrock-converse egress: plain-text history reasoning dropped; Converse replays \
              only signed reasoningContent blocks",
+        );
+    }
+}
+
+/// Declare the search blocks an earlier OpenAI reply was converted to left out
+/// of the body and count the request once on the Converse lane when it holds
+/// one: Claude refuses a search result without its own encrypted copy.
+/// TRANSLATION-DROP: lane=bedrock-converse class=foreign_search_result test=converted_search_blocks_are_declared_and_counted_once_on_every_claude_lane
+fn count_own_search_blocks(provider_id: &str, req: &ChatRequest) {
+    if crate::hosted_search::declare_own_blocks_left_out(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "foreign_search_result",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-converse egress: dropping search blocks converted from another provider's \
+             reply",
         );
     }
 }

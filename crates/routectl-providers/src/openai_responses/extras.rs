@@ -950,6 +950,10 @@ fn responses_text_format(
 /// replay by item id is a no-op (chatgpt-oauth) or a 404 (api.openai.com).
 const REASONING_ENCRYPTED_INCLUDE: &str = "reasoning.encrypted_content";
 
+/// The `include` entry that lists the pages a web search found. Without it a
+/// search item names none, and a converted search would have no results.
+const SEARCH_SOURCES_INCLUDE: &str = "web_search_call.action.sources";
+
 /// Ensure the request asks the server to echo back the encrypted
 /// reasoning carrier.
 ///
@@ -986,6 +990,14 @@ pub(super) fn finalize_reasoning_include(
     request
         .include
         .push(REASONING_ENCRYPTED_INCLUDE.to_string());
+}
+
+/// Ask for the pages each search found, for a request whose search tool was
+/// converted. An explicit `include` stays as written here too.
+pub(super) fn include_search_sources(request: &mut ResponsesRequest, req: &ChatRequest) {
+    if !operator_set_include(req) {
+        request.include.push(SEARCH_SOURCES_INCLUDE.to_string());
+    }
 }
 
 /// Whether the operator explicitly supplied `include` via

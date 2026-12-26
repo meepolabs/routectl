@@ -172,7 +172,15 @@ fn translate_filtered(
         incomplete_reason.as_deref(),
         has_function_call,
     );
-    let usage = body.usage.as_ref().map(translate_usage);
+    let searches = body.output.iter().filter(|item| {
+        matches!(item, ResponseOutputItem::Other(raw)
+            if crate::hosted_search::counts_as_search(raw, true))
+    });
+    let server_tool_use = search_count(searches.count());
+    let usage = body.usage.as_ref().map(|usage| Usage {
+        server_tool_use,
+        ..translate_usage(usage)
+    });
 
     let content = select_message_content(text, parts);
     let message = Message {
@@ -616,6 +624,12 @@ fn translate_usage(u: &ResponsesUsage) -> Usage {
     };
     usage.derive_total_if_absent();
     usage
+}
+
+/// The `server_tool_use` usage object for `searches` web searches, which the
+/// Responses usage does not report; `None` for none.
+pub(super) fn search_count(searches: usize) -> Option<Value> {
+    (searches > 0).then(|| json!({"web_search_requests": searches}))
 }
 
 /// Prompt-cache usage read from one Responses `input_tokens_details`

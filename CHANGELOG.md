@@ -12,6 +12,17 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Added
 
+- **Claude Code's web search works on OpenAI models.** A Messages client's web search is sent to an `openai-responses`
+  target, with an API key or the ChatGPT login, as OpenAI's own search, and the reply comes back as Claude's search
+  blocks, whole and streamed. Until now the tool went out in Claude's form and the search was dropped from the reply.
+  In a stream a page's title is its address, the limit on searches (`max_uses`) is not sent on the ChatGPT login, and
+  citations are left out and counted. A search made this way is left out when the conversation moves to a Claude
+  model, which would refuse it. Tested offline only: no provider has been asked yet. See "A Claude web search on an
+  OpenAI target" in `docs/CONFIGURATION.md`.
+- **Searches on OpenAI targets appear in the usage counts, Codex's included.** Each finished search of an
+  `openai-responses` reply counts under `server_tool_use`, in the usage database and the dashboard, for every client. A
+  Messages or Chat client also reads the count in its `usage`; a Responses client's reply is unchanged. Search also
+  becomes a proven capability of the model that ran it.
 - **The log shows two failures that left no line.** A `/v1/models` request with a forwarded credential that the upstream
   refuses is answered with the local list, and a warning now gives the upstream's status. A request that the front
   proxy passes on and the vendor refuses is logged at the first refusal, then at most once a day while it goes on,

@@ -22,6 +22,9 @@ pub mod stream_evidence_settle;
 pub mod usage_capture;
 
 #[cfg(test)]
+#[path = "converted_search_e2e_tests.rs"]
+mod converted_search_e2e_tests;
+#[cfg(test)]
 #[path = "freeform_cross_format_tests.rs"]
 mod freeform_cross_format_tests;
 #[cfg(test)]

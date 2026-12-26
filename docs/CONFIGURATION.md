@@ -2218,6 +2218,42 @@ forces web search itself, or when it demands some tool call (`required`,
 allows would reach the target. An allowed-tools list in `auto` mode never
 requires web search.
 
+#### A Claude web search on an OpenAI target
+
+A Messages client's web search tool (`web_search_<date>`, as Claude Code
+sends) goes to an `openai-responses` target, with an API key or the ChatGPT
+login, as OpenAI's own `web_search`, and the reply comes back as Claude's
+search blocks, whole and streamed. Bedrock Mantle is still not sent the
+tool. This was tested against synthetic replies only: no provider has been
+asked yet.
+
+- **Settings.** `allowed_domains`, `blocked_domains` and `user_location`
+  carry over. A `tool_choice` that names the search forces it, unless the
+  client has a function of the same name: the name then means the function.
+- **The limit on searches.** `max_uses` is sent as `max_tool_calls` with an
+  API key, when search is the only built-in tool. It is not sent on the
+  ChatGPT login, or beside another built-in tool, because `max_tool_calls`
+  counts every built-in tool together. The model may then search more often
+  than the client asked.
+- **Results.** routectl adds `web_search_call.action.sources` to `include`
+  to get the pages found. An `include` in `payload_extras` replaces that
+  list, and without the entry every search reads as failed.
+- **Titles.** In a whole reply a page has the title the answer cites it
+  with, else its address. In a stream the title is always the address: the
+  search is sent before the text that names its pages.
+- **Failures.** A search that failed, never finished or came with no source
+  list is shown as a failed search (`unavailable`), never as an empty one.
+- **Left out.** Citations, which have no encrypted index Claude's format
+  asks for, and pages the model opened or searched within.
+- **Later turns.** These blocks go back to no target. Claude refuses a
+  search result without its own encrypted copy, so they are left out of
+  every Claude-format request; the answer they led to stays.
+
+Every web search an OpenAI reply holds is counted in `server_tool_use`,
+whatever the client, so Codex searches show in the usage counts too.
+
+#### Older capability lists
+
 Config version 5 retired the per-provider and per-model
 `unsupported_features` lists this used to be written as; write them as
 `[capability.overrides]` entries instead (see

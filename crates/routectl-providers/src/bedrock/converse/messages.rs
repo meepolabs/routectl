@@ -896,7 +896,11 @@ fn content_blocks_from_parts(
     content_drops: &mut ContentDropTally,
 ) -> Result<Vec<ConverseContentBlock>> {
     let mut out: Vec<ConverseContentBlock> = Vec::with_capacity(parts.len());
-    for p in parts {
+    // The request entry declares and counts what this leaves out.
+    for p in parts
+        .iter()
+        .filter(|p| !crate::hosted_search::is_own_block(p))
+    {
         if let Some(block) = translate_content_part(id, p, tally, content_drops)? {
             let cc = p.cache_control().cloned();
             out.push(block);

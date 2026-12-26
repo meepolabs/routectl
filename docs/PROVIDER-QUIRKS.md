@@ -488,6 +488,17 @@ A Responses client can name an uploaded image by `file_id` instead of `image_url
 
 A Chat Completions client's own `image_url` object is forwarded unchanged to an `openai-chat` provider, whatever it holds. The Bedrock Mantle surface is the exception: it refuses an `image_url` object with no https or data URL.
 
+### Web search from a Claude client (`openai-responses`)
+
+A Messages client's search tool is sent as OpenAI's `web_search`; see [CONFIGURATION.md](CONFIGURATION.md#a-claude-web-search-on-an-openai-target) for what carries over. What is particular to OpenAI:
+
+- A `web_search_call` item names the pages it found only when `include` holds `web_search_call.action.sources`. routectl adds it when it converts a search. If you set `include` in `payload_extras`, add the entry yourself.
+- A page's title is only in the `url_citation` of the text that cites it, which a stream sends after the search. A streamed search therefore shows the address as the title.
+- `max_tool_calls` limits all built-in tools together, so it stands for `max_uses` only when search is the one built-in tool. It is not sent on the ChatGPT login: whether that login takes it is not known, and a refusal would fail every search.
+- One item can also mean that a page was opened (`open_page`) or searched within (`find_in_page`). Those are not searches: they are neither shown nor counted.
+
+No provider has been asked yet: this was tested against synthetic replies only.
+
 ### chatgpt-oauth (`openai-responses` provider, `chatgpt.com/backend-api/codex` surface)
 
 The chatgpt-oauth lane is an `openai-responses` entry whose `base_url` is on `chatgpt.com`; that destination selects the ChatGPT request shape. The provider **mimics the codex CLI client header contract** only when its credential is routectl's own codex login (`oauth://codex`) on that host. Any other Responses provider (an api-key entry on another host, Bedrock Mantle, or a `chatgpt.com` entry carrying an `env://` / `file://` token) sends no codex identity headers and no codex User-Agent; a `chatgpt.com` entry with such a token still speaks the ChatGPT request shape. routectl matches that contract on requests to the Codex / ChatGPT-Pro responses API: the User-Agent literal, the `originator` value, the per-process identity headers, and the OAuth refresh client's own header set are the ones the codex CLI sends. If any of these values drift, the upstream may reject requests or require re-authentication (vendor behavior, not re-verified for this release).

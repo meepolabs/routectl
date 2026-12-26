@@ -95,9 +95,7 @@ fn hosted_tool_of_type(tool_type: &str) -> Option<HostedTool> {
 /// hosted types, or Anthropic's own `web_search_<8 digits>`.
 pub fn is_hosted_search_type(tool_type: &str) -> bool {
     RESPONSES_HOSTED_WEB_SEARCH_TYPES.contains(&tool_type)
-        || tool_type
-            .strip_prefix("web_search_")
-            .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+        || crate::hosted_search::is_claude_search_type(tool_type)
 }
 
 /// Whether an Anthropic-shaped body carries no tools at all under
