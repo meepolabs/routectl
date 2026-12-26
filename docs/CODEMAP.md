@@ -3186,12 +3186,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   direct Chat egress alone, repaired only on a refused FIELD
   (`is_repaired_on`) and left out of the request's feature keys, so a verdict
   on it never changes the chain order; and the
-  `max_tokens` Ceiling over `FieldSurface::MaxTokens` (never written below
+  `max_tokens` Ceiling over `FieldSurface::MaxTokens` (never learned below
   `MIN_LEARNED_OUTPUT_CEILING`; `learned_ceiling_is_usable(ceiling)` is the
   one floor predicate, re-exported for the read-only surfaces;
   `ceiling_fit` -> `CeilingFit::{Invalid,
-  Within, Above}` is the one limit-vs-ceiling rule the clamp and the chain
-  filter share, `max_tokens_path` the row's path), present when the client
+  Within, Above}` is the chain filter's limit-vs-ceiling rule,
+  `max_tokens_path` the row's path), present when the client
   sent a limit or the egress fills one (`routectl_internal.fills_max_tokens`,
   emitting the value `anthropic_api::resolve_max_tokens` resolves);
   `FieldRepairRow { path, surface, transform, class,
@@ -3199,11 +3199,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   rejection named, the private `FieldSurface` enum naming the request-side
   carriers that produce that wire field, the `FieldTransform` (`Drop`,
   `Rewrite { accepted }` over a closed accepted set, `RankedRewrite { rank }`
-  over the closed effort rank, or `Ceiling`, which only
-  ever lowers a limit; the value slot is `ValueSlot::Shape` / `ValueSlot::Ceiling`
+  over the closed effort rank, `Ceiling`, which lowers a limit to a named
+  maximum or raises it to a named minimum, or `Raise`; the value slot is
+  `ValueSlot::Shape` / `ValueSlot::Ceiling`
   via `value_slot_for_capability_key`), the `TransformClass` deciding which
   pre-flight gates an application of that row must clear, and whether a free
-  token count can re-check it). The taxonomy is TRANSFORM-KEYED: a row
+  token count can re-check it). `RAISED_FIELDS` is the separate list of rows
+  that are only raised and hold no verdict: `thinking.enabled.budget_tokens`,
+  a `Raise` over `FieldSurface::ThinkingBudget`. The taxonomy is
+  TRANSFORM-KEYED: a row
   STATES its class (`Envelope` / `PrefixImpacting`, plus `required_quorum` and
   `requires_target_opt_in`), so nothing infers a cost from a path string and a
   new row declares its own. Both quorum constants live in `config::schema`
@@ -3243,14 +3247,16 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `apply_sole_candidate_for_tests` -> `apply_candidate` instead. The grounded
   table's SIZE and each row's class both stay asserted, so a permanent row remains
   a deliberate edit.
-  `FieldRepairTable` is THE single row source: a value held by the learned
+  `FieldRepairTable` is THE single source of rows a verdict can hold: a value
+  held by the learned
   registry every Router generation shares (`Router::field_repair_table`), passed
   into every scan, resolver, and payload builder. Outside a unit-test build its
   default is `FIELD_REPAIRS` alone whatever features are enabled; the synthetic
   rewrite and re-check rows (`TEST_REWRITE_*` / `TEST_RECHECK_*`) reach a
   Router only through `Router::with_synthetic_field_rows_for_tests`
   (test-utils), pinned by `tests/synthetic_field_rows.rs`. A repair only ever
-  holds the table's own `&'static` row, so no upstream bytes reach any
+  holds a `&'static` row of the table or of `RAISED_FIELDS`, so no upstream
+  bytes reach any
   downstream consumer or the operator WARN, and a path with no row mutates
   nothing. `present_rows(table, req)` is the scan both arms share -- every
   closed-table row the request carries, in table order.
@@ -3288,12 +3294,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   private address can be a real upstream; pre-dispatch admission is what keeps BOTH
   settlements reachable, since a request whose field is accepted clears a
   resident verdict while a rejected one commits. It is NOT a pre-flight
-  rewrite: an acting verdict (`FieldAdmission::Acting`) claims no slot. Its
-  row is dropped when its key is in `preflighted`
-  (`FieldPreflightPlan::handled_keys`, the rows pre-flight rewrote or restored
-  as its canary, threaded through `learn_engine`); otherwise pre-flight stood
-  down and the row is admitted guardless, like `Contended`, so a rejection
-  naming it repairs this attempt and settles nothing. `rejected_field` (through the learning engine's
+  rewrite: an acting verdict (`FieldAdmission::Acting`) claims no slot here.
+  `FieldPreflightPlan::handled_rows` hands over the rows pre-flight handled as
+  `PreflightedRow`, threaded through `learn_engine`: a `Retested` row (its
+  canary) is dropped; a `Changed` row, like one whose acting verdict pre-flight
+  stood down for, is admitted with its key and no guard, claimed if at all by
+  the step that repairs it. A `Contended` row is admitted with neither, so its
+  repair settles nothing. `rejected_field` (through the learning engine's
   `FieldRowProposer`, on all three walks) is
   the arm's repair condition and reads the classifier's failure class.
   `Router::rejection_names_field_surface` is its surface-filtered form, kept
@@ -3304,12 +3311,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the guard claim before the mutation and the step's installation after it in
   `field_repair_step_apply.rs`, and the `FieldEdit` plus a step's settlement in
   `field_repair_step_edit.rs`. A `mintable` step's commit teaches only a repair
-  that wrote a value (rewrite or ceiling, carried as the verdict's value) or
-  dropped an unsupported field. The WARN action token is closed:
+  that wrote a value its row can store (`can_learn`: rewrite or ceiling,
+  carried as the verdict's value) or dropped an unsupported field; a raise and
+  a moved temperature teach nothing. The WARN action token is closed:
   `field_drop_repair`, `field_lossy_drop_repair` (a value-refused
   drop, or a drop that loses a client's choice, `drop_loses_choice`),
-  `field_rewrite_repair`, `field_rewrite_higher_repair` (a ranked effort
-  rewrite to a level above the refused one, `ranked_pick`; every ranked
+  `field_rewrite_repair` (also a temperature moved into the named range),
+  `field_rewrite_higher_repair` (a raised output limit or thinking budget, or a
+  ranked effort rewrite to a level above the refused one, `ranked_pick`; every
+  ranked
   rewrite's record also carries `refused_level` / `chosen_level` /
   `direction`), `field_ceiling_repair` (a client limit lowered)
   and `field_ceiling_fill_repair` (a limit routectl filled for a client
@@ -3344,17 +3354,21 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   catalog vocabulary alone, since a field verdict is never a
   feature-naming-template candidate
 - `src/router/field_repair_step.rs` -- `FieldRepairPlan`, `RepairStep`: `apply_named`
-  (a ranked effort row the admission did not carry is admitted on demand and
-  claimed for its own key), `commit_pending` (each pending step on the effort
-  field commits the level the last of them wrote), `moved_on_by`,
-  `settle_success`; `rerepairs_same_field` (the ranked effort rows);
-  `repaired_local_target` (a repair was applied on a local target)
+  (a row whose value was written after the admission is admitted on demand),
+  `next_edit` / `is_unsent` over the one `PastValue` history per field (a field
+  is repaired again only with a value the target was not sent, or by removing a
+  moved temperature; a removed one stays removed), `names_a_new_value`,
+  `note_undone`, `commit_pending` (the steps on a field commit the value the last of them wrote), `moved_on_by`,
+  `moved_temperature_path`, `settle_success`; `repaired_local_target` (a repair
+  was applied on a local target)
 - `src/router/field_repair_step_edit.rs` -- `FieldEdit` (`for_rejection`
   resolves a row's transform against the rejection that named it, `apply_to`,
-  `declared_kind`) and `RepairStep`'s settlement half: `repair_action` (the
+  `declared_kind`; `Raise` and `MoveTemperature` have no `verdict_value`) and
+  `RepairStep`'s settlement half: `repair_action` (the
   WARN action token), `repair_teaches`, `commit`
 - `src/router/field_repair_step_apply.rs` -- `FieldRepairPlan::claim` (guard
-  choice before a repair's mutation) and `install_step` (step installation after it)
+  choice before a repair's mutation), `install_step` (step installation after it)
+  and `release_unteaching` (frees the guards on a field that would commit nothing)
 - `src/router/field_repair_step_member.rs` -- the generic carried-member arm:
   `FieldRepairPlan::apply_member` removes a refused client member from every
   node carrier (or client top-level extras) at exactly the named index-free
@@ -3369,7 +3383,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `egress_effort` for the attempt's `routectl_internal.egress`, plus `RowScope`, the per-lane
   view `FieldRepairTable::for_lane` applies (ranked effort rows off
   openai-compat, the `parallel_tool_calls` row on its direct egress alone,
-  ranked rows alone on openai-responses, each Bedrock Mantle
+  ranked rows and the output limit row on openai-responses, each Bedrock Mantle
   egress exactly its own allowlist const, each row grounded by a refusal
   captured on that sub-lane, and no row for an unknown or local egress) to
   `present_rows`, pre-flight and rejection resolution
@@ -3392,14 +3406,30 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   effort injection and the repair, an accepted level clearing its own verdict across requests on the complete and stream walks, after an unrepaired success, once per key, and on a moved-on commit, and a token count clearing none), another fragment of it, and in
   `src/router/field_repair_chain_effort_pick_tests.rs` (each step's record and
   WARN naming refused level, chosen level and direction; a higher pick's own
-  action token and lane lossy count), a third; openai-responses admits only the ranked rows
-  (`RowScope::RankedOnly`), its router rows (codex `minimal` -> `low` on both
+  action token and lane lossy count), a third; openai-responses admits the ranked rows and
+  the output limit row (`RowScope::RankedAndOutputLimit`), its router rows
+  (codex `minimal` -> `low` on both
   auth lanes, the pre-content stream 400, the inert status-0 text) in
   `src/router/field_repair_chain_responses_tests.rs`, an `include!`d fragment
   of `field_repair_chain_tests.rs`; an operator effort the body leaves out in
   `src/router/field_repair_operator_effort_tests.rs`
 - `src/router/field_repair_retest_tests.rs` -- how a refusal's re-test is
   recorded and settled, by cadence and after a lapse, whole and streamed
+- `src/router/field_repair_again_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a field refused again after pre-flight, a step
+  or a commit wrote it, and when the new value replaces the learned one
+- `src/router/field_repair_low_limit_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: an output limit raised to the named minimum on
+  Chat, Responses and Converse, under any of its names; the raise is not learned
+- `src/router/field_repair_echoed_limit_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: the limit a refusal repeats, compared with the
+  one Converse fills beside legacy thinking (bedrock feature only)
+- `src/router/field_repair_low_budget_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a thinking budget raised to the named minimum
+  on Messages, Invoke and Converse, only below the output limit
+- `src/router/field_repair_temperature_range_tests.rs` -- `include!`d fragment
+  of `field_repair_chain_tests.rs`: a temperature moved to the nearest allowed
+  value on the direct Chat lane; the move is not learned
 - `src/router/field_repair_one_call_member_tests.rs` -- a dropped one-call
   choice counts as a loss on openai-responses and Bedrock Mantle
 - `src/router/field_answer.rs` -- what a learned refusal normally does
@@ -3772,16 +3802,21 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `RejectionSite` `settle_failed_attempt` returned (`provenance`, `in_egress: Option<bool>`,
   `matched_edit`, the unmasked `locator`, the `sent` slot, the `pending`
   rejection index, and the `SentEffort` / `ThinkingShape` the egress body
-  sent), plus `transcript_rejection`; a rejection laid to a
+  sent, and `is_second_limit`), plus `transcript_rejection`; a rejection laid
+  to a
   defective transcript returns `Proceed` before any proposer and
   `observe_generic` hands it to `Router::observe_transcript_rejection`. A site
   whose `matched_edit` is not `None` short-circuits
   to `learn_revert::answer_declared_edit` (undo or `Proceed`; no proposer
-  reads it, with two exceptions: a `MatchedEdit::One` at
+  reads it, with four exceptions: a `MatchedEdit::One` at
   `EditSite::RequiredFieldDefault` that was not undone falls through to the
   proposers, `RejectionSite::unreverted_reaches_proposers`, since the upstream
   may refuse routectl's own value and a learned repair can supply another;
-  and `ranks_declared_effort`, every matched edit made at an
+  `names_a_value_for_declared_edits`, every matched edit made at one of
+  `REPLACEABLE_VALUE_SITES` with the rejection naming a value not yet sent;
+  `refuses_a_moved_temperature`, the field refused outright after a repair
+  moved it into a range; and `ranks_declared_effort`, every matched edit made
+  at an
   `EffortInjection` / `Preflight` / `FieldRepair` site
   (`MatchedEdit::made_only_at`) with the rejection naming a ranked effort row);
   otherwise it builds a read-only
@@ -3792,7 +3827,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   named beta withhold -> generic capability, repairs applied in place on
   `attempt_req` through the `RepairSink` effects. A site with `in_egress == Some(false)` skips every
   path-keyed slot (the field-row slot, and with it the canary), so the
-  rejection proceeds unrepaired; the generic capability slot still runs. On
+  rejection proceeds unrepaired; the generic capability slot still runs.
+  `RejectionSite::admits` also drops a field row that raises a value or moves a
+  temperature the body is not known to carry, or that names a second limit. On
   `Proceed` the capability proposal is held and
   `observe_generic` (still after the class observability) applies only it via
   `observe_for_learning`; `on_success` settles the repaired betas (none on
@@ -3834,7 +3871,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   success disproves the verdict when the routed request still held the field (not
   read from the egress body), one after its repaired retry re-confirms it
 - `src/router/learn_rejection.rs` -- child module of `learn_engine.rs`:
-  `AttemptLearning::on_rejection`, the per-rejection entry point
+  `AttemptLearning::on_rejection`, the per-rejection entry point;
+  `answer_declared` and `REPLACEABLE_VALUE_SITES`, the edit sites whose value a
+  refusal naming another may replace
 - `src/router/learn_beta_repair.rs` -- child module of `learn_engine.rs`:
   `EngineSink`, the `RepairSink` the arbitration applies every repair
   through, the tool repair, `try_tool_removal` (tool changes or a hosted web
@@ -3948,7 +3987,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   Bedrock arm also reads the serde unknown-thinking-variant refusal
   (`unknown_thinking_variant`); the bare adaptive-thinking refusal localizes
   through `bare_adaptive_unsupported`; the direct Chat arm also reads two exact
-  prose refusals of `parallel_tool_calls` (`refused_parallel_tool_calls`); also
+  prose refusals of `parallel_tool_calls` (`refused_parallel_tool_calls`); the
+  whole-message readers of a named minimum or range (`output_minimum`,
+  `thinking_budget_minimum`, `temperature_out_of_range` -> `TemperatureRefusal`
+  over `TemperatureBound`s) and `EchoedLimit`, the limit a refusal says was
+  sent; `RejectedWirePath::spelled_in` (an output limit refusal read at the name
+  the egress writes, or marked `is_second_limit`); also
   `level_the_model_refuses` (the
   effort level a `Supported levels` refusal states), `localized_field` ->
   `LocalizedField` and `FieldIdentity` (tests:
@@ -4034,7 +4078,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the ingress JSON against the deposit, TRANSLATION lanes diff canonical
   `provider_extras`; no deposit records `incomplete`; `parsed_egress` /
   `compare_parsed_request` let a failed attempt parse the egress once for
-  both the compare and the rejection-site read). Reads only; never
+  both the compare and the rejection-site read; `moves_chat_limit_away` picks
+  the declared removals set aside when a Chat body lost its output limit).
+  Reads only; never
   changes the response or fails the attempt
 - `src/router/wire_rejection.rs` -- `Router::settle_failed_attempt`,
   `PendingWireRejection`, `emit_wire_rejections`, `read_count_rejection_site`,
@@ -4947,6 +4993,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   RAII guards (`LearnedProbeGuard::settle_refused` settles a same-capability
   rejection into a `SameCapabilitySettlement`: `Applied`, `Stale`, `HoldLost`
   when the request no longer holds the re-probe, or `NoMatch`;
+  `LearnedProbeGuard::release_untested` lets one go that was not tested;
   `ProbeSlotGuard::release`/`owns_slot` free only an owned
   slot; `ProbeSlotGuard::settle` picks release or disarm from the applied
   `BreakerOutcome`; Drop-settles the probe slot on every outcome incl. cancellation), and
@@ -5460,7 +5507,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   admission, now) -> FieldAdmission` (`admit_provisional` takes a bare
   generation at the current lifetime) (`Admitted(FieldRepairGuard)` / `Contended` /
   `Acting` / `Refused`; variants documented on the enum) is the single-flight repair
-  claim; it reads the decay state through `negative_state_in_generation`, so the
+  claim, and `admit_repair_as` its form for a repair that wrote a learnable
+  value, which also admits over an acting verdict holding another value; it
+  reads the decay state through `negative_state_in_generation`, so the
   generation is validated atomically with the state the claim rests on, and the
   guard carries the EFFECTIVE generation that read returned.
   `rebuilt_on(learned)` rebuilds the facade onto a (possibly new) shared
@@ -10789,14 +10838,18 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   once without it, learned, left out next time, retested after a restart; the
   chain order, `payload_extras`, and the Responses and Mantle lanes; a local
   server, retried once per request and unknown after a restart, in its nested
-  fragment `preflight_daemon_local_server_tests.rs`),
+  fragment `preflight_daemon_local_server_tests.rs`; an output limit below the
+  minimum and a temperature above the range, each answered at the bound on every
+  turn and kept nowhere, in `preflight_daemon_low_limit_tests.rs` and
+  `preflight_daemon_temperature_range_tests.rs`),
   `preflight_daemon_thinking_adaptive_tests.rs` (a `thinking.type.adaptive`
   turn refused on a Bedrock Converse model behind an inference profile is
   retried as `enabled` and learned; a Claude model's accepted turn is
   forwarded as sent), `preflight_daemon_thinking_haiku_tests.rs` (a Claude
   model refusing adaptive thinking, on each Claude lane for a Chat and a
   Responses client, is retried once as `enabled` and pre-flighted next
-  turn), and
+  turn; a thinking budget below the minimum, whole, streamed and counted, in its
+  nested fragment `preflight_daemon_low_budget_tests.rs`), and
   `preflight_daemon_mantle_tests.rs` (on each Bedrock Mantle sub-lane, a real
   Mantle egress against a mock origin answering the committed Mantle capture:
   an admitted row draws one repaired retry, is learned and pre-flighted on the
