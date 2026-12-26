@@ -494,8 +494,9 @@ renderings are scrubbed.
 
 ### The address of a provider that cannot be reached
 
-One rule covers every line about a request routectl could not send, its
-own requests and those the MITM proxy passes on alike:
+One rule covers the lines about a model request, a token count, a
+forwarded model list or a request the MITM proxy passes on that could not
+be sent:
 
 | Part | In the log |
 |---|---|
@@ -520,7 +521,9 @@ The text is in the `error` field of the router's `fallback to next`,
 proxy passed on` and the DEBUG `POST chat/completions` show the address and
 path in `url` by the same rule. The client never receives any of it.
 
-The rule covers routectl's own lines. With `ROUTECTL_LOG` set to DEBUG or
+The rule does not cover a failed token refresh or AWS credential lookup:
+those errors keep their own text, which can name the address they called.
+It covers no library's lines either. With `ROUTECTL_LOG` set to DEBUG or
 TRACE for every target, the HTTP and TLS libraries (`reqwest`,
 `hyper_util`, `hyper`, `rustls`) also log the host and port they connect
 to, and `cookie_store` (DEBUG, target `cookie_store::cookie_store`) can log
@@ -1715,10 +1718,10 @@ one decision per marker plus the legacy aggregate.
 | `terminal_decision`  | The TERMINAL marker's decision token, same vocabulary.    |
 
 The two markers are gated independently, so the tokens routinely differ:
-a Bedrock Converse target records `auto_emitted` for the front marker and
-`auto_skipped:no_capability` for the terminal one, and an opted-in
-openai-compat target records `auto_skipped:no_capability` for the front
-marker (its egress cannot carry one). Request-level facts
+a Bedrock Converse target records `auto_skipped:provider_disabled` for the
+front marker and `auto_skipped:no_capability` for the terminal one, and an
+opted-in openai-compat target records `auto_skipped:provider_disabled` for
+the front marker and can record `auto_emitted` for the terminal one. Request-level facts
 (`caller_supplied`, `auto_skipped:global_disabled`) apply to both.
 
 The tokens are one vocabulary shared by this log line and the usage
@@ -3235,7 +3238,7 @@ not ready to use.
 | WARN | `routectl_router::router::credential_park` | `seat credential rejected; parking the seat` (once per park); fields `account`, `reason`, `parked_for_secs` | The upstream rejected the credential of `account` (the OAuth seat `provider#label`, or `#<provider entry>` for any other credential) for `reason`; every model on that account is skipped for `parked_for_secs`, then each re-tests once and the first success lifts the park for all of them. Re-login or fix the credential. A credentials reload lifts the park of each OAuth seat whose stored record it added, removed or changed, and no other; routectl's own token refresh changes no record, so it lifts nothing. An accepted config reload, including the config half of a SIGHUP, lifts the `#<provider entry>` account of each `[providers]` entry it added, removed or changed, and no OAuth seat; an unchanged entry keeps its park, so a secret rotated behind an unchanged ref (a new env var value or key file content) waits for the park's re-test. A config reload never clears the unusable mark of an account the new build kept as a placeholder seat; a reload whose new router builds any target (a pool seat or a direct model) on an account the previous router held as a placeholder also resets that account at commit, unless the account was marked again since the reload carried its state over; a successful token refresh in between does not count as a mark. A reload changes no park or mark until it commits: a credentials reload that rebuilds the router lifts parks only once the rebuilt router is published, so a failed rebuild keeps every park and placeholder mark; a rejected or failed reload lifts nothing, marks no new placeholder seat, and keeps a park written while it was in flight. A reload that lifts parks logs `reload cleared credential parks; parked seats will be retried` (INFO, fields `source` = `credentials` or `config`, `cleared`). |
 | WARN | `routectl_router::router::dispatch_loop` | `upstream error` (one per attempt an upstream refused with status 429, when no later chain entry or account served the request; every surface); fields `provider`, `model`, `state_key`, `status`, `error`, `refused_ms_ago` (milliseconds between the refusal and this line) | The upstream rate-limited `provider`: wait, raise its quota, or add a fallback target. The lines come just before `chain exhausted` when the chain ran out, and are the request's own report of the 429 on every other end. |
 | WARN | `routectl_router::router::dispatch_loop` | `fallback to next` (not for a 429, which is an INFO line once a later target served; completions and streams on a fallbackable error or a refusal raised before dialing; token counts only when the attempt's `request_timeout_ms` expired, when a later chain entry is still to be tried); fields `provider`, `model`, `state_key`, `error` (only the refusal's name, such as `"tool-pairing"`, when the router itself refused) | An upstream failed, or cannot carry the request, and the request moved on: investigate `provider` if it persists. |
-| WARN | `routectl_router::router::dispatch_loop` | `chain exhausted; no fallback target available; request will fail` (the same surfaces and fields as `fallback to next`, on the last target the request tries: the chain's last entry, or an earlier one when every later entry is skipped, for instance after a context window exceeded on the same upstream model id; plus `returned_class` (a class label such as `context_window`), `returned_status` (`Some(<status>)` or `None`), `returned_from` (`this_attempt` or `earlier_attempt`) and, when a target was refused before dialing, `refusal` (the name of the last such refusal, such as `unrepresentable` or `unknown-provider`). A refusal that ends the request logs this line too when an earlier dialed error is returned instead, on token counts as well. When the returned error is the `credential_unusable` of a login that answered 401 and whose refresh token was refused, `returned_class` is `auth` and `returned_status` is `None`) | The request failed with no fallback left. `error` is that target's error; the request returns the error `returned_*` names, chosen by the ranking in [CONFIGURATION.md](CONFIGURATION.md#same-target-retry-counts-retryclasses), which may be an earlier target's. Every earlier attempt has its own `fallback to next` line, or an `upstream error` line for a 429; a 501 a token count moved past, and a 401 or 400 routectl recovered from, have DEBUG or repair lines only. Check `provider` health, or add a fallback target. |
+| WARN | `routectl_router::router::dispatch_loop` | `chain exhausted; no fallback target available; request will fail` (the same surfaces and fields as `fallback to next`, on the last target the request tries: the chain's last entry, or an earlier one when every later entry is skipped, for instance after a context window exceeded on the same upstream model id; plus `returned_class` (a class label such as `context_window`), `returned_status` (`Some(<status>)` or `None`), `returned_from` (`this_attempt` or `earlier_attempt`) and, when a target was refused before dialing, `refusal` (the name of the last such refusal, such as `unrepresentable` or `unknown-provider`). A refusal raised before dialing that ends the request logs this line too when an earlier dialed error is returned instead, on token counts as well. A token count that a breaker, a rate limit or an unusable login ends logs `count_tokens gate blocked` instead. When the returned error is the `credential_unusable` of a login that answered 401 and whose refresh token was refused, `returned_class` is `auth` and `returned_status` is `None`) | The request failed with no fallback left. `error` is that target's error; the request returns the error `returned_*` names, chosen by the ranking in [CONFIGURATION.md](CONFIGURATION.md#same-target-retry-counts-retryclasses), which may be an earlier target's. Every earlier attempt has its own `fallback to next` line, or an `upstream error` line for a 429; a 501 a token count moved past, and a 401 or 400 routectl recovered from, have DEBUG or repair lines only. Check `provider` health, or add a fallback target. |
 | WARN | `routectl_router::router::dispatch_loop` | `forwarded-token upstream auth failure surfaced verbatim`, `forwarded target has no captured client bearer; refusing` (every surface) | The client's forwarded credential was rejected or absent: the client must re-authenticate, or fix the forwarded-credential config. |
 | WARN | `routectl_router::router::dispatch` | `unknown failure classification on upstream outcome (fail-closed)` | An upstream `status` / `upstream_type` is unclassified: file a bug. |
 | WARN | `routectl_router::router` | `rejecting invalid alias glob pattern; entry ignored`, `refusing resolved model: its runtime state key is ambiguous` (boot / reload) | Fix the `[aliases]` glob, or rename the model or pool member so its state key is unique. |

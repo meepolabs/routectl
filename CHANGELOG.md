@@ -57,6 +57,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   as `[redacted]`, and what follows a `?` is left out. Token counts now say it too. Lines about a proxied tunnel show
   the target's host name alone. Replies are unchanged. For Rust users, `routectl_core::Error` gains `unreachable` and
   `unreachable_detail`.
+- **Breaking for Rust users: the effort marker on a request is replaced by the target's egress.**
+  `routectl_providers::anthropic_api::egress_composes_anthropic_effort` is removed, and
+  `routectl_core::RoutectlInternal.composes_anthropic_effort` is now `egress`, an `Option<EgressKind>`. Ask
+  `routectl_providers::effort::egress_effort` for the effort a target's body carries.
 - **The wire-watch report keeps two results apart, and its files have new schemas.** COMPLETE or INCOMPLETE says
   whether the run itself worked. A wire check that did not finish is a `FINDING` that names its cause, and where a
   check ran so is a request that failed at the client, its reply cut off included, or a session with no answered

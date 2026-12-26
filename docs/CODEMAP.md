@@ -3807,7 +3807,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   slot-less form of `FieldRepairGuard::clear`), skipping a key the
   unrepaired success's own guard already removed (`SuccessClears::keys`)
   and never on the `CountTokens` surface. Canary: an unrepaired
-  success disproves the verdict, one after its repaired retry re-confirms it
+  success disproves the verdict when the routed request still held the field (not
+  read from the egress body), one after its repaired retry re-confirms it
 - `src/router/learn_rejection.rs` -- child module of `learn_engine.rs`:
   `AttemptLearning::on_rejection`, the per-rejection entry point
 - `src/router/learn_beta_repair.rs` -- child module of `learn_engine.rs`:
@@ -3979,7 +3980,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `apply_layered_overlays` (which also stamps `routectl_internal.max_output_tokens`
   on every egress, `fills_max_tokens` from
   `routectl_providers::anthropic_api::egress_fills_max_tokens`,
-  `composes_anthropic_effort` from `egress_composes_anthropic_effort`,
+  `egress` from the target's egress kind,
   and the operator beta floor from `beta_capability::operator_betas`),
   `operator_payload_extras`, the
   `merge_header_extras` / `merge_payload_extras` helpers, and the reserved-key guards
@@ -9388,7 +9389,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   legs reuse: `forward`, `ForwardState` (per-leg clients + concurrency cap),
   `ForwardRequest`, `ForwardBody`; `is_from_upstream` tells an upstream's own
   answer from an empty one built here. Address lines through the listener:
-  `unreachable_vendor_tests.rs`
+  `unreachable_vendor_tests.rs`; the CONNECT host's: `connect_host_log_tests.rs`;
+  every provider lane's: `src/handlers/unreachable_provider_e2e_tests.rs`
 - `src/proxy/listener.rs` -- the CONNECT front-listener assembly point: binds
   a loopback TCP port, speaks the HTTP `CONNECT` tunneling protocol a client
   configures via `HTTPS_PROXY`, and dispatches each accepted connection to

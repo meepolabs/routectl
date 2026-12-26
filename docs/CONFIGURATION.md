@@ -4432,7 +4432,9 @@ own request, with the setting. The kept target is also tested again by
 ordinary traffic. A removed setting is sent to it on the first whole (not
 streamed) completion that carries it after a restart and on about one in 100
 whole completions after that, and is sent again from then on if the provider
-accepts it. Streams and token counts neither run this test nor count towards
+accepts it. `parallel_tool_calls` is tested this way only by a completion that
+asks for one tool call at a time and offers tools, and on `openai-responses` and
+Bedrock Mantle only after `decay_hours`. Streams and token counts neither run this test nor count towards
 it, so with streamed traffic only, a removed setting is tested again after
 `decay_hours`, as a changed setting is. `thinking.display` on
 `anthropic-messages` is tested with a free token count instead.
