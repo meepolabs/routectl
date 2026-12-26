@@ -696,21 +696,17 @@ async fn a_citation_a_chat_client_cannot_be_sent_counts_once() {
     others["content"][0]["annotations"] = json!([
         {"type": "file_citation", "file_id": "f", "index": 0},
         {"type": "url_citation", "url": URL, "title": "t", "start_index": 900, "end_index": 901}]);
-    let offered = vec![routectl_core::tool_def::chat_search_tool(&Map::new())];
     let rows = [
-        ("a page", &cited, offered.clone(), 0),
-        ("two others", &others, offered, 1),
-        (
-            "two others, no search offered",
-            &others,
-            vec![function("look")],
-            0,
-        ),
+        ("a page", &cited, true, 0),
+        ("two others", &others, true, 1),
+        ("two others, no search offered", &others, false, 0),
     ];
-    for (name, item, tools, expected) in rows {
+    for (name, item, is_offered, expected) in rows {
         for streamed in [false, true] {
             let (mut req, slot) = observed(RequestProvenance::OpenaiIngress);
-            req.tools = Some(tools.clone());
+            if is_offered {
+                routectl_core::tool_def::offer_chat_search(&mut req, &Map::new());
+            }
             let before = drops(LANE, "citation_unrepresentable");
 
             served(std::slice::from_ref(item), req, streamed).await;

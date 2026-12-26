@@ -1,7 +1,7 @@
 //! A web search in the Chat format: the request member that asks for one, and
 //! the sources a reply names in place of the search itself.
 
-use routectl_core::tool_def::{CHAT_SEARCH_OPTION, chat_search_tool, is_hosted_search_tool};
+use routectl_core::tool_def::{CHAT_SEARCH_OPTION, is_hosted_search_tool, offer_chat_search};
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, ChunkChoice, ChunkDelta, ContentPart, KnownContentPart,
     MessageContent, OpaqueSseEvent, ToolDef, UpstreamMeta,
@@ -26,15 +26,14 @@ pub(super) fn offer_search(req: &mut ChatRequest) {
     let declares_one = |td: &ToolDef| matches!(td, ToolDef::Other(v) if is_hosted_search_tool(v));
     let extras = req.provider_extras.as_ref();
     let option = extras.and_then(|extras| extras.get(CHAT_SEARCH_OPTION)?.as_object());
-    let Some(option) = option else {
+    let Some(option) = option.cloned() else {
         return;
     };
     if !req.tool_choice.as_ref().is_none_or(is_auto) || req.tools.iter().flatten().any(declares_one)
     {
         return;
     }
-    let search = chat_search_tool(option);
-    req.tools.get_or_insert_default().push(search);
+    offer_chat_search(req, &option);
 }
 
 fn is_converted(meta: Option<&UpstreamMeta>) -> bool {
@@ -75,7 +74,7 @@ pub(super) fn take_searches(resp: &mut ChatResponse) -> Option<Value> {
 
 /// The sources of a streamed reply. They go out together: openai-python joins
 /// the lists of two deltas by an `index` each entry must have, and the entries
-/// of this member have none.
+/// of this member have none. Each parser limits what one reply names.
 #[derive(Debug, Default)]
 pub(super) struct HeldSources {
     /// An empty chunk of the reply to send them in.

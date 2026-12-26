@@ -447,6 +447,7 @@ fn apply_layered_overlays_carries_the_chat_reasoning_keys_to_every_attempt() {
     req.routectl_internal.chat_reasoning_keys = keys.clone();
     req.routectl_internal.chat_reasoning_value_conflict = true;
     req.routectl_internal.chat_message_indices = vec![1, 3];
+    req.routectl_internal.chat_search_offered = true;
 
     for attempt in 1..=2 {
         // Act
@@ -464,6 +465,10 @@ fn apply_layered_overlays_carries_the_chat_reasoning_keys_to_every_attempt() {
         assert_eq!(
             req.routectl_internal.chat_message_indices,
             [1, 3],
+            "attempt {attempt}",
+        );
+        assert!(
+            req.routectl_internal.chat_search_offered,
             "attempt {attempt}",
         );
     }

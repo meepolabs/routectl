@@ -130,19 +130,25 @@ pub fn declare_own_blocks_left_out(req: &ChatRequest) -> bool {
 /// Claude's format to and from OpenAI Responses, for a Messages client.
 #[cfg(feature = "openai-responses")]
 mod responses {
-    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    use std::collections::btree_map::Entry;
+    use std::collections::{BTreeMap, HashMap};
 
     use routectl_core::tool_def::{chat_search_option, is_claude_search_type, offered_chat_search};
     use routectl_core::{ChatRequest, ToolDef};
     use serde_json::{Map, Value, json};
+    use sha2::{Digest, Sha256};
 
     use super::{OWN_ID_PREFIX, chat_source, responses_tool};
 
     /// Most bytes of query and results one converted search holds, and all
     /// searches of one reply together: the limits the Messages parser holds a
-    /// block it does not model to.
+    /// block it does not model to. The sources of one text part, and of one
+    /// reply, for a Chat client are held to the same two.
     const MAX_BYTES_PER_SEARCH: usize = 256 * 1024;
     const MAX_BYTES_PER_REPLY: usize = 4 * 1024 * 1024;
+
+    /// Most text parts of one reply whose place is kept.
+    const MAX_FOLLOWED_PARTS: usize = 4096;
 
     /// What a result holds beside its address and its title.
     const RESULT_FRAME: &str = r#"{"type":"web_search_result","url":,"title":}"#;
@@ -182,7 +188,7 @@ mod responses {
         let (search, lost_member) = responses_tool(offered_chat_search(req)?);
         let search = ToolDef::Other(Value::Object(search));
         let converted = req.tools.iter().flatten().map(|td| {
-            let is_option = chat_search_option(td).is_some();
+            let is_option = chat_search_option(req, td).is_some();
             if is_option { &search } else { td }.clone()
         });
         Some(ConvertedSearch {
@@ -283,6 +289,15 @@ mod responses {
         start: usize,
         end: usize,
         is_in_one_piece: bool,
+        /// Of the text the client was sent, to compare the finished part with.
+        digest: Sha256,
+    }
+
+    impl Place {
+        /// Whether the client was sent `text` here, in one piece.
+        fn is_of(&self, text: &str) -> bool {
+            self.is_in_one_piece && self.digest.clone().finalize() == Sha256::digest(text)
+        }
     }
 
     /// The sources of a reply for a Chat client, which gets the text of every
@@ -290,12 +305,17 @@ mod responses {
     #[derive(Debug, Default)]
     pub struct ChatSources {
         chars: usize,
-        /// The parts the client was sent text of, by the index of their item
-        /// and their own.
+        /// The parts the client was sent text of and whose sources it was not,
+        /// by the index of their item and their own.
         places: BTreeMap<(u32, u32), Place>,
-        /// The items whose sources were taken: a stream lists each again in its
-        /// last event.
-        taken: BTreeSet<u32>,
+        /// How many parts had a place, at most [`MAX_FOLLOWED_PARTS`].
+        followed: usize,
+        /// How often each cited text, by its digest, had its sources taken from a
+        /// finished item: a stream lists all items again in its last event. Not
+        /// by index, which two items can share.
+        taken: HashMap<[u8; 32], usize>,
+        /// The bytes of all sources so far.
+        bytes: usize,
         is_lost: bool,
     }
 
@@ -307,8 +327,7 @@ mod responses {
             let mut sources = Vec::new();
             for (index, item) in (0..).zip(output) {
                 for (at, part) in text_parts(item) {
-                    let text = part.get("text").and_then(Value::as_str);
-                    reply.push_text(index, at, text.unwrap_or_default());
+                    reply.push_text(index, at, text_of(part));
                 }
                 sources.extend(reply.take(index, item));
             }
@@ -318,29 +337,66 @@ mod responses {
         /// Note that the client was sent `text` as the next of part `at` of the
         /// item `index`.
         pub fn push_text(&mut self, index: u32, at: u32, text: &str) {
+            if text.is_empty() {
+                return;
+            }
             let start = self.chars;
             self.chars += text.chars().count();
-            let place = self.places.entry((index, at)).or_insert(Place {
-                start,
-                end: start,
-                is_in_one_piece: true,
-            });
+            let place = match self.places.entry((index, at)) {
+                Entry::Occupied(place) => place.into_mut(),
+                Entry::Vacant(_) if self.followed >= MAX_FOLLOWED_PARTS => return,
+                Entry::Vacant(place) => {
+                    self.followed += 1;
+                    place.insert(Place {
+                        start,
+                        end: start,
+                        is_in_one_piece: true,
+                        digest: Sha256::new(),
+                    })
+                }
+            };
             place.is_in_one_piece &= place.end == start;
             place.end = self.chars;
+            place.digest.update(text);
         }
 
-        /// The sources the finished `item` at `index` names, taken once.
+        /// The sources the finished `item` at `index` names.
         pub fn take(&mut self, index: u32, item: &Value) -> Vec<Value> {
+            self.take_parts(index, item, false)
+        }
+
+        /// The sources of `item`, number `index` in the last event of a stream,
+        /// that [`Self::take`] was not given before.
+        pub fn take_rest(&mut self, index: u32, item: &Value) -> Vec<Value> {
+            self.take_parts(index, item, true)
+        }
+
+        fn take_parts(&mut self, index: u32, item: &Value, is_last_event: bool) -> Vec<Value> {
             let mut sources = Vec::new();
-            if !self.taken.insert(index) {
-                return sources;
-            }
             for (at, part) in text_parts(item) {
                 let place = self.places.remove(&(index, at));
-                let place = place.filter(|place| place.is_in_one_piece);
                 let cited = part.get("annotations").and_then(Value::as_array);
-                for citation in cited.into_iter().flatten() {
-                    let source = place.as_ref().and_then(|place| placed(citation, place));
+                let Some(cited) = cited.filter(|cited| !cited.is_empty()) else {
+                    continue;
+                };
+                let text = text_of(part);
+                let place = place.filter(|place| place.is_of(text));
+                let cited_text = Sha256::digest(json!([text, cited]).to_string()).into();
+                let Some(place) = place else {
+                    let earlier = self.taken.get_mut(&cited_text);
+                    match earlier.filter(|times| is_last_event && **times > 0) {
+                        Some(times) => *times -= 1,
+                        None => self.is_lost = true,
+                    }
+                    continue;
+                };
+                if !is_last_event {
+                    *self.taken.entry(cited_text).or_default() += 1;
+                }
+                let mut held = 0;
+                for citation in cited {
+                    let source = placed(citation, &place);
+                    let source = source.filter(|source| self.holds(&mut held, source));
                     self.is_lost |= source.is_none();
                     sources.extend(source);
                 }
@@ -348,11 +404,28 @@ mod responses {
             sources
         }
 
-        /// Whether a citation was left out: one of another kind, or one that
-        /// names no text the client has.
+        /// Take `source` into the part that holds `held` bytes, unless that
+        /// passes a limit.
+        fn holds(&mut self, held: &mut usize, source: &Value) -> bool {
+            let bytes = source.to_string().len();
+            let fits =
+                *held + bytes <= MAX_BYTES_PER_SEARCH && self.bytes + bytes <= MAX_BYTES_PER_REPLY;
+            if fits {
+                *held += bytes;
+                self.bytes += bytes;
+            }
+            fits
+        }
+
+        /// Whether a citation was left out: one of another kind, one that names
+        /// no text the client has, or one past a limit.
         pub const fn is_lost(&self) -> bool {
             self.is_lost
         }
+    }
+
+    fn text_of(part: &Value) -> &str {
+        part.get("text").and_then(Value::as_str).unwrap_or_default()
     }
 
     /// The citation of a page `citation` in the Chat form, moved from its part
@@ -672,7 +745,7 @@ mod claude {
                     lost_setting = true;
                     return None;
                 }
-                let option = chat_search_option(td).map(responses_tool);
+                let option = chat_search_option(req, td).map(responses_tool);
                 let (tool, is_cut) = claude_tool(option.as_ref().map_or(search, |(own, _)| own));
                 lost_setting |= is_cut || option.is_some_and(|(_, is_cut)| is_cut);
                 Some(ToolDef::Other(tool))
@@ -924,7 +997,7 @@ mod claude {
         /// documentation Claude checks signed thinking against what stood
         /// before it, so none from after a search may come back signed.
         pub const fn unsigns_thinking(&self) -> bool {
-            self.is_for_chat && (self.holds_search || self.open.is_some())
+            self.is_for_chat && self.holds_search
         }
 
         /// Note a thinking block with no text to send in its place.
@@ -954,7 +1027,7 @@ mod claude {
                 }
                 let member = |key: &str| block.get(key).and_then(Value::as_str);
                 let text = member("thinking").unwrap_or_default();
-                let is_blank = kind == "thinking" && member("signature").is_none_or(str::is_empty);
+                let is_blank = kind == "thinking" && member("signature").is_none();
                 self.lost_thinking |= text.is_empty() && !is_blank;
                 taken.push_str(text);
                 false

@@ -22,7 +22,9 @@ use super::zero_detection_tests::{
     bedrock_case, case, chat_complete, chat_provider, converse_complete, json_headers,
     responses_provider, responses_stream, router_for,
 };
+use crate::ingress::anthropic::AnthropicIngress;
 use crate::ingress::openai::OpenAiIngress;
+use crate::ingress::openai_responses::ResponsesIngress;
 use crate::server::AppState;
 
 // ---------------------------------------------------------------------------
@@ -274,6 +276,10 @@ async fn the_option_reaches_openai_and_claude_as_their_own_search_tool() {
                     assert_eq!(sent["web_search_options"], Value::Null, "{context}");
                     let losses: &[&str] = if *openai_loses { &[OPENAI_LOSS] } else { &[] };
                     assert_eq!(served.losses, losses, "{context}");
+                    assert!(
+                        !served.sent[0].to_string().contains("action.sources"),
+                        "{context}"
+                    );
                     assert_eq!(served.warnings(), [""; 0], "{context}");
                 }
 
@@ -359,7 +365,7 @@ fn gemini_complete() -> ResponseTemplate {
 /// and loses nothing.
 #[tokio::test]
 async fn a_target_without_a_search_answers_without_it_and_counts_the_loss_once() {
-    let option = json!({"search_context_size": "low"});
+    let option = json!({"search_context_size": "low", "depth": 3});
     let of = |egress: Egress, reply: ResponseTemplate, more: &Value| {
         let body = asking(&option, more, false);
         let mut probe = case("lane", Ingress::Chat, body, reply, chat_provider);
@@ -462,6 +468,106 @@ async fn a_function_of_the_searchs_name_keeps_the_search_out_at_claude_alone() {
     assert_eq!(openai.losses, [""; 0]);
 }
 
+/// A search tool the client declares itself keeps its settings, or has them
+/// counted as any other, whatever members the client writes on it, and the
+/// option beside it offers no second one.
+#[tokio::test]
+async fn a_search_tool_the_client_declares_is_never_taken_for_the_option() {
+    let filters = json!({"allowed_domains": ["example.com"]});
+    let marked = |more: &Value| {
+        let mut tool = json!({"type": "web_search", "web_search_options": {}});
+        for (key, value) in more.as_object().expect("members") {
+            tool[key] = value.clone();
+        }
+        tool
+    };
+    let restricted = marked(&json!({"filters": filters}));
+    let bare = marked(&json!({}));
+    let claude_tool = json!({"type": "web_search_20250305", "name": "web_search",
+                             "allowed_domains": ["example.com"]});
+    let at_openai = Egress::Entry(responses_provider);
+    let mut claude_marked = claude_tool.clone();
+    claude_marked["web_search_options"] = json!({});
+    for option in [json!({}), Value::Null] {
+        // A Chat client.
+        let more = json!({"tools": [restricted]});
+        let openai = served(&on_openai(at_openai, &option, &more, false)).await;
+        let sent = openai.sent[0]["tools"].as_array().expect("tools");
+        assert_eq!(sent.len(), 1, "{option}: {sent:?}");
+        assert_eq!(sent[0]["filters"], filters, "{option}");
+
+        let claude = served(&on_claude(&option, &more, false)).await;
+        assert!(
+            claude.losses.iter().any(|l| l.contains("hosted")),
+            "{option}"
+        );
+        assert_eq!(claude.sent[0]["tools"], json!([]), "{option}");
+
+        // On a Chat target a tool that looks just like the option's counts.
+        for tool in [&restricted, &bare] {
+            let body = asking(&option, &json!({"tools": [tool]}), false);
+            let mut probe = case("chat", Ingress::Chat, body, chat_complete(), chat_provider);
+            let lost = served(&probe).await;
+            probe.body["tools"] = json!([{"type": "web_search"}]);
+            let plain = served(&probe).await;
+            assert_eq!(lost.warnings(), plain.warnings(), "{option}, {tool}");
+            assert_eq!(lost.losses, plain.losses, "{option}, {tool}");
+            assert!(!plain.losses.is_empty(), "{option}: the control lost it");
+        }
+    }
+
+    // A Responses and a Messages client, whose own search tools are converted.
+    let input = json!([{"type": "message", "role": "user", "content": "hi"}]);
+    let codex = json!({"model": ALIAS, "input": input, "tools": [restricted]});
+    let reply = plain_claude(false);
+    let probe = case(
+        "codex",
+        Ingress::Responses,
+        codex,
+        reply,
+        anthropic_provider,
+    );
+    let sent = received_upstream(&probe).await;
+    assert_eq!(sent["tools"][0], claude_tool);
+    let code = json!({"model": ALIAS, "max_tokens": 64, "tools": [claude_marked],
+                      "messages": [{"role": "user", "content": "hi"}]});
+    let reply = responses_stream();
+    let probe = case(
+        "claude code",
+        Ingress::Anthropic,
+        code,
+        reply,
+        responses_provider,
+    );
+    let sent = received_upstream(&probe).await;
+    assert_eq!(
+        sent["tools"],
+        json!([{"type": "web_search", "filters": filters}])
+    );
+}
+
+/// The body the upstream of `probe` is sent, whatever its client speaks.
+async fn received_upstream(probe: &Case) -> Value {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(probe.upstream.clone())
+        .mount(&server)
+        .await;
+    let state = AppState::for_test(Arc::new(arc_swap::ArcSwap::from_pointee(
+        router_for(probe, &server.uri()).await,
+    )));
+    let body = Ok(Bytes::from(probe.body.to_string()));
+    let resp = match probe.ingress {
+        Ingress::Responses => {
+            ingress_handle(state, json_headers(), None, body, ResponsesIngress).await
+        }
+        _ => ingress_handle(state, json_headers(), None, body, AnthropicIngress).await,
+    };
+    assert!(resp.status().is_success(), "{}", resp.status());
+    let received = server.received_requests().await.expect("recording");
+    serde_json::from_slice(&received[0].body).expect("upstream body")
+}
+
 /// The search is offered where the client leaves the choice to the model. A
 /// choice that demands a call, or lists the tools that may be called, means
 /// tools the client can run, and one that forbids calls forbids this one: the
@@ -546,6 +652,19 @@ async fn bodies_after_turns(
     body: &Value,
     turns: usize,
 ) -> Vec<Vec<Value>> {
+    let (statuses, sent) = answers_after_turns(providers, overrides, body, turns).await;
+    assert_eq!(statuses, vec![200; turns]);
+    sent
+}
+
+/// The status the client got for each turn, and the bodies each of `providers`
+/// was sent.
+async fn answers_after_turns(
+    providers: Vec<(ProviderEntry, MockServer)>,
+    overrides: &str,
+    body: &Value,
+    turns: usize,
+) -> (Vec<u16>, Vec<Vec<Value>>) {
     let mut retry = RetryPolicy::default();
     retry.max_attempts = 1;
     let mut config = Config {
@@ -577,13 +696,13 @@ async fn bodies_after_turns(
     .await
     .expect("build router");
     let state = AppState::for_test(Arc::new(arc_swap::ArcSwap::from_pointee(router)));
-    for turn in 0..turns {
+    let mut statuses = Vec::new();
+    for _ in 0..turns {
         let body = Ok(Bytes::from(body.to_string()));
         let state = Arc::clone(&state);
         let resp = ingress_handle(state, json_headers(), None, body, OpenAiIngress).await;
-        let status = resp.status();
-        let client = to_bytes(resp.into_body(), usize::MAX).await.expect("body");
-        assert!(status.is_success(), "turn {turn}: {status} {client:?}");
+        statuses.push(resp.status().as_u16());
+        to_bytes(resp.into_body(), usize::MAX).await.expect("body");
     }
     let mut sent = Vec::new();
     for server in servers {
@@ -591,7 +710,7 @@ async fn bodies_after_turns(
         let bodies = received.iter().map(|r| serde_json::from_slice(&r.body));
         sent.push(bodies.map(|body| body.expect("upstream body")).collect());
     }
-    sent
+    (statuses, sent)
 }
 
 /// The search never moves the request: not off a target that has none, not
@@ -652,6 +771,61 @@ async fn the_option_never_moves_a_request() {
             assert_eq!(off_at_openai, [vec![false], vec![]], "{context}");
             let stays = without.is_none_or(|sent| sent == [vec![false], vec![]]);
             assert!(stays, "{context}: a target without a search");
+        }
+    }
+}
+
+/// A refusal of the search by an OpenAI target is not recognized: the client
+/// gets the error, or the next target the request, on every turn. Listing the
+/// search as `unsupported` for the target keeps the request there.
+#[tokio::test]
+async fn an_openai_refusal_moves_the_request_until_the_search_is_listed_unsupported() {
+    let unsupported = "[overrides.p0]\nunsupported = [\"web_search\"]\n";
+    for streamed in [false, true] {
+        for (overrides, has_next, statuses, first, next) in [
+            ("", false, [400, 400], [true, true], &[][..]),
+            ("", true, [200, 200], [true, true], &[true, true]),
+            (unsupported, false, [200, 200], [false, false], &[]),
+            (unsupported, true, [200, 200], [false, false], &[]),
+        ] {
+            // Arrange
+            let refusing = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(|sent: &wiremock::Request| {
+                    if String::from_utf8_lossy(&sent.body).contains("web_search") {
+                        ResponseTemplate::new(400).set_body_json(json!({"error": {
+                            "message": "this tool cannot be used here", "param": "tools",
+                            "type": "invalid_request_error", "code": null}}))
+                    } else {
+                        responses_stream()
+                    }
+                })
+                .mount(&refusing)
+                .await;
+            let mut chain = vec![(responses_provider(&refusing.uri()), refusing)];
+            if has_next {
+                let server = MockServer::start().await;
+                Mock::given(method("POST"))
+                    .respond_with(plain_claude(streamed))
+                    .mount(&server)
+                    .await;
+                chain.push((anthropic_provider(&server.uri()), server));
+            }
+            let body = asking(&json!({}), &json!({}), streamed);
+
+            // Act
+            let (got, sent) = answers_after_turns(chain, overrides, &body, 2).await;
+
+            // Assert
+            let context = format!("{overrides:?}, next={has_next}, streamed={streamed}");
+            let searches = |bodies: &Vec<Value>| -> Vec<bool> {
+                let mut has = Vec::new();
+                has.extend(bodies.iter().map(|b| b.to_string().contains("web_search")));
+                has
+            };
+            assert_eq!(got, statuses, "{context}");
+            assert_eq!(searches(&sent[0]), first, "{context}");
+            assert_eq!(sent.get(1).map_or(vec![], searches), next, "{context}");
         }
     }
 }

@@ -2250,8 +2250,9 @@ routectl does not yet recognize a refusal of the search tool from an
 tools included, goes to the next target in the chain if there is one, else
 the client gets the error. Nothing is remembered, so the next request meets
 the refusal again. To stop that, list `web_search` as `unsupported` for the
-target: a request with other tools then goes out without the search, and
-one that requires search or offers nothing else skips the target.
+target: a request with other tools, or one with `web_search_options`, then goes
+out without the search, and one that requires search or offers nothing else
+skips the target.
 
 Listing `web_search`
 in [`essential`](#global-essential-capabilities-essential), or in
@@ -2376,8 +2377,17 @@ provider has been asked yet.
 
 - **Offered, not forced.** OpenAI's Chat search models always search before
   they answer. Here the model decides, so an answer can come without a
-  search. The option never moves a request to another target, also when it is
-  all the request asks for.
+  search. A target that has no search, or is known not to take one, keeps its
+  place in the chain, also when the option is all the request asks for. If a
+  Claude target refuses the search with an answer routectl recognizes, it is
+  asked again without it. With `web_search` in `essential`, or in
+  `force_supported` for the target, that refusal moves the request instead.
+- **If an `openai-responses` target refuses the search tool,** routectl does not
+  recognize the refusal. The request then goes to the next target in the chain,
+  or the client gets the provider's error when there is none, and this repeats
+  on every request. Before the option was converted it was dropped for such a
+  target, and the client got an answer. To get that back, list `web_search` as
+  `unsupported` for the target: it then answers without the search.
 - **A Chat target** is sent the option as the client wrote it, and no search
   tool. What it does with it is up to that provider.
 - **A target that cannot search answers without it.** That is every Bedrock and
@@ -2400,10 +2410,15 @@ provider has been asked yet.
   address when there is none) and the place in `content` it stands for: the
   position of its first character and the one after its last, counted in
   characters. Without a source there is no `annotations`. The search itself does
-  not show, nor does anything Claude encrypts or quotes. A citation of anything
-  else than a page is left out and counted.
+  not show, nor does anything Claude encrypts or quotes. Left out and counted are
+  a citation of anything else than a page, one of a text that is not the text
+  the client was sent, and sources past 256 KiB for one text part or 4 MiB for
+  the reply. The text itself is never cut for that.
+- **A turn Claude paused** (`pause_turn`) reads as finished, `finish_reason` is
+  `stop`, as before. A Chat reply has no value for it.
 - **In a stream** all sources come in one chunk, on `delta.annotations`, after
-  the text and before the chunk with `finish_reason`. OpenAI's published chunk
+  the text and before the chunk with `finish_reason`, or before the error when
+  the stream breaks. OpenAI's published chunk
   type has no such member, so a client that only knows that type may not show
   them. They come together because OpenAI's Python library fails on a second
   such list.

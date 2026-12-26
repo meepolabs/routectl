@@ -240,7 +240,7 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   the search tools of the Responses and the Messages formats have the same
   members flat. The Chat ingress offers a hosted search made from the option
   beside the client's tools (`offer_search` in
-  `crates/routectl-cli/src/ingress/openai.rs`) and leaves the option where it
+  `crates/routectl-cli/src/ingress/openai_search.rs`) and leaves the option where it
   was, so an openai-compat body is the same as without the conversion. An
   egress that sends the search reads the settings from the option
   (`crates/routectl-providers/src/hosted_search.rs`); every other one leaves
@@ -252,7 +252,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   and Claude's stands for a whole text block. Both parsers count the characters
   sent so far (`ChatSources` and `ClaudeSearches::for_chat` in
   `crates/routectl-providers/src/hosted_search.rs`). A streamed part whose text
-  went out in pieces around another part has no single place, so its citations
+  went out in pieces around another part has no single place, and one whose
+  finished text is not the text sent has a wrong one, so the citations of both
   count as `citation_unrepresentable`. openai-python joins the lists of two
   deltas by an `index` in each entry and raises on an entry without one, so the
   sources are held and go out once, before the finish (`HeldSources` in

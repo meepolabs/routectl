@@ -479,7 +479,7 @@ pub struct ResponsesCacheBreakpoint {
 /// `responses_thinking_left_out`, `inbound_session_key`,
 /// `inbound_session_key_derived`, `forwarded_bearer`, `provenance`, `anthropic_thinking_display`,
 /// `anthropic_thinking`, `chat_reasoning_keys`, `chat_reasoning_value_conflict`,
-/// `chat_message_indices`), which
+/// `chat_message_indices`, `chat_search_offered`), which
 /// egresses read and re-emit deliberately rather than by serialization.
 /// The same holds for the per-request `withheld_betas` the router sets, the
 /// per-attempt
@@ -871,6 +871,12 @@ pub struct RoutectlInternal {
     /// Empty for every other ingress and for library consumers; it no longer
     /// describes `messages` once its length differs.
     pub chat_message_indices: Vec<usize>,
+
+    /// Whether routectl added a hosted web search to [`ChatRequest::tools`] for
+    /// the Chat client's search option. Kept here because the client can write
+    /// any tool, one that looks the same included. Set only by
+    /// [`crate::tool_def::offer_chat_search`].
+    pub chat_search_offered: bool,
 }
 
 /// What an Anthropic client sent as `thinking`, in the three states a

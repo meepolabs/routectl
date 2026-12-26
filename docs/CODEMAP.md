@@ -272,7 +272,7 @@ license.
   `choice_names_left_out_freeform` / `demands_a_call_without_tools` whether a
   `tool_choice` goes with them; `is_hosted_search_type` /
   `is_hosted_search_tool` recognize a provider-run web search tool;
-  `chat_search_tool` / `chat_search_option` / `offered_chat_search` are the one
+  `offer_chat_search` / `chat_search_option` / `offered_chat_search` are the one
   a Chat request's `web_search_options` offers
 - `src/tool_pairing.rs` -- `validate_tool_pairing`: pure, read-only check
   that every tool call has exactly one result (keyed on correlation id across
@@ -7832,7 +7832,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   clients of the lane get, and the reply sent back as history to each upstream
 - `src/handlers/chat_search_e2e_tests.rs` -- a Chat client's `web_search_options`:
   the search each target is sent, its settings, what a target without one or a
-  `tool_choice` that is not `auto` loses, and that it never moves a request
+  `tool_choice` that is not `auto` loses, and when a refusal moves the request
 - `src/handlers/chat_search_reply_e2e_tests.rs` -- the reply to such a request
   from OpenAI and Claude, whole and streamed: one text, its sources, their
   places and their chunk, and nothing else of the search

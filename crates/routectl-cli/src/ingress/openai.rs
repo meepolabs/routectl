@@ -310,21 +310,16 @@ impl IngressAdapter for OpenAiIngress {
     }
 
     fn render_eos(&self, state: &mut dyn IngressStreamState) -> Vec<SseEvent> {
-        let state = openai_state_mut(state);
         // A reply can end without naming a finish.
-        let held = state.sources.release().and_then(|(own, sources)| {
-            render_one_chunk(own, Some(sources), state, &mut ResponseEdits::default())
-                .inspect_err(|e| tracing::warn!(error = %e, "openai ingress: sources not sent"))
-                .ok()
-        });
-        held.into_iter()
+        render_held_sources(openai_state_mut(state))
+            .into_iter()
             .chain([SseEvent::unnamed(DONE_SENTINEL)])
             .collect()
     }
 
     fn render_error_eos(
         &self,
-        _state: &mut dyn IngressStreamState,
+        state: &mut dyn IngressStreamState,
         error: &dyn std::fmt::Display,
         class: &StreamErrorClass,
     ) -> Vec<SseEvent> {
@@ -350,14 +345,23 @@ impl IngressAdapter for OpenAiIngress {
         // preceding `error` chunk lets the SDK distinguish a clean
         // failure from a clean completion, so it stops the
         // suspected-truncation retry loop.
-        vec![
-            SseEvent::unnamed(
-                serde_json::to_string(&payload)
-                    .expect("Value serialization is infallible for BTreeMap-backed literals"),
-            ),
-            SseEvent::unnamed(DONE_SENTINEL),
-        ]
+        // The sources of the text sent so far go first.
+        render_held_sources(openai_state_mut(state))
+            .into_iter()
+            .chain([
+                SseEvent::unnamed(payload.to_string()),
+                SseEvent::unnamed(DONE_SENTINEL),
+            ])
+            .collect()
     }
+}
+
+/// The event of the sources still held when a stream ends.
+fn render_held_sources(state: &mut OpenAiStreamState) -> Option<SseEvent> {
+    let (own, sources) = state.sources.release()?;
+    render_one_chunk(own, Some(sources), state, &mut ResponseEdits::default())
+        .inspect_err(|e| tracing::warn!(error = %e, "openai ingress: sources not sent"))
+        .ok()
 }
 
 /// One streamed chunk as its event, with `sources` on the delta of its choice.

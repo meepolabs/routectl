@@ -865,7 +865,7 @@ impl ResponsesStreamState {
             return chunks;
         };
         if let Some(item) = event.item.as_ref() {
-            chunks.extend(self.sources_chunk(idx, item));
+            chunks.extend(self.sources_chunk(idx, item, false));
         }
         if matches!(self.blocks.get(&idx), Some(BlockState::Passthrough { .. })) {
             chunks.extend(self.settle_passthrough(provider_id, idx, event.item.as_ref()));
@@ -1035,7 +1035,7 @@ impl ResponsesStreamState {
         let mut sources = Vec::new();
         for (idx, item) in (0..).zip(resp_value["output"].as_array().into_iter().flatten()) {
             self.count_citations(item);
-            sources.extend(self.sources_chunk(idx, item));
+            sources.extend(self.sources_chunk(idx, item, true));
         }
         let unsettled_items = self.flush_unsettled_passthrough(provider_id, &resp_value);
         let mut resp = ResponsesResponse::deserialize(&resp_value).unwrap_or_default_resp();
@@ -1259,10 +1259,15 @@ impl ResponsesStreamState {
     }
 
     /// The chunk that names the sources of the finished `item`, for a Chat
-    /// client that gets them; `None` when it names none, or did so before.
-    fn sources_chunk(&mut self, idx: u32, item: &Value) -> Option<ChatChunk> {
+    /// client that gets them; `None` when it names none, or, in the last event,
+    /// none but what its own event named before.
+    fn sources_chunk(&mut self, idx: u32, item: &Value, is_last_event: bool) -> Option<ChatChunk> {
         let reply = self.sources.as_mut()?;
-        let sources = reply.take(idx, item);
+        let sources = if is_last_event {
+            reply.take_rest(idx, item)
+        } else {
+            reply.take(idx, item)
+        };
         if reply.is_lost() && !std::mem::replace(&mut self.citations_counted, true) {
             super::count_sources_left_out(self.observation.as_ref());
         }

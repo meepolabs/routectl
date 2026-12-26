@@ -68,6 +68,7 @@ async fn thinking_after_a_search_reaches_a_chat_client_as_text_alone() {
         [before, search, after, &[text("Open.")]].concat()
     };
     let unseen = json!({"type": "thinking", "thinking": "", "signature": "sig-unseen"});
+    let empty = json!({"type": "thinking", "thinking": "", "signature": ""});
     let rows: Vec<ThinkingRow> = vec![
         (
             "around a search",
@@ -124,6 +125,14 @@ async fn thinking_after_a_search_reaches_a_chat_client_as_text_alone() {
         (
             "without text after a search",
             around(std::slice::from_ref(&one), &ran, &[unseen]),
+            &["sig-one"],
+            "",
+            "one",
+            &[LOST],
+        ),
+        (
+            "without text or signature after a search",
+            around(std::slice::from_ref(&one), &ran, &[empty]),
             &["sig-one"],
             "",
             "one",

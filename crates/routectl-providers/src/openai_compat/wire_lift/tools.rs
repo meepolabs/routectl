@@ -101,7 +101,7 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
                 lifted.push(without_cache_marker(v));
             }
             // This wire has the option itself, sent as the client wrote it.
-            ToolDef::Other(_) if chat_search_option(tool).is_some() => {}
+            ToolDef::Other(_) if chat_search_option(req, tool).is_some() => {}
             ToolDef::Other(v) if holds_freeform_tool(v) => declare_tool_removed(req, index),
             ToolDef::Other(v) => {
                 // Cross-dialect translation lane: an Anthropic builtin

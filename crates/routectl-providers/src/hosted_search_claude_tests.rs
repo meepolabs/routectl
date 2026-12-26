@@ -654,8 +654,9 @@ async fn thinking_a_chat_client_cannot_be_sent_counts_once() {
     let after = [&searched[..], &[late.clone(), late.clone()]].concat();
     let before = [&[late][..], &searched].concat();
     let offered = || {
-        let tools = vec![routectl_core::tool_def::chat_search_tool(&Map::new())];
-        from_client(RequestProvenance::OpenaiIngress, tools)
+        let mut req = from_client(RequestProvenance::OpenaiIngress, vec![]);
+        routectl_core::tool_def::offer_chat_search(&mut req, &Map::new());
+        req
     };
     let plain = || from_client(RequestProvenance::OpenaiIngress, vec![function("look")]);
     let rows = [
@@ -698,7 +699,6 @@ async fn thinking_from_after_a_search_is_not_put_back_from_the_cache() {
         thought("LATE"),
         json!({"type": "tool_use", "id": "toolu_1", "name": "look", "input": {}}),
     ];
-    let search = routectl_core::tool_def::chat_search_tool(&Map::new());
     let mut next = from_client(RequestProvenance::AnthropicIngress, vec![function("look")]);
     let mut turn = next.messages[0].clone();
     turn.role = Role::Assistant;
@@ -712,10 +712,10 @@ async fn thinking_from_after_a_search_is_not_put_back_from_the_cache() {
     next.provider_extras = Some(json!({"context_management": {"edits": [
         {"type": "clear_thinking_20251015", "keep": "all"}]}}));
     let rows = [
-        ("offered", vec![search, function("look")], vec!["EARLY"]),
-        ("not offered", vec![function("look")], vec!["EARLY", "LATE"]),
+        ("offered", true, vec!["EARLY"]),
+        ("not offered", false, vec!["EARLY", "LATE"]),
     ];
-    for (name, tools, expected) in rows {
+    for (name, is_offered, expected) in rows {
         for streamed in [false, true] {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
@@ -731,7 +731,11 @@ async fn thinking_from_after_a_search_is_not_put_back_from_the_cache() {
             cfg.base_url = server.uri();
             cfg.context_management = true;
             let provider = AnthropicApiProvider::new(cfg);
-            let mut req = from_client(RequestProvenance::OpenaiIngress, tools.clone());
+            let look = vec![function("look")];
+            let mut req = from_client(RequestProvenance::OpenaiIngress, look);
+            if is_offered {
+                routectl_core::tool_def::offer_chat_search(&mut req, &Map::new());
+            }
 
             if streamed {
                 req.stream = Some(true);

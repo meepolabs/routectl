@@ -14,6 +14,7 @@ use super::reply_content_e2e_tests::{ChatReply, chat_reply, named_sse};
 use super::reply_lane_content_e2e_tests::{item_added, item_done};
 use super::zero_detection_tests::{
     Case, Egress, Ingress, UPSTREAM, anthropic_provider, case, event_payloads, responses_provider,
+    sse_response,
 };
 
 const PAGE: &str = "https://example.com/caf\u{e9}";
@@ -374,7 +375,7 @@ async fn a_claude_search_reaches_a_chat_client_as_text_with_sources() {
 
 /// A text block whose stop never came still names its sources before the
 /// finish, a reply that names no finish has them at its end, and a stream cut
-/// in a search ends as any cut stream does.
+/// in a search shows nothing of that search.
 #[tokio::test]
 async fn a_claude_stream_with_a_missing_stop_or_end_keeps_the_order() {
     let blocks = [
@@ -430,7 +431,9 @@ async fn a_claude_stream_with_a_missing_stop_or_end_keeps_the_order() {
 
     let client = String::from_utf8_lossy(&served.client);
     assert!(client.contains("\"error\""), "{client}");
-    assert!(!client.contains("annotations"), "{client}");
+    let before_it = json!([source(PAGE, "PLANTED-TITLE", 0, 1)]).to_string();
+    assert_eq!(client.matches("annotations").count(), 1, "{client}");
+    assert!(client.contains(&before_it), "{client}");
     assert_no_secret(&served, "cut");
 }
 
@@ -651,6 +654,7 @@ async fn an_openai_search_reaches_a_chat_client_as_text_with_sources() {
                         file,
                         citing(PAGE, 5, 6),
                         citing(PAGE, 1, 0),
+                        citing(PAGE, 1, 1),
                         citing(PAGE, -1, 1),
                         citing(PAGE, 0, 1)
                     ]),
@@ -741,4 +745,310 @@ async fn openai_sources_need_a_text_the_client_was_sent_in_one_piece() {
     let sources = sources_of(&mixed.client, true, "in pieces");
     assert_eq!(sources, [source(OTHER, "PLANTED-TITLE", 1, 2)]);
     assert_eq!(mixed.losses, ["openai-responses/citation_unrepresentable"]);
+}
+
+fn text_delta(index: usize, at: usize, text: &str) -> Value {
+    json!({"type": "response.output_text.delta", "output_index": index, "content_index": at,
+           "delta": text})
+}
+
+/// A stream in which each `(index, deltas, finished item)` opens, sends its
+/// deltas and closes, and whose last event lists `output`.
+fn stream_of(items: &[(usize, &[&str], &Value)], output: &[Value]) -> Vec<Value> {
+    let mut frames =
+        vec![json!({"type": "response.created", "response": response("in_progress", &[])})];
+    for (index, deltas, item) in items {
+        let mut open = (*item).clone();
+        open["status"] = json!("in_progress");
+        if item["type"] == "message" {
+            open["content"] = json!([]);
+        }
+        frames.push(item_added(*index, open));
+        frames.extend(deltas.iter().map(|text| text_delta(*index, 0, text)));
+        frames.push(item_done(*index, item));
+    }
+    frames.push(json!({"type": "response.completed", "response": response("completed", output)}));
+    frames
+}
+
+fn on_api_key(reply: ResponseTemplate, streamed: bool) -> Case {
+    from_openai(reply, Egress::Entry(responses_provider), streamed)
+}
+
+/// A citation stands on the text the client was sent only when the finished
+/// part has that text, in its own event or in the last one.
+#[tokio::test]
+async fn openai_sources_need_the_text_the_client_was_sent() {
+    let sent = ["a\u{e9}", "\u{1f600}"];
+    let own = "a\u{e9}\u{1f600}";
+    let rows = [
+        ("the same", Some(own), true),
+        ("as long", Some("xyz"), false),
+        ("as long, one letter off", Some("a\u{ea}\u{1f600}"), false),
+        ("longer", Some("a\u{e9}\u{1f600}b"), false),
+        ("shorter", Some("a\u{e9}"), false),
+        ("none", None, false),
+    ];
+    for (row, finished, is_placed) in rows {
+        let mut last = part(finished.unwrap_or_default(), json!([citing(PAGE, 0, 2)]));
+        if finished.is_none() {
+            last.as_object_mut().expect("a part").remove("text");
+        }
+        let item = message("m1", &[last]);
+        for in_last_event in [false, true] {
+            let mut frames = stream_of(&[(0, &sent, &item)], std::slice::from_ref(&item));
+            if in_last_event {
+                frames.retain(|frame| frame["type"] != "response.output_item.done");
+            }
+
+            // Act
+            let served = served(&on_api_key(named_sse(&frames), true)).await;
+
+            // Assert
+            let context = format!("{row}, in the last event={in_last_event}");
+            let expected = is_placed.then(|| source(PAGE, "PLANTED-TITLE", 0, 2));
+            let got = sources_of(&served.client, true, &context);
+            assert_eq!(got, Vec::from_iter(expected), "{context}");
+            let losses: &[&str] = if is_placed { &[] } else { &[SOURCE_LOST] };
+            assert_eq!(served.losses, losses, "{context}");
+            assert_eq!(chat_reply(&served.client, true).content, own, "{context}");
+        }
+    }
+}
+
+const SOURCE_LOST: &str = "openai-responses/citation_unrepresentable";
+
+/// Two items at one index each keep the sources of their own text, and a
+/// repeat of an item that names more than it did is a counted loss.
+#[tokio::test]
+async fn items_that_share_an_index_lose_no_source_unseen() {
+    let cited =
+        |id: &str, text: &str, url: &str| message(id, &[part(text, json!([citing(url, 0, 1)]))]);
+    let thought = json!({"type": "reasoning", "id": "rs_1", "summary": []});
+    let (one, two) = (cited("m1", "a", PAGE), cited("m2", "b", OTHER));
+    let bare = message("m1", &[part("a", json!([]))]);
+    let title = "PLANTED-TITLE";
+    let rows = [
+        (
+            "a thought, then a message",
+            stream_of(&[(0, &[], &thought), (0, &["a"], &one)], &[]),
+            vec![source(PAGE, title, 0, 1)],
+            &[][..],
+        ),
+        (
+            "two messages",
+            stream_of(&[(0, &["a"], &one), (0, &["b"], &two)], &[]),
+            vec![source(PAGE, title, 0, 1), source(OTHER, title, 1, 2)],
+            &[],
+        ),
+        (
+            "cited in the last event alone",
+            stream_of(&[(0, &["a"], &bare)], std::slice::from_ref(&one)),
+            vec![],
+            &[SOURCE_LOST],
+        ),
+    ];
+    for (row, frames, sources, losses) in rows {
+        let served = served(&on_api_key(named_sse(&frames), true)).await;
+
+        assert_eq!(sources_of(&served.client, true, row), sources, "{row}");
+        assert_eq!(served.losses, losses, "{row}");
+    }
+}
+
+/// What an OpenAI reply names as sources is held to 256 KiB a text part and
+/// 4 MiB a reply. One past either is left out and counted once, and the text
+/// stays whole.
+#[tokio::test]
+async fn the_sources_of_an_openai_reply_are_limited() {
+    const KIB: usize = 1024;
+    let address = |bytes: usize| format!("https://example.com/{}", "a".repeat(bytes));
+    let (small, big) = (address(100 * KIB), address(300 * KIB));
+    let of = |parts: usize, urls: &[&str]| {
+        let cited: Vec<Value> = urls.iter().map(|url| citing(url, 0, 1)).collect();
+        message("m1", &vec![part("a", json!(cited)); parts])
+    };
+    // (row, item, sources sent, whether one is lost)
+    let rows = [
+        ("two in a part", of(1, &[&small, &small]), 2, false),
+        (
+            "a third in a part",
+            of(1, &[&small, &small, &small]),
+            2,
+            true,
+        ),
+        ("one past a part", of(1, &[&big, PAGE]), 1, true),
+        ("a reply near the limit", of(40, &[&small]), 40, false),
+        ("a reply past it", of(60, &[&small]), 40, true),
+    ];
+    for (row, item, expected, is_lost) in &rows {
+        for streamed in [false, true] {
+            let reply = openai_reply(std::slice::from_ref(item), &[], true);
+
+            let served = served(&on_api_key(reply, streamed)).await;
+
+            let context = format!("{row}, streamed={streamed}");
+            let sources = sources_of(&served.client, streamed, &context);
+            assert_eq!(sources.len(), *expected, "{context}");
+            assert!(
+                json!(sources).to_string().len() <= 4 * KIB * KIB,
+                "{context}"
+            );
+            let losses: &[&str] = if *is_lost { &[SOURCE_LOST] } else { &[] };
+            assert_eq!(served.losses, losses, "{context}");
+            let parts = item["content"].as_array().expect("parts").len();
+            let content = chat_reply(&served.client, streamed).content;
+            assert_eq!(content, "a".repeat(parts), "{context}");
+        }
+    }
+}
+
+/// The parts whose place is kept are limited in number. The source of one past
+/// that is lost and counted, and its text is sent.
+#[tokio::test]
+async fn the_parts_an_openai_reply_is_followed_in_are_limited() {
+    const TRACKED: usize = 4096;
+    let mut parts = vec![part("a", json!([])); TRACKED + 1];
+    parts[TRACKED - 1] = part("a", json!([citing(PAGE, 0, 1)]));
+    for (row, at_end, losses) in [
+        ("the last one kept", json!([]), &[][..]),
+        ("one more", json!([citing(OTHER, 0, 1)]), &[SOURCE_LOST]),
+        (
+            "one more like the last",
+            json!([citing(PAGE, 0, 1)]),
+            &[SOURCE_LOST],
+        ),
+    ] {
+        parts[TRACKED] = part("a", at_end);
+        let item = message("m1", &parts);
+        for (streamed, unfinished) in [(false, vec![]), (true, vec![]), (true, vec!["m1"])] {
+            let reply = openai_reply(std::slice::from_ref(&item), &unfinished, true);
+
+            let served = served(&on_api_key(reply, streamed)).await;
+
+            let context = format!("{row}, streamed={streamed}, unfinished={unfinished:?}");
+            let kept = [source(PAGE, "PLANTED-TITLE", TRACKED - 1, TRACKED)];
+            assert_eq!(
+                sources_of(&served.client, streamed, &context),
+                kept,
+                "{context}"
+            );
+            assert_eq!(served.losses, losses, "{context}");
+            let content = chat_reply(&served.client, streamed).content;
+            assert_eq!(content.len(), TRACKED + 1, "{context}");
+        }
+    }
+}
+
+/// A stream that breaks after a cited text still names its sources, once, in a
+/// chunk of their own ahead of the error. With none it sends no empty chunk.
+#[tokio::test]
+async fn a_stream_that_breaks_names_its_sources_before_the_error() {
+    for is_cited in [true, false] {
+        let citations = if is_cited {
+            json!([citing(PAGE, 0, 1)])
+        } else {
+            json!([])
+        };
+        let item = message("m1", &[part("a", citations)]);
+        let mut openai = stream_of(&[(0, &["a"], &item)], &[]);
+        openai.pop();
+        let block = if is_cited {
+            cited("a", &[PAGE])
+        } else {
+            text("a")
+        };
+        let mut claude = frames(&[block], "end_turn");
+        claude.retain(|f| f["type"] != "message_delta" && f["type"] != "message_stop");
+        let failed = json!({"type": "error", "error": {"type": "overloaded_error",
+            "code": "server_error", "message": "over"}});
+        let wire = |frames: &[Value]| -> String {
+            let named = |f: &Value| {
+                format!(
+                    "event: {}\ndata: {f}\n\n",
+                    f["type"].as_str().expect("a type")
+                )
+            };
+            frames.iter().map(named).collect()
+        };
+        for (target, frames) in [("openai", &openai), ("claude", &claude)] {
+            let endings = [
+                ("cut", String::new()),
+                ("malformed", "event: x\ndata: {broken\n\n".to_owned()),
+                ("an error event", wire(std::slice::from_ref(&failed))),
+            ];
+            for (ending, tail) in endings {
+                // Arrange
+                let reply = sse_response(wire(frames) + &tail);
+                let probe = if target == "openai" {
+                    on_api_key(reply, true)
+                } else {
+                    claude_answering(reply, true)
+                };
+
+                // Act
+                let served = served(&probe).await;
+
+                // Assert
+                let context = format!("{target}, {ending}, cited={is_cited}");
+                let events = event_payloads(&served.client);
+                let error = events.iter().position(|e| e["error"].is_object());
+                let error = error.unwrap_or_else(|| panic!("{context}: no error"));
+                assert_eq!(error, events.len() - 1, "{context}");
+                let is_source = |e: &&Value| e["choices"][0]["delta"]["annotations"].is_array();
+                assert_eq!(
+                    events.iter().filter(is_source).count(),
+                    usize::from(is_cited),
+                    "{context}"
+                );
+                if is_cited {
+                    let own = &events[error - 1];
+                    let sources = json!([source(PAGE, "PLANTED-TITLE", 0, 1)]);
+                    assert_eq!(own["choices"][0]["delta"], json!({"annotations": sources}));
+                    for member in ["id", "created", "model", "object"] {
+                        assert_eq!(own[member], events[0][member], "{context}: {member}");
+                    }
+                }
+                let is_empty = |e: &Value| e["choices"][0]["delta"] == json!({});
+                assert!(
+                    !events[..error].iter().any(is_empty),
+                    "{context}: an empty chunk"
+                );
+                let client = String::from_utf8_lossy(&served.client);
+                assert_eq!(client.matches("[DONE]").count(), 1, "{context}");
+            }
+        }
+    }
+}
+
+/// Many messages, each with the same cited text, more parts together than are
+/// followed: those past the limit are lost although they look like the others,
+/// also when the last event alone finishes them.
+#[tokio::test]
+async fn like_texts_past_the_limit_count_as_lost() {
+    let two = |id: String| {
+        let same = part("a", json!([citing(PAGE, 0, 1)]));
+        message(&id, &[same.clone(), same])
+    };
+    let of = |count: usize| (0..count).map(|n| two(format!("m{n}"))).collect::<Vec<_>>();
+    let (within, past) = (of(2048), of(2049));
+    for (items, losses) in [(&within, &[][..]), (&past, &[SOURCE_LOST])] {
+        let ids: Vec<&str> = items
+            .iter()
+            .map(|m| m["id"].as_str().expect("an id"))
+            .collect();
+        for unfinished in [&[][..], &ids] {
+            let reply = openai_reply(items, unfinished, true);
+
+            let served = served(&on_api_key(reply, true)).await;
+
+            let context = format!("{} items, {} unfinished", items.len(), unfinished.len());
+            assert_eq!(
+                sources_of(&served.client, true, &context).len(),
+                4096,
+                "{context}"
+            );
+            assert_eq!(served.losses, losses, "{context}");
+        }
+    }
 }
