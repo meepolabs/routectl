@@ -4,7 +4,13 @@
 //! egresses that translate the canonical effort: `effort: "none"` omits the
 //! effort field rather than substituting a positive level, and every other
 //! token rides as sent. The budget tables map effort levels to and from
-//! Anthropic-style thinking budgets.
+//! Anthropic-style thinking budgets. `egress_effort` answers which effort an
+//! egress's body carries, before the body exists.
+
+use std::borrow::Cow;
+
+use routectl_core::ChatRequest;
+use routectl_core::wire_check::EgressKind;
 
 /// The six canonical effort tokens, in rank order from lowest to
 /// highest. This is the single source of truth for the valid effort
@@ -47,6 +53,38 @@ pub fn anthropic_effort_level(level: &str) -> &str {
     match level {
         "minimal" => "low",
         other => other,
+    }
+}
+
+/// The effort level the body `egress` builds for `req` on the wire model
+/// `upstream` carries, for a caller that must know before the body exists.
+/// Each arm asks the code that writes the field there, so an extras value the
+/// egress leaves out is not read.
+///
+/// On Chat, Gemini and an egress this build does not include, the canonical
+/// effort as it is: what those bodies do with it depends on the provider's own
+/// settings, and no learned effort refusal applies there.
+#[must_use]
+#[cfg_attr(not(feature = "bedrock"), allow(unused_variables))]
+pub fn egress_effort<'r>(
+    egress: EgressKind,
+    upstream: &str,
+    req: &'r ChatRequest,
+) -> Option<Cow<'r, str>> {
+    match egress {
+        #[cfg(feature = "anthropic-api")]
+        EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle | EgressKind::BedrockInvoke => {
+            crate::anthropic_api::emitted_effort(req).map(Cow::Owned)
+        }
+        #[cfg(feature = "bedrock")]
+        EgressKind::BedrockConverse => {
+            crate::bedrock::converse::extras::emitted_effort(upstream, req).map(Cow::Owned)
+        }
+        #[cfg(feature = "openai-responses")]
+        EgressKind::OpenaiResponses | EgressKind::OpenaiResponsesMantle => {
+            crate::openai_responses::extras::emitted_effort(req).map(Cow::Borrowed)
+        }
+        _ => req.reasoning.as_ref()?.effort.as_deref().map(Cow::Borrowed),
     }
 }
 

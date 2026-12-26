@@ -134,10 +134,9 @@ pub use context_management::CONTEXT_MANAGEMENT_BETA;
 /// The `max_tokens` this egress sends when neither the client nor the
 /// router-filled `routectl_internal.max_output_tokens` supplies one.
 pub use extras::DEFAULT_MAX_OUTPUT_TOKENS;
-/// Whether an egress composes the canonical effort in Anthropic's range.
-pub use extras::egress_composes_anthropic_effort;
 /// Whether an egress fills `max_tokens` when the client sent none.
 pub use extras::egress_fills_max_tokens;
+pub(crate) use extras::emitted_effort;
 /// The `thinking.type` this egress composes for a request, for a caller
 /// that must reason about the shape before the body is built.
 pub use extras::emitted_thinking_type;

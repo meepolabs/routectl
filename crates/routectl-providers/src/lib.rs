@@ -151,6 +151,16 @@ pub use withheld_capability::{egress_carries_tool, egress_withholds_choice};
 ))]
 mod carried_tool_egress_tests;
 
+// The effort answer agrees with the body each egress builds.
+#[cfg(all(
+    test,
+    feature = "bedrock",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+mod effort_egress_tests;
+
 // Each egress reports the controls its finished body went out without.
 #[cfg(all(test, feature = "anthropic-api", feature = "bedrock"))]
 mod withheld_capability_egress_tests;

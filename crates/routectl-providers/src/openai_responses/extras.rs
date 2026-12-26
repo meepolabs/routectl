@@ -111,27 +111,15 @@ pub(super) fn apply_reasoning(
         return;
     }
 
-    let (effort, enabled, budget) = match req.reasoning.as_ref() {
-        Some(r) => {
-            // Explicit effort wins. When no effort is set but a budget is,
-            // map the budget to the nearest effort band (the Responses API
-            // takes effort, not a budget) rather than dropping it. A
-            // reasoning-OFF level (`None`) leaves effort unset.
-            let effort = match r.effort.as_deref() {
-                Some(e) => wire_effort(e).map(str::to_string),
-                None => r
-                    .max_tokens
-                    .and_then(|budget| wire_effort(level_from_budget(budget)))
-                    .map(str::to_string),
-            };
-            (effort, r.enabled, r.max_tokens)
-        }
-        None => (None, None, None),
-    };
+    let effort = emitted_effort(req).map(str::to_string);
+    let (enabled, budget) = req
+        .reasoning
+        .as_ref()
+        .map_or((None, None), |r| (r.enabled, r.max_tokens));
 
     // Explicit disable wins unconditionally: `enabled: false` is the caller
-    // turning reasoning off, so it beats a computed effort, a budget-derived
-    // effort, and any provider_extras["reasoning"] overlay sub-key.
+    // turning reasoning off, so it beats any provider_extras["reasoning"]
+    // overlay sub-key as well as the effort.
     if enabled == Some(false) {
         return;
     }
@@ -171,6 +159,23 @@ pub(super) fn apply_reasoning(
         summary,
         extra,
     });
+}
+
+/// The `reasoning.effort` the Responses body carries for `req`.
+///
+/// Explicit effort wins. When no effort is set but a budget is, the budget
+/// maps to the nearest effort band (the Responses API takes effort, not a
+/// budget). A reasoning-OFF level, and `enabled: false` whatever else is set,
+/// leave it out. No extras value is read: the canonical one is authoritative.
+pub fn emitted_effort(req: &ChatRequest) -> Option<&str> {
+    let reasoning = req
+        .reasoning
+        .as_ref()
+        .filter(|r| r.enabled != Some(false))?;
+    match reasoning.effort.as_deref() {
+        Some(effort) => wire_effort(effort),
+        None => wire_effort(level_from_budget(reasoning.max_tokens?)),
+    }
 }
 
 /// The Responses-dialect reasoning remainder the ingress stashed under

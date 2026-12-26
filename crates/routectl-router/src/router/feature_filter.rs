@@ -6,7 +6,6 @@ use std::time::Instant;
 use routectl_core::capability::{MODEL_ACCESS, normalize_capability_key};
 use routectl_core::failure_class::MatchedBy;
 use routectl_core::tool_def::FreeformLoss;
-use routectl_core::wire_check::EgressKind;
 use routectl_core::{ChatRequest, Error, Result, ToolDef, sanitize_for_log};
 
 use crate::capability_precedence::{
@@ -328,8 +327,7 @@ impl Router {
             .req
             .and_then(|req| self.attempt_before_preflight(target, req, resolved))
             .is_some_and(|attempt| {
-                let mut sent = self.preview_field_preflight(&attempt, target);
-                drop_withheld_operator_effort(target, &mut sent);
+                let sent = self.preview_field_preflight(&attempt, target);
                 !self.carries_refused_field(target, &sent, resolved, now)
             })
     }
@@ -986,33 +984,6 @@ fn stripped_keys(
     strip.sort_unstable();
     strip.dedup();
     strip
-}
-
-/// Take an effort the operator's `payload_extras` set off `sent` when
-/// `target`'s egress leaves it out. Only an Anthropic Messages body carries the
-/// merged `output_config`; elsewhere the canonical effort is the one sent,
-/// while a field read takes the merged one for it.
-fn drop_withheld_operator_effort(target: &DispatchTarget, sent: &mut ChatRequest) {
-    let carries_output_config = matches!(
-        target.egress_kind,
-        Some(EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle | EgressKind::BedrockInvoke)
-    );
-    let operator_sets_effort = sent
-        .routectl_internal
-        .operator_payload_extras
-        .as_deref()
-        .and_then(|extras| extras.get("output_config")?.get("effort"))
-        .is_some();
-    if carries_output_config || !operator_sets_effort {
-        return;
-    }
-    if let Some(output_config) = sent
-        .provider_extras
-        .as_mut()
-        .and_then(|extras| extras.get_mut("output_config")?.as_object_mut())
-    {
-        output_config.remove("effort");
-    }
 }
 
 /// Emit the stable FeatureUnsupported observability event at a dispatch

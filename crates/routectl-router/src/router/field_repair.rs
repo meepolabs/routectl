@@ -37,6 +37,7 @@
 //! in [`provisional`]; an injection replaces the parser for the thread it is
 //! set on and stands for a refused field.
 
+use std::borrow::Cow;
 use std::time::Instant;
 
 use routectl_core::Error;
@@ -444,7 +445,7 @@ impl FieldSurface {
             // No probe payload: no token count validates a sampling parameter,
             // an output token limit or a tool-call choice.
             Self::SamplingParam(_) | Self::MaxTokens | Self::ParallelToolCalls => None,
-            Self::Effort(_) => effort::emitted_effort(req).map(str::to_string),
+            Self::Effort(_) => effort::emitted_effort(req).map(Cow::into_owned),
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => None,
             // No probe payload: the test-only surfaces are never rows of
@@ -878,13 +879,10 @@ fn extras_effort(req: &ChatRequest) -> Option<&serde_json::Value> {
         .get("effort")
 }
 
-/// Whether the body `req` composes carries a positive effort. The egress
-/// merges the client's `output_config` over the one it derives from the
-/// canonical effort, so a client `output_config.effort` decides when present
-/// and the canonical effort decides otherwise.
+/// Whether the body `req` composes carries a positive effort.
 pub(super) fn carries_positive_effort(req: &ChatRequest) -> bool {
     effort::emitted_effort(req)
-        .is_some_and(|effort| !routectl_core::ReasoningConfig::is_off_effort(effort))
+        .is_some_and(|effort| !routectl_core::ReasoningConfig::is_off_effort(&effort))
 }
 
 /// Replace the native thinking carrier with `{type: <target>}` for the row
@@ -905,16 +903,15 @@ fn write_thinking_type(req: &mut ChatRequest, value: &str) {
         return;
     };
     match target {
-        ADAPTIVE_THINKING_TYPE => {
-            keep_display_on_the_carrier(req);
-            if !carries_positive_effort(req) {
-                write_companion_effort(req);
-            }
-        }
-        ENABLED_THINKING_TYPE => keep_display_on_the_carrier(req),
+        ADAPTIVE_THINKING_TYPE | ENABLED_THINKING_TYPE => keep_display_on_the_carrier(req),
         _ => req.routectl_internal.anthropic_thinking_display = None,
     }
     req.routectl_internal.anthropic_thinking = routectl_core::AnthropicThinking::Sent(object);
+    // Read once the new type stands: an egress composes an effort beside
+    // adaptive thinking alone.
+    if target == ADAPTIVE_THINKING_TYPE && !carries_positive_effort(req) {
+        write_companion_effort(req);
+    }
     sync_canonical_reasoning(req, target);
 }
 

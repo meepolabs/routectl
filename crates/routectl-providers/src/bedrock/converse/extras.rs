@@ -20,7 +20,7 @@ use routectl_core::wire_check::{EditKind, EditSite, EgressKind};
 
 use crate::anthropic_api::request::{
     AnthropicFormat, DroppedFormatKeys, build_output_config, client_sent_output_config_effort,
-    compose_thinking, is_active_thinking_type,
+    compose_thinking, is_active_thinking_type, peek_thinking,
 };
 use crate::anthropic_api::types::WireThinking;
 use crate::managed_keys::{
@@ -542,6 +542,25 @@ fn output_config_effort(req: &ChatRequest, thinking: Option<&WireThinking>) -> O
     }
     crate::effort::wire_effort(effort)
         .map(|level| crate::effort::anthropic_effort_level(level).to_string())
+}
+
+/// The `output_config.effort` the bag carries for `req` on `model_id`: none on
+/// a model whose id names another vendor, which takes no Anthropic field, and
+/// none where a composed effort goes with thinking a forced tool choice strips.
+///
+/// The forced choice is read as `emitted_thinking_type` reads it. Logs nothing.
+pub fn emitted_effort(model_id: &str, req: &ChatRequest) -> Option<String> {
+    if anthropic_family(model_id) == AnthropicFamily::No {
+        return None;
+    }
+    let thinking = peek_thinking(req);
+    let effort = output_config_effort(req, thinking.as_ref())?;
+    let is_stripped = thinking
+        .as_ref()
+        .and_then(WireThinking::thinking_type)
+        .is_some_and(is_active_thinking_type)
+        && crate::anthropic_api::emitted_thinking_type(req).is_none();
+    (!is_stripped || client_sent_output_config_effort(req)).then_some(effort)
 }
 
 /// The canonical `anthropic_beta` (header-lifted by the Anthropic ingress,

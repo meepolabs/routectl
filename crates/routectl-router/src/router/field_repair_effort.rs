@@ -12,10 +12,13 @@
 //! request that omits thinking, that takes a refusal stating the model does
 //! not support the level it sent.
 
+use std::borrow::Cow;
+
 use routectl_core::ChatRequest;
 use routectl_core::provider_kind::config as kind;
 use routectl_core::wire_check::EgressKind;
-use routectl_providers::effort::VALID_EFFORT_TOKENS;
+use routectl_providers::anthropic_api::anthropic_effort_level;
+use routectl_providers::effort::{VALID_EFFORT_TOKENS, egress_effort};
 
 use crate::field_verdict::FieldVerdictKey;
 
@@ -23,45 +26,39 @@ use super::super::learn_engine::{EffortRank, ThinkingShape};
 use super::super::{CapabilityClearedEvent, DispatchTarget, Router};
 use super::{FieldRepairRow, FieldSurface, FieldTransform, extras_effort};
 
-/// The effort the body `req` composes: the client's `output_config.effort`
-/// as sent, when sent (the egress merges it over the one it derives), else
-/// the canonical `reasoning.effort` as the attempt's egress ships it, in
-/// Anthropic's range on an egress that composes it there. A client effort
-/// that is not a string emits no level.
-pub(super) fn emitted_effort(req: &ChatRequest) -> Option<&str> {
+/// The effort the attempt `req` puts on the wire: what its egress writes
+/// ([`egress_effort`]). A request no target was chosen for reads as its client
+/// wrote it: `output_config.effort` when sent, else the canonical
+/// `reasoning.effort`. An effort that is not a string is no level.
+pub(super) fn emitted_effort(req: &ChatRequest) -> Option<Cow<'_, str>> {
+    if let Some(egress) = req.routectl_internal.egress {
+        return egress_effort(egress, &req.model, req);
+    }
     match extras_effort(req) {
         Some(sent) => sent.as_str(),
-        None => canonical_effort(req).map(|effort| wire_level(req, effort)),
+        None => canonical_effort(req),
     }
+    .map(Cow::Borrowed)
 }
 
 fn canonical_effort(req: &ChatRequest) -> Option<&str> {
     req.reasoning.as_ref().and_then(|r| r.effort.as_deref())
 }
 
-/// The level the attempt's egress ships for the canonical effort `effort`.
-fn wire_level<'e>(req: &ChatRequest, effort: &'e str) -> &'e str {
-    if req.routectl_internal.composes_anthropic_effort {
-        routectl_providers::anthropic_api::anthropic_effort_level(effort)
-    } else {
-        effort
-    }
-}
-
 /// Whether `req` emits exactly `level` as its effort.
 pub(super) fn effort_present(req: &ChatRequest, level: &str) -> bool {
-    emitted_effort(req) == Some(level)
+    emitted_effort(req).as_deref() == Some(level)
 }
 
-/// Write `value` into each effort carrier of `req` that holds `refused`: the
-/// client's `output_config.effort` as sent, and the canonical
-/// `reasoning.effort` as the attempt's egress ships it (a canonical `minimal`
-/// holds a refused `low` where the egress ships it as `low`). A carrier
-/// holding anything else, or absent, is left as it is; no `reasoning` or
-/// `output_config` is created.
+/// Write `value` into each effort carrier of `req`, which emits `refused`,
+/// that holds it: the client's `output_config.effort` as sent, and the
+/// canonical `reasoning.effort` as it stands or in Anthropic's range (a
+/// canonical `minimal` holds a refused `low`). A carrier holding anything
+/// else, or absent, is left as it is; no `reasoning` or `output_config` is
+/// created.
 pub(super) fn write_effort(req: &mut ChatRequest, refused: &str, value: &str) {
-    let canonical_holds_refused =
-        canonical_effort(req).is_some_and(|effort| wire_level(req, effort) == refused);
+    let canonical_holds_refused = canonical_effort(req)
+        .is_some_and(|effort| [effort, anthropic_effort_level(effort)].contains(&refused));
     if let Some(sent) = req
         .provider_extras
         .as_mut()

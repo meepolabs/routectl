@@ -41,6 +41,8 @@ enum Egress {
     /// OpenAI Responses on one auth lane.
     #[cfg(feature = "openai-responses")]
     OpenAiResponses(routectl_providers::openai_responses::AuthKind),
+    #[cfg(feature = "bedrock")]
+    BedrockConverse,
 }
 
 /// A seat that assembles each attempt's body with the real egress,
@@ -98,6 +100,8 @@ impl ChainSeat {
             ),
             #[cfg(feature = "openai-responses")]
             Egress::OpenAiResponses(auth_kind) => responses_body(auth_kind, req),
+            #[cfg(feature = "bedrock")]
+            Egress::BedrockConverse => converse_body(req),
         }
     }
 
@@ -171,6 +175,8 @@ fn chain_router(seats: &[(&str, &Arc<ChainSeat>)], extra_toml: &str) -> Router {
                     Egress::OpenAiCompat => UNPROFILED_MODEL,
                     #[cfg(feature = "openai-responses")]
                     Egress::OpenAiResponses(_) => "gpt-5.6-terra",
+                    #[cfg(feature = "bedrock")]
+                    Egress::BedrockConverse => CONVERSE_MODEL,
                 };
                 (
                     format!("m{idx}"),
@@ -202,6 +208,27 @@ fn responses_body(
     cfg.auth_kind = auth_kind;
     let jar = crate::cookie_jar_test_support::ScratchJar::new();
     jar.provider(cfg).normalize_request(req)
+}
+
+/// A synthetic Claude id, so the Converse body carries the Anthropic fields
+/// and no baked catalog prior applies.
+#[cfg(feature = "bedrock")]
+const CONVERSE_MODEL: &str = "us.anthropic.zz-effort";
+
+/// The body the Bedrock Converse egress assembles for `req`.
+#[cfg(feature = "bedrock")]
+fn converse_body(req: &ChatRequest) -> Result<serde_json::Value> {
+    use routectl_providers::bedrock::{BedrockApiShape, BedrockConfig, BedrockCreds, converse};
+    let cfg = BedrockConfig {
+        id: "chain-seat".into(),
+        region: "us-east-1".into(),
+        model_id: CONVERSE_MODEL.into(),
+        api_shape: BedrockApiShape::Converse,
+        creds: BedrockCreds::BearerKey { key: "k".into() },
+        user_agent: None,
+        header_extras: Vec::new(),
+    };
+    converse::normalize_request(&cfg, req)
 }
 
 // -----------------------------------------------------------------------

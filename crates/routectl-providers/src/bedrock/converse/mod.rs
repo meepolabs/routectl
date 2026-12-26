@@ -39,7 +39,7 @@
 //! rides `additionalModelRequestFields.tools` or drops (see `tools`).
 
 pub(crate) mod eventstream;
-mod extras;
+pub(crate) mod extras;
 mod messages;
 mod request;
 mod response;

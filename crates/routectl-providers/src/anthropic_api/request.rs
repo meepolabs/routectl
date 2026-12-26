@@ -51,7 +51,7 @@ use routectl_core::{
     TranslationKey, TranslationReason,
 };
 
-use crate::managed_keys::{Dialect, MatchingIngress, client_extras_for};
+use crate::managed_keys::{Dialect, client_extras_for};
 
 // `ReasoningDetail` and `ReasoningDetailKind` are referenced by the inline
 // test modules below via `use super::*;`; the orchestrator code does not use
@@ -66,8 +66,8 @@ use super::types::{
 
 // Primitives used only by the orchestrator below.
 use super::extras::{
-    ThinkingStrip, merge_provider_extras, reconcile_output_config_effort, resolve_max_tokens,
-    shipped_thinking,
+    MESSAGES_INGRESS, ThinkingStrip, merge_provider_extras, reconcile_output_config_effort,
+    resolve_max_tokens, shipped_thinking,
 };
 pub(crate) use super::messages::WireOrigins;
 pub(crate) use super::messages::sent_reasoning_text;
@@ -91,7 +91,7 @@ use super::carriers::Carriers;
 pub(crate) use super::extras::build_thinking;
 pub(crate) use super::extras::{build_output_config, is_active_thinking_type};
 #[cfg(feature = "bedrock")]
-pub(crate) use super::extras::{client_sent_output_config_effort, compose_thinking};
+pub(crate) use super::extras::{client_sent_output_config_effort, compose_thinking, peek_thinking};
 pub(crate) use super::system::translate_system;
 use super::system::translate_system_carrying;
 // The billing-aware lift is used by BOTH the anthropic-api orchestrator
@@ -1416,14 +1416,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
         marker_members.tally,
     );
 
-    let client_extras = client_extras_for(
-        req,
-        Dialect::AnthropicApi,
-        // Mantle and Bedrock Invoke share this assembly and send the same
-        // wire dialect, so the direct kind decides for all three.
-        MatchingIngress::SameDialect(EgressKind::AnthropicApi),
-        &[],
-    );
+    let client_extras = client_extras_for(req, Dialect::AnthropicApi, MESSAGES_INGRESS, &[]);
     foreign.record(&client_extras.foreign_keys);
     crate::managed_keys::declare_foreign_keys(tap, &client_extras.foreign_keys);
     merge_provider_extras(id, &mut body, client_extras.forwardable.as_deref());

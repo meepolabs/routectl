@@ -556,12 +556,10 @@ pub struct RoutectlInternal {
     /// router per target; false on an egress that forwards omission.
     pub fills_max_tokens: bool,
 
-    /// Whether this attempt's egress composes the canonical
-    /// `reasoning.effort` into an Anthropic `output_config.effort`, which
-    /// ships it in Anthropic's range (`minimal` as `low`). Set by the router
-    /// per target; false on an egress that ships the canonical effort as it
-    /// is, and for a caller that never sets it.
-    pub composes_anthropic_effort: bool,
+    /// The egress this attempt is sent with, for a reader that must know what
+    /// its body will carry. Set by the router per target; `None` before a
+    /// target is chosen, and for a caller that never sets it.
+    pub egress: Option<crate::wire_check::EgressKind>,
 
     /// Operator-configured `anthropic-beta` flags composed by the
     /// dispatch layer from provider `header_extras["anthropic-beta"]`

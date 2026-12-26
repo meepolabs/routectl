@@ -10,7 +10,6 @@ use std::time::Instant;
 use routectl_core::capability::SignalTier;
 use routectl_core::wire_check::EgressKind;
 use routectl_core::{ChatRequest, ReasoningConfig};
-use routectl_providers::anthropic_api::egress_composes_anthropic_effort;
 use routectl_providers::effort::VALID_EFFORT_TOKENS;
 use serde_json::json;
 
@@ -188,7 +187,8 @@ fn canonical_on(
     let mut req = base_req();
     req.reasoning = canonical_effort(effort);
     req.routectl_internal.provenance = provenance;
-    req.routectl_internal.composes_anthropic_effort = egress_composes_anthropic_effort(egress);
+    req.routectl_internal.egress = Some(egress);
+    req.model = "anthropic.claude-sonnet-4-5".into();
     req
 }
 
@@ -242,8 +242,7 @@ fn a_canonical_minimal_reads_as_the_level_its_egress_ships() {
 fn a_client_sent_minimal_reads_as_sent_on_an_anthropic_shape_egress() {
     // Arrange
     let mut req = effort_only("minimal");
-    req.routectl_internal.composes_anthropic_effort =
-        egress_composes_anthropic_effort(EgressKind::AnthropicApi);
+    req.routectl_internal.egress = Some(EgressKind::AnthropicApi);
 
     // Act
     let present = present_effort_paths(FieldRepairTable::grounded_only(), &req);
@@ -277,6 +276,39 @@ fn a_ranked_rewrite_of_low_moves_a_canonical_minimal_shipped_as_low() {
         Some("medium")
     );
     assert!(req.provider_extras.is_none(), "no output_config is created");
+}
+
+/// A Chat client's effort beside reasoning turned off is not sent until the
+/// repair turns thinking adaptive, and is then the one sent: the companion
+/// level never replaces it.
+///
+/// Mutation check: read the effort in `write_thinking_type` before the new
+/// type stands -> red (`low` goes out).
+#[test]
+fn an_adaptive_rewrite_keeps_an_effort_only_adaptive_thinking_sends() {
+    for egress in [EgressKind::AnthropicApi, EgressKind::BedrockConverse] {
+        // Arrange
+        let mut req = canonical_on(
+            egress,
+            routectl_core::RequestProvenance::OpenaiIngress,
+            "high",
+        );
+        req.reasoning.as_mut().expect("a reasoning").enabled = Some(false);
+        assert_eq!(super::effort::emitted_effort(&req), None, "premise");
+
+        // Act
+        let took = FieldSurface::AnthropicThinkingType("disabled")
+            .rewrite_in(&mut req, "thinking.type.adaptive");
+
+        // Assert
+        assert!(took, "{}", egress.label());
+        assert_eq!(
+            super::effort::emitted_effort(&req).as_deref(),
+            Some("high"),
+            "{}",
+            egress.label()
+        );
+    }
 }
 
 /// A rewrite moves every carrier holding the refused level and nothing else:

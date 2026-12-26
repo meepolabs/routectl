@@ -546,8 +546,8 @@ mod order {
     /// An operator effort a Chat body leaves out, itself refused there, says
     /// nothing about an unrelated field dropped before sending.
     ///
-    /// Mutation check: add `EgressKind::OpenaiCompat` to
-    /// `carries_output_config` in `drop_withheld_operator_effort` -> red.
+    /// Mutation check: answer the merged extras effort for a Chat egress in
+    /// `egress_effort` -> red.
     #[tokio::test]
     async fn an_operator_effort_left_out_does_not_cost_another_repair_its_place() {
         let pair = Pair::on(
