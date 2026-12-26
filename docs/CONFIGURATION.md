@@ -4468,11 +4468,12 @@ the five.
 later attempt on the same target succeeds with the repair, or when the provider
 goes on to refuse a different request field. That refusal must name the field in
 a form routectl reads as certain, and the request that was sent must be known to
-carry the field. One that repeats a value other than the one sent, or contradicts
-it, proves nothing. A refused web search tool is no such refusal: a web search
-left out is proven only by a later successful attempt on the same target without
-it, and no token count learns one. A repair that is not proven teaches nothing
-and leaves what was learned before.
+carry the field. A refused token limit that repeats another number than the one
+sent, or a temperature range that allows the value sent, proves nothing. A
+refused web search tool is no such refusal: a web search left out is proven only
+by a later successful attempt on the same target without it, and no token count
+learns one. A repair that is not proven teaches nothing and leaves what was
+learned before.
 
 Proof alone does not decide what is learned:
 

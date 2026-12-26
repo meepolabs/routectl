@@ -2,9 +2,10 @@
 //!
 //! A repair re-dispatches one target with a corrected request after the
 //! upstream rejected the original. Envelope-field repairs chain on one
-//! target: a repaired retry refused for a different field repairs that
-//! field too, each field at most once per target. The other kinds (replay,
-//! beta, edit revert) stay at most once per target by their own gates. This
+//! target: a retry refused for another field repairs that field too, and one
+//! refused for the same field repairs it again when the refusal names a usable
+//! value this target was not sent yet. The other kinds (replay, beta, tool
+//! removal, edit revert) are limited per target by their own gates. This
 //! budget is the request-scoped bound over all of them: it is declared
 //! above a walk's chain loop, threaded into every per-target arm that can
 //! repair, and never reset by a fallback hop, so its

@@ -99,8 +99,9 @@ enum PastValue {
 /// lives. The dispatch arm settles each step exactly once:
 /// [`Self::commit_pending`] when the repaired retry succeeded or was refused
 /// for a different field, and release-by-drop on every other exit (a
-/// same-field rejection, an unrelated error, a fallback hop, a client
-/// disconnect), which learns nothing and strands no slot. A plan that never
+/// same-field rejection with no new value to send, an unrelated error, a
+/// fallback hop, a client disconnect), which learns nothing and strands no
+/// slot. A plan that never
 /// applied a repair settles through [`Self::settle_success`] when its
 /// attempt succeeded outright.
 pub(in crate::router) struct FieldRepairPlan<'a> {
@@ -653,9 +654,10 @@ impl<'a> FieldRepairPlan<'a> {
         if !budget.check_or_mark_refusal() {
             return None;
         }
-        // Claimed before the mutation: a field whose claim a sibling request
-        // now holds is not repaired here, and the rejection stays terminal,
-        // unless it is a ranked replacement level, repaired without a claim.
+        // Claimed before the mutation. A field whose claim a sibling request
+        // holds is repaired without one and teaches nothing; where the
+        // admission is refused, only a value replacing one this request wrote
+        // is repaired, and any other rejection stays terminal.
         let claim = self.claim(idx, repair)?;
         let edit = repair.edit;
         let past = match edit {
@@ -781,8 +783,9 @@ pub(in crate::router) struct SuccessClears {
 }
 
 /// Every step still pending when the plan goes is dropped unproven: the same
-/// field refused again, an unrelated error, a fallback to another target, or
-/// the end of the request. [`FieldRepairPlan::commit_pending`] drains the
+/// field refused again with no new value to send, an unrelated error, a
+/// fallback to another target, or the end of the request.
+/// [`FieldRepairPlan::commit_pending`] drains the
 /// steps it proves first, so none is counted twice.
 impl Drop for FieldRepairPlan<'_> {
     fn drop(&mut self) {

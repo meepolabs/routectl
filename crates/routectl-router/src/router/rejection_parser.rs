@@ -184,7 +184,8 @@ const OUTPUT_MINIMUM_ECHO: &str = ", but got ";
 const OUTPUT_MINIMUM_CLOSE: &str = " instead.";
 
 /// The names the output token limit goes by at the root of a request body.
-/// They mean one setting, and a body carries one of them.
+/// They mean one setting, and routectl writes one of them; a Chat body can
+/// carry a second one beside it (see [`RejectedWirePath::spelled_in`]).
 pub(super) const OUTPUT_LIMIT_NAMES: [&str; 3] = [
     MAX_TOKENS_PATH,
     MAX_COMPLETION_TOKENS_NAME,

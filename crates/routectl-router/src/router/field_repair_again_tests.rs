@@ -1169,6 +1169,7 @@ mod again {
     /// for it, what is learned, and what later requests go out with.
     struct Repeated {
         name: &'static str,
+        surfaces: &'static [Surface],
         respond: Respond,
         req: fn() -> ChatRequest,
         read: fn(&serde_json::Value) -> Option<&str>,
@@ -1177,16 +1178,18 @@ mod again {
         later: &'static [LaterRequest],
     }
 
-    /// An effort level and a thinking type refused twice are learned on both
-    /// walks at the value that was served, and the next request goes out with
-    /// it at once, also from a router started from the rows. The row of the
-    /// client's `disabled` cannot hold `enabled`, so a restarted router still
-    /// sends `disabled`.
+    /// An effort level and a thinking type refused twice are learned at the
+    /// value that was served, and the next request on the same surface and the
+    /// next completion go out with it at once, also from a router started from
+    /// the rows. A token count does this for the thinking type only. The row
+    /// of the client's `disabled` cannot hold `enabled`, so a restarted router
+    /// still sends `disabled`.
     #[tokio::test]
     async fn an_effort_and_a_thinking_type_refused_twice_reach_the_next_request() {
         let rows = [
             Repeated {
                 name: "effort",
+                surfaces: &WALKS,
                 respond: refuse_max_then_xhigh,
                 req: || effort_req("max", Some(json!({"type": "adaptive"}))),
                 read: sent_effort,
@@ -1205,6 +1208,7 @@ mod again {
             },
             Repeated {
                 name: "thinking type",
+                surfaces: &SURFACES,
                 respond: |body, _| match thinking_type(body) {
                     Some("disabled") => Some(anthropic_disabled_rejection()),
                     Some("adaptive") => Some(adaptive_refused_for_enabled()),
@@ -1218,7 +1222,7 @@ mod again {
             },
         ];
         for row in rows {
-            for surface in WALKS {
+            for &surface in row.surfaces {
                 let name = format!("{} {surface:?}", row.name);
                 let seat = ChainSeat::new(Egress::Anthropic, row.respond);
                 let router = anthropic_router(&seat, ONE_ATTEMPT);
@@ -1240,10 +1244,13 @@ mod again {
                 assert!(meta.cleared_capabilities.is_empty(), "{name}");
                 acknowledge_meta(&router, &meta);
                 for (later, value) in row.later {
-                    let before = seat.calls();
-                    let (served, next) = send(&router, surface, later()).await;
-                    assert!(served && next.field_repairs.is_empty(), "{name}: next");
-                    assert_eq!(read(&seat.bodies()[before..]), [*value], "{name}: next");
+                    for next_surface in [surface, Surface::Whole] {
+                        let name = format!("{name}: next {next_surface:?}");
+                        let before = seat.calls();
+                        let (served, next) = send(&router, next_surface, later()).await;
+                        assert!(served && next.field_repairs.is_empty(), "{name}");
+                        assert_eq!(read(&seat.bodies()[before..]), [*value], "{name}");
+                    }
                     let restarted = bodies_after_restart(&meta.learned_capabilities, later()).await;
                     assert_eq!(read(&restarted), [*value], "{name}: after a restart");
                 }
@@ -1254,6 +1261,28 @@ mod again {
                 }
             }
         }
+    }
+
+    /// A token count refused for its effort level is not repaired: the
+    /// provider's refusal is the answer and nothing is learned.
+    ///
+    /// Mutation check: keep the effort `read_site` read in
+    /// `read_count_rejection_site` -> red.
+    #[tokio::test]
+    async fn an_effort_refused_in_a_token_count_is_not_repaired() {
+        let seat = ChainSeat::new(Egress::Anthropic, refuse_max_then_xhigh);
+        let router = anthropic_router(&seat, ONE_ATTEMPT);
+        let req = effort_req("max", Some(json!({"type": "adaptive"})));
+
+        let (served, meta) = send(&router, Surface::Count, req).await;
+
+        assert!(!served, "the provider's refusal is the answer");
+        let bodies = seat.bodies();
+        let sent: Vec<_> = bodies.iter().map(sent_effort).collect();
+        assert_eq!(sent, [Some("max")], "one call");
+        assert!(meta.field_repairs.is_empty());
+        assert!(meta.learned_capabilities.is_empty());
+        assert_eq!(router.field_verdicts().snapshot_len(), 0);
     }
 
     /// A type this target refused is not sent to it again.

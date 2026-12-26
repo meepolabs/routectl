@@ -174,7 +174,7 @@ mod responses_param_refusals {
     }
 
     /// A Responses refusal naming `temperature` names no row: the lane's
-    /// view holds only the effort rows, `temperature` is no carried client
+    /// view holds only the effort and output limit rows, `temperature` is no carried client
     /// member, so no plan admits the lane, the refusal is sent once and
     /// reaches the client, and nothing is repaired or learned. Both codes:
     /// the `unsupported_parameter` refusal and an `invalid_value` one, which

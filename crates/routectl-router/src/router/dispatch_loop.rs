@@ -376,8 +376,8 @@ impl Router {
         let mut reasoning_drop_warned = false;
         // `repair_budget` is the reactive-repair ceiling for THIS client
         // request, declared by the caller above the chain loop: each repair
-        // kind gates itself to at most once per target, and this bounds their
-        // SUM across every target the fallback walk reaches. Never declared
+        // kind has its own gates per target, and this bounds their SUM across
+        // every target the fallback walk reaches. Never declared
         // inside the loop -- a per-target budget lets an N-target chain pay N
         // repairs for one logical request. Every surface adapter draws from
         // this one request-scoped `repair_budget`. `walk` is its sibling for
@@ -865,9 +865,10 @@ impl Router {
                         }
                         // The learner repair branches: replay strip, then
                         // envelope field, then the canary's same-field retry,
-                        // then the named beta withhold.
+                        // then a carried member, then the named beta withhold,
+                        // then a tool removal.
                         // A FIXED correctness branch, not a retry policy: each
-                        // fires at most once per target, re-dispatches this
+                        // is limited by its own gates, re-dispatches this
                         // same target with no backoff, and draws the shared
                         // per-request repair ceiling. They sit after auth
                         // recovery and BEFORE the terminal and fallback

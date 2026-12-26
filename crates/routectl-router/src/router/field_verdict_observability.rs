@@ -102,8 +102,9 @@ pub struct FieldRepairCounters {
     /// write counters, never here.
     pub chain_steps_committed: u64,
     /// Chained repair steps still pending when their plan ended unproven: the
-    /// same field refused again, an unrelated error, a fallback to another
-    /// target, or a request that ended there. Each learned nothing. Settling
+    /// same field refused again with no new value to send, an unrelated error, a
+    /// fallback to another target, or a request that ended there. Each learned
+    /// nothing. Settling
     /// walks only, like `chain_steps_committed`; the two sum to the steps
     /// applied on settling walks.
     pub chain_steps_dropped: u64,
