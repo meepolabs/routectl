@@ -142,8 +142,8 @@ fn a_restatement_never_carries_a_value_recorded_for_another_incarnation() {
 /// holds one for their identity at their own incarnation: the repair row
 /// decides whether a value is carried at all, never the store.
 ///
-/// Mutation check: drop the `value_slot_for_capability` gate in
-/// `with_restated_value` -> red on both rows.
+/// Mutation check: answer true for every row in
+/// `RecordedLearnedEntry::writes_value` -> red on both rows.
 #[test]
 fn drop_and_catalog_rows_restate_without_a_value_even_when_one_is_planted() {
     let router = router_with_three_verdicts();
@@ -248,8 +248,8 @@ fn a_surface_snapshot_row_never_shows_a_value_recorded_for_a_later_incarnation()
 /// Drop rows and catalog rows reach the surface with no value even when the
 /// store holds one for their identity at their own incarnation.
 ///
-/// Mutation check: drop the `value_slot_for_capability` gate in
-/// `with_restated_value` -> red on both rows.
+/// Mutation check: answer true for every row in
+/// `RecordedLearnedEntry::writes_value` -> red on both rows.
 #[test]
 fn drop_and_catalog_rows_reach_the_surface_snapshot_without_a_value() {
     let router = router_with_three_verdicts();
@@ -274,6 +274,31 @@ fn drop_and_catalog_rows_reach_the_surface_snapshot_without_a_value() {
 
         assert_eq!(row.value, None, "{capability}");
     }
+}
+
+/// Only a row whose repair writes a value asks the value store for one, so a
+/// snapshot of dropped fields and catalog keys never locks it.
+///
+/// Mutation check: drop the `writes_value` check in `with_restated_value` ->
+/// red on both counts.
+#[test]
+fn a_surface_snapshot_reads_the_value_store_only_for_a_row_that_writes_a_value() {
+    let router = router_with_three_verdicts();
+    let rows_and_value_reads = || {
+        let before = router.field_verdicts.value_reads();
+        let rows = router.learned_capability_snapshot().len();
+        (rows, router.field_verdicts.value_reads() - before)
+    };
+
+    let with_the_rewrite = rows_and_value_reads();
+    assert!(router.learned_capabilities.remove_keyed(
+        LANE,
+        &field_key(crate::router::field_repair::TEST_REWRITE_PATH),
+        KIND,
+    ));
+    let without_it = rows_and_value_reads();
+
+    assert_eq!([with_the_rewrite, without_it], [(3, 1), (2, 0)]);
 }
 
 // ---------------------------------------------------------------------------

@@ -34,9 +34,9 @@ use crate::feature_keys::{
     FORCED_TOOL_CHOICE, FREEFORM_TOOL, SearchDelivery, TOOL_CHANGES, request_can_yield,
 };
 use crate::field_capability::capability_key_is_field_verdict;
-use crate::field_verdict::FieldVerdictKey;
+use crate::field_verdict::{FieldVerdictKey, Lifecycle};
 use crate::field_verdict_value::VerdictValue;
-use crate::learned_capability::LearnedRegistryEntry;
+use crate::learned_capability::{LearnedRegistryEntry, RecordedLearnedEntry};
 use crate::state_key::StateKey;
 
 use super::Router;
@@ -95,20 +95,24 @@ impl LearnedRefusalAnswers {
     /// observed, suspends none, and begins with a healthy writer.
     #[must_use]
     pub fn at_start(config: &Config, entries: &[LearnedRegistryEntry]) -> Self {
-        Self::collect(config, entries, |lane, entry| {
-            let gates = FieldGates {
-                config,
-                table: FieldRepairTable::default(),
-                lane,
-                capability_key: &entry.feature_key,
-                is_masked: false,
-                writes_durable: true,
-                is_suspended: false,
-                confirmations: Some(entry.observations),
-                admits_prefix_impact: super::field_preflight::PREFIX_IMPACT_ADMITTED,
-            };
-            answer(&gates, entry.value)
-        })
+        Self::collect(
+            config,
+            entries.iter().map(|entry| (entry, ())),
+            |lane, entry, ()| {
+                let gates = FieldGates {
+                    config,
+                    table: FieldRepairTable::default(),
+                    lane,
+                    capability_key: &entry.feature_key,
+                    is_masked: false,
+                    writes_durable: true,
+                    is_suspended: false,
+                    confirmations: Some(entry.observations),
+                    admits_prefix_impact: super::field_preflight::PREFIX_IMPACT_ADMITTED,
+                };
+                answer(&gates, entry.value)
+            },
+        )
     }
 
     /// The answer for `capability_key` on `lane`; `None` for a key with no
@@ -121,78 +125,136 @@ impl LearnedRefusalAnswers {
             .copied()
     }
 
-    fn collect(
+    /// `answer_of` answers for a field refusal, from what `rows` pairs it with.
+    fn collect<'a, T>(
         config: &Config,
-        entries: &[LearnedRegistryEntry],
-        answer_of: impl Fn(&StateKey, &LearnedRegistryEntry) -> RefusalAnswer,
+        rows: impl Iterator<Item = (&'a LearnedRegistryEntry, T)>,
+        answer_of: impl Fn(&StateKey, &LearnedRegistryEntry, T) -> RefusalAnswer,
     ) -> Self {
         Self(
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    let lane = StateKey::parse(&entry.state_key)?;
-                    let answer = if capability_key_is_field_verdict(&entry.feature_key) {
-                        answer_of(&lane, entry)
-                    } else if resolution_holds(config, &lane, &entry.feature_key) {
-                        RefusalAnswer::ConfirmsResolved
-                    } else {
-                        return None;
-                    };
-                    Some(((entry.state_key.clone(), entry.feature_key.clone()), answer))
-                })
-                .collect(),
+            rows.filter_map(|(entry, facts)| {
+                let lane = StateKey::parse(&entry.state_key)?;
+                let answer = if capability_key_is_field_verdict(&entry.feature_key) {
+                    answer_of(&lane, entry, facts)
+                } else if resolution_holds(config, &lane, &entry.feature_key) {
+                    RefusalAnswer::ConfirmsResolved
+                } else {
+                    return None;
+                };
+                Some(((entry.state_key.clone(), entry.feature_key.clone()), answer))
+            })
+            .collect(),
         )
     }
 }
 
+/// This router's learned entries and what it does about each refusal among
+/// them, read together.
+#[derive(Debug, Clone)]
+pub struct AnsweredCapabilities {
+    /// Every resident entry, as [`Router::learned_capability_snapshot`] reports
+    /// them.
+    pub entries: Vec<LearnedRegistryEntry>,
+    /// The answer of each refusal in `entries`.
+    pub answers: LearnedRefusalAnswers,
+    /// The instant the answers hold at.
+    pub now: Instant,
+}
+
 impl Router {
-    /// The answer of each refusal in `entries`, a snapshot of this
-    /// router's registry read before `now`, against its live state.
+    /// Every resident learned entry with the answer of each refusal among them,
+    /// against this router's live state.
     ///
-    /// Takes the registry's lock once for all entries and mutates nothing, so a
-    /// polled surface may call it. An operator override is not read: it can
-    /// differ per nickname, and the precedence resolution applies it above the
-    /// learned tier.
+    /// The rows come from one read of the registry, the canary states and the
+    /// stored values from one read each. Both count for a row only at the
+    /// row's own incarnation, and an entry shows the value its answer rests on:
+    /// once a store has moved on to another lifecycle, the row has none.
+    ///
+    /// `clock` gives the instant the refusals act or have lapsed at. It runs
+    /// while the registry is held, so with `Instant::now` every entry's
+    /// `first_seen` and `last_seen` lie at or before
+    /// [`AnsweredCapabilities::now`]; it must not call back into this router.
+    ///
+    /// Takes no exclusive registry lock and mutates nothing, so a polled
+    /// surface may call it. An operator override is not read: it can differ per
+    /// nickname, and the precedence resolution applies it above the learned
+    /// tier.
     #[must_use]
-    pub fn learned_refusal_answers(
+    pub fn answered_capability_snapshot(
         &self,
-        entries: &[LearnedRegistryEntry],
-        now: Instant,
-    ) -> LearnedRefusalAnswers {
-        let acting = self
+        clock: impl FnOnce() -> Instant,
+    ) -> AnsweredCapabilities {
+        let (rows, now) = self
             .learned_capabilities
-            .field_acting_incarnations(now, |state_key| {
+            .owned_snapshot_with_acting(clock, |state_key| {
                 self.provider_kind_for_state_key(state_key)
             });
+        let lifecycles: Vec<_> = rows
+            .iter()
+            .map(|(recorded, _)| field_lifecycle(recorded))
+            .collect();
+        self.field_verdicts().pause_before_state_read();
+        let states = self.field_verdicts().canaries().snapshots_at(&lifecycles);
+        let values = self.field_verdicts().verdict_values(&lifecycles);
+
+        let table = self.field_repair_table();
+        let mut entries = Vec::with_capacity(rows.len());
+        let mut standings = Vec::with_capacity(rows.len());
+        for (((recorded, acts), state), value) in rows.into_iter().zip(states).zip(values) {
+            standings.push(Standing {
+                is_suspended: state.is_some_and(|s| s.preflight_suspended),
+                confirmations: state
+                    .filter(|_| acts)
+                    .and_then(|s| s.confirmations_backing(recorded.incarnation)),
+            });
+            entries.push(recorded.with_stored_value(table, value).into_entry());
+        }
         let writes_durable = self.capability_writes_durable();
-        LearnedRefusalAnswers::collect(&self.config, entries, |lane, entry| {
-            let key = FieldVerdictKey::from_capability_key(
-                lane.clone(),
-                entry.feature_key.clone(),
-                self.provider_kind_for_state_key(&entry.state_key)
-                    .to_string(),
-            );
-            let snapshot = self.field_verdicts().canaries().snapshot(&key);
-            let incarnation = acting
-                .get(&(entry.state_key.clone(), entry.feature_key.clone()))
-                .copied();
-            let gates = FieldGates {
-                config: &self.config,
-                table: self.field_repair_table(),
-                lane,
-                capability_key: &entry.feature_key,
-                is_masked: false,
-                writes_durable,
-                is_suspended: snapshot.is_some_and(|s| s.preflight_suspended),
-                confirmations: incarnation
-                    .and_then(|incarnation| snapshot?.confirmations_backing(incarnation)),
-                admits_prefix_impact: self.prefix_impact_admitted(),
-            };
-            let value = incarnation
-                .and_then(|incarnation| self.field_verdicts().verdict_value(&key, incarnation));
-            answer(&gates, value)
-        })
+        let answers = LearnedRefusalAnswers::collect(
+            &self.config,
+            entries.iter().zip(standings),
+            |lane, entry, standing| {
+                let gates = FieldGates {
+                    config: &self.config,
+                    table,
+                    lane,
+                    capability_key: &entry.feature_key,
+                    is_masked: false,
+                    writes_durable,
+                    is_suspended: standing.is_suspended,
+                    confirmations: standing.confirmations,
+                    admits_prefix_impact: self.prefix_impact_admitted(),
+                };
+                answer(&gates, entry.value)
+            },
+        );
+        AnsweredCapabilities {
+            entries,
+            answers,
+            now,
+        }
     }
+}
+
+/// What the canary state of a row's own lifecycle says about it.
+struct Standing {
+    is_suspended: bool,
+    confirmations: Option<u32>,
+}
+
+/// The lifecycle `recorded` was read at; `None` for a key outside the field
+/// namespace, which has neither a canary state nor a value.
+fn field_lifecycle(recorded: &RecordedLearnedEntry) -> Option<Lifecycle> {
+    let entry = &recorded.entry;
+    if !capability_key_is_field_verdict(&entry.feature_key) {
+        return None;
+    }
+    let key = FieldVerdictKey::from_capability_key(
+        StateKey::parse(&entry.state_key)?,
+        entry.feature_key.clone(),
+        recorded.provider_kind.clone(),
+    );
+    Some((key, recorded.incarnation))
 }
 
 /// Whether dispatch carries out on `lane` what the precedence resolution decides
@@ -371,8 +433,7 @@ impl Router {
         lane: &str,
         capability_key: &str,
     ) -> (&'static str, Option<&'static str>) {
-        let entries = self.learned_capability_snapshot();
-        let answers = self.learned_refusal_answers(&entries, Instant::now());
+        let answers = self.answered_capability_snapshot(Instant::now).answers;
         let shown = self.displayed_refusal_for_tests(lane, "", capability_key, &answers);
         (
             shown.as_str(),
@@ -386,6 +447,10 @@ impl Router {
 #[cfg(test)]
 #[path = "field_answer_catalog_tests.rs"]
 mod field_answer_catalog_tests;
+
+#[cfg(test)]
+#[path = "field_answer_read_tests.rs"]
+mod field_answer_read_tests;
 
 /// What the lane-level gates of one resident verdict are decided from.
 pub(super) struct FieldGates<'a> {
@@ -506,8 +571,8 @@ fn lane_view_carries(gates: &FieldGates<'_>, lane: &AttributableLane<'_>) -> boo
         || carried_member_path_of_capability_key(view, gates.capability_key).is_some()
 }
 
-/// The answer for the verdict `gates` describes, with `value` stored for its
-/// acting incarnation.
+/// The answer for the verdict `gates` describes, with `value` stored for the
+/// row's own incarnation.
 ///
 /// The unscoped table is the vocabulary a request's field keys are read from, so
 /// a key outside it never orders a chain: its field is repaired before sending

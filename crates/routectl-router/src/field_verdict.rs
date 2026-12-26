@@ -309,7 +309,15 @@ pub struct FieldVerdictRegistry {
     /// claim settles. See [`Self::set_canary_settle_pause_hook`].
     #[cfg(test)]
     canary_settle_pause: PauseHook,
+    /// Test-only hook fired by a status read, after the learned rows were read
+    /// and before the canary states and values are. See
+    /// [`Self::set_state_read_pause_hook`].
+    #[cfg(test)]
+    state_read_pause: PauseHook,
 }
+
+/// One lifecycle of a verdict: its identity and the incarnation it was read at.
+pub type Lifecycle = (FieldVerdictKey, u64);
 
 /// A one-shot hook a test parks at a fixed point of a settlement. A newtype
 /// only so the registry can keep deriving `Debug`.
@@ -337,6 +345,8 @@ impl FieldVerdictRegistry {
             value_record_pause: PauseHook::default(),
             #[cfg(test)]
             canary_settle_pause: PauseHook::default(),
+            #[cfg(test)]
+            state_read_pause: PauseHook::default(),
         }
     }
 
@@ -357,6 +367,8 @@ impl FieldVerdictRegistry {
             value_record_pause: PauseHook::default(),
             #[cfg(test)]
             canary_settle_pause: PauseHook::default(),
+            #[cfg(test)]
+            state_read_pause: PauseHook::default(),
         }
     }
 
@@ -397,6 +409,13 @@ impl FieldVerdictRegistry {
     #[must_use]
     pub fn verdict_value(&self, key: &FieldVerdictKey, incarnation: u64) -> Option<VerdictValue> {
         self.values.value_at(key, incarnation)
+    }
+
+    /// [`Self::verdict_value`] for each lifecycle, in order, from one read of
+    /// the stored values.
+    #[must_use]
+    pub fn verdict_values(&self, lifecycles: &[Option<Lifecycle>]) -> Vec<Option<VerdictValue>> {
+        self.values.values_at(lifecycles)
     }
 
     /// Record the value a warm rebuild restored for `key`'s resident verdict at
@@ -1165,6 +1184,32 @@ impl FieldVerdictRegistry {
     #[cfg(not(test))]
     #[inline]
     const fn pause_before_canary_settle(&self) {}
+
+    /// Install a one-shot hook the next status read fires between its learned
+    /// rows and their states, with no lock held, so a test can land a clear or
+    /// a relearn inside that window.
+    #[cfg(test)]
+    pub(crate) fn set_state_read_pause_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        *self.state_read_pause.0.lock() = Some(hook);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_before_state_read(&self) {
+        let hook = self.state_read_pause.0.lock().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline]
+    pub(crate) const fn pause_before_state_read(&self) {}
+
+    /// How many reads at an incarnation have locked the value store.
+    #[cfg(test)]
+    pub(crate) fn value_reads(&self) -> usize {
+        self.values.value_reads()
+    }
 
     /// The field `key` names was proven ACCEPTED by a request whose own guard
     /// on it, if any, settles elsewhere: drop any resident verdict, read as

@@ -91,7 +91,7 @@ fn a_status_read_takes_a_constant_number_of_entries_locks() {
 /// per-key read, which takes one.
 ///
 /// Mutation check: read each entry's incarnation through
-/// `field_acting_facts_in_generation` in `Router::learned_refusal_answers` -> red.
+/// `field_acting_facts_in_generation` in `Router::answered_capability_snapshot` -> red.
 #[test]
 fn answering_for_every_refusal_takes_no_exclusive_entries_lock() {
     let acquisitions = |verdicts: usize| -> (usize, usize) {
@@ -103,12 +103,6 @@ fn answering_for_every_refusal_takes_no_exclusive_entries_lock() {
                 crate::field_capability::field_capability_key(&path).expect("valid path"),
             );
         }
-        let entries = router.learned_capability_snapshot();
-        assert_eq!(
-            entries.len(),
-            verdicts,
-            "premise: every verdict is resident"
-        );
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let sink = Arc::clone(&count);
         router
@@ -119,16 +113,22 @@ fn answering_for_every_refusal_takes_no_exclusive_entries_lock() {
                 }
             }));
 
-        let answers = router.learned_refusal_answers(&entries, Instant::now());
+        let read = router.answered_capability_snapshot(Instant::now);
 
+        assert_eq!(
+            read.entries.len(),
+            verdicts,
+            "premise: every verdict is resident"
+        );
         assert!(
-            entries
-                .iter()
-                .all(|entry| answers.get(&entry.state_key, &entry.feature_key).is_some()),
+            read.entries.iter().all(|entry| read
+                .answers
+                .get(&entry.state_key, &entry.feature_key)
+                .is_some()),
             "premise: the read answered for every verdict",
         );
         let taken = count.load(std::sync::atomic::Ordering::SeqCst);
-        let first = &entries[0];
+        let first = &read.entries[0];
         router
             .learned_capabilities
             .field_acting_facts_in_generation(

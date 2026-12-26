@@ -52,7 +52,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use parking_lot::RwLock;
+use parking_lot::{RwLock, RwLockReadGuard};
 // Only the test-only hook slots need a Mutex.
 #[cfg(test)]
 use parking_lot::Mutex;
@@ -144,6 +144,12 @@ struct RegistryKey {
 }
 
 impl RegistryKey {
+    /// Whether this version is recorded under the kind `current_kind` resolves
+    /// for its lane. Never for the empty kind.
+    fn is_owned_under<'k>(&self, current_kind: impl Fn(&str) -> &'k str) -> bool {
+        !self.provider_kind.is_empty() && self.provider_kind == current_kind(&self.state_key)
+    }
+
     /// Whether a negative under this key is recovered only by the free
     /// token-count re-check under `table`.
     fn recheck_owned(&self, table: crate::router::FieldRepairTable) -> bool {
@@ -568,6 +574,29 @@ pub struct RecordedLearnedEntry {
 }
 
 impl RecordedLearnedEntry {
+    /// Whether the entry's row in `table` writes a value: no drop does, and no
+    /// catalog key.
+    pub(crate) fn writes_value(&self, table: crate::router::FieldRepairTable) -> bool {
+        crate::router::value_slot_for_capability(table, &self.entry.feature_key).is_some()
+    }
+
+    /// The row carrying `stored`, the value recorded for its incarnation, if it
+    /// [writes one](Self::writes_value); else carrying none.
+    pub(crate) fn with_stored_value(
+        self,
+        table: crate::router::FieldRepairTable,
+        stored: Option<VerdictValue>,
+    ) -> Self {
+        let value = stored.filter(|_| self.writes_value(table));
+        Self {
+            entry: LearnedRegistryEntry {
+                value,
+                ..self.entry
+            },
+            ..self
+        }
+    }
+
     /// The row in the surface shape. Its `value` is `None` out of the
     /// registry, which holds no values; it carries one only when attached
     /// first, as `Router::with_restated_value` does for this row's
@@ -835,7 +864,8 @@ pub struct LearnedCapabilityRegistry {
     #[cfg(test)]
     #[allow(clippy::type_complexity)]
     acquire_hook: Mutex<Option<Box<dyn Fn(&'static str) + Send + Sync>>>,
-    /// How many [`Self::snapshot`] calls this registry has served.
+    /// How many snapshot reads this registry has served; see
+    /// [`Self::snapshot_reads`].
     ///
     /// The one-read contract's executable half -- see [`Self::note_snapshot_read`].
     /// A relaxed-free `SeqCst` counter costs one increment per snapshot, which is a
@@ -2105,14 +2135,39 @@ impl LearnedCapabilityRegistry {
         current_kind: impl Fn(&str) -> &'k str,
     ) -> Vec<RecordedLearnedEntry> {
         self.note_snapshot_read();
-        self.entries
-            .read()
+        self.shared_entries()
             .iter()
-            .filter(|(key, _)| {
-                !key.provider_kind.is_empty() && key.provider_kind == current_kind(&key.state_key)
-            })
+            .filter(|(key, _)| key.is_owned_under(&current_kind))
             .map(|(key, entry)| Self::recorded_row(self.field_repair_table(), key, entry))
             .collect()
+    }
+
+    /// The rows of [`Self::owned_recorded_snapshot`], each with whether it is a
+    /// field verdict that acts, as [`Self::field_acting_incarnations`] decides
+    /// it, all from one shared acquisition.
+    ///
+    /// `clock` runs once, under the guards, and its answer is returned: with
+    /// `Instant::now` every row's `first_seen` and `last_seen` lie at or before
+    /// it.
+    pub(crate) fn owned_snapshot_with_acting<'k>(
+        &self,
+        clock: impl FnOnce() -> Instant,
+        current_kind: impl Fn(&str) -> &'k str,
+    ) -> (Vec<(RecordedLearnedEntry, bool)>, Instant) {
+        self.note_snapshot_read();
+        let table = self.field_repair_table();
+        let entries = self.shared_entries();
+        let leases = self.shared_leases();
+        let now = clock();
+        let rows = entries
+            .iter()
+            .filter(|(key, _)| key.is_owned_under(&current_kind))
+            .map(|(key, entry)| {
+                let acts = Self::field_verdict_acts_in(table, &entries, &leases, key, now);
+                (Self::recorded_row(table, key, entry), acts)
+            })
+            .collect();
+        (rows, now)
     }
 
     /// Snapshot every resident entry together with the provider kind it was
@@ -2123,6 +2178,46 @@ impl LearnedCapabilityRegistry {
             .iter()
             .map(|(key, entry)| Self::recorded_row(self.field_repair_table(), key, entry))
             .collect()
+    }
+
+    /// The entries under a SHARED guard, reported to the acquire hook as
+    /// `entries.shared` so a test can tell it from an exclusive acquisition.
+    fn shared_entries(&self) -> RwLockReadGuard<'_, BTreeMap<RegistryKey, LearnedEntry>> {
+        let entries = self.entries.read();
+        self.note_acquired("entries.shared");
+        entries
+    }
+
+    /// The purge leases under a shared guard, reported as
+    /// `purge_leases.shared`. Taken after [`Self::shared_entries`].
+    fn shared_leases(&self) -> RwLockReadGuard<'_, std::collections::HashSet<RegistryKey>> {
+        let leases = self.purge_leases.read();
+        self.note_acquired("purge_leases.shared");
+        leases
+    }
+
+    /// Whether `key` is a field verdict dispatch would act on at `now`, on
+    /// already-held guards.
+    fn field_verdict_acts_in(
+        table: crate::router::FieldRepairTable,
+        entries: &BTreeMap<RegistryKey, LearnedEntry>,
+        leases: &std::collections::HashSet<RegistryKey>,
+        key: &RegistryKey,
+        now: Instant,
+    ) -> bool {
+        crate::field_capability::capability_key_is_field_verdict(&key.feature_key)
+            // A key a purge has captured is refused, exactly as the per-key
+            // primitive refuses it: acting on one would act on state the purge
+            // already owns.
+            && !leases.contains(key)
+            // The SAME acting predicate the per-key read applies, over the same
+            // map -- not a second spelling of it. A copy here could disagree
+            // about a lapsed or non-negative entry, and the status surface would
+            // then report a verdict acting that no dispatch would act on.
+            && matches!(
+                Self::negative_state_in(table, entries, key, now),
+                NegativeState::Acting
+            )
     }
 
     fn snapshot_row(
@@ -2867,14 +2962,16 @@ impl LearnedCapabilityRegistry {
     #[allow(clippy::unused_self)]
     const fn note_snapshot_read(&self) {}
 
-    /// How many times [`Self::snapshot`] has been called.
+    /// How many snapshot reads this registry has served: [`Self::snapshot`],
+    /// [`Self::owned_recorded_snapshot`] (which [`Self::owned_snapshot`] calls)
+    /// and the paired read behind `Router::answered_capability_snapshot`.
     ///
     /// The executable half of the one-read contract: a consumer claiming to derive
     /// two lists from one snapshot is checked against this, not against its source
     /// text.
     #[cfg(any(test, feature = "test-utils"))]
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn snapshot_reads(&self) -> usize {
+    #[doc(hidden)]
+    pub fn snapshot_reads(&self) -> usize {
         self.snapshot_reads
             .load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -3966,34 +4063,20 @@ impl LearnedCapabilityRegistry {
         // a lock released before the read orders nothing, and a field key is
         // catalog-generation independent so there was no admission to order anyway.
         let table = self.field_repair_table();
-        let entries = self.entries.read();
-        let leases = self.purge_leases.read();
+        let entries = self.shared_entries();
+        let leases = self.shared_leases();
         entries
             .iter()
-            .filter(|(key, _)| {
-                crate::field_capability::capability_key_is_field_verdict(&key.feature_key)
-            })
-            // A key a purge has captured is refused, exactly as the per-key
-            // primitive refuses it: acting on one would act on state the purge
-            // already owns.
-            .filter(|(key, _)| !leases.contains(*key))
             .filter(|(key, _)| key.provider_kind == current_kind(&key.state_key))
-            // The SAME acting predicate the per-key read applies, over the same
-            // map -- not a second spelling of it. A copy here could disagree
-            // about a lapsed or non-negative entry, and the status surface would
-            // then report a verdict acting that no dispatch would act on.
-            .filter_map(|(key, entry)| {
-                matches!(
-                    Self::negative_state_in(table, &entries, key, now),
-                    NegativeState::Acting
-                )
-                .then_some((
+            .filter(|(key, _)| Self::field_verdict_acts_in(table, &entries, &leases, key, now))
+            .map(|(key, entry)| {
+                (
                     // The registry's own key type is private, so the projection
                     // hands back its two normalized halves -- which is what a
                     // caller outside this module keys on anyway.
                     (key.state_key.clone(), key.feature_key.clone()),
                     entry.incarnation,
-                ))
+                )
             })
             .collect()
     }

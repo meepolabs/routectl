@@ -310,16 +310,15 @@ impl StatusRouterView {
     /// way the doctor matrix resolves it: same config, overrides, seed-clear
     /// markers and shipped beta seed.
     pub fn learned_capabilities(&self, now: (Instant, i64)) -> Vec<ResolvedEntry> {
-        let entries = self.router.learned_capability_snapshot();
+        let read = self.router.answered_capability_snapshot(|| now.0);
         let seed_clears = self.router.learned_seed_clear_snapshot();
-        let refusal_answers = self.router.learned_refusal_answers(&entries, now.0);
         resolve_entries(&CellSources {
             config: &self.router.config,
             overrides: self.router.override_registry(),
             learned: LearnedSnapshot {
-                entries: &entries,
+                entries: &read.entries,
                 now: Some(now),
-                refusal_answers: &refusal_answers,
+                refusal_answers: &read.answers,
                 seed_clears: &seed_clears,
             },
             beta_seed: shipped_beta_seed_scope(),
@@ -331,22 +330,22 @@ impl StatusRouterView {
     /// overrides, resident learned layer and shipped beta seed as
     /// [`Self::learned_capabilities`].
     pub fn routed_lanes(&self, now: (Instant, i64)) -> Vec<ResolvedLane> {
-        let entries = self.router.learned_capability_snapshot();
+        let read = self.router.answered_capability_snapshot(|| now.0);
         let seed_clears = self.router.learned_seed_clear_snapshot();
-        let refusal_answers = self.router.learned_refusal_answers(&entries, now.0);
         let sources = CellSources {
             config: &self.router.config,
             overrides: self.router.override_registry(),
             learned: LearnedSnapshot {
-                entries: &entries,
+                entries: &read.entries,
                 now: Some(now),
-                refusal_answers: &refusal_answers,
+                refusal_answers: &read.answers,
                 seed_clears: &seed_clears,
             },
             beta_seed: shipped_beta_seed_scope(),
         };
         let metas = lane_metas(sources.config, sources.learned.entries);
-        let columns = capability_columns(sources.beta_seed, &metas, &entries, sources.overrides);
+        let columns =
+            capability_columns(sources.beta_seed, &metas, &read.entries, sources.overrides);
         resolve_lanes(&metas, &columns, &sources)
     }
 
@@ -432,8 +431,9 @@ impl StatusRouterView {
     ///
     /// The config comes off this one pinned router and is not re-read from
     /// disk. The learned layer is the
-    /// resident registry, read once; its clock anchors are taken after that
-    /// read, so every entry's instants lie at or before them. `warm` is the
+    /// resident registry, read once; its clock anchors are taken under that
+    /// read or after it, so every entry's `first_seen` and `last_seen` lie at or
+    /// before them. `warm` is the
     /// boot warm that filled the registry. The credential-parked and unusable
     /// seats come off one per-target status read, the same one the health
     /// panel uses, which changes no gate state.
@@ -453,14 +453,12 @@ impl StatusRouterView {
         prices: Arc<PriceBook>,
         usage_db_path: PathBuf,
     ) -> ServedInputs {
-        let entries = self.router.learned_capability_snapshot();
-        let seed_clears = self.router.learned_seed_clear_snapshot();
-        let now = Instant::now();
+        let read = self.router.answered_capability_snapshot(Instant::now);
         let learned = ResidentLearned {
-            refusal_answers: self.router.learned_refusal_answers(&entries, now),
-            entries,
-            seed_clears,
-            now,
+            refusal_answers: read.answers,
+            entries: read.entries,
+            seed_clears: self.router.learned_seed_clear_snapshot(),
+            now: read.now,
             now_ms: crate::local_time::unix_ms(time::OffsetDateTime::now_utc()),
         };
         let (parked, unusable) = self.credential_marked_seats();
@@ -656,6 +654,38 @@ mod tests {
             book,
             std::path::PathBuf::from("absent-usage.db"),
         );
+    }
+
+    /// Each learned surface takes its rows and what the router does about them
+    /// from one read of the registry.
+    ///
+    /// Mutation check: take the rows from `learned_capability_snapshot` beside
+    /// the paired read in any of the three -> red at that surface.
+    #[test]
+    fn each_learned_surface_reads_the_registry_once() {
+        let handle = handle();
+        let view = handle.view();
+        let now = (Instant::now(), 0);
+        let reads = || view.router.learned_registry().snapshot_reads();
+        type Surface<'a> = (&'a str, &'a dyn Fn());
+        let surfaces: [Surface; 3] = [
+            ("health", &|| drop(view.learned_capabilities(now))),
+            ("models", &|| drop(view.routed_lanes(now))),
+            ("doctor", &|| {
+                drop(view.served_doctor_inputs(
+                    WarmReport::not_run(),
+                    Arc::new(PriceBook::new(PathBuf::from("absent-prices.json"))),
+                    PathBuf::from("absent-usage.db"),
+                ));
+            }),
+        ];
+        for (name, surface) in surfaces {
+            let before = reads();
+
+            surface();
+
+            assert_eq!(reads() - before, 1, "{name}");
+        }
     }
 
     #[test]

@@ -24,10 +24,10 @@ enum Seen {
 /// What the display mode says for `path` on the first target's lane under
 /// `nickname`, with the learned layer read as the status surfaces read it.
 fn shown_for(pair: &Pair, nickname: &str, path: &str) -> Said {
-    let entries = pair.router.learned_capability_snapshot();
-    let now = std::time::Instant::now();
-    let answers = pair.router.learned_refusal_answers(&entries, now);
-    said_with(pair, nickname, path, &answers)
+    let read = pair
+        .router
+        .answered_capability_snapshot(std::time::Instant::now);
+    said_with(pair, nickname, path, &read.answers)
 }
 
 fn said_with(pair: &Pair, nickname: &str, path: &str, answers: &LearnedRefusalAnswers) -> Said {

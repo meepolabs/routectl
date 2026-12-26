@@ -3392,8 +3392,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/field_answer.rs` -- what a learned refusal normally does
   to later requests, for the read-only surfaces: `RefusalAnswer`,
   `RequestEdit`, `LearnedRefusalAnswers::at_start` (a ledger replay),
-  `Router::learned_refusal_answers` (live state, one registry read), and
+  `Router::answered_capability_snapshot` (the live entries and their answers
+  from one read of the registry, the canary states and the stored values), and
   `blocked_reason`, the lane-level pre-flight gates the fidelity status shares
+- `src/router/field_answer_read_tests.rs` -- `#[path]` sidecar of
+  `field_answer.rs`: what that one read locks, and that a row never takes a
+  value or canary state of another lifecycle
 - `src/router/field_answer_catalog_tests.rs` -- `#[path]` sidecar of
   `field_answer.rs`: `feature_keys::request_can_yield` against the keys a
   request that uses each capability really derives
@@ -5200,7 +5204,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   version counts toward the cap until then. `owned_snapshot(current_kind)` is
   the display read (only each lane's current-kind version; a row recorded under
   the empty kind is never returned), `owned_recorded_snapshot` the same rows
-  with kind and incarnation so a value can be attached per lifecycle;
+  with kind and incarnation so a value can be attached per lifecycle,
+  `owned_snapshot_with_acting` those rows with whether each acts, from one
+  shared acquisition;
   `recorded_snapshot` / `RecordedLearnedEntry` carry the kind and the entry's
   `incarnation` for the owner sweep and the boundary restatement;
   `RecordedLearnedEntry::into_entry` returns the surface row
@@ -5433,7 +5439,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `CapabilityClearedEvent`, and `release` (plus an unsettled `Drop`) frees the
   slot without learning. `FieldVerdictRegistry::clear_accepted` is the
   slot-less clear for a field a request proved accepted outside any guard it
-  holds, sharing the guard's removal body. Both settlements take their event's
+  holds, sharing the guard's removal body. `verdict_value` and `verdict_values`
+  (many, from one read) answer the value stored for an incarnation. Both settlements take their event's
   `persistence_generation` from their own `Applied` outcome, so the row sorts
   after a boundary the daemon is committing rather than being dropped as older
   than it. A settlement is refused only by a purge lease, a closed learning
@@ -5586,8 +5593,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `Some(Shape)` / `Some(Ceiling)` on `CapabilityLearnEvent::value`, and
   `routectl-cli`'s `capability_ack_drain` writes it to `upstream_token` (NULL
   for a drop). `FieldValueStore` holds each identity's resident value keyed
-  by the incarnation it was recorded at (`value_at`, `latest`, `record`,
-  `forget`): a lookup naming any other lifecycle answers nothing.
+  by the incarnation it was recorded at (`value_at`, `values_at` for many under
+  one lock, `latest`, `record`, `forget`): a lookup naming any other lifecycle answers nothing.
   `canonical_ceiling(digits)` exposes the ceiling codec rule to the rejection
   parser
 - `src/field_canary.rs` -- per-`FieldVerdictKey` canary and confirmation-quorum
@@ -5610,7 +5617,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   for a boot that replays an already-acting verdict.
   `snapshot(key) ->
   Option<CanaryStateSnapshot>` is the read side, consumed by
-  `FieldVerdictRegistry::preflight_authorization`.
+  `FieldVerdictRegistry::preflight_authorization`; `snapshots_at` answers many
+  lifecycles under one lock, each only with its own state.
   `CanaryOutcome` is three-valued -- `Confirmed` (same rejection plus a
   successful repaired retry), `Regressed` (the unrepaired field was accepted,
   so the verdict is disproved), `Inconclusive` (anything that proved neither) --

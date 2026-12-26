@@ -27,9 +27,7 @@ use std::collections::BTreeMap;
 use super::Router;
 use crate::capability_owner::{OwnerDecision, moved_addresses, owner_decision};
 use crate::config::Config;
-use crate::learned_capability::{
-    AddressChange, GenerationOutcome, LearnedRegistryEntry, RecordedLearnedEntry,
-};
+use crate::learned_capability::{AddressChange, GenerationOutcome, RecordedLearnedEntry};
 use crate::state_key::StateKey;
 
 /// Provider entries that got another address, for the usage writer.
@@ -102,12 +100,11 @@ impl Router {
     /// key, every drop -- carries none, whatever the store holds.
     #[must_use]
     pub fn with_restated_value(&self, recorded: RecordedLearnedEntry) -> RecordedLearnedEntry {
-        let value = super::value_slot_for_capability(
-            self.field_repair_table(),
-            &recorded.entry.feature_key,
-        )
-        .and(StateKey::parse(&recorded.entry.state_key))
-        .and_then(|lane| {
+        let table = self.field_repair_table();
+        if !recorded.writes_value(table) {
+            return recorded.with_stored_value(table, None);
+        }
+        let value = StateKey::parse(&recorded.entry.state_key).and_then(|lane| {
             let key = crate::field_verdict::FieldVerdictKey::from_capability_key(
                 lane,
                 recorded.entry.feature_key.clone(),
@@ -116,13 +113,7 @@ impl Router {
             self.field_verdicts
                 .verdict_value(&key, recorded.incarnation)
         });
-        RecordedLearnedEntry {
-            entry: LearnedRegistryEntry {
-                value,
-                ..recorded.entry
-            },
-            ..recorded
-        }
+        recorded.with_stored_value(table, value)
     }
 
     fn owner_of(&self, recorded: &RecordedLearnedEntry) -> Option<(StateKey, OwnerDecision)> {

@@ -258,7 +258,8 @@ pub struct ResidentLearned {
     pub refusal_answers: LearnedRefusalAnswers,
     /// Every resident seed-clear marker.
     pub seed_clears: Vec<SeedClearMarker>,
-    /// The `Instant` anchor, taken after the entries were read.
+    /// The `Instant` anchor; every entry's `first_seen` and `last_seen` lie at
+    /// or before it.
     pub now: Instant,
     /// The epoch-millisecond anchor paired with `now`.
     pub now_ms: i64,
