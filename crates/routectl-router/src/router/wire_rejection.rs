@@ -111,7 +111,7 @@ impl Router {
             let record = record?.with_rejection(err);
             let sent = parsed_egress(&record);
             compare_parsed_request(&self.wire_check, lane, &record, sent.as_ref());
-            let rejected = rejected.map(|named| named.spelled_in(sent.as_ref()));
+            let rejected = rejected.map(|named| named.spelled_in(lane.egress(), sent.as_ref()));
             let site = read_site(lane, &record, sent.as_ref(), rejected.as_ref(), pending);
             Some((site, rejected))
         });
@@ -178,11 +178,14 @@ impl Router {
         let site = lend_request_record(attempt_req, tap, |record| {
             let record = record?;
             let sent = parsed_egress(&record);
-            Some(RejectionSite {
+            let rejected = rejected.map(|named| named.spelled_in(lane.egress(), sent.as_ref()));
+            let site = RejectionSite {
                 sent_effort: SentEffort::Unknown,
                 ..read_site(lane, &record, sent.as_ref(), rejected.as_ref(), 0)
-            })
-        })?;
+            };
+            Some((site, rejected))
+        });
+        let (site, rejected) = site?;
         if let Some(attribution) = EditAttribution::of(&site.matched_edit, site.provenance)
             .filter(|_| may_name_an_edit(rejected.as_ref()))
         {
@@ -266,6 +269,7 @@ fn read_site(
         pending,
         sent_effort,
         thinking,
+        is_second_limit: rejected.is_some_and(|named| named.is_second_limit),
     }
 }
 

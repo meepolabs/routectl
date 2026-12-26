@@ -307,6 +307,105 @@ mod low_limit {
         }
     }
 
+    /// A seat whose served body reaches the wire check without any output limit,
+    /// as one an egress lost on the way would.
+    struct LosesTheLimit(Arc<ChainSeat>);
+
+    #[async_trait::async_trait]
+    impl Provider for LosesTheLimit {
+        fn id(&self) -> &'static str {
+            "chain-seat"
+        }
+        fn normalize_request(&self, _: &ChatRequest) -> Result<serde_json::Value> {
+            Ok(json!({}))
+        }
+        fn normalize_response(&self, _: serde_json::Value) -> Result<ChatResponse> {
+            Err(Error::normalize_response("chain-seat", "unused"))
+        }
+        async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
+            let tap = req.routectl_internal.wire_tap.clone();
+            let served = self.0.complete(req).await?;
+            let mut body = self.0.bodies().pop().expect("a body");
+            let members = body.as_object_mut().expect("an object");
+            for name in [MAX_TOKENS_PATH, MAX_COMPLETION_TOKENS] {
+                members.remove(name);
+            }
+            tap.expect("a tap")
+                .deposit(serde_json::to_vec(&body).expect("serialize").into());
+            Ok(served)
+        }
+        async fn stream(&self, _: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
+            Err(Error::normalize_response("chain-seat", "unused"))
+        }
+    }
+
+    /// A Chat limit that arrives under neither name is reported as lost,
+    /// whichever name the client used, whichever the body shape writes, and
+    /// whether the limit was raised after a refusal or lowered before sending.
+    /// The same request with its limit in place is the control.
+    #[tokio::test]
+    async fn a_changed_chat_limit_that_never_arrives_is_reported_as_lost() {
+        for egress in [Egress::OpenAiCompat, Egress::OpenAiCompatModern] {
+            for field in [MAX_TOKENS_PATH, MAX_COMPLETION_TOKENS] {
+                for (limit, is_lowered) in [(1, false), (100_000, true)] {
+                    for is_lost in [true, false] {
+                        let upstream = upstream_of(egress);
+                        let name = format!("{upstream} from {field} at {limit}, lost {is_lost}");
+                        let seat = ChainSeat::new(egress, below_minimum);
+                        let provider: Arc<dyn Provider> = if is_lost {
+                            Arc::new(LosesTheLimit(Arc::clone(&seat)))
+                        } else {
+                            Arc::clone(&seat) as Arc<dyn Provider>
+                        };
+                        let router = router_over(OPENAI_COMPAT_TOML, provider, upstream);
+                        if is_lowered {
+                            plant_ceiling(&router, &format!("p0#{upstream}"), 8_000);
+                        }
+
+                        let req = client_req(IngressDialect::Chat, field, limit);
+                        let (served, _) = send(&router, false, req).await;
+
+                        assert!(served, "{name}");
+                        let sent = limits(&seat);
+                        let changed = if is_lowered { 8_000 } else { MINIMUM };
+                        assert_eq!(sent.last(), Some(&changed), "{name}: premise");
+                        let missing: Vec<String> = router
+                            .wire_check_snapshot()
+                            .findings
+                            .iter()
+                            .filter(|finding| finding.field_repair_outcome.is_none())
+                            .map(|finding| finding.path.as_str().to_string())
+                            .collect();
+                        let expected: Vec<String> =
+                            is_lost.then(|| format!("/{field}")).into_iter().collect();
+                        assert_eq!(missing, expected, "{name}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Hold a confirmed upper limit for `lane`, as a learned one would be.
+    fn plant_ceiling(router: &Router, lane: &str, ceiling: u32) {
+        crate::plant_acting_field_verdict_for_tests(router, lane, MAX_TOKENS_PATH, 1);
+        let field = crate::field_verdict::FieldVerdictKey::new(
+            &crate::StateKey::parse(lane).expect("a lane"),
+            MAX_TOKENS_PATH,
+            "openai-compat",
+        )
+        .expect("a key");
+        let incarnation = router.learned_registry().resident_incarnation_for_tests(
+            lane,
+            field.capability_key(),
+            field.provider_kind(),
+        );
+        router.field_verdicts().seed_value_from_rebuild(
+            &field,
+            incarnation,
+            Some(VerdictValue::Ceiling(ceiling)),
+        );
+    }
+
     /// A second refusal naming a higher minimum raises again.
     #[tokio::test]
     async fn a_raised_limit_refused_again_is_raised_again() {
@@ -439,6 +538,184 @@ mod low_limit {
         }
     }
 
+    /// A `param` that is there but is no name says the refusal is about
+    /// something this form does not cover. A null or missing one says nothing.
+    #[tokio::test]
+    async fn a_param_that_is_no_string_makes_the_form_unusable() {
+        fn with_param(body: &serde_json::Value, param: Option<serde_json::Value>) -> Option<Error> {
+            let (name, sent) = limit_in(body)?;
+            let mut error = json!({
+                "message": message(name, "16", &sent.to_string()),
+                "type": "invalid_request_error",
+            });
+            if let Some(param) = param {
+                error["param"] = param;
+            }
+            let body = json!({ "error": error });
+            (sent < MINIMUM).then(|| Error::upstream("chain-seat", 400, body.to_string()))
+        }
+        let rows: [(&str, Respond, bool); 6] = [
+            ("missing", |b, _| with_param(b, None), true),
+            ("null", |b, _| with_param(b, Some(json!(null))), true),
+            (
+                "a list",
+                |b, _| with_param(b, Some(json!(["max_tokens"]))),
+                false,
+            ),
+            (
+                "an object",
+                |b, _| with_param(b, Some(json!({"name": "max_tokens"}))),
+                false,
+            ),
+            ("a number", |b, _| with_param(b, Some(json!(5))), false),
+            (
+                "an empty name",
+                |b, _| with_param(b, Some(json!(""))),
+                false,
+            ),
+        ];
+        for lane in lanes().into_iter().filter(|lane| lane.native.is_some()) {
+            for (param, respond, is_raised) in rows {
+                let name = format!("{} {param}", lane.name);
+                let seat = ChainSeat::new(lane.egress, respond);
+                let router = chain_router(&[(lane.toml, &seat)], ONE_ATTEMPT);
+
+                let (served, _) = send(&router, false, chat_req(1)).await;
+
+                assert_eq!(served, is_raised, "{name}");
+                assert_eq!(seat.calls(), 1 + usize::from(is_raised), "{name}");
+            }
+        }
+    }
+
+    /// A limit is raised only where the body that went out is known to carry
+    /// it: with no client body or no recorded one, nothing is known.
+    #[tokio::test]
+    async fn a_limit_no_record_shows_is_not_raised() {
+        for lane in lanes() {
+            for (row, has_ingress, deposits) in [
+                ("no client body", false, usize::MAX),
+                ("no recorded body", true, 0),
+            ] {
+                for streamed in WALKS {
+                    let name = format!("{} {row} {streamed}", lane.name);
+                    let seat = ChainSeat::depositing(lane.egress, below_minimum, deposits);
+                    let router = chain_router(&[(lane.toml, &seat)], ONE_ATTEMPT);
+                    let mut req = chat_req(1);
+                    if !has_ingress {
+                        req.routectl_internal.ingress_wire = None;
+                    }
+
+                    let (served, meta) = send(&router, streamed, req).await;
+
+                    assert!(!served, "{name}");
+                    assert_eq!(limits(&seat), [1], "{name}");
+                    assert!(meta.field_repairs.is_empty(), "{name}");
+                }
+            }
+        }
+    }
+
+    /// A Chat body can carry a second limit under a name routectl does not
+    /// write there. A refusal of it is about that setting: the operator's is
+    /// undone, a client's stays, and the real limit is raised only once it is
+    /// refused itself.
+    #[tokio::test]
+    async fn a_refusal_of_a_second_limit_name_is_laid_to_that_name() {
+        fn reads(body: &serde_json::Value, names: &[&str]) -> Option<Error> {
+            names.iter().find_map(|name| {
+                let sent = body.get(*name)?.as_u64()?;
+                (sent < u64::from(MINIMUM))
+                    .then(|| openai_refusal(&message(name, "16", &sent.to_string()), Some(name)))
+            })
+        }
+        let second: Respond = |body, _| reads(body, &[MAX_OUTPUT_TOKENS]);
+        let both: Respond = |body, _| reads(body, &[MAX_OUTPUT_TOKENS, MAX_TOKENS_PATH]);
+        type Sent = (u32, Option<u32>);
+        /// Name, client limit, second limit, whether the operator set it.
+        type Row = (&'static str, u32, u32, bool, Respond, bool, &'static [Sent]);
+        let rows: [Row; 4] = [
+            (
+                "the operator's alone",
+                4096,
+                8,
+                true,
+                second,
+                true,
+                &[(4096, Some(8)), (4096, None)],
+            ),
+            (
+                "equal values",
+                1,
+                1,
+                true,
+                second,
+                true,
+                &[(1, Some(1)), (1, None)],
+            ),
+            (
+                "both too low",
+                1,
+                1,
+                true,
+                both,
+                true,
+                &[(1, Some(1)), (1, None), (16, None)],
+            ),
+            (
+                "the client's own",
+                5,
+                5,
+                false,
+                second,
+                false,
+                &[(5, Some(5))],
+            ),
+        ];
+        for (name, limit, other, is_operators, respond, serves, sent) in rows {
+            for streamed in WALKS {
+                let seat = ChainSeat::new(Egress::OpenAiCompat, respond);
+                let extra = if is_operators {
+                    format!("payload_extras = {{ max_output_tokens = {other} }}\n")
+                } else {
+                    String::new()
+                };
+                let toml = format!("{OPENAI_COMPAT_TOML}{extra}");
+                let router = chain_router(&[(&toml, &seat)], ONE_ATTEMPT);
+                let mut req = chat_req(limit);
+                if !is_operators {
+                    req.provider_extras = Some(json!({"max_output_tokens": other}));
+                    let client = json!({
+                        "model": ALIAS,
+                        "max_tokens": limit,
+                        "max_output_tokens": other,
+                        "messages": [{"role": "user", "content": "hello"}],
+                    });
+                    if let Some(wire) = req.routectl_internal.ingress_wire.as_mut() {
+                        wire.bytes = serde_json::to_vec(&client).expect("serialize").into();
+                    }
+                }
+
+                let (served, _) = send(&router, streamed, req).await;
+
+                assert_eq!(served, serves, "{name} {streamed}");
+                let read = |body: &serde_json::Value, key: &str| {
+                    let value = body.get(key)?.as_u64().expect("a limit");
+                    Some(u32::try_from(value).expect("u32"))
+                };
+                let pairs: Vec<Sent> = seat
+                    .bodies()
+                    .iter()
+                    .map(|body| {
+                        let limit = read(body, MAX_TOKENS_PATH).expect("the limit");
+                        (limit, read(body, MAX_OUTPUT_TOKENS))
+                    })
+                    .collect();
+                assert_eq!(pairs, sent, "{name} {streamed}");
+            }
+        }
+    }
+
     /// A refusal whose `error.param` names another setting the request carries is
     /// about that setting, whatever its message says: the limit stays.
     #[tokio::test]
@@ -564,14 +841,20 @@ mod low_limit {
         ];
         for (name, toml, egress, respond) in rows {
             for streamed in WALKS {
-                let seat = ChainSeat::new(egress, respond);
-                let router = chain_router(&[(toml, &seat)], ONE_ATTEMPT);
+                for has_ingress in [true, false] {
+                    let seat = ChainSeat::new(egress, respond);
+                    let router = chain_router(&[(toml, &seat)], ONE_ATTEMPT);
+                    let mut req = chat_req(1);
+                    if !has_ingress {
+                        req.routectl_internal.ingress_wire = None;
+                    }
 
-                let (served, meta) = send(&router, streamed, chat_req(1)).await;
+                    let (served, meta) = send(&router, streamed, req).await;
 
-                assert!(!served, "{name}");
-                assert_eq!(seat.calls(), 1, "{name}");
-                assert!(meta.field_repairs.is_empty(), "{name}");
+                    assert!(!served, "{name} {has_ingress}");
+                    assert_eq!(seat.calls(), 1, "{name} {has_ingress}");
+                    assert!(meta.field_repairs.is_empty(), "{name} {has_ingress}");
+                }
             }
         }
     }
@@ -896,6 +1179,28 @@ mod low_limit {
                 );
                 assert_nothing_known(&router, &meta, "raised");
             }
+        }
+
+        /// Only the latest step on the limit counts: one lowered again after a
+        /// raise is learned at the last value, the one the upstream took.
+        #[tokio::test]
+        async fn a_limit_lowered_again_after_a_raise_is_learned_at_the_last_value() {
+            let seat = ChainSeat::new(Egress::BedrockConverse, |body, position| match position {
+                0 => above(body, 16_000),
+                1 => below(body, 32_000),
+                2 => above(body, 24_000),
+                _ => None,
+            });
+            let router = converse_router(&seat);
+
+            let (served, meta) = send(&router, false, chat_req(CLIENT)).await;
+
+            assert!(served);
+            assert_eq!(limits(&seat), [CLIENT, 16_000, 32_000, 24_000]);
+            assert_eq!(
+                verdicts(&meta),
+                [(key(MAX_TOKENS_PATH), Some(VerdictValue::Ceiling(24_000)))]
+            );
         }
 
         /// A learned upper limit outlives a raise on its lane.

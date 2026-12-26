@@ -291,7 +291,8 @@ pub(super) fn declare_field_edit(
 /// modern shape spells `max_completion_tokens`. A client that used that name
 /// had its value moved to `max_tokens`; the move's own declaration pairs equal
 /// values only, so a rewritten one is declared as gone from the one name and
-/// new at the other.
+/// new at the other. The wire check drops the first half when the limit arrives
+/// under neither name.
 fn declare_chat_limit_rewrite(req: &mut ChatRequest, site: EditSite, kind: EditKind) {
     const MODERN: &str = "/max_completion_tokens";
     let was_moved = req.routectl_internal.declared_edits.iter().any(|edit| {

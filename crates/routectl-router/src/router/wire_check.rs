@@ -11,7 +11,8 @@
 use std::sync::Arc;
 
 use routectl_core::wire_check::{
-    AttemptRecord, DeclaredEdit, DiffOutcome, IngressDialect, Lane, LaneClass, Leg, WireTap, diff,
+    AttemptRecord, DeclaredEdit, DiffOutcome, EditKind, IngressDialect, Lane, LaneClass, Leg,
+    WireTap, diff,
 };
 use routectl_core::{ChatRequest, RequestObservation};
 use serde_json::Value;
@@ -262,7 +263,16 @@ pub(super) fn compare_parsed_request(
                 state.record_incomplete(lane);
                 return;
             };
-            diff(&received, sent, LaneClass::Fidelity, edits)
+            if lane.ingress() == IngressDialect::Chat && loses_chat_limit(&received, sent) {
+                let edits: Vec<DeclaredEdit> = edits
+                    .iter()
+                    .filter(|edit| !removes_chat_limit(edit))
+                    .cloned()
+                    .collect();
+                diff(&received, sent, LaneClass::Fidelity, &edits)
+            } else {
+                diff(&received, sent, LaneClass::Fidelity, edits)
+            }
         }
         LaneClass::Translation => record
             .canonical()
@@ -282,6 +292,27 @@ pub(super) fn compare_parsed_request(
         record.canonical().routectl_internal.observation.as_ref(),
         &outcome,
     );
+}
+
+/// The two pointers a Chat body carries its output limit at.
+const CHAT_LIMIT_POINTERS: [&str; 2] = ["/max_tokens", "/max_completion_tokens"];
+
+/// Whether `sent` has no output limit though `received`, the Chat client's
+/// body, has one.
+fn loses_chat_limit(received: &Value, sent: &Value) -> bool {
+    let carries = |body: &Value| {
+        CHAT_LIMIT_POINTERS
+            .iter()
+            .any(|pointer| body.pointer(pointer).is_some())
+    };
+    carries(received) && !carries(sent)
+}
+
+/// Whether `edit` declares the output limit gone from one of its Chat names.
+/// Every such declaration is one half of a move to the other name, so it
+/// explains nothing in a body that carries neither.
+fn removes_chat_limit(edit: &DeclaredEdit) -> bool {
+    edit.kind() == EditKind::Remove && CHAT_LIMIT_POINTERS.contains(&edit.path())
 }
 
 /// Add `outcome`'s findings to a request's observation slot, one per

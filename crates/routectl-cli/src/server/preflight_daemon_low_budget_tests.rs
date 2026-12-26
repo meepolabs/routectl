@@ -190,3 +190,50 @@ mod low_budget {
         }
     }
 }
+
+mod low_limit_counts {
+    use super::*;
+
+    /// A token count refused for its output limit is sent once: the count
+    /// Converse takes carries no limit, and Invoke, whose count does, is no
+    /// lane the refusal is read on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_count_refused_for_its_output_limit_is_not_sent_again() {
+        for lane in [Lane::Converse, Lane::Invoke] {
+            let origin = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(400)
+                        .insert_header("x-amzn-ErrorType", ERROR_TYPE_HEADER)
+                        .set_body_json(json!({"message":
+                            "The model returned the following errors: Invalid \
+                             'max_output_tokens': integer below minimum value. Expected a value \
+                             >= 16, but got 1 instead."})),
+                )
+                .mount(&origin)
+                .await;
+            let (config, dir) = lane_config(lane);
+            let router = lane_router(&config, lane, &origin).await;
+            let daemon = spawn_daemon(config, dir, router).await;
+
+            let status = reqwest::Client::new()
+                .post(format!("{}/v1/messages/count_tokens", daemon.base_url))
+                .json(&json!({
+                    "model": ALIAS, "max_tokens": 1,
+                    "messages": [{"role": "user", "content": "hello"}],
+                }))
+                .send()
+                .await
+                .expect("the daemon answers")
+                .status();
+
+            assert!(!status.is_success(), "{lane:?}: {status}");
+            let calls = origin.received_requests().await.expect("recording");
+            assert_eq!(calls.len(), 1, "{lane:?}");
+            assert!(calls[0].url.path().ends_with("/count-tokens"), "{lane:?}");
+            let counters = daemon.live_router().field_repair_counters();
+            assert_eq!(counters.repair_attempted, 0, "{lane:?}");
+            daemon.shutdown().await;
+        }
+    }
+}

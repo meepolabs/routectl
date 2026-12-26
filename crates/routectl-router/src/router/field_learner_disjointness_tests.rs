@@ -221,6 +221,7 @@ fn propose_on_anthropic(
         .pop()
         .expect("one target");
     let site = RejectionSite {
+        is_second_limit: false,
         provenance,
         in_egress,
         matched_edit: crate::router::learn_revert::MatchedEdit::None,

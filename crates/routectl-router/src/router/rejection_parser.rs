@@ -178,9 +178,11 @@ const OUTPUT_MINIMUM_CLOSE: &str = " instead.";
 /// They mean one setting, and a body carries one of them.
 pub(super) const OUTPUT_LIMIT_NAMES: [&str; 3] = [
     MAX_TOKENS_PATH,
-    "max_completion_tokens",
-    "max_output_tokens",
+    MAX_COMPLETION_TOKENS_NAME,
+    MAX_OUTPUT_TOKENS_NAME,
 ];
+const MAX_COMPLETION_TOKENS_NAME: &str = "max_completion_tokens";
+const MAX_OUTPUT_TOKENS_NAME: &str = "max_output_tokens";
 
 /// The refusal of a thinking budget below the model's minimum, in the one form
 /// public user reports quote for the Messages API and for Bedrock:
@@ -321,25 +323,49 @@ pub(super) struct RejectedWirePath {
     /// template repeating it. Such a template may use another of
     /// [`OUTPUT_LIMIT_NAMES`] than the body did.
     is_output_limit_value: bool,
+    /// Whether the refused limit is a second one the body carries beside the
+    /// output limit routectl wrote; set by [`Self::spelled_in`].
+    pub(super) is_second_limit: bool,
 }
 
 impl RejectedWirePath {
-    /// This path under the name `sent`, the body that went out, spells the
-    /// output limit by, when the rejection refuses that limit's value; any
-    /// other path unchanged.
-    pub(super) fn spelled_in(self, sent: Option<&serde_json::Value>) -> Self {
-        let carried = || {
-            OUTPUT_LIMIT_NAMES
-                .into_iter()
-                .find(|name| sent.is_some_and(|body| body.get(name).is_some()))
+    /// This path as `sent`, the body that went out on an `egress` lane, spells
+    /// it. A refusal of the output limit may use another of
+    /// [`OUTPUT_LIMIT_NAMES`] than the body did, so it is read at the name that
+    /// egress writes the limit under, unless the body carries the very name the
+    /// refusal used beside it: then the refusal is about that second setting.
+    /// Any other path is unchanged.
+    pub(super) fn spelled_in(self, egress: EgressKind, sent: Option<&serde_json::Value>) -> Self {
+        if !self.is_output_limit_value {
+            return self;
+        }
+        let carries = |name: &str| sent.is_some_and(|body| body.get(name).is_some());
+        let written = match egress {
+            EgressKind::OpenaiResponses | EgressKind::OpenaiResponsesMantle => {
+                MAX_OUTPUT_TOKENS_NAME
+            }
+            EgressKind::OpenaiCompat | EgressKind::OpenaiCompatMantle
+                if !carries(MAX_TOKENS_PATH) && carries(MAX_COMPLETION_TOKENS_NAME) =>
+            {
+                MAX_COMPLETION_TOKENS_NAME
+            }
+            _ => MAX_TOKENS_PATH,
         };
-        match self.is_output_limit_value.then(carried).flatten() {
-            Some(name) => Self {
-                wire: WirePath::root().child(name),
-                locator: RawPath::new([name]),
+        let is_second_limit = self
+            .locator
+            .segments()
+            .next()
+            .is_some_and(|named| named != written && carries(named));
+        if is_second_limit {
+            return Self {
+                is_second_limit,
                 ..self
-            },
-            None => self,
+            };
+        }
+        Self {
+            wire: WirePath::root().child(written),
+            locator: RawPath::new([written]),
+            ..self
         }
     }
 }
@@ -391,6 +417,7 @@ pub(super) fn rejected_wire_path(
         provider_kind != kind::OPENAI_RESPONSES || is_effort_field(&localized.segments);
     Some(RejectedWirePath {
         may_name_an_edit,
+        is_second_limit: false,
         is_output_limit_value: localized.echoed.is_some()
             && localized.segments == [MAX_TOKENS_PATH],
         wire: raw_segments
@@ -659,7 +686,7 @@ fn localize<'a>(
         }
         Dialect::Bedrock => {
             let message = strip_converse_errors_prefix(bedrock_message(parsed)?);
-            output_minimum(egress, message, None)
+            output_minimum(egress, message)
                 .or_else(|| thinking_budget_minimum(egress, message))
                 .or_else(|| localize_bedrock(message))
         }
@@ -670,7 +697,13 @@ fn localize<'a>(
             openai_output_minimum(egress, parsed).or_else(|| localize_responses(parsed))
         }
     }?;
-    let segments = canonical_segments(dialect, attribution.path)?;
+    let mut segments = canonical_segments(dialect, attribution.path)?;
+    if let [name] = segments.as_mut_slice()
+        && attribution.echoed.is_some()
+        && OUTPUT_LIMIT_NAMES.contains(name)
+    {
+        *name = MAX_TOKENS_PATH;
+    }
     let levels = effort_field_levels(&segments, &attribution.replacements);
     Some(LocalizedPath {
         raw: attribution.path,
@@ -768,26 +801,21 @@ fn messages_output_ceiling(message: &str) -> Option<Attribution<'_>> {
 
 /// `Invalid '<field>': integer below minimum value. Expected a value >= N,
 /// but got SENT instead.`, the whole message, on the lanes reports show it
-/// on, unless `param` names another field. The minimum is read only when both
+/// on. The minimum is read only when both
 /// numbers are plain and N is above SENT; any other reading of the form names
 /// none. Whether SENT is the value the request sent is the repair's check.
-fn output_minimum<'a>(
-    egress: Option<EgressKind>,
-    message: &'a str,
-    param: Option<&str>,
-) -> Option<Attribution<'a>> {
+fn output_minimum(egress: Option<EgressKind>, message: &str) -> Option<Attribution<'_>> {
     let is_read_on = matches!(
         egress,
         Some(EgressKind::OpenaiCompat | EgressKind::OpenaiResponses | EgressKind::BedrockConverse)
     );
-    let is_limit = |name: &str| OUTPUT_LIMIT_NAMES.contains(&name);
     let (field, rest) = message
         .strip_prefix(OUTPUT_MINIMUM_LEAD_IN)?
         .split_once(OUTPUT_MINIMUM_MIDDLE)?;
     let (minimum, sent) = rest
         .strip_suffix(OUTPUT_MINIMUM_CLOSE)?
         .split_once(OUTPUT_MINIMUM_ECHO)?;
-    if !is_read_on || !is_limit(field) || !param.is_none_or(is_limit) {
+    if !is_read_on || !OUTPUT_LIMIT_NAMES.contains(&field) {
         return None;
     }
     let limit = canonical_ceiling(minimum)
@@ -795,7 +823,7 @@ fn output_minimum<'a>(
         .filter(|(minimum, sent)| minimum > sent)
         .map(|(minimum, _)| RejectionValue::Minimum(minimum));
     Some(Attribution {
-        path: MAX_TOKENS_PATH,
+        path: field,
         tier: SignalTier::SelfIdentifying,
         kind: RejectionKind::InvalidValue,
         presupposes_presence: true,
@@ -806,11 +834,20 @@ fn output_minimum<'a>(
     })
 }
 
+/// [`output_minimum`] in the openai envelope, unless `error.param` says
+/// anything but one of the limit's names: only a missing or null one is silent.
 fn openai_output_minimum(
     egress: Option<EgressKind>,
     parsed: &ParsedErrorBody,
 ) -> Option<Attribution<'_>> {
-    output_minimum(egress, parsed.error_message()?, parsed.error_param())
+    let is_limit = |param: &serde_json::Value| {
+        param.is_null()
+            || param
+                .as_str()
+                .is_some_and(|name| OUTPUT_LIMIT_NAMES.contains(&name))
+    };
+    let param = parsed.value().pointer("/error/param");
+    output_minimum(egress, parsed.error_message()?).filter(|_| param.is_none_or(is_limit))
 }
 
 fn localize_message(message: &str) -> Option<Attribution<'_>> {

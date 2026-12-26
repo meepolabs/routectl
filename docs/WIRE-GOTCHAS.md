@@ -932,7 +932,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `max_output_tokens`, and Converse names `max_output_tokens` for a body that
   sent `inferenceConfig.maxTokens`. `output_minimum` in `rejection_parser.rs`
   reads the three as one setting, so it checks SENT against the limit that
-  went out instead of the name. A number there that no request can have sent
+  went out instead of the name. The limit is raised only where the recorded
+  body carries it, so a Converse token count, whose body has none, is not sent
+  again. A Chat body can carry a second limit under a name routectl does not
+  write there (an operator's `payload_extras`): a refusal using that name is
+  about that setting. A number there that no request can have sent
   means the refusal is about another body. The form is grounded on public user
   reports, not on a capture, and is read on the direct Chat and Responses
   lanes and on Converse alone.

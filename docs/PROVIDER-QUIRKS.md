@@ -418,8 +418,8 @@ public user reports for the direct OpenAI Chat and Responses APIs and for
 Converse, not from our own captures; the field may also read `max_tokens` or
 `max_completion_tokens`, and need not be the name that was sent. routectl
 retries on the same target at the minimum named, only when that is the whole
-message (Converse's own prefix aside), the number after `got` is the limit it
-sent, and the minimum is not above the model's `max_output_tokens`, or 64000
+message (Converse's own prefix aside), the body that was sent carries an output
+limit, the number after `got` is that limit, and the minimum is not above the model's `max_output_tokens`, or 64000
 when none is set. The repair is recorded as `repaired_lossy`. Nothing is
 learned, so a client that always sends such a limit pays one extra call each
 time, and a learned upper limit stays as it was. Bedrock Mantle, Invoke and
@@ -1052,7 +1052,7 @@ own `body_excerpt`, cut at 512 characters.
 | `400 thinking enabled requires temperature 1.0` | Don't set `temperature` when reasoning is enabled. routectl rewrites a client `temperature` to 1.0 while thinking is active and sends none when the client sent none |
 | `400 This model doesn't support the temperature field` (Bedrock Converse) | Expected once per lane: routectl retries without `temperature` and learns the drop for the lane; no config needed |
 | `400 The maximum tokens you requested exceeds the model limit of N` (Bedrock Converse) | Expected when the lane first meets this limit, and again if the provider lowers it or the learned limit lapses: routectl retries with `max_tokens` lowered to N and learns N as the lane's ceiling when N is 4096 or more. Send a lower `max_tokens` to skip the first refusal |
-| `400 Invalid 'max_output_tokens': integer below minimum value` (OpenAI Chat, OpenAI Responses, Bedrock Converse) | Expected on every request whose limit is below the model's minimum: routectl retries at the minimum named and learns nothing. Send at least that limit to save the extra call |
+| `400 Invalid 'max_output_tokens': integer below minimum value` (OpenAI Chat, OpenAI Responses, Bedrock Converse) | Expected on every request whose limit is below the model's minimum. When the message repeats the limit that was sent and the minimum is not above the model's `max_output_tokens` (64000 when none is set), routectl retries at the minimum and learns nothing; any other such refusal is handled like any error. Send at least that limit to save the extra call |
 | `400 thinking.enabled.budget_tokens: Input should be greater than or equal to 1024` (Anthropic API, Bedrock Invoke, Bedrock Converse) | Expected on every request whose budget is below the minimum. When the minimum is below the `max_tokens` sent and at most 4096, routectl retries at it and learns nothing; otherwise send a higher `max_tokens`. Send at least that budget to save the extra call |
 | `400 context_management is not allowed` or `400 anthropic-beta header not recognised` | Set `context_management = true` on the provider (DeepSeek /anthropic or similar) |
 

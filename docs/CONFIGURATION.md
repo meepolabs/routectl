@@ -3118,8 +3118,9 @@ A client's output limit below the provider's minimum is raised instead. On
 when the refusal names the minimum in the one form
 [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#bedrock-any-region) describes, the
 request is sent again at that minimum. The raise never passes the model's
-`max_output_tokens`, or `64000` when none is set; a higher minimum reaches the
-client as the provider's error. It is recorded as a lossy repair and nothing
+`max_output_tokens`, or `64000` when none is set; a refusal naming a higher
+minimum is handled like any other, by a fallback target or else as the
+provider's error to the client. It is recorded as a lossy repair and nothing
 is learned from it, so a client that always sends such a small limit pays one
 extra call on every request. A fallback target gets the client's own limit.
 Bedrock Mantle lanes and the `openai-responses` codex OAuth lane raise

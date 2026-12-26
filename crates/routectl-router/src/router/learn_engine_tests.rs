@@ -222,6 +222,7 @@ fn the_field_row_proposer_reads_the_sent_effort_off_the_site() {
     );
     let class = effective(FailureClass::BadRequest);
     let site = |sent_effort| RejectionSite {
+        is_second_limit: false,
         provenance: routectl_core::wire_check::RejectionProvenance::ClientUnchanged,
         in_egress: Some(true),
         matched_edit: super::MatchedEdit::None,

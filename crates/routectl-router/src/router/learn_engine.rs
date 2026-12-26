@@ -38,7 +38,6 @@ use super::class_observe::{DispatchSurface, upstream_facts};
 use super::field_preflight::{FieldPreflightPlan, PreflightedRow};
 use super::field_repair::{
     FieldRepairHandle, FieldRepairPlan, FieldRepairRow, FieldRepairTable, FieldSettlementMode,
-    FieldTransform,
 };
 use super::learn_proposers::{
     BetaProposer, CapabilityProposer, CarriedMemberProposer, FieldRowProposer, ReplayProposer,
@@ -86,6 +85,9 @@ pub(super) struct RejectionSite {
     pub(super) sent_effort: SentEffort,
     /// The thinking shape the body that went out sent beside its effort.
     pub(super) thinking: ThinkingShape,
+    /// Whether the rejection refuses a second output limit the body carries
+    /// beside the one routectl wrote, under the name it used.
+    pub(super) is_second_limit: bool,
 }
 
 /// A member of the effort rank, by its index in [`VALID_EFFORT_TOKENS`].
@@ -167,11 +169,14 @@ impl RejectionSite {
     }
 
     /// Whether `named` may be answered given what the body that went out is
-    /// known to carry. A thinking budget is raised only where that body carries
-    /// one; an unread body, or one whose shape does not say, is not enough.
+    /// known to carry. A value is raised only where that body carries the field
+    /// refused as too low; an unread body, or one whose shape does not say, is
+    /// not enough. A refusal of a second output limit names no row: the row is
+    /// the limit routectl wrote.
     pub(super) fn admits(site: Option<&Self>, named: &NamedRejection) -> bool {
-        named.row.transform != FieldTransform::Raise
-            || site.and_then(|site| site.in_egress) == Some(true)
+        let is_raise = matches!(named.value, Some(RejectionValue::Minimum(_)));
+        let is_carried = site.and_then(|site| site.in_egress) == Some(true);
+        (!is_raise || is_carried) && !site.is_some_and(|site| site.is_second_limit)
     }
 
     /// Whether a declared edit that could not be undone still leaves the
