@@ -3430,6 +3430,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/field_repair_temperature_range_tests.rs` -- `include!`d fragment
   of `field_repair_chain_tests.rs`: a temperature moved to the nearest allowed
   value on the direct Chat lane; the move is not learned
+- `src/router/field_repair_beside_search_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a refused output limit and a refused web search
+  in one request on Messages and Invoke, what each teaches, the shared
+  allowance and the wire findings
 - `src/router/field_repair_one_call_member_tests.rs` -- a dropped one-call
   choice counts as a loss on openai-responses and Bedrock Mantle
 - `src/router/field_answer.rs` -- what a learned refusal normally does
@@ -3822,9 +3826,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   otherwise it builds a read-only
   `RejectionInput` and runs `arbitrate`: the ONE precedence, the static
   `ARBITRATION_ORDER` of `Proposer`s (no trait objects) over the closed
-  `Proposal` enum (`ReplayStrip` / `FieldRow` / `Beta` / `Capability`) --
+  `Proposal` enum (`ReplayStrip` / `FieldRow` / `CarriedMember` / `Beta` /
+  `ToolRemoval` / `Capability`) --
   replay strip -> field repair -> canary retry (on the field-row proposal) ->
-  named beta withhold -> generic capability, repairs applied in place on
+  carried member -> named beta withhold -> tool removal -> generic capability,
+  repairs applied in place on
   `attempt_req` through the `RepairSink` effects. A site with `in_egress == Some(false)` skips every
   path-keyed slot (the field-row slot, and with it the canary), so the
   rejection proceeds unrepaired; the generic capability slot still runs.
@@ -3832,10 +3838,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   temperature the body is not known to carry, or that names a second limit. On
   `Proceed` the capability proposal is held and
   `observe_generic` (still after the class observability) applies only it via
-  `observe_for_learning`; `on_success` settles the repaired betas (none on
-  the `CountTokens` surface), a pending revert, replay, field and canary, and
+  `observe_for_learning`; `on_success` settles the removed tools
+  (each a negative under its key) and the repaired betas (neither on the `CountTokens` surface), a
+  pending revert, replay, field and canary, and
   returns the attempt's `Option<EvidenceScope>` (`None` on the count surface) (the
-  carry settlements live in `learn_settle.rs`, the beta sink in
+  carry settlements live in `learn_settle.rs`, the beta and tool sinks in
   `learn_beta_repair.rs`); `settle_failure` settles a pending revert on a
   failed attempt auth recovery did not retry. `admit_carries` takes the caller's
   `FieldSettlementMode`. On the `CountTokens` surface (derived once in `new`)

@@ -161,14 +161,8 @@ mod again {
         bodies.iter().map(sent_limit).collect()
     }
 
-    /// The bodies `req` is sent as by a router started from the ledger rows
-    /// `events`, to an upstream that takes everything.
-    async fn bodies_after_restart(
-        events: &[crate::router::CapabilityLearnEvent],
-        req: ChatRequest,
-    ) -> Vec<serde_json::Value> {
-        let seat = ChainSeat::new(Egress::Anthropic, |_, _| None);
-        let router = anthropic_router(&seat, ONE_ATTEMPT);
+    /// Start `router` from the ledger rows `events`, in order.
+    pub(super) fn replay(router: &Router, events: &[crate::router::CapabilityLearnEvent]) {
         let (catalog, overlay) = (router.catalog_version(), router.overlay_revision());
         let rows = (1..)
             .zip(events)
@@ -196,6 +190,17 @@ mod again {
             overlay,
             rows,
         });
+    }
+
+    /// The bodies `req` is sent as by a router started from the ledger rows
+    /// `events`, to an upstream that takes everything.
+    async fn bodies_after_restart(
+        events: &[crate::router::CapabilityLearnEvent],
+        req: ChatRequest,
+    ) -> Vec<serde_json::Value> {
+        let seat = ChainSeat::new(Egress::Anthropic, |_, _| None);
+        let router = anthropic_router(&seat, ONE_ATTEMPT);
+        replay(&router, events);
         let (served, _) = send(&router, Surface::Whole, req).await;
         assert!(served, "the seat serves everything");
         seat.bodies()

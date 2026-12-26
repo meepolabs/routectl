@@ -756,9 +756,12 @@ lowered to the named ceiling). It counts reactive repairs only; a choice
 left out before dispatch counts under
 `rc_field_preflight_lossy_drops_total`. A `field_drop_repair` of a field the lane
 does not take, and a `field_ceiling_fill_repair` of the limit routectl
-filled in, are not lossy. The same rule decides the `repaired_lossy`
-outcome on a wire-check rejection finding, so the counter and the
-findings always agree.
+filled in, are not lossy. The same rule decides whether a wire-check
+rejection finding answered by a field repair that succeeded reads
+`repaired_lossy`. The two counts still differ: this counter counts a repair
+when it is made, also one whose retry then fails, and a finding also reads
+`repaired_lossy` for a beta flag or a tool that was left out, which this
+counter does not count.
 
 The same count is also kept per learned lane (`provider_entry#upstream`,
 the `lane` field on the WARN above), surfaced on the INFO snapshot below as
@@ -1049,8 +1052,8 @@ the whole information content of a fail-open:
 attribution tier (`signal_tier` on the `field_verdict_commit` line): a verdict
 learned from an INFERRED attribution drives pre-flight exactly as a
 self-identifying one does, once it acts. What differs is when it starts acting.
-A self-identifying verdict acts once its repair is first proven: the repaired
-retry succeeded, or was refused for a different field. An inferred one
+A self-identifying verdict acts once its repair is first
+[proven](CONFIGURATION.md#learned-capability-tempo-capability). An inferred one
 persists PENDING at that point and acts only when a proven repair on a later
 request corroborates it within `inferred_window_hours` of the first; a
 corroboration arriving later restarts it as a fresh pending observation, and
@@ -1134,7 +1137,7 @@ consume the slots real traffic needs.
 | `rc_field_named_no_row_total` | Upstream rejections eligible to name a field whose located path the lane's repair table resolved no row for: the parser saw the field and routectl has no repair for it, so this is not parser blindness. Resolved as the repair's own candidate selection would be without the sent effort level, so a located effort-level path, or one ending in an array index, counts here too. So does an error from an `openai-chat` provider whose `error.param` names `parallel_tool_calls` without refusing the field, unless routectl answered it by undoing an operator's `payload_extras` value. Never counted for the same rejection as `rc_parser_unlocalized_total`. Deduped once per request per target |
 | `rc_field_chain_steps_committed_total` | Chained field-repair steps settled as PROVEN: the repaired retry succeeded, or was refused for a different field the sent body carried. One per step, on walks that can settle (a non-settling token count, and a repair on a server on this machine, are not counted). Not `rc_field_verdicts_learned_total`: a proven step whose repair teaches nothing (a refused value repaired by a drop) is committed here and persists no verdict. Neither claims durability; a failed durable write shows on the doctor panel's `capability_writes` |
 | `rc_field_chain_steps_dropped_total` | Chained field-repair steps still pending when their plan ended unproven: the same field refused again with no new value to send, an unrelated error, a fallback to another target, or the request ending there. The reason is on the repair WARN above, not a label here. With the committed count, sums to the steps applied on settling walks |
-| `rc_field_repair_budget_exhausted_total` | Rejections a repair (field, canary, replay, beta, or declared-edit revert) was proposed for that the request's shared repair allowance could not pay, once per rejection. A rejection no repair proposed for is not counted, empty allowance or not |
+| `rc_field_repair_budget_exhausted_total` | Rejections a repair (field, canary, replay, beta, tool removal, or declared-edit revert) was proposed for that the request's shared repair allowance could not pay, once per rejection. A rejection no repair proposed for is not counted, empty allowance or not |
 | `rc_field_repair_budget_exhausted_lanes_total` | Count of lanes the exhaustion map HAS, before the render ceiling: at most 256 named lanes plus `other`, by the same rules as the lossy map |
 | `rc_field_repair_budget_exhausted_lanes_omitted` | Lane rows the render ceiling dropped; non-zero says the map field is a SUBSET |
 | `rc_field_repair_budget_exhausted_by_lane` | The exhaustion map rows that fit, one `{ lane, exhausted }` per lane in lane-key order then `other`, each its share of `rc_field_repair_budget_exhausted_total`. Capped at the same 32-row code constant |

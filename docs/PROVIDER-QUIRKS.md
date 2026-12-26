@@ -370,8 +370,9 @@ other value forwards unchanged with no beta, and upstream rules on it.
 on Converse answer a request carrying `temperature` with a 400: `This
 model doesn't support the temperature field. Remove temperature and try
 again.` routectl retries once on the same target without `temperature`.
-When that retry succeeds, or is refused for a different setting, the lane
-learns the drop, and later requests to it go out without the field and draw
+Once the drop is
+[proven](CONFIGURATION.md#learned-capability-tempo-capability), the lane
+learns it, and later requests to it go out without the field and draw
 no 400. A retry that fails in any other way learns nothing. Only that exact
 message is read; a different wording repairs nothing.
 
@@ -382,8 +383,9 @@ with a maximum tokens value that is lower than N.` routectl reads N from
 both positions, uses it only when the two agree and N is nonzero and below
 the value sent, and retries once on the same target with `max_tokens`
 lowered to N. The repair is recorded as `repaired_lossy`, because the
-client asked for more. When N is 4096 or more and the provider accepts it,
-or goes on to refuse a different setting, the lane learns N as its output
+client asked for more. When N is 4096 or more and is
+[proven](CONFIGURATION.md#learned-capability-tempo-capability), the lane
+learns N as its output
 ceiling (`ceiling:N`), and a later request whose limit is above N
 is lowered to N before it is sent. A stored ceiling never raises a limit:
 a request at or below N ships unchanged. The ceiling recovers by decay

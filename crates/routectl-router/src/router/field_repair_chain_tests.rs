@@ -32,6 +32,7 @@ mod repair_chain {
     include!("field_repair_echoed_limit_tests.rs");
     include!("field_repair_low_budget_tests.rs");
     include!("field_repair_temperature_range_tests.rs");
+    include!("field_repair_beside_search_tests.rs");
     include!("field_preflight_order_tests.rs");
 
     #[cfg(feature = "openai-responses")]
