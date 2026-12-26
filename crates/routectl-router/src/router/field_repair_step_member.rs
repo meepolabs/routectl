@@ -31,7 +31,7 @@ use super::super::super::edit_declare::declare;
 use super::super::super::rejection_parser::{FieldIdentity, RawPath};
 use super::super::super::repair_budget::RepairBudget;
 use super::super::{FIELD_ACTION_DROP_REPAIR, FIELD_ACTION_LOSSY_DROP_REPAIR, FieldRepairHandle};
-use super::{FieldRepairPlan, SettledStep};
+use super::{FieldRepairPlan, PastValue, SettledStep};
 
 /// Where a node carrier sits in a canonical request, as the index-free
 /// segments of the wire path its members are emitted under.
@@ -415,9 +415,7 @@ impl<'a> FieldRepairPlan<'a> {
         self.wire?;
         let segments: Vec<&str> = path.segments().collect();
         let identity = FieldIdentity::folded(segments.iter().copied());
-        if self.committed.contains(&identity)
-            || self.members.iter().any(|step| step.identity() == identity)
-        {
+        if self.past_values(&identity).next().is_some() {
             return None;
         }
         let kind = carried_member(attempt_req, &segments)?;
@@ -442,6 +440,7 @@ impl<'a> FieldRepairPlan<'a> {
             drop(candidate.guard.take());
         }
         super::super::super::replay_repair::restamp_calibration_estimate(attempt_req, meta);
+        self.history.push((identity, PastValue::Removed));
         self.members.push(MemberStep {
             path: path.clone(),
             dotted,

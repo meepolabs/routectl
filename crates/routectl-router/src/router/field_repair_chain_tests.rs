@@ -27,6 +27,7 @@ mod repair_chain {
     include!("field_repair_one_call_tests.rs");
     include!("field_repair_local_tests.rs");
     include!("field_repair_retest_tests.rs");
+    include!("field_repair_again_tests.rs");
     include!("field_preflight_order_tests.rs");
 
     #[cfg(feature = "openai-responses")]
@@ -150,49 +151,9 @@ mod repair_chain {
         );
     }
 
-    // -----------------------------------------------------------------------
-    // A row that re-repairs its field
-    // -----------------------------------------------------------------------
-
-    /// A lower limit than the captured one, named by the captured template.
-    const LOWER_LIMIT: u32 = 64_000;
-
-    /// The captured max_tokens refusal re-spelled for the limit the first
-    /// repair wrote: a refusal of the value that repair sent. Synthesized
-    /// from the committed template, so it parses exactly as a real one would.
-    fn lower_limit_refused() -> Error {
-        anthropic_rejection(&format!(
-            "max_tokens: {MODEL_LIMIT} > {LOWER_LIMIT}, which is the maximum allowed number \
-             of output tokens for claude-haiku-5-5"
-        ))
-    }
-
-    /// Refuse a max_tokens above the model limit, then one above the lower
-    /// limit, else serve. Thinking is never refused.
-    fn max_tokens_twice(body: &serde_json::Value, _: usize) -> Option<Error> {
-        let sent = sent_max_tokens(body)?;
-        if sent > u64::from(MODEL_LIMIT) {
-            return Some(max_tokens_rejection());
-        }
-        (sent > u64::from(LOWER_LIMIT)).then(lower_limit_refused)
-    }
-
-    /// A row that is not ranked never repairs its field twice: a refusal of
-    /// the ceiling its own repair wrote stops at that repair's declaration
-    /// and reaches the client, learning nothing. The ranked effort rows'
-    /// chain is in `field_repair_chain_effort_tests.rs`.
-    #[tokio::test]
-    async fn a_refused_repair_value_on_a_row_that_is_not_ranked_reaches_the_client() {
-        let seat = ChainSeat::new(Egress::Anthropic, max_tokens_twice);
-        let router = anthropic_router(&seat, ONE_ATTEMPT);
-
-        let dispatched = router
-            .complete_with_options(two_key_req(), RouterOptions::new())
-            .await;
-
-        assert!(dispatched.result.is_err(), "premise");
-        assert_eq!(seat.calls(), 2);
-        assert!(dispatched.meta.learned_capabilities.is_empty());
+    /// A refusal of the `max_tokens` field itself, naming no limit.
+    fn max_tokens_field_refused() -> Error {
+        anthropic_rejection("max_tokens: Extra inputs are not permitted")
     }
 
     // -----------------------------------------------------------------------
@@ -475,8 +436,8 @@ mod repair_chain {
     /// adaptive, and that retry is refused for its stop sequence. The
     /// upstream read past adaptive, so the pending disabled step commits and
     /// the adaptive verdict clears, though the request ends refused. A retry
-    /// refused for adaptive itself proves nothing: nothing commits and the
-    /// adaptive verdict stays.
+    /// refused for adaptive itself, naming the type refused before it, proves
+    /// nothing: nothing commits and the adaptive verdict stays.
     ///
     /// Mutation check: delete the `thinking_type_proven` clear in
     /// `settle_field_moved_on` -> red on `different field` (the adaptive
@@ -499,7 +460,7 @@ mod repair_chain {
                 |body, position| match thinking_type(body) {
                     Some("adaptive") if position == 0 => Some(adaptive_refused_for_enabled()),
                     Some("disabled") => Some(anthropic_disabled_rejection()),
-                    Some("adaptive") => Some(adaptive_refused_for_enabled()),
+                    Some("adaptive") => Some(adaptive_refused()),
                     _ => None,
                 },
                 false,

@@ -212,6 +212,7 @@ pub(super) fn ranked_rejection(
         tier: localized.tier,
         kind: localized.kind,
         value,
+        echoed_limit: None,
     })
 }
 

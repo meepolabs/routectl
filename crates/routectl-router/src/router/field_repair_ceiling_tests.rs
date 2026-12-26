@@ -30,7 +30,9 @@ fn a_learned_ceiling_is_usable_exactly_where_ceiling_fit_calls_it_valid() {
     }
 }
 
-/// Mutation check: compare the ceiling with `0 <` in place of the floor in
+/// A clamp honors any nonzero limit, one below the learnable floor included.
+///
+/// Mutation check: compare the ceiling with the floor in
 /// `FieldSurface::clamp_lowers` -> red on the rows one below the floor.
 #[test]
 fn a_max_tokens_clamp_lowers_only_a_value_above_the_ceiling() {
@@ -91,8 +93,8 @@ fn a_max_tokens_clamp_lowers_only_a_value_above_the_ceiling() {
             0,
             MIN_LEARNED_OUTPUT_CEILING - 1,
             true,
-            false,
-            Some(64_000),
+            true,
+            Some(MIN_LEARNED_OUTPUT_CEILING - 1),
             0,
         ),
         (
@@ -113,9 +115,9 @@ fn a_max_tokens_clamp_lowers_only_a_value_above_the_ceiling() {
             64_000,
             MIN_LEARNED_OUTPUT_CEILING - 1,
             true,
-            false,
+            true,
             None,
-            64_000,
+            MIN_LEARNED_OUTPUT_CEILING - 1,
         ),
         (
             "fill above",
@@ -830,9 +832,8 @@ mod converse_ceiling {
     }
 
     /// The positive control is the same harness at a limit above the named
-    /// one, which repairs and draws exactly one repair. A named limit one
-    /// below the floor is refused the same way, with no draw; one at the
-    /// floor repairs.
+    /// one, which repairs and draws exactly one repair, on either side of the
+    /// lowest limit a lane may learn.
     #[test]
     fn a_ceiling_at_or_above_the_sent_limit_draws_no_budget() {
         use super::super::MIN_LEARNED_OUTPUT_CEILING as FLOOR;
@@ -862,9 +863,9 @@ mod converse_ceiling {
                 "one below the floor",
                 CLIENT_MAX_TOKENS,
                 &below_floor,
-                false,
-                CLIENT_MAX_TOKENS,
-                full,
+                true,
+                FLOOR - 1,
+                full - 1,
             ),
             (
                 "at the floor",
@@ -890,67 +891,37 @@ mod converse_ceiling {
         }
     }
 
-    /// A rejection naming a limit one below the floor gets no retry: the
-    /// client receives the upstream's 400 as it was, no repair is drawn, and
-    /// nothing is learned. The same seat naming the floor itself is the paired
-    /// control: one retry at the floor, served, and one commit.
+    /// A rejection naming a limit one below the floor serves its own request
+    /// at that limit and teaches nothing, so the next request goes out as the
+    /// client asked. The seat naming the floor itself is the paired control:
+    /// one commit.
     ///
-    /// Mutation check: compare the ceiling with `0 <` in place of the floor in
-    /// `FieldSurface::clamp_lowers` -> red (the sub-floor limit is retried and
-    /// learned).
+    /// Mutation check: let `can_learn` admit any ceiling -> red (the sub-floor
+    /// limit is learned).
     #[tokio::test]
-    async fn a_rejection_naming_a_ceiling_below_the_floor_leaves_the_400_unchanged() {
+    async fn a_rejection_naming_a_ceiling_below_the_floor_serves_and_learns_nothing() {
         use super::super::MIN_LEARNED_OUTPUT_CEILING as FLOOR;
         for stream in [false, true] {
             let seat = ConverseSeat::naming(Seat::CapsThenServes, FLOOR - 1);
             let router = converse_router(&[&seat]);
 
-            let (meta, refusal) = if stream {
-                let opened = router
-                    .stream_with_options(client_req(CLIENT_MAX_TOKENS), RouterOptions::new())
-                    .await;
-                (opened.meta, opened.result.err())
-            } else {
-                let done = router
-                    .complete_with_options(client_req(CLIENT_MAX_TOKENS), RouterOptions::new())
-                    .await;
-                (done.meta, done.result.err())
-            };
+            for request in 1..=2 {
+                let (meta, served) = dispatch(&router, stream, client_req(CLIENT_MAX_TOKENS)).await;
 
-            let refusal = refusal.expect("the refusal reaches the client");
-            assert_eq!(
-                upstream_status_and_body(&refusal),
-                upstream_status_and_body(&seat.rejection()),
-                "stream={stream}: the client gets the seat's 400 and its body unchanged",
-            );
-            assert_eq!(
-                upstream_status_and_body(&refusal).map(|(status, _)| status),
-                Some(400),
-                "stream={stream}",
-            );
-            assert_eq!(
-                seat.sent_limits(),
-                vec![json!(CLIENT_MAX_TOKENS)],
-                "stream={stream}: one upstream call at the client's limit, no retry",
-            );
-            assert!(meta.field_repairs.is_empty(), "stream={stream}");
-            assert!(meta.learned_capabilities.is_empty(), "stream={stream}");
-            assert_eq!(
-                router.field_repair_counters().repair_attempted,
-                0,
-                "stream={stream}: no repair drawn",
-            );
-            assert_eq!(router.field_repair_counters().verdicts_learned, 0);
-            assert_eq!(router.field_verdicts().snapshot_len(), 0, "stream={stream}");
-            assert!(router.learned_capability_snapshot().is_empty());
-        }
-    }
-
-    /// The status and body of an upstream error, `None` for any other error.
-    fn upstream_status_and_body(err: &Error) -> Option<(u16, String)> {
-        match err {
-            Error::Upstream { status, body, .. } => Some((*status, body.clone())),
-            _ => None,
+                let name = format!("stream={stream} request={request}");
+                assert!(served, "{name}: the clamped retry serves");
+                assert_eq!(
+                    seat.sent_limits(),
+                    vec![vec![json!(CLIENT_MAX_TOKENS), json!(FLOOR - 1)]; request].concat(),
+                    "{name}: sent as the client asked, then at the named limit",
+                );
+                assert_eq!(meta.field_repairs.len(), 1, "{name}");
+                assert!(meta.field_repairs[0].repair_succeeded, "{name}");
+                assert!(!meta.field_repairs[0].learned, "{name}");
+                assert!(meta.learned_capabilities.is_empty(), "{name}");
+                assert_eq!(router.field_verdicts().snapshot_len(), 0, "{name}");
+                assert!(router.learned_capability_snapshot().is_empty(), "{name}");
+            }
         }
     }
 
@@ -1061,7 +1032,7 @@ mod converse_ceiling {
     /// the identity starts a new incarnation at one observation, carrying the
     /// new value, and the old incarnation's value is never answered again.
     /// The second repair is admitted past the first verdict's decay, the one
-    /// moment a lane that holds an acting verdict repairs again.
+    /// moment the slot is claimed at admission rather than by the repair.
     ///
     /// Mutation check: make `retire_on_value_change` return early
     /// unconditionally -> red (the new limit inherits the observation).

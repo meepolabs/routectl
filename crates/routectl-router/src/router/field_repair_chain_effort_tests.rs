@@ -912,9 +912,9 @@ async fn a_refused_companion_effort_written_after_admission_is_repaired_and_lear
 }
 
 /// Refuse disabled thinking, a `max_tokens` above the model limit, and from
-/// position 2 on, which is the second request, one above the lower limit;
+/// position 2 on, which is the second request, the `max_tokens` field itself;
 /// else serve.
-fn disabled_ceiling_then_lower_from_the_second_request(
+fn disabled_ceiling_then_field_from_the_second_request(
     body: &serde_json::Value,
     position: usize,
 ) -> Option<Error> {
@@ -925,15 +925,15 @@ fn disabled_ceiling_then_lower_from_the_second_request(
     if sent > u64::from(MODEL_LIMIT) {
         return Some(max_tokens_rejection());
     }
-    (position >= 2 && sent > u64::from(LOWER_LIMIT)).then(lower_limit_refused)
+    (position >= 2).then(max_tokens_field_refused)
 }
 
-/// Only a ranked row's refusal is answered past a declared edit: with a
+/// A refusal naming no value is not answered past a declared edit: with a
 /// `max_tokens` ceiling resident, a disabled request is pre-flighted to the
 /// ceiling, refused for its thinking type and rewritten to adaptive, and
-/// that retry is refused for a lower ceiling. The refusal names the
-/// pre-flight's declared `max_tokens` edit on a row that is not ranked, so
-/// it is answered with `Proceed` before the moved-on settlement reads it:
+/// that retry is refused for the `max_tokens` field itself. The refusal names
+/// the pre-flight's declared `max_tokens` edit on a row that is not ranked,
+/// so it is answered with `Proceed` before the moved-on settlement reads it:
 /// the pending thinking step commits nothing. The ranked counterpart through
 /// the same site is
 /// `a_preflight_written_level_refused_with_a_list_is_repaired_in_request`.
@@ -945,7 +945,7 @@ fn disabled_ceiling_then_lower_from_the_second_request(
 async fn a_declared_edit_on_a_row_that_is_not_ranked_is_not_answered_as_ranked() {
     let seat = ChainSeat::new(
         Egress::Anthropic,
-        disabled_ceiling_then_lower_from_the_second_request,
+        disabled_ceiling_then_field_from_the_second_request,
     );
     let router = anthropic_router(&seat, THREE_ATTEMPTS);
     let mut teaching = effort_req("high", Some(json!({"type": "adaptive"})));

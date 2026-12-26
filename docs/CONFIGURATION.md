@@ -3099,8 +3099,12 @@ client value. With none, Converse sends no `maxTokens` unless the shipped
 thinking is the legacy `enabled` shape, where it sends this chain's value
 (`max_output_tokens`, else `64000`) uncapped by any learned ceiling;
 otherwise no limit appears on the wire. A value at or below the
-ceiling ships unchanged: a learned ceiling never raises a limit. The
-ceiling recovers by decay only: it lapses after
+ceiling ships unchanged: a learned ceiling never raises a limit. When the
+provider refuses the learned ceiling and names a lower limit, the request
+is sent again at that limit, and the new limit replaces the learned one
+once the request succeeds; if it fails, the old ceiling stays. A limit
+below 4096 serves the one request that was refused and is not learned.
+The ceiling rises again by decay only: it lapses after
 [`decay_hours`](#learned-capability-tempo-capability) and the next
 refusal learns it again. Lowering a client value is recorded as a lossy
 repair; lowering the value routectl filled in is not, since the client
@@ -4393,6 +4397,19 @@ which features) and lets a negative decay back into a re-probe over time.
 The optional `[capability]` block is the **global** control surface for
 that subsystem: a kill switch plus the tempo knobs. A missing block keeps
 the defaults below.
+
+A refused setting is repaired as often as the provider names a value it was
+not sent yet for this request, within the limit of five repairs per request.
+It does not matter whether the refused value came from the client, from what
+routectl learned, or from an earlier repair. When the provider names no new
+value, or one that contradicts the refusal, the refusal is handled like any
+other error from the provider.
+
+A client that turned thinking off can end with thinking on, when the provider
+accepts nothing else: a refused `disabled` can become `adaptive`, and a
+refused `adaptive` can become `enabled`. Each step is logged as
+`field_rewrite_repair` and counted as a lossy repair, a first refusal and a
+repeated one alike.
 
 A refused request field is also repaired when the provider is a server on
 this machine, but that refusal is not learned: the retry serves the one

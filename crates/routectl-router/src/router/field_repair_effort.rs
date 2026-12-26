@@ -165,14 +165,6 @@ fn ranked_level(row: &FieldRepairRow) -> Option<EffortRank> {
     }
 }
 
-/// The rank bitmask of the levels the ranked rows `rows` name: every level a
-/// request whose refusals named those rows has already sent.
-pub(super) fn sent_levels<'r>(rows: impl IntoIterator<Item = &'r FieldRepairRow>) -> u8 {
-    rows.into_iter()
-        .filter_map(ranked_level)
-        .fold(0, |mask, level| mask | level.bit())
-}
-
 /// Whether a ranked repair of a refusal drawn by an egress body whose thinking
 /// shape was `thinking` may be learned whatever the refusal said.
 /// Anthropic-family models refuse some levels only beside a disabled or

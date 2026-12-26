@@ -201,6 +201,9 @@ pub(super) struct NamedRejection {
     pub(super) tier: SignalTier,
     pub(super) kind: RejectionKind,
     pub(super) value: Option<RejectionValue>,
+    /// The token limit the refusal says the request sent, when its template
+    /// repeats it.
+    pub(super) echoed_limit: Option<u32>,
 }
 
 /// Name the closed-table row a rejection rejected, or `None` when the kind
@@ -237,6 +240,9 @@ pub(super) fn parse_rejection(
         tier: localized.tier,
         kind: localized.kind,
         value: named_value(row, &localized),
+        echoed_limit: matches!(row.transform, FieldTransform::Ceiling)
+            .then(|| localized.echoed.and_then(canonical_ceiling))
+            .flatten(),
     })
 }
 
@@ -630,8 +636,9 @@ fn output_ceiling(message: &str) -> Option<Attribution<'static>> {
 /// `max_tokens: SENT > N, which is the maximum allowed number of output
 /// tokens for <model>`, verbatim, both numbers canonical and N below SENT.
 /// Unlike the Converse template this one echoes the value sent, so the
-/// template itself must not contradict the refusal it states.
-fn messages_output_ceiling(message: &str) -> Option<Attribution<'static>> {
+/// template itself must not contradict the refusal it states. Whether the
+/// echo is the value the request sent is the repair's check.
+fn messages_output_ceiling(message: &str) -> Option<Attribution<'_>> {
     let rest = message.strip_prefix(MESSAGES_CEILING_LEAD_IN)?;
     let (sent, rest) = rest.split_once(MESSAGES_CEILING_MIDDLE)?;
     let (limit, model) = rest.split_once(MESSAGES_CEILING_CLOSE)?;
@@ -644,7 +651,7 @@ fn messages_output_ceiling(message: &str) -> Option<Attribution<'static>> {
         presupposes_presence: true,
         replacements: Vec::new(),
         ceiling: Some(ceiling),
-        echoed: None,
+        echoed: Some(sent),
         extra_member: false,
     })
 }

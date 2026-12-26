@@ -1008,8 +1008,8 @@ impl FieldVerdictRegistry {
     ///
     /// [`FieldAdmission::Admitted`] means THIS request may repair and settle
     /// the identity. [`FieldAdmission::Contended`] means another request holds
-    /// the slot with its repair unresolved and no verdict acts: this request may
-    /// still repair its own attempt, but settles nothing.
+    /// the slot with its repair unresolved: this request may still repair its own
+    /// attempt, but settles nothing.
     /// [`FieldAdmission::Acting`] means a verdict already acts on the identity:
     /// the request may repair its own attempt but settles nothing, since the
     /// verdict is already resident. [`FieldAdmission::Refused`] means it may not
@@ -1046,6 +1046,22 @@ impl FieldVerdictRegistry {
         admission: crate::learned_capability::LearningAdmission,
         now: Instant,
     ) -> FieldAdmission<'_> {
+        self.admit_repair_as(key, target_base_url, admission, None, now)
+    }
+
+    /// [`Self::admit_provisional_as`] for a repair that wrote `replacement`,
+    /// the value a self-identifying refusal lets the lane learn, or `None`
+    /// when it lets it learn none. An acting verdict holding another value
+    /// is admitted too: the guard's commit retires that value for the new one,
+    /// and a guard dropped or refused leaves it standing.
+    pub(crate) fn admit_repair_as(
+        &self,
+        key: &FieldVerdictKey,
+        target_base_url: &str,
+        admission: crate::learned_capability::LearningAdmission,
+        replacement: Option<VerdictValue>,
+        now: Instant,
+    ) -> FieldAdmission<'_> {
         let generation = admission.generation();
         // Checked before the slot is claimed: a suppressed target must not
         // even hold a slot, or it would refuse a sibling request that could
@@ -1069,16 +1085,18 @@ impl FieldVerdictRegistry {
             return FieldAdmission::Refused;
         };
         match state {
-            NegativeState::Acting => FieldAdmission::Acting,
-            NegativeState::Absent | NegativeState::Lapsed if in_flight.contains(key) => {
-                FieldAdmission::Contended
+            NegativeState::Acting if replacement.is_none() => FieldAdmission::Acting,
+            _ if in_flight.contains(key) => FieldAdmission::Contended,
+            NegativeState::Acting if self.values.latest(key) == replacement => {
+                FieldAdmission::Acting
             }
-            NegativeState::Absent | NegativeState::Lapsed => {
+            NegativeState::Acting | NegativeState::Absent | NegativeState::Lapsed => {
                 in_flight.insert(key.clone());
                 FieldAdmission::Admitted(FieldRepairGuard {
                     registry: self,
                     key: key.clone(),
                     settled: false,
+                    replaces_acting: matches!(state, NegativeState::Acting),
                     admission: crate::learned_capability::LearningAdmission::new(
                         admitted_generation,
                         admission.lifetime(),
@@ -1333,12 +1351,13 @@ impl FieldVerdictRegistry {
 pub enum FieldAdmission<'a> {
     /// This request holds the slot: it may repair and settle the identity.
     Admitted(FieldRepairGuard<'a>),
-    /// Another request holds the slot and no verdict acts. This request may
-    /// repair its own attempt from the same rejection, but commits nothing.
+    /// Another request holds the slot. This request may repair its own attempt
+    /// from the same rejection, but commits nothing.
     Contended,
     /// A verdict already acts on the identity, yet this request still carries
-    /// the field: pre-flight did not drop it (the verdict is unacknowledged,
-    /// canary-suspended, or capability writes are not durable). This request
+    /// the field: pre-flight wrote the verdict's value, or stood down (the
+    /// verdict is unacknowledged, canary-suspended, or capability writes are not
+    /// durable). This request names no value to replace the verdict's, so it
     /// may repair its own attempt from the same rejection, but commits nothing.
     Acting,
     /// This request may not act on the identity: a generation (or purge lease)
@@ -1384,6 +1403,9 @@ pub struct FieldRepairGuard<'a> {
     /// Set by whichever settlement runs, so the subsequent `Drop` cannot free
     /// a slot a different request has since claimed.
     settled: bool,
+    /// Whether a verdict acted on the identity when this guard was claimed,
+    /// so its commit may only replace that verdict's value.
+    replaces_acting: bool,
     /// The generation TOKEN this guard presents to the guarded registry
     /// operations at settlement -- what the barrier validates its admission
     /// against, captured from the guarded negative-state read.
@@ -1433,6 +1455,10 @@ impl FieldRepairGuard<'_> {
     /// retires the resident entry first, so the verdict restarts from one
     /// observation rather than inheriting evidence gathered for another value.
     ///
+    /// A guard claimed over an ACTING verdict commits only a self-identifying
+    /// refusal of another value than the one it holds; anything else releases
+    /// the slot and leaves that verdict as it was.
+    ///
     /// `request_features` is the request's derived in-flight feature set; no
     /// request body can enter the row.
     #[must_use]
@@ -1455,8 +1481,13 @@ impl FieldRepairGuard<'_> {
         request_features: Vec<String>,
         now: Instant,
     ) -> Option<CapabilityLearnEvent> {
-        self.settled = true;
         let key = self.key.clone();
+        if self.replaces_acting
+            && (tier != SignalTier::SelfIdentifying || self.registry.values.latest(&key) == value)
+        {
+            return None;
+        }
+        self.settled = true;
         self.retire_on_value_change(&key, value);
         // Through the generation barrier with the admission's own generation.
         // The persistence_generation comes from the Applied outcome, atomically

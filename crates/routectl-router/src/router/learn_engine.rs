@@ -35,7 +35,7 @@ use routectl_providers::effort::VALID_EFFORT_TOKENS;
 use super::capability_learn::LearnDedupeKey;
 use super::capability_observe::{EvidenceScope, UntranslatedCapabilities};
 use super::class_observe::{DispatchSurface, upstream_facts};
-use super::field_preflight::FieldPreflightPlan;
+use super::field_preflight::{FieldPreflightPlan, PreflightedRow};
 use super::field_repair::{
     FieldRepairHandle, FieldRepairPlan, FieldRepairRow, FieldRepairTable, FieldSettlementMode,
 };
@@ -53,7 +53,6 @@ use super::replay_repair::{
 use super::runtime_gate::LearnedProbeGuard;
 use super::wire_rejection::note_repaired_by_leaving_out;
 use super::{DispatchMeta, DispatchTarget, ReplayDegradation, Router};
-use crate::field_verdict::FieldVerdictKey;
 
 /// A generic capability attribution: the canonical capability key, the
 /// signal tier, and the phase the resolver read it at.
@@ -222,6 +221,7 @@ pub(super) enum Proposal {
         kind: RejectionKind,
         tier: SignalTier,
         value: Option<RejectionValue>,
+        echoed_limit: Option<u32>,
     },
     /// Remove the client member the rejection named, at exactly that path,
     /// from every node carrier (or the client's top-level extras) holding it.
@@ -364,12 +364,14 @@ fn take_proposal(proposal: Proposal, sink: &mut impl RepairSink) -> Option<Arbit
             kind,
             tier,
             value,
+            echoed_limit,
         } => {
             let named = NamedRejection {
                 row,
                 tier,
                 kind,
                 value,
+                echoed_limit,
             };
             if sink.repair_field(named) {
                 Some(Arbitration::FieldRepair)
@@ -527,7 +529,7 @@ impl<'a> AttemptLearning<'a> {
         self.replay_plan = self
             .router
             .plan_replay_carry(target, attempt_req, meta, now);
-        let preflighted: Vec<FieldVerdictKey> = self.preflight.handled_keys().cloned().collect();
+        let preflighted: Vec<PreflightedRow> = self.preflight.handled_rows().collect();
         self.field_plan =
             self.router
                 .plan_field_carry(target, attempt_req, mode, now, &preflighted);

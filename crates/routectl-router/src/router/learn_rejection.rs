@@ -27,14 +27,27 @@ const RANKED_EFFORT_SITES: [EditSite; 3] = [
     EditSite::FieldRepair,
 ];
 
+/// The sites whose declared edit put a value on the wire that a refusal
+/// naming another one may replace: the client's own value under another name
+/// ([`EditSite::MaxTokensRename`], [`EditSite::LegacyFieldFold`]), one an
+/// upstream named ([`EditSite::Preflight`], [`EditSite::FieldRepair`]), and
+/// routectl's fill of a required field ([`EditSite::RequiredFieldDefault`]).
+const REPLACEABLE_VALUE_SITES: [EditSite; 5] = [
+    EditSite::Preflight,
+    EditSite::FieldRepair,
+    EditSite::RequiredFieldDefault,
+    EditSite::MaxTokensRename,
+    EditSite::LegacyFieldFold,
+];
+
 impl AttemptLearning<'_> {
     /// Arbitrate a rejection that already passed auth recovery: every
     /// proposer reads it, and the first proposal in [`ARBITRATION_ORDER`] that
     /// takes decides it -- replay strip, envelope field (the canary's repaired
     /// retry answering the same proposal when the reactive repair does not),
     /// beta withhold, then the generic capability learner. The field repair
-    /// fires once per field and every other repair at most once per target;
-    /// none nests inside the per-target retry or the fallback walk, so the
+    /// never sends one value of a field twice to a target, and every other
+    /// repair fires at most once per target; none nests inside the per-target retry or the fallback walk, so the
     /// call count stays additive. Before the proposers, a repaired retry
     /// refused for a different field commits the field steps it proves.
     ///
@@ -49,10 +62,12 @@ impl AttemptLearning<'_> {
     /// it: such a rejection says nothing about what the upstream accepts.
     /// The exceptions are edits, not undone, whose value a learned repair
     /// may replace (see [`Self::answer_declared`]): one required field
-    /// routectl wrote with its own value, and an effort level the rejection
-    /// refuses as a ranked one, written by the egress's injection, a
-    /// pre-flight or an earlier field repair, alone or together. The
-    /// proposers read those rejections as if no edit explained them.
+    /// routectl wrote with its own value, a value written at
+    /// [`REPLACEABLE_VALUE_SITES`] when the rejection names an accepted one,
+    /// and an effort level the rejection refuses as a ranked one, written by
+    /// the egress's injection, a pre-flight or an earlier field repair, alone
+    /// or together. The proposers read those rejections as if no edit
+    /// explained them.
     ///
     /// On `Retry` after the replay repair the running error is the
     /// rejection's body-free form, so a re-gate refusal cannot surface the
@@ -108,9 +123,9 @@ impl AttemptLearning<'_> {
     /// The decision for a rejection laid to declared routectl edits: a retry
     /// when the one edit was undone, otherwise `Proceed` with no proposer
     /// consulted. `None` when no declared edit explains the rejection, or
-    /// when the edits not undone are a required-field default, or effort
-    /// edits the rejection refuses as a ranked level, which the proposers
-    /// then answer.
+    /// when the edits not undone are a required-field default, value edits the
+    /// rejection names a replacement for, or effort edits the rejection
+    /// refuses as a ranked level, which the proposers then answer.
     fn answer_declared(
         &mut self,
         rejection: &Rejection<'_>,
@@ -118,6 +133,9 @@ impl AttemptLearning<'_> {
         meta: &mut DispatchMeta,
         budget: &mut RepairBudget,
     ) -> Option<FailureDecision> {
+        let sent = self
+            .named_row(rejection)
+            .and_then(|named| Some((named.row, named.row.sent_value(attempt_req)?)));
         let reverted = answer_declared_edit(
             &mut self.revert,
             rejection.site.as_ref(),
@@ -129,10 +147,14 @@ impl AttemptLearning<'_> {
         if !reverted {
             if RejectionSite::unreverted_reaches_proposers(rejection.site.as_ref())
                 || self.ranks_declared_effort(rejection)
+                || self.names_a_value_for_declared_edits(rejection, attempt_req)
             {
                 return None;
             }
             return Some(FailureDecision::Proceed);
+        }
+        if let (Some(plan), Some((row, value))) = (self.field_plan.as_mut(), sent) {
+            plan.note_undone(row, value);
         }
         self.skip_replay_backoff = true;
         Some(FailureDecision::Retry {
@@ -157,6 +179,27 @@ impl AttemptLearning<'_> {
             && self
                 .named_row(rejection)
                 .is_some_and(|named| is_ranked(named.row))
+    }
+
+    /// Whether every declared edit a rejection names was made at
+    /// [`REPLACEABLE_VALUE_SITES`], and the rejection names a value to send in
+    /// place of the one `attempt_req` carries. A refused field, whatever wrote
+    /// it, names none, and neither does a refusal that repeats a value already
+    /// sent or contradicts itself.
+    fn names_a_value_for_declared_edits(
+        &self,
+        rejection: &Rejection<'_>,
+        attempt_req: &ChatRequest,
+    ) -> bool {
+        rejection
+            .site
+            .as_ref()
+            .is_some_and(|site| site.matched_edit.made_only_at(&REPLACEABLE_VALUE_SITES))
+            && self.named_row(rejection).is_some_and(|named| {
+                self.field_plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.names_a_new_value(&named, attempt_req))
+            })
     }
 
     /// The closed-table row a rejection names, as the field-row proposer

@@ -203,65 +203,6 @@ async fn a_preflight_written_level_refused_with_a_list_is_repaired_in_request() 
     assert!(verdicts(&third.meta).is_empty(), "nothing new is learned");
 }
 
-/// Refuse disabled thinking, then a `max_tokens` above the model limit, then
-/// from position 3 on, which is the second request, one above the lower
-/// limit; else serve.
-fn ceiling_then_lower_from_the_second_request(
-    body: &serde_json::Value,
-    position: usize,
-) -> Option<Error> {
-    if thinking_type(body) == Some("disabled") {
-        return Some(anthropic_disabled_rejection());
-    }
-    let sent = sent_max_tokens(body)?;
-    if sent > u64::from(MODEL_LIMIT) {
-        return Some(max_tokens_rejection());
-    }
-    (position >= 3 && sent > u64::from(LOWER_LIMIT)).then(lower_limit_refused)
-}
-
-/// A row that is not ranked keeps a refused pre-flight value terminal: a
-/// learned ceiling clamps the next request, the upstream refuses that
-/// ceiling for a lower one, and the refusal reaches the client with no
-/// retry and nothing learned.
-///
-/// Characterization: the acting ceiling verdict also keeps its row out of
-/// the request's admission, so the declared-edit gate is not the only thing
-/// standing between this refusal and a repair.
-#[tokio::test]
-async fn a_refused_preflight_value_on_a_row_that_is_not_ranked_reaches_the_client() {
-    let seat = ChainSeat::new(
-        Egress::Anthropic,
-        ceiling_then_lower_from_the_second_request,
-    );
-    let router = anthropic_router(&seat, ONE_ATTEMPT);
-    let taught = router
-        .complete_with_options(two_key_req(), RouterOptions::new())
-        .await;
-    assert!(taught.result.is_ok(), "premise: both fields are learned");
-    acknowledge(&router, &taught);
-
-    let dispatched = router
-        .complete_with_options(two_key_req(), RouterOptions::new())
-        .await;
-
-    assert!(dispatched.result.is_err());
-    let bodies = seat.bodies();
-    assert_eq!(bodies.len(), 4, "the second request is sent once");
-    assert_eq!(
-        sent_max_tokens(&bodies[3]),
-        Some(u64::from(MODEL_LIMIT)),
-        "premise: the pre-flight clamped to the learned ceiling",
-    );
-    assert_eq!(
-        dispatched.meta.wire_reverts.len(),
-        1,
-        "premise: a declared edit explains the refusal",
-    );
-    assert!(dispatched.meta.field_repairs.is_empty());
-    assert!(dispatched.meta.learned_capabilities.is_empty());
-}
-
 /// Refuse disabled thinking, then a `max_tokens` above the limit, then `low`
 /// listing `high, medium`, then `medium` listing `high, low`; else serve.
 fn disabled_ceiling_then_low_then_medium(body: &serde_json::Value, _: usize) -> Option<Error> {

@@ -31,10 +31,11 @@
 //! the same budget or the same guard: pre-flight spends no repair-budget
 //! draw and claims no single-flight slot, because it acts on a verdict that
 //! is already resident and settled, not one this attempt is establishing.
-//! A row this plan rewrote or restored as its canary is withheld from the
-//! reactive arm ([`FieldPreflightPlan::handled_keys`]); when pre-flight stands
-//! down for an acting verdict, the reactive arm repairs the rejected attempt
-//! guardless and settles nothing.
+//! The row this plan restored as its canary is withheld from the reactive arm
+//! ([`FieldPreflightPlan::handled_rows`]). A row it rewrote, or stood down for
+//! while the verdict acts, the reactive arm admits without a guard: a success
+//! of the request clears nothing, and a refusal naming another value than the
+//! verdict's repairs the attempt and replaces that value.
 //!
 //! Every refusal the reactive admission applies for ATTRIBUTION reasons is
 //! mirrored here, and for the same reason rather than by analogy: a target
@@ -317,6 +318,16 @@ pub(super) struct FieldPreflightPlan<'a> {
     wire: Option<IngressDialect>,
 }
 
+/// A row pre-flight handled before dispatch, by its verdict's identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PreflightedRow {
+    /// Dropped or rewritten from its acting verdict. A refusal of what went
+    /// out may still repair it.
+    Changed(FieldVerdictKey),
+    /// Restored as this request's canary, which alone repairs and settles it.
+    Retested(FieldVerdictKey),
+}
+
 /// The canary claim plus the identity and generation its settlement must carry.
 ///
 /// Dropping this plan without naming an outcome settles it as
@@ -388,15 +399,17 @@ impl<'a> FieldPreflightPlan<'a> {
         self.canary
     }
 
-    /// Every identity this plan handled before dispatch: each row it rewrote
-    /// and the row it restored as its canary. The reactive arm leaves these
-    /// alone, so a verdict pre-flight already acted on is never also repaired
-    /// after a rejection, and a canary's rejection reaches its own retry.
-    pub(super) fn handled_keys(&self) -> impl Iterator<Item = &FieldVerdictKey> {
+    /// Every row this plan handled before dispatch, for the reactive arm's
+    /// admission.
+    pub(super) fn handled_rows(&self) -> impl Iterator<Item = PreflightedRow> {
         self.accounting
             .iter()
-            .map(ModifiedRequestGuard::key)
-            .chain(self.canary.as_ref().map(|canary| &canary.key))
+            .map(|guard| PreflightedRow::Changed(guard.key().clone()))
+            .chain(
+                self.canary
+                    .as_ref()
+                    .map(|canary| PreflightedRow::Retested(canary.key.clone())),
+            )
     }
 
     /// The closed-table surface a canary restored, so the arm's repaired retry

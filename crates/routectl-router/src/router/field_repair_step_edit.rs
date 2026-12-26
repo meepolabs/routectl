@@ -81,7 +81,7 @@ impl FieldEdit {
     }
 
     /// The value a verdict committed for this edit applies: none for a drop.
-    const fn verdict_value(self) -> Option<VerdictValue> {
+    pub(super) const fn verdict_value(self) -> Option<VerdictValue> {
         match self {
             Self::Drop => None,
             Self::Rewrite(value) => Some(VerdictValue::Shape(value)),
@@ -122,14 +122,19 @@ impl RepairStep<'_> {
     }
 
     /// Whether this repair may commit a verdict once its retry succeeds or
-    /// the upstream moves on to another field.
-    fn repair_teaches(&self) -> bool {
+    /// the upstream moves on to another field. A rewrite or a lowered limit
+    /// needs the `value` it would teach.
+    fn repair_teaches(&self, value: Option<VerdictValue>) -> bool {
         self.mintable
-            && (self.written_value().is_some() || self.kind == RejectionKind::UnsupportedField)
+            && match self.edit {
+                FieldEdit::Drop => self.kind == RejectionKind::UnsupportedField,
+                FieldEdit::Rewrite(_) | FieldEdit::Ceiling(_) => value.is_some(),
+            }
     }
 
     /// Persist this step's verdict with `value`, or release its guard when
-    /// the repair teaches nothing or the plan cannot settle.
+    /// the repair teaches nothing or the plan cannot settle. `value` is the
+    /// value proven for the field, `None` when there is none to learn.
     ///
     /// Only when the rejection refused the FIELD, the repair rewrote it to
     /// the one accepted value the rejection named or to a level its list
@@ -143,7 +148,7 @@ impl RepairStep<'_> {
         request_features: &[String],
         now: Instant,
     ) -> SettledStep {
-        let learned = if self.repair_teaches() {
+        let learned = if self.repair_teaches(value) {
             self.guard.and_then(|guard| {
                 guard.commit(
                     self.tier,

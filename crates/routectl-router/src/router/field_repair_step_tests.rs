@@ -1,5 +1,5 @@
-//! The pending-step plan: a second repair on a different field, the refusal of
-//! a field a pending step already repaired, a ranked effort row's step per
+//! The pending-step plan: a second repair on a different field, the repair of
+//! a field refused again and what it replaces, a ranked effort row's step per
 //! refused level, the re-claim of a released guard, and per-step settlement.
 
 use std::sync::Arc;
@@ -17,9 +17,9 @@ use super::super::super::rejection_parser::{NamedRejection, RejectionKind, Rejec
 use super::super::super::repair_budget::RepairBudget;
 use super::super::super::{DispatchMeta, DispatchTarget, Router};
 use super::super::{
-    FieldRepairTable, FieldSettlementMode, closed_table, direct_egress, provisional, rejected_field,
+    FieldRepairTable, FieldSettlementMode, direct_egress, provisional, rejected_field,
 };
-use super::{FieldEdit, FieldRepairPlan, RepairStep, rerepairs_same_field};
+use super::FieldRepairPlan;
 
 const TEMPERATURE: &str = "temperature";
 const TOP_P: &str = "top_p";
@@ -158,44 +158,201 @@ fn a_second_rejection_naming_a_different_field_adds_a_step() {
     assert_eq!(plan.pending_paths(), vec![TEMPERATURE, TOP_P]);
 }
 
-/// On a settling plan the first step's own claim also refuses a second claim
-/// on the same key; a non-settling plan holds no claim, so there the
-/// pending-field refusal alone stands between the rejection and a second clamp.
+/// A pending ceiling is lowered again by a refusal naming a lower one, on a
+/// plan that settles and one that does not, and a refusal naming a limit this
+/// target was sent already, or none lower, repairs nothing and draws nothing.
+/// Proven, the last step alone learns, on the guard the first one claimed.
 ///
-/// Mutation check: delete the `repaired_field` refusal in
-/// `apply_named` -> red on `non_settling` (the second ceiling clamps again and
-/// draws).
+/// Mutation checks: refuse every repaired field in `is_unsent` -> red; leave
+/// the guard on the first step (drop `Claim::Inherited`) -> red on `settling`.
 #[test]
-fn a_second_rejection_naming_a_pending_field_repairs_nothing() {
+fn a_pending_ceiling_is_lowered_again_only_by_a_limit_not_sent_yet() {
     let modes = [
-        ("settling", FieldSettlementMode::Settling),
-        ("non_settling", FieldSettlementMode::NonSettling),
+        ("settling", FieldSettlementMode::Settling, vec![false, true]),
+        (
+            "non_settling",
+            FieldSettlementMode::NonSettling,
+            vec![false, false],
+        ),
     ];
-    for (name, mode) in modes {
+    for (name, mode, learned) in modes {
         let router = router();
         let mut req = three_field_req();
         let mut plan = plan(&router, &req, mode);
         let mut budget = RepairBudget::per_request();
-        assert_eq!(
-            apply_ceiling(&mut plan, &mut req, &mut budget, 8192),
-            Some(400),
-            "{name}: premise",
-        );
-        assert_eq!(req.max_tokens, Some(8192), "{name}: premise");
-        let body = serde_json::to_value(&req).expect("serializable");
-        let remaining = budget.remaining();
+        assert!(apply_ceiling(&mut plan, &mut req, &mut budget, 8192).is_some());
 
-        // The field is still present and a lower ceiling would still lower it.
         let second = apply_ceiling(&mut plan, &mut req, &mut budget, 4096);
 
-        assert_eq!(second, None, "{name}");
-        assert_eq!(
-            serde_json::to_value(&req).expect("serializable"),
-            body,
-            "{name}"
-        );
+        assert_eq!(second, Some(400), "{name}");
+        assert_eq!(req.max_tokens, Some(4096), "{name}");
+        let remaining = budget.remaining();
+        for repeated in [CLIENT_MAX_TOKENS, 8192, 4096] {
+            let again = apply_ceiling(&mut plan, &mut req, &mut budget, repeated);
+            assert_eq!(again, None, "{name}: {repeated}");
+        }
+        assert_eq!(req.max_tokens, Some(4096), "{name}");
         assert_eq!(budget.remaining(), remaining, "{name}: no draw");
-        assert_eq!(plan.pending_paths(), vec![MAX_TOKENS], "{name}");
+        assert_eq!(plan.pending_paths(), vec![MAX_TOKENS; 2], "{name}");
+        let settled: Vec<_> = plan
+            .commit_pending(&[], Instant::now())
+            .into_iter()
+            .map(|step| step.learned.map(|event| event.value))
+            .collect();
+        let expected: Vec<_> = learned
+            .iter()
+            .map(|learns| learns.then_some(Some(crate::VerdictValue::Ceiling(4096))))
+            .collect();
+        assert_eq!(settled, expected, "{name}");
+    }
+}
+
+/// Teach the lane `ceiling`, so a verdict holding it acts.
+fn teach_ceiling(router: &Router, ceiling: u32) -> crate::router::CapabilityLearnEvent {
+    let mut req = three_field_req();
+    let mut teacher = plan(router, &req, FieldSettlementMode::Settling);
+    let mut budget = RepairBudget::per_request();
+    assert!(apply_ceiling(&mut teacher, &mut req, &mut budget, ceiling).is_some());
+    teacher
+        .commit_pending(&[], Instant::now())
+        .pop()
+        .and_then(|step| step.learned)
+        .expect("premise: the ceiling is learned")
+}
+
+/// `(row, refusals as (named limit, tier), limit that replaces the acting one)`.
+type ReplacementRow = (&'static str, &'static [(u32, SignalTier)], Option<u32>);
+
+/// Over an acting ceiling every refusal repairs its own request, and only a
+/// self-identifying one naming another limit the lane may learn replaces the
+/// ceiling. Anything else leaves the verdict acting on the value it held.
+///
+/// Mutation checks: admit an acting verdict whatever the value in
+/// `admit_repair_as` -> red on "the same limit"; drop the tier filter in
+/// `claim` -> red on "an inferred refusal"; drop the tier condition in
+/// `FieldRepairGuard::commit` -> red on "an inferred second refusal"; let
+/// `can_learn` admit any ceiling -> red on "below the floor".
+#[test]
+fn only_an_identified_refusal_naming_another_learnable_limit_replaces_an_acting_one() {
+    use SignalTier::{Inferred, SelfIdentifying};
+    let rows: [ReplacementRow; 7] = [
+        ("another limit", &[(6000, SelfIdentifying)], Some(6000)),
+        (
+            "two other limits",
+            &[(6000, SelfIdentifying), (5000, SelfIdentifying)],
+            Some(5000),
+        ),
+        ("the same limit", &[(8192, SelfIdentifying)], None),
+        (
+            "back to the same limit",
+            &[(10_000, SelfIdentifying), (8192, SelfIdentifying)],
+            None,
+        ),
+        ("an inferred refusal", &[(6000, Inferred)], None),
+        (
+            "an inferred second refusal",
+            &[(6000, SelfIdentifying), (5000, Inferred)],
+            None,
+        ),
+        (
+            "below the floor",
+            &[(6000, SelfIdentifying), (2000, SelfIdentifying)],
+            None,
+        ),
+    ];
+    for (name, refusals, replaced) in rows {
+        let router = router();
+        let taught = teach_ceiling(&router, 8192);
+        let field = crate::field_verdict::FieldVerdictKey::from_capability_key(
+            crate::state_key::StateKey::parse(&taught.state_key).expect("a lane"),
+            taught.capability_key.clone(),
+            taught.provider_kind.clone(),
+        );
+        let mut req = three_field_req();
+        let mut plan = plan(&router, &req, FieldSettlementMode::Settling);
+        let mut budget = RepairBudget::per_request();
+
+        for (limit, tier) in refusals {
+            let _injection = provisional::inject_value_with_tier(
+                MAX_TOKENS,
+                RejectionValue::Ceiling(*limit),
+                *tier,
+            );
+            assert!(
+                apply(&mut plan, &mut req, &mut budget, 400).is_some(),
+                "{name}: repaired"
+            );
+            assert_eq!(req.max_tokens, Some(*limit), "{name}");
+        }
+        let learned: Vec<_> = plan
+            .commit_pending(&[], Instant::now())
+            .into_iter()
+            .filter_map(|step| step.learned)
+            .collect();
+
+        let values: Vec<_> = learned.iter().map(|event| event.value).collect();
+        let expected: Vec<_> = replaced
+            .iter()
+            .map(|limit| Some(crate::VerdictValue::Ceiling(*limit)))
+            .collect();
+        assert_eq!(values, expected, "{name}");
+        let incarnation = learned
+            .last()
+            .map_or(taught.incarnation, |event| event.incarnation);
+        assert_eq!(
+            router.field_verdicts().verdict_value(&field, incarnation),
+            Some(crate::VerdictValue::Ceiling(replaced.unwrap_or(8192))),
+            "{name}: resident",
+        );
+        assert!(
+            router
+                .field_verdicts()
+                .is_negative_acting(&field, Instant::now()),
+            "{name}: still acting",
+        );
+        drop(plan);
+        assert_eq!(router.field_verdicts().snapshot_len(), 1, "{name}");
+    }
+}
+
+/// A repair that may not replace the acting ceiling leaves the slot to a
+/// request that may, while one that may holds it.
+///
+/// Mutation check: drop the tier filter in `claim` -> red on "an inferred
+/// refusal" (the slot is held by a step that can only release it).
+#[test]
+fn only_a_step_that_may_replace_the_acting_ceiling_holds_its_slot() {
+    use SignalTier::{Inferred, SelfIdentifying};
+    let rows = [
+        ("another limit", 6000, SelfIdentifying, true),
+        ("the same limit", 8192, SelfIdentifying, false),
+        ("an inferred refusal", 6000, Inferred, false),
+        ("below the floor", 2000, SelfIdentifying, false),
+    ];
+    for (name, limit, tier, holds) in rows {
+        let router = router();
+        teach_ceiling(&router, 8192);
+        let mut budget = RepairBudget::per_request();
+        let mut refuse = |plan: &mut FieldRepairPlan<'_>, limit, tier| {
+            let _injection = provisional::inject_value_with_tier(
+                MAX_TOKENS,
+                RejectionValue::Ceiling(limit),
+                tier,
+            );
+            let applied = apply(plan, &mut three_field_req(), &mut budget, 400);
+            assert!(applied.is_some(), "{name}: repaired");
+        };
+        let mut first = plan(&router, &three_field_req(), FieldSettlementMode::Settling);
+        refuse(&mut first, limit, tier);
+        let mut sibling = plan(&router, &three_field_req(), FieldSettlementMode::Settling);
+
+        refuse(&mut sibling, 5000, SelfIdentifying);
+
+        let learned = sibling
+            .commit_pending(&[], Instant::now())
+            .into_iter()
+            .any(|step| step.learned.is_some());
+        assert_eq!(learned, !holds, "{name}");
     }
 }
 
@@ -349,22 +506,6 @@ fn a_non_settling_plan_commits_nothing_and_holds_no_claim() {
     assert!(settled.iter().all(|step| step.learned.is_none()));
 }
 
-#[test]
-fn only_the_ranked_effort_rows_rerepair_their_field() {
-    let rows = closed_table();
-    assert!(
-        rows.iter().any(rerepairs_same_field),
-        "premise: a ranked row"
-    );
-    for row in rows {
-        let ranked = matches!(
-            row.transform,
-            super::super::FieldTransform::RankedRewrite { .. }
-        );
-        assert_eq!(rerepairs_same_field(row), ranked, "{}", row.path);
-    }
-}
-
 // -----------------------------------------------------------------------
 // A ranked effort row: one step per refused level
 // -----------------------------------------------------------------------
@@ -426,6 +567,7 @@ fn apply_level_answering(
         tier: SignalTier::SelfIdentifying,
         kind: RejectionKind::InvalidValue,
         value: Some(RejectionValue::Levels(levels)),
+        echoed_limit: None,
     };
     plan.apply_named(
         named,
@@ -451,7 +593,7 @@ fn sibling_claims(router: &Router, level: &str) -> bool {
 /// each step holds its level's claim, each draws, and once proven each
 /// commits the level that finally went out under its own key.
 ///
-/// Mutation checks: refuse a pending ranked row in `repaired_field` -> red
+/// Mutation checks: refuse a pending row in `is_unsent` -> red
 /// (the second refusal repairs nothing); commit each step's own written value
 /// instead of `proven_value` -> red (`max` learns `xhigh`).
 #[test]
@@ -884,10 +1026,10 @@ fn a_first_refused_level_a_sibling_claims_is_repaired_without_committing() {
     );
 }
 
-/// A committed effort is never repaired again on the target, whatever level
-/// the refusal names.
+/// A committed effort refused later in the request is repaired again at a
+/// level this target was not sent, and at none it was.
 #[test]
-fn a_committed_effort_is_never_repaired_again() {
+fn a_committed_effort_is_repaired_again_only_at_a_level_not_sent_yet() {
     let router = router();
     let mut req = effort_req("max");
     let mut plan = plan(&router, &req, FieldSettlementMode::NonSettling);
@@ -897,13 +1039,16 @@ fn a_committed_effort_is_never_repaired_again() {
     assert!(apply_level(&mut plan, &mut req, &mut budget, first, adaptive).is_some());
     assert_eq!(plan.commit_pending(&[], Instant::now()).len(), 1, "premise");
 
-    let again = ("xhigh", ["high"].as_slice());
-
+    let sent_already = ("xhigh", ["max"].as_slice());
     assert_eq!(
-        apply_level(&mut plan, &mut req, &mut budget, again, adaptive),
+        apply_level(&mut plan, &mut req, &mut budget, sent_already, adaptive),
         None
     );
     assert_eq!(sent_level(&req), Some("xhigh"));
+
+    let unsent = ("xhigh", ["high"].as_slice());
+    assert!(apply_level(&mut plan, &mut req, &mut budget, unsent, adaptive).is_some());
+    assert_eq!(sent_level(&req), Some("high"));
 }
 
 /// A request whose native thinking carrier is `{type: enabled}`.
@@ -926,86 +1071,84 @@ fn thinking_enabled_req() -> ChatRequest {
     req
 }
 
-fn thinking_step(path: &str) -> RepairStep<'static> {
-    RepairStep {
-        row: *FieldRepairTable::default()
-            .row_for_path(path)
-            .expect("a grounded row"),
-        edit: FieldEdit::Rewrite("thinking.type.adaptive"),
-        kind: super::RejectionKind::InvalidValue,
-        tier: SignalTier::SelfIdentifying,
-        fill_clamped: false,
-        loses_choice: false,
-        handle: None,
-        reject_status: 400,
-        mintable: true,
-        guard: None,
-    }
+/// The two thinking-type rows name one field: a request rewritten from
+/// `enabled` to `adaptive` is not sent back to `enabled` when a refusal of
+/// `adaptive` names it.
+///
+/// Mutation check: make `FieldIdentity` keep the value segment -> red.
+#[test]
+fn a_thinking_type_already_refused_is_not_sent_again_by_the_other_row() {
+    let router = router();
+    let mut req = thinking_enabled_req();
+    let mut plan = plan(&router, &req, FieldSettlementMode::Settling);
+    let mut budget = RepairBudget::per_request();
+    let mut refuse = |refused: &str, named: &'static str, req: &mut ChatRequest| {
+        let _injection = provisional::inject_value(refused, RejectionValue::Shape(named));
+        apply(&mut plan, req, &mut budget, 400)
+    };
+    let (enabled, adaptive) = ("thinking.type.enabled", "thinking.type.adaptive");
+    assert!(refuse(enabled, adaptive, &mut req).is_some(), "premise");
+    let sent = serde_json::to_value(&req).expect("serializable");
+
+    assert_eq!(refuse(adaptive, enabled, &mut req), None);
+
+    assert_eq!(serde_json::to_value(&req).expect("serializable"), sent);
+    assert_eq!(budget.spent(), 1, "no draw");
 }
 
-/// The two thinking-type rows name one field, so a pending step on either
-/// refuses a repair of the other. A real disabled-then-adaptive sequence never
-/// reaches this check (neither row is present after the rewrite), so the
-/// pending step is planted beside a request that still carries the other row.
+/// A committed field refused later in the request is repaired again: its new
+/// limit replaces the one the commit learned, while a removed field stays
+/// removed. The plan reads as having applied a repair once nothing is pending.
 ///
-/// Mutation check: make `FieldIdentity` keep the value segment -> red on
-/// `disabled_pending`.
+/// Mutation check: empty `history` in `commit_pending` -> red on the repeat.
 #[test]
-fn a_pending_step_on_one_thinking_type_row_refuses_the_other() {
-    let rows = [
-        ("disabled_pending", Some("thinking.type.disabled"), None),
-        ("nothing_pending", None, Some(400)),
-    ];
-    for (name, pending, expected) in rows {
-        let router = router();
-        let mut req = thinking_enabled_req();
-        let mut plan = plan(&router, &req, FieldSettlementMode::Settling);
-        plan.pending.extend(pending.map(thinking_step));
-        let mut budget = RepairBudget::per_request();
-        let remaining = budget.remaining();
-
-        let applied = {
-            let _injection = provisional::inject_value(
-                "thinking.type.enabled",
-                RejectionValue::Shape("thinking.type.adaptive"),
-            );
-            apply(&mut plan, &mut req, &mut budget, 400)
-        };
-
-        assert_eq!(applied, expected, "{name}");
-        let drawn = remaining - budget.remaining();
-        assert_eq!(drawn, u8::from(expected.is_some()), "{name}");
-    }
-}
-
-/// A committed field stays repaired for the rest of the target, and the plan
-/// still reads as having applied a repair once nothing is pending. On a
-/// settling plan the verdict the commit persisted also refuses a fresh claim,
-/// so the non-settling plan, which claims nothing, is where the committed
-/// field's memory alone refuses the repair. A ranked row re-repairs only a
-/// PENDING step's field, so a committed effort is refused the same way (see
-/// `a_committed_effort_is_never_repaired_again`).
-///
-/// Mutation check: drop the committed-identity read in `repaired_field` ->
-/// red.
-#[test]
-fn a_committed_field_is_never_repaired_again_and_the_plan_stays_applied() {
+fn a_committed_ceiling_is_replaced_by_a_lower_one_and_never_by_one_sent_already() {
     let router = router();
     let mut req = three_field_req();
-    let mut plan = plan(&router, &req, FieldSettlementMode::NonSettling);
+    let mut plan = plan(&router, &req, FieldSettlementMode::Settling);
     let mut budget = RepairBudget::per_request();
     assert!(!plan.has_applied(), "premise: nothing applied yet");
-    let first = apply_ceiling(&mut plan, &mut req, &mut budget, 8192);
-    assert!(first.is_some(), "premise");
-    let committed = plan.commit_pending(&[], Instant::now());
-    assert_eq!(committed.len(), 1, "premise");
-    let remaining = budget.remaining();
+    let mut limits = Vec::new();
+    for limit in [8192, 4096] {
+        let applied = apply_ceiling(&mut plan, &mut req, &mut budget, limit);
+        assert!(applied.is_some(), "{limit}");
+        assert_eq!(req.max_tokens, Some(limit));
+        let settled = plan.commit_pending(&[], Instant::now());
+        limits.extend(
+            settled
+                .into_iter()
+                .map(|step| step.learned.map(|event| (event.value, event.observations))),
+        );
+    }
 
-    let again = apply_ceiling(&mut plan, &mut req, &mut budget, 4096);
-
-    assert_eq!(again, None);
-    assert_eq!(req.max_tokens, Some(8192), "the committed value stands");
-    assert_eq!(budget.remaining(), remaining, "no draw");
+    let limit = |limit| Some((Some(crate::VerdictValue::Ceiling(limit)), 1));
+    assert_eq!(limits, vec![limit(8192), limit(4096)]);
+    req.max_tokens = Some(CLIENT_MAX_TOKENS);
+    let spent = budget.spent();
+    assert_eq!(
+        apply_ceiling(&mut plan, &mut req, &mut budget, 8192),
+        None,
+        "a limit this target was sent"
+    );
+    assert_eq!(budget.spent(), spent, "no draw");
     assert!(!plan.has_pending());
     assert!(plan.has_applied(), "a drained plan still applied a repair");
+}
+
+/// A refusal that names a removed field again repairs nothing, even while the
+/// request carries the field.
+#[test]
+fn a_removed_field_is_never_repaired_again() {
+    let router = router();
+    let mut req = three_field_req();
+    let mut plan = plan(&router, &req, FieldSettlementMode::Settling);
+    let mut budget = RepairBudget::per_request();
+    assert!(apply_field(&mut plan, &mut req, &mut budget, TEMPERATURE).is_some());
+    req.temperature = Some(0.5);
+
+    assert_eq!(
+        apply_field(&mut plan, &mut req, &mut budget, TEMPERATURE),
+        None
+    );
+    assert_eq!(budget.spent(), 1, "no draw");
 }

@@ -7,35 +7,40 @@
 
 use std::time::Instant;
 
+use routectl_core::capability::SignalTier;
 use routectl_core::wire_check::EditSite;
 use routectl_core::{ChatRequest, Error};
 
 use crate::field_verdict::{FieldAdmission, FieldRepairGuard};
+use crate::field_verdict_value::VerdictValue;
 
 use super::super::super::DispatchMeta;
 use super::super::super::edit_declare::declare_field_edit;
 use super::super::super::rejection_parser::FieldIdentity;
 use super::super::super::repair_budget::RepairBudget;
 use super::super::FieldSurface;
-use super::{FieldEdit, FieldRepairPlan, Repair, RepairStep};
+use super::{FieldEdit, FieldRepairPlan, PastValue, Repair, RepairStep};
 
 #[cfg(all(test, not(debug_assertions)))]
 use {
     super::super::{FieldRepairRow, FieldTransform},
     super::{FieldRepairCandidate, RejectionKind},
-    routectl_core::capability::SignalTier,
 };
 
 /// Where a step's guard comes from.
 pub(super) enum Claim<'a> {
     /// The candidate's own admission guard, or none on a non-settling plan.
     Kept,
-    /// A fresh claim for a row an earlier step released, or one admitted
-    /// after the plan's admission.
+    /// The guard of the pending step on the same row, whose value this step
+    /// replaces.
+    Inherited,
+    /// A fresh claim for a row an earlier step released, one admitted after
+    /// the plan's admission, or one whose acting verdict this step's value
+    /// replaces.
     Reclaimed(FieldRepairGuard<'a>),
-    /// No claim: a row whose claim a sibling request holds, a row on which a
-    /// verdict already acts, or a ranked replacement level whose admission is
-    /// refused. The refusal fully
+    /// No claim: a row whose claim a sibling request holds, a row whose acting
+    /// verdict the step does not replace, or a value replacing one a pending
+    /// step wrote when the admission is refused. The refusal fully
     /// determines the edit, so the step still repairs the attempt, but it
     /// holds no guard, so it commits nothing and releases no slot it never
     /// took.
@@ -48,6 +53,9 @@ pub(super) struct MutatedCandidate<'a> {
     pub(super) idx: usize,
     pub(super) repair: Repair,
     pub(super) claim: Claim<'a>,
+    /// What the edit found at the field; `None` for a value no refusal can
+    /// name.
+    pub(super) past: Option<PastValue>,
     /// Whether the applied ceiling lowered routectl's fill rather than a
     /// client value.
     pub(super) fill_clamped: bool,
@@ -57,43 +65,53 @@ pub(super) struct MutatedCandidate<'a> {
 
 impl<'a> FieldRepairPlan<'a> {
     /// The guard a step on candidate `idx` settles through, read before the
-    /// mutation. A row the first repair released, or one admitted after the
-    /// plan's admission, is claimed through the admission's own inputs.
-    /// When a sibling request holds the row's claim, or a verdict now acts on
-    /// it, the step is [`Claim::Unheld`]. When the admission is refused, a
-    /// ranked replacement of a level a pending step on the same field wrote is
-    /// [`Claim::Unheld`]; every other such row is `None`, so the rejection
-    /// stays terminal.
-    pub(super) fn claim(&self, idx: usize) -> Option<Claim<'a>> {
+    /// mutation. A step on a row a pending step holds takes that guard over.
+    /// A row the first repair released, or one admitted after the plan's
+    /// admission, is claimed through the admission's own inputs. A verdict
+    /// acting on the row is claimed only for another value the lane may learn
+    /// from this refusal. When that does not hold, or a sibling request holds
+    /// the row's claim, the step is [`Claim::Unheld`]. When the admission is
+    /// refused, a replacement of a value a pending step on the same field
+    /// wrote is [`Claim::Unheld`]; every other such row is `None`, so the
+    /// rejection stays terminal.
+    pub(super) fn claim(&self, idx: usize, repair: Repair) -> Option<Claim<'a>> {
         let candidate = &self.candidates[idx];
         if candidate.guard.is_some() {
             return Some(Claim::Kept);
         }
+        let row = candidate.row;
+        let is_held = |step: &RepairStep<'_>| step.row.path == row.path && step.guard.is_some();
+        if self.pending.iter().any(is_held) {
+            return Some(Claim::Inherited);
+        }
+        let replacement: Option<VerdictValue> = repair
+            .edit
+            .verdict_value()
+            .filter(|_| repair.mintable && repair.tier == SignalTier::SelfIdentifying)
+            .filter(|value| row.can_learn(*value));
         let (Some(admission), Some(key)) = (self.reclaim.as_ref(), candidate.key.as_ref()) else {
             return Some(Claim::Kept);
         };
-        match admission.registry.admit_provisional_as(
+        match admission.registry.admit_repair_as(
             key,
             &admission.base_url,
             admission.admission,
+            replacement,
             Instant::now(),
         ) {
             FieldAdmission::Admitted(guard) => Some(Claim::Reclaimed(guard)),
             FieldAdmission::Contended | FieldAdmission::Acting => Some(Claim::Unheld),
-            FieldAdmission::Refused => self.replaces_pending_level(idx).then_some(Claim::Unheld),
+            FieldAdmission::Refused => self.replaces_pending_value(idx).then_some(Claim::Unheld),
         }
     }
 
-    /// Whether candidate `idx` is a ranked row whose field a pending step
-    /// already repaired: its level is a replacement this request wrote.
-    fn replaces_pending_level(&self, idx: usize) -> bool {
-        let row = &self.candidates[idx].row;
-        let identity = FieldIdentity::of_row(row);
-        super::super::effort::is_ranked(row)
-            && self
-                .pending
-                .iter()
-                .any(|step| FieldIdentity::of_row(&step.row) == identity)
+    /// Whether a pending step already repaired candidate `idx`'s field: the
+    /// value it carries is a replacement this request wrote.
+    fn replaces_pending_value(&self, idx: usize) -> bool {
+        let identity = FieldIdentity::of_row(&self.candidates[idx].row);
+        self.pending
+            .iter()
+            .any(|step| FieldIdentity::of_row(&step.row) == identity)
     }
 
     /// Install the step for a candidate whose edit is already in
@@ -118,6 +136,7 @@ impl<'a> FieldRepairPlan<'a> {
             idx,
             repair,
             claim,
+            past,
             fill_clamped,
             loses_choice,
         } = mutated;
@@ -139,6 +158,8 @@ impl<'a> FieldRepairPlan<'a> {
         let reject_status = super::super::super::class_observe::upstream_facts(rejection)
             .status
             .unwrap_or(0);
+        self.history
+            .extend(past.map(|past| (FieldIdentity::of_row(&row), past)));
         self.pending.push(RepairStep {
             row,
             edit: repair.edit,
@@ -185,6 +206,13 @@ impl<'a> FieldRepairPlan<'a> {
     fn take_step_guard(&mut self, idx: usize, claim: Claim<'a>) -> Option<FieldRepairGuard<'a>> {
         let guard = match claim {
             Claim::Reclaimed(guard) => Some(guard),
+            Claim::Inherited => {
+                let row = self.candidates[idx].row;
+                self.pending
+                    .iter_mut()
+                    .filter(|step| step.row.path == row.path)
+                    .find_map(|step| step.guard.take())
+            }
             Claim::Kept => self.candidates[idx].guard.take(),
             Claim::Unheld => None,
         };

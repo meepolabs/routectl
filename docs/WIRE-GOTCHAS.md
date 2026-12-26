@@ -428,7 +428,7 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   number of output tokens for <model>`, on Messages and on Invoke
   alike. That refusal resolves to the `max_tokens` ceiling row: one
   retry with the value lowered to N, learned as the lane's ceiling
-  when the retry succeeds. Because a declared default cannot be undone
+  when the retry succeeds and N is 4096 or more. Because a declared default cannot be undone
   (dropping a required field trades one 400 for another), a refusal
   that matches it still reaches field repair instead of stopping at
   the declaration. Lowering the fill writes the per-model ceiling slot,

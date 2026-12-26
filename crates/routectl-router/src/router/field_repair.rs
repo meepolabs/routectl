@@ -45,11 +45,12 @@ use routectl_core::failure_class::FailureClass;
 use routectl_core::{ChatRequest, sanitize_for_log};
 
 use crate::field_verdict::{FieldAdmission, FieldVerdictKey};
-use crate::field_verdict_value::ValueSlot;
+use crate::field_verdict_value::{ValueSlot, VerdictValue};
 use crate::state_key::StateKey;
 use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
 
 use super::edit_declare::fidelity_dialect;
+use super::field_preflight::PreflightedRow;
 use super::learn_engine::SentEffort;
 #[cfg(test)]
 use super::rejection_parser::RejectionValue;
@@ -648,11 +649,12 @@ impl FieldSurface {
     }
 
     /// Lower this surface's token limit on `req` to `ceiling`, returning
-    /// whether it changed. Only a ceiling at or above
-    /// [`MIN_LEARNED_OUTPUT_CEILING`] and strictly below the value the request
-    /// emits is applied: a ceiling at or above the emitted value names a limit
-    /// the request already meets, so the retry would repeat the rejection, and a clamp
-    /// never raises a value.
+    /// whether it changed. Only a nonzero ceiling strictly below the value the
+    /// request emits is applied: a ceiling at or above the emitted value names
+    /// a limit the request already meets, so the retry would repeat the
+    /// rejection, and a clamp never raises a value. A ceiling below
+    /// [`MIN_LEARNED_OUTPUT_CEILING`] serves the request at hand; no verdict
+    /// ever holds one to apply.
     ///
     /// The value is written where the emitted one came from: the client's
     /// `max_tokens` when it sent one, otherwise the ceiling slot the egress
@@ -682,9 +684,7 @@ impl FieldSurface {
             _ => false,
         };
         match emitted_max_tokens(req) {
-            Some(emitted) => {
-                clampable && matches!(ceiling_fit(emitted, ceiling), CeilingFit::Above)
-            }
+            Some(emitted) => clampable && ceiling > 0 && ceiling < emitted,
             None => false,
         }
     }
@@ -697,12 +697,12 @@ impl FieldSurface {
     }
 }
 
-/// The lowest token ceiling a clamp writes. A rejection naming a smaller
-/// limit, or a stored verdict holding one, lowers nothing: the request keeps
-/// its own limit and the upstream's answer stands. A limit at or below 1024
-/// would leave no room for an Anthropic thinking budget, which must be at
-/// least 1024 and below `max_tokens`, so one learned from untrusted error text
-/// would break every thinking request on the lane until it decays.
+/// The lowest token ceiling a lane learns or applies before sending. A
+/// rejection naming a smaller limit repairs its own request and teaches
+/// nothing, and a stored verdict holding one lowers nothing. A limit at or
+/// below 1024 would leave no room for an Anthropic thinking budget, which must
+/// be at least 1024 and below `max_tokens`, so one learned from untrusted
+/// error text would break every thinking request on the lane until it decays.
 pub(in crate::router) const MIN_LEARNED_OUTPUT_CEILING: u32 = 4096;
 
 /// How a token limit compares with a learned output ceiling.
@@ -717,17 +717,17 @@ pub(super) enum CeilingFit {
     Above,
 }
 
-/// Whether a learned output ceiling names a limit routing acts on: the clamp,
-/// the chain filter and the registry read all ignore a smaller one.
+/// Whether a learned output ceiling names a limit routing acts on: learning,
+/// the pre-flight clamp, the chain filter and the registry read all ignore a
+/// smaller one.
 #[must_use]
 pub const fn learned_ceiling_is_usable(ceiling: u32) -> bool {
     ceiling >= MIN_LEARNED_OUTPUT_CEILING
 }
 
-/// Compare `limit` with `ceiling`: the one rule both the clamp (which lowers
-/// only an [`CeilingFit::Above`] limit) and the chain filter (which keeps a
-/// target whose limit is [`CeilingFit::Within`], and one above it only when
-/// the clamp will lower it) apply.
+/// Compare `limit` with a learned `ceiling`: the chain filter keeps a target
+/// whose limit is [`CeilingFit::Within`], and one that is
+/// [`CeilingFit::Above`] only when the pre-flight clamp will lower it.
 pub(super) const fn ceiling_fit(limit: u32, ceiling: u32) -> CeilingFit {
     if !learned_ceiling_is_usable(ceiling) {
         CeilingFit::Invalid
@@ -1111,6 +1111,43 @@ impl FieldRepairRow {
     /// Whether the `field:`-namespaced capability key `key` names this row.
     fn is_named_by(&self, key: &str) -> bool {
         crate::field_capability::field_capability_key(self.path).as_deref() == Some(key)
+    }
+
+    /// Whether a verdict on this row may hold `value`: a member of the row's
+    /// closed set, or a token limit no lower than
+    /// [`MIN_LEARNED_OUTPUT_CEILING`].
+    fn can_learn(&self, value: VerdictValue) -> bool {
+        match (self.transform.value_slot(), value) {
+            (Some(ValueSlot::Shape(accepted)), VerdictValue::Shape(shape)) => {
+                accepted.contains(&shape)
+            }
+            (Some(ValueSlot::Ceiling), VerdictValue::Ceiling(ceiling)) => {
+                learned_ceiling_is_usable(ceiling)
+            }
+            _ => false,
+        }
+    }
+
+    /// The value `req`, which carries this row, sends for its field, in the
+    /// form a repair writes one. `None` for a value no repair could write.
+    pub(super) fn sent_value(&self, req: &ChatRequest) -> Option<VerdictValue> {
+        match (self.surface, self.transform) {
+            (_, FieldTransform::Drop) => None,
+            (_, FieldTransform::Ceiling) => emitted_max_tokens(req).map(VerdictValue::Ceiling),
+            (FieldSurface::Effort(level), _) => Some(VerdictValue::Shape(level)),
+            (FieldSurface::AnthropicThinkingType(_), _) => Some(VerdictValue::Shape(self.path)),
+            (
+                surface,
+                FieldTransform::Rewrite { accepted: set }
+                | FieldTransform::RankedRewrite { rank: set },
+            ) => {
+                let sent = surface.value_in(req)?;
+                set.iter()
+                    .copied()
+                    .find(|member| *member == sent)
+                    .map(VerdictValue::Shape)
+            }
+        }
     }
 }
 
@@ -2021,11 +2058,11 @@ impl Router {
     ///
     /// This is NOT a pre-flight rewrite: nothing here reads a resident verdict
     /// in order to modify the outgoing request. An acting verdict claims no
-    /// slot: when pre-flight did not act on it the row is admitted guardless,
-    /// so a rejection naming it repairs this attempt and settles nothing; when
-    /// pre-flight rewrote the row or restored it as its canary (its key is in
-    /// `preflighted`) the row is dropped, so the two arms never handle one
-    /// identity on one attempt.
+    /// slot here, whether pre-flight rewrote the row from it or stood down:
+    /// the row is admitted keyed and guardless, so an accepted request clears
+    /// nothing, and a step repairing it claims the slot only to replace the
+    /// verdict's value. A row pre-flight restored as its canary is dropped:
+    /// the canary alone repairs and settles it.
     ///
     /// With the learned-capability switch off the walk is planned as
     /// [`FieldSettlementMode::NonSettling`] whatever its caller can settle:
@@ -2046,11 +2083,11 @@ impl Router {
     ///   change what goes upstream;
     /// - the lane would rewrite the minted key, so no verdict may be minted for
     ///   it;
-    /// - for a given row, pre-flight already handled its verdict, or the
-    ///   admission is refused (a purge lease, a stale read) -- which drops that
-    ///   ROW from the plan, leaving its siblings admitted. A row whose slot a
-    ///   concurrent request holds, or whose acting verdict pre-flight stood
-    ///   down for, stays admitted without a guard. So does a row whose value
+    /// - for a given row, it is this request's canary, or the admission is
+    ///   refused (a purge lease, a stale read) -- which drops that ROW from the
+    ///   plan, leaving its siblings admitted. A row whose slot a concurrent
+    ///   request holds, one pre-flight rewrote, and one whose acting verdict
+    ///   it stood down for stay admitted without a guard. So does a row whose value
     ///   does not test a refusal ([`FieldSurface::retests_refusal`]): its
     ///   success clears nothing, and a repair of it claims the slot then.
     ///
@@ -2066,7 +2103,7 @@ impl Router {
         attempt_req: &ChatRequest,
         mode: FieldSettlementMode,
         now: Instant,
-        preflighted: &[FieldVerdictKey],
+        preflighted: &[PreflightedRow],
     ) -> Option<FieldRepairPlan<'a>> {
         let admission = self.learning_admission();
         let mode = if admission.is_some() {
@@ -2136,13 +2173,19 @@ impl Router {
                 };
                 let key =
                     FieldVerdictKey::new(target.learned_lane.as_ref()?, row.path, provider_kind)?;
-                // Pre-flight already rewrote this row, or restored it as its
-                // canary, which alone settles it. Read before the admission: the
-                // verdict may have lapsed since, and no longer answer as acting.
-                if preflighted.contains(&key) {
-                    return None;
-                }
-                if !row.surface.retests_refusal(attempt_req) {
+                // Read before the admission: the verdict pre-flight acted on
+                // may have lapsed since, and no longer answer as acting.
+                let handled = preflighted.iter().find(|row| match row {
+                    PreflightedRow::Changed(handled) | PreflightedRow::Retested(handled) => {
+                        *handled == key
+                    }
+                });
+                let is_changed = match handled {
+                    Some(PreflightedRow::Retested(_)) => return None,
+                    Some(PreflightedRow::Changed(_)) => true,
+                    None => false,
+                };
+                if is_changed || !row.surface.retests_refusal(attempt_req) {
                     return Some(FieldRepairCandidate::claimable(row, key));
                 }
                 match self.field_verdicts().admit_provisional_as(
@@ -2154,13 +2197,13 @@ impl Router {
                     FieldAdmission::Admitted(guard) => {
                         Some(FieldRepairCandidate::admitted(row, key, guard))
                     }
-                    // A sibling holds the slot, or a verdict already acts but the
-                    // field still went out because pre-flight stood down: repair
-                    // this attempt from the same deterministic derivation,
-                    // guardless, so nothing here commits or clears a verdict.
-                    FieldAdmission::Contended | FieldAdmission::Acting => {
-                        Some(FieldRepairCandidate::unsettled(row))
-                    }
+                    // A verdict already acts but the field still went out because
+                    // pre-flight stood down: a repair claims it only to replace
+                    // its value.
+                    FieldAdmission::Acting => Some(FieldRepairCandidate::claimable(row, key)),
+                    // A sibling holds the slot: repair this attempt guardless, so
+                    // nothing here commits or clears a verdict.
+                    FieldAdmission::Contended => Some(FieldRepairCandidate::unsettled(row)),
                     FieldAdmission::Refused => None,
                 }
             })
@@ -2556,6 +2599,7 @@ pub(in crate::router) mod provisional {
                 tier,
                 kind,
                 value,
+                echoed_limit: None,
             });
         INJECTED.with(|slot| slot.set(Injected::Resolution(named)));
         Injection
@@ -2834,6 +2878,7 @@ mod table_tests {
             tier: SignalTier::SelfIdentifying,
             kind: RejectionKind::InvalidValue,
             value,
+            echoed_limit: None,
         };
         let ceiling = named(TEST_CEILING_PATH, None);
         let rewrite = named(TEST_REWRITE_PATH, None);

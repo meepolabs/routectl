@@ -1021,7 +1021,7 @@ own `body_excerpt`, cut at 512 characters.
 | Empty `content` + non-zero `reasoning_tokens` | Model used full `max_tokens` budget on reasoning. Increase `max_tokens` |
 | `400 thinking enabled requires temperature 1.0` | Don't set `temperature` when reasoning is enabled. routectl rewrites a client `temperature` to 1.0 while thinking is active and sends none when the client sent none |
 | `400 This model doesn't support the temperature field` (Bedrock Converse) | Expected once per lane: routectl retries without `temperature` and learns the drop for the lane; no config needed |
-| `400 The maximum tokens you requested exceeds the model limit of N` (Bedrock Converse) | Expected once per lane: routectl retries with `max_tokens` lowered to N and learns N as the lane's ceiling. Send a lower `max_tokens` to skip the first refusal |
+| `400 The maximum tokens you requested exceeds the model limit of N` (Bedrock Converse) | Expected once per lane: routectl retries with `max_tokens` lowered to N and learns N as the lane's ceiling when N is 4096 or more. Send a lower `max_tokens` to skip the first refusal |
 | `400 context_management is not allowed` or `400 anthropic-beta header not recognised` | Set `context_management = true` on the provider (DeepSeek /anthropic or similar) |
 
 ## When in doubt

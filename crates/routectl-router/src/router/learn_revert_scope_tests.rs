@@ -501,32 +501,145 @@ async fn an_unrevertible_required_field_default_reaches_the_count_repair() {
     assert_eq!(provider.calls(), 2, "repaired and re-counted");
 }
 
-/// Every other unrevertible site keeps the rejection from the proposers,
-/// though the field table names the path the declaration covers.
+/// Every other unrevertible site keeps the refusal of a field from the
+/// proposers, though the field table names the path the declaration covers:
+/// the refusal names no value to send instead, so it may be routectl's own
+/// error and teaches nothing.
+///
+/// Mutation check: drop the named-value condition in
+/// `names_a_value_for_declared_edits` -> red on the four value sites.
 #[tokio::test]
-async fn another_unrevertible_site_still_proceeds_without_a_proposer() {
-    for surface in SURFACES {
-        let (provider, router, outcome) =
-            dispatch_test_row_declared_by(EditSite::ThinkingSamplingClamp, surface).await;
+async fn a_refused_field_at_another_unrevertible_site_reaches_no_proposer() {
+    for site in [
+        EditSite::Preflight,
+        EditSite::FieldRepair,
+        EditSite::MaxTokensRename,
+        EditSite::LegacyFieldFold,
+        EditSite::ThinkingSamplingClamp,
+    ] {
+        for surface in SURFACES {
+            let name = format!("{site:?} {surface:?}");
+            let (provider, router, outcome) = dispatch_test_row_declared_by(site, surface).await;
 
-        assert_eq!(provider.calls(), 1, "{surface:?}: not re-sent");
-        assert!(!outcome.served, "{surface:?}");
-        assert_eq!(outcome.field_repairs, 0, "{surface:?}: no field repair");
-        assert_eq!(
-            rejections(&router.wire_check_snapshot()),
-            [("routectl_added", FieldRepairOutcome::Unrepaired)],
-            "{surface:?}"
-        );
-        assert_eq!(
-            warned(&outcome.events),
-            [(
-                ANTHROPIC_LANE.to_owned(),
-                TEST_ROW_POINTER.to_owned(),
-                "thinking_sampling_clamp".to_owned()
-            )],
-            "{surface:?}"
-        );
-        assert_nothing_learned(&router, &outcome, &format!("{surface:?}"));
+            assert_eq!(provider.calls(), 1, "{name}: not re-sent");
+            assert!(!outcome.served, "{name}");
+            assert_eq!(outcome.field_repairs, 0, "{name}: no field repair");
+            assert_eq!(
+                rejections(&router.wire_check_snapshot()),
+                [("routectl_added", FieldRepairOutcome::Unrepaired)],
+                "{name}"
+            );
+            assert_eq!(
+                warned(&outcome.events),
+                [(
+                    ANTHROPIC_LANE.to_owned(),
+                    TEST_ROW_POINTER.to_owned(),
+                    site.label().to_owned()
+                )],
+                "{name}"
+            );
+            assert_nothing_learned(&router, &outcome, &name);
+        }
+    }
+}
+
+const LIMIT_POINTER: &str = "/max_tokens";
+const SENT_LIMIT: u32 = 32_000;
+const NAMED_LIMIT: u32 = 16_000;
+
+/// A faithful body that also carries the request's output limit.
+fn with_limit(req: &ChatRequest, client: Value) -> Value {
+    let mut body = faithful(req, client);
+    body["max_tokens"] = json!(req.max_tokens);
+    body
+}
+
+/// An anthropic-api 400 carrying `message` while the request asks for more
+/// than [`NAMED_LIMIT`].
+fn refuse_limit_with(req: &ChatRequest, message: &str) -> Result<()> {
+    if req.max_tokens.is_none_or(|sent| sent <= NAMED_LIMIT) {
+        return Ok(());
+    }
+    let body = json!({
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": message},
+    });
+    Err(Error::upstream("scripted", 400, body.to_string()))
+}
+
+fn refuse_naming_the_limit(req: &ChatRequest) -> Result<()> {
+    let message = format!(
+        "max_tokens: {SENT_LIMIT} > {NAMED_LIMIT}, which is the maximum allowed number of \
+         output tokens for some-model"
+    );
+    refuse_limit_with(req, &message)
+}
+
+fn refuse_naming_no_limit(req: &ChatRequest) -> Result<()> {
+    refuse_limit_with(req, "max_tokens: Input should be a valid integer")
+}
+
+fn refuse_naming_the_limit_sent(req: &ChatRequest) -> Result<()> {
+    let message = format!(
+        "max_tokens: {SENT_LIMIT} > {SENT_LIMIT}, which is the maximum allowed number of \
+         output tokens for some-model"
+    );
+    refuse_limit_with(req, &message)
+}
+
+fn refuse_the_limit_field(req: &ChatRequest) -> Result<()> {
+    refuse_limit_with(req, &format!("max_tokens: {REFUSED_FIELD}"))
+}
+
+/// A refused output limit at a declared edit is repaired and learned only
+/// when the edit put a replaceable value there and the refusal names the
+/// limit to send instead. At any other site, and for a refusal naming no
+/// usable limit at any site, it stops: one call, nothing learned.
+///
+/// Mutation checks: let `names_a_value_for_declared_edits` answer for every
+/// site -> red on the clamp site; drop a site from `REPLACEABLE_VALUE_SITES`
+/// -> red on that site (the required-field default passes by its own rule
+/// too).
+#[tokio::test]
+async fn a_limit_a_declared_edit_wrote_is_replaced_only_by_a_named_one_at_a_value_site() {
+    let sites = [
+        (EditSite::Preflight, true),
+        (EditSite::FieldRepair, true),
+        (EditSite::RequiredFieldDefault, true),
+        (EditSite::MaxTokensRename, true),
+        (EditSite::LegacyFieldFold, true),
+        (EditSite::ThinkingSamplingClamp, false),
+    ];
+    let answers: [(&str, Answer, bool); 4] = [
+        ("the limit named", refuse_naming_the_limit, true),
+        ("no limit named", refuse_naming_no_limit, false),
+        ("the limit sent named", refuse_naming_the_limit_sent, false),
+        ("the field refused", refuse_the_limit_field, false),
+    ];
+    for (site, is_value_site) in sites {
+        for (answer_name, answer, names_value) in answers {
+            for surface in SURFACES {
+                let name = format!("{site:?}, {answer_name}, {surface:?}");
+                let edit = DeclaredEdit::new(site, LIMIT_POINTER, EditKind::Add)
+                    .expect("a matchable pattern");
+                let provider = ScriptedProvider::declaring(with_limit, answer, edit);
+                let router = router(ANTHROPIC, false, &[Arc::clone(&provider)]);
+                let mut req = anthropic_request();
+                req.max_tokens = Some(SENT_LIMIT);
+
+                let outcome = dispatch(&router, surface, req).await;
+
+                let repaired = is_value_site && names_value;
+                assert_eq!(outcome.served, repaired, "{name}");
+                assert_eq!(outcome.field_repairs, usize::from(repaired), "{name}");
+                assert_eq!(provider.calls(), 1 + usize::from(repaired), "{name}");
+                if repaired {
+                    assert_eq!(outcome.learned, 1, "{name}");
+                } else {
+                    assert_nothing_learned(&router, &outcome, &name);
+                }
+            }
+        }
     }
 }
 

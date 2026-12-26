@@ -17,16 +17,18 @@
 //! ([`FieldRepairPlan::moved_on_by`]), since an upstream that moved on to
 //! another field accepted the fields it passed.
 //!
-//! A field this target already committed is never repaired again; one still
-//! pending is not unless its row says so ([`rerepairs_same_field`]: the ranked
-//! effort rows alone). A ranked refusal of the level a pending step wrote adds
-//! a step BESIDE that one, on the row of the level the request now sends,
-//! with its own guard on its own key: one step per refused level. Its
-//! replacement is never a level the request already sent, so the chain ends
-//! within the request's budget. When the steps are proven, every pending step
-//! on the effort field commits the level the LAST of them wrote, which is the
-//! level the upstream accepted, each under its own key and only where its own
-//! refusal may be learned.
+//! A field refused again is repaired again, pending or committed, when the
+//! refusal names a value this target was not sent yet ([`PastValue`]); a
+//! removed field is never repaired again. So no value goes out twice for one
+//! field and the chain ends within the request's budget. The new step stands
+//! BESIDE the earlier ones. A row that names one value (an effort level, a
+//! thinking type) has its own key, so its step holds its own guard; a step on
+//! the row an earlier step repaired takes that step's guard over. When the
+//! steps are proven, each step still holding a guard commits the value the
+//! LAST step on its field wrote, the one the upstream accepted, and only where
+//! its own refusal may be learned. A value its row cannot store
+//! ([`FieldRepairRow::can_learn`]) is not learned, and neither is any value it
+//! replaced.
 //!
 //! A level that pre-flight wrote is not a step here: when the upstream then
 //! refuses that level, the commit learns the written level's own row and
@@ -55,12 +57,18 @@ use super::super::repair_budget::RepairBudget;
 use super::super::{CapabilityClearedEvent, CapabilityLearnEvent, DispatchMeta};
 use super::{FieldRepairHandle, FieldRepairRow, RepairRecord};
 
-/// Whether `row` may be repaired again while an earlier step on the same
-/// field is still pending: a ranked effort row, whose refusal names the level
-/// the request sends now, so a refusal of a replacement level is answered by
-/// another level. Every other row's second repair could only repeat its first.
-pub(in crate::router) const fn rerepairs_same_field(row: &FieldRepairRow) -> bool {
-    super::effort::is_ranked(row)
+/// What an earlier repair on this target found at a field.
+///
+/// Only a repair of the field, or the undo of an edit there
+/// ([`FieldRepairPlan::note_undone`]), changes its value, and both answer a
+/// refusal of the value that went out. So the entries of a field, with the
+/// value the request carries now, are every value this target was sent for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PastValue {
+    /// The value the upstream refused, which the repair replaced.
+    Refused(VerdictValue),
+    /// The repair removed the field.
+    Removed,
 }
 
 /// The admitted L0 repair for one attempt: EVERY closed-table row the attempt
@@ -97,10 +105,9 @@ pub(in crate::router) struct FieldRepairPlan<'a> {
     /// The carried-member removals applied and not yet settled, in the order
     /// they were made; see [`member`].
     members: Vec<member::MemberStep<'a>>,
-    /// The fields whose steps already committed on this target. A committed
-    /// field is never repaired again in the request, so this outlives the
-    /// pending list it drains from.
-    committed: Vec<FieldIdentity>,
+    /// What each repair or undo on this target found, oldest first. Outlives the
+    /// pending lists, which a commit drains.
+    history: Vec<(FieldIdentity, PastValue)>,
     /// Whether any repair was applied on this target. Once one was, the
     /// request that reaches the upstream is not the unrepaired one, so its
     /// success can never prove the carried fields accepted.
@@ -242,7 +249,7 @@ impl<'a> FieldRepairPlan<'a> {
             candidates,
             pending: Vec::new(),
             members: Vec::new(),
-            committed: Vec::new(),
+            history: Vec::new(),
             applied: false,
             local: false,
             wire,
@@ -394,11 +401,11 @@ impl<'a> FieldRepairPlan<'a> {
     /// thinking shape the refused attempt's egress body sent, which decides
     /// with `rejection` whether a ranked repair may be learned.
     ///
-    /// A row whose field this target already committed is refused; one still
-    /// pending is refused unless [`rerepairs_same_field`] holds for the row,
-    /// in which case the new step is added beside the pending one on that
-    /// field, as a DIFFERENT field's is. A ranked row the admission did not
-    /// carry (its level was written after admission) is admitted here.
+    /// A field an earlier step repaired is repaired again only with a value
+    /// this target was not sent yet, and a removed one never is. A refusal
+    /// that echoes another limit than the request sent answers some other
+    /// body, so it repairs nothing. A row the admission did not carry (its
+    /// value was written after admission) is admitted here.
     ///
     /// `Some(status)` -- repaired: the named row's field is changed, the
     /// estimate describes the new payload, one repair was charged, a step was
@@ -414,15 +421,12 @@ impl<'a> FieldRepairPlan<'a> {
         budget: &mut RepairBudget,
         rejection: &Error,
     ) -> Option<u16> {
-        if self.repaired_field(named.row) {
-            return None;
-        }
         // WHICH row: the one the upstream named. Refusing here is
         // pre-mutation, so an unnamed rejection leaves the request and every
         // guard exactly as the caller handed them over.
         let idx = self.candidate_for(named.row, attempt_req)?;
         let row = self.candidates[idx].row;
-        let edit = FieldEdit::for_rejection(row.transform, &named, self.sent_levels(&row))?;
+        let edit = self.next_edit(&named, attempt_req)?;
         let repair = Repair {
             edit,
             kind: named.kind,
@@ -437,6 +441,40 @@ impl<'a> FieldRepairPlan<'a> {
         self.apply_candidate(idx, repair, attempt_req, meta, budget, rejection)
     }
 
+    /// The edit `named` asks of `req`: the one its row's transform makes, when
+    /// the refusal is of the limit `req` sends and the edit sends this target
+    /// something new.
+    fn next_edit(&self, named: &NamedRejection, req: &ChatRequest) -> Option<FieldEdit> {
+        let is_of_another_body = named
+            .echoed_limit
+            .is_some_and(|echoed| super::emitted_max_tokens(req) != Some(echoed));
+        if is_of_another_body {
+            return None;
+        }
+        FieldEdit::for_rejection(named.row.transform, named, self.sent_levels(named.row))
+            .filter(|edit| self.is_unsent(named.row, *edit))
+    }
+
+    /// Whether `named` names a value `req` can send this target in place of
+    /// the refused one. False for a refused field, whose repair only removes
+    /// it.
+    pub(in crate::router) fn names_a_new_value(
+        &self,
+        named: &NamedRejection,
+        req: &ChatRequest,
+    ) -> bool {
+        self.next_edit(named, req)
+            .filter(|edit| edit.verdict_value().is_some())
+            .is_some_and(|edit| edit.apply_to(named.row.surface, &mut req.clone()))
+    }
+
+    /// Record `value`, sent for `row`'s field, refused, and replaced by undoing
+    /// the edit that wrote it rather than by a repair.
+    pub(in crate::router) fn note_undone(&mut self, row: &FieldRepairRow, value: VerdictValue) {
+        self.history
+            .push((FieldIdentity::of_row(row), PastValue::Refused(value)));
+    }
+
     /// The effort level `rejection` states the model does not support. `None`
     /// for a non-settling plan, which can learn nothing from it.
     fn stated_level(&self, rejection: &Error) -> Option<EffortRank> {
@@ -445,11 +483,11 @@ impl<'a> FieldRepairPlan<'a> {
         level_the_model_refuses(provider_kind, status, rejection.parsed_body())
     }
 
-    /// The candidate whose SURFACE `row` names. A ranked row with none, or one
-    /// whose field the operator set, so that the client's own value may have
-    /// surfaced since admission, is admitted now, claimed only when a step
-    /// repairs it; a settling plan that cannot key it admits nothing, so no
-    /// step settles without a key.
+    /// The candidate whose SURFACE `row` names. A ranked row with none, one on
+    /// a field an earlier step rewrote, or one whose field the operator set, so
+    /// that the client's own value may have surfaced since admission, is
+    /// admitted now, claimed only when a step repairs it; a settling plan that
+    /// cannot key it admits nothing, so no step settles without a key.
     fn candidate_for(&mut self, row: &FieldRepairRow, req: &ChatRequest) -> Option<usize> {
         if let Some(idx) = self
             .candidates
@@ -458,7 +496,13 @@ impl<'a> FieldRepairPlan<'a> {
         {
             return Some(idx);
         }
-        if !super::effort::is_ranked(row) && !row.surface.is_operator_set(req) {
+        let written_since_admission = super::effort::is_ranked(row)
+            || row.surface.is_operator_set(req)
+            || self
+                .past_values(&FieldIdentity::of_row(row))
+                .next()
+                .is_some();
+        if !written_since_admission {
             return None;
         }
         let candidate = match self.reclaim.as_ref() {
@@ -472,28 +516,35 @@ impl<'a> FieldRepairPlan<'a> {
         Some(self.candidates.len() - 1)
     }
 
-    /// The rank bitmask of the effort levels the pending steps on `row`'s
-    /// field sent: each such step's row names the level it found refused.
-    fn sent_levels(&self, row: &FieldRepairRow) -> u8 {
-        let identity = FieldIdentity::of_row(row);
-        super::effort::sent_levels(
-            self.pending
-                .iter()
-                .filter(|step| FieldIdentity::of_row(&step.row) == identity)
-                .map(|step| &step.row),
-        )
+    /// What the earlier repairs of the field `identity` found, oldest first.
+    fn past_values(&self, identity: &FieldIdentity) -> impl Iterator<Item = PastValue> {
+        self.history
+            .iter()
+            .filter(move |(field, _)| field == identity)
+            .map(|(_, past)| *past)
     }
 
-    /// Whether this target already repaired the field `row` names: in a
-    /// committed step, always; in a pending step, unless the row re-repairs.
-    fn repaired_field(&self, row: &FieldRepairRow) -> bool {
-        let identity = FieldIdentity::of_row(row);
-        self.committed.contains(&identity)
-            || (!rerepairs_same_field(row)
-                && self
-                    .pending
-                    .iter()
-                    .any(|step| FieldIdentity::of_row(&step.row) == identity))
+    /// The rank bitmask of the effort levels this target refused on `row`'s
+    /// field; `0` for any other field.
+    fn sent_levels(&self, row: &FieldRepairRow) -> u8 {
+        self.past_values(&FieldIdentity::of_row(row))
+            .filter_map(|past| match past {
+                PastValue::Refused(VerdictValue::Shape(level)) => EffortRank::of_token(level),
+                PastValue::Refused(VerdictValue::Ceiling(_)) | PastValue::Removed => None,
+            })
+            .fold(0, |mask, level| mask | level.bit())
+    }
+
+    /// Whether `edit` would send this target something new for `row`'s field:
+    /// the first repair of the field, or a value no earlier repair found
+    /// refused. A removed field stays removed.
+    fn is_unsent(&self, row: &FieldRepairRow, edit: FieldEdit) -> bool {
+        self.past_values(&FieldIdentity::of_row(row)).all(|past| {
+            match (past, edit.verdict_value()) {
+                (PastValue::Refused(refused), Some(next)) => refused != next,
+                (PastValue::Refused(_), None) | (PastValue::Removed, _) => false,
+            }
+        })
     }
 
     /// The EFFECT half of [`Self::apply_named`], for the candidate at `idx`: the
@@ -531,8 +582,13 @@ impl<'a> FieldRepairPlan<'a> {
         // Claimed before the mutation: a field whose claim a sibling request
         // now holds is not repaired here, and the rejection stays terminal,
         // unless it is a ranked replacement level, repaired without a claim.
-        let claim = self.claim(idx)?;
+        let claim = self.claim(idx, repair)?;
         let edit = repair.edit;
+        let past = if edit == FieldEdit::Drop {
+            Some(PastValue::Removed)
+        } else {
+            row.sent_value(attempt_req).map(PastValue::Refused)
+        };
         let fill_clamped =
             matches!(edit, FieldEdit::Ceiling(_)) && surface.clamp_writes_fill(attempt_req);
         let loses_choice = edit == FieldEdit::Drop && surface.drop_loses_choice(attempt_req);
@@ -551,6 +607,7 @@ impl<'a> FieldRepairPlan<'a> {
             idx,
             repair,
             claim,
+            past,
             fill_clamped,
             loses_choice,
         };
@@ -563,27 +620,20 @@ impl<'a> FieldRepairPlan<'a> {
     /// rejection status, and return one entry per step.
     ///
     /// Each step's commit speaks for its own row alone: the rejection named
-    /// that row, and the retry that succeeded is evidence about it. A step
-    /// that re-repairs its field commits the value the field's LAST pending
-    /// step wrote, the one the proof saw accepted, not its own. A step
+    /// that row, and the retry that succeeded is evidence about it. The value
+    /// is the one the field's LAST pending step wrote, the one the proof saw
+    /// accepted. A step
     /// whose repair teaches nothing (a refused value repaired by a drop)
     /// releases its guard and persists nothing, and a non-settling plan holds
     /// no guard, so neither yields a verdict row.
     ///
-    /// The pending list is empty afterwards, and each committed field is
-    /// remembered so the rest of the target never repairs it again.
+    /// The pending list is empty afterwards; what each repair found stays on
+    /// record for the rest of the target.
     pub(in crate::router) fn commit_pending(
         &mut self,
         request_features: &[String],
         now: Instant,
     ) -> Vec<SettledStep> {
-        self.committed.extend(
-            self.pending
-                .iter()
-                .map(|step| FieldIdentity::of_row(&step.row)),
-        );
-        self.committed
-            .extend(self.members.iter().map(member::MemberStep::identity));
         if let Some(exits) = self.exits {
             exits.add_committed(self.pending.len() + self.members.len());
         }
@@ -605,17 +655,15 @@ impl<'a> FieldRepairPlan<'a> {
     }
 
     /// The value `step` commits once proven: the one the latest pending step
-    /// on its field wrote when its row re-repairs the field, else its own.
+    /// on its field wrote, or `None` when `step`'s row cannot learn it.
     fn proven_value(&self, step: &RepairStep<'_>) -> Option<VerdictValue> {
-        if !rerepairs_same_field(&step.row) {
-            return step.written_value();
-        }
         let identity = FieldIdentity::of_row(&step.row);
         self.pending
             .iter()
             .rev()
             .find(|later| FieldIdentity::of_row(&later.row) == identity)
-            .map_or_else(|| step.written_value(), RepairStep::written_value)
+            .and_then(RepairStep::written_value)
+            .filter(|value| step.row.can_learn(*value))
     }
 
     /// Phase two after the UNREPAIRED attempt succeeded: every carried field is

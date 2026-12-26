@@ -51,6 +51,7 @@ impl Proposer for FieldRowProposer {
             kind: named.kind,
             tier: named.tier,
             value: named.value,
+            echoed_limit: named.echoed_limit,
         })
     }
 }

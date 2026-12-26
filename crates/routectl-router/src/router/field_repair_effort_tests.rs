@@ -845,6 +845,7 @@ fn ranked_named(level: &str, value: Option<RejectionValue>) -> NamedRejection {
             RejectionKind::UnsupportedField
         },
         value,
+        echoed_limit: None,
     }
 }
 
