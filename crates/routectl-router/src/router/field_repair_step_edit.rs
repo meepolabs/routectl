@@ -25,15 +25,15 @@ pub(in crate::router::field_repair) enum FieldEdit {
     Drop,
     Rewrite(&'static str),
     Ceiling(u32),
-    /// A token limit raised to the lowest one the upstream accepts. Serves the
-    /// request at hand and teaches nothing.
+    /// A token limit or thinking budget raised to the lowest one the upstream
+    /// accepts. Serves the request at hand and teaches nothing.
     Raise(u32),
 }
 
 impl FieldEdit {
     /// The edit `transform` makes for `named`, or `None` when it makes none:
     /// a rewrite whose rejection named no shape, a ceiling whose rejection
-    /// named no ceiling, and a ranked rewrite whose rejection listed no level
+    /// named no limit, a raise whose rejection named no minimum, and a ranked rewrite whose rejection listed no level
     /// to replace the refused one with (a refused field included). `sent` is
     /// the rank bitmask of the effort levels the request already sent, none
     /// of which a ranked rewrite picks again.
@@ -50,13 +50,23 @@ impl FieldEdit {
             (FieldTransform::Ceiling, Some(RejectionValue::Ceiling(ceiling))) => {
                 Some(Self::Ceiling(ceiling))
             }
-            (FieldTransform::Ceiling, Some(RejectionValue::Minimum(minimum))) => {
-                Some(Self::Raise(minimum))
-            }
+            (
+                FieldTransform::Ceiling | FieldTransform::Raise,
+                Some(RejectionValue::Minimum(minimum)),
+            ) => Some(Self::Raise(minimum)),
             (FieldTransform::RankedRewrite { .. }, Some(RejectionValue::Levels(listed))) => {
                 effort::ranked_edit_value(named.row, listed, sent).map(Self::Rewrite)
             }
             (
+                FieldTransform::Raise,
+                Some(
+                    RejectionValue::Shape(_)
+                    | RejectionValue::Ceiling(_)
+                    | RejectionValue::Levels(_),
+                )
+                | None,
+            )
+            | (
                 FieldTransform::Rewrite { .. },
                 Some(
                     RejectionValue::Ceiling(_)

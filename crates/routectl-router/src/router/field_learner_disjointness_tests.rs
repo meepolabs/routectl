@@ -144,6 +144,55 @@ fn no_closed_table_row_resolves_a_generic_capability_in_any_repair_kind() {
     }
 }
 
+/// The refusals that raise a value for one request name their row on the lanes
+/// that read them and no generic capability on any, so nothing else learns
+/// from them either.
+#[test]
+fn a_refusal_naming_a_minimum_resolves_no_generic_capability() {
+    use routectl_core::wire_check::EgressKind;
+
+    let message = "thinking.enabled.budget_tokens: Input should be greater than or equal to 1024";
+    let messages = json!({"type": "error",
+        "error": {"type": "invalid_request_error", "message": message}});
+    let bedrock = json!({ "message": message });
+    let rows = [
+        (
+            ANTHROPIC_API_KIND,
+            EgressKind::AnthropicApi,
+            &messages,
+            true,
+        ),
+        (BEDROCK_KIND, EgressKind::BedrockInvoke, &bedrock, true),
+        (BEDROCK_KIND, EgressKind::BedrockConverse, &bedrock, true),
+        (
+            ANTHROPIC_API_KIND,
+            EgressKind::AnthropicApiMantle,
+            &messages,
+            false,
+        ),
+    ];
+    for (kind, egress, body, is_named) in rows {
+        let err = Error::upstream("disjoint-mock", 400, body.to_string());
+        let classified = classify(&err, Some(kind));
+
+        let named = rejected_field(
+            crate::router::FieldRepairTable::default(),
+            &classified.class,
+            &err,
+            kind,
+            Some(egress),
+            SentEffort::Unknown,
+        );
+
+        assert_eq!(named.is_some(), is_named, "{egress:?}");
+        assert_eq!(
+            resolve_requested_capability(kind, &err, &classified),
+            None,
+            "{egress:?}"
+        );
+    }
+}
+
 /// What the field-row and carried-member proposers each make of `err` on an
 /// anthropic-api target, given the attempt's settlement.
 struct Proposed {

@@ -507,4 +507,6 @@ mod thinking_haiku {
     async fn a_refused_adaptive_turn_on_mantle_anthropic_heals_once_for_chat_and_responses() {
         heals_for_every_client(Lane::Mantle).await;
     }
+
+    include!("preflight_daemon_low_budget_tests.rs");
 }

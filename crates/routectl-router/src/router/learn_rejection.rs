@@ -213,6 +213,7 @@ impl AttemptLearning<'_> {
             rejection.target.egress_kind,
             RejectionSite::sent_effort_of(rejection.site.as_ref()),
         )
+        .filter(|named| RejectionSite::admits(rejection.site.as_ref(), named))
     }
 
     /// Run [`arbitrate`] over the proposers and turn its verdict into the

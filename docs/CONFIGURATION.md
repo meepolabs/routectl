@@ -3126,6 +3126,21 @@ Bedrock Mantle lanes and the `openai-responses` codex OAuth lane raise
 nothing. A raised availability probe is still treated as a
 [probe](#retry-and-fallback-defaults).
 
+A Messages client's `thinking.budget_tokens` below the provider's minimum is
+raised the same way on `anthropic-messages`, `bedrock-invoke` and
+`bedrock-converse` providers. The budget is sent as the client set it; when
+the refusal names the minimum in the one form
+[PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#bedrock-any-region) describes, the
+request is sent again at that minimum. The minimum must be below the output
+limit that is sent and at most `4096`, and no output limit is raised to make
+room, so a request with `max_tokens` 500 and a budget of 200 is not repaired:
+its refusal is handled like any other, by a fallback target or else as the
+provider's error to the client. A token count is repaired like a request. The
+raise is recorded as a lossy repair and nothing is learned from it, so a
+client that always sends such a budget pays one extra call each time. A
+fallback target gets the client's own budget. Bedrock Mantle lanes raise
+nothing.
+
 `routectl doctor`'s **Model knobs** section names, for every configured
 model, the ceiling it sends and whether that is `model-config` (its
 `max_output_tokens`) or `learned` (a learned ceiling that lowers what would

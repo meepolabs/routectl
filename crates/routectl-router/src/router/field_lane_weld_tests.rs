@@ -229,6 +229,7 @@ fn repair_applied(
     let applied = match row.transform {
         FieldTransform::Drop => after.is_none(),
         FieldTransform::Ceiling => lowers_limit(before.as_ref(), after.as_ref()),
+        FieldTransform::Raise => lowers_limit(after.as_ref(), before.as_ref()),
         FieldTransform::Rewrite { .. } | FieldTransform::RankedRewrite { .. } => {
             after.is_some() && after != before
         }

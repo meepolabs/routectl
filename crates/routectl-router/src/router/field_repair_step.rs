@@ -59,7 +59,7 @@ use super::super::rejection_parser::{
 };
 use super::super::repair_budget::RepairBudget;
 use super::super::{CapabilityClearedEvent, CapabilityLearnEvent, DispatchMeta};
-use super::{FieldRepairHandle, FieldRepairRow, RepairRecord};
+use super::{FieldRepairHandle, FieldRepairRow, FieldTransform, RepairRecord};
 
 /// What an earlier repair on this target found at a field.
 ///
@@ -460,13 +460,30 @@ impl<'a> FieldRepairPlan<'a> {
 
     /// The edit `named` asks of `req`: the one its row's transform makes, when
     /// the refusal is of the limit `req` sends and the edit sends this target
-    /// something new.
+    /// something new. An output limit is not lowered onto a thinking budget
+    /// this target already refused as too low: no pair would satisfy both.
     fn next_edit(&self, named: &NamedRejection, req: &ChatRequest) -> Option<FieldEdit> {
         if answers_another_body(named.echoed_limit, req) {
             return None;
         }
         FieldEdit::for_rejection(named.row.transform, named, self.sent_levels(named.row))
             .filter(|edit| self.is_unsent(named.row, *edit))
+            .filter(|edit| !self.crosses_a_raised_budget(*edit, req))
+    }
+
+    /// Whether `edit` lowers the output limit of `req` to or below a thinking
+    /// budget an earlier repair on this target raised. A budget no repair
+    /// raised is the upstream's to judge.
+    fn crosses_a_raised_budget(&self, edit: FieldEdit, req: &ChatRequest) -> bool {
+        let FieldEdit::Ceiling(limit) = edit else {
+            return false;
+        };
+        let was_raised = super::RAISED_FIELDS.iter().any(|row| {
+            self.past_values(&FieldIdentity::of_row(row))
+                .next()
+                .is_some()
+        });
+        was_raised && super::sent_thinking_budget(req).is_some_and(|budget| budget >= limit)
     }
 
     /// Whether `named` names a value `req` can send this target in place of
@@ -501,7 +518,8 @@ impl<'a> FieldRepairPlan<'a> {
     /// a field an earlier step rewrote, or one whose field the operator set, so
     /// that the client's own value may have surfaced since admission, is
     /// admitted now, claimed only when a step repairs it; a settling plan that
-    /// cannot key it admits nothing, so no step settles without a key.
+    /// cannot key it admits nothing, so no step settles without a key. A row
+    /// that is only raised holds no verdict, so it is admitted without one.
     fn candidate_for(&mut self, row: &FieldRepairRow, req: &ChatRequest) -> Option<usize> {
         if let Some(idx) = self
             .candidates
@@ -509,6 +527,10 @@ impl<'a> FieldRepairPlan<'a> {
             .position(|candidate| candidate.row.surface == row.surface)
         {
             return Some(idx);
+        }
+        if row.transform == FieldTransform::Raise {
+            self.candidates.push(FieldRepairCandidate::unsettled(*row));
+            return Some(self.candidates.len() - 1);
         }
         let written_since_admission = super::effort::is_ranked(row)
             || row.surface.is_operator_set(req)

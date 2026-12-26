@@ -592,10 +592,18 @@ Surfaces: [openai-compat](#openai-compat-surface) -
     [CONFIGURATION.md](CONFIGURATION.md#removed-model-keys)); a forcing
     `tool_choice` and a learned thinking repair are the only edits, and
     each is declared.
-    A native `budget_tokens` below Anthropic's 1024 minimum is NOT raised:
-    the upstream judges it, where a budget routectl translates from
-    canonical reasoning is still floored
+    A native `budget_tokens` below Anthropic's 1024 minimum is sent as it
+    is, where a budget routectl translates from canonical reasoning is
+    floored before sending
     (`a_sub_floor_budget_is_forwarded_on_sent_and_floored_on_translation`).
+    Only once the upstream refuses it and names the minimum is it raised,
+    for that request alone
+    (`a_budget_below_the_minimum_is_raised_on_every_request_and_learned_on_none`),
+    and never to or above the output limit sent beside it
+    (`a_budget_is_raised_only_below_the_limit_sent_and_never_past_the_bound`).
+    The refusal says `thinking.enabled.budget_tokens`, the type tag standing
+    in for a key the body does not have; its text is grounded on public user
+    reports, not on a capture. So such a client pays one extra call each time.
     An unknown type cannot cross dialects: openai-compat,
     openai-responses and gemini build their reasoning from the default and
     count one `thinking_type_unrepresentable` translation drop per request

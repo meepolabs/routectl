@@ -81,9 +81,9 @@ pub(super) const FIELD_ACTION_LOSSY_DROP_REPAIR: &str = "field_lossy_drop_repair
 pub(super) const FIELD_ACTION_REWRITE_REPAIR: &str = "field_rewrite_repair";
 
 /// Action token for the field-repair WARN when the repair served a value above
-/// the refused one, a higher effort level or a token limit raised to the
-/// minimum the rejection named, so the served request may cost more than the
-/// one the client sent. Closed set.
+/// the refused one, a higher effort level or a token limit or thinking budget
+/// raised to the minimum the rejection named, so the served request may cost
+/// more than the one the client sent. Closed set.
 pub(super) const FIELD_ACTION_REWRITE_HIGHER_REPAIR: &str = "field_rewrite_higher_repair";
 
 /// Action token for the field-repair WARN when the repair lowered a token
@@ -98,8 +98,8 @@ pub(super) const FIELD_ACTION_CEILING_FILL_REPAIR: &str = "field_ceiling_fill_re
 /// Whether a repair recorded under `action` served the attempt on a request
 /// carrying something other than what the client sent: a drop of a field
 /// whose VALUE was refused or that held a choice of the client's, a rewrite to
-/// the accepted value or to a higher effort level, or a lowered or raised
-/// client token limit. Any other drop of a field the lane does not take, or a
+/// the accepted value or to a higher effort level, a lowered or raised client
+/// token limit, or a raised thinking budget. Any other drop of a field the lane does not take, or a
 /// lowered fill routectl itself supplied, changes nothing the client asked
 /// for. The lossy counter and the wire finding's repair outcome both read this.
 pub(super) fn repair_action_is_lossy(action: &str) -> bool {
@@ -199,6 +199,11 @@ pub(super) enum FieldSurface {
     /// back. An operator's `payload_extras` value is never the client's
     /// choice, so it is neither present nor dropped here.
     ParallelToolCalls,
+    /// The `budget_tokens` of a forwarded `enabled` thinking object, PRESENT
+    /// when it is a whole number. A budget translated from canonical reasoning
+    /// is already at the known minimum and is not read here. Only ever raised
+    /// (see [`Self::raise_to`]).
+    ThinkingBudget,
     /// Test-only: reports itself PRESENT and removes NOTHING.
     ///
     /// The real surface's presence check and drop read the same two carriers, so
@@ -330,6 +335,7 @@ impl FieldSurface {
             Self::ParallelToolCalls => {
                 routectl_providers::openai_compat::chat_carries_client_choice(req)
             }
+            Self::ThinkingBudget => sent_thinking_budget(req).is_some(),
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => true,
             #[cfg(test)]
@@ -446,8 +452,12 @@ impl FieldSurface {
             Self::AnthropicThinkingType(_) => emitted_thinking_type(req)
                 .map(|emitted| format!("{THINKING_TYPE_VALUE_PREFIX}{emitted}")),
             // No probe payload: no token count validates a sampling parameter,
-            // an output token limit or a tool-call choice.
-            Self::SamplingParam(_) | Self::MaxTokens | Self::ParallelToolCalls => None,
+            // an output token limit or a tool-call choice, and no verdict on a
+            // thinking budget exists to re-check.
+            Self::SamplingParam(_)
+            | Self::MaxTokens
+            | Self::ParallelToolCalls
+            | Self::ThinkingBudget => None,
             Self::Effort(_) => effort::emitted_effort(req).map(Cow::into_owned),
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => None,
@@ -510,7 +520,10 @@ impl FieldSurface {
                 }
             }
             Self::AnthropicThinkingType(_) => write_thinking_type(req, value),
-            Self::SamplingParam(_) | Self::MaxTokens | Self::ParallelToolCalls => {}
+            Self::SamplingParam(_)
+            | Self::MaxTokens
+            | Self::ParallelToolCalls
+            | Self::ThinkingBudget => {}
             Self::Effort(refused) => effort::write_effort(req, refused, value),
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => {}
@@ -592,7 +605,7 @@ impl FieldSurface {
             }
             Self::AnthropicThinkingType(_) => false,
             Self::SamplingParam(param) => param.take(req),
-            Self::MaxTokens | Self::Effort(_) => false,
+            Self::MaxTokens | Self::Effort(_) | Self::ThinkingBudget => false,
             Self::ParallelToolCalls => routectl_providers::openai_compat::take_client_choice(req),
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => false,
@@ -691,27 +704,12 @@ impl FieldSurface {
         }
     }
 
-    /// Raise the client's token limit on `req` to `minimum`, returning whether
-    /// it changed. Only a minimum above the limit sent is applied, and never
-    /// one above the model's configured output limit, or
-    /// [`DEFAULT_MAX_OUTPUT_TOKENS`](routectl_providers::anthropic_api::DEFAULT_MAX_OUTPUT_TOKENS)
-    /// with none. A repair lowers the configured slot only for a client that
-    /// sent no limit, whose request this never raises, so the slot read here
-    /// is the configured one.
-    pub(super) const fn raise_to(&self, req: &mut ChatRequest, minimum: u32) -> bool {
-        let configured = req.routectl_internal.max_output_tokens;
-        let highest = if configured > 0 {
-            configured
-        } else {
-            routectl_providers::anthropic_api::DEFAULT_MAX_OUTPUT_TOKENS
-        };
-        match req.max_tokens {
-            Some(sent)
-                if matches!(self, Self::MaxTokens) && sent < minimum && minimum <= highest =>
-            {
-                req.max_tokens = Some(minimum);
-                true
-            }
+    /// Raise this surface's value on `req` to `minimum`, returning whether it
+    /// changed; `false` for a surface that is never raised.
+    pub(super) fn raise_to(&self, req: &mut ChatRequest, minimum: u32) -> bool {
+        match self {
+            Self::MaxTokens => raise_client_limit(req, minimum),
+            Self::ThinkingBudget => raise_thinking_budget(req, minimum),
             _ => false,
         }
     }
@@ -722,6 +720,77 @@ impl FieldSurface {
     pub(super) const fn clamp_writes_fill(&self, req: &ChatRequest) -> bool {
         matches!(self, Self::MaxTokens) && req.max_tokens.is_none()
     }
+}
+
+/// Raise the client's token limit on `req` to `minimum`, returning whether it
+/// changed. Only a minimum above the limit sent is applied, and never one above
+/// the model's configured output limit, or
+/// [`DEFAULT_MAX_OUTPUT_TOKENS`](routectl_providers::anthropic_api::DEFAULT_MAX_OUTPUT_TOKENS)
+/// with none. A repair lowers the configured slot only for a client that sent
+/// no limit, whose request this never raises, so the slot read here is the
+/// configured one.
+const fn raise_client_limit(req: &mut ChatRequest, minimum: u32) -> bool {
+    let configured = req.routectl_internal.max_output_tokens;
+    let highest = if configured > 0 {
+        configured
+    } else {
+        routectl_providers::anthropic_api::DEFAULT_MAX_OUTPUT_TOKENS
+    };
+    match req.max_tokens {
+        Some(sent) if sent < minimum && minimum <= highest => {
+            req.max_tokens = Some(minimum);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The highest thinking budget a refusal may raise a request to. Thinking is
+/// billed as output and the number comes from upstream text, so the output
+/// limit alone, 64,000 by default, is too loose a bound. The one minimum
+/// reported is 1,024; this leaves room for a model with a higher one.
+const MAX_RAISED_THINKING_BUDGET: u32 = 4096;
+
+const BUDGET_TOKENS_KEY: &str = "budget_tokens";
+
+/// The budget a forwarded `enabled` thinking object carries; `None` for any
+/// other thinking and for a budget that is not a whole number in `u32`.
+pub(super) fn sent_thinking_budget(req: &ChatRequest) -> Option<u32> {
+    let routectl_core::AnthropicThinking::Sent(thinking) =
+        &req.routectl_internal.anthropic_thinking
+    else {
+        return None;
+    };
+    if thinking.thinking_type() != Some(ENABLED_THINKING_TYPE) {
+        return None;
+    }
+    let budget = thinking.as_object().get(BUDGET_TOKENS_KEY)?.as_u64()?;
+    u32::try_from(budget).ok()
+}
+
+/// Raise the forwarded thinking budget on `req` to `minimum`, returning whether
+/// it changed. Only a minimum above the budget sent, below the output limit
+/// that goes out beside it and at most [`MAX_RAISED_THINKING_BUDGET`] is
+/// applied: a budget at or above the output limit is refused in its own right,
+/// and no limit is raised to make room for one.
+fn raise_thinking_budget(req: &mut ChatRequest, minimum: u32) -> bool {
+    let is_too_low = sent_thinking_budget(req).is_some_and(|sent| sent < minimum);
+    let has_room = wire_max_tokens(req).is_some_and(|limit| minimum < limit);
+    if !is_too_low || !has_room || minimum > MAX_RAISED_THINKING_BUDGET {
+        return false;
+    }
+    let routectl_core::AnthropicThinking::Sent(thinking) =
+        &req.routectl_internal.anthropic_thinking
+    else {
+        return false;
+    };
+    let mut raised = thinking.as_object().clone();
+    raised.insert(BUDGET_TOKENS_KEY.to_string(), minimum.into());
+    let Some(raised) = routectl_core::ThinkingObject::from_client(raised.into()) else {
+        return false;
+    };
+    req.routectl_internal.anthropic_thinking = routectl_core::AnthropicThinking::Sent(raised);
+    true
 }
 
 /// The lowest token ceiling a lane learns or applies before sending. A
@@ -829,10 +898,11 @@ pub(super) const fn emitted_max_tokens(req: &ChatRequest) -> Option<u32> {
 }
 
 /// The output limit the body built from `req` carries, for comparing with one a
-/// refusal repeats: [`emitted_max_tokens`], and also the limit Bedrock Converse
-/// sends beside the legacy `enabled` thinking of a client that set none. That
-/// fill is no value a repair changes, so only the comparison reads it. A model
-/// whose id names another vendor gets no thinking there, so no fill.
+/// refusal repeats or with a thinking budget: [`emitted_max_tokens`], and also
+/// the limit Bedrock Converse sends beside the legacy `enabled` thinking of a
+/// client that set none. That fill is no value a repair changes, so only the
+/// comparisons read it. A model whose id names another vendor gets no thinking
+/// there, so no fill.
 fn wire_max_tokens(req: &ChatRequest) -> Option<u32> {
     use routectl_core::wire_check::EgressKind;
     use routectl_providers::anthropic_family::{AnthropicFamily, anthropic_family};
@@ -941,7 +1011,7 @@ fn write_thinking_type(req: &mut ChatRequest, value: &str) {
         let Some(budget) = routectl_providers::anthropic_api::legacy_thinking_budget(req) else {
             return;
         };
-        thinking["budget_tokens"] = budget.into();
+        thinking[BUDGET_TOKENS_KEY] = budget.into();
     }
     let Some(object) = routectl_core::ThinkingObject::from_client(thinking) else {
         return;
@@ -1121,6 +1191,9 @@ pub(super) enum FieldTransform {
     /// level set in order. The persisted value is the bare level, decoded
     /// against `rank`.
     RankedRewrite { rank: &'static [&'static str] },
+    /// Raise the value to the minimum the rejection names, for the attempt
+    /// alone. Holds no verdict.
+    Raise,
 }
 
 impl FieldTransform {
@@ -1128,7 +1201,7 @@ impl FieldTransform {
     /// decoded against, or `None` for a transform that carries no value.
     const fn value_slot(self) -> Option<ValueSlot> {
         match self {
-            Self::Drop => None,
+            Self::Drop | Self::Raise => None,
             Self::Rewrite { accepted } => Some(ValueSlot::Shape(accepted)),
             Self::RankedRewrite { rank } => Some(ValueSlot::Shape(rank)),
             Self::Ceiling => Some(ValueSlot::Ceiling),
@@ -1179,6 +1252,7 @@ impl FieldRepairRow {
         match (self.surface, self.transform) {
             (_, FieldTransform::Drop) => None,
             (_, FieldTransform::Ceiling) => emitted_max_tokens(req).map(VerdictValue::Ceiling),
+            (_, FieldTransform::Raise) => sent_thinking_budget(req).map(VerdictValue::Ceiling),
             (FieldSurface::Effort(level), _) => Some(VerdictValue::Shape(level)),
             (FieldSurface::AnthropicThinkingType(_), _) => Some(VerdictValue::Shape(self.path)),
             (
@@ -1218,9 +1292,9 @@ macro_rules! effort_row {
 ///
 /// Each path is one a real rejection envelope named, captured or quoted in a
 /// public report, and its surface is the request-side carrier that produces
-/// that wire field. A path outside this table resolves to no row, so it
-/// mutates nothing and repairs nothing -- the table is the whole of what an
-/// L0 repair can act on.
+/// that wire field. A path outside this table and [`RAISED_FIELDS`] resolves to
+/// no row, so it mutates nothing and repairs nothing -- the two are the whole
+/// of what an L0 repair can act on.
 ///
 /// `count_tokens_validates` is true only on a row a committed `count_tokens`
 /// capture shows refusing the field the way a completion does: the display
@@ -1313,6 +1387,19 @@ const FIELD_REPAIRS: &[FieldRepairRow] = &[
     effort_row!("xhigh"),
     effort_row!("max"),
 ];
+
+/// The rows a refusal raises for the request at hand and nothing remembers.
+///
+/// Held apart from [`FIELD_REPAIRS`] because every row there can hold a
+/// verdict: it orders chains, is planned before sending, claims a slot and is
+/// reported. A row here is reached only by a rejection naming its minimum.
+pub(super) const RAISED_FIELDS: &[FieldRepairRow] = &[FieldRepairRow {
+    path: "thinking.enabled.budget_tokens",
+    surface: FieldSurface::ThinkingBudget,
+    transform: FieldTransform::Raise,
+    class: TransformClass::Envelope,
+    count_tokens_validates: false,
+}];
 
 /// The qualified dotted path of the test-only prefix-impacting row. Outside
 /// the grounded table, so it can never collide with a real rejection's path.
@@ -2895,6 +2982,29 @@ mod table_tests {
         assert_eq!(row.transform, FieldTransform::Drop);
         assert_eq!(row.class, TransformClass::Envelope);
         assert!(!row.count_tokens_validates);
+    }
+
+    /// A raised field is no row of the table verdicts, pre-flight, routing keys
+    /// and the status pages read, so none of them can hold or name it.
+    #[test]
+    fn the_raised_fields_are_outside_every_view_of_the_closed_table() {
+        let [row] = RAISED_FIELDS else {
+            panic!("one raised field: {RAISED_FIELDS:?}");
+        };
+        let key = crate::field_capability::field_capability_key(row.path).expect("a key");
+
+        assert_eq!(row.path, "thinking.enabled.budget_tokens");
+        assert_eq!(row.surface, FieldSurface::ThinkingBudget);
+        assert_eq!(row.transform, FieldTransform::Raise);
+        assert!(!row.count_tokens_validates);
+        let table = FieldRepairTable::default();
+        assert!(table.row_for_path(row.path).is_none());
+        assert!(table.names_row(&key).is_none());
+        assert_eq!(value_slot_for_capability_key(table, &key), None);
+        assert_eq!(transform_class_of_capability_key(table, &key), None);
+        for value in [VerdictValue::Ceiling(8_000), VerdictValue::Ceiling(1024)] {
+            assert!(!row.can_learn(value));
+        }
     }
 
     #[test]

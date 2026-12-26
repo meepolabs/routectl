@@ -224,7 +224,7 @@ mod order {
     /// A value `row`'s repair writes, or none for a drop.
     fn repair_value(row: &FieldRepairRow) -> Option<VerdictValue> {
         match row.transform {
-            FieldTransform::Drop => None,
+            FieldTransform::Drop | FieldTransform::Raise => None,
             FieldTransform::Rewrite { accepted } => Some(VerdictValue::Shape(accepted[0])),
             FieldTransform::Ceiling => Some(VerdictValue::Ceiling(CEILING)),
             FieldTransform::RankedRewrite { rank } => rank

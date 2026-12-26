@@ -45,7 +45,8 @@ impl Proposer for FieldRowProposer {
             input.target.provider_kind.unwrap_or(""),
             input.target.egress_kind,
             RejectionSite::sent_effort_of(input.site.as_ref()),
-        )?;
+        )
+        .filter(|named| RejectionSite::admits(input.site.as_ref(), named))?;
         Some(Proposal::FieldRow {
             row: named.row,
             kind: named.kind,

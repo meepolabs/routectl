@@ -38,6 +38,7 @@ use super::class_observe::{DispatchSurface, upstream_facts};
 use super::field_preflight::{FieldPreflightPlan, PreflightedRow};
 use super::field_repair::{
     FieldRepairHandle, FieldRepairPlan, FieldRepairRow, FieldRepairTable, FieldSettlementMode,
+    FieldTransform,
 };
 use super::learn_proposers::{
     BetaProposer, CapabilityProposer, CarriedMemberProposer, FieldRowProposer, ReplayProposer,
@@ -163,6 +164,14 @@ impl RejectionSite {
     /// so no path-keyed proposal may act on it.
     fn names_absent_path(site: Option<&Self>) -> bool {
         site.and_then(|site| site.in_egress) == Some(false)
+    }
+
+    /// Whether `named` may be answered given what the body that went out is
+    /// known to carry. A thinking budget is raised only where that body carries
+    /// one; an unread body, or one whose shape does not say, is not enough.
+    pub(super) fn admits(site: Option<&Self>, named: &NamedRejection) -> bool {
+        named.row.transform != FieldTransform::Raise
+            || site.and_then(|site| site.in_egress) == Some(true)
     }
 
     /// Whether a declared edit that could not be undone still leaves the

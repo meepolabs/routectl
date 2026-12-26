@@ -258,6 +258,9 @@ pub(super) const fn field_wire_pointer(
             Some("/max_tokens")
         }
         (FieldSurface::MaxTokens, IngressDialect::Responses) => Some("/max_output_tokens"),
+        (FieldSurface::ThinkingBudget, IngressDialect::Anthropic) => {
+            Some("/thinking/budget_tokens")
+        }
         (FieldSurface::Effort(_), IngressDialect::Anthropic) => Some("/output_config/effort"),
         (FieldSurface::Effort(_), IngressDialect::Responses) => Some("/reasoning/effort"),
         _ => None,

@@ -43,7 +43,7 @@ use routectl_core::wire_check::{EgressKind, WirePath};
 use routectl_core::{ParsedErrorBody, is_safe_token, strip_converse_errors_prefix};
 use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
 
-use super::field_repair::{FieldRepairRow, FieldRepairTable, FieldTransform};
+use super::field_repair::{FieldRepairRow, FieldRepairTable, FieldTransform, RAISED_FIELDS};
 use super::learn_engine::{EffortRank, SentEffort};
 use crate::field_verdict_value::canonical_ceiling;
 
@@ -182,6 +182,12 @@ pub(super) const OUTPUT_LIMIT_NAMES: [&str; 3] = [
     "max_output_tokens",
 ];
 
+/// The refusal of a thinking budget below the model's minimum, in the one form
+/// public user reports quote for the Messages API and for Bedrock:
+/// `<path><reason>N`, N ending the message.
+const THINKING_BUDGET_PATH: &str = "thinking.enabled.budget_tokens";
+const THINKING_BUDGET_MINIMUM_REASON: &str = ": Input should be greater than or equal to ";
+
 /// The location-prefix reason that refuses the field itself; every other
 /// reason refuses the value.
 const LOCATION_UNSUPPORTED_FIELD_REASON: &str = "Extra inputs are not permitted";
@@ -202,7 +208,8 @@ pub(super) enum RejectionValue {
     Shape(&'static str),
     /// The highest token limit the upstream accepts for the field.
     Ceiling(u32),
-    /// The lowest token limit the upstream accepts for the field.
+    /// The lowest token limit or thinking budget the upstream accepts for the
+    /// field.
     Minimum(u32),
     /// The effort levels the upstream listed as accepted, as a rank bitmask
     /// (bit `i` for member `i` of the effort rank); never empty, and never
@@ -263,7 +270,8 @@ pub(super) fn parse_rejection(
         return ranked_rejection(table, &localized, sent);
     }
     let row = resolve(table, &localized.segments)
-        .filter(|row| row.surface.is_repaired_on(localized.kind))?;
+        .filter(|row| row.surface.is_repaired_on(localized.kind))
+        .or_else(|| raised_row(&localized))?;
     Some(NamedRejection {
         row,
         tier: localized.tier,
@@ -278,7 +286,7 @@ pub(super) fn parse_rejection(
 /// ceiling row.
 fn named_value(row: &FieldRepairRow, localized: &LocalizedPath<'_>) -> Option<RejectionValue> {
     match row.transform {
-        FieldTransform::Ceiling => localized.limit,
+        FieldTransform::Ceiling | FieldTransform::Raise => localized.limit,
         FieldTransform::Rewrite { .. } | FieldTransform::Drop => {
             named_accepted(row, &localized.replacements).map(RejectionValue::Shape)
         }
@@ -581,7 +589,8 @@ struct LocalizedPath<'a> {
     presupposes_presence: bool,
     /// The tokens the envelope's template names as replacements.
     replacements: Vec<&'a str>,
-    /// The token limit the envelope's template names as accepted.
+    /// The token limit or thinking budget the envelope's template names as
+    /// accepted.
     limit: Option<RejectionValue>,
     /// The refused value the envelope's template echoes. A template echoing a
     /// token limit it names no accepted one for contradicts itself.
@@ -644,10 +653,15 @@ fn localize<'a>(
     }
     let dialect = Dialect::of_kind(provider_kind)?;
     let attribution = match dialect {
-        Dialect::AnthropicApi => localize_message(anthropic_message(parsed)?),
+        Dialect::AnthropicApi => {
+            let message = anthropic_message(parsed)?;
+            thinking_budget_minimum(egress, message).or_else(|| localize_message(message))
+        }
         Dialect::Bedrock => {
             let message = strip_converse_errors_prefix(bedrock_message(parsed)?);
-            output_minimum(egress, message, None).or_else(|| localize_bedrock(message))
+            output_minimum(egress, message, None)
+                .or_else(|| thinking_budget_minimum(egress, message))
+                .or_else(|| localize_bedrock(message))
         }
         Dialect::OpenAi => refused_parallel_tool_calls(egress, parsed)
             .or_else(|| openai_output_minimum(egress, parsed))
@@ -932,6 +946,34 @@ fn location_prefix(message: &str) -> Option<Attribution<'_>> {
     })
 }
 
+/// `thinking.enabled.budget_tokens: Input should be greater than or equal to
+/// N`, the whole message with N a plain number, on the lanes reports show it
+/// on. It does not repeat the budget sent; whether that is below N is the
+/// repair's check.
+fn thinking_budget_minimum(
+    egress: Option<EgressKind>,
+    message: &str,
+) -> Option<Attribution<'static>> {
+    let is_read_on = matches!(
+        egress,
+        Some(EgressKind::AnthropicApi | EgressKind::BedrockInvoke | EgressKind::BedrockConverse)
+    );
+    let minimum = message
+        .strip_prefix(THINKING_BUDGET_PATH)?
+        .strip_prefix(THINKING_BUDGET_MINIMUM_REASON)
+        .and_then(canonical_ceiling)?;
+    is_read_on.then(|| Attribution {
+        path: THINKING_BUDGET_PATH,
+        tier: SignalTier::SelfIdentifying,
+        kind: RejectionKind::InvalidValue,
+        presupposes_presence: true,
+        replacements: Vec::new(),
+        limit: Some(RejectionValue::Minimum(minimum)),
+        echoed: None,
+        extra_member: false,
+    })
+}
+
 /// One of [`PARALLEL_TOOL_CALLS_REFUSALS`], verbatim, at `error.message` or,
 /// in a body with no error object, at the top-level `message`. Read on the
 /// direct Chat egress alone, and not when `error.param` names another field.
@@ -1009,6 +1051,17 @@ fn resolve(table: FieldRepairTable, segments: &[&str]) -> Option<&'static FieldR
         !matches!(row.transform, FieldTransform::RankedRewrite { .. })
             && row.path.split('.').eq(segments.iter().copied())
     })
+}
+
+/// The [`RAISED_FIELDS`] row `localized` names a minimum for. Any other
+/// refusal at its path names no row.
+fn raised_row(localized: &LocalizedPath<'_>) -> Option<&'static FieldRepairRow> {
+    let Some(RejectionValue::Minimum(_)) = localized.limit else {
+        return None;
+    };
+    RAISED_FIELDS
+        .iter()
+        .find(|row| row.path.split('.').eq(localized.segments.iter().copied()))
 }
 
 /// The canonical segments of `raw`: indices (`.0` or `[0]`) dropped, on
