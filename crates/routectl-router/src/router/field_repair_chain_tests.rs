@@ -29,6 +29,7 @@ mod repair_chain {
     include!("field_repair_retest_tests.rs");
     include!("field_repair_again_tests.rs");
     include!("field_repair_low_limit_tests.rs");
+    include!("field_repair_echoed_limit_tests.rs");
     include!("field_preflight_order_tests.rs");
 
     #[cfg(feature = "openai-responses")]

@@ -734,6 +734,44 @@ mod again {
         }
     }
 
+    /// The success of a request whose refused value was dropped says nothing
+    /// about the value the client sent: what was known of the row stays.
+    ///
+    /// Mutation check: clear the row in `release_unteaching` instead of only
+    /// letting its slot go -> red (the evidence is gone).
+    #[tokio::test]
+    async fn a_dropped_values_success_leaves_what_was_known_of_the_row() {
+        let seat = ChainSeat::new(Egress::Anthropic, |body, position| {
+            body.get("temperature").map(|_| {
+                anthropic_rejection(if position == 0 {
+                    "\"temperature\" is not supported on this lane"
+                } else {
+                    "temperature: Input should be 'low'"
+                })
+            })
+        });
+        let router = anthropic_router(&seat, ONE_ATTEMPT);
+        let mut req = limit_req(CLIENT);
+        req.temperature = Some(0.5);
+        let known = |router: &Router| -> Vec<(String, u32)> {
+            router
+                .learned_capability_snapshot()
+                .into_iter()
+                .map(|entry| (entry.feature_key, entry.observations))
+                .collect()
+        };
+        let (served, _) = send(&router, Surface::Whole, req.clone()).await;
+        let before = known(&router);
+        assert!(served && before.len() == 1, "premise: {before:?}");
+
+        let (served, meta) = send(&router, Surface::Whole, req).await;
+
+        assert!(served);
+        assert_eq!(succeeded(&meta), [("temperature", true, false)]);
+        assert!(meta.cleared_capabilities.is_empty());
+        assert_eq!(known(&router), before);
+    }
+
     /// An effort the operator set, refused and undone, was sent too: a
     /// refusal of the client's own level that lists it does not bring it back.
     ///

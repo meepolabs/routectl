@@ -221,11 +221,17 @@ const CONVERSE_MODEL: &str = "us.anthropic.zz-effort";
 /// The body the Bedrock Converse egress assembles for `req`.
 #[cfg(feature = "bedrock")]
 fn converse_body(req: &ChatRequest) -> Result<serde_json::Value> {
+    converse_body_for(CONVERSE_MODEL, req)
+}
+
+/// [`converse_body`] on the upstream `model`.
+#[cfg(feature = "bedrock")]
+fn converse_body_for(model: &str, req: &ChatRequest) -> Result<serde_json::Value> {
     use routectl_providers::bedrock::{BedrockApiShape, BedrockConfig, BedrockCreds, converse};
     let cfg = BedrockConfig {
         id: "chain-seat".into(),
         region: "us-east-1".into(),
-        model_id: CONVERSE_MODEL.into(),
+        model_id: model.into(),
         api_shape: BedrockApiShape::Converse,
         creds: BedrockCreds::BearerKey { key: "k".into() },
         user_agent: None,

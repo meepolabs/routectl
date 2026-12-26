@@ -117,8 +117,8 @@ impl<'a> FieldRepairPlan<'a> {
     /// Install the step for a candidate whose edit is already in
     /// `attempt_req`: charge the allowance, declare the edit, hand the step
     /// its guard, release every other candidate's guard, re-stamp the
-    /// estimate, record the step, and release each guard the value it wrote
-    /// left with nothing to learn. Returns the rejection's status.
+    /// estimate, record the step, and release each guard on its field that has
+    /// nothing left to teach. Returns the rejection's status.
     ///
     /// This is the one place that must not have a refusal branch. The field
     /// is already changed, so reporting "no repair" here would leave the
@@ -173,24 +173,29 @@ impl<'a> FieldRepairPlan<'a> {
             mintable,
             guard,
         });
-        if repair.edit != FieldEdit::Drop {
-            self.release_unlearnable(&FieldIdentity::of_row(&row), repair.edit.verdict_value());
-        }
+        self.release_unteaching(&FieldIdentity::of_row(&row));
         self.applied = true;
         reject_status
     }
 
-    /// Release the guard of every pending step on the field `identity` whose
-    /// row cannot learn `written`, the value the request now sends there, or
-    /// `None` when that is a raised limit no row learns: such a step commits
-    /// nothing, and its slot would keep a request beside this one from
-    /// learning. A later step that writes a value its row can learn claims the
-    /// slot again.
-    fn release_unlearnable(&mut self, identity: &FieldIdentity, written: Option<VerdictValue>) {
-        for step in &mut self.pending {
-            if FieldIdentity::of_row(&step.row) == *identity
-                && !written.is_some_and(|value| step.row.can_learn(value))
-            {
+    /// Release the guard of every pending step on the field `identity` that
+    /// would commit nothing if it were proven now, asked as
+    /// [`Self::commit_pending`] asks it: a refusal that may not be learned, a
+    /// refused value answered by a drop, or a value the request now sends that
+    /// the step's row cannot learn. Its slot would keep a request beside this
+    /// one from learning. A released step still settles its repair record and
+    /// clears nothing, and a later step that can teach claims the slot again.
+    fn release_unteaching(&mut self, identity: &FieldIdentity) {
+        let teaches: Vec<bool> = self
+            .pending
+            .iter()
+            .map(|step| {
+                FieldIdentity::of_row(&step.row) != *identity
+                    || step.repair_teaches(self.proven_value(step))
+            })
+            .collect();
+        for (step, teaches) in self.pending.iter_mut().zip(teaches) {
+            if !teaches {
                 drop(step.guard.take());
             }
         }

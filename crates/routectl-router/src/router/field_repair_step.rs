@@ -31,7 +31,7 @@
 //! its own refusal may be learned. A value its row cannot store
 //! ([`FieldRepairRow::can_learn`]) is not learned, and neither is any value it
 //! replaced, so a step's guard is released as soon as such a value is written
-//! ([`FieldRepairPlan::release_unlearnable`]).
+//! ([`FieldRepairPlan::release_unteaching`]).
 //!
 //! A level that pre-flight wrote is not a step here: when the upstream then
 //! refuses that level, the commit learns the written level's own row and
@@ -247,7 +247,7 @@ struct Repair {
 /// none.
 fn answers_another_body(echoed_limit: Option<EchoedLimit>, sent: &ChatRequest) -> bool {
     echoed_limit.is_some_and(|echoed| match echoed {
-        EchoedLimit::Sent(limit) => super::emitted_max_tokens(sent) != Some(limit),
+        EchoedLimit::Sent(limit) => super::wire_max_tokens(sent) != Some(limit),
         EchoedLimit::Unusable => true,
     })
 }

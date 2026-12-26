@@ -153,7 +153,7 @@ impl RepairStep<'_> {
     /// Whether this repair may commit a verdict once its retry succeeds or
     /// the upstream moves on to another field. A rewrite or a lowered limit
     /// needs the `value` it would teach.
-    fn repair_teaches(&self, value: Option<VerdictValue>) -> bool {
+    pub(super) fn repair_teaches(&self, value: Option<VerdictValue>) -> bool {
         self.mintable
             && match self.edit {
                 FieldEdit::Drop => self.kind == RejectionKind::UnsupportedField,

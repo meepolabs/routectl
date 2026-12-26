@@ -343,7 +343,7 @@ fn learned_ceilings(plan: &mut FieldRepairPlan<'_>) -> Vec<u32> {
 /// refusal" (the slot is held by a step that can only release it); admit an
 /// acting verdict holding the same value in `admit_repair_as` -> red on "the
 /// same limit"; drop
-/// `release_unlearnable` from `install_step` -> red on "another limit, then
+/// `release_unteaching` from `install_step` -> red on "another limit, then
 /// below the floor".
 #[test]
 fn only_a_request_whose_last_limit_may_be_learned_holds_the_ceilings_slot() {
@@ -461,6 +461,94 @@ fn only_a_request_whose_last_limit_may_be_learned_holds_the_ceilings_slot() {
                 "{name}"
             );
         }
+    }
+}
+
+/// A step holds its row's slot only while it could still commit something. A
+/// refused value answered by a drop teaches nothing, and neither does an
+/// effort refused beside disabled thinking, so a request beside either learns
+/// the row; the same repairs of a refusal that teaches keep it out.
+///
+/// Mutation check: read only the learnable value in `release_unteaching`, not
+/// what the step's own refusal teaches -> red on both rows that teach nothing.
+#[test]
+fn a_step_that_teaches_nothing_leaves_its_slot_to_a_request_beside_it() {
+    use RejectionKind::{InvalidValue, UnsupportedField};
+    let drop_of = |kind| {
+        move |plan: &mut FieldRepairPlan<'_>, req: &mut ChatRequest| {
+            let named = NamedRejection {
+                row: FieldRepairTable::default()
+                    .row_for_path(TEMPERATURE)
+                    .expect("a row"),
+                tier: SignalTier::SelfIdentifying,
+                kind,
+                value: None,
+                echoed_limit: None,
+            };
+            plan.apply_named(
+                named,
+                ThinkingShape::Unknown,
+                req,
+                &mut DispatchMeta::for_alias("default"),
+                &mut RepairBudget::per_request(),
+                &rejection(400),
+            )
+        }
+    };
+    let effort_beside = |thinking| {
+        move |plan: &mut FieldRepairPlan<'_>, req: &mut ChatRequest| {
+            let level = ("xhigh", ["high"].as_slice());
+            apply_level(plan, req, &mut RepairBudget::per_request(), level, thinking)
+        }
+    };
+    type Apply = Box<dyn Fn(&mut FieldRepairPlan<'_>, &mut ChatRequest) -> Option<u16>>;
+    type Row = (&'static str, fn() -> ChatRequest, Apply, Apply, bool);
+    let adaptive = ThinkingShape::Adaptive;
+    let rows: [Row; 4] = [
+        (
+            "a refused value, dropped",
+            three_field_req,
+            Box::new(drop_of(InvalidValue)),
+            Box::new(drop_of(UnsupportedField)),
+            false,
+        ),
+        (
+            "a refused field, dropped",
+            three_field_req,
+            Box::new(drop_of(UnsupportedField)),
+            Box::new(drop_of(UnsupportedField)),
+            true,
+        ),
+        (
+            "an effort beside disabled thinking",
+            || effort_req("xhigh"),
+            Box::new(effort_beside(ThinkingShape::Disabled)),
+            Box::new(effort_beside(adaptive)),
+            false,
+        ),
+        (
+            "an effort beside adaptive thinking",
+            || effort_req("xhigh"),
+            Box::new(effort_beside(adaptive)),
+            Box::new(effort_beside(adaptive)),
+            true,
+        ),
+    ];
+    let learns = |plan: &mut FieldRepairPlan<'_>| {
+        let settled = plan.commit_pending(&[], Instant::now());
+        settled.into_iter().any(|step| step.learned.is_some())
+    };
+    for (name, req, first_repair, beside_repair, teaches) in rows {
+        let router = router();
+        let (mut sent, mut beside) = (req(), req());
+        let mut first = plan(&router, &sent, FieldSettlementMode::Settling);
+        assert!(first_repair(&mut first, &mut sent).is_some(), "{name}");
+        let mut sibling = plan(&router, &beside, FieldSettlementMode::Settling);
+        assert!(beside_repair(&mut sibling, &mut beside).is_some(), "{name}");
+
+        let learned = (learns(&mut first), learns(&mut sibling));
+
+        assert_eq!(learned, (teaches, !teaches), "{name}: (first, beside it)");
     }
 }
 
@@ -1224,7 +1312,7 @@ fn thinking_req(thinking: serde_json::Value) -> ChatRequest {
 /// repair sends `enabled`, which the adaptive row alone learns.
 ///
 /// Mutation check: release only steps on the repaired row in
-/// `release_unlearnable` -> red (the disabled row's slot stays held).
+/// `release_unteaching` -> red (the disabled row's slot stays held).
 #[test]
 fn a_thinking_type_row_lets_its_slot_go_when_the_request_sends_a_type_it_cannot_hold() {
     let router = router();

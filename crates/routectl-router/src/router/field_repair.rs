@@ -828,6 +828,23 @@ pub(super) const fn emitted_max_tokens(req: &ChatRequest) -> Option<u32> {
     }
 }
 
+/// The output limit the body built from `req` carries, for comparing with one a
+/// refusal repeats: [`emitted_max_tokens`], and also the limit Bedrock Converse
+/// sends beside the legacy `enabled` thinking of a client that set none. That
+/// fill is no value a repair changes, so only the comparison reads it. A model
+/// whose id names another vendor gets no thinking there, so no fill.
+fn wire_max_tokens(req: &ChatRequest) -> Option<u32> {
+    use routectl_core::wire_check::EgressKind;
+    use routectl_providers::anthropic_family::{AnthropicFamily, anthropic_family};
+
+    emitted_max_tokens(req).or_else(|| {
+        let is_filled = req.routectl_internal.egress == Some(EgressKind::BedrockConverse)
+            && anthropic_family(&req.model) != AnthropicFamily::No
+            && emitted_thinking_type(req).as_deref() == Some(ENABLED_THINKING_TYPE);
+        is_filled.then(|| routectl_providers::anthropic_api::resolve_max_tokens(req))
+    })
+}
+
 /// A sampling parameter a [`FieldSurface::SamplingParam`] row drops: one
 /// canonical request field, PRESENT when set. Every egress emits it from that
 /// field alone (the thinking clamp only rewrites a value the client sent), so
