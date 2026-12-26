@@ -447,8 +447,8 @@ license.
   `MAX_ERROR_BODY_BYTES` cut stepped back so no scrub span is split) and
   `MAX_PROVIDER_NAME_BYTES`; `redact_prompts_in` is the prompt-redaction
   walker, which also redacts tool-call payloads and text on typed items
-  (Responses, Chat, Anthropic and Gemini item kinds) and a bare-string
-  top-level Responses `input`
+  (Responses, Chat, Anthropic and Gemini item kinds), the pages a web search
+  found or a fetch opened, and a bare-string top-level Responses `input`
 - `src/parsed_error_body.rs` -- `ParsedErrorBody`: the single capped parse
   of an upstream error body carried on `Error::Upstream` (read via
   `Error::parsed_body`), plus its envelope / `error.*` accessors and
@@ -1422,7 +1422,9 @@ license.
   base64 source and url source shapes -> `image_url`), drops documents,
   unrepresentable image sources and unmodeled blocks from other-dialect
   requests (counted via `ContentDropTally`), removes a system turn left
-  empty, and strips Anthropic-only per-block `cache_control`; on a
+  empty (`assistant_turns` / `remove_emptied_turns` do the same, after the
+  reasoning step, for an assistant turn from another dialect with nothing
+  left to read), and strips Anthropic-only per-block `cache_control`; on a
   `role: "tool"` turn a block holding inline media outside a media slot
   becomes the shared media placeholder text (`omit_tool_turn_media`, counted)
 - `src/openai_compat/wire_lift/thinking.rs` -- assistant
@@ -3835,7 +3837,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `AttemptLearning::on_rejection`, the per-rejection entry point
 - `src/router/learn_beta_repair.rs` -- child module of `learn_engine.rs`:
   `EngineSink`, the `RepairSink` the arbitration applies every repair
-  through, and the beta repair, `try_beta_repair`: once per target, draws
+  through, the tool repair, `try_tool_removal` (tool changes or a hosted web
+  search the turn runs without, each once per target), and the beta repair,
+  `try_beta_repair`: once per target, draws
   the shared `RepairBudget` last, appends the named flags to the attempt's
   `withheld_betas` and keeps them for settlement; eligibility table,
   operator pin and count-surface rows in
@@ -4033,7 +4037,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   both the compare and the rejection-site read). Reads only; never
   changes the response or fails the attempt
 - `src/router/wire_rejection.rs` -- `Router::settle_failed_attempt`,
-  `PendingWireRejection`, `emit_wire_rejections`, `read_count_rejection_site`:
+  `PendingWireRejection`, `emit_wire_rejections`, `read_count_rejection_site`,
+  `note_repaired_by_leaving_out` (a refusal answered by leaving out beta flags
+  or tools, in an attempt that succeeded):
   the wire side of a failed attempt; `effort_and_thinking` reads the sent
   effort level and thinking shape off the egress body per dialect (the
   Responses arm covers the direct and the Mantle egress alike)
