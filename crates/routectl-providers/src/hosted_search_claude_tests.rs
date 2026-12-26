@@ -831,3 +831,40 @@ fn a_query_comes_from_the_streamed_input_else_from_the_opening() {
         assert_eq!(items[0]["action"]["query"], query, "{name}");
     }
 }
+
+/// Thinking goes back among the parts of a reply that searched or cites a
+/// page. Any other reply keeps its parts as they were.
+#[test]
+fn thinking_is_put_among_the_parts_of_a_converted_reply_alone() {
+    let thinking = json!({"type": "thinking", "thinking": "hm", "signature": "sig"});
+    let plain = json!({"type": "text", "text": "Open."});
+    let page = page("https://example.com/a");
+    let rows = [
+        ("plain", vec![plain.clone()], false),
+        (
+            "searched",
+            vec![used("srvtoolu_1", "q"), found("srvtoolu_1", &[]), plain],
+            true,
+        ),
+        ("cites a page", vec![cited("Open.", json!([page]))], true),
+    ];
+    for (name, rest, is_converted) in rows {
+        let blocks = [vec![thinking.clone()], rest.clone()].concat();
+        let places = super::thinking_places(&message(&blocks));
+        let mut parts: Vec<ContentPart> =
+            serde_json::from_value(Value::Array(rest)).expect("parts");
+
+        let converted = ClaudeSearches::default().convert_parts(&mut parts, places);
+
+        assert_eq!(converted, is_converted, "{name}");
+        let sent = serde_json::to_value(&parts).expect("parts serialize");
+        let kinds: Vec<&Value> = sent
+            .as_array()
+            .expect("parts")
+            .iter()
+            .map(|part| &part["type"])
+            .collect();
+        let held = kinds.iter().filter(|kind| **kind == "thinking").count();
+        assert_eq!(held, usize::from(is_converted), "{name}: {kinds:?}");
+    }
+}

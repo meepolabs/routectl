@@ -1465,6 +1465,34 @@ fn a_complete_render_declares_the_error_it_omits_unless_the_response_failed() {
     }
 }
 
+/// A status the finish reason names is the upstream's own, so only one the
+/// render makes up is declared.
+#[test]
+fn a_complete_render_declares_a_status_only_when_it_makes_one_up() {
+    let rows = [
+        ("stop", false),
+        ("length", false),
+        ("pause_turn", false),
+        ("a reason of the future", true),
+    ];
+    for (finish_reason, is_declared) in rows {
+        let mut edits = crate::ingress::ResponseEdits::recording();
+        super::render_responses_response_declared(
+            response_with(
+                assistant_message(MessageContent::Text("ok".into())),
+                Some(finish_reason),
+            ),
+            &std::collections::BTreeMap::new(),
+            &mut edits,
+        )
+        .expect("renders");
+
+        let declared = edits.as_slice().iter().any(|edit| edit.path() == "/status");
+
+        assert_eq!(declared, is_declared, "{finish_reason}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // output_text part members
 // ---------------------------------------------------------------------------

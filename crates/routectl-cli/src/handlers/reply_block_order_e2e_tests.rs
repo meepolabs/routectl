@@ -12,7 +12,9 @@ use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider
 use routectl_providers::bedrock::auth::ResolvedCreds;
 use routectl_providers::gemini::{GeminiConfig, GeminiProvider};
 use routectl_providers::mantle::MantleAuth;
-use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
+use routectl_providers::openai_compat::{
+    HistoryReasoning, OpenAiCompatConfig, OpenAiCompatProvider, ReasoningDialect,
+};
 use routectl_providers::openai_responses::{
     AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
 };
@@ -283,6 +285,12 @@ async fn provider(target: &str, origin: &str) -> (Arc<dyn Provider>, &'static st
         "chat" => {
             let mut cfg = OpenAiCompatConfig::new(target, origin, "synthetic");
             cfg.mantle = mantle;
+            (Arc::new(OpenAiCompatProvider::new(cfg)), UPSTREAM)
+        }
+        "chat-keeping-reasoning" => {
+            let mut cfg = OpenAiCompatConfig::new(target, origin, "synthetic");
+            cfg.reasoning_dialect = ReasoningDialect::DeepSeek;
+            cfg.history_reasoning = HistoryReasoning::Preserve;
             (Arc::new(OpenAiCompatProvider::new(cfg)), UPSTREAM)
         }
         "responses" => {

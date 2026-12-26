@@ -2319,8 +2319,10 @@ synthetic replies only: no provider has been asked yet.
   it. The same holds for the citations: an `openai-responses` target is sent
   them, and every other target the text alone.
 - **Reasoning after a search.** Reasoning Claude wrote after a search is not
-  carried into the next request, to any target. What it wrote before the first
-  search of a turn is, and so are the text and the function calls. By
+  carried into the next request, whatever the target: a Chat target that keeps
+  reasoning in its history does not get it either. What Claude wrote before
+  the first search of a turn is carried, and so are the text and the function
+  calls. By
   Anthropic's documentation Claude checks its reasoning against what stood
   before it, and refuses the request when that is gone, as the search is.
   This follows the documentation and was not checked with a provider. With a

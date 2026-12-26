@@ -19,7 +19,9 @@ use super::converted_search_e2e_tests::learned_about_search;
 use super::ingress_handle::ingress_handle;
 use super::reply_block_order_e2e_tests::Session;
 use super::reply_content_e2e_tests::{received, responses_reply};
-use super::zero_detection_tests::{anthropic_complete, json_headers, responses_stream, router_for};
+use super::zero_detection_tests::{
+    anthropic_complete, chat_complete, json_headers, responses_stream, router_for,
+};
 use crate::ingress::openai_responses::ResponsesIngress;
 use crate::server::AppState;
 use crate::server::request_id::RequestId;
@@ -363,6 +365,38 @@ async fn an_openai_target_keeps_its_own_reasoning_after_a_search() {
     assert_eq!(items[1], searched());
     assert_eq!(items[2], own);
     assert_eq!(with_claudes, with_own);
+}
+
+/// A Chat target that keeps reasoning is sent Claude's as text, but none that
+/// stood after a search.
+#[tokio::test]
+async fn a_chat_target_that_keeps_reasoning_gets_none_from_after_a_search() {
+    const TARGET: &str = "chat-keeping-reasoning";
+    let rows = [
+        ("no search", vec![thought("one"), thought("two")], "onetwo"),
+        (
+            "between them",
+            vec![thought("one"), searched(), thought("two")],
+            "one",
+        ),
+        ("before it", vec![searched(), thought("two")], ""),
+    ];
+    for (row, reply, kept) in rows {
+        // Arrange
+        let end = vec![called("toolu_1"), answered("toolu_1")];
+        let input = Value::Array([vec![user("first")], reply, end].concat());
+        let session = Session::with([(TARGET, chat_complete())]).await;
+
+        // Act
+        session.responses_client_bytes(TARGET, &input, false).await;
+
+        // Assert
+        let body = session.upstream_body(TARGET).await;
+        let answer = &body["messages"][1];
+        assert_eq!(answer["role"], "assistant", "{row}");
+        assert_eq!(answer["reasoning_content"], kept, "{row}");
+        assert_eq!(answer["tool_calls"][0]["id"], "toolu_1", "{row}");
+    }
 }
 
 /// Claude asked for a search and a function together: the search never ran.
