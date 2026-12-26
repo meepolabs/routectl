@@ -42,8 +42,9 @@ use routectl_core::capability::{
     COMPUTER_USE, MODEL_ACCESS, PROMPT_CACHING, REASONING_REPLAY, THINKING,
 };
 use routectl_core::tool_def::{
-    choice_forbids_calls, declared_outside_tools, demands_some_call, freeform_tool_name,
-    is_chat_freeform_tool, is_hosted_search_tool, offered_chat_search, responses_namespace_members,
+    choice_forbids_calls, choice_leaves_only_search, choice_names_search, declared_outside_tools,
+    demands_some_call, is_chat_freeform_tool, is_hosted_search_tool, offered_chat_search,
+    responses_namespace_members,
 };
 use routectl_core::{ChatRequest, ContentPart, Message, MessageContent, Role, ToolDef};
 use routectl_providers::anthropic_api::is_hosted_search_type;
@@ -239,75 +240,9 @@ pub fn tool_choice_force(tool_choice: Option<&Value>) -> Option<ToolChoiceForce<
 }
 
 /// Whether `tool_choice`, or one entry of its allowed-tools list, names a
-/// hosted web search tool: by its type, or by a tool name in any dialect's
-/// shape. A name one of the client's own tools, a function or a freeform tool,
-/// holds means that tool.
+/// hosted web search tool; see [`choice_names_search`].
 pub fn names_search(choice: &Value, tools: &[ToolDef]) -> bool {
-    let is_search_name = |name: &str| {
-        !tools.iter().any(|td| client_tool_name(td) == Some(name))
-            && (is_hosted_search_type(name)
-                || tools.iter().any(|td| {
-                    hosted_search_key(td).is_some()
-                        && matches!(td, ToolDef::Other(v)
-                            if v.get("name").and_then(Value::as_str) == Some(name))
-                }))
-    };
-    choice.as_str().is_some_and(is_search_name)
-        || names_search_type(choice)
-        || named_tool(choice).is_some_and(is_search_name)
-}
-
-fn names_search_type(choice: &Value) -> bool {
-    choice
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(is_hosted_search_type)
-}
-
-/// The name of a tool the client runs itself: a function or a freeform tool.
-fn client_tool_name(td: &ToolDef) -> Option<&str> {
-    match td {
-        ToolDef::Custom(c) => Some(&c.name),
-        ToolDef::Other(v) => freeform_tool_name(v),
-    }
-}
-
-/// The tool name a `tool_choice` object or an allowed-tools entry carries.
-fn named_tool(choice: &Value) -> Option<&str> {
-    ["/name", "/function/name", "/custom/name", "/tool/name"]
-        .iter()
-        .find_map(|path| choice.pointer(path).and_then(Value::as_str))
-}
-
-/// Whether the allowed-tools entry `entry` allows `td`: by name when it
-/// carries one, else by type.
-fn entry_allows(entry: &Value, td: &ToolDef) -> bool {
-    let named = named_tool(entry);
-    if let Some(own) = client_tool_name(td) {
-        return named == Some(own) && !names_search_type(entry);
-    }
-    match (td, named) {
-        (ToolDef::Custom(_), _) => false,
-        (ToolDef::Other(v), Some(name)) => v.get("name").and_then(Value::as_str) == Some(name),
-        (ToolDef::Other(v), None) => v.get("type").is_some_and(|t| entry.get("type") == Some(t)),
-    }
-}
-
-/// The entries of an allowed-tools `tool_choice` that demands a call to one
-/// of them, in the flat Responses shape or the nested Chat one.
-///
-/// Only `mode: "required"` demands a call. The ingresses pass the object
-/// through as sent, so a list can arrive with no mode; nothing in it then
-/// asks for more than the `auto` a request with tools defaults to.
-fn required_allowed_tools(tool_choice: &Value) -> Option<&[Value]> {
-    if tool_choice.get("type").and_then(Value::as_str) != Some("allowed_tools") {
-        return None;
-    }
-    let list = tool_choice.get("allowed_tools").unwrap_or(tool_choice);
-    if list.get("mode").and_then(Value::as_str) != Some("required") {
-        return None;
-    }
-    list.get("tools")?.as_array().map(Vec::as_slice)
+    choice_names_search(choice, tools, is_hosted_search)
 }
 
 /// The feature key of a hosted web search tool, or `None` for any other tool.
@@ -347,19 +282,10 @@ pub fn search_need(req: &ChatRequest, carries: impl Fn(&ToolDef) -> bool) -> Opt
     if offered_chat_search(req).is_some() {
         return Some(SearchNeed::Optional);
     }
-    let reaches_another = |is_allowed: &dyn Fn(&ToolDef) -> bool| {
-        tools
-            .iter()
-            .any(|td| !is_hosted_search(td) && carries(td) && is_allowed(td))
-    };
     let is_required = req.tool_choice.as_ref().is_some_and(|choice| {
-        if let Some(entries) = required_allowed_tools(choice) {
-            return entries.iter().any(|entry| names_search(entry, tools))
-                && !reaches_another(&|td| entries.iter().any(|entry| entry_allows(entry, td)));
-        }
-        names_search(choice, tools)
+        choice_leaves_only_search(choice, tools, is_hosted_search, &carries)
             || (tool_choice_force(Some(choice)) == Some(ToolChoiceForce::AnyTool)
-                && !reaches_another(&|_| true))
+                && !tools.iter().any(|td| !is_hosted_search(td) && carries(td)))
     });
     Some(if is_required {
         SearchNeed::Required

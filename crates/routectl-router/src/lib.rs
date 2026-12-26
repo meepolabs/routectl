@@ -57,6 +57,8 @@ pub(crate) mod resolved;
 pub mod router;
 pub mod runtime_state;
 pub mod schema_gen;
+#[cfg(test)]
+mod search_choice_tests;
 pub mod seat_naming;
 pub(crate) mod seat_pool;
 pub(crate) mod state_key;

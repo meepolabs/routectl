@@ -264,6 +264,12 @@ fn a_choice_that_forces_the_search_is_converted_with_it() {
             flat("required", vec![hosted(), look()]),
             None,
         ),
+        (
+            "required list of search and a tool whose type is no text",
+            vec![ToolDef::Other(json!({"type": 5})), search(json!({}))],
+            flat("required", vec![hosted(), json!({"type": 5})]),
+            None,
+        ),
         ("auto list", both(), flat("auto", vec![hosted()]), None),
         (
             "required list without search",
@@ -990,4 +996,41 @@ fn thinking_is_put_among_the_parts_of_a_converted_reply_alone() {
         let held = kinds.iter().filter(|kind| **kind == "thinking").count();
         assert_eq!(held, usize::from(is_converted), "{name}: {kinds:?}");
     }
+}
+
+/// Claude is sent no choice of a remote server's tool. What it is sent instead,
+/// and every count, are the same whatever the tool is called.
+#[test]
+fn a_remote_servers_tool_of_the_searchs_name_is_left_out_like_any_other() {
+    use crate::translation_drop_metrics::translation_policy_action_snapshot;
+    type Counts = std::collections::BTreeMap<&'static str, u64>;
+    let counts = || -> Counts {
+        let drops = translation_drop_snapshot();
+        let drops = drops
+            .into_iter()
+            .map(|entry| (entry.drop_class, entry.drop_count));
+        let policy = translation_policy_action_snapshot();
+        let policy = policy
+            .into_iter()
+            .map(|entry| (entry.policy_class, entry.action_count));
+        drops.chain(policy).collect()
+    };
+    let sent = |name: &str| {
+        let mut req = codex(vec![function("look"), search(json!({}))]);
+        req.tool_choice = Some(json!({"type": "mcp", "server_label": "s", "name": name}));
+        let before = counts();
+        let body = body(&req);
+        let mut added = counts();
+        for (class, count) in &mut added {
+            *count -= before.get(class).copied().unwrap_or_default();
+        }
+        added.retain(|_, count| *count > 0);
+        (body, added)
+    };
+
+    let other = sent("find");
+    let named = sent("web_search");
+
+    assert_eq!(named, other);
+    assert_eq!(other.1, Counts::from([("hosted_mcp_tool_withheld", 1)]));
 }

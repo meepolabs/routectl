@@ -133,12 +133,16 @@ mod responses {
     use std::collections::btree_map::Entry;
     use std::collections::{BTreeMap, HashMap};
 
-    use routectl_core::tool_def::{chat_search_option, is_claude_search_type, offered_chat_search};
+    use routectl_core::tool_def::{
+        chat_search_option, choice_leaves_only_search, is_claude_search_type,
+        is_hosted_search_tool, offered_chat_search,
+    };
     use routectl_core::{ChatRequest, ToolDef};
     use serde_json::{Map, Value, json};
     use sha2::{Digest, Sha256};
 
     use super::{OWN_ID_PREFIX, chat_source, responses_tool};
+    use crate::openai_responses::tools::carries_tool;
 
     /// Most bytes of query and results one converted search holds, and all
     /// searches of one reply together: the limits the Messages parser holds a
@@ -212,10 +216,7 @@ mod responses {
         }
         let mut limits = searches.iter().filter_map(|tool| tool.get("max_uses"));
         let max_uses = limits.find(|limit| !limit.is_null());
-        let choice = searches
-            .iter()
-            .any(|search| forces_search(req.tool_choice.as_ref(), search, tools))
-            .then(|| json!({"type": "web_search"}));
+        let choice = forces_search(req, tools).then(|| json!({"type": "web_search"}));
         let converted = tools
             .iter()
             .map(|td| claude_search(td).map_or_else(|| td.clone(), openai_search))
@@ -264,23 +265,12 @@ mod responses {
         ToolDef::Other(Value::Object(search))
     }
 
-    /// Whether `choice` names the search tool `search`, and no client function
-    /// has the same name: the name then means the function.
-    fn forces_search(
-        choice: Option<&Value>,
-        search: &Map<String, Value>,
-        tools: &[ToolDef],
-    ) -> bool {
-        let Some(choice) = choice.filter(|choice| choice.get("type") == Some(&json!("tool")))
-        else {
-            return false;
-        };
-        let named = choice.get("name").and_then(Value::as_str);
-        named.is_some()
-            && named == search.get("name").and_then(Value::as_str)
-            && !tools
-                .iter()
-                .any(|td| matches!(td, ToolDef::Custom(f) if Some(f.name.as_str()) == named))
+    /// Whether the choice of `req` leaves only the search among `tools` to call.
+    fn forces_search(req: &ChatRequest, tools: &[ToolDef]) -> bool {
+        let is_search = |td: &ToolDef| matches!(td, ToolDef::Other(v) if is_hosted_search_tool(v));
+        req.tool_choice.as_ref().is_some_and(|choice| {
+            choice_leaves_only_search(choice, tools, is_search, |td| carries_tool(req, td, false))
+        })
     }
 
     /// Where one text part of a reply stands in the one text a Chat client gets.
@@ -662,8 +652,8 @@ mod claude {
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
     use routectl_core::tool_def::{
-        RESPONSES_HOSTED_WEB_SEARCH_TYPES, chat_search_option, freeform_tool_name,
-        is_hosted_search_type, offered_chat_search,
+        RESPONSES_HOSTED_WEB_SEARCH_TYPES, chat_search_option, choice_leaves_only_search,
+        offered_chat_search,
     };
     use routectl_core::{ChatRequest, ContentPart, KnownContentPart, RequestProvenance, ToolDef};
     use serde_json::{Map, Value, json};
@@ -731,8 +721,10 @@ mod claude {
         }
         let tools = req.tools.as_deref()?;
         let choice = req.tool_choice.as_ref();
-        let is_forced =
-            choice.is_some_and(|c| names_search(c, tools) || list_leaves_only_search(c, tools));
+        let is_search = |td: &ToolDef| responses_search(td).is_some();
+        let is_forced = choice.is_some_and(|choice| {
+            choice_leaves_only_search(choice, tools, is_search, |td| carries_tool(td, None))
+        });
         let mut lost_setting = false;
         let mut is_first = true;
         let converted = tools
@@ -823,64 +815,6 @@ mod claude {
 
     fn type_of(value: &Value) -> Option<&str> {
         value.get("type").and_then(Value::as_str)
-    }
-
-    /// The tool name a choice, or an entry of an allowed-tools list, carries.
-    fn name_in(choice: &Value) -> Option<&str> {
-        let at = ["", "/name", "/function/name", "/custom/name", "/tool/name"];
-        at.iter()
-            .find_map(|at| choice.pointer(at).and_then(Value::as_str))
-    }
-
-    /// The name of a tool the client runs itself.
-    fn client_tool_name(td: &ToolDef) -> Option<&str> {
-        match td {
-            ToolDef::Custom(c) => Some(&c.name),
-            ToolDef::Other(v) => freeform_tool_name(v),
-        }
-    }
-
-    /// Whether `choice`, or an entry of an allowed-tools list, names the
-    /// hosted search, by type or by a name no tool of the client's own has.
-    /// The router reads a choice that requires a search the same way.
-    fn names_search(choice: &Value, tools: &[ToolDef]) -> bool {
-        let is_own_name = |td: &ToolDef, name: &str| {
-            responses_search(td)
-                .and_then(|search| search.get("name"))
-                .is_some_and(|own| own == name)
-        };
-        type_of(choice).is_some_and(is_hosted_search_type)
-            || name_in(choice).is_some_and(|name| {
-                !tools.iter().any(|td| client_tool_name(td) == Some(name))
-                    && (is_hosted_search_type(name) || tools.iter().any(|td| is_own_name(td, name)))
-            })
-    }
-
-    /// Whether `choice` is an allowed-tools list that requires a call and
-    /// leaves the model only the search to call.
-    fn list_leaves_only_search(choice: &Value, tools: &[ToolDef]) -> bool {
-        if type_of(choice) != Some("allowed_tools") {
-            return false;
-        }
-        let list = choice.get("allowed_tools").unwrap_or(choice);
-        let entries = list.get("tools").and_then(Value::as_array);
-        let Some(entries) = entries.filter(|_| list.get("mode") == Some(&json!("required"))) else {
-            return false;
-        };
-        let is_allowed = |td: &ToolDef| {
-            entries.iter().any(|entry| match (td, name_in(entry)) {
-                (ToolDef::Custom(c), name) => {
-                    name == Some(c.name.as_str())
-                        && !type_of(entry).is_some_and(is_hosted_search_type)
-                }
-                (ToolDef::Other(v), Some(name)) => v.get("name").is_some_and(|own| own == name),
-                (ToolDef::Other(v), None) => type_of(v).is_some() && type_of(v) == type_of(entry),
-            })
-        };
-        entries.iter().any(|entry| names_search(entry, tools))
-            && !tools.iter().any(|td| {
-                responses_search(td).is_none() && carries_tool(td, None) && is_allowed(td)
-            })
     }
 
     /// Whether the search behind an output item of type `kind` with the members

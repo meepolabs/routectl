@@ -1269,7 +1269,7 @@ impl ResponsesStreamState {
             reply.take(idx, item)
         };
         if reply.is_lost() && !std::mem::replace(&mut self.citations_counted, true) {
-            super::count_sources_left_out(self.observation.as_ref());
+            super::count_lost_citations(self.observation.as_ref(), super::NO_CHAT_FORM);
         }
         if sources.is_empty() {
             return None;
@@ -1293,7 +1293,7 @@ impl ResponsesStreamState {
             && crate::hosted_search::has_url_citation(item)
         {
             self.citations_counted = true;
-            super::count_citations_left_out(self.observation.as_ref());
+            super::count_lost_citations(self.observation.as_ref(), super::NO_ENCRYPTED_INDEX);
         }
     }
 

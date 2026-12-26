@@ -474,12 +474,111 @@ pub fn choice_forbids_calls(choice: Option<&Value>) -> bool {
     choice.is_some_and(|c| c == "none" || c.get("type").is_some_and(|kind| kind == "none"))
 }
 
+/// Whether a `name` in `choice` names no tool of the request, by its `type`: a
+/// mode says whether to call, a list names the tools in its entries, and `mcp`
+/// selects a tool of a remote server. Every other type can name one, as `tool`,
+/// `function` and `custom` do, and so can a choice with no type.
+fn name_is_no_tool_of_the_request(choice: &Value) -> bool {
+    matches!(
+        choice.get("type").and_then(Value::as_str),
+        Some("auto" | "any" | "required" | "none" | "allowed_tools" | "mcp")
+    )
+}
+
 /// Whether `choice` demands some tool call, whichever tool: OpenAI's
 /// `"required"`, Anthropic's `{type: "any"}` or Converse's `{any: {}}`.
 pub fn demands_some_call(choice: &Value) -> bool {
     match choice.get("type").and_then(Value::as_str) {
         Some(kind) => matches!(kind, "any" | "required"),
         None => choice == "required" || choice.get("any").is_some(),
+    }
+}
+
+/// Whether `choice`, or an entry of its allowed-tools list, names the hosted web
+/// search: by any search type, or by a tool name in any dialect's shape, a bare
+/// string included. A name counts only beside a `type` that can name a tool of
+/// the request, or beside none, and one that a tool the client runs itself holds
+/// means that tool. `is_search` says which of `tools` are the search.
+pub fn choice_names_search(
+    choice: &Value,
+    tools: &[ToolDef],
+    is_search: impl Fn(&ToolDef) -> bool,
+) -> bool {
+    let is_own_name = |td: &ToolDef, name: &str| match td {
+        ToolDef::Other(v) => is_search(td) && v.get("name").is_some_and(|own| own == name),
+        ToolDef::Custom(_) => false,
+    };
+    is_hosted_search_tool(choice)
+        || chosen_name(choice)
+            .filter(|_| !name_is_no_tool_of_the_request(choice))
+            .is_some_and(|name| {
+                !tools.iter().any(|td| client_tool_name(td) == Some(name))
+                    && (is_hosted_search_type(name) || tools.iter().any(|td| is_own_name(td, name)))
+            })
+}
+
+/// Whether `choice` leaves only the hosted web search to call: it names it, or it
+/// is an allowed-tools list that demands a call, one entry names the search and
+/// none allows another tool the body carries. A list with another `mode`, or with
+/// none, demands nothing. `is_search` is as in [`choice_names_search`], and
+/// `carries` as in [`FreeformLoss::of`].
+pub fn choice_leaves_only_search(
+    choice: &Value,
+    tools: &[ToolDef],
+    is_search: impl Fn(&ToolDef) -> bool,
+    carries: impl Fn(&ToolDef) -> bool,
+) -> bool {
+    let Some(entries) = required_entries(choice) else {
+        return choice_names_search(choice, tools, is_search);
+    };
+    let is_allowed = |td: &ToolDef| entries.iter().any(|entry| entry_allows(entry, td));
+    entries
+        .iter()
+        .any(|entry| choice_names_search(entry, tools, &is_search))
+        && !tools
+            .iter()
+            .any(|td| !is_search(td) && carries(td) && is_allowed(td))
+}
+
+/// The entries of an allowed-tools `choice` that demands a call to one of them,
+/// whether its members stand beside `type` or under `allowed_tools`.
+fn required_entries(choice: &Value) -> Option<&[Value]> {
+    if choice.get("type")? != "allowed_tools" {
+        return None;
+    }
+    let list = choice.get("allowed_tools").unwrap_or(choice);
+    if list.get("mode")? != "required" {
+        return None;
+    }
+    list.get("tools")?.as_array().map(Vec::as_slice)
+}
+
+/// Whether the allowed-tools entry `entry` allows `td`: by name when it carries
+/// one, else by type.
+fn entry_allows(entry: &Value, td: &ToolDef) -> bool {
+    let named = chosen_name(entry);
+    if let Some(own) = client_tool_name(td) {
+        return named == Some(own) && !is_hosted_search_tool(entry);
+    }
+    match (td, named) {
+        (ToolDef::Custom(_), _) => false,
+        (ToolDef::Other(v), Some(name)) => v.get("name").is_some_and(|own| own == name),
+        (ToolDef::Other(v), None) => v.get("type").is_some_and(|t| entry.get("type") == Some(t)),
+    }
+}
+
+/// The tool name a choice, or an entry of an allowed-tools list, carries.
+fn chosen_name(choice: &Value) -> Option<&str> {
+    ["", "/name", "/function/name", "/custom/name", "/tool/name"]
+        .iter()
+        .find_map(|at| choice.pointer(at).and_then(Value::as_str))
+}
+
+/// The name of a tool the client runs itself: a function or a freeform tool.
+fn client_tool_name(td: &ToolDef) -> Option<&str> {
+    match td {
+        ToolDef::Custom(c) => Some(&c.name),
+        ToolDef::Other(v) => freeform_tool_name(v),
     }
 }
 
@@ -504,13 +603,10 @@ pub fn choice_names_left_out_freeform(
     let Some(choice) = req.tool_choice.as_ref() else {
         return false;
     };
-    let kind = choice.get("type").and_then(Value::as_str);
-    if matches!(
-        kind,
-        Some("auto" | "any" | "required" | "none" | "allowed_tools" | "mcp")
-    ) {
+    if name_is_no_tool_of_the_request(choice) {
         return false;
     }
+    let kind = choice.get("type").and_then(Value::as_str);
     let named: Vec<&str> = ["", "/function/name", "/custom/name", "/tool/name", "/name"]
         .iter()
         .filter_map(|at| choice.pointer(at).and_then(Value::as_str))
@@ -755,6 +851,10 @@ fn lift_bare_function(value: Value) -> Value {
 #[cfg(test)]
 #[path = "tool_def_extras_tests.rs"]
 mod extras_tests;
+
+#[cfg(test)]
+#[path = "tool_def_search_choice_tests.rs"]
+mod search_choice_tests;
 
 #[cfg(test)]
 mod tests {

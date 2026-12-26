@@ -273,7 +273,11 @@ license.
   `tool_choice` goes with them; `is_hosted_search_type` /
   `is_hosted_search_tool` recognize a provider-run web search tool;
   `offer_chat_search` / `chat_search_option` / `offered_chat_search` are the one
-  a Chat request's `web_search_options` offers
+  a Chat request's `web_search_options` offers; `choice_names_search` /
+  `choice_leaves_only_search` say whether a `tool_choice` or its allowed-tools
+  list demands that search, for routing and for every body
+- `src/tool_def_search_choice_tests.rs` -- what each shape of `tool_choice` says
+  of the hosted web search
 - `src/tool_pairing.rs` -- `validate_tool_pairing`: pure, read-only check
   that every tool call has exactly one result (keyed on correlation id across
   `tool_calls`, typed / passthrough tool parts, and `tool_call_id`;
@@ -5168,6 +5172,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `GateDecision::CredentialParked { reason, until }`;
   a lapsed park shares the slot's single half-open re-test with a lapsed
   cooldown, so each model slot on a lapsed account re-tests once.
+- `src/search_choice_tests.rs` -- one `tool_choice` through routing and the body
+  a Claude or an OpenAI target is sent: both demand the search or neither does,
+  save for the differences listed with a reason
 - `src/seat_naming.rs` -- THE naming convention for OAuth account entries and
   their pool, pure over a `Config` (never the credential store): `pool_name`
   (plain provider-family name), `account_entry_name` (`<family>-default` /
@@ -5261,7 +5268,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `router::field_repair::request_feature_keys` appends; `forces_web_search`
   reads the same predicate. `search_need` -> `SearchNeed` (`Required` / `Only`
   / `Optional`) is what a request needs of its hosted web search on one
-  target, the one reading the chain filter and the repair share.
+  target, the one reading the chain filter and the repair share; what the
+  choice says is routectl-core's `choice_leaves_only_search`.
   `search_delivery` -> `SearchDelivery` (`Sent` / `Withheld`) is what one
   target's body does with the search tools behind a key; `freeform_withheld`
   says the same of a freeform tool or a forced choice (`FREEFORM_KEYS`).

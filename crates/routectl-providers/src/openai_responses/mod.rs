@@ -479,7 +479,7 @@ impl Provider for OpenAiResponsesProvider {
         move_refusal_text(&req, &mut chat_resp);
         if let Some((sources, is_lost)) = sources {
             if is_lost {
-                count_sources_left_out(req.routectl_internal.observation.as_ref());
+                count_lost_citations(req.routectl_internal.observation.as_ref(), NO_CHAT_FORM);
             }
             name_chat_sources(&mut chat_resp, sources);
         }
@@ -771,18 +771,6 @@ fn name_chat_sources(resp: &mut ChatResponse, sources: Vec<Value>) {
     }
 }
 
-/// Count, once per reply, the citations a Chat client is not sent: one of a
-/// kind its format has none for, or of no text the client has.
-/// TRANSLATION-DROP: lane=openai-responses class=citation_unrepresentable test=a_citation_a_chat_client_cannot_be_sent_counts_once
-fn count_sources_left_out(observation: Option<&routectl_core::RequestObservation>) {
-    tracing::debug!(
-        lane = LANE,
-        "openai-responses: dropping citations the client dialect cannot carry"
-    );
-    let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(observation);
-    crate::translation_drop_metrics::record_translation_drop(LANE, "citation_unrepresentable");
-}
-
 /// The searches a drained stream opened and did not finish, by
 /// `output_index`, for a client whose searches are converted: when the
 /// terminal body lists no items, only these show that a search ran.
@@ -836,18 +824,30 @@ fn read_citations(req: &ChatRequest, body: &Value) -> crate::hosted_search::Conv
     let output = body.get("output").and_then(Value::as_array);
     let output = output.map_or(&[][..], Vec::as_slice);
     if output.iter().any(crate::hosted_search::has_url_citation) {
-        count_citations_left_out(req.routectl_internal.observation.as_ref());
+        count_lost_citations(
+            req.routectl_internal.observation.as_ref(),
+            NO_ENCRYPTED_INDEX,
+        );
     }
     crate::hosted_search::ConvertedReply::of_output(output)
 }
 
-/// Count, once per reply, the citations a Messages client is not sent.
+/// Why a Messages client is sent no citation: Claude's have an encrypted index.
+const NO_ENCRYPTED_INDEX: &str = "with no encrypted index";
+
+/// Why a Chat client is not sent a citation: it is of a kind its format has
+/// none for, or of no text the client has.
+const NO_CHAT_FORM: &str = "the client dialect cannot carry";
+
+/// Count, once per reply, the citations the client is not sent, `why` being
+/// what the log line says of them.
 /// TRANSLATION-DROP: lane=openai-responses class=citation_unrepresentable test=citations_count_once_per_reply_for_a_messages_client_alone
-fn count_citations_left_out(observation: Option<&routectl_core::RequestObservation>) {
-    tracing::debug!(
-        lane = LANE,
-        "openai-responses: dropping citations with no encrypted index"
-    );
+/// TRANSLATION-DROP: lane=openai-responses class=citation_unrepresentable test=a_citation_a_chat_client_cannot_be_sent_counts_once
+fn count_lost_citations(
+    observation: Option<&routectl_core::RequestObservation>,
+    why: &'static str,
+) {
+    tracing::debug!(lane = LANE, "openai-responses: dropping citations {why}");
     let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(observation);
     crate::translation_drop_metrics::record_translation_drop(LANE, "citation_unrepresentable");
 }

@@ -902,6 +902,12 @@ async fn an_allowed_tools_list_requires_search_only_when_nothing_else_it_allows_
                 false,
             ),
             (
+                "required, search and a function by its bare name",
+                shell(),
+                flat("required", vec![search(), json!("shell")]),
+                false,
+            ),
+            (
                 "required, search and an undeclared function",
                 shell(),
                 flat("required", vec![search(), function("absent")]),

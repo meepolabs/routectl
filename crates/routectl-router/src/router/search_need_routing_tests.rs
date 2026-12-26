@@ -916,3 +916,39 @@ async fn an_openai_target_is_sent_a_messages_clients_search_in_its_own_form() {
         }
     }
 }
+
+/// A choice of a remote server's tool demands no hosted search, so a target
+/// that may not be sent the search still serves the turn, whatever the tool is
+/// called.
+#[tokio::test]
+async fn a_remote_servers_tool_of_the_searchs_name_does_not_move_the_turn() {
+    for restriction in [Restriction::Configured, Restriction::Learned] {
+        let mut served_by = Vec::new();
+        for name in ["find", "web_search"] {
+            // Arrange
+            let chain = start(
+                &[(Lane::Anthropic, restriction), (Lane::Anthropic, OPEN)],
+                false,
+            )
+            .await;
+            let choice = json!({"type": "mcp", "server_label": "s", "name": name});
+            let mut req = choosing(codex(), choice);
+            req.tools.as_mut().expect("tools").push(ToolDef::Other(
+                json!({"type": "mcp", "server_label": "s", "server_url": "https://example.com"}),
+            ));
+
+            // Act
+            let (served, _) = send(&chain, req, false).await;
+
+            // Assert
+            assert!(served.is_ok(), "{restriction:?}, {name}: {served:?}");
+            served_by.push((chain.hits().await, chain.wire_tools(0).await));
+        }
+        assert_eq!(
+            served_by[0].0,
+            [1, 0],
+            "{restriction:?}: the first target serves"
+        );
+        assert_eq!(served_by[1], served_by[0], "{restriction:?}");
+    }
+}
