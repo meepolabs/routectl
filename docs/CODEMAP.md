@@ -659,7 +659,8 @@ license.
   `aws_error::is_client_safe_token` for the cli error-envelope sinks,
   `http_client::is_valid_user_agent` for config validation,
   `withheld_capability::egress_carries_tool` for the router's per-target tool
-  check, and
+  check, `beta_withhold::THINKING_DISPLAY_UPDATES_BETA` for the router's
+  withheld-flag check, and
   `retry_after::parse_retry_after` for callers that read a vendor's rate-limit
   reply themselves
 - `src/alloc_probe.rs` -- test-only thread-local allocation counter for
@@ -2454,7 +2455,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `validate_*` family, `resolve_model_provider`,
   `resolved_codex_version` / `configured_codex_version`,
   `collect_config_validation`, `ConfigValidation`, `MAX_POOL_MEMBERS`,
-  `validate_aws_regions`, and the advisory `codex_identity_warnings`,
+  `validate_aws_regions`, `egress_ships_withheld_flag`, and the advisory
+  `codex_identity_warnings`,
   `cloudcode_host_warnings`, `cloudcode_model_warnings`,
   `auth_reserved_header_warnings`)
 - `src/factory/build.rs` -- secret resolution +
@@ -2544,7 +2546,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   beta is never reported under `context_management = true`; the redaction
   beta's reason names the `thinking.display` exception). The enumerated site
   list with conditions and line refs is the module doc of the
-  `#[path]`-included `warnings_beta_floor_tests.rs`, one table row per site
+  `#[path]`-included `warnings_beta_floor_tests.rs`, one table row per site.
+  Also `egress_ships_withheld_flag`: whether a provider's egress can still ship
+  a flag the router withheld
 - `src/factory/installation_id.rs` -- (cfg `openai-responses`) read-or-create
   the persistent per-installation UUIDv4 at `<config-dir>/installation_id`
   (`None`, header omitted, when no config folder resolves);
@@ -3387,9 +3391,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   choice counts as a loss on openai-responses and Bedrock Mantle
 - `src/router/field_answer.rs` -- what a learned refusal normally does
   to later requests, for the read-only surfaces: `RefusalAnswer`,
-  `LearnedRefusalAnswers::at_start` (a ledger replay),
+  `RequestEdit`, `LearnedRefusalAnswers::at_start` (a ledger replay),
   `Router::learned_refusal_answers` (live state, one registry read), and
   `blocked_reason`, the lane-level pre-flight gates the fidelity status shares
+- `src/router/field_answer_catalog_tests.rs` -- `#[path]` sidecar of
+  `field_answer.rs`: `feature_keys::request_can_yield` against the keys a
+  request that uses each capability really derives
 - `src/router/field_preflight.rs` -- the canonical PRE-DISPATCH envelope-field
   planner the dispatch walk runs on all three surfaces, and the proactive counterpart of
   `field_repair`'s reactive arm. `Router::plan_field_preflight(original_req,
@@ -4035,7 +4042,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `DispatchTarget::search_delivery`: a hosted web search tool the target's
   body leaves out is not a feature it must support unless the client requires
   search; nor is a freeform tool, or the choice lost with it, unless another
-  usable target of the chain sends it, `freeform_keys_sent`),
+  usable target of the chain sends it, `freeform_keys_sent`), `LaneWire` (a
+  lane's egress and upstream, which answer those tool questions for a dispatch
+  target and for `field_answer.rs` alike),
   `unsupported_feature_for_target_within` (gathers each
   feature's inputs and maps the `capability_precedence` seam's `Resolution`
   onto route-away source, strip keys and admissions: `resolve_operator` runs
@@ -4306,7 +4315,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   only: dials nothing, awaits nothing
 - `src/router/model_access.rs` -- a model one Codex account may not use:
   `is_model_refusal` (whole-answer match), `can_learn_model_access` (own
-  stored login with its own account id), `learn_model_refusal` /
+  stored login with its own account id, `own_codex_login`), `learn_model_refusal` /
   `clear_model_access_on_success` under `under_current_login`, and the
   `forget_model_access_of_seats` / `_of_changed_entries` reload hooks;
   memory only, no ledger row
@@ -4466,8 +4475,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `field_repair_chain_tests.rs`: which target of a chain serves a request that
   carries a field the first one refused, and the body each target is sent
 - `src/router/field_answer_agreement_tests.rs` -- `include!`d fragment of
-  `field_preflight_order_tests.rs`: the action a read-only surface shows for a
-  learned field refusal, against what dispatch does on the same router
+  `field_preflight_order_tests.rs`: the action and effect a read-only surface
+  shows for a learned field refusal, against what dispatch does on the same
+  router
 - `src/router/field_repair_chain_later_attempt_tests.rs` -- `include!`d fragment
   of `field_repair_chain_tests.rs`: the whole body a second repair, a
   same-target retry and a fallback to another format each send
@@ -5140,7 +5150,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   reads the same predicate. `search_delivery` -> `SearchDelivery` (`Sent` /
   `RequiredButWithheld` / `OptionalAndWithheld`) is what one target's body
   does with the hosted web search tools behind a key; `freeform_withheld`
-  says the same of a freeform tool or a forced choice (`FREEFORM_KEYS`)
+  says the same of a freeform tool or a forced choice (`FREEFORM_KEYS`).
+  `request_can_yield` says whether a request that uses a capability can yield
+  its key at all
 - `src/log_hash.rs` -- `salted_log_hash`: per-process salted hash
   (`OnceLock<RandomState>` + `BuildHasher::hash_one`, no new crate dep) for
   logging a caller-controlled value as a correlation token. Stable within one
@@ -5954,7 +5966,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   from_entry}` adapt a dispatch read or a snapshot entry;
   `CellContext::{new, for_lane}` build the cell facts (kill switch, beta key,
   droppable, representable); `operator_pins_capability` is the one pin
-  predicate. Owns `SeedCell` and the `ACTION_*` tokens
+  predicate. `RefusalEffect` (`Edited` / `MayMove`, read by
+  `Resolution::refusal_effect`, display mode only) is what a learned refusal
+  does to a request where the router's `RefusalAnswer` confirms it. Owns
+  `SeedCell` and the `ACTION_*` tokens
 - `src/capability_precedence/display.rs` -- the display mode of the seam:
   `resolve_display(DisplayInputs) -> Resolution` walks `PRECEDENCE` once,
   returns the same winner as the staged resolution, fills `overridden` (the
@@ -8115,8 +8130,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   reading; `BreakerRetrying` for a lapsed window or a probe in flight),
   the attention item key that names its problem, learned refusals and
   capability cells resolved through `lane_cell` (each cell adds its
-  `capability_label` `label`, learned `evidence` grade and `ceiling` /
-  `ceiling_usable` via `LearnedCeiling`), and changed-in-transit
+  `capability_label` `label`, learned `evidence` grade, `refusal_effect` token
+  and `ceiling` / `ceiling_usable` via `LearnedCeiling`), and changed-in-transit
   counts, plus the panel-level `learning_enabled` (the served
   `[capability] enabled`). Memory reads off one pinned router snapshot; no
   ledger, no doctor gather.
@@ -8971,10 +8986,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   output ceiling the limit it names, `modelsLimitOf`; a shipped-seed withhold
   under a learned cell with no routing force reads "Withheld by default",
   `modelsIsDefaultWithhold`; a learned refusal's value rides its capability
-  row's tooltip), each row followed by at most one note row
-  (`modelsCapNote` / `modelsNoteRow`: a suspicion's "does not affect
+  row's tooltip), each row holding at most one note under its value
+  (`modelsCapNote` / `modelsAddNote`: a suspicion's "does not affect
   routing", a limit's `route_away` fallback note or its `adjust` note that
-  higher limits are normally lowered, or, while the panel's
+  higher limits are normally lowered, any other refusal's effect by the served
+  `refusal_effect`, `MODELS_REFUSAL_NOTES`, or, while the panel's
   `learning_enabled` is false, a learned cell's "Stored, not in use"; a
   default-withhold row's note names its learned fact instead), the
   raw tokens leading the tooltip; an empty list and an unmeasured transit draw
@@ -9777,8 +9793,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `beta_seed_state_for_key` over the snapshot's seed-clear markers,
   `CellContext::for_lane`) and runs the router's
   `resolve_display` once per nickname. `LaneCell::{shown, layer, action,
-  overrode_layer, nicknames_agree}` give the lane-wide view, each `None` when
-  the nicknames disagree (`Shown` carries the learned `evidence` grade).
+  overrode_layer, refusal_effect, nicknames_agree}` give the lane-wide view, each
+  `None` when the nicknames disagree (`Shown` carries the learned `evidence` grade).
   `LearnedCeiling::of(entry)` decodes a learned output ceiling with its
   `usable` flag from the router's `learned_ceiling_is_usable`, independent of
   the cell's action. `resolve_entries(&CellSources) -> Vec<ResolvedEntry>`
@@ -9787,7 +9803,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   verdict's `shape:<v>` / `ceiling:<n>` token). `resolve_lanes(metas,
   columns, &CellSources) -> Vec<ResolvedLane>` resolves every column on each
   ROUTED lane into owned `ResolvedCell`s (capability, shown, action or
-  `mixed`, layer, the resident entry). `entry_stamps` maps a
+  `mixed`, refusal effect, layer, the resident entry). `entry_stamps` maps a
   learned entry's
   instants to epoch ms through the pinned `(now, now_ms)` anchor, and
   `lapse_deadline_ms` gives a negative's runtime lapse instant (decay

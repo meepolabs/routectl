@@ -632,7 +632,7 @@ enum CapabilityMatrixSource {
     /// skew-free basis.
     Available {
         entries: Vec<LearnedRegistryEntry>,
-        /// What each resident field refusal does to later requests: the
+        /// What each resident refusal does to later requests: the
         /// daemon's live answer, or what a start on the replayed ledger would do.
         refusal_answers: LearnedRefusalAnswers,
         now: Instant,

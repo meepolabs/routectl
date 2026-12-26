@@ -254,7 +254,7 @@ pub fn unusable_seat_fix(config: &Config, entry: &str) -> String {
 pub struct ResidentLearned {
     /// Every resident entry under the kind the served config gives its lane.
     pub entries: Vec<LearnedRegistryEntry>,
-    /// What the daemon's router does about each resident field refusal.
+    /// What the daemon's router does about each resident refusal.
     pub refusal_answers: LearnedRefusalAnswers,
     /// Every resident seed-clear marker.
     pub seed_clears: Vec<SeedClearMarker>,
