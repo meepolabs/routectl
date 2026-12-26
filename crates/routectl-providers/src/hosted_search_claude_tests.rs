@@ -395,16 +395,13 @@ fn code() -> [Value; 2] {
     ]
 }
 
-fn upstream(blocks: &[Value], streamed: bool) -> ResponseTemplate {
-    let usage = json!({"input_tokens": 3, "output_tokens": 1});
-    let message = |content: &[Value]| {
-        json!({"id": "msg_1", "type": "message", "role": "assistant", "model": "upstream",
-               "content": content, "stop_reason": "end_turn", "stop_sequence": null,
-               "usage": usage})
-    };
-    if !streamed {
-        return ResponseTemplate::new(200).set_body_json(message(blocks));
-    }
+fn message(content: &[Value]) -> Value {
+    json!({"id": "msg_1", "type": "message", "role": "assistant", "model": "upstream",
+           "content": content, "stop_reason": "end_turn", "stop_sequence": null,
+           "usage": {"input_tokens": 3, "output_tokens": 1}})
+}
+
+fn frames(blocks: &[Value]) -> Vec<Value> {
     let mut frames = vec![json!({"type": "message_start", "message": message(&[])})];
     for (index, block) in blocks.iter().enumerate() {
         frames.push(json!({"type": "content_block_start", "index": index,
@@ -416,17 +413,34 @@ fn upstream(blocks: &[Value], streamed: bool) -> ResponseTemplate {
                        "delta": {"stop_reason": "end_turn", "stop_sequence": null}}),
     );
     frames.push(json!({"type": "message_stop"}));
+    frames
+}
+
+fn sse(frames: &[Value]) -> ResponseTemplate {
     let wire: String = frames.iter().map(|f| format!("data: {f}\n\n")).collect();
     ResponseTemplate::new(200)
         .insert_header("content-type", "text/event-stream")
         .set_body_string(wire)
 }
 
+fn upstream(blocks: &[Value], streamed: bool) -> ResponseTemplate {
+    if streamed {
+        sse(&frames(blocks))
+    } else {
+        ResponseTemplate::new(200).set_body_json(message(blocks))
+    }
+}
+
 /// Serve `blocks` to `req`; the search items the client's render is handed.
-async fn served(blocks: &[Value], mut req: ChatRequest, streamed: bool) -> Vec<Value> {
+async fn served(blocks: &[Value], req: ChatRequest, streamed: bool) -> Vec<Value> {
+    served_by(upstream(blocks, streamed), req, streamed).await
+}
+
+/// [`served`] for an upstream that answers with `reply`.
+async fn served_by(reply: ResponseTemplate, mut req: ChatRequest, streamed: bool) -> Vec<Value> {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(upstream(blocks, streamed))
+        .respond_with(reply)
         .mount(&server)
         .await;
     let mut cfg = AnthropicApiConfig::new("p", "synthetic");
@@ -612,6 +626,32 @@ async fn a_citation_a_responses_client_cannot_be_sent_counts_once() {
             );
             assert_eq!(slot.snapshot().translation_drops, losses, "{context}");
         }
+    }
+}
+
+/// A citation that comes when no text block is open has no text to stand on.
+#[tokio::test]
+async fn a_streamed_citation_after_its_block_closed_counts_as_lost() {
+    let late = |frames: &mut Vec<Value>, at: usize| {
+        let citation = page("https://example.com/a");
+        let delta = json!({"type": "citations_delta", "citation": citation});
+        frames.insert(
+            at,
+            json!({"type": "content_block_delta", "index": 0, "delta": delta}),
+        );
+    };
+    // The frames of one block: message_start, its start, its stop, the end.
+    for (name, at, losses) in [("inside its block", 2, 0), ("after it", 3, 1)] {
+        let mut frames = frames(&[json!({"type": "text", "text": "a"})]);
+        late(&mut frames, at);
+        let mut req = codex(vec![]);
+        req.tools = None;
+        let before = drops("citation_unrepresentable");
+
+        served_by(sse(&frames), req, true).await;
+
+        let counted = drops("citation_unrepresentable") - before;
+        assert_eq!(counted, losses, "{name}");
     }
 }
 

@@ -338,14 +338,32 @@ impl SseState {
             .is_some_and(crate::hosted_search::ClaudeSearches::lost_citation)
     }
 
-    /// The chunk that carries the buffered search items, stamped as parsed
-    /// from an Anthropic body: the text after one belongs to a new item, which
-    /// only this parser's client render has to be told.
-    fn search_chunk(&self) -> ChatChunk {
-        ChatChunk {
-            upstream_meta: carried_meta(None),
-            ..self.empty_carrier_chunk()
-        }
+    /// Close the open search or text block, for a client that gets searches and
+    /// citations in OpenAI's form, and carry what it became. A block is over
+    /// at its stop, and without one when the next starts or the reply ends.
+    fn finish_converted_block(&mut self) {
+        let Some(searches) = &mut self.searches else {
+            return;
+        };
+        let finished = match self.open_block {
+            Some(OpenBlockKind::Text { upstream_index }) => {
+                let cited = searches.close_text();
+                (!cited.is_empty()).then(|| OpaqueSseEvent::KnownEventExtras {
+                    event_type: "content_block_stop".to_owned(),
+                    upstream_index: Some(upstream_index),
+                    members: serde_json::Map::from_iter([(
+                        "annotations".to_owned(),
+                        Value::Array(cited),
+                    )]),
+                })
+            }
+            Some(OpenBlockKind::Unknown { .. }) if searches.is_open() => searches
+                .close_block()
+                .map(|item| OpaqueSseEvent::OutputItem { item }),
+            _ => return,
+        };
+        self.open_block = None;
+        self.event_carriage.extend(finished);
     }
 
     const fn opening_input_source(&self) -> UsageInputSource {
@@ -440,6 +458,7 @@ impl SseState {
                 content_block,
             } => {
                 use super::types::SseContentBlockStart;
+                self.finish_converted_block();
                 match content_block {
                     SseContentBlockStart::Text { text, extras } => {
                         if let Some(searches) = &mut self.searches {
@@ -628,10 +647,13 @@ impl SseState {
                     }
                     SseDelta::Other(delta) => {
                         if let Some(searches) = &mut self.searches
-                            && matches!(self.open_block, Some(OpenBlockKind::Text { .. }))
                             && let Some(citation) = delta.get("citation")
                         {
-                            searches.cite(citation);
+                            if matches!(self.open_block, Some(OpenBlockKind::Text { .. })) {
+                                searches.cite(citation);
+                            } else {
+                                searches.lose_citation();
+                            }
                             return Ok(None);
                         }
                         self.carry_unknown_delta(provider_id, index, delta)
@@ -649,19 +671,7 @@ impl SseState {
                 if !matches!(self.open_block, Some(OpenBlockKind::Unknown { .. })) {
                     self.carry_block_stop(provider_id, index)?;
                 }
-                if matches!(self.open_block, Some(OpenBlockKind::Text { .. })) {
-                    let cited = self.searches.as_mut().map(|s| s.close_text());
-                    if let Some(cited) = cited.filter(|cited| !cited.is_empty()) {
-                        self.event_carriage.push(OpaqueSseEvent::KnownEventExtras {
-                            event_type: "content_block_stop".to_owned(),
-                            upstream_index: Some(index),
-                            members: serde_json::Map::from_iter([(
-                                "annotations".to_owned(),
-                                serde_json::Value::Array(cited),
-                            )]),
-                        });
-                    }
-                }
+                self.finish_converted_block();
                 let held_input = match &mut self.open_block {
                     Some(OpenBlockKind::ToolUse { start_input, .. }) => start_input.take(),
                     _ => None,
@@ -720,16 +730,6 @@ impl SseState {
                                 upstream_meta: None,
                             })
                         }
-                    }
-                    Some(OpenBlockKind::Unknown { .. })
-                        if self.searches.as_ref().is_some_and(|s| s.is_open()) =>
-                    {
-                        let item = self.searches.as_mut().and_then(|s| s.close_block());
-                        item.map(|item| {
-                            self.pending_opaque
-                                .push(OpaqueSseEvent::OutputItem { item });
-                            self.search_chunk()
-                        })
                     }
                     Some(OpenBlockKind::Unknown { .. }) => {
                         // Append the stop sentinel and emit the per-block
@@ -977,16 +977,12 @@ impl SseState {
                 // stream() caller after the SSE pipeline finishes so the
                 // post-stream cache-write tail can consume it.
                 self.completed_thinking.clear();
+                self.finish_converted_block();
                 // Only the end shows that a search got no result.
                 let unanswered = self.searches.as_mut().map(|s| s.unanswered());
-                if let Some(items) = unanswered.filter(|items| !items.is_empty()) {
-                    self.pending_opaque.extend(
-                        items
-                            .into_iter()
-                            .map(|item| OpaqueSseEvent::OutputItem { item }),
-                    );
-                    return Ok(Some(self.search_chunk()));
-                }
+                let items = unanswered.into_iter().flatten();
+                self.event_carriage
+                    .extend(items.map(|item| OpaqueSseEvent::OutputItem { item }));
                 // Safety-net flush: if `pending_opaque` was never drained
                 // (no canonical chunk emitted between the unknown block
                 // closing and end-of-stream), emit a synthetic empty

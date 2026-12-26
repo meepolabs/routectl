@@ -145,20 +145,12 @@ pub(super) fn render_chunk_declared(
 
     let is_from_messages =
         renders_unknowns(IngressDialect::Anthropic, chunk.upstream_meta.as_ref());
-    for opaque in others {
-        if is_from_messages && matches!(opaque, OpaqueSseEvent::OutputItem { .. }) {
-            // A search converted from a Claude reply, which names no message
-            // items: the thinking before it goes out first, and the text
-            // after it starts another item.
-            release_claude_items(state, &mut events);
-            emit_opaque_event(opaque, state, &mut events, edits);
-            state.message_source.after_searches += 1;
-        } else {
+    if is_from_messages {
+        emit_converted_events(&chunk, state, &mut events, edits);
+    } else {
+        for opaque in others {
             emit_opaque_event(opaque, state, &mut events, edits);
         }
-    }
-    if is_from_messages {
-        emit_annotations(&chunk, state, &mut events);
     }
     let usage = renderable_usage(&chunk);
     if let Some(choice) = chunk.choices.first() {
@@ -415,21 +407,44 @@ fn emit_part_delta(
     );
 }
 
-/// Emit the converted citations of the Claude text block that ended with
-/// `chunk`, and keep them for the closing events. The block's text is the end
-/// of the open part, so each span moves from the block to the part.
-fn emit_annotations(
+/// Emit what the blocks of a Claude reply that ended with `chunk` became, in
+/// their order: the citations of a text block stand on the open part, which
+/// the item of a search closes.
+fn emit_converted_events(
     chunk: &ChatChunk,
     state: &mut ResponsesStreamState,
     events: &mut Vec<SseEvent>,
+    edits: &mut ResponseEdits,
 ) {
-    let ended = chunk.opaque_events.iter().find_map(|event| match event {
-        OpaqueSseEvent::KnownEventExtras { members, .. } => members.get(ANNOTATIONS)?.as_array(),
-        _ => None,
-    });
-    let Some(citations) = ended else {
-        return;
-    };
+    for event in &chunk.opaque_events {
+        match event {
+            OpaqueSseEvent::OutputItem { .. } => {
+                // A Claude reply names no message items: the thinking before
+                // a search goes out first, and the text after it starts
+                // another item.
+                release_claude_items(state, events);
+                emit_opaque_event(event, state, events, edits);
+                state.message_source.after_searches += 1;
+            }
+            OpaqueSseEvent::KnownEventExtras { members, .. } => {
+                if let Some(citations) = members.get(ANNOTATIONS).and_then(Value::as_array) {
+                    emit_annotations(citations, state, events);
+                }
+            }
+            OpaqueSseEvent::UnknownEvent { .. } => {}
+            _ => emit_opaque_event(event, state, events, edits),
+        }
+    }
+}
+
+/// Emit the converted `citations` of a Claude text block that ended, and keep
+/// them for the closing events. The block's text is the end of the open part,
+/// so each span moves from the block to the part.
+fn emit_annotations(
+    citations: &[Value],
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<SseEvent>,
+) {
     let Some(OpenOutputItem::Text {
         output_index,
         source,

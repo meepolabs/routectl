@@ -542,6 +542,71 @@ async fn a_search_without_a_result_leaves_the_others_theirs() {
     }
 }
 
+/// A block whose stop never came, or named another block, is over when the
+/// next one starts or the reply ends: the client gets what it gets of the
+/// same reply with every stop in place.
+#[tokio::test]
+async fn a_block_that_never_closed_loses_nothing_of_a_reply_that_ended() {
+    let cited = |part: &str| {
+        json!({"type": "text", "text": part, "citations": [
+            {"type": "web_search_result_location", "url": PAGE, "title": "t",
+             "encrypted_index": ENCRYPTED, "cited_text": "c"}]})
+    };
+    let blocks = [
+        cited("a"),
+        text("b"),
+        cited("c"),
+        used("srvtoolu_1", QUERY),
+        found("srvtoolu_1", &[PAGE]),
+        cited("d"),
+        used("srvtoolu_2", "two"),
+        found("srvtoolu_2", &[OTHER_PAGE]),
+    ];
+    let annotation = |start: usize, end: usize| {
+        json!({"type": "url_citation", "url": PAGE, "title": "t",
+               "start_index": start, "end_index": end})
+    };
+    for stop in ["end_turn", "pause_turn"] {
+        let all = frames(&blocks, stop);
+        let intact = output_of(&received(&searching(true, named_sse(&all))).await, true);
+        let statuses: Vec<&Value> = intact.iter().map(|item| &item["status"]).collect();
+        assert_eq!(statuses, ["completed"; 4], "{intact:?}");
+        assert_eq!(
+            intact[0]["content"][0]["annotations"],
+            json!([annotation(0, 1), annotation(2, 3)])
+        );
+        assert_eq!(
+            intact[2]["content"][0]["annotations"],
+            json!([annotation(0, 1)])
+        );
+        for index in 0..blocks.len() {
+            for named in [None, Some(99)] {
+                // Arrange
+                let is_stop = |f: &Value| f["type"] == "content_block_stop" && f["index"] == index;
+                let broken: Vec<Value> = all
+                    .iter()
+                    .filter_map(|frame| match named {
+                        _ if !is_stop(frame) => Some(frame.clone()),
+                        None => None,
+                        Some(other) => Some(json!({"type": "content_block_stop", "index": other})),
+                    })
+                    .collect();
+
+                // Act
+                let client = received(&searching(true, named_sse(&broken))).await;
+
+                // Assert
+                let context = format!("block {index}, stop names {named:?}, {stop}");
+                assert_eq!(output_of(&client, true), intact, "{context}");
+                let kind = "response.output_text.annotation.added";
+                let added = event_payloads(&client);
+                let added = added.iter().filter(|event| event["type"] == kind);
+                assert_eq!(added.count(), 3, "{context}");
+            }
+        }
+    }
+}
+
 /// The text around a search streams on as it did, and thinking that comes
 /// inside a message still follows it.
 #[tokio::test]
@@ -717,6 +782,14 @@ async fn a_stream_cut_during_a_search_shows_no_search() {
     ))
     .await;
     assert_eq!(kinds(&before).last(), Some(&json!("response.failed")));
+    let cited = json!({"type": "text", "text": "Looking.", "citations": [
+        {"type": "web_search_result_location", "url": PAGE, "title": "t",
+         "encrypted_index": ENCRYPTED, "cited_text": "c"}]});
+    let cited = frames(&[cited], "end_turn");
+    let is_delta = |f: &Value| f["type"] == "content_block_delta";
+    let open = cited.iter().rposition(is_delta).expect("a delta") + 1;
+    let client = received(&searching(true, named_sse(&cited[..open]))).await;
+    assert_eq!(kinds(&client), kinds(&before), "cut inside a cited block");
     for (kind, index) in [
         ("content_block_start", 1),
         ("content_block_delta", 1),

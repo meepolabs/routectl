@@ -746,7 +746,6 @@ mod claude {
         /// Take in the opening of a streamed block the canonical form does not
         /// model; `false` when it is no search block.
         pub fn open_block(&mut self, block: &Value) -> bool {
-            self.open = None;
             let (kind, Some(block)) = (type_of(block).unwrap_or("unknown"), block.as_object())
             else {
                 return false;
@@ -804,7 +803,6 @@ mod claude {
 
         /// Start a text block, with the citations it opens with.
         pub fn open_text(&mut self, citations: Option<&Value>) {
-            self.lost_citation |= !self.text.pages.is_empty();
             self.text = CitedText::default();
             for citation in citations.and_then(Value::as_array).into_iter().flatten() {
                 self.cite(citation);
@@ -852,6 +850,11 @@ mod claude {
             pages
                 .map(|(url, title)| url_citation(url, title, text.chars))
                 .collect()
+        }
+
+        /// Note a citation that stands on no open text block.
+        pub const fn lose_citation(&mut self) {
+            self.lost_citation = true;
         }
 
         /// Whether the reply held a citation the client was not sent.
