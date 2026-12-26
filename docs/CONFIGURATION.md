@@ -2262,15 +2262,21 @@ search, and its target order does not depend on one.
 A Responses client's hosted web search goes to an `anthropic-messages`
 target, with an API key or a Claude login, as Claude's own
 `web_search_20250305`, and each search of the reply comes back as one
-`web_search_call` item, whole and streamed. Codex offers search on every
-request, so every Codex request to such a target now carries the tool.
-Bedrock and Bedrock Mantle are still not sent it. This was tested against
+`web_search_call` item, whole and streamed. Codex offers search with nearly
+every request, so most Codex requests to such a target now carry the tool. It
+is left out when the target refused it before, when `web_search` is
+`unsupported` for the target, when the client has a function of that name,
+and when the request forbids tool calls. Bedrock and Bedrock Mantle are still
+not sent it. This was tested against
 synthetic replies only: no provider has been asked yet.
 
-- **A cached-only search becomes a live one.** Codex can be set to search
-  only cached pages (`external_web_access: false`). Claude has no such
-  mode: the search is converted all the same, and Claude then searches the
-  live web. routectl does not log this. To send no search to a Claude
+- **A cached-only search becomes a live one.** By its source code, Codex
+  searches only cached pages (`external_web_access: false`) unless it is set
+  otherwise or runs with full access. Claude has no such mode: the search
+  is converted all the same, and Claude then searches the live web. routectl
+  does not log this. Codex's `indexed` mode, which opens only pages already in
+  the index (`indexed_web_access`), loses that limit too; this one is counted
+  like any other setting without a match. To send no search to a Claude
   target, turn web search off in Codex, or list `web_search` as
   `unsupported` for the target.
 - **Settings.** `filters.allowed_domains`, `filters.blocked_domains` and
@@ -2291,8 +2297,9 @@ synthetic replies only: no provider has been asked yet.
   `incomplete`, and a stream shows it at the end.
 - **Citations.** Each page Claude cites is a `url_citation` in the
   `annotations` of the text it supports, with its address, its title (the
-  address when Claude gives none) and the first and last position of the
-  cited text, counted in characters. In a stream it is sent when the cited
+  address when Claude gives none) and the place of the cited text in its
+  part: the position of its first character and the one after its last,
+  counted in characters. In a stream it is sent when the cited
   text is complete. This holds for any reply of such a target to a Responses
   client, with or without a search in it. A citation of anything else than a
   page found, such as a document of the client's, is left out and counted.

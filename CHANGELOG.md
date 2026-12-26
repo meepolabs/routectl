@@ -15,12 +15,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **Codex's web search works on Claude models.** A Responses client's hosted web search is sent to an
   `anthropic-messages` target, with an API key or a Claude login, as Claude's own search, and each search of the reply
   comes back as one search item in its place between the text, whole and streamed. Until now the tool was left out.
-  Codex offers search on every request, so every Codex request to a Claude model now carries it. **A search Codex
-  limits to cached pages becomes a live web search on Claude**, which has no cached mode; to prevent that, turn search
-  off in Codex or list `web_search` as `unsupported` for the target. Settings Claude has none for are left out and
-  counted. The pages Claude cites arrive as `url_citation` annotations on the text they support; a whole reply with
-  such text beside a function call now has one text part, as in a stream, not one per block. Tested offline only: no
-  provider has been asked yet. See "A Codex web search on a Claude target" in `docs/CONFIGURATION.md`.
+  Codex offers search with nearly every request, so most Codex requests to a Claude model now carry it. **A search
+  limited to cached pages, Codex's default outside full access, becomes a live web search on Claude**, which has no
+  cached mode; to prevent that, turn search off in Codex or list `web_search` as `unsupported` for the target. Settings
+  Claude has none for are left out and counted, the limit to indexed pages among them. The pages Claude cites arrive as
+  `url_citation` annotations on the text they support; a whole reply with such text beside a function call now has one
+  text part, as in a stream, not one per block. Tested offline only: no provider has been asked yet. See "A Codex web
+  search on a Claude target" in `docs/CONFIGURATION.md`.
 - **A turn Claude paused reaches a Responses client as unfinished.** When Claude stops with `pause_turn`, the reply has
   the status `incomplete` with the reason `pause_turn`, and a stream ends with `response.incomplete`, from every Claude
   provider. It used to read as a completed answer. By its source code, Codex shows the text so far and then stops the

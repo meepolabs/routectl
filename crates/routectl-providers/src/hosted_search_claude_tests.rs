@@ -174,6 +174,12 @@ fn a_search_setting_claude_has_none_for_counts_once() {
             vec![search(json!({"search_content_types": ["text", "image"]}))],
         ),
         (
+            "indexed pages only",
+            vec![search(
+                json!({"external_web_access": true, "indexed_web_access": true}),
+            )],
+        ),
+        (
             "another filter",
             vec![search(json!({"filters": {"languages": ["de"]}}))],
         ),

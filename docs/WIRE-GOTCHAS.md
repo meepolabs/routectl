@@ -256,7 +256,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `response.output_text.annotation.added` only once the block has closed. A
   page cited twice on one block is sent once. `cited_text` and
   `encrypted_index` never reach the client; another kind of citation counts as
-  the `citation_unrepresentable` drop class. Only on Claude's own API
+  the `citation_unrepresentable` drop class. A block whose stop never came is
+  over when the next one starts or the reply ends, so its citations, or its
+  search, still go out. Only on Claude's own API
   (`crates/routectl-providers/src/hosted_search.rs`).
 
 - **A search result needs Claude's own encrypted copy.** Claude refuses a

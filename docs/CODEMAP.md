@@ -182,8 +182,9 @@ license.
   `responses_message_part`), its unmodeled top-level `extras` and
   `ResponsesItemMembers` by item id / call_id plus `output_text` part members,
   field-wise `merge`), the mark that the parser put a reply's searches and
-  citations in the client dialect's form (`converted_search`), `MessageItemKey` / `MessageItemKeys` (the parser's
-  per-response message item identity),
+  citations in the client dialect's form (`converted_search`),
+  `MessageItemKey` / `MessageItemKeys` (the parser's per-response message item
+  identity),
   `wire_dialect` (the dialect a parser read the body in) with
   `renders_unknowns` (may a render emit response members so stamped: the
   response-leg same-dialect decision), the upstream refusal mark
