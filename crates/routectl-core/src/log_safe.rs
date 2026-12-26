@@ -1491,7 +1491,8 @@ fn redact_page_text(v: &mut serde_json::Value) {
 /// search.
 const MAX_LABEL_CHARS: usize = 128;
 
-/// Whether `text` can be an id or a type and no address: it has no `/`.
+/// Whether `text` can be an id or a type. No address with a path or a query
+/// passes; a bare host name does.
 fn looks_like_a_label(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAX_LABEL_CHARS

@@ -328,7 +328,8 @@ The covered fields:
   `file_search_call` `queries`, the whole `computer_call` action
   (`action` and each of `actions`, keeping its `type`),
   `web_search_call` action `query` / `queries` / `pattern` / `url` /
-  `sources`, and every string of its `results` but types and ids,
+  `sources`, and every string of its `results` but types and ids that
+  look like a label (described below for the pages of a search),
   `image_generation_call` `revised_prompt` / `result`, `mcp_call`
   `error`, and `mcp_approval_response` `reason`;
 - tool output: tool-result and function_call_output content,
