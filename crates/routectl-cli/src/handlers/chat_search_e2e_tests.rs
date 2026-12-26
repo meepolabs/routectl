@@ -18,9 +18,9 @@ use super::codex_search_e2e_tests::{text, upstream_with};
 use super::ingress_handle::ingress_handle;
 use super::reply_content_e2e_tests::chat_reply;
 use super::zero_detection_tests::{
-    ALIAS, BedrockShape, Case, Egress, Ingress, anthropic_complete, anthropic_provider,
-    bedrock_case, case, chat_complete, chat_provider, converse_complete, json_headers,
-    responses_provider, responses_stream, router_for,
+    ALIAS, BedrockShape, Case, Egress, Ingress, PROVIDER, UPSTREAM, anthropic_complete,
+    anthropic_provider, bedrock_case, case, chat_complete, chat_provider, converse_complete,
+    json_headers, responses_provider, responses_stream, router_for,
 };
 use crate::ingress::anthropic::AnthropicIngress;
 use crate::ingress::openai::OpenAiIngress;
@@ -566,6 +566,38 @@ async fn received_upstream(probe: &Case) -> Value {
     assert!(resp.status().is_success(), "{}", resp.status());
     let received = server.received_requests().await.expect("recording");
     serde_json::from_slice(&received[0].body).expect("upstream body")
+}
+
+/// An operator's own `web_search_options` for a Claude target stays on the body
+/// as written, beside the search the client's option became. The client's own
+/// is never on it.
+#[tokio::test]
+async fn an_operators_own_option_stays_on_the_body_for_claude() {
+    fn with_operators_option() -> ModelEntry {
+        ModelEntry::new(PROVIDER, UPSTREAM)
+            .with_payload_extras(json!({"web_search_options": {"operator": "own"}}))
+    }
+    let search = json!([{"type": "web_search_20250305", "name": "web_search"}]);
+    for streamed in [false, true] {
+        let mut probe = on_claude(&json!({}), &json!({}), streamed);
+        let without = served(&probe).await;
+        probe.model = with_operators_option;
+
+        let with = served(&probe).await;
+
+        let own = json!({"operator": "own"});
+        assert_eq!(
+            with.sent[0]["web_search_options"], own,
+            "streamed={streamed}"
+        );
+        assert_eq!(with.sent[0]["tools"], search, "streamed={streamed}");
+        assert_eq!(
+            without.sent[0].get("web_search_options"),
+            None,
+            "streamed={streamed}"
+        );
+        assert_eq!(without.sent[0]["tools"], search, "streamed={streamed}");
+    }
 }
 
 /// The search is offered where the client leaves the choice to the model. A

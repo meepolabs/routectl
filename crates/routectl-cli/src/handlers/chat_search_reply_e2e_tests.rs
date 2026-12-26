@@ -847,6 +847,12 @@ async fn items_that_share_an_index_lose_no_source_unseen() {
             vec![],
             &[SOURCE_LOST],
         ),
+        (
+            "listed twice in the last event, sent once",
+            stream_of(&[(0, &["a"], &one)], &[one.clone(), one.clone()]),
+            vec![source(PAGE, title, 0, 1)],
+            &[SOURCE_LOST],
+        ),
     ];
     for (row, frames, sources, losses) in rows {
         let served = served(&on_api_key(named_sse(&frames), true)).await;
