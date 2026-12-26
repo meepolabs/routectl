@@ -11,11 +11,13 @@ use std::sync::Arc;
 use routectl_core::{ChatRequest, Error, sanitize_for_log};
 
 use routectl_core::capability::SignalTier;
+use routectl_core::wire_check::EditSite;
 
 use super::super::rejection_parser::{NamedRejection, RawPath};
 use super::super::repair_budget::RepairBudget;
 use super::super::{DispatchMeta, DispatchTarget};
-use super::{AttemptLearning, RepairSink, ThinkingShape};
+use super::super::{search_repair, tool_change_repair};
+use super::{AttemptLearning, RemovedTools, RepairSink, ThinkingShape};
 
 /// The repair effects against one live attempt: the target's learner state
 /// plus the request-scoped budget and the attempt body it may edit.
@@ -89,9 +91,14 @@ impl RepairSink for EngineSink<'_, '_> {
         )
     }
 
-    fn strip_tool_changes(&mut self) -> bool {
-        self.learning
-            .try_tool_change_repair(self.target, self.attempt_req, self.meta, self.budget)
+    fn remove_tools(&mut self, removed: RemovedTools) -> bool {
+        self.learning.try_tool_removal(
+            removed,
+            self.target,
+            self.attempt_req,
+            self.meta,
+            self.budget,
+        )
     }
 }
 
@@ -135,38 +142,48 @@ impl AttemptLearning<'_> {
 }
 
 impl AttemptLearning<'_> {
-    /// Strip the attempt's tool-change blocks and re-dispatch, at most once
-    /// per target. Refused, charging nothing, when this target already
-    /// repaired them or the strip removes nothing; `budget.draw()` is the
-    /// last condition. The removal is declared on the attempt's wire record
-    /// and the calibration estimate re-stamped, as for every dispatch-path
-    /// payload mutation.
-    pub(super) fn try_tool_change_repair(
+    /// Take `removed` off the attempt and re-dispatch, at most once per target
+    /// for each kind of removal. Refused, charging nothing, when the attempt
+    /// does not carry them, as after an earlier removal, or now requires the
+    /// search; `budget.draw()` is the last condition. The removal is declared
+    /// on the attempt's wire record and the calibration estimate re-stamped,
+    /// as for every dispatch-path payload mutation.
+    pub(super) fn try_tool_removal(
         &mut self,
+        removed: RemovedTools,
         target: &DispatchTarget,
         attempt_req: &mut ChatRequest,
         meta: &mut DispatchMeta,
         budget: &mut RepairBudget,
     ) -> bool {
-        if self.tool_changes_repaired
-            || !super::super::tool_change_repair::carries_tool_changes(attempt_req)
-        {
+        let is_removable = match &removed {
+            RemovedTools::Changes => tool_change_repair::carries_tool_changes(attempt_req),
+            RemovedTools::Search(_) => {
+                target.wire().sends_search(attempt_req)
+                    && !search_repair::requires_search(target, attempt_req)
+            }
+        };
+        if !is_removable {
             return false;
         }
         if !budget.draw() {
             return false;
         }
-        super::super::tool_change_repair::strip_and_declare(
-            target,
-            attempt_req,
-            routectl_core::wire_check::EditSite::FieldRepair,
-        );
+        match &removed {
+            RemovedTools::Changes => {
+                tool_change_repair::strip_and_declare(target, attempt_req, EditSite::FieldRepair)
+            }
+            RemovedTools::Search(_) => {
+                search_repair::leave_out_and_declare(target, attempt_req, EditSite::FieldRepair)
+            }
+        };
         super::super::replay_repair::restamp_calibration_estimate(attempt_req, meta);
         tracing::debug!(
             state_key = %sanitize_for_log(&target.state_key),
-            "upstream refused mid-conversation tool changes; retrying once without them",
+            capability_key = %removed.capability_key(),
+            "upstream refused tools the turn runs without; retrying once without them",
         );
-        self.tool_changes_repaired = true;
+        self.tools_removed.push(removed);
         self.skip_replay_backoff = true;
         true
     }

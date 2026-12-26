@@ -364,7 +364,7 @@ pub fn holds_freeform(declared: &Value, matches: &impl Fn(&Value) -> bool) -> bo
 /// The declarations a Responses client made outside `req.tools`: those in an
 /// `additional_tools` input item, and the top-level namespace containers,
 /// whose members are not all in `req.tools`.
-fn declared_outside_tools(req: &ChatRequest) -> impl Iterator<Item = &Value> {
+pub fn declared_outside_tools(req: &ChatRequest) -> impl Iterator<Item = &Value> {
     let internal = &req.routectl_internal;
     let inline = internal
         .responses_input_passthrough
@@ -389,6 +389,40 @@ fn leaves_out_freeform(
         .flatten()
         .any(|td| matches!(td, ToolDef::Other(v) if holds_freeform(v, matches)) && !carries(td))
         || declared_outside_tools(req).any(|declared| holds_freeform(declared, matches))
+}
+
+/// The OpenAI Responses hosted web search tool `type`s, exactly as the
+/// Responses API reference lists them (`WebSearch` and `WebSearchPreview`).
+/// Anthropic's own server tool is typed `web_search_<8 digits>` and matches
+/// none of them.
+pub const RESPONSES_HOSTED_WEB_SEARCH_TYPES: &[&str] = &[
+    "web_search",
+    "web_search_2025_08_26",
+    "web_search_preview",
+    "web_search_preview_2025_03_11",
+];
+
+/// Whether `tool_type` is one of Claude's own search tools, which it types
+/// with a date: `web_search_<8 digits>`.
+pub fn is_claude_search_type(tool_type: &str) -> bool {
+    tool_type
+        .strip_prefix("web_search_")
+        .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `tool_type` is a provider-run web search tool: one of the Responses
+/// hosted types, or Anthropic's own `web_search_<8 digits>`.
+pub fn is_hosted_search_type(tool_type: &str) -> bool {
+    RESPONSES_HOSTED_WEB_SEARCH_TYPES.contains(&tool_type) || is_claude_search_type(tool_type)
+}
+
+/// Whether `declared`, a [`ToolDef::Other`] value, is a provider-run web
+/// search tool.
+pub fn is_hosted_search_tool(declared: &Value) -> bool {
+    declared
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(is_hosted_search_type)
 }
 
 /// Whether the client declared any tool, in `req.tools` or beside it.

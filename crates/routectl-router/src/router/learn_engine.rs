@@ -204,6 +204,9 @@ pub(super) struct RejectionInput<'r> {
     pub(super) beta_assembly: Option<&'r BetaAssembly>,
     /// Whether the attempt carried tool-change blocks in a system turn.
     pub(super) carries_tool_changes: bool,
+    /// The keys of the client's hosted web search tools the turn runs without
+    /// on this target.
+    pub(super) optional_search: &'r [String],
 }
 
 /// What one proposer says a rejection supports. Closed: a new learner is a
@@ -227,11 +230,30 @@ pub(super) enum Proposal {
     /// Re-send the attempt withholding the named client `anthropic-beta`
     /// flags; a success then learns a `beta:<flag>` negative for each.
     Beta { flags: Vec<String> },
-    /// Re-send the attempt with its tool-change blocks stripped; a success
-    /// then learns a `tool_changes` negative for the lane.
-    ToolChangeStrip,
+    /// Re-send the attempt without the named tools; a success then learns a
+    /// negative for the lane under their capability key.
+    ToolRemoval(RemovedTools),
     /// Learn a generic capability negative for the attributed capability.
     Capability(ResolvedCapability),
+}
+
+/// What a [`Proposal::ToolRemoval`] takes off the attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RemovedTools {
+    /// The tool-change blocks of prior system turns.
+    Changes,
+    /// Every hosted web search tool; holds the key the rejection named.
+    Search(String),
+}
+
+impl RemovedTools {
+    /// The capability key a repaired success teaches a negative for.
+    pub(super) fn capability_key(&self) -> &str {
+        match self {
+            Self::Changes => crate::feature_keys::TOOL_CHANGES,
+            Self::Search(key) => key,
+        }
+    }
 }
 
 /// One learner's reading of a rejection.
@@ -292,7 +314,7 @@ pub(super) trait RepairSink {
     fn canary_retry(&mut self, named: NamedRejection) -> bool;
     fn remove_member(&mut self, path: &RawPath, tier: SignalTier) -> bool;
     fn withhold_betas(&mut self, flags: Vec<String>) -> bool;
-    fn strip_tool_changes(&mut self) -> bool;
+    fn remove_tools(&mut self, removed: RemovedTools) -> bool;
 }
 
 /// What the arbitration decided for one rejection.
@@ -302,7 +324,7 @@ pub(super) enum Arbitration {
     FieldRepair,
     CanaryRetry,
     BetaRepair,
-    ToolChangeRepair,
+    ToolRemoval,
     /// No repair took. Carries the generic capability proposal, if any, for
     /// the generic learner to apply.
     Proceed(Option<ResolvedCapability>),
@@ -361,9 +383,9 @@ fn take_proposal(proposal: Proposal, sink: &mut impl RepairSink) -> Option<Arbit
         Proposal::Beta { flags } => sink
             .withhold_betas(flags)
             .then_some(Arbitration::BetaRepair),
-        Proposal::ToolChangeStrip => sink
-            .strip_tool_changes()
-            .then_some(Arbitration::ToolChangeRepair),
+        Proposal::ToolRemoval(removed) => sink
+            .remove_tools(removed)
+            .then_some(Arbitration::ToolRemoval),
         Proposal::Capability(resolved) => Some(Arbitration::Proceed(Some(resolved))),
     }
 }
@@ -431,9 +453,9 @@ pub(super) struct AttemptLearning<'a> {
     /// The position of the rejection the beta repair answered among the
     /// request's pending wire rejections; a later success marks it repaired.
     beta_rejection: Option<usize>,
-    /// Whether this target's tool-change repair stripped the blocks; settled
-    /// as a `tool_changes` negative only by a later success.
-    tool_changes_repaired: bool,
+    /// What this target's tool repairs removed, each at most once; settled as
+    /// a negative for each only by a later success.
+    tools_removed: Vec<RemovedTools>,
     skip_replay_backoff: bool,
     /// The generic capability proposal of the last rejection that took no
     /// repair, held until [`Self::observe_generic`] applies it.
@@ -473,7 +495,7 @@ impl<'a> AttemptLearning<'a> {
             canary_repair: None,
             repaired_betas: Vec::new(),
             beta_rejection: None,
-            tool_changes_repaired: false,
+            tools_removed: Vec::new(),
             skip_replay_backoff: false,
             pending_capability: None,
             revert: TargetRevert::default(),
@@ -821,14 +843,17 @@ impl<'a> AttemptLearning<'a> {
         } else {
             self.repaired_betas.as_slice()
         };
-        if self.tool_changes_repaired && !teaches_nothing {
-            self.router.learn_repaired_tool_changes(
-                target,
-                req,
-                dedupe,
-                meta,
-                &mut self.learned_probe_guard,
-            );
+        if !teaches_nothing {
+            for removed in &self.tools_removed {
+                self.router.learn_repaired_tool_removal(
+                    removed.capability_key(),
+                    target,
+                    req,
+                    dedupe,
+                    meta,
+                    &mut self.learned_probe_guard,
+                );
+            }
         }
         self.router.settle_attempt_success(
             repaired,

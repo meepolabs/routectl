@@ -122,6 +122,42 @@ struct ParityRow {
     complete: ChatResponse,
 }
 
+fn search_failure() -> serde_json::Value {
+    json!({"type": "web_search_tool_result_error", "error_code": "unavailable"})
+}
+
+/// A reply with one search result block per entry of `contents`, then text.
+fn searched_row(name: &'static str, forced: bool, contents: &[serde_json::Value]) -> ParityRow {
+    let block = |content| json!({"type": "web_search_tool_result", "content": content});
+    let mut chunks: Vec<ChatChunk> = contents
+        .iter()
+        .map(|content| ChatChunk {
+            opaque_events: vec![OpaqueSseEvent::ContentBlockStart {
+                upstream_index: 1,
+                type_tag: "web_search_tool_result".into(),
+                raw_data: block(content).to_string().into_bytes(),
+            }],
+            ..ChatChunk::default()
+        })
+        .collect();
+    chunks.extend([text_chunk("found it"), stop_chunk("stop")]);
+    let mut parts: Vec<serde_json::Value> = contents.iter().map(block).collect();
+    parts.push(json!({"type": "text", "text": "found it"}));
+    ParityRow {
+        name,
+        ctx: DetectorContext {
+            forced_web_search: forced,
+            ..DetectorContext::default()
+        },
+        chunks,
+        complete: response(
+            message(serde_json::from_value(json!(parts)).expect("content parts")),
+            "stop",
+            None,
+        ),
+    }
+}
+
 fn parity_rows() -> Vec<ParityRow> {
     vec![
         ParityRow {
@@ -190,39 +226,18 @@ fn parity_rows() -> Vec<ParityRow> {
                 }),
             ),
         },
-        ParityRow {
-            name: "web search shown by a result block",
-            ctx: DetectorContext::default(),
-            chunks: vec![
-                ChatChunk {
-                    opaque_events: vec![OpaqueSseEvent::ContentBlockStart {
-                        upstream_index: 1,
-                        type_tag: "web_search_tool_result".into(),
-                        raw_data: br#"{"type":"web_search_tool_result"}"#.to_vec(),
-                    }],
-                    ..ChatChunk::default()
-                },
-                text_chunk("found it"),
-                stop_chunk("stop"),
-            ],
-            complete: response(
-                message(MessageContent::Parts(vec![
-                    ContentPart::Other {
-                        type_tag: "web_search_tool_result".into(),
-                        cache_control: None,
-                        extras: serde_json::Map::new(),
-                    },
-                    ContentPart::Known(KnownContentPart::Text {
-                        text: "found it".into(),
-                        citations: None,
-                        cache_control: None,
-                        extras: serde_json::Map::new(),
-                    }),
-                ])),
-                "stop",
-                None,
-            ),
-        },
+        searched_row("web search shown by a result block", false, &[json!([])]),
+        searched_row("forced web search that failed", true, &[search_failure()]),
+        searched_row(
+            "web search that failed, then found pages",
+            true,
+            &[search_failure(), json!([{"type": "web_search_result"}])],
+        ),
+        searched_row(
+            "web search that found pages, then failed",
+            true,
+            &[json!([{"type": "web_search_result"}]), search_failure()],
+        ),
         ParityRow {
             name: "forced web search with no evidence",
             ctx: DetectorContext {

@@ -876,6 +876,7 @@ impl Router {
                         let untranslated = UntranslatedCapabilities::of_attempt(
                             &translation_report,
                             target,
+                            &req,
                             &attempt_req,
                         );
                         // Defensive ordering: read from the body, so before a

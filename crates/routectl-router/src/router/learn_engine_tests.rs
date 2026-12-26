@@ -59,7 +59,7 @@ impl RepairSink for ScriptedSink {
     fn withhold_betas(&mut self, _: Vec<String>) -> bool {
         self.0.beta
     }
-    fn strip_tool_changes(&mut self) -> bool {
+    fn remove_tools(&mut self, _: super::RemovedTools) -> bool {
         self.0.beta
     }
 }
@@ -190,6 +190,7 @@ fn the_arbitration_order_decides_every_contested_rejection() {
             withheld_betas: &[],
             beta_assembly: None,
             carries_tool_changes: false,
+            optional_search: &[],
         };
 
         // Act
@@ -252,6 +253,7 @@ fn the_field_row_proposer_reads_the_sent_effort_off_the_site() {
             withheld_betas: &[],
             beta_assembly: None,
             carries_tool_changes: false,
+            optional_search: &[],
         };
 
         // Act

@@ -11,6 +11,7 @@ const FEATURE: CellContext = CellContext {
     beta_flag: false,
     droppable: false,
     representable: true,
+    dispensable: false,
 };
 const DROPPABLE: CellContext = CellContext {
     droppable: true,
@@ -21,6 +22,7 @@ const BETA: CellContext = CellContext {
     beta_flag: true,
     droppable: true,
     representable: true,
+    dispensable: false,
 };
 const BETA_UNREPRESENTABLE: CellContext = CellContext {
     representable: false,
@@ -556,6 +558,51 @@ fn capability_config(essential: &[&str]) -> crate::config::CapabilityConfig {
     crate::config::CapabilityConfig {
         essential: essential.iter().map(|key| (*key).to_string()).collect(),
         ..Default::default()
+    }
+}
+
+/// A request that runs without the capability has it stripped by whichever
+/// tier refuses it, unless the operator pins it to the wire.
+#[test]
+fn a_dispensable_capability_is_stripped_by_a_refusal_of_any_tier() {
+    let refused = Some(OverrideVerdict::RouteAway);
+    let strip = (Wire::Strip, Routing::Keep, false);
+    let rows = [
+        ("learned F1", false, None, self_id(FailurePhase::F1), strip),
+        ("learned F2", false, None, self_id(FailurePhase::F2), strip),
+        ("override", false, refused, None, strip),
+        (
+            "override, pinned",
+            true,
+            refused,
+            None,
+            (Wire::Send, Routing::Drop, false),
+        ),
+        (
+            "learned, pinned",
+            true,
+            None,
+            self_id(FailurePhase::F2),
+            (Wire::Send, Routing::Tail, false),
+        ),
+    ];
+    for (name, pinned, override_verdict, learned, want) in rows {
+        let resolution = resolve_display(DisplayInputs {
+            pinned,
+            override_verdict,
+            learned,
+            ..inputs(FEATURE.dispensable())
+        });
+
+        assert_eq!(
+            (
+                resolution.wire(),
+                resolution.routing(),
+                resolution.hard_exclusion_eligible()
+            ),
+            want,
+            "{name}"
+        );
     }
 }
 

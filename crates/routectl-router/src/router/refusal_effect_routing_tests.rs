@@ -109,26 +109,24 @@ fn refusals() -> Vec<Refusal> {
         stays_unsent: false,
     };
     vec![
-        Refusal {
-            stays_unsent: true,
-            ..row(
-                "web search",
-                WEB_SEARCH,
-                vec![claude_code(), codex()],
-                "\"web_search",
-                &[Anthropic, Invoke, Converse, Gemini, Responses],
-            )
-        },
-        Refusal {
-            stays_unsent: true,
-            ..row(
-                "dated Responses web search",
-                "web_search_2025_08_26",
-                vec![from_responses(json!({"type": "web_search_2025_08_26"}))],
-                "\"web_search",
-                &[Responses],
-            )
-        },
+        // A search offered beside other tools is left out and moves nothing.
+        row(
+            "web search",
+            WEB_SEARCH,
+            vec![claude_search(), codex_search()],
+            "\"web_search",
+            &[Anthropic, Invoke, Converse, Responses],
+        ),
+        row(
+            "dated Responses web search",
+            "web_search_2025_08_26",
+            vec![request(
+                RequestProvenance::ResponsesIngress,
+                vec![ToolDef::Other(json!({"type": "web_search_2025_08_26"}))],
+            )],
+            "\"web_search",
+            &[Responses],
+        ),
         Refusal {
             stays_unsent: true,
             ..row(

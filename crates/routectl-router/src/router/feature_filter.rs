@@ -3,18 +3,21 @@
 use std::ops::ControlFlow;
 use std::time::Instant;
 
-use routectl_core::capability::{MODEL_ACCESS, normalize_capability_key};
+use routectl_core::capability::{MODEL_ACCESS, WEB_SEARCH, normalize_capability_key};
 use routectl_core::failure_class::MatchedBy;
 use routectl_core::tool_def::FreeformLoss;
-use routectl_core::wire_check::EgressKind;
-use routectl_core::{ChatRequest, Error, Result, ToolDef, sanitize_for_log};
+use routectl_core::wire_check::{EditSite, EgressKind};
+use routectl_core::{ChatRequest, Error, RefusalReason, Result, ToolDef, sanitize_for_log};
 
 use crate::capability_precedence::{
-    CellContext, LearnedInput, OpenCell, Resolution, Routing, Stage, Wire, resolve_open,
+    CellContext, Layer, LearnedInput, OpenCell, Resolution, Routing, Stage, Wire, resolve_open,
     resolve_operator,
 };
 use crate::capability_strip::{Outcome, RequestInterceptor, StripContext, StripInterceptor};
-use crate::feature_keys::{FREEFORM_KEYS, SearchDelivery, freeform_withheld, search_delivery};
+use crate::feature_keys::{
+    FREEFORM_KEYS, SearchDelivery, SearchNeed, freeform_withheld, hosted_search_keys,
+    search_delivery, search_need, sends_search,
+};
 use crate::field_capability::capability_key_is_field_verdict;
 use crate::learned_capability::{BetaLaneReading, ProbeClaim};
 
@@ -26,6 +29,9 @@ use super::field_repair::{
     CeilingFit, ceiling_fit, emitted_max_tokens, grounded_field_feature_keys, max_tokens_path,
 };
 use super::overlays::apply_layered_overlays;
+use super::search_repair::{
+    leave_out_and_declare, leave_out_search, names_a_search_key, requires_search,
+};
 use super::{DispatchTarget, ProbeAdmission, Router};
 
 /// A request feature key (e.g. `web_search`, `structured_output`). Same
@@ -98,9 +104,16 @@ impl Router {
     /// `facts` is what the request says beyond its feature keys: learned field
     /// refusals that pre-flight repairs before sending, and a learned output
     /// ceiling the explicit limit fits (see [`ExplicitLimit`]), leave the
-    /// target in place. An optional hosted web search a target's body
-    /// leaves out is not a feature that target must support, nor is a
-    /// freeform tool, or the choice lost with it, that no usable target sends.
+    /// target in place. A hosted web search a target's body leaves out is not
+    /// a feature that target must support, nor is a freeform tool, or the
+    /// choice lost with it, that no usable target sends.
+    ///
+    /// On an inference `surface` two more rules hold for a target that is not
+    /// sent the request's hosted web search. When the client requires search
+    /// the target is removed first, since it could answer without one
+    /// ([`Self::keep_targets_sent_a_required_search`]). When the request
+    /// offers nothing but search it is tried after the targets that are sent
+    /// it, ahead of the learned tail.
     pub(super) fn filter_chain_for_request(
         &self,
         chain: Vec<DispatchTarget>,
@@ -113,6 +126,14 @@ impl Router {
         if features.is_empty() || chain.is_empty() {
             return Ok(chain);
         }
+        let is_inference = !matches!(surface, DispatchSurface::CountTokens);
+        let resolved = chain.len();
+        let chain = if is_inference {
+            self.keep_targets_sent_a_required_search(chain, &facts, alias, surface)?
+        } else {
+            chain
+        };
+        let is_search_short = chain.len() < resolved;
         facts.freeform_sent = self.freeform_keys_sent(&chain, features, &facts);
         let facts = &facts;
         self.refuse_if_excluded_everywhere(&chain, features, facts, alias, surface)?;
@@ -122,8 +143,10 @@ impl Router {
         // is preserved within each bucket.
         let mut supported: Vec<DispatchTarget> = Vec::with_capacity(chain.len());
         let mut learned_tail: Vec<DispatchTarget> = Vec::new();
+        let mut without_search: Vec<DispatchTarget> = Vec::new();
         let mut route_aways: Vec<(String, String, FilterSource)> = Vec::new();
-        let mut model_access_dropped = false;
+        let mut dropped_for: Vec<String> = Vec::new();
+        let mut dropped: Vec<DispatchTarget> = Vec::new();
         for mut target in chain {
             let mut strip_keys: Vec<String> = Vec::new();
             match self.unsupported_feature_for_target_within(
@@ -141,7 +164,11 @@ impl Router {
                     if !strip_keys.is_empty() {
                         target.strip_capabilities = std::sync::Arc::from(strip_keys);
                     }
-                    supported.push(target);
+                    if is_inference && facts.misses_its_only_tool(&target) {
+                        without_search.push(target);
+                    } else {
+                        supported.push(target);
+                    }
                 }
                 Some((feature, FilterSource::Learned)) => {
                     // The route_away event is deferred until the final chain
@@ -155,7 +182,6 @@ impl Router {
                     learned_tail.push(target);
                 }
                 Some((feature, source)) => {
-                    model_access_dropped |= feature == MODEL_ACCESS;
                     tracing::debug!(
                         provider = %routectl_core::sanitize_for_log(&target.provider_name),
                         model = %routectl_core::sanitize_for_log(
@@ -165,12 +191,24 @@ impl Router {
                         source = %source.as_str(),
                         "target skipped: capability in an unsupported override",
                     );
+                    dropped.push(target);
+                    dropped_for.push(feature);
                 }
             }
         }
+        supported.append(&mut without_search);
         // NotImplemented fires ONLY when override `unsupported` entries
         // hard-dropped every entry (nothing survived, not even the de-prioritized tail).
         if supported.is_empty() && learned_tail.is_empty() {
+            if is_search_short && dropped_for.iter().all(|key| names_a_search_key(key)) {
+                return Err(self.excluded_everywhere(
+                    WEB_SEARCH,
+                    lanes_of(&dropped, WEB_SEARCH),
+                    alias,
+                    surface,
+                ));
+            }
+            let model_access_dropped = dropped_for.iter().any(|key| key == MODEL_ACCESS);
             let feature_list = features
                 .iter()
                 .filter(|feature| *feature != MODEL_ACCESS || model_access_dropped)
@@ -221,6 +259,59 @@ impl Router {
         Ok(supported)
     }
 
+    /// Remove every target that is not sent a web search the client requires:
+    /// such a target could answer without one, so it is no last resort. Fails
+    /// the request when none is left. Reads no learned state, so it holds with
+    /// and without a restriction and runs before any re-probe is claimed.
+    fn keep_targets_sent_a_required_search(
+        &self,
+        chain: Vec<DispatchTarget>,
+        facts: &RequestFacts<'_>,
+        alias: &str,
+        surface: DispatchSurface,
+    ) -> Result<Vec<DispatchTarget>> {
+        let Some(req) = facts.req else {
+            return Ok(chain);
+        };
+        let (kept, removed): (Vec<_>, Vec<_>) = chain.into_iter().partition(|target| {
+            target.wire().search_need(req) != Some(SearchNeed::Required)
+                || target.wire().sends_search(req)
+        });
+        for target in &removed {
+            tracing::debug!(
+                provider = %sanitize_for_log(&target.provider_name),
+                model = %sanitize_for_log(target.nickname.as_deref().unwrap_or("")),
+                capability_key = WEB_SEARCH,
+                "target skipped: it cannot be sent the web search the request requires",
+            );
+        }
+        if kept.is_empty() {
+            let lanes = lanes_of(&removed, WEB_SEARCH);
+            return Err(self.excluded_everywhere(WEB_SEARCH, lanes, alias, surface));
+        }
+        Ok(kept)
+    }
+
+    /// Whether a refusal of the hosted web search behind `feature` on `target`
+    /// is answered by leaving the search out of `req`: the target is sent it,
+    /// the turn runs without it there, and the operator does not insist on it.
+    /// Leaving it out removes every search tool, so an operator's `essential`
+    /// or `force_supported` on any search key holds for the whole request.
+    pub(super) fn may_leave_out_search(
+        &self,
+        target: &DispatchTarget,
+        req: &ChatRequest,
+        feature: &str,
+    ) -> bool {
+        let kind = target.provider_kind.unwrap_or("");
+        target.search_delivery(req, feature) == Some(SearchDelivery::Sent)
+            && target.wire().search_need(req) == Some(SearchNeed::Optional)
+            && !(self.config.capability.essential.iter()).any(|key| names_a_search_key(key))
+            && !hosted_search_keys(req)
+                .iter()
+                .any(|key| self.override_forces_supported(target, key, kind))
+    }
+
     /// The single decision site for "is any requested feature
     /// unsupported for this target, and by which source". Returns the
     /// strongest `(feature, source)` or `None` if the target keeps its place.
@@ -244,7 +335,8 @@ impl Router {
     /// left empty (a target is never half-stripped); otherwise every
     /// strip-in-place feature lands in `strip_keys` (sorted, normalized). A
     /// tail on [`MODEL_ACCESS`] alone keeps the strips: it says nothing about
-    /// what the request carries.
+    /// what the request carries. A strip the operator's own setting asks for
+    /// holds on a demoted target too.
     ///
     /// A learned tail is set aside in two cases, and no operator decision is
     /// touched by either:
@@ -256,11 +348,10 @@ impl Router {
     ///   ([`Self::preflight_answers_every_refusal`]), so the target serves
     ///   without them.
     ///
-    /// A hosted web search key the target's body does not carry is skipped
-    /// when the turn can run without search. When the client requires search
-    /// the key still resolves, from a read that claims no re-probe: this
-    /// target's answer could not settle one. A freeform tool or a forced
-    /// choice the body leaves out is read the same way.
+    /// A hosted web search key the target's body does not carry is skipped. A
+    /// freeform tool or a forced choice the body leaves out still resolves,
+    /// from a read that claims no re-probe: this target's answer could not
+    /// settle one.
     fn unsupported_feature_for_target_within(
         &self,
         target: &DispatchTarget,
@@ -276,7 +367,11 @@ impl Router {
         let now = Instant::now();
         let mut resolved: Vec<(&FeatureKey, Resolution)> = open
             .into_iter()
-            .map(|(feature, ctx, cell)| {
+            .map(|(feature, ctx, stage)| {
+                let cell = match stage {
+                    Stage::Decided(decided) => return (feature, decided),
+                    Stage::Open(cell) => cell,
+                };
                 let learned = if facts.leaves_out(target, feature) {
                     self.peeked_learned_input(target, feature, cell, now)
                 } else {
@@ -350,10 +445,16 @@ impl Router {
         let ctx = StripContext {
             keys: stripped_keys(resolved, target.provider_kind),
         };
-        match StripInterceptor.apply(&mut attempt, &ctx) {
-            Outcome::Unchanged | Outcome::Stripped => Some(attempt),
-            Outcome::Reject(_) => None,
+        if let Outcome::Reject(_) = StripInterceptor.apply(&mut attempt, &ctx) {
+            return None;
         }
+        if ctx.keys.iter().any(|key| names_a_search_key(key)) {
+            if requires_search(target, &attempt) {
+                return None;
+            }
+            leave_out_search(&mut attempt);
+        }
+        Some(attempt)
     }
 
     /// Whether `sent` carries a field this target is known to refuse. A field
@@ -389,7 +490,10 @@ impl Router {
 
     /// The routing of one cell, from a learned read that claims nothing.
     fn peeked_routing(&self, target: &DispatchTarget, feature: &str, now: Instant) -> Routing {
-        match self.operator_cell(target, feature).1 {
+        match self
+            .operator_cell(target, feature, &RequestFacts::default())
+            .1
+        {
             Stage::Decided(decided) => decided.routing(),
             Stage::Open(cell) => {
                 let learned = self.peeked_learned_input(target, feature, cell, now);
@@ -452,7 +556,8 @@ impl Router {
             .filter(|key| features.iter().any(|feature| feature == key))
             .filter(|key| {
                 chain.iter().any(|target| {
-                    !target.withholds_freeform(req, key) && self.is_usable_for(target, key, now)
+                    !target.withholds_freeform(req, key)
+                        && self.is_usable_for(target, key, facts, now)
                 })
             })
             .collect()
@@ -460,23 +565,29 @@ impl Router {
 
     /// Whether neither an override nor a learned verdict refuses `feature` on
     /// this target outright.
-    fn is_usable_for(&self, target: &DispatchTarget, feature: &str, now: Instant) -> bool {
+    fn is_usable_for(
+        &self,
+        target: &DispatchTarget,
+        feature: &str,
+        facts: &RequestFacts<'_>,
+        now: Instant,
+    ) -> bool {
         let dropped = matches!(
-            self.operator_cell(target, feature).1,
+            self.operator_cell(target, feature, facts).1,
             Stage::Decided(decided) if decided.routing() == Routing::Drop
         );
-        !dropped && !self.cell_refuses_outright(target, feature, now)
+        !dropped && !self.cell_refuses_outright(target, feature, facts, now)
     }
 
     /// The operator stage for every feature the target must support: `Break`
     /// with the first feature an override drops, else `Continue` with the
-    /// features left open.
+    /// features left open and those an override strips.
     fn operator_stage<'f>(
         &self,
         target: &DispatchTarget,
         features: &'f [FeatureKey],
         facts: &RequestFacts<'_>,
-    ) -> ControlFlow<&'f FeatureKey, Vec<(&'f FeatureKey, CellContext, OpenCell)>> {
+    ) -> ControlFlow<&'f FeatureKey, Vec<(&'f FeatureKey, CellContext, Stage)>> {
         let mut open = Vec::with_capacity(features.len());
         for feature in features {
             if !facts.needs(target, feature)
@@ -484,13 +595,13 @@ impl Router {
             {
                 continue;
             }
-            let (ctx, stage) = self.operator_cell(target, feature);
+            let (ctx, stage) = self.operator_cell(target, feature, facts);
             match stage {
                 Stage::Decided(decided) if decided.routing() == Routing::Drop => {
                     return ControlFlow::Break(feature);
                 }
-                Stage::Decided(_) => {}
-                Stage::Open(cell) => open.push((feature, ctx, cell)),
+                Stage::Decided(decided) if decided.wire() != Wire::Strip => {}
+                Stage::Decided(_) | Stage::Open(_) => open.push((feature, ctx, stage)),
             }
         }
         ControlFlow::Continue(open)
@@ -499,7 +610,12 @@ impl Router {
     /// The operator tiers' verdict on one `(target, feature)` cell, with the
     /// cell's context: the one place both the claiming pass and the
     /// hard-exclusion pre-pass gather the operator inputs.
-    fn operator_cell(&self, target: &DispatchTarget, feature: &str) -> (CellContext, Stage) {
+    fn operator_cell(
+        &self,
+        target: &DispatchTarget,
+        feature: &str,
+        facts: &RequestFacts<'_>,
+    ) -> (CellContext, Stage) {
         let verdict = self.override_registry.resolve(
             &target.provider_name,
             target.nickname.as_deref().unwrap_or(""),
@@ -512,6 +628,14 @@ impl Router {
             target.egress_kind,
             &target.upstream,
         );
+        let is_dispensable = facts
+            .req
+            .is_some_and(|req| self.may_leave_out_search(target, req, feature));
+        let ctx = if is_dispensable {
+            ctx.dispensable()
+        } else {
+            ctx
+        };
         let stage = resolve_operator(self.beta_pinned_for_target(target, feature), verdict, ctx);
         (ctx, stage)
     }
@@ -550,20 +674,24 @@ impl Router {
             *feature != MODEL_ACCESS
                 && !capability_key_is_field_verdict(feature)
                 && chain.iter().all(|target| {
-                    facts.needs(target, feature) && self.cell_refuses_outright(target, feature, now)
+                    facts.needs(target, feature)
+                        && self.cell_refuses_outright(target, feature, facts, now)
                 })
         }) else {
             return Ok(());
         };
-        let mut lanes: Vec<String> = Vec::with_capacity(chain.len());
-        for lane in chain
-            .iter()
-            .filter_map(|target| target.learned_key(feature))
-        {
-            if !lanes.iter().any(|seen| seen == lane) {
-                lanes.push(lane.to_string());
-            }
-        }
+        Err(self.excluded_everywhere(feature, lanes_of(chain, feature), alias, surface))
+    }
+
+    /// Log and count a request no target of its chain can give `feature` to,
+    /// and the error it ends in.
+    fn excluded_everywhere(
+        &self,
+        feature: &str,
+        lanes: Vec<String>,
+        alias: &str,
+        surface: DispatchSurface,
+    ) -> Error {
         let lane_list = lanes
             .iter()
             .map(|lane| sanitize_for_log(lane))
@@ -578,16 +706,19 @@ impl Router {
             "capability refused on every lane; request excluded before dispatch",
         );
         self.metrics.incr_capability_hard_excluded();
-        Err(Error::capability_unsupported_everywhere(
-            feature.as_str(),
-            lanes,
-        ))
+        Error::capability_unsupported_everywhere(feature, lanes)
     }
 
     /// Whether the seam calls this target's cell for `feature` refused
     /// outright, from a learned read that claims nothing.
-    fn cell_refuses_outright(&self, target: &DispatchTarget, feature: &str, now: Instant) -> bool {
-        let Stage::Open(cell) = self.operator_cell(target, feature).1 else {
+    fn cell_refuses_outright(
+        &self,
+        target: &DispatchTarget,
+        feature: &str,
+        facts: &RequestFacts<'_>,
+        now: Instant,
+    ) -> bool {
+        let Stage::Open(cell) = self.operator_cell(target, feature, facts).1 else {
             return false;
         };
         let learned = self.peeked_learned_input(target, feature, cell, now);
@@ -724,6 +855,12 @@ impl Router {
     /// disabled kill switch (or a probe-admitted / operator-pinned feature)
     /// leaves this inert by construction. The keys arrive already sorted
     /// and normalized.
+    ///
+    /// A hosted web search key is there only when the client's request runs
+    /// without search on this target, or the operator's setting refuses it.
+    /// The key-only interceptor never removes that tool; it is left out here,
+    /// after the other strips. When those leave a choice only search can
+    /// answer, the target is routed away from instead.
     pub(super) fn apply_strip_interceptor(
         &self,
         target: &DispatchTarget,
@@ -736,7 +873,22 @@ impl Router {
             keys: target.strip_capabilities.to_vec(),
         };
         let before = strip_before(target, attempt_req);
-        let outcome = StripInterceptor.apply(attempt_req, &ctx);
+        let mut outcome = StripInterceptor.apply(attempt_req, &ctx);
+        if let (Outcome::Stripped, Some(before)) = (&outcome, &before) {
+            declare_learned_strip(attempt_req, before);
+        }
+        if !matches!(outcome, Outcome::Reject(_))
+            && ctx.keys.iter().any(|key| names_a_search_key(key))
+        {
+            if requires_search(target, attempt_req) {
+                outcome = Outcome::Reject(Error::Validation(
+                    "capability strip left a tool_choice only web search can answer".to_string(),
+                    RefusalReason::Unrepresentable,
+                ));
+            } else if leave_out_and_declare(target, attempt_req, EditSite::LearnedRepair) {
+                outcome = Outcome::Stripped;
+            }
+        }
         let outcome_token = match &outcome {
             Outcome::Stripped => "applied",
             Outcome::Unchanged => "noop",
@@ -761,9 +913,6 @@ impl Router {
         );
         match outcome {
             Outcome::Stripped => {
-                if let Some(before) = &before {
-                    declare_learned_strip(attempt_req, before);
-                }
                 self.metrics.incr_strip();
                 StripDecision::Proceed
             }
@@ -844,20 +993,27 @@ impl<'r> RequestFacts<'r> {
     /// freeform tool it leaves out, or a choice left out with one, is not
     /// needed unless another target of the chain would send it.
     fn needs(&self, target: &DispatchTarget, feature: &str) -> bool {
-        self.search_delivery(target, feature) != Some(SearchDelivery::OptionalAndWithheld)
+        self.search_delivery(target, feature) != Some(SearchDelivery::Withheld)
             && (self.freeform_sent.contains(&feature)
                 || !self.req.is_some_and(|req| {
                     target.withholds_freeform(req, feature) && target.loses_freeform_tool(req)
                 }))
     }
 
+    /// Whether the request offers nothing but web search and `target` is not
+    /// sent it.
+    fn misses_its_only_tool(&self, target: &DispatchTarget) -> bool {
+        self.req.is_some_and(|req| {
+            target.wire().search_need(req) == Some(SearchNeed::Only)
+                && !target.wire().sends_search(req)
+        })
+    }
+
     /// Whether `target` is not sent what `feature` stands for, so its answer
     /// cannot settle a re-probe.
     fn leaves_out(&self, target: &DispatchTarget, feature: &str) -> bool {
-        self.search_delivery(target, feature) == Some(SearchDelivery::RequiredButWithheld)
-            || self
-                .req
-                .is_some_and(|req| target.withholds_freeform(req, feature))
+        self.req
+            .is_some_and(|req| target.withholds_freeform(req, feature))
     }
 }
 
@@ -880,6 +1036,17 @@ impl LaneWire<'_> {
         feature: &str,
     ) -> Option<SearchDelivery> {
         search_delivery(req, feature, |td| self.carries_tool(req, td))
+    }
+
+    /// What `req` needs of its hosted web search on the lane; see
+    /// [`search_need`].
+    pub(super) fn search_need(self, req: &ChatRequest) -> Option<SearchNeed> {
+        search_need(req, |td| self.carries_tool(req, td))
+    }
+
+    /// Whether the lane's body carries a hosted web search tool of `req`.
+    pub(super) fn sends_search(self, req: &ChatRequest) -> bool {
+        sends_search(req, |td| self.carries_tool(req, td))
     }
 
     /// Whether the lane's body leaves out the freeform tools, or the
@@ -906,7 +1073,7 @@ impl LaneWire<'_> {
 }
 
 impl DispatchTarget {
-    fn wire(&self) -> LaneWire<'_> {
+    pub(super) fn wire(&self) -> LaneWire<'_> {
         LaneWire {
             egress: self.egress_kind,
             upstream: &self.upstream,
@@ -998,10 +1165,30 @@ fn map_resolutions(
         .as_ref()
         .is_some_and(|(feature, _)| feature != MODEL_ACCESS)
     {
+        let by_operator: Vec<_> = resolved
+            .iter()
+            .copied()
+            .filter(|(_, resolution)| resolution.layer() == Some(Layer::Override))
+            .collect();
+        *strip_keys = stripped_keys(&by_operator, provider_kind);
         return demoted;
     }
     *strip_keys = stripped_keys(resolved, provider_kind);
     demoted
+}
+
+/// The learned lane each target of `chain` keys `feature` on, each once.
+fn lanes_of(chain: &[DispatchTarget], feature: &str) -> Vec<String> {
+    let mut lanes: Vec<String> = Vec::with_capacity(chain.len());
+    for lane in chain
+        .iter()
+        .filter_map(|target| target.learned_key(feature))
+    {
+        if !lanes.iter().any(|seen| seen == lane) {
+            lanes.push(lane.to_string());
+        }
+    }
+    lanes
 }
 
 /// The capabilities `resolved` strips in place, normalized and sorted.

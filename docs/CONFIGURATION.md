@@ -2205,18 +2205,38 @@ sent another tool typed `custom` (one with an `input_schema`), and one on
 `forced_tool_choice` for the choices named
 [below](#capabilityoverrides-is-the-durable-decision-surface).
 
-A hosted web search tool counts per target, and only when that target
-would be sent one or the client requires search. An OpenAI Responses
-client's hosted tool (`web_search`, as Codex sends on every request) also
-keys as `web_search`, but an `anthropic-messages`, `openai-chat`, Bedrock
-or `gemini` target is never sent it (see
-[WIRE-GOTCHAS.md](WIRE-GOTCHAS.md#anthropic-api-surface)), so neither
-`unsupported = ["web_search"]` nor a learned refusal skips or demotes
-such a target for it. The restriction still applies when `tool_choice`
-forces web search itself, or when it demands some tool call (`required`,
-`any`, or an allowed-tools list in `required` mode) and no other tool it
-allows would reach the target. An allowed-tools list in `auto` mode never
-requires web search.
+A hosted web search tool counts per target. An OpenAI Responses client's
+hosted tool (`web_search`, as Codex sends on every request) and
+Anthropic's dated one (`web_search_20250305`) both key as `web_search`. An
+`anthropic-messages`, `openai-chat` or Bedrock target is never sent the
+OpenAI tool, and an `openai-chat` or `gemini` target is sent neither (see
+[WIRE-GOTCHAS.md](WIRE-GOTCHAS.md#anthropic-api-surface)). An
+`openai-responses` target is sent both, except on Bedrock Mantle; a Messages
+client's goes out
+[in OpenAI's own form](#a-claude-web-search-on-an-openai-target). What a target
+does with a web search also depends on what the request needs of it:
+
+| The request | A target that is not sent the search | A target that is sent it and is restricted by `unsupported = ["web_search"]` | A target that is sent it and has a learned refusal |
+|---|---|---|---|
+| **Requires search**: `tool_choice` forces web search itself, or demands some tool call (`required`, `any`, or an allowed-tools list in `required` mode) and no other tool it allows would reach the target | left out of the chain | skipped | tried after the others |
+| **Offers only search**: every tool is a hosted web search and `tool_choice` is `auto` or absent, as current Claude Code versions ask for a search | tried after the targets that are sent it, before those with a learned refusal | skipped | tried after the others |
+| **Offers search beside other tools**, as Codex does on every request, or forbids tool calls | keeps its place and answers without it | keeps its place and is sent the request without the search | keeps its place and is sent the request without the search |
+
+So `unsupported = ["web_search"]` skips a target for a request that
+requires search or offers nothing else, and only leaves the search out of a
+request that also carries other tools.
+
+When no target can be sent a search the request requires, the client gets
+400 `invalid_request_error` naming `web_search` before any provider is
+called. A request that only offers search is then served without one. A
+target that refuses a search offered beside other tools, with an answer
+routectl recognizes, is asked again at once without it; the refusal is
+remembered when that second try succeeds. A refusal of any other search
+moves the request to the next target and is remembered. Listing `web_search`
+in [`essential`](#global-essential-capabilities-essential), or in
+`force_supported` for the target, keeps the search in the request, so a
+refusal always moves it. A token count is never refused for a missing
+search, and its target order does not depend on one.
 
 #### A Claude web search on an OpenAI target
 
@@ -4444,7 +4464,8 @@ it does to a chain depends on what was refused:
 |---|---|
 | A setting routectl removes: `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `thinking.display`, `parallel_tool_calls` | stay on the target and go out without it |
 | A setting routectl changes: an output limit above the learned limit, an effort level, a thinking type | stay on the target and go out with the learned value |
-| Something the request depends on: web search, computer use, structured output, a forced tool choice, or a capability listed in `essential` | try the target after the others |
+| A web search offered beside other tools, unless `web_search` is listed in `essential` | stay on the target and go out without it |
+| Something the request depends on: a web search it requires or offers alone, computer use, structured output, a forced tool choice, or a capability listed in `essential` | try the target after the others |
 | The model itself, for one Codex account ([`model_access`](#a-model-one-codex-account-may-not-use-model_access)) | try the target after the others |
 
 A target keeps its place for a setting only when routectl will repair the
@@ -4556,6 +4577,8 @@ essential = ["advisor", "context_management"]
   (`advisor`, `context_management`, `tool_changes`). An unknown key fails config load
   naming the key, so a typo surfaces instead of sitting inert. Listing a
   key that already routes away is accepted as an idempotent declaration.
+  Listing `web_search` keeps a search that is offered beside other tools in
+  the request, so a refusal of it moves the request.
 - **Rejections quote the key** -- the offending entry is rendered inside
   backticks (`` `advisor ` ``) so a defect you cannot see in prose, such
   as a stray leading or trailing space, shows its exact bounds. When the
@@ -6974,7 +6997,9 @@ database read and no doctor gather.
     that decides the cell normally does to a request that carries the
     capability. `removed` or `changed`: routectl leaves it out, or sends
     another value, before sending, and the lane keeps its place. `may_move`:
-    the lane is tried after the others in its chain. It is null when no
+    the lane is tried after the others in its chain. For web search that is
+    a request that requires it or offers nothing else; one that offers other
+    tools too keeps its place and goes out without the search. It is null when no
     learned refusal acts (learning off, a suspicion, a refusal due for a
     re-test), when the request goes out as asked or is repaired only after a
     rejection, when the nicknames on the lane differ, and when requests on
@@ -7352,7 +7377,7 @@ from the client's request, the provider entry and the model entry; see
 | `/v1/messages/count_tokens` | works | sent to the first target in the chain that can count tokens (Anthropic-family targets only). It moves to the next such target when one cannot count, answers 501, or times out. A 429, a 5xx or a network failure is returned and does not move on |
 | `/v1/models` (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`) | works | glob alias keys and `default` skipped |
 | OAuth refresh on 401 | works | an upstream 401 forces one token refresh and one retry; a login with no refresh token that the upstream names invalid is set aside instead; the background seat driver also refreshes a due login; a refused refresh token names the seat in its error and needs a fresh login of that seat (`routectl login anthropic --label <label>`, or `routectl login anthropic` for the default seat) |
-| `WebSearch` tool on Bedrock | learned per provider | not checked against Bedrock for this release. When a Bedrock provider rejects claude-code's `web_search_<v>` tool, the router learns the rejection after the first miss for that provider and model and skips it for later web-search requests. Optionally declare `unsupported = ["web_search"]` under `[capability.overrides.<bedrock-provider>]` to skip even that first miss (see "Per-provider capability filter" above) |
+| `WebSearch` tool on Bedrock | learned per provider | not checked against Bedrock for this release. When a Bedrock provider rejects claude-code's `web_search_<v>` tool, the router learns the rejection after the first miss for that provider and model and tries it last for later requests that only search. A search offered beside other tools is left out there instead. Optionally declare `unsupported = ["web_search"]` under `[capability.overrides.<bedrock-provider>]` to skip even that first miss (see "Per-provider capability filter" above) |
 | Tool use + streaming | works | end-to-end SSE, multi-turn |
 | Subagent / agent-team dispatch | works | a subagent request that arrives on `/v1/messages` is routed like any other. Whether every subagent call uses that route is the client's behavior and was not checked for this release |
 | `claude.ai` Routines / `RemoteTrigger` / `PushNotification` / `ShareOnboardingGuide` | not seen by routectl | observed to go to `claude.ai` directly; client behavior, not checked for this release |

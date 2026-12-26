@@ -370,6 +370,9 @@ pub struct CellContext {
     /// for a beta flag on a lane that refuses the beta bag key; consulted
     /// after the pin and before every other tier.
     representable: bool,
+    /// Whether the request offers the capability and runs without it. Set per
+    /// request, by [`Self::dispensable`]; a display surface has no request.
+    dispensable: bool,
 }
 
 impl CellContext {
@@ -395,6 +398,18 @@ impl CellContext {
             ),
             representable: !(beta_flag
                 && crate::beta_capability::refuses_beta_bag_key(egress_kind, upstream)),
+            dispensable: false,
+        }
+    }
+
+    /// This cell for a request that runs without the capability: a refusal of
+    /// it, learned or set by the operator, strips it and the target keeps its
+    /// place.
+    pub(crate) const fn dispensable(self) -> Self {
+        Self {
+            droppable: true,
+            dispensable: true,
+            ..self
         }
     }
 
@@ -449,6 +464,7 @@ impl CellContext {
             beta_flag,
             droppable,
             representable,
+            dispensable: false,
         }
     }
 }
@@ -736,6 +752,13 @@ const fn override_opinion(
             Some(false),
             pinned,
         )),
+        Some(OverrideVerdict::RouteAway) if ctx.dispensable && !pinned => Some(Resolution::new(
+            Wire::Strip,
+            Routing::Keep,
+            Layer::Override,
+            Some(false),
+            pinned,
+        )),
         Some(OverrideVerdict::RouteAway) => Some(Resolution::new(
             Wire::Send,
             Routing::Drop,
@@ -762,10 +785,13 @@ const fn learned_opinion(
         LearnedInput::Verified { .. } => (Wire::Send, Routing::Keep, true),
         LearnedInput::Lapsed { .. } => (Wire::Send, Routing::Keep, false),
         LearnedInput::Acting { .. } if cell.ctx.beta_flag => (Wire::Withhold, Routing::Keep, false),
-        LearnedInput::Acting {
-            phase: FailurePhase::F1,
-            ..
-        } if cell.ctx.droppable && !cell.pinned => (Wire::Strip, Routing::Keep, false),
+        LearnedInput::Acting { phase, .. }
+            if cell.ctx.droppable
+                && !cell.pinned
+                && (cell.ctx.dispensable || matches!(phase, FailurePhase::F1)) =>
+        {
+            (Wire::Strip, Routing::Keep, false)
+        }
         LearnedInput::Acting { .. } => match refusal_answer {
             Some(RefusalAnswer::Adjust(_)) => (Wire::Adjust, Routing::Keep, false),
             Some(RefusalAnswer::SendAsAsked) => (Wire::Send, Routing::Keep, false),

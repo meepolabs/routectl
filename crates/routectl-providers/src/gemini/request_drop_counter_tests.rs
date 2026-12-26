@@ -901,7 +901,7 @@ fn unnamed_tool_def_drop_bumps_the_counter_once_per_request() {
         model: "gemini-2.5-pro".into(),
         messages: vec![make_user("go")].into(),
         tools: Some(vec![
-            ToolDef::Other(json!({"type": "web_search"})),
+            ToolDef::Other(json!({"type": "file_search"})),
             ToolDef::Other(json!({"type": "bash_20250124", "name": "lookup"})),
         ]),
         ..Default::default()
@@ -917,7 +917,7 @@ fn unnamed_tool_def_drop_bumps_the_counter_once_per_request() {
     assert_warned(&events, "skipping tool def with no usable function name");
     let wire = rendered(&body);
     assert!(
-        !wire.contains("web_search"),
+        !wire.contains("file_search"),
         "the hosted-tool shape must not reach the wire: {wire}"
     );
     assert!(
@@ -936,7 +936,7 @@ fn tool_choice_dropped_with_its_declarations_counts_only_the_declaration_drop() 
     let req = ChatRequest {
         model: "gemini-2.5-pro".into(),
         messages: vec![make_user("go")].into(),
-        tools: Some(vec![ToolDef::Other(json!({"type": "web_search"}))]),
+        tools: Some(vec![ToolDef::Other(json!({"type": "file_search"}))]),
         tool_choice: Some(json!("required")),
         ..Default::default()
     };
@@ -954,7 +954,7 @@ fn tool_choice_dropped_with_its_declarations_counts_only_the_declaration_drop() 
     );
     let wire = rendered(&body);
     assert!(
-        !wire.contains("toolConfig") && !wire.contains("web_search"),
+        !wire.contains("toolConfig") && !wire.contains("file_search"),
         "neither the tool nor a declaration-less toolConfig may reach the wire: {wire}"
     );
     assert_eq!(
@@ -1028,6 +1028,64 @@ fn a_function_shaped_other_tool_counts_as_tool_def_unnamed() {
     );
     assert!(wire.contains("lookup"), "{wire}");
     assert_eq!(after - before, 1, "one counted drop for the request");
+}
+
+/// Every provider-run search tool, Anthropic's named one included, stays off
+/// the wire under its own class, once per request; a function the client runs
+/// itself goes out even when it has the same name.
+#[test]
+fn a_gemini_hosted_web_search_withhold_counts_once() {
+    // Arrange
+    use routectl_core::ToolDef;
+    let hosted = [
+        json!({"type": "web_search"}),
+        json!({"type": "web_search_preview"}),
+        json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 8}),
+        json!({"type": "web_search_20260209", "name": "web_search"}),
+    ];
+    let own = chat_tool(json!({
+        "type": "function",
+        "function": {"name": "web_search", "parameters": {"type": "object"}}
+    }));
+    let searches = || hosted.iter().cloned().map(ToolDef::Other);
+    let rows: [(&str, Vec<ToolDef>, Value, u64); 3] = [
+        ("alone", searches().collect(), Value::Null, 1),
+        (
+            "beside the client's own",
+            searches().chain([own.clone()]).collect(),
+            json!(["web_search"]),
+            1,
+        ),
+        ("the client's own", vec![own], json!(["web_search"]), 0),
+    ];
+    for (name, tools, declared, drops) in rows {
+        let req = ChatRequest {
+            tools: Some(tools),
+            ..base_req()
+        };
+
+        // Act
+        let before =
+            ["hosted_web_search_unrepresentable", "tool_def_unnamed"].map(gemini_drop_count);
+        let body = wire_body(&req);
+        let after =
+            ["hosted_web_search_unrepresentable", "tool_def_unnamed"].map(gemini_drop_count);
+
+        // Assert
+        let names: Option<Value> = body.pointer("/tools/0/functionDeclarations").map(|sent| {
+            sent.as_array()
+                .expect("an array")
+                .iter()
+                .map(|tool| tool["name"].clone())
+                .collect()
+        });
+        assert_eq!(names.unwrap_or_default(), declared, "{name}: {body}");
+        assert_eq!(
+            [after[0] - before[0], after[1] - before[1]],
+            [drops, 0],
+            "{name}"
+        );
+    }
 }
 
 /// A Chat function the `ToolDef` deserializer parsed.

@@ -76,6 +76,7 @@ mod rejection_parser;
 mod repair_budget;
 mod replay_repair;
 mod runtime_gate;
+mod search_repair;
 mod seat_transitions;
 mod state_slots;
 mod status;

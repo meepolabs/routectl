@@ -18,9 +18,10 @@
 
 use serde_json::{Value, json};
 
+pub use routectl_core::tool_def::is_hosted_search_type;
 use routectl_core::tool_def::{
-    FreeformLoss, choice_names_left_out_freeform, declares_tools, demands_a_call_without_tools,
-    holds_freeform_tool,
+    FreeformLoss, RESPONSES_HOSTED_WEB_SEARCH_TYPES, choice_names_left_out_freeform,
+    declares_tools, demands_a_call_without_tools, holds_freeform_tool,
 };
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
 use routectl_core::{ChatRequest, CustomTool, ToolDef, TranslationKey};
@@ -60,17 +61,6 @@ fn translate_tool_carrying(td: &ToolDef, carriers: Carriers) -> AnthropicTool {
 /// not matched.
 pub const RESPONSES_HOSTED_MCP_TYPE: &str = "mcp";
 
-/// The OpenAI Responses hosted web search tool `type`s, exactly as the
-/// Responses API reference lists them (`WebSearch` and `WebSearchPreview`).
-/// Anthropic's own server tool is typed `web_search_<8 digits>` and matches
-/// none of them.
-const RESPONSES_HOSTED_WEB_SEARCH_TYPES: &[&str] = &[
-    "web_search",
-    "web_search_2025_08_26",
-    "web_search_preview",
-    "web_search_preview_2025_03_11",
-];
-
 /// A foreign tool an Anthropic-shaped body withholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HostedTool {
@@ -89,13 +79,6 @@ fn hosted_tool_of_type(tool_type: &str) -> Option<HostedTool> {
     } else {
         None
     }
-}
-
-/// Whether `tool_type` is a provider-run web search tool: one of the Responses
-/// hosted types, or Anthropic's own `web_search_<8 digits>`.
-pub fn is_hosted_search_type(tool_type: &str) -> bool {
-    RESPONSES_HOSTED_WEB_SEARCH_TYPES.contains(&tool_type)
-        || crate::hosted_search::is_claude_search_type(tool_type)
 }
 
 /// Whether an Anthropic-shaped body carries no tools at all under

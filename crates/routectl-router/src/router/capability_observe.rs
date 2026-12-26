@@ -83,21 +83,25 @@ impl UntranslatedCapabilities {
         }
     }
 
-    /// [`Self::take_from`] for the attempt that sent `sent` to `target`.
+    /// [`Self::take_from`] for the attempt that sent `sent` to `target` for
+    /// the client's request `client`. A search tool a strip or a repair took
+    /// off `sent` was not carried either.
     pub(super) fn of_attempt(
         report: &TranslationReport,
         target: &DispatchTarget,
+        client: &ChatRequest,
         sent: &ChatRequest,
     ) -> Self {
         let search = crate::feature_keys::derive_feature_keys(
-            sent.tools.as_deref().unwrap_or(&[]),
+            client.tools.as_deref().unwrap_or(&[]),
             None,
             None,
         )
         .into_iter()
         .filter_map(|key| {
-            let delivery = target.search_delivery(sent, &key)?;
-            Some((key, delivery == SearchDelivery::Sent))
+            target.search_delivery(client, &key)?;
+            let is_sent = target.search_delivery(sent, &key) == Some(SearchDelivery::Sent);
+            Some((key, is_sent))
         })
         .collect();
         Self {

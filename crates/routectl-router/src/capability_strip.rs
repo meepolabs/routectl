@@ -483,7 +483,7 @@ fn validate_post_strip(req: &ChatRequest, stripped_tools: bool) -> Result<(), Er
 /// both dialects: Anthropic `{"type":"any"}` / `{"type":"tool"}` and
 /// OpenAI `"required"` (string) / `{"type":"function"}`. Auto / none /
 /// absent do not mandate a tool.
-fn tool_choice_is_mandatory(tool_choice: Option<&Value>) -> bool {
+pub fn tool_choice_is_mandatory(tool_choice: Option<&Value>) -> bool {
     let Some(choice) = tool_choice else {
         return false;
     };

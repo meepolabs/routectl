@@ -235,14 +235,15 @@ impl Router {
 }
 
 impl Router {
-    /// Mint a `tool_changes` negative for the lane after the tool-change
-    /// repair's stripped retry succeeded: the upstream refused the blocks and
-    /// served the request without them. The same gates as a repaired beta
-    /// flag: the learning switch, a forwarded credential, an operator
-    /// `force_supported` mask, and a held re-probe that settles instead.
-    /// `req` is the client's request, which carried the blocks.
-    pub(super) fn learn_repaired_tool_changes(
+    /// Mint a `feature_key` negative for the lane after the retry without its
+    /// tools succeeded: the upstream refused them and served the request
+    /// without them. The same gates as a repaired beta flag: the learning
+    /// switch, a forwarded credential, an operator `force_supported` mask, and
+    /// a held re-probe that settles instead.
+    /// `req` is the client's request, which carried the tools.
+    pub(super) fn learn_repaired_tool_removal(
         &self,
+        feature_key: &str,
         target: &DispatchTarget,
         req: &ChatRequest,
         dedupe: &mut HashSet<LearnDedupeKey>,
@@ -255,7 +256,6 @@ impl Router {
         let Some(provider_kind) = target.provider_kind else {
             return;
         };
-        let feature_key = crate::feature_keys::TOOL_CHANGES;
         let request_features =
             super::field_repair::request_feature_keys(self.field_repair_table(), req);
         if !request_features.iter().any(|key| key == feature_key) {

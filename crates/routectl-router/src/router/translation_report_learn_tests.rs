@@ -52,6 +52,16 @@ fn forced_web_search_request() -> ChatRequest {
     req
 }
 
+/// The same request with nothing demanding the search, so a lane that is not
+/// sent the tool still serves it.
+#[cfg(feature = "bedrock")]
+fn offered_web_search_request() -> ChatRequest {
+    ChatRequest {
+        tool_choice: None,
+        ..forced_web_search_request()
+    }
+}
+
 #[cfg(feature = "bedrock")]
 mod bedrock_lanes {
     use super::*;
@@ -222,8 +232,16 @@ auth = "aws-sigv4"
         }
 
         async fn send(&self) -> Dispatched {
+            self.dispatch(forced_web_search_request()).await
+        }
+
+        async fn send_offered(&self) -> Dispatched {
+            self.dispatch(offered_web_search_request()).await
+        }
+
+        async fn dispatch(&self, req: ChatRequest) -> Dispatched {
             self.router
-                .complete_with_options(forced_web_search_request(), RouterOptions::default())
+                .complete_with_options(req, RouterOptions::default())
                 .await
         }
 
@@ -290,7 +308,7 @@ auth = "aws-sigv4"
     }
 
     #[tokio::test]
-    async fn forced_web_search_the_converse_lane_withheld_mints_no_suspected_absence() {
+    async fn forced_web_search_the_converse_lane_withholds_is_refused_and_teaches_nothing() {
         // Arrange
         let lanes = Lanes::start(&[lane(
             "m1",
@@ -305,12 +323,15 @@ auth = "aws-sigv4"
         let second = lanes.send().await;
 
         // Assert
-        assert!(first.result.is_ok(), "{:?}", first.result.err());
-        assert!(second.result.is_ok(), "{:?}", second.result.err());
-        assert_eq!(
-            lanes.wire_tool_types(0).await,
-            vec![Vec::<String>::new(), Vec::new()],
-            "the Converse egress kept web search off the wire",
+        for refused in [&first, &second] {
+            assert!(matches!(
+                refused.result,
+                Err(Error::CapabilityUnsupportedEverywhere { .. })
+            ));
+        }
+        assert!(
+            lanes.wire_tool_types(0).await.is_empty(),
+            "nothing was sent"
         );
         for dispatched in [&first, &second] {
             assert!(
@@ -377,7 +398,7 @@ auth = "aws-sigv4"
         .await;
 
         // Act
-        let dispatched = lanes.send().await;
+        let dispatched = lanes.send_offered().await;
 
         // Assert
         assert!(dispatched.result.is_err());
@@ -411,7 +432,7 @@ auth = "aws-sigv4"
         .await;
 
         // Act
-        let dispatched = lanes.send().await;
+        let dispatched = lanes.send_offered().await;
 
         // Assert
         assert_eq!(lanes.wire_tool_types(0).await, vec![Vec::<String>::new()]);
@@ -478,7 +499,7 @@ auth = "aws-sigv4"
         seed_lapsed_web_search_negative(&lanes.router, BedrockApiShape::Converse, WIRE_A);
 
         // Act
-        let dispatched = lanes.send().await;
+        let dispatched = lanes.send_offered().await;
 
         // Assert
         assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());

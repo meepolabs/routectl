@@ -45,16 +45,40 @@ const CLEAN_STOP_ALLOW: &[&str] = &["stop", "tool_calls", "pause_turn"];
 /// its refusal output content this way).
 const REFUSAL_TYPE_TAG: &str = "refusal";
 
-/// Content-block `type` discriminants that constitute web-search evidence
-/// when they appear as a forward-compat [`ContentPart::Other`] block (no
-/// typed search block exists in the canonical schema).
+/// Content-block `type` discriminant of a web search's result, carried as a
+/// forward-compat [`ContentPart::Other`] block (no typed search block exists
+/// in the canonical schema).
 ///
-/// Deliberately narrow: `web_search_tool_result` is the block that carries
-/// actual search results, so its presence is unambiguous proof a search
-/// ran. The generic `server_tool_use` block is NOT in this set -- it is
-/// shared with code execution and other server tools, so keying on its
-/// bare `type` would over-attribute.
-pub const SEARCH_EVIDENCE_TYPE_TAGS: &[&str] = &["web_search_tool_result"];
+/// The generic `server_tool_use` block is deliberately not read: it is shared
+/// with code execution and other server tools, so keying on its bare `type`
+/// would over-attribute.
+pub const SEARCH_RESULT_TYPE_TAG: &str = "web_search_tool_result";
+
+/// What the search result blocks of one reply show. The later variant wins
+/// when blocks differ.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SearchOutcome {
+    /// The reply holds none.
+    #[default]
+    NoBlock,
+    /// Every search failed. The upstream did try, so this shows neither that
+    /// it can search nor that it ignored a forced search.
+    Failed,
+    /// A search returned a list of results, an empty one included.
+    Ran,
+}
+
+impl SearchOutcome {
+    /// What one search result block shows by its `content`: a list when the
+    /// search ran, an object holding an `error_code` when it failed.
+    pub fn of_block(content: Option<&Value>) -> Self {
+        if content.is_some_and(Value::is_array) {
+            Self::Ran
+        } else {
+            Self::Failed
+        }
+    }
+}
 
 /// Usage `server_tool_use` sub-keys whose positive integer count proves a
 /// web search ran. The `server_tool_use` object is a per-server-tool
@@ -218,12 +242,13 @@ fn detect_web_search(
     choice: &Choice,
     usage: Option<&Usage>,
 ) -> Option<CapabilityObservation> {
-    if web_search_requests_positive(usage) || has_search_evidence_block(&choice.message) {
+    let outcome = search_outcome(&choice.message);
+    if web_search_requests_positive(usage) || outcome == SearchOutcome::Ran {
         return Some(verified(WEB_SEARCH, SEARCH_BLOCKS));
     }
     // tool_choice=auto with no evidence never produces an observation;
     // only a forced request does.
-    if ctx.forced_web_search {
+    if ctx.forced_web_search && outcome == SearchOutcome::NoBlock {
         return Some(suspect(WEB_SEARCH, SEARCH_ABSENT_FORCED));
     }
     None
@@ -326,18 +351,23 @@ fn web_search_requests_positive(usage: Option<&Usage>) -> bool {
         })
 }
 
-/// Whether the message carries a recognized web-search evidence block.
-fn has_search_evidence_block(message: &Message) -> bool {
+/// What the message's search result blocks show together.
+fn search_outcome(message: &Message) -> SearchOutcome {
     let MessageContent::Parts(parts) = &message.content else {
-        return false;
+        return SearchOutcome::NoBlock;
     };
-    parts.iter().any(|part| {
-        matches!(
-            part,
-            ContentPart::Other { type_tag, .. }
-                if SEARCH_EVIDENCE_TYPE_TAGS.contains(&type_tag.as_str())
-        )
-    })
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::Other {
+                type_tag, extras, ..
+            } if type_tag == SEARCH_RESULT_TYPE_TAG => {
+                Some(SearchOutcome::of_block(extras.get("content")))
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or_default()
 }
 
 /// Whether a per-lifetime cache-creation breakdown reports any tokens

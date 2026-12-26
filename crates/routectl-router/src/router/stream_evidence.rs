@@ -32,7 +32,7 @@ use serde_json::Value;
 
 use super::Router;
 use super::capability_observe::{CapabilityObserveEvent, EvidencePolicy, EvidenceScope};
-use crate::capability_detect::SEARCH_EVIDENCE_TYPE_TAGS;
+use crate::capability_detect::{SEARCH_RESULT_TYPE_TAG, SearchOutcome};
 
 /// Most variable-length bytes one fold retains, summed over the kept
 /// strict-output text, the last `finish_reason`, and the serialized usage
@@ -164,7 +164,7 @@ pub(super) struct EvidenceFold {
     usage: Option<Usage>,
     has_reasoning_details: bool,
     has_tool_call: bool,
-    has_search_evidence: bool,
+    search: SearchOutcome,
     refused: bool,
     text: String,
     /// Bytes of `server_tool_use` as serialized, charged to the budget.
@@ -189,13 +189,16 @@ impl EvidenceFold {
         if self.spoiled {
             return;
         }
-        self.has_search_evidence |= chunk.opaque_events.iter().any(|event| {
-            matches!(
-                event,
-                OpaqueSseEvent::ContentBlockStart { type_tag, .. }
-                    if SEARCH_EVIDENCE_TYPE_TAGS.contains(&type_tag.as_str())
-            )
-        });
+        for event in &chunk.opaque_events {
+            if let OpaqueSseEvent::ContentBlockStart {
+                type_tag, raw_data, ..
+            } = event
+                && type_tag == SEARCH_RESULT_TYPE_TAG
+                && self.search != SearchOutcome::Ran
+            {
+                self.search = self.search.max(streamed_search_outcome(raw_data));
+            }
+        }
         if let Some(delta) = &chunk.usage {
             if let Some(server_tool_use) = &delta.server_tool_use {
                 let bytes = serialized_len(server_tool_use);
@@ -253,9 +256,7 @@ impl EvidenceFold {
                 extras: serde_json::Map::new(),
             }));
         }
-        if self.has_search_evidence {
-            parts.push(search_evidence_part());
-        }
+        parts.extend(search_result_part(self.search));
         let content = if parts.is_empty() {
             MessageContent::Null
         } else {
@@ -377,14 +378,26 @@ fn merge_usage(usage: &mut Usage, delta: &UsageDelta) {
     }
 }
 
-/// A content part the search detector recognizes, carrying none of the
+/// What a streamed search result block shows. Its whole content arrives with
+/// the event that opens it, whoever ran the search.
+fn streamed_search_outcome(raw_block: &[u8]) -> SearchOutcome {
+    let block = serde_json::from_slice::<Value>(raw_block).ok();
+    SearchOutcome::of_block(block.as_ref().and_then(|block| block.get("content")))
+}
+
+/// A content part the search detector reads as `outcome`, carrying none of the
 /// upstream block's data.
-fn search_evidence_part() -> ContentPart {
-    ContentPart::Other {
-        type_tag: SEARCH_EVIDENCE_TYPE_TAGS[0].to_string(),
+fn search_result_part(outcome: SearchOutcome) -> Option<ContentPart> {
+    let content = match outcome {
+        SearchOutcome::NoBlock => return None,
+        SearchOutcome::Failed => Value::Null,
+        SearchOutcome::Ran => Value::Array(Vec::new()),
+    };
+    Some(ContentPart::Other {
+        type_tag: SEARCH_RESULT_TYPE_TAG.to_string(),
         cache_control: None,
-        extras: serde_json::Map::new(),
-    }
+        extras: serde_json::Map::from_iter([("content".to_string(), content)]),
+    })
 }
 
 /// A reasoning detail standing for "the stream carried typed reasoning",

@@ -16,7 +16,8 @@ use serde_json::Value;
 
 use routectl_core::cache_control::{BreakpointPosition, CacheBreakpointSource};
 use routectl_core::tool_def::{
-    FreeformLoss, choice_names_left_out_freeform, demands_a_call_without_tools, holds_freeform_tool,
+    FreeformLoss, choice_names_left_out_freeform, demands_a_call_without_tools,
+    holds_freeform_tool, is_hosted_search_tool,
 };
 use routectl_core::wire_check::EgressKind;
 use routectl_core::{ChatRequest, ReasoningDetail, RefusalReason, Result, sanitize_for_log};
@@ -78,6 +79,7 @@ struct GeminiDropTally {
     tool_call_no_function_object: bool,
     tool_def_unnamed: bool,
     freeform_tool_unrepresentable: bool,
+    hosted_web_search_unrepresentable: bool,
     response_format_unrepresentable: bool,
     schema_keyword_unsupported: bool,
     reasoning_effort_unrecognized: bool,
@@ -139,6 +141,10 @@ impl GeminiDropTally {
             (
                 self.freeform_tool_unrepresentable,
                 "freeform_tool_unrepresentable",
+            ),
+            (
+                self.hosted_web_search_unrepresentable,
+                "hosted_web_search_unrepresentable",
             ),
             (
                 self.response_format_unrepresentable,
@@ -1391,7 +1397,11 @@ fn unmodeled_tool_name(tool: &Value) -> &str {
 pub fn carries_tool(td: &ToolDef) -> bool {
     match td {
         ToolDef::Custom(_) => true,
-        ToolDef::Other(v) => !holds_freeform_tool(v) && !unmodeled_tool_name(v).is_empty(),
+        ToolDef::Other(v) => {
+            !holds_freeform_tool(v)
+                && !is_hosted_search_tool(v)
+                && !unmodeled_tool_name(v).is_empty()
+        }
     }
 }
 
@@ -1452,6 +1462,17 @@ fn build_tools_and_config(
                 });
             }
             ToolDef::Other(v) if holds_freeform_tool(v) => {}
+            // A search the provider runs. Declared by its `name`, it would be a
+            // function the client never offered and cannot answer.
+            // TRANSLATION-DROP: lane=gemini class=hosted_web_search_unrepresentable test=a_gemini_hosted_web_search_withhold_counts_once
+            ToolDef::Other(v) if is_hosted_search_tool(v) => {
+                tally.hosted_web_search_unrepresentable = true;
+                tracing::debug!(
+                    provider = %provider_id,
+                    "gemini egress: hosted web search tool withheld; this format has no form \
+                     for it",
+                );
+            }
             ToolDef::Other(v) => {
                 // An unmodeled kind with a top-level `name` becomes a
                 // declaration from its top-level members; a Chat function
@@ -1468,7 +1489,7 @@ fn build_tools_and_config(
                 // pending this lane's own wire evidence.
                 // TRANSLATION-DROP: lane=gemini class=tool_def_unnamed test=unnamed_tool_def_drop_bumps_the_counter_once_per_request
                 if name.is_empty() {
-                    // Hosted / unknown tool shape (web_search, file_search,
+                    // Hosted / unknown tool shape (file_search,
                     // codex namespaces) carries no usable function name. Gemini
                     // rejects unknown tool shapes, so forwarding verbatim would
                     // turn a silent drop into a loud 400; an empty-named
@@ -1508,8 +1529,8 @@ fn build_tools_and_config(
     // names no `functionDeclarations`, so dropping the forcing keeps the rest
     // of the request working where forwarding would fail it outright. Not
     // separately counted -- the declaration drop that emptied the list is
-    // already counted as `tool_def_unnamed`, or for freeform tools as
-    // `freeform_tool_unrepresentable`, and counting the consequence again
+    // already counted as `tool_def_unnamed`, or for freeform and search tools
+    // under their own classes, and counting the consequence again
     // would double-report one loss.
     if declarations.is_empty() {
         // No usable declarations survive (e.g. every ToolDef was a nameless
@@ -2801,7 +2822,7 @@ mod tests {
     fn nameless_other_tool_is_skipped_with_warn_not_emitted() {
         use routectl_core::ToolDef;
         // Arrange: a hosted-tool shape carrying no usable function name.
-        let req = req_with_tools(vec![ToolDef::Other(json!({"type": "web_search"}))]);
+        let req = req_with_tools(vec![ToolDef::Other(json!({"type": "file_search"}))]);
 
         // Act
         let body = translate("gemini:test", &req).expect("translate ok");

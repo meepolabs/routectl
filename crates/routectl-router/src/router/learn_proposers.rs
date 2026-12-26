@@ -13,7 +13,7 @@ use crate::capability_strip::strippable_keys;
 use super::Router;
 use super::class_observe::upstream_facts;
 use super::field_repair::{class_can_name_a_field, rejected_field};
-use super::learn_engine::{Proposal, Proposer, RejectionInput, RejectionSite};
+use super::learn_engine::{Proposal, Proposer, RejectionInput, RejectionSite, RemovedTools};
 use super::rejection_parser::{refused_member, rejected_beta_flags};
 use super::replay_repair::replay_rejection_body_free;
 use super::tool_change_repair::is_tool_changes_rejection;
@@ -155,17 +155,30 @@ impl Proposer for BetaProposer {
     }
 }
 
-/// Proposes stripping the attempt's tool-change blocks when the rejection is
-/// the exact Bedrock refusal of them and the attempt carried them. A request
-/// without the blocks draws no proposal, whatever the upstream said.
+/// Proposes re-sending the attempt without the tools the rejection refuses.
+///
+/// Its tool-change blocks, when the rejection is the exact Bedrock refusal of
+/// them and the attempt carried them: a request without the blocks draws no
+/// proposal, whatever the upstream said. Its hosted web search tools, when the
+/// generic resolver lays the rejection to one the turn runs without.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ToolChangeProposer;
 
 impl Proposer for ToolChangeProposer {
     fn propose(&self, input: &RejectionInput<'_>) -> Option<Proposal> {
         let provider_kind = input.target.provider_kind?;
-        (input.carries_tool_changes && is_tool_changes_rejection(provider_kind, input.err))
-            .then_some(Proposal::ToolChangeStrip)
+        if input.carries_tool_changes && is_tool_changes_rejection(provider_kind, input.err) {
+            return Some(Proposal::ToolRemoval(RemovedTools::Changes));
+        }
+        if input.optional_search.is_empty() {
+            return None;
+        }
+        match CapabilityProposer.propose(input)? {
+            Proposal::Capability((key, _, _)) if input.optional_search.contains(&key) => {
+                Some(Proposal::ToolRemoval(RemovedTools::Search(key)))
+            }
+            _ => None,
+        }
     }
 }
 

@@ -10,17 +10,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::{Bytes, to_bytes};
+use routectl_core::capability::{FailurePhase, PROMPT_CACHING, Verdict, WEB_SEARCH};
 use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
 use super::ingress_handle::ingress_handle;
 use super::reply_block_order_e2e_tests::Session;
-use super::reply_content_e2e_tests::{chat_reply, messages_reply, named_sse, received, request};
+use super::reply_content_e2e_tests::{
+    chat_reply, messages_body, messages_frames, messages_reply, named_sse, received, request,
+};
 use super::reply_lane_content_e2e_tests::{item_added, item_done};
 use super::zero_detection_tests::{
-    ALIAS, Case, Egress, Ingress, UPSTREAM, anthropic_complete, case, converse_complete,
-    event_payloads, json_headers, responses_provider, responses_stream, serve_recording,
+    ALIAS, Case, Egress, Ingress, UPSTREAM, anthropic_complete, anthropic_provider, case,
+    converse_complete, event_payloads, json_headers, responses_provider, responses_stream,
+    serve_recording,
 };
 use crate::ingress::anthropic::AnthropicIngress;
 use crate::ingress::openai_responses::ResponsesIngress;
@@ -721,6 +725,141 @@ async fn the_ledger_counts_an_openai_search_whatever_the_client() {
         .collect::<Result<_, _>>()
         .expect("rows");
     assert_eq!(rows, expected);
+}
+
+/// The searches of one reply: whether each found pages.
+type Searches = &'static [bool];
+
+/// `searches` as an OpenAI reply, with a cache read on its usage.
+fn openai_searches(searches: Searches) -> ResponseTemplate {
+    let mut items: Vec<Value> = searches
+        .iter()
+        .enumerate()
+        .map(|(at, found_pages)| {
+            let id = format!("ws_{at}");
+            if *found_pages {
+                found(&id, "q", &[PAGE])
+            } else {
+                search_item(&id, "failed", json!({"type": "search", "query": "q"}))
+            }
+        })
+        .collect();
+    items.push(text_item("msg_1", "Done.", &[]));
+    let mut frames = vec![created()];
+    for (index, item) in items.iter().enumerate() {
+        frames.extend(item_events(index, item));
+    }
+    let mut done = response("completed", &items);
+    done["usage"]["input_tokens_details"] = json!({"cached_tokens": 20});
+    frames.push(json!({"type": "response.completed", "response": done}));
+    named_sse(&frames)
+}
+
+/// `searches` as Claude's own reply, with no count and a cache read.
+fn claude_searches(searches: Searches, streamed: bool) -> ResponseTemplate {
+    let mut blocks: Vec<Value> = searches
+        .iter()
+        .enumerate()
+        .flat_map(|(at, found_pages)| {
+            let content = if *found_pages {
+                json!([{"type": "web_search_result", "url": PAGE, "title": "t",
+                        "encrypted_content": "e"}])
+            } else {
+                json!({"type": "web_search_tool_result_error", "error_code": "max_uses_exceeded"})
+            };
+            search_blocks(at, "q", &content)
+        })
+        .collect();
+    for block in &mut blocks {
+        for key in ["id", "tool_use_id"] {
+            if let Some(place) = block.get(key).cloned() {
+                block[key] = json!(format!("srvtoolu_{place}"));
+            }
+        }
+    }
+    blocks.push(text("Done."));
+    let stop = ("end_turn", Value::Null);
+    if !streamed {
+        let mut body = messages_body(&blocks, stop);
+        body["usage"]["cache_read_input_tokens"] = json!(20);
+        return ResponseTemplate::new(200).set_body_json(body);
+    }
+    let mut frames = messages_frames(&blocks, stop);
+    let end = frames
+        .iter_mut()
+        .find(|frame| frame["type"] == "message_delta");
+    end.expect("message_delta")["usage"]["cache_read_input_tokens"] = json!(20);
+    named_sse(&frames)
+}
+
+/// What the daemon learned about web search from the one reply it served. The
+/// reply also reports a cache read, which is settled after the search, so once
+/// that shows the search has been judged.
+async fn learned_about_search(probe: &Case) -> Vec<Verdict> {
+    let (router, _, _) = serve_recording(probe).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let entries = router.load().learned_capability_snapshot();
+        if entries
+            .iter()
+            .any(|entry| entry.feature_key == PROMPT_CACHING)
+        {
+            let about_search = entries.into_iter().filter(|e| e.feature_key == WEB_SEARCH);
+            return about_search.map(|entry| entry.verdict).collect();
+        }
+        assert!(Instant::now() < deadline, "the reply was never read");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A search that failed proves nothing, whoever ran it: neither that the model
+/// can search nor that it ignored a forced search. One that found pages proves
+/// it can, whatever failed beside it. A stream never raises a suspicion.
+#[tokio::test]
+async fn only_a_search_that_ran_proves_a_target_can_search() {
+    let rows: [(&str, Searches, bool); 5] = [
+        ("found", &[true], true),
+        ("failed", &[false], false),
+        ("failed twice", &[false, false], false),
+        ("failed, then found", &[false, true], true),
+        ("found, then failed", &[true, false], true),
+    ];
+    let forced = json!({"type": "tool", "name": "web_search"});
+    for streamed in [false, true] {
+        for upstream in ["openai", "claude"] {
+            let probe = |searches, choice: Option<&Value>| {
+                let (reply, provider) = if upstream == "openai" {
+                    (
+                        openai_searches(searches),
+                        responses_provider as fn(&str) -> _,
+                    )
+                } else {
+                    let reply = claude_searches(searches, streamed);
+                    (reply, anthropic_provider as fn(&str) -> _)
+                };
+                let body = search_request(choice, streamed);
+                case("evidence", Ingress::Anthropic, body, reply, provider)
+            };
+            for (name, searches, proves) in rows {
+                for choice in [None, Some(&forced)] {
+                    let learned = learned_about_search(&probe(searches, choice)).await;
+
+                    let context = format!("{upstream} {name}, {choice:?}, streamed={streamed}");
+                    let want = if proves {
+                        vec![Verdict::VerifiedWorking]
+                    } else {
+                        vec![]
+                    };
+                    assert_eq!(learned, want, "{context}");
+                }
+            }
+
+            // Control: with no search at all, a forced one is suspected absent.
+            let learned = learned_about_search(&probe(&[], Some(&forced))).await;
+            let suspected = matches!(learned[..], [Verdict::LearnedBroken(FailurePhase::F3)]);
+            assert_eq!(suspected, !streamed, "{upstream}: {learned:?}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

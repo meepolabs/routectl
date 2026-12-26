@@ -268,7 +268,8 @@ license.
   holding one; `FreeformLoss` says what an egress without a form for them
   leaves out of a request (tools, a choice, past items), and
   `choice_names_left_out_freeform` / `demands_a_call_without_tools` whether a
-  `tool_choice` goes with them
+  `tool_choice` goes with them; `is_hosted_search_type` /
+  `is_hosted_search_tool` recognize a provider-run web search tool
 - `src/tool_pairing.rs` -- `validate_tool_pairing`: pure, read-only check
   that every tool call has exactly one result (keyed on correlation id across
   `tool_calls`, typed / passthrough tool parts, and `tool_call_id`;
@@ -1146,8 +1147,8 @@ license.
   `_withholding_hosted_tools` wrapper turns a choice naming a withheld
   hosted tool into `auto`) +
   `forced_tool_choice_type` (the forcing type, `any` or `tool`, of the
-  shipped choice); `is_hosted_search_type` (a provider-run web search tool
-  type), `carries_tool` and `withholds_choice` (whether an Anthropic-shaped
+  shipped choice); `is_hosted_search_type` (re-exported from
+  `routectl_core::tool_def`), `carries_tool` and `withholds_choice` (whether an Anthropic-shaped
   body carries a tool, and leaves out the choice)
 - `src/anthropic_api/messages.rs` -- per-role content-block translation:
   `translate_messages`, `build_assistant_content`, `emit_reasoning_blocks`,
@@ -3842,7 +3843,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/learn_proposers.rs` -- the thin `Proposer`s the engine
   arbitrates: `ReplayProposer`, `FieldRowProposer`, `CarriedMemberProposer`,
   `BetaProposer`, `ToolChangeProposer` (`is_tool_changes_rejection` on an
-  attempt carrying the blocks) and `CapabilityProposer`
+  attempt carrying the blocks, or a refusal the generic resolver lays to a
+  search the turn runs without) and `CapabilityProposer`
 - `src/router/learn_revert.rs` -- a rejection naming a path a declared
   routectl edit put on the wire: `MatchedEdit` (`None` / `One` / `Conflict`,
   computed at settlement from the attempt's request edits, only for a
@@ -4054,8 +4056,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `filter_chain_by_features` is its `cfg(test)` form with no request behind
   the keys), `RequestFacts` (that explicit limit plus the request, read for
   `DispatchTarget::search_delivery`: a hosted web search tool the target's
-  body leaves out is not a feature it must support unless the client requires
-  search; nor is a freeform tool, or the choice lost with it, unless another
+  body leaves out is not a feature it must support; nor is a freeform tool, or the choice lost with it, unless another
   usable target of the chain sends it, `freeform_keys_sent`), `LaneWire` (a
   lane's egress and upstream, which answer those tool questions for a dispatch
   target and for `field_answer.rs` alike),
@@ -4066,6 +4067,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `force_supported`, the kill switch or a pinned beta key never claims a
   re-probe slot; `resolve_open` decides the learned tier; the seed is
   passed as None here; `beta_withhold` supplies it),
+  `keep_targets_sent_a_required_search` (Complete and Stream only: removes
+  a target that is not sent a search the client requires, before any claim),
+  `may_leave_out_search` (whether a refused search is left out instead of
+  moving the target, read by the filter and the repair alike),
   `beta_pinned_for_target`, `override_forces_supported`,
   `apply_strip_interceptor` (the pre-dispatch strip hook -> `StripDecision`),
   the `FilterSource`/`StripDecision` enums, and the
@@ -4088,6 +4093,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `feature_filter.rs`: a hosted web search restriction applies to a target
   that is sent the tool or when the client requires search, over real egresses
   on mock upstreams; also re-probe claims and what a rejection teaches
+- `src/router/search_need_routing_tests.rs` -- `#[path]` sidecar of the file
+  above: which target serves a turn that requires search, offers only search,
+  or offers it beside other tools, whole, streamed, counted, after a refusal
+  and after a restart
 - `src/router/refusal_effect_routing_tests.rs` -- `#[path]` sidecar: the effect a
   read-only surface shows for a learned refusal, per lane, against what the lane
   was sent and which target served
@@ -4948,8 +4957,16 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   repair: `is_tool_changes_rejection` (the exact Bedrock refusal of
   `tool_addition` / `tool_removal` blocks), `carries_tool_changes`, and
   `strip_and_declare` (the stripped retry's request edit). The engine's
-  `ToolChangeProposer` proposes it; `learn_repaired_tool_changes` mints the
+  `ToolChangeProposer` proposes it; `learn_repaired_tool_removal` mints the
   `tool_changes` negative only after the stripped retry succeeds
+- `src/router/search_repair.rs` -- leaving a hosted web search out of a turn
+  that runs without it: `leave_out_search` (every search tool wherever the
+  client declared it, and allowed-tools entries naming one),
+  `leave_out_and_declare`, `requires_search`, and `removable_search_keys`,
+  which the `ToolChangeProposer` reads. The strip hook uses it before
+  sending, `try_tool_removal` after a refusal
+- `src/router/search_repair_tests.rs` -- `#[path]` sidecar: what is removed
+  and where the removals are declared
 - `src/router/sticky.rs` -- sticky seat ordering + capacity snapshots:
   `sticky_seat_order` / `sticky_seat_placement` (resolve session pin ->
   gather non-mutating per-seat `capacity_snapshot_for` reads -> read pace
@@ -5161,9 +5178,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   shapes) and the `FORCED_TOOL_CHOICE` key it grounds (re-exported from
   routectl-core's well-known list), which
   `router::field_repair::request_feature_keys` appends; `forces_web_search`
-  reads the same predicate. `search_delivery` -> `SearchDelivery` (`Sent` /
-  `RequiredButWithheld` / `OptionalAndWithheld`) is what one target's body
-  does with the hosted web search tools behind a key; `freeform_withheld`
+  reads the same predicate. `search_need` -> `SearchNeed` (`Required` / `Only`
+  / `Optional`) is what a request needs of its hosted web search on one
+  target, the one reading the chain filter and the repair share.
+  `search_delivery` -> `SearchDelivery` (`Sent` / `Withheld`) is what one
+  target's body does with the search tools behind a key; `freeform_withheld`
   says the same of a freeform tool or a forced choice (`FREEFORM_KEYS`).
   `request_can_yield` says whether a request that uses a capability can yield
   its key at all
@@ -5983,7 +6002,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   a feature key only rules out strip. `LearnedInput::{from_reading,
   from_entry}` adapt a dispatch read or a snapshot entry;
   `CellContext::{new, for_lane}` build the cell facts (kill switch, beta key,
-  droppable, representable); `operator_pins_capability` is the one pin
+  droppable, representable), and `dispensable` marks a cell whose request runs
+  without the capability; `operator_pins_capability` is the one pin
   predicate. `RefusalEffect` (`Edited` / `MayMove`, read by
   `Resolution::refusal_effect`, display mode only) is what a learned refusal
   does to a request where the router's `RefusalAnswer` confirms it. Owns

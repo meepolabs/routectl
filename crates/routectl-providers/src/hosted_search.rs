@@ -19,14 +19,6 @@ pub use responses::{
 /// mints `srvtoolu_` ids too, so only the rest tells the two apart.
 const OWN_ID_PREFIX: &str = "srvtoolu_routectl_";
 
-/// Whether `tool_type` is one of Claude's own search tools, which it types
-/// with a date: `web_search_<8 digits>`.
-pub fn is_claude_search_type(tool_type: &str) -> bool {
-    tool_type
-        .strip_prefix("web_search_")
-        .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
-}
-
 /// Whether `part` is a search block made here from another provider's reply.
 /// Claude refuses a request that holds a search result without its own
 /// encrypted copy, so no Claude-format body carries one. The id alone
@@ -74,10 +66,11 @@ pub fn declare_own_blocks_left_out(req: &ChatRequest) -> bool {
 mod responses {
     use std::collections::HashMap;
 
+    use routectl_core::tool_def::is_claude_search_type;
     use routectl_core::{ChatRequest, ToolDef};
     use serde_json::{Map, Value, json};
 
-    use super::{OWN_ID_PREFIX, is_claude_search_type};
+    use super::OWN_ID_PREFIX;
 
     /// Most bytes of query and results one converted search holds, and all
     /// searches of one reply together: the limits the Messages parser holds a

@@ -235,6 +235,16 @@ impl Chain {
         lanes: &[(Lane, Restriction)],
         answers: Vec<ResponseTemplate>,
     ) -> Self {
+        Self::configured(key, lanes, answers, "").await
+    }
+
+    /// [`Self::restricting`] with `extra` lines at the end of `[capability]`.
+    async fn configured(
+        key: &str,
+        lanes: &[(Lane, Restriction)],
+        answers: Vec<ResponseTemplate>,
+        extra: &str,
+    ) -> Self {
         use std::fmt::Write as _;
         // Dropping a `MockServer` blocks on a tokio lock, which never resolves
         // once the task has spent its cooperative budget. A refused row makes
@@ -244,6 +254,7 @@ impl Chain {
             "[retry]\nmax_attempts = 1\ninitial_backoff_ms = 0\njitter_ms = 0\n\
              [capability]\nenabled = true\n",
         );
+        toml_text.push_str(extra);
         let names: Vec<String> = (0..lanes.len()).map(|i| format!("\"m{i}\"")).collect();
         for (i, (lane, restriction)) in lanes.iter().enumerate() {
             write!(toml_text, "[providers.p{i}]\n{}", lane.entry()).expect("write");
@@ -464,6 +475,27 @@ fn choosing(mut req: ChatRequest, choice: Value) -> ChatRequest {
     req
 }
 
+/// Claude Code's own search request: the search tool alone.
+fn claude_search() -> ChatRequest {
+    request(RequestProvenance::AnthropicIngress, vec![dated()])
+}
+
+fn codex_search() -> ChatRequest {
+    request(RequestProvenance::ResponsesIngress, vec![hosted()])
+}
+
+fn forced(req: ChatRequest) -> ChatRequest {
+    choosing(req, json!({"type": "tool", "name": "web_search"}))
+}
+
+fn forced_codex() -> ChatRequest {
+    choosing(codex(), json!({"type": "web_search"}))
+}
+
+fn forced_claude_code() -> ChatRequest {
+    forced(claude_code())
+}
+
 type RequestFn = fn() -> ChatRequest;
 
 const RESTRICTIONS: [Restriction; 3] = [
@@ -510,17 +542,18 @@ async fn a_restricted_single_target_serves_a_turn_whose_search_tool_it_withholds
 }
 
 #[tokio::test]
-async fn a_restricted_single_target_refuses_a_turn_whose_search_tool_it_would_receive() {
-    let rows: [(&str, Lane, RequestFn); 5] = [
-        ("dated", Lane::Anthropic, claude_code),
-        ("dated", Lane::Invoke, claude_code),
-        ("dated", Lane::Converse, claude_code),
-        ("hosted", Lane::Responses, codex),
+async fn a_restricted_single_target_refuses_a_turn_that_needs_the_search_it_would_receive() {
+    let rows: [(&str, Lane, RequestFn); 6] = [
+        ("dated", Lane::Anthropic, forced_claude_code),
+        ("dated alone", Lane::Anthropic, claude_search),
+        ("dated", Lane::Invoke, forced_claude_code),
+        ("dated", Lane::Converse, forced_claude_code),
+        ("hosted", Lane::Responses, forced_codex),
         ("dated beside hosted", Lane::Anthropic, || {
-            request(
+            forced(request(
                 RequestProvenance::ResponsesIngress,
                 vec![function_tool("shell"), hosted(), dated()],
-            )
+            ))
         }),
     ];
     for (name, lane, req) in rows {
@@ -554,7 +587,7 @@ async fn a_restricted_single_target_refuses_a_turn_whose_search_tool_it_would_re
 }
 
 #[tokio::test]
-async fn each_target_of_a_mixed_chain_is_judged_by_what_it_receives() {
+async fn each_target_of_a_mixed_chain_is_judged_by_what_it_receives_and_the_turn_needs() {
     use Restriction::{Configured, Learned, None as Open};
     type MixedRow = (
         &'static str,
@@ -562,7 +595,7 @@ async fn each_target_of_a_mixed_chain_is_judged_by_what_it_receives() {
         [(Lane, Restriction); 2],
         usize,
     );
-    let rows: [MixedRow; 8] = [
+    let rows: [MixedRow; 10] = [
         (
             "withheld, configured",
             codex,
@@ -578,13 +611,25 @@ async fn each_target_of_a_mixed_chain_is_judged_by_what_it_receives() {
         (
             "forwarded, configured",
             claude_code,
-            [(Lane::Anthropic, Configured), (Lane::Chat, Open)],
+            [(Lane::Anthropic, Configured), (Lane::Invoke, Open)],
+            0,
+        ),
+        (
+            "forwarded and required, configured",
+            forced_claude_code,
+            [(Lane::Anthropic, Configured), (Lane::Invoke, Open)],
             1,
         ),
         (
             "forwarded, learned",
             claude_code,
-            [(Lane::Anthropic, Learned), (Lane::Chat, Open)],
+            [(Lane::Anthropic, Learned), (Lane::Invoke, Open)],
+            0,
+        ),
+        (
+            "forwarded and required, learned",
+            forced_claude_code,
+            [(Lane::Anthropic, Learned), (Lane::Invoke, Open)],
             1,
         ),
         (
@@ -597,13 +642,13 @@ async fn each_target_of_a_mixed_chain_is_judged_by_what_it_receives() {
             "both restricted, second withholds",
             codex,
             [(Lane::Responses, Learned), (Lane::Anthropic, Learned)],
-            1,
+            0,
         ),
         (
             "both configured, second withholds",
             codex,
             [(Lane::Responses, Configured), (Lane::Anthropic, Configured)],
-            1,
+            0,
         ),
         (
             "restriction on a later withholding target",
@@ -656,11 +701,15 @@ async fn a_restricted_withholding_target_keeps_its_place_when_an_earlier_one_fai
 /// `(name, tools, tool_choice, whether the choice requires search)`.
 type RequiredRow = (&'static str, Vec<ToolDef>, Value, bool);
 
-/// Send each row to a restricted target that withholds hosted search: it
-/// refuses the turn exactly when the row requires search.
+/// Send each row to a target that withholds hosted search, restricted or not:
+/// the turn is refused exactly when the row requires search.
 async fn assert_required(lane: Lane, client: RequestProvenance, rows: Vec<RequiredRow>) {
     for (name, tools, choice, required) in rows {
-        for restriction in [Restriction::Configured, Restriction::Learned] {
+        for restriction in [
+            Restriction::None,
+            Restriction::Configured,
+            Restriction::Learned,
+        ] {
             // Arrange
             let chain = Chain::start(&[(lane, restriction)]).await;
             let req = choosing(request(client, tools.clone()), choice.clone());
@@ -685,7 +734,7 @@ async fn assert_required(lane: Lane, client: RequestProvenance, rows: Vec<Requir
 }
 
 #[tokio::test]
-async fn a_required_search_keeps_the_restriction_on_a_target_that_withholds_it() {
+async fn a_target_that_withholds_a_required_search_is_not_sent_the_turn() {
     let shell = || vec![function_tool("shell"), hosted()];
     let only = || vec![hosted()];
     let own = || vec![function_tool("web_search"), hosted()];
@@ -1037,7 +1086,7 @@ async fn a_stream_and_a_token_count_judge_a_withheld_search_as_a_completion_does
     );
     for (name, req, withheld) in [
         ("hosted", codex as fn() -> ChatRequest, true),
-        ("dated", claude_code, false),
+        ("dated", forced_claude_code, false),
     ] {
         for restriction in [Restriction::Configured, Restriction::Learned] {
             // Arrange
@@ -1081,13 +1130,7 @@ async fn only_a_turn_that_sends_search_claims_and_clears_a_lapsed_restriction() 
             vec![function_tool("shell"), hosted(), dated()],
         )
     };
-    let rows: [(&str, Lane, RequestFn, bool); 6] = [
-        (
-            "required but withheld",
-            Lane::Invoke,
-            || choosing(codex(), json!({"type": "web_search"})),
-            false,
-        ),
+    let rows: [(&str, Lane, RequestFn, bool); 5] = [
         ("hosted withheld", Lane::Invoke, codex, false),
         ("hosted withheld on chat", Lane::Chat, codex, false),
         ("hosted withheld on gemini", Lane::Gemini, codex, false),
@@ -1139,22 +1182,21 @@ async fn a_rejection_naming_search_teaches_only_when_the_target_received_it() {
         }}))
     };
     let both = || {
-        request(
+        forced(request(
             RequestProvenance::ResponsesIngress,
             vec![function_tool("shell"), hosted(), dated()],
-        )
+        ))
     };
     let rows = [
         ("withheld on invoke", Lane::Invoke, codex(), aws(), false),
         ("withheld on chat", Lane::Chat, codex(), openai(), false),
         (
-            "required and withheld on chat",
-            Lane::Chat,
-            choosing(codex(), json!({"type": "web_search"})),
-            openai(),
-            false,
+            "sent on invoke",
+            Lane::Invoke,
+            forced_claude_code(),
+            aws(),
+            true,
         ),
-        ("sent on invoke", Lane::Invoke, claude_code(), aws(), true),
         (
             "sent beside a withheld one",
             Lane::Invoke,
@@ -1184,8 +1226,8 @@ async fn a_rejection_naming_search_teaches_only_when_the_target_received_it() {
 }
 
 #[tokio::test]
-async fn a_forced_search_a_target_never_received_leaves_no_suspected_absence() {
-    for (name, lane, forced, suspected) in [
+async fn a_forced_search_leaves_a_suspected_absence_only_where_it_was_sent() {
+    for (name, lane, forced, is_sent) in [
         ("withheld on chat", Lane::Chat, hosted(), false),
         ("sent on invoke", Lane::Invoke, dated(), true),
     ] {
@@ -1201,9 +1243,10 @@ async fn a_forced_search_a_target_never_received_leaves_no_suspected_absence() {
         let second = chain.complete(req).await;
 
         // Assert
-        assert!(first.result.is_ok() && second.result.is_ok(), "{name}");
-        assert_eq!(chain.hits().await, [2], "{name}");
-        assert_eq!(chain.search_entry().is_some(), suspected, "{name}");
+        assert_eq!(first.result.is_ok(), is_sent, "{name}");
+        assert_eq!(second.result.is_ok(), is_sent, "{name}");
+        assert_eq!(chain.hits().await, [2 * usize::from(is_sent)], "{name}");
+        assert_eq!(chain.search_entry().is_some(), is_sent, "{name}");
     }
 }
 
@@ -1215,3 +1258,6 @@ mod forced_choice_evidence_tests;
 
 #[path = "refusal_effect_routing_tests.rs"]
 mod refusal_effect_routing_tests;
+
+#[path = "search_need_routing_tests.rs"]
+mod search_need_routing_tests;

@@ -369,6 +369,9 @@ fn inline_tools(tools: &[Value]) -> ChatRequest {
     req
 }
 
+/// A demanded call that hosted search answers where the freeform tool is unsent.
+const SEARCH_DEMANDED: &str = "flat beside hosted search, demanded";
+
 fn freeform_turns() -> Vec<FreeformTurn> {
     let responses = |tools| request(RequestProvenance::ResponsesIngress, tools);
     let naming = || json!({"type": "function", "function": {"name": "free"}});
@@ -418,7 +421,7 @@ fn freeform_turns() -> Vec<FreeformTurn> {
             FORCED,
         ),
         turn(
-            "flat beside hosted search, demanded",
+            SEARCH_DEMANDED,
             choosing(
                 responses(vec![flat_freeform_alone(), hosted()]),
                 json!("required"),
@@ -476,11 +479,15 @@ async fn a_restricted_target_yields_a_freeform_turn_to_a_target_that_sends_it() 
     }
 }
 
-/// With no target to send it to, the turn runs without the freeform tool.
+/// With no target to send it to, the turn runs without the freeform tool. One
+/// whose demanded call only a hosted search could answer is refused instead.
 #[tokio::test]
 async fn a_restricted_target_serves_a_freeform_turn_no_other_target_can_take() {
     for restriction in RESTRICTIONS {
         for turn in freeform_turns() {
+            if turn.name == SEARCH_DEMANDED {
+                continue;
+            }
             let first = (Lane::Anthropic, restriction);
             let mut chains = vec![vec![first], vec![first, (Lane::Gemini, Restriction::None)]];
             for other in RESTRICTIONS {

@@ -189,6 +189,9 @@ impl AttemptLearning<'_> {
             .filter(|_| !self.count_surface)
             .map(|site| site.pending);
         let thinking = RejectionSite::thinking_of(rejection.site.as_ref());
+        let optional_search = self
+            .router
+            .removable_search_keys(target, rejection.client_req);
         let input = RejectionInput {
             err,
             class,
@@ -203,6 +206,7 @@ impl AttemptLearning<'_> {
             carries_tool_changes: super::super::tool_change_repair::carries_tool_changes(
                 attempt_req,
             ),
+            optional_search: &optional_search,
         };
         let mut sink = EngineSink {
             learning: self,
@@ -225,7 +229,7 @@ impl AttemptLearning<'_> {
             Arbitration::FieldRepair
             | Arbitration::CanaryRetry
             | Arbitration::BetaRepair
-            | Arbitration::ToolChangeRepair => FailureDecision::Retry {
+            | Arbitration::ToolRemoval => FailureDecision::Retry {
                 last_err_body_free: None,
             },
             Arbitration::Proceed(resolved) => {

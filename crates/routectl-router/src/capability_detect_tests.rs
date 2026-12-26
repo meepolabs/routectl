@@ -340,25 +340,85 @@ fn web_search_verified_from_usage_server_tool_use() {
     );
 }
 
-#[test]
-fn web_search_verified_from_search_result_block() {
-    let resp = chat_response(json!({
+/// A clean reply holding one result block per entry of `contents`, and the
+/// search count `counted` on its usage.
+fn searched_reply(contents: &[Value], counted: u64) -> ChatResponse {
+    let mut blocks = vec![json!({"type": "text", "text": "here"})];
+    blocks.extend(contents.iter().map(|content| {
+        json!({"type": "web_search_tool_result", "tool_use_id": "s1", "content": content})
+    }));
+    chat_response(json!({
         "choices": [{
             "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": [
-                    {"type": "text", "text": "here"},
-                    {"type": "web_search_tool_result", "tool_use_id": "s1", "content": []}
-                ]
-            },
+            "message": {"role": "assistant", "content": blocks},
             "finish_reason": "stop"
-        }]
-    }));
-    assert_eq!(
-        detect(&DetectorContext::default(), &resp),
-        vec![verified_obs(WEB_SEARCH, SEARCH_BLOCKS)]
-    );
+        }],
+        "usage": {
+            "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+            "server_tool_use": {"web_search_requests": counted}
+        }
+    }))
+}
+
+/// A list of results, an empty one included, shows that a search ran. A failed
+/// search shows neither that the upstream can search nor that it ignored the
+/// request to, so it hides the suspicion a forced search without any block
+/// raises.
+#[test]
+fn a_search_result_block_is_evidence_by_what_it_holds() {
+    let found = || json!([{"type": "web_search_result", "url": "https://example.com"}]);
+    let failed = || json!({"type": "web_search_tool_result_error", "error_code": "unavailable"});
+    let proof = || vec![verified_obs(WEB_SEARCH, SEARCH_BLOCKS)];
+    let suspicion = || vec![suspect_obs(WEB_SEARCH, SEARCH_ABSENT_FORCED)];
+    let rows = [
+        ("results", vec![found()], 0, proof(), proof()),
+        ("an empty list", vec![json!([])], 0, proof(), proof()),
+        ("a failure", vec![failed()], 0, vec![], vec![]),
+        (
+            "failures alone",
+            vec![failed(), failed()],
+            0,
+            vec![],
+            vec![],
+        ),
+        ("no content", vec![Value::Null], 0, vec![], vec![]),
+        (
+            "a failure, then results",
+            vec![failed(), found()],
+            0,
+            proof(),
+            proof(),
+        ),
+        (
+            "results, then a failure",
+            vec![found(), failed()],
+            0,
+            proof(),
+            proof(),
+        ),
+        (
+            "a failure beside a counted search",
+            vec![failed()],
+            1,
+            proof(),
+            proof(),
+        ),
+        ("no block", vec![], 0, vec![], suspicion()),
+    ];
+    for (name, contents, counted, offered, forced) in rows {
+        let reply = searched_reply(&contents, counted);
+        for (forced_web_search, want) in [(false, offered), (true, forced)] {
+            let ctx = DetectorContext {
+                forced_web_search,
+                ..Default::default()
+            };
+            assert_eq!(
+                detect(&ctx, &reply),
+                want,
+                "{name}, forced={forced_web_search}"
+            );
+        }
+    }
 }
 
 #[test]

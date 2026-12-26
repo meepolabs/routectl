@@ -41,7 +41,10 @@ use routectl_core::capability::STRUCTURED_OUTPUT as STRUCTURED_OUTPUT_KEY;
 use routectl_core::capability::{
     COMPUTER_USE, MODEL_ACCESS, PROMPT_CACHING, REASONING_REPLAY, THINKING,
 };
-use routectl_core::tool_def::{demands_some_call, freeform_tool_name, is_chat_freeform_tool};
+use routectl_core::tool_def::{
+    choice_forbids_calls, declared_outside_tools, demands_some_call, freeform_tool_name,
+    is_chat_freeform_tool, is_hosted_search_tool, responses_namespace_members,
+};
 use routectl_core::{ChatRequest, ContentPart, Message, MessageContent, Role, ToolDef};
 use routectl_providers::anthropic_api::is_hosted_search_type;
 use serde_json::Value;
@@ -239,7 +242,7 @@ pub fn tool_choice_force(tool_choice: Option<&Value>) -> Option<ToolChoiceForce<
 /// hosted web search tool: by its type, or by a tool name in any dialect's
 /// shape. A name one of the client's own tools, a function or a freeform tool,
 /// holds means that tool.
-fn names_search(choice: &Value, tools: &[ToolDef]) -> bool {
+pub fn names_search(choice: &Value, tools: &[ToolDef]) -> bool {
     let is_search_name = |name: &str| {
         !tools.iter().any(|td| client_tool_name(td) == Some(name))
             && (is_hosted_search_type(name)
@@ -318,23 +321,99 @@ fn hosted_search_key(td: &ToolDef) -> Option<&str> {
         .map(canonical_tool_key)
 }
 
+/// What a request that carries a hosted web search needs of it on one target.
+/// The chain filter and the repair of a refused search both read this, so a
+/// search one of them leaves out is never one the other insists on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchNeed {
+    /// `tool_choice` forces search itself, or demands some tool call and no
+    /// other tool it allows reaches the target.
+    Required,
+    /// Every tool the client declared is a hosted web search and calls are
+    /// allowed: the request exists to search, though nothing demands it.
+    Only,
+    /// The client offers search beside other tools, or forbids calls: the turn
+    /// runs without it.
+    Optional,
+}
+
+/// The [`SearchNeed`] of `req`, or `None` when it carries no hosted web search
+/// tool. `carries` answers whether the target's body would carry a given tool.
+pub fn search_need(req: &ChatRequest, carries: impl Fn(&ToolDef) -> bool) -> Option<SearchNeed> {
+    let tools = req.tools.as_deref().unwrap_or(&[]);
+    if !tools.iter().any(is_hosted_search) {
+        return None;
+    }
+    let reaches_another = |is_allowed: &dyn Fn(&ToolDef) -> bool| {
+        tools
+            .iter()
+            .any(|td| !is_hosted_search(td) && carries(td) && is_allowed(td))
+    };
+    let is_required = req.tool_choice.as_ref().is_some_and(|choice| {
+        if let Some(entries) = required_allowed_tools(choice) {
+            return entries.iter().any(|entry| names_search(entry, tools))
+                && !reaches_another(&|td| entries.iter().any(|entry| entry_allows(entry, td)));
+        }
+        names_search(choice, tools)
+            || (tool_choice_force(Some(choice)) == Some(ToolChoiceForce::AnyTool)
+                && !reaches_another(&|_| true))
+    });
+    Some(if is_required {
+        SearchNeed::Required
+    } else if tools.iter().all(is_hosted_search)
+        && declared_outside_tools(req).all(declares_only_search)
+        && !choice_forbids_calls(req.tool_choice.as_ref())
+    {
+        SearchNeed::Only
+    } else {
+        SearchNeed::Optional
+    })
+}
+
+/// Whether `declared`, a tool a Responses client declared outside `req.tools`,
+/// is a hosted web search or a namespace container of nothing else.
+fn declares_only_search(declared: &Value) -> bool {
+    is_hosted_search_tool(declared)
+        || responses_namespace_members(declared)
+            .is_some_and(|(_, mut members)| members.all(is_hosted_search_tool))
+}
+
+/// Whether the target's body carries a hosted web search tool of `req`.
+pub fn sends_search(req: &ChatRequest, carries: impl Fn(&ToolDef) -> bool) -> bool {
+    req.tools
+        .iter()
+        .flatten()
+        .any(|td| is_hosted_search(td) && carries(td))
+}
+
+/// The feature key of each hosted web search tool of `req`, each once.
+pub fn hosted_search_keys(req: &ChatRequest) -> Vec<&str> {
+    let mut keys: Vec<&str> = Vec::new();
+    for key in req.tools.iter().flatten().filter_map(hosted_search_key) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+/// Whether `td` is a hosted web search tool.
+pub fn is_hosted_search(td: &ToolDef) -> bool {
+    hosted_search_key(td).is_some()
+}
+
 /// What one target's body does with the tools behind a hosted web search key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchDelivery {
     /// The body carries at least one of them.
     Sent,
-    /// The body carries none of them, and the client requires search.
-    RequiredButWithheld,
-    /// The body carries none of them, and the turn can run without search.
-    OptionalAndWithheld,
+    /// The body carries none of them.
+    Withheld,
 }
 
 /// How a target delivers the hosted web search tools behind `feature`, or
-/// `None` when `feature` is not the key of one `req` carries. `carries`
-/// answers whether the target's body would carry a given tool.
-///
-/// Search is required when `tool_choice` forces search itself, or when it
-/// demands some tool call and no other tool it allows reaches the target.
+/// `None` when `feature` is not the key of one `req` carries. `carries` is as
+/// in [`search_need`].
 pub fn search_delivery(
     req: &ChatRequest,
     feature: &str,
@@ -346,23 +425,10 @@ pub fn search_delivery(
         .filter(|td| hosted_search_key(td) == Some(feature))
         .peekable();
     behind_key.peek()?;
-    if behind_key.any(&carries) {
-        return Some(SearchDelivery::Sent);
-    }
-    let required = req.tool_choice.as_ref().is_some_and(|choice| {
-        if let Some(entries) = required_allowed_tools(choice) {
-            return entries.iter().any(|entry| names_search(entry, tools))
-                && !tools
-                    .iter()
-                    .any(|td| carries(td) && entries.iter().any(|entry| entry_allows(entry, td)));
-        }
-        let some_tool_forced = tool_choice_force(Some(choice)) == Some(ToolChoiceForce::AnyTool);
-        names_search(choice, tools) || (some_tool_forced && !tools.iter().any(&carries))
-    });
-    Some(if required {
-        SearchDelivery::RequiredButWithheld
+    Some(if behind_key.any(carries) {
+        SearchDelivery::Sent
     } else {
-        SearchDelivery::OptionalAndWithheld
+        SearchDelivery::Withheld
     })
 }
 

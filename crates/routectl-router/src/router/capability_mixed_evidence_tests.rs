@@ -14,8 +14,7 @@
 //!   supersedes the suspicion;
 //! - choosing another permitted tool under a general tool force is not
 //!   evidence against search;
-//! - each detector input (tool choice, reported search, a search the egress
-//!   withheld, declared schema keys) yields exactly the observation its
+//! - each detector input (tool choice, reported search, declared schema keys) yields exactly the observation its
 //!   evidence supports.
 //!
 //! Each case has a twin that starts from an empty lane, so a red row cannot
@@ -30,9 +29,7 @@ use std::time::Instant;
 use routectl_core::capability::{
     EvidenceSource, FailurePhase, STRUCTURED_OUTPUT, SignalTier, Verdict, WEB_SEARCH,
 };
-use routectl_core::{
-    Choice, Message, MessageContent, Role, ToolDef, TranslationKey, TranslationReason, Usage,
-};
+use routectl_core::{Choice, Message, MessageContent, Role, ToolDef, Usage};
 use serde_json::{Value, json};
 
 use crate::capability_detect::ObservationDirection;
@@ -65,9 +62,6 @@ enum Step {
     RejectParam(&'static str),
     /// The Messages API 400 refusing the request's search tool type.
     RejectSearch,
-    /// Serve the reply after reporting, as an egress does, that the hosted
-    /// tool of this type was withheld from the body sent upstream.
-    ServeWithheld(Box<ChatResponse>, &'static str),
     /// Signal that the attempt reached the upstream, then serve the reply only
     /// once the test releases it.
     Held(Arc<Hold>, Box<ChatResponse>),
@@ -149,20 +143,10 @@ impl Provider for Scripted {
     fn normalize_response(&self, _: Value) -> Result<ChatResponse> {
         Err(Error::normalize_response("p1", "unused"))
     }
-    async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
+    async fn complete(&self, _: ChatRequest) -> Result<ChatResponse> {
         let step = self.steps.lock().pop_front();
         match step {
             Some(Step::Serve(resp)) => Ok(*resp),
-            Some(Step::ServeWithheld(resp, tool_type)) => {
-                let report = req
-                    .routectl_internal
-                    .translation_report
-                    .as_ref()
-                    .expect("the router installs a translation report per attempt");
-                let key = TranslationKey::from_tool_type(tool_type).expect("a token tool type");
-                report.record(TranslationReason::HostedToolWithheld(key));
-                Ok(*resp)
-            }
             Some(Step::RejectParam(param)) => Err(param_rejection(param)),
             Some(Step::RejectSearch) => Err(search_rejection()),
             Some(Step::Held(hold, resp)) => {
@@ -333,15 +317,6 @@ fn structured_output_request() -> ChatRequest {
 
 fn dated_search() -> ToolDef {
     ToolDef::Other(json!({"type": "web_search_20250305", "name": "web_search"}))
-}
-
-/// [`forced_search_request`] over the Responses hosted tool, which an
-/// Anthropic-shaped egress leaves out.
-fn forced_hosted_search_request() -> ChatRequest {
-    ChatRequest {
-        tools: Some(vec![ToolDef::Other(json!({"type": "web_search"}))]),
-        ..forced_search_request()
-    }
 }
 
 /// A request forcing a tool call (`any`) over web search alone.
@@ -838,7 +813,7 @@ type DetectorRow = (
 /// schema with the keyed schema over the same body.
 #[tokio::test]
 async fn each_detector_input_yields_only_the_evidence_it_supports() {
-    let rows: [DetectorRow; 9] = [
+    let rows: [DetectorRow; 8] = [
         (
             "auto choice, no search",
             auto_search_request,
@@ -859,13 +834,6 @@ async fn each_detector_input_yields_only_the_evidence_it_supports() {
             || Step::Serve(Box::new(search_result_block())),
             WEB_SEARCH,
             Expect::Verified,
-        ),
-        (
-            "any over web search alone, search withheld by the egress",
-            forced_hosted_search_request,
-            || Step::ServeWithheld(Box::new(prose()), "web_search"),
-            WEB_SEARCH,
-            Expect::Nothing,
         ),
         (
             "any over web search alone, prose reply",

@@ -59,6 +59,16 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **A web search offered beside other tools never moves a request.** Codex offers search on every request. When a
+  provider refuses the search tool, routectl now asks the same provider again without it, remembers the refusal
+  when that succeeds, and leaves the search out for that model from then on. Before, the request went to the next
+  model, and so did every later one. **`unsupported = ["web_search"]` changes meaning for these requests**: the
+  search is left out and the provider keeps its place. It still skips the provider for a request that requires
+  search or whose only tool is search. `essential = ["web_search"]` keeps the old behavior after a refusal. See
+  "Per-provider capability filter" in `docs/CONFIGURATION.md`.
+- **A request whose only tool is web search prefers providers that are sent it.** Current Claude Code versions ask
+  for a search this way. A provider whose format has no search tool is now tried after those that have one. When
+  none has, the request is served without a search, as before.
 - **`routectl test` follows aliases as a request does.** When a model of the chain cannot be set up and another one
   answers, a note names the broken one and the command succeeds. It fails when no model of the chain can be set up,
   also for nested, glob and `default` targets. The hint after `routectl login` no longer suggests an alias that
@@ -438,6 +448,16 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A failed web search no longer counts as proof that a model can search.** routectl took any search result in a
+  reply as proof, a failed one included. Now only a search that returned results, an empty list included, or a
+  positive search count proves it. A reply whose searches all failed says nothing either way.
+- **A request that requires a web search is no longer answered without one.** A provider that cannot be sent the
+  search tool used to answer such a request from memory. It is now left out, and the next provider in the chain
+  that can be sent the search gets the request. When there is none, the client gets HTTP 400 naming `web_search`
+  before any provider is called. Token counts are not affected.
+- **Gemini is no longer sent Claude's web search as a function.** Claude's `web_search_<date>` tool carries a name, so
+  a Gemini model was offered a function called `web_search` that nothing could answer. It is left out and
+  counted as `gemini/hosted_web_search_unrepresentable`. A client's own function of that name still goes out.
 - **A token count returns the error of the provider it called.** When routectl refused a later attempt, because of a
   breaker, a rate limit or an unusable login, a count returned that refusal and the real error was lost. It now
   returns the provider's error, as message requests do, so a 503 with `Retry-After` can become that error without

@@ -211,7 +211,7 @@ fn sse(events: &[Value]) -> ResponseTemplate {
 }
 
 /// The lane's success, streamed.
-fn streamed(lane: Lane) -> ResponseTemplate {
+pub(super) fn streamed(lane: Lane) -> ResponseTemplate {
     let ok = ResponseTemplate::new(200);
     match lane {
         Lane::Anthropic => sse(&anthropic_events()),

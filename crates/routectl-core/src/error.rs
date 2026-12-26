@@ -201,18 +201,20 @@ pub enum Error {
     #[error("not implemented for provider `{0}`: {1}")]
     NotImplemented(String, String),
 
-    /// Every lane in the request's chain holds a confirmed negative for a
-    /// capability the request needs, so routectl refuses before any upstream
-    /// contact rather than walking the chain into the same rejection on each
-    /// lane. Surfaces as HTTP 400 `invalid_request_error` naming only the
-    /// capability key; the lanes are operator detail (logs and the usage
-    /// row) and stay out of both the client body and the Display string.
+    /// No lane in the request's chain can give the request a capability it
+    /// needs, so routectl refuses before any upstream contact: each lane holds
+    /// a confirmed negative for it, or cannot be sent it (a required web
+    /// search on a lane whose format has no search tool). Surfaces as HTTP
+    /// 400 `invalid_request_error` naming only the capability key; the lanes
+    /// are operator detail (logs and the usage row) and stay out of both the
+    /// client body and the Display string.
     /// Build it with [`Error::capability_unsupported_everywhere`].
     #[error("capability `{capability}` is unsupported on every lane")]
     CapabilityUnsupportedEverywhere {
         /// The canonical capability key the request needs.
         capability: Box<str>,
-        /// The learned lane keys that all refuse the capability.
+        /// The learned lane keys that refuse the capability or cannot be sent
+        /// it.
         lanes: Box<[Box<str>]>,
     },
 
