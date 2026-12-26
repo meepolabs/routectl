@@ -448,6 +448,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **Prompt redaction covers the pages of a web search and a web fetch.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, body
+  traces redact the address of every page that a search found or a fetch opened, whichever provider ran it, whole and
+  streamed. The same applies to the citations in stream events. Block types, ids and positions stay visible.
+- **An OpenAI-compatible provider no longer gets an empty assistant turn.** An earlier turn that held only a web search,
+  or other blocks such a provider has no form for, was sent with an empty `content` list. The turn is now left out. When
+  it also carries tool calls, a refusal or reasoning, it is sent with `content: null`.
 - **A failed web search no longer counts as proof that a model can search.** routectl took any search result in a
   reply as proof, a failed one included. Now only a search that returned results, an empty list included, or a
   positive search count proves it. A reply whose searches all failed says nothing either way.

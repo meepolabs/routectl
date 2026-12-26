@@ -23,8 +23,8 @@ use super::reply_content_e2e_tests::{
 use super::reply_lane_content_e2e_tests::{item_added, item_done};
 use super::zero_detection_tests::{
     ALIAS, Case, Egress, Ingress, UPSTREAM, anthropic_complete, anthropic_provider, case,
-    converse_complete, event_payloads, json_headers, responses_provider, responses_stream,
-    serve_recording,
+    chat_complete, converse_complete, event_payloads, json_headers, responses_provider,
+    responses_stream, serve_recording,
 };
 use crate::ingress::anthropic::AnthropicIngress;
 use crate::ingress::openai_responses::ResponsesIngress;
@@ -866,9 +866,17 @@ async fn only_a_search_that_ran_proves_a_target_can_search() {
 // The reply sent back as history
 // ---------------------------------------------------------------------------
 
+fn gemini_complete() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]},
+                        "finishReason": "STOP", "index": 0}],
+        "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1,
+                          "totalTokenCount": 4}}))
+}
+
 /// Claude refuses a search result without its own encrypted copy, so the
 /// blocks made from an OpenAI reply go back to no Claude-format upstream, and
-/// OpenAI has no place for them. The answer around them stays, and a turn
+/// no other format has a place for them. The answer around them stays, and a turn
 /// that held nothing else is left out.
 #[tokio::test]
 async fn converted_search_blocks_sent_back_as_history_reach_no_upstream() {
@@ -901,10 +909,12 @@ async fn converted_search_blocks_sent_back_as_history_reach_no_upstream() {
                 ("invoke", anthropic_complete()),
                 ("converse", converse_complete()),
                 ("responses", responses_stream()),
+                ("chat", chat_complete()),
+                ("gemini", gemini_complete()),
             ])
             .await;
 
-            for target in targets.into_iter().chain(["responses"]) {
+            for target in targets.into_iter().chain(["responses", "chat", "gemini"]) {
                 // Act
                 session.reply(target, history.clone()).await;
 
@@ -916,16 +926,21 @@ async fn converted_search_blocks_sent_back_as_history_reach_no_upstream() {
                     assert!(!wire.contains(trace), "{context}: {trace} in {wire}");
                 }
                 assert!(wire.contains("first") && wire.contains("more"), "{context}");
-                let turns = body.get("messages").or(body.get("input")).expect("turns");
+                let turns = ["messages", "input", "contents"]
+                    .iter()
+                    .find_map(|key| body.get(*key))
+                    .expect("turns");
                 let assistant: Vec<&Value> = turns
                     .as_array()
                     .expect("list")
                     .iter()
-                    .filter(|turn| turn["role"] == "assistant")
+                    .filter(|turn| turn["role"] == "assistant" || turn["role"] == "model")
                     .collect();
                 assert_eq!(assistant.len(), usize::from(answer.is_some()), "{context}");
                 if let Some(answer) = answer {
-                    let content = assistant[0]["content"].as_array().expect("content");
+                    let turn = assistant[0];
+                    let content = turn.get("content").or(turn.get("parts"));
+                    let content = content.and_then(Value::as_array).expect("content");
                     assert_eq!(content.len(), 1, "{context}");
                     assert_eq!(content[0]["text"], answer, "{context}");
                 }

@@ -328,7 +328,7 @@ The covered fields:
   `file_search_call` `queries`, the whole `computer_call` action
   (`action` and each of `actions`, keeping its `type`),
   `web_search_call` action `query` / `queries` / `pattern` / `url` /
-  `sources`,
+  `sources`, and every string of its `results` but types and ids,
   `image_generation_call` `revised_prompt` / `result`, `mcp_call`
   `error`, and `mcp_approval_response` `reason`;
 - tool output: tool-result and function_call_output content,
@@ -338,6 +338,15 @@ The covered fields:
   `web_search_result` or `search_result` block, a plain-text document
   source's `data` at any length (including inside a
   `web_fetch_tool_result`), citations and annotations;
+- pages a search found or a fetch opened: the `url` of a
+  `web_search_result` or `web_fetch_result` block at any length, whichever
+  provider ran the search; the one `citation` or `annotation` of a stream
+  event and the `search_results` of a Chat reply, a list or an object with a
+  `results` list, where positions, types and ids stay visible (a type or an id
+  only when it has at most 128 characters, all ASCII letters, digits, `_`,
+  `-`, `.` or `:`); and the `groundingMetadata`, `citationMetadata` and
+  `urlContextMetadata` of a Gemini candidate, whole. The `source` of a
+  `search_result` block, which the client supplies, stays visible;
 - bags collapsed whole: `metadata`, `client_metadata`, Bedrock
   `promptVariables`, and a Responses `prompt.variables`;
 - payloads: image and document source data (`data`, or a Bedrock
@@ -813,7 +822,9 @@ A rejection naming client `anthropic-beta` flags carries no body path,
 so it is joined to the router's beta repair instead: once the attempt
 sent without those flags succeeds, the rejection counts as
 `repaired_lossy` (the client asked for the flag) and never WARNs; a
-failed repaired attempt leaves it unrepaired.
+failed repaired attempt leaves it unrepaired. A rejection answered by
+leaving out tools (an optional web search, or the blocks that announce a
+tool change) is joined the same way.
 
 Field values are closed labels: `lane` is `<ingress>-><egress>` (for
 example `anthropic->bedrock-invoke`), `leg` is `request` / `response`,

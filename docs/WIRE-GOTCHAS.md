@@ -168,7 +168,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `content: []`, for every client, and declared as a removal at its index
   in the egress wire body (which can differ from the client's index when
   an ingress lifted system turns out of the request); a system turn sent
-  with no blocks is left alone. Claude Code's tool search also returns
+  with no blocks is left alone. An assistant turn from another ingress that
+  lost every block, such as one that held only a web search, is removed and
+  declared the same way, unless it still carries tool calls, a refusal or
+  reasoning that is sent; it then ships with `content: null`, as a call-only
+  turn does. Claude Code's tool search also returns
   `tool_reference` blocks, at the top level and inside a `tool_result`,
   which DeepSeek answers with `422 unknown variant tool_reference`. From
   another ingress such a block with a string `tool_name` becomes the text

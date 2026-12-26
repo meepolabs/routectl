@@ -6,8 +6,8 @@
 //! A rejection is always checked, whatever the sampler decided: the
 //! sampler counts successful attempts only. The classification is held on
 //! [`DispatchMeta`] as a content-free pending record and joined at dispatch
-//! end with what the repair answering it came to (a revert, a beta
-//! withhold, or a field repair of the same path), because that repair runs
+//! end with what the repair answering it came to (a revert, a beta withhold,
+//! a tool removal, or a field repair of the same path), because that repair runs
 //! after the rejection and may never run at all.
 //!
 //! The same settlement says whether the body that went out carries the path
@@ -62,16 +62,16 @@ pub struct PendingWireRejection {
     /// How many repair records the request held when the rejection
     /// arrived; a repair answering it can only be recorded after.
     repairs_before: usize,
-    /// Whether a beta repair answered the rejection and an attempt served
-    /// without the withheld flags succeeded.
-    beta_repaired: bool,
+    /// Whether the rejection was answered by leaving out beta flags or tools
+    /// and an attempt without them succeeded.
+    repaired_by_leaving_out: bool,
 }
 
 /// Mark the rejection at `position` among `meta`'s pending rejections as
-/// answered by a beta repair whose repaired attempt succeeded.
-pub(super) fn note_beta_repair_succeeded(meta: &mut DispatchMeta, position: usize) {
+/// answered by leaving out beta flags or tools, in an attempt that succeeded.
+pub(super) fn note_repaired_by_leaving_out(meta: &mut DispatchMeta, position: usize) {
     if let Some(pending) = meta.wire_rejections.get_mut(position) {
-        pending.beta_repaired = true;
+        pending.repaired_by_leaving_out = true;
     }
 }
 
@@ -142,7 +142,7 @@ impl Router {
             provenance: site.provenance,
             state_key: sanitize_for_log(&target.state_key),
             repairs_before: meta.field_repairs.len(),
-            beta_repaired: false,
+            repaired_by_leaving_out: false,
         });
         Some(site)
     }
@@ -200,17 +200,17 @@ impl Router {
     /// made of it. Called once, when the dispatch has resolved and every
     /// repair record is final.
     ///
-    /// A rejection a revert answered takes the outcome of that revert. One a
-    /// beta repair answered and whose repaired attempt succeeded is lossy:
-    /// the request served lacked a flag the client sent. Every other, a
-    /// declined revert and a failed beta retry included, takes what field
-    /// repair made of it.
+    /// A rejection a revert answered takes the outcome of that revert. One
+    /// answered by leaving out beta flags or tools, in an attempt that
+    /// succeeded, is lossy: the request served lacked something the client
+    /// sent. Every other, a declined revert and a failed retry included,
+    /// takes what field repair made of it.
     pub(super) fn emit_wire_rejections(&self, meta: &DispatchMeta) {
         for (position, pending) in meta.wire_rejections.iter().enumerate() {
             let outcome = revert_outcome(position, &meta.wire_reverts)
                 .or_else(|| {
                     pending
-                        .beta_repaired
+                        .repaired_by_leaving_out
                         .then_some(FieldRepairOutcome::RepairedLossy)
                 })
                 .unwrap_or_else(|| field_repair_outcome(pending, &meta.field_repairs));

@@ -266,6 +266,351 @@ fn translated_row(
     }
 }
 
+/// The two blocks of a hosted web search a Messages client sends back, with
+/// the id Claude gave it or the one a converted reply got.
+fn search_blocks(id: &str) -> Vec<Value> {
+    vec![
+        json!({"type": "server_tool_use", "id": id, "name": "web_search",
+               "input": {"query": "q"}}),
+        json!({"type": "web_search_tool_result", "tool_use_id": id, "content": [
+            {"type": "web_search_result", "url": "https://example.com", "title": "t"}]}),
+    ]
+}
+
+const CLAUDE_SEARCH: &str = "srvtoolu_01ABC";
+const CONVERTED_SEARCH: &str = "srvtoolu_routectl_1_ws_1";
+
+/// `turn` between two user turns, of which the wire keeps `wire` or nothing.
+fn past_turn_row(
+    name: &'static str,
+    provenance: RequestProvenance,
+    turn: Message,
+    wire: Option<Value>,
+    dropped: &'static [(&'static str, &'static str)],
+) -> Row {
+    let removed = wire.is_none();
+    let user = |body: &str| json!({"role": "user", "content": body});
+    let sent: Vec<Value> = [Some(user("first")), wire, Some(user("second"))]
+        .into_iter()
+        .flatten()
+        .collect();
+    let counts = dropped.iter().any(|(tag, _)| *tag != "document");
+    Row {
+        name,
+        provenance,
+        input: vec![
+            plain(Role::User, "first"),
+            turn,
+            plain(Role::User, "second"),
+        ],
+        wire: Value::Array(sent),
+        dropped,
+        drop_delta: u64::from(counts),
+        removed_messages: if removed { &["/messages/1"] } else { &[] },
+        rewritten: false,
+    }
+}
+
+/// Past turns that lose every block, by what else they carry.
+fn emptied_turn_rows() -> Vec<Row> {
+    use RequestProvenance as P;
+    const SEARCH: &[(&str, &str)] = &[
+        ("server_tool_use", "message 1"),
+        ("web_search_tool_result", "message 1"),
+    ];
+    const DOCUMENT: &[(&str, &str)] = &[("document", "message 1")];
+    let searched = || turn(Role::Assistant, search_blocks(CONVERTED_SEARCH));
+    let call = json!({"id": "call_1", "type": "function",
+                      "function": {"name": "look", "arguments": "{}"}});
+    let own = P::AnthropicIngress;
+    vec![
+        past_turn_row("converted search alone", own, searched(), None, SEARCH),
+        past_turn_row(
+            "claude's own search alone",
+            own,
+            turn(Role::Assistant, search_blocks(CLAUDE_SEARCH)),
+            None,
+            SEARCH,
+        ),
+        past_turn_row(
+            "document-only assistant turn",
+            own,
+            turn(Role::Assistant, vec![document()]),
+            None,
+            DOCUMENT,
+        ),
+        past_turn_row(
+            "search beside a call",
+            own,
+            Message {
+                tool_calls: Some(vec![call.clone()]),
+                ..searched()
+            },
+            Some(json!({"role": "assistant", "content": null, "tool_calls": [call]})),
+            SEARCH,
+        ),
+        past_turn_row(
+            "search beside empty members",
+            own,
+            Message {
+                tool_calls: Some(vec![]),
+                refusal: Some(String::new()),
+                ..searched()
+            },
+            None,
+            SEARCH,
+        ),
+        past_turn_row(
+            "search beside reasoning",
+            own,
+            Message {
+                reasoning: Some("thought".into()),
+                ..searched()
+            },
+            Some(json!({"role": "assistant", "content": null, "reasoning": "thought"})),
+            SEARCH,
+        ),
+        past_turn_row(
+            "search beside a refusal",
+            own,
+            Message {
+                refusal: Some("no".into()),
+                ..searched()
+            },
+            Some(json!({"role": "assistant", "content": null, "refusal": "no"})),
+            SEARCH,
+        ),
+        past_turn_row(
+            "search beside text",
+            own,
+            turn(
+                Role::Assistant,
+                [search_blocks(CONVERTED_SEARCH), vec![text("answer")]].concat(),
+            ),
+            Some(json!({"role": "assistant", "content": [text("answer")]})),
+            SEARCH,
+        ),
+        past_turn_row(
+            "assistant turn sent empty",
+            own,
+            turn(Role::Assistant, vec![]),
+            Some(json!({"role": "assistant", "content": []})),
+            &[],
+        ),
+        past_turn_row(
+            "chat client's assistant turn sent empty",
+            P::OpenaiIngress,
+            turn(Role::Assistant, vec![]),
+            Some(json!({"role": "assistant", "content": []})),
+            &[],
+        ),
+        past_turn_row(
+            "chat client's document-only assistant turn",
+            P::OpenaiIngress,
+            turn(Role::Assistant, vec![document()]),
+            Some(json!({"role": "assistant", "content": []})),
+            DOCUMENT,
+        ),
+        past_turn_row(
+            "user turn",
+            own,
+            turn(Role::User, search_blocks(CLAUDE_SEARCH)),
+            Some(json!({"role": "user", "content": []})),
+            SEARCH,
+        ),
+        past_turn_row(
+            "tool turn",
+            own,
+            Message {
+                tool_call_id: Some("call_1".into()),
+                ..turn(Role::Tool, vec![document()])
+            },
+            Some(json!({"role": "tool", "content": [], "tool_call_id": "call_1"})),
+            DOCUMENT,
+        ),
+    ]
+}
+
+/// A turn that lost every block goes out only with something to read.
+#[test]
+fn an_assistant_turn_left_with_nothing_is_removed_and_no_other_turn_is() {
+    // Act
+    let failures: Vec<String> = emptied_turn_rows()
+        .into_iter()
+        .flat_map(|row| {
+            let run = translate(row.provenance, row.input.clone());
+            mismatches(&row, &run)
+        })
+        .collect();
+
+    // Assert
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A removed turn is declared where it stood in the array the lift received:
+/// behind a lowered system, without the system turns the projection left out,
+/// and before a user turn was split into its tool results.
+#[test]
+fn a_removed_turn_is_declared_where_it_stood_when_the_lift_received_it() {
+    let result = |id: &str| json!({"type": "tool_result", "tool_use_id": id, "content": "ok"});
+    let results = || turn(Role::User, vec![result("a"), result("b")]);
+    let left_out = || plain(Role::System, "x-anthropic-billing-header: v=1");
+    let rows = [
+        (
+            "a lowered system and a split user turn",
+            Some("rules"),
+            vec![results()],
+            vec!["system", "tool", "tool", "user"],
+            "/messages/2",
+        ),
+        (
+            "a system turn left out",
+            None,
+            vec![plain(Role::User, "first"), left_out()],
+            vec!["user", "user"],
+            "/messages/1",
+        ),
+        (
+            "a lowered system, a system turn left out and a split user turn",
+            Some("rules"),
+            vec![left_out(), results()],
+            vec!["system", "tool", "tool", "user"],
+            "/messages/2",
+        ),
+    ];
+    for (name, system, before, roles, declared) in rows {
+        let searched = turn(Role::Assistant, search_blocks(CONVERTED_SEARCH));
+        let tap = WireTap::default();
+        let mut req = ChatRequest {
+            model: "m".into(),
+            system: system.map(|text| routectl_core::SystemContent::Text(text.into())),
+            messages: [before, vec![searched, plain(Role::User, "more")]]
+                .concat()
+                .into(),
+            ..Default::default()
+        };
+        req.routectl_internal.provenance = RequestProvenance::AnthropicIngress;
+        req.routectl_internal.wire_tap = Some(tap.clone());
+
+        let body = normalize(
+            "test",
+            &req,
+            ReasoningDialect::Passthrough,
+            HistoryReasoning::Auto,
+            None,
+        )
+        .expect("normalize");
+
+        let sent: Vec<&Value> = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .map(|msg| &msg["role"])
+            .collect();
+        assert_eq!(sent, roles, "{name}");
+        let edits = tap.take_request();
+        let removed: Vec<&str> = edits
+            .edits(Leg::Request)
+            .iter()
+            .filter(|edit| edit.kind() == EditKind::Remove && !edit.path().contains("content"))
+            .map(|edit| edit.path())
+            .collect();
+        assert_eq!(removed, [declared], "{name}");
+    }
+}
+
+/// A turn that came with no blocks lost none, whatever happens to its
+/// reasoning.
+#[test]
+fn a_turn_sent_without_content_stays_when_its_reasoning_is_stripped() {
+    let mut req = ChatRequest {
+        model: "m".into(),
+        messages: vec![Message {
+            reasoning: Some("thought".into()),
+            ..message(Role::Assistant, MessageContent::Null)
+        }]
+        .into(),
+        ..Default::default()
+    };
+    req.routectl_internal.provenance = RequestProvenance::ResponsesIngress;
+
+    let body = normalize(
+        "test",
+        &req,
+        ReasoningDialect::Passthrough,
+        HistoryReasoning::Strip,
+        None,
+    )
+    .expect("normalize");
+
+    assert_eq!(
+        body["messages"],
+        json!([{"role": "assistant", "content": null}])
+    );
+}
+
+/// Reasoning keeps a turn only where the target is sent it.
+#[test]
+fn a_search_turn_with_reasoning_stays_only_where_the_reasoning_is_sent() {
+    let thinking = json!({"type": "thinking", "thinking": "thought", "signature": "sig"});
+    let redacted = json!({"type": "redacted_thinking", "data": "blob"});
+    let details = json!([{"type": "reasoning.text", "format": "anthropic-claude-v1",
+                          "index": 0, "text": "thought", "signature": "sig"}]);
+    use HistoryReasoning::{Auto, Preserve, Strip};
+    use ReasoningDialect::{DeepSeek, Passthrough};
+    // (row, dialect, mode, reasoning block, reasoning member kept)
+    let rows = [
+        (
+            "sent as typed",
+            Passthrough,
+            Auto,
+            &thinking,
+            Some(("reasoning_details", details)),
+        ),
+        (
+            "stripped by the operator",
+            Passthrough,
+            Strip,
+            &thinking,
+            None,
+        ),
+        ("stripped by the dialect", DeepSeek, Auto, &thinking, None),
+        (
+            "sent as text",
+            DeepSeek,
+            Preserve,
+            &thinking,
+            Some(("reasoning_content", json!("thought"))),
+        ),
+        ("no text to send", DeepSeek, Preserve, &redacted, None),
+    ];
+    for (name, dialect, mode, reasoning, kept) in rows {
+        let blocks = [vec![reasoning.clone()], search_blocks(CONVERTED_SEARCH)].concat();
+        let mut req = ChatRequest {
+            model: "m".into(),
+            messages: vec![
+                plain(Role::User, "first"),
+                turn(Role::Assistant, blocks),
+                plain(Role::User, "second"),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        req.routectl_internal.provenance = RequestProvenance::AnthropicIngress;
+
+        let body = normalize("test", &req, dialect, mode, None).expect("normalize");
+
+        let mut expected = vec![json!({"role": "user", "content": "first"})];
+        if let Some((key, value)) = kept {
+            let mut turn = json!({"role": "assistant", "content": null});
+            turn[key] = value;
+            expected.push(turn);
+        }
+        expected.push(json!({"role": "user", "content": "second"}));
+        assert_eq!(body["messages"], Value::Array(expected), "{name}");
+    }
+}
+
 fn rows() -> Vec<Row> {
     use RequestProvenance as P;
     vec![

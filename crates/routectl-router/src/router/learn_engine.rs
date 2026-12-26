@@ -51,7 +51,7 @@ use super::replay_repair::{
     ReplayCarryPlan, ReplayRepairHandle, record_replay_repair, strip_replay_artifacts_recalibrating,
 };
 use super::runtime_gate::LearnedProbeGuard;
-use super::wire_rejection::note_beta_repair_succeeded;
+use super::wire_rejection::note_repaired_by_leaving_out;
 use super::{DispatchMeta, DispatchTarget, ReplayDegradation, Router};
 use crate::field_verdict::FieldVerdictKey;
 
@@ -450,9 +450,10 @@ pub(super) struct AttemptLearning<'a> {
     /// The client beta flags this target's beta repair withheld; empty until
     /// one takes. Settled as `beta:` negatives only by a later success.
     repaired_betas: Vec<String>,
-    /// The position of the rejection the beta repair answered among the
-    /// request's pending wire rejections; a later success marks it repaired.
-    beta_rejection: Option<usize>,
+    /// The position, among the request's pending wire rejections, of each one
+    /// answered by withholding betas or removing tools; a later success marks
+    /// them repaired.
+    left_out_rejections: Vec<usize>,
     /// What this target's tool repairs removed, each at most once; settled as
     /// a negative for each only by a later success.
     tools_removed: Vec<RemovedTools>,
@@ -494,7 +495,7 @@ impl<'a> AttemptLearning<'a> {
             canary_reject_status: 0,
             canary_repair: None,
             repaired_betas: Vec::new(),
-            beta_rejection: None,
+            left_out_rejections: Vec::new(),
             tools_removed: Vec::new(),
             skip_replay_backoff: false,
             pending_capability: None,
@@ -865,8 +866,8 @@ impl<'a> AttemptLearning<'a> {
             &mut self.learned_probe_guard,
         );
         self.revert.on_success(meta);
-        if let Some(position) = self.beta_rejection {
-            note_beta_repair_succeeded(meta, position);
+        for &position in &self.left_out_rejections {
+            note_repaired_by_leaving_out(meta, position);
         }
         self.settle_replay_success(req, meta);
         self.settle_field_success(req, sent, target, meta);

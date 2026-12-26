@@ -221,6 +221,7 @@ pub(super) fn normalize_for_upstream(
     // `reasoning_content` (deepseek/vllm) or keep as typed details
     // (openrouter). Running history_reasoning before wire_lift would
     // make both modes blind to anything cc echoed as content blocks.
+    let assistant_turns = super::wire_lift::assistant_turns(obj);
     super::wire_lift::lift_all(id, obj, req)?;
 
     let wire_messages = obj
@@ -234,6 +235,7 @@ pub(super) fn normalize_for_upstream(
         dyn_dialect.preserve_history_reasoning(id, obj, &replay)?;
     }
     count_history_reasoning_strip(&replay);
+    super::wire_lift::remove_emptied_turns(obj, req, &assistant_turns);
 
     // payload_extras (provider-level) then req.provider_extras
     // (canonical, post-dispatch merge of provider + model). Both

@@ -161,6 +161,8 @@ fn a_dated_search_tool_keeps_the_settings_openai_shares_with_it() {
 fn a_choice_by_the_search_tools_name_means_a_function_of_that_name_when_there_is_one() {
     let named = json!({"type": "tool", "name": "web_search"});
     let same_name = vec![function("web_search"), claude_search(json!({}))];
+    let second_search = || claude_search(json!({"name": "wide_search"}));
+    let second_named = json!({"type": "tool", "name": "wide_search"});
     let rows = [
         (
             "the search alone",
@@ -179,6 +181,22 @@ fn a_choice_by_the_search_tools_name_means_a_function_of_that_name_when_there_is
             vec![function("look"), claude_search(json!({}))],
             json!({"type": "tool", "name": "look"}),
             json!({"type": "function", "name": "look"}),
+        ),
+        (
+            "the second of two searches",
+            vec![claude_search(json!({})), second_search()],
+            second_named.clone(),
+            json!({"type": "web_search"}),
+        ),
+        (
+            "the second search beside a function of its name",
+            vec![
+                claude_search(json!({})),
+                second_search(),
+                function("wide_search"),
+            ],
+            second_named,
+            json!({"type": "function", "name": "wide_search"}),
         ),
         (
             "any tool",
@@ -490,6 +508,66 @@ fn the_searches_of_one_reply_stay_inside_the_capture_limits() {
         .expect("a search");
     let size = result["content"].to_string().len();
     assert!(size <= 513 * 1024, "many small sources hold {size} bytes");
+}
+
+/// One cited title shared by many sources, and what each search keeps of it.
+/// A source that does not fit is passed over: a later, smaller one is shown.
+#[test]
+fn a_long_title_shared_by_many_sources_is_cut_and_the_rest_is_shown() {
+    const LONG: &str = "https://example.com/long";
+    const SMALL: &str = "https://example.com/small";
+    let titled = |title: &str| {
+        let mut message = cited_message("msg_1", &[LONG]);
+        message["content"][0]["annotations"][0]["title"] = json!(title);
+        ConvertedReply::of_output(&[message])
+    };
+    // Written out, a control character takes six bytes.
+    let rows = [
+        ("plain", "a".repeat(1024 * 1024)),
+        ("escaped", "\u{1}".repeat(100 * 1024)),
+    ];
+    for (name, title) in rows {
+        let mut urls = vec![LONG; 50];
+        urls.push(SMALL);
+        let item = search_item("ws_1", &urls);
+        let mut reply = titled(&title);
+
+        let [_, result] = reply.convert(&item, true).expect("a search");
+
+        let shown = json!([{"type": "web_search_result", "url": SMALL, "title": SMALL}]);
+        assert_eq!(result["content"], shown, "{name}");
+        assert!(reply.take_cut(), "{name}: the loss is reported");
+        assert!(counts_as_search(&item, true), "{name}");
+
+        let [_, result] = titled(&title)
+            .convert(&search_item("ws_1", &[LONG; 50]), true)
+            .expect("a search");
+        assert_eq!(result["content"]["error_code"], "unavailable", "{name}");
+    }
+}
+
+/// A search is filled up to its limit as its results are written out, with
+/// what needs escaping counted, and not one result less.
+#[test]
+fn a_search_holds_every_result_that_fits_its_limit() {
+    const LIMIT: usize = 256 * 1024;
+    let url = "https://example.com/\"caf\u{e9}\"\n";
+    let mut message = cited_message("msg_1", &[url]);
+    message["content"][0]["annotations"][0]["title"] = json!("\u{1}\u{6771}\\ title");
+    let mut reply = ConvertedReply::of_output(&[message]);
+
+    let [used, result] = reply
+        .convert(&search_item("ws_1", &vec![url; 5_000]), true)
+        .expect("a search");
+
+    let results = result["content"].as_array().expect("results");
+    let each = results[0].to_string().len();
+    let held = used["input"]["query"].to_string().len() + results.len() * each;
+    assert!(
+        held <= LIMIT && held + each > LIMIT,
+        "{held} bytes, {each} each"
+    );
+    assert!(reply.take_cut());
 }
 
 fn cited_message(id: &str, urls: &[&str]) -> Value {

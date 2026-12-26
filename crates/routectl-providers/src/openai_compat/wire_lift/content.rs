@@ -34,9 +34,11 @@
 //! unmodeled block, a document, an image with an unsupported source) is
 //! removed rather than shipped as `content: []`, whatever the request's
 //! provenance, and the removal is declared. A turn whose parts array was
-//! already empty is left alone. Logs and declarations name a message by
-//! its index in the egress wire array this lift receives, before any
-//! removal. That index can differ from the client's own index for the
+//! already empty is left alone. An assistant turn from another wire that lost
+//! every block gets null content, and goes too when nothing else in it is
+//! left to read ([`remove_emptied_turns`]). Logs and declarations name a
+//! message by its index in the egress wire array this lift receives, before
+//! any removal. That index can differ from the client's own index for the
 //! same message when an ingress lifted system turns out of the body.
 //!
 //! Every other block (text, tool_use, tool_result, image_url, thinking,
@@ -191,6 +193,8 @@ fn rewrite_message(
     let role = msg_obj.get("role").and_then(Value::as_str);
     let is_system_turn = role == Some("system");
     let is_tool_turn = role == Some("tool");
+    let is_foreign_assistant_turn =
+        role == Some("assistant") && matches!(ctx.unmodeled, UnmodeledBlocks::Drop);
     // TRANSLATION-DROP: structural -- a message with no content key has no
     // blocks to rewrite; the message rides on untouched.
     let Some(content_val) = msg_obj.get_mut("content") else {
@@ -221,6 +225,12 @@ fn rewrite_message(
         }
         return false;
     }
+    // What a call-only turn has for content. Whether the turn goes out at all
+    // is settled by `remove_emptied_turns`, once its reasoning is.
+    if is_foreign_assistant_turn && had_parts && parts.is_empty() {
+        *content_val = Value::Null;
+        return true;
+    }
     // Strip Anthropic-only per-block `cache_control` from every
     // surviving part. The block-level warn path in
     // `request::check_dropped_anthropic_fields` was informational
@@ -243,6 +253,100 @@ fn rewrite_message(
         }
     }
     true
+}
+
+/// One assistant turn of the wire array [`lift`] receives.
+pub struct AssistantTurn {
+    index: usize,
+    had_blocks: bool,
+}
+
+/// The assistant turns of `obj`, in order. Taken right before the lifts, for
+/// [`remove_emptied_turns`].
+pub fn assistant_turns(obj: &Map<String, Value>) -> Vec<AssistantTurn> {
+    let messages = obj.get("messages").and_then(Value::as_array);
+    messages
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, msg)| is_assistant(msg))
+        .map(|(index, msg)| AssistantTurn {
+            index,
+            had_blocks: msg["content"]
+                .as_array()
+                .is_some_and(|parts| !parts.is_empty()),
+        })
+        .collect()
+}
+
+/// Remove each assistant turn of a request from another wire that came with
+/// blocks and has none left, nor anything else for the target to read. Runs
+/// after the reasoning step: a turn whose reasoning was stripped has none
+/// left. A request written for this wire keeps every turn.
+///
+/// `received` is what [`assistant_turns`] read before the lifts. No lift and
+/// no reasoning step adds, removes or reorders assistant turns, so the two
+/// match in order, and each removal is declared at the index the turn had
+/// then, as [`lift`] names it.
+pub fn remove_emptied_turns(
+    obj: &mut Map<String, Value>,
+    req: &ChatRequest,
+    received: &[AssistantTurn],
+) {
+    if matches!(UnmodeledBlocks::for_request(req), UnmodeledBlocks::Forward) {
+        return;
+    }
+    let Some(messages) = obj.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let tap = crate::wire_declare::tap(req);
+    let mut received = received.iter();
+    messages.retain(|msg| {
+        if !is_assistant(msg) {
+            return true;
+        }
+        let Some(turn) = received.next() else {
+            return true;
+        };
+        // TRANSLATION-DROP: structural -- a turn with nothing left to read is
+        // removed; the loss is its blocks and reasoning, already counted where
+        // they were dropped.
+        if !turn.had_blocks || !has_nothing_to_read(msg) {
+            return true;
+        }
+        if let Some(tap) = tap {
+            crate::wire_declare::declare(
+                tap,
+                EditSite::DialectFieldStrip,
+                format!("/messages/{}", turn.index),
+                EditKind::Remove,
+            );
+        }
+        false
+    });
+}
+
+fn is_assistant(msg: &Value) -> bool {
+    msg.get("role").and_then(Value::as_str) == Some("assistant")
+}
+
+/// The members beside `content` that give a target something to read.
+const READABLE_MEMBERS: [&str; 5] = [
+    "tool_calls",
+    "refusal",
+    "reasoning",
+    "reasoning_content",
+    "reasoning_details",
+];
+
+fn has_nothing_to_read(msg: &Value) -> bool {
+    let holds = |key: &&str| match msg.get(*key) {
+        None | Some(Value::Null) => false,
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(entries)) => !entries.is_empty(),
+        Some(_) => true,
+    };
+    msg.get("content") == Some(&Value::Null) && !READABLE_MEMBERS.iter().any(holds)
 }
 
 fn rewrite_parts(
@@ -444,7 +548,7 @@ mod unmodeled_block_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use routectl_core::{ChatRequest, Message, MessageContent, Role};
+    use routectl_core::{Message, MessageContent, Role};
     use serde_json::json;
 
     fn empty_req() -> ChatRequest {

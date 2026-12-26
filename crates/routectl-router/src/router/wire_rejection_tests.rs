@@ -622,6 +622,169 @@ async fn a_beta_rejection_takes_the_outcome_of_its_repaired_attempt() {
     }
 }
 
+/// A router whose alias walks one bedrock-invoke target, never sampling.
+fn invoke_router(provider: Arc<dyn Provider>) -> Router {
+    let toml_text = format!(
+        "version = 5\n[retry]\nmax_attempts = 1\n\
+         [providers.p0]\nformat = \"bedrock-invoke\"\n\
+         cloud = {{ name = \"aws\", region = \"us-east-1\" }}\n\
+         credential = \"aws://chain\"\nauth = \"aws-sigv4\"\n\
+         [aliases]\n{ALIAS} = [\"m0\"]\n"
+    );
+    let config: Config = toml::from_str(&toml_text).expect("valid test toml");
+    let mut router = Router::new(Arc::new(config)).with_wire_check_params(NEVER_SAMPLED);
+    let model = ResolvedModel::new("m0", "p0", provider, "anthropic.upstream");
+    router.install_resolved_models(BTreeMap::from([("m0".to_string(), Arc::new(model))]));
+    router
+}
+
+/// A web search offered beside a function, which a turn runs without.
+fn optional_search_request() -> ChatRequest {
+    let mut req = request(IngressDialect::Anthropic);
+    let tools = json!([
+        {"type": "web_search_20250305", "name": "web_search"},
+        {"name": "look", "input_schema": {"type": "object"}},
+    ]);
+    req.tools = Some(serde_json::from_value(tools).expect("client tools decode"));
+    req
+}
+
+fn offers_search(req: &ChatRequest) -> bool {
+    req.tools
+        .iter()
+        .flatten()
+        .any(crate::feature_keys::is_hosted_search)
+}
+
+fn search_refusal() -> Error {
+    let body = json!({"type": "error", "error": {
+        "type": "invalid_request_error",
+        "message": "'upstream' does not support tool types: web_search_20250305. \
+                    Did you mean one of bash_20250124, custom?"}});
+    Error::upstream("scripted", 400, body.to_string())
+}
+
+fn tool_change_request() -> ChatRequest {
+    let mut req = request(IngressDialect::Anthropic);
+    let messages = json!([
+        {"role": "user", "content": "first"},
+        {"role": "system", "content": [
+            {"type": "tool_addition", "tools": [{"name": "look"}]},
+            {"type": "text", "text": "look is available"}]},
+        {"role": "user", "content": "second"},
+    ]);
+    let messages: Vec<Message> = serde_json::from_value(messages).expect("turns decode");
+    req.messages = messages.into();
+    req
+}
+
+fn tool_change_refusal() -> Error {
+    let message = crate::router::tool_change_repair::TOOL_CHANGES_REJECTION;
+    Error::upstream_full(
+        "scripted",
+        400,
+        json!({ "message": message }).to_string(),
+        None,
+        Some("ValidationException".into()),
+        None,
+    )
+}
+
+/// A refusal answered by leaving tools out is repaired once the retry is
+/// served, and is still reported when the retry fails.
+#[tokio::test]
+async fn a_refused_tool_takes_the_outcome_of_the_attempt_without_it() {
+    use crate::router::tool_change_repair::carries_tool_changes;
+    struct Removal {
+        name: &'static str,
+        request: fn() -> ChatRequest,
+        router: fn(Arc<dyn Provider>) -> Router,
+        answer: Answer,
+        serves: bool,
+    }
+    let direct = |provider| router(NEVER_SAMPLED, vec![provider]);
+    let rows = [
+        Removal {
+            name: "optional search, retry served",
+            request: optional_search_request,
+            router: direct,
+            answer: |req| {
+                if offers_search(req) {
+                    Err(search_refusal())
+                } else {
+                    Ok(())
+                }
+            },
+            serves: true,
+        },
+        Removal {
+            name: "optional search, retry refused",
+            request: optional_search_request,
+            router: direct,
+            answer: |req| {
+                if offers_search(req) {
+                    Err(search_refusal())
+                } else {
+                    Err(unlocalized_rejection())
+                }
+            },
+            serves: false,
+        },
+        Removal {
+            name: "tool changes, retry served",
+            request: tool_change_request,
+            router: invoke_router,
+            answer: |req| {
+                if carries_tool_changes(req) {
+                    Err(tool_change_refusal())
+                } else {
+                    Ok(())
+                }
+            },
+            serves: true,
+        },
+        Removal {
+            name: "tool changes, retry refused",
+            request: tool_change_request,
+            router: invoke_router,
+            answer: |req| {
+                if carries_tool_changes(req) {
+                    Err(tool_change_refusal())
+                } else {
+                    Err(unlocalized_rejection())
+                }
+            },
+            serves: false,
+        },
+    ];
+    for surface in SURFACES {
+        for row in &rows {
+            let name = row.name;
+            let provider = ScriptedProvider::new(Some(unchanged), row.answer);
+            let router = (row.router)(provider.clone());
+
+            let (served, events) =
+                routectl_testkit::with_capture(dispatch(&router, surface, (row.request)())).await;
+
+            assert_eq!(served, row.serves, "{surface:?} {name}: served");
+            assert_eq!(provider.calls(), 2, "{surface:?} {name}: one retry");
+            let found = rejections(&router.wire_check_snapshot());
+            let outcomes: Vec<FieldRepairOutcome> = found.iter().map(|f| f.2).collect();
+            let expected = if row.serves {
+                vec![FieldRepairOutcome::RepairedLossy]
+            } else {
+                vec![FieldRepairOutcome::Unrepaired; 2]
+            };
+            assert_eq!(outcomes, expected, "{surface:?} {name}: outcomes");
+            let warned = events
+                .iter()
+                .filter(|e| e.target == WARN_TARGET && e.message == UNREPAIRED_WARN)
+                .count();
+            assert_eq!(warned, usize::from(!row.serves), "{surface:?} {name}: log");
+        }
+    }
+}
+
 const CONTAINER_KEY_PATH: &str = "metadata.user_id";
 const CONTAINER_KEY: &str = "user_id";
 const STATE_KEY: &str = "p0";
@@ -644,7 +807,7 @@ fn container_key_rejection() -> PendingWireRejection {
         provenance: RejectionProvenance::ClientUnchanged,
         state_key: STATE_KEY.to_string(),
         repairs_before: 0,
-        beta_repaired: false,
+        repaired_by_leaving_out: false,
     }
 }
 

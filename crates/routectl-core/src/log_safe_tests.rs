@@ -1339,10 +1339,7 @@ fn redact_source_and_document_titles() {
             vec![
                 ("/content/0/tool_use_id", json!("srvtoolu_4")),
                 ("/content/0/content/0/type", json!("web_search_result")),
-                (
-                    "/content/0/content/0/url",
-                    json!("https://example.com/page"),
-                ),
+                ("/content/0/content/0/url", json!("<redacted len=24>")),
             ],
         ),
         (
@@ -1387,6 +1384,227 @@ fn redact_source_and_document_titles() {
     ]);
 }
 
+/// The address of a page a search found, wherever a traced body or one event
+/// of a stream holds it. What says which search and which block stays.
+#[test]
+fn redact_the_address_of_a_page_a_search_found() {
+    let s = TOOL_TEXT_SENTINEL;
+    let page = format!("https://example.com/?q={s}");
+    let own_id = "srvtoolu_routectl_1_ws_1";
+    let converted = json!({"type": "web_search_tool_result", "tool_use_id": own_id,
+        "content": [{"type": "web_search_result", "url": page, "title": "t"}]});
+    let claude_citation = json!({"type": "web_search_result_location", "url": page,
+        "title": "t", "cited_text": "c", "encrypted_index": "e"});
+    let openai_citation = json!({"type": "url_citation", "url": page, "title": "t",
+        "start_index": 0, "end_index": 1});
+    let collapsed = json!({"redacted": true});
+    assert_rows_redact_and_keep_structure(vec![
+        (
+            "converted result, whole",
+            json!({"content": [converted]}),
+            vec![
+                ("/content/0/type", json!("web_search_tool_result")),
+                ("/content/0/tool_use_id", json!(own_id)),
+                ("/content/0/content/0/type", json!("web_search_result")),
+                (
+                    "/content/0/content/0/url",
+                    json!(format!("<redacted len={}>", page.len())),
+                ),
+            ],
+        ),
+        (
+            "converted result, stream event",
+            json!({"type": "content_block_start", "index": 1, "content_block": converted}),
+            vec![
+                ("/index", json!(1)),
+                ("/content_block/tool_use_id", json!(own_id)),
+                ("/content_block/content/0/type", json!("web_search_result")),
+            ],
+        ),
+        (
+            "converted result, sent back as history",
+            json!({"messages": [{"role": "assistant", "content": [converted]}]}),
+            vec![("/messages/0/content/0/tool_use_id", json!(own_id))],
+        ),
+        (
+            "claude citation, whole",
+            json!({"content": [{"type": "text", "text": "a", "citations": [claude_citation]}]}),
+            vec![("/content/0/citations", collapsed.clone())],
+        ),
+        (
+            "claude citation, stream event",
+            json!({"type": "content_block_delta", "index": 2,
+                "delta": {"type": "citations_delta", "citation": claude_citation}}),
+            vec![
+                ("/delta/type", json!("citations_delta")),
+                ("/delta/citation/type", json!("web_search_result_location")),
+            ],
+        ),
+        (
+            "openai citation, whole",
+            json!({"output": [{"type": "message", "id": "msg_1", "content": [
+                {"type": "output_text", "text": "a", "annotations": [openai_citation]}]}]}),
+            vec![
+                ("/output/0/id", json!("msg_1")),
+                ("/output/0/content/0/annotations", collapsed.clone()),
+            ],
+        ),
+        (
+            "openai citation, stream event",
+            json!({"type": "response.output_text.annotation.added", "output_index": 1,
+                "item_id": "msg_1", "annotation": openai_citation}),
+            vec![
+                ("/item_id", json!("msg_1")),
+                ("/annotation/type", json!("url_citation")),
+                ("/annotation/start_index", json!(0)),
+                ("/annotation/end_index", json!(1)),
+            ],
+        ),
+        (
+            "openai search results",
+            json!({"output": [{"type": "web_search_call", "id": "ws_1", "status": "completed",
+                "action": {"type": "search"}, "results": [
+                    {"type": "text_result", "ref_id": "r1", "url": page, "title": "t"}]}]}),
+            vec![
+                ("/output/0/id", json!("ws_1")),
+                ("/output/0/results/0/type", json!("text_result")),
+                ("/output/0/results/0/ref_id", json!("r1")),
+                ("/output/0/results/0/title", json!("<redacted len=1>")),
+            ],
+        ),
+        (
+            "chat citations and search results",
+            json!({"id": "c1", "citations": [page], "search_results": [
+                {"url": page, "title": "t", "date": "2026-01-01"}]}),
+            vec![
+                ("/id", json!("c1")),
+                ("/search_results/0/title", json!("<redacted len=1>")),
+            ],
+        ),
+        (
+            "chat search results under a results list",
+            json!({"id": "c1", "choices": [{"index": 0, "message": {"role": "assistant",
+                "executed_tools": [{"index": 0, "type": "search", "search_results": {
+                    "results": [{"url": page, "title": "t", "score": 0.5}]}}]}}]}),
+            vec![
+                ("/choices/0/message/executed_tools/0/type", json!("search")),
+                (
+                    "/choices/0/message/executed_tools/0/search_results/results/0/title",
+                    json!("<redacted len=1>"),
+                ),
+                (
+                    "/choices/0/message/executed_tools/0/search_results/results/0/score",
+                    json!(0.5),
+                ),
+            ],
+        ),
+        (
+            "chat search results under a results list, stream event",
+            json!({"id": "c1", "choices": [{"index": 0, "delta": {"executed_tools": [
+                {"search_results": {"results": [{"url": page, "title": "t"}]}}]}}]}),
+            vec![("/choices/0/index", json!(0))],
+        ),
+        (
+            "an address as the id of a result",
+            json!({"search_results": [{"id": page, "page_id": page, "type": page}]}),
+            vec![(
+                "/search_results/0/id",
+                json!(format!("<redacted len={}>", page.len())),
+            )],
+        ),
+        (
+            "an address as the id of a cited page, stream event",
+            json!({"type": "response.output_text.annotation.added", "item_id": "msg_1",
+                "annotation": {"type": "url_citation", "page_id": page}}),
+            vec![
+                ("/item_id", json!("msg_1")),
+                ("/annotation/type", json!("url_citation")),
+            ],
+        ),
+        (
+            "gemini citations and fetched pages",
+            json!({"candidates": [{"index": 0,
+                "citationMetadata": {"citationSources": [{"uri": page}]},
+                "urlContextMetadata": {"urlMetadata": [{"retrievedUrl": page}]}}]}),
+            vec![
+                ("/candidates/0/index", json!(0)),
+                ("/candidates/0/citationMetadata", collapsed.clone()),
+                ("/candidates/0/urlContextMetadata", collapsed.clone()),
+            ],
+        ),
+        (
+            "gemini grounding",
+            json!({"candidates": [{"index": 0, "groundingMetadata": {
+                "webSearchQueries": ["q"], "groundingChunks": [
+                    {"web": {"uri": page, "title": "t"}}]}}]}),
+            vec![
+                ("/candidates/0/index", json!(0)),
+                ("/candidates/0/groundingMetadata", collapsed),
+            ],
+        ),
+    ]);
+}
+
+/// The length shown for the text of a page is that of the text.
+#[test]
+fn redact_the_text_of_a_found_page_to_its_own_length() {
+    let page = json!({"text": "abcd", "content": ["abcde"], "snippet": "abcdef"});
+    let expected = json!({"text": "<redacted len=4>", "content": ["<redacted len=5>"],
+        "snippet": "<redacted len=6>"});
+    let rows = [
+        (
+            "/search_results/0",
+            json!({"id": "c1", "search_results": [page]}),
+        ),
+        (
+            "/results/0",
+            json!({"type": "web_search_call", "id": "ws_1", "results": [page]}),
+        ),
+    ];
+    for (pointer, body) in rows {
+        let got = redact_prompts_with_flag(&body, true);
+
+        assert_eq!(got.pointer(pointer), Some(&expected), "{pointer}: {got}");
+    }
+}
+
+#[test]
+fn redact_keeps_the_id_of_a_found_page_only_when_it_looks_like_a_label() {
+    let at_cap = "a".repeat(128);
+    let over_cap = "a".repeat(129);
+    let rows = [
+        ("ws_1-a.b:C2", true),
+        (at_cap.as_str(), true),
+        (over_cap.as_str(), false),
+        ("", false),
+        ("example.com/a", false),
+        ("two words", false),
+        ("caf\u{e9}", false),
+    ];
+    for (id, stays) in rows {
+        let got = redact_prompts_with_flag(&json!({"search_results": [{"id": id}]}), true);
+
+        assert_eq!(got["search_results"][0]["id"] == id, stays, "{id:?}: {got}");
+    }
+}
+
+#[test]
+fn redact_leaves_a_tool_schema_naming_search_members_visible() {
+    let named = |kind: &str| json!({"type": kind, "description": "d"});
+    let body = json!({"tools": [{"name": "report", "input_schema": {"type": "object",
+    "properties": {
+        "search_results": {"type": "object", "properties": {"results": named("array")}},
+        "results": named("array"),
+        "citation": named("object"),
+        "annotation": named("object"),
+        "groundingMetadata": named("object"),
+        "citationMetadata": named("object"),
+        "urlContextMetadata": named("object"),
+    }}}]});
+
+    assert_eq!(redact_prompts_with_flag(&body, true), body);
+}
+
 #[test]
 fn redact_anthropic_text_document_source_data_at_any_length() {
     let s = TOOL_TEXT_SENTINEL;
@@ -1411,7 +1629,9 @@ fn redact_anthropic_text_document_source_data_at_any_length() {
                 "source": {"type": "text", "media_type": "text/plain", "data": s}}}}]}),
             vec![
                 ("/content/0/tool_use_id", json!("srvtoolu_5")),
-                ("/content/0/content/url", json!("https://example.com/a.txt")),
+                ("/content/0/content/type", json!("web_fetch_result")),
+                ("/content/0/content/url", json!("<redacted len=25>")),
+                ("/content/0/content/content/type", json!("document")),
                 ("/content/0/content/content/source/type", json!("text")),
             ],
         ),

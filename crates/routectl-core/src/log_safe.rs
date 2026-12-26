@@ -1210,6 +1210,35 @@ fn redact_value(v: &mut serde_json::Value) {
                     }
                 }
             }
+            // The address of a page a search found or a fetch opened, at any
+            // length. A `search_result` block is the client's own and keeps
+            // its `source`.
+            if matches!(
+                map.get("type").and_then(|t| t.as_str()),
+                Some("web_search_result" | "web_fetch_result")
+            ) && let Some(url) = map.get_mut("url")
+            {
+                redact_long_string_leaf(url, 0);
+            }
+            // The pages a search-backed Chat model lists beside its reply. A
+            // tool schema can name a property the same way and holds no list.
+            if let Some(results) = map.get_mut("search_results")
+                && lists_pages(results)
+            {
+                redact_page_text(results);
+            }
+            // Gemini's search queries, pages and quoted text. No member of
+            // these is modeled here, so each goes whole. Read only on a reply's
+            // candidates: a tool schema can name a property the same way.
+            if let Some(candidates) = map.get_mut("candidates").and_then(|c| c.as_array_mut()) {
+                for candidate in candidates.iter_mut().filter_map(|c| c.as_object_mut()) {
+                    for key in GEMINI_PAGE_METADATA {
+                        if let Some(metadata) = candidate.get_mut(key) {
+                            *metadata = redacted_object();
+                        }
+                    }
+                }
+            }
             // Bedrock inline image / document source: the `source` object
             // carries the base64 payload under a `bytes` STRING leaf
             // (`{"source":{"bytes":"<base64>"}}`). Redact that leaf, but
@@ -1402,11 +1431,73 @@ fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>)
             if let Some(sources) = map.get_mut("action").and_then(|a| a.get_mut("sources")) {
                 *sources = redacted_object();
             }
+            if let Some(results) = map.get_mut("results") {
+                redact_page_text(results);
+            }
+        }
+        // One citation of a stream; a whole body lists them under
+        // `citations` or `annotations`.
+        Some("citations_delta") => {
+            if let Some(citation) = map.get_mut("citation") {
+                redact_page_text(citation);
+            }
+        }
+        Some("response.output_text.annotation.added") => {
+            if let Some(annotation) = map.get_mut("annotation") {
+                redact_page_text(annotation);
+            }
         }
         Some("image_generation_call") => redact_keys(map, &["revised_prompt", "result"]),
         _ => {}
     }
     redact_gemini_tool_payloads(map);
+}
+
+/// The members of a Gemini reply's candidate that hold the addresses of pages.
+const GEMINI_PAGE_METADATA: [&str; 3] = [
+    "groundingMetadata",
+    "citationMetadata",
+    "urlContextMetadata",
+];
+
+/// Whether a `search_results` value lists pages, itself or under `results`.
+fn lists_pages(results: &serde_json::Value) -> bool {
+    results.is_array()
+        || results
+            .get("results")
+            .is_some_and(serde_json::Value::is_array)
+}
+
+/// Redact every string under `v` but a `type` and an id that look like a
+/// label: what is left says how many pages or citations there are, of which
+/// kind and at which position.
+fn redact_page_text(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::String(_) => redact_long_string_leaf(v, 0),
+        serde_json::Value::Array(elems) => elems.iter_mut().for_each(redact_page_text),
+        serde_json::Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                let names_a_label = key == "type" || key == "id" || key.ends_with("_id");
+                if !(names_a_label && value.as_str().is_some_and(looks_like_a_label)) {
+                    redact_page_text(value);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Most characters of an id or a type that stays visible among the pages of a
+/// search.
+const MAX_LABEL_CHARS: usize = 128;
+
+/// Whether `text` can be an id or a type and no address: it has no `/`.
+fn looks_like_a_label(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_LABEL_CHARS
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
 
 /// A shell call's `action`: the command text, its working directory and
@@ -1527,8 +1618,7 @@ fn redact_tool_payload(entry: &mut serde_json::Value) {
 fn redact_string_or_recurse(entry: &mut serde_json::Value) {
     match entry {
         serde_json::Value::String(s) => {
-            let n = s.chars().count();
-            *entry = serde_json::Value::String(format!("<redacted len={n}>"));
+            *entry = serde_json::Value::String(redacted_text(s));
         }
         serde_json::Value::Array(arr) => redact_content_array(arr),
         _ => redact_value(entry),
@@ -1547,13 +1637,26 @@ fn redact_content_array(arr: &mut [serde_json::Value]) {
     for elem in arr.iter_mut() {
         match elem {
             serde_json::Value::String(s) => {
-                let n = s.chars().count();
-                *elem = serde_json::Value::String(format!("<redacted len={n}>"));
+                *elem = serde_json::Value::String(redacted_text(s));
             }
             serde_json::Value::Array(inner) => redact_content_array(inner),
             _ => redact_value(elem),
         }
     }
+}
+
+/// The marker for `text`, which gives its length in characters. A marker
+/// stays as it is: two rules can cover one string, and the length is that of
+/// the text.
+fn redacted_text(text: &str) -> String {
+    let is_marker = text
+        .strip_prefix("<redacted len=")
+        .and_then(|rest| rest.strip_suffix('>'))
+        .is_some_and(|len| len.parse::<usize>().is_ok());
+    if is_marker {
+        return text.to_owned();
+    }
+    format!("<redacted len={}>", text.chars().count())
 }
 
 /// Opaque placeholder for whole-object replacements (tool_use input,

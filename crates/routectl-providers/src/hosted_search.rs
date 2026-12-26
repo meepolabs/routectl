@@ -78,6 +78,9 @@ mod responses {
     const MAX_BYTES_PER_SEARCH: usize = 256 * 1024;
     const MAX_BYTES_PER_REPLY: usize = 4 * 1024 * 1024;
 
+    /// What a result holds beside its address and its title.
+    const RESULT_FRAME: &str = r#"{"type":"web_search_result","url":,"title":}"#;
+
     /// Most characters of an upstream item id kept in an own id.
     const MAX_ITEM_ID_CHARS: usize = 64;
 
@@ -111,10 +114,14 @@ mod responses {
     pub fn convert_request(req: &ChatRequest) -> Option<ConvertedSearch> {
         let tools = req.tools.as_deref()?;
         let searches: Vec<&Map<String, Value>> = tools.iter().filter_map(claude_search).collect();
-        let first = searches.first()?;
+        if searches.is_empty() {
+            return None;
+        }
         let mut limits = searches.iter().filter_map(|tool| tool.get("max_uses"));
         let max_uses = limits.find(|limit| !limit.is_null());
-        let choice = forces_search(req.tool_choice.as_ref(), first, tools)
+        let choice = searches
+            .iter()
+            .any(|search| forces_search(req.tool_choice.as_ref(), search, tools))
             .then(|| json!({"type": "web_search"}));
         let converted = tools
             .iter()
@@ -221,12 +228,20 @@ mod responses {
         }
     }
 
+    /// A cited title and its size written out, taken once: any number of
+    /// sources can share it.
+    #[derive(Debug)]
+    struct Title {
+        text: String,
+        written: usize,
+    }
+
     /// What one reply's searches were converted to so far.
     #[derive(Debug, Default)]
     pub struct ConvertedReply {
         /// The title a citation gives each address; empty for a stream, whose
         /// citations arrive after the search.
-        titles: HashMap<String, String>,
+        titles: HashMap<String, Title>,
         searches: usize,
         bytes: usize,
         cut: bool,
@@ -257,18 +272,13 @@ mod responses {
             self.searches += 1;
             let id = own_id(self.searches, call.id);
             let mut held = 0;
-            let query = if self.holds(&mut held, json!(call.query).to_string().len()) {
+            let query = if self.holds(&mut held, written(call.query)) {
                 call.query
             } else {
                 ""
             };
             let sources = call.sources.filter(|_| call.completed);
-            let results: Option<Vec<Value>> = sources.map(|sources| {
-                let shown = sources
-                    .iter()
-                    .filter_map(|source| self.result(source, &mut held));
-                shown.collect()
-            });
+            let results = sources.map(|sources| self.results(sources, &mut held));
             let content = match (results, sources) {
                 (Some(results), Some(sources)) if sources.is_empty() || !results.is_empty() => {
                     Value::Array(results)
@@ -282,19 +292,41 @@ mod responses {
             ])
         }
 
+        /// The results for `sources`, read until a loss is noted and not even
+        /// the smallest result has room.
+        fn results(&mut self, sources: &[Value], held: &mut usize) -> Vec<Value> {
+            let mut shown = Vec::new();
+            for source in sources {
+                if self.cut && !self.has_room(*held, RESULT_FRAME.len()) {
+                    break;
+                }
+                shown.extend(self.result(source, held));
+            }
+            shown
+        }
+
         /// The result for one source, when it names a page and there is room.
+        /// Built only then, so a title is copied no more often than it is sent.
         fn result(&mut self, source: &Value, held: &mut usize) -> Option<Value> {
             let url = source.get("url")?.as_str()?;
-            let title = self.titles.get(url).map_or(url, String::as_str);
-            let result = json!({"type": "web_search_result", "url": url, "title": title});
-            self.holds(held, result.to_string().len()).then_some(result)
+            let url_written = written(url);
+            let title_written = self.titles.get(url).map_or(url_written, |t| t.written);
+            if !self.holds(held, RESULT_FRAME.len() + url_written + title_written) {
+                return None;
+            }
+            let title = self.titles.get(url).map_or(url, |title| &title.text);
+            Some(json!({"type": "web_search_result", "url": url, "title": title}))
+        }
+
+        const fn has_room(&self, held: usize, bytes: usize) -> bool {
+            held.saturating_add(bytes) <= MAX_BYTES_PER_SEARCH
+                && self.bytes.saturating_add(bytes) <= MAX_BYTES_PER_REPLY
         }
 
         /// Take `bytes` more into the search that holds `held`, unless that
         /// passes a limit.
         const fn holds(&mut self, held: &mut usize, bytes: usize) -> bool {
-            let fits = held.saturating_add(bytes) <= MAX_BYTES_PER_SEARCH
-                && self.bytes.saturating_add(bytes) <= MAX_BYTES_PER_REPLY;
+            let fits = self.has_room(*held, bytes);
             if fits {
                 *held += bytes;
                 self.bytes += bytes;
@@ -303,6 +335,11 @@ mod responses {
             }
             fits
         }
+    }
+
+    /// The size of `text` as a JSON string.
+    fn written(text: &str) -> usize {
+        json!(text).to_string().len()
     }
 
     /// The id of both blocks of a reply's search number `place`: unique in the
@@ -319,16 +356,17 @@ mod responses {
 
     /// The title the first `url_citation` in `annotations` with one gives each
     /// address.
-    fn cited_titles<'a>(annotations: impl Iterator<Item = &'a Value>) -> HashMap<String, String> {
+    fn cited_titles<'a>(annotations: impl Iterator<Item = &'a Value>) -> HashMap<String, Title> {
         let mut titles = HashMap::new();
         for citation in annotations.filter(|annotation| is_url_citation(annotation)) {
             let text = |key: &str| citation.get(key).and_then(Value::as_str);
             if let (Some(url), Some(title)) = (text("url"), text("title"))
                 && !title.is_empty()
             {
-                titles
-                    .entry(url.to_owned())
-                    .or_insert_with(|| title.to_owned());
+                titles.entry(url.to_owned()).or_insert_with(|| Title {
+                    text: title.to_owned(),
+                    written: written(title),
+                });
             }
         }
         titles

@@ -98,6 +98,7 @@ impl RepairSink for EngineSink<'_, '_> {
             self.attempt_req,
             self.meta,
             self.budget,
+            self.pending_rejection,
         )
     }
 }
@@ -135,7 +136,7 @@ impl AttemptLearning<'_> {
             "upstream rejected named beta flags; retrying once without them",
         );
         self.repaired_betas = flags;
-        self.beta_rejection = pending_rejection;
+        self.left_out_rejections.extend(pending_rejection);
         self.skip_replay_backoff = true;
         true
     }
@@ -147,7 +148,8 @@ impl AttemptLearning<'_> {
     /// does not carry them, as after an earlier removal, or now requires the
     /// search; `budget.draw()` is the last condition. The removal is declared
     /// on the attempt's wire record and the calibration estimate re-stamped,
-    /// as for every dispatch-path payload mutation.
+    /// as for every dispatch-path payload mutation. The wire rejection at
+    /// `pending_rejection` is joined as a beta repair's is.
     pub(super) fn try_tool_removal(
         &mut self,
         removed: RemovedTools,
@@ -155,6 +157,7 @@ impl AttemptLearning<'_> {
         attempt_req: &mut ChatRequest,
         meta: &mut DispatchMeta,
         budget: &mut RepairBudget,
+        pending_rejection: Option<usize>,
     ) -> bool {
         let is_removable = match &removed {
             RemovedTools::Changes => tool_change_repair::carries_tool_changes(attempt_req),
@@ -184,6 +187,7 @@ impl AttemptLearning<'_> {
             "upstream refused tools the turn runs without; retrying once without them",
         );
         self.tools_removed.push(removed);
+        self.left_out_rejections.extend(pending_rejection);
         self.skip_replay_backoff = true;
         true
     }
