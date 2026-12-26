@@ -77,7 +77,8 @@ pub(super) const FIELD_ACTION_DROP_REPAIR: &str = "field_drop_repair";
 pub(super) const FIELD_ACTION_LOSSY_DROP_REPAIR: &str = "field_lossy_drop_repair";
 
 /// Action token for the field-repair WARN when the repair rewrote the field to
-/// the one accepted value the rejection named. Closed set.
+/// the one accepted value the rejection named, or a temperature to the nearest
+/// one in the range it named. Closed set.
 pub(super) const FIELD_ACTION_REWRITE_REPAIR: &str = "field_rewrite_repair";
 
 /// Action token for the field-repair WARN when the repair served a value above
@@ -714,6 +715,17 @@ impl FieldSurface {
         }
     }
 
+    /// Move the client's temperature on `req` to `value`, returning whether it
+    /// changed; `false` for any other surface.
+    pub(super) fn move_temperature_to(&self, req: &mut ChatRequest, value: f64) -> bool {
+        let is_moved = *self == Self::SamplingParam(SamplingParam::Temperature)
+            && req.temperature.is_some_and(|sent| sent != value);
+        if is_moved {
+            req.temperature = Some(value);
+        }
+        is_moved
+    }
+
     /// Whether [`Self::clamp_to`] on `req` writes the ceiling slot the egress
     /// fills from rather than a value the client sent. Such a clamp changes no client field, and
     /// the egress already declares the wire field as its own default.
@@ -1169,7 +1181,8 @@ pub(super) enum ClassRefusal {
 /// derived from upstream text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FieldTransform {
-    /// Remove the field.
+    /// Remove the field. A rejection naming the temperatures it accepts moves
+    /// the value to the nearest of them instead, for the attempt alone.
     Drop,
     /// Replace the field's value with the ONE member of `accepted` the
     /// rejection names. A rejection naming none, or several, repairs nothing:

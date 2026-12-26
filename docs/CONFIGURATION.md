@@ -3146,6 +3146,19 @@ such a budget pays one extra call for each repair, on every request. A
 fallback target gets the client's own budget. Bedrock Mantle lanes raise
 nothing.
 
+A `temperature` outside the range the provider names is moved to the nearest
+allowed value on `openai-chat` providers, Bedrock Mantle excepted. The value is
+sent as the client set it; when the refusal has one of the two forms
+[PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#openai--o-series--gpt-5) describes and
+excludes the value sent, the request is sent again at the bound it passed. Any
+other refusal of a value is handled as before. The change is recorded as a lossy
+repair and nothing is learned from it, so a client that always sends such a
+value pays at least one extra call each time. A fallback target gets the
+client's own temperature. A learned drop of `temperature` is neither cleared nor
+renewed by such a refusal. While the drop acts, requests go out without the
+field; when one of them carries it to test the drop again and draws such a
+refusal, that request is sent again without the field instead of at the bound.
+
 `routectl doctor`'s **Model knobs** section names, for every configured
 model, the ceiling it sends and whether that is `model-config` (its
 `max_output_tokens`) or `learned` (a learned ceiling that lowers what would

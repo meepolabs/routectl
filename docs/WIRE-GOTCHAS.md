@@ -94,6 +94,20 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   The grounding envelopes are under
   `crates/routectl-router/tests/fixtures/rejections/openai-compat/`.
 
+- **A temperature out of range is refused in prose, with no usable `param`.**
+  DeepSeek answers `Invalid temperature value, the valid range of temperature
+  is [0, 2] (request_id: ...)` with a null `param`, OpenRouter `Expected
+  temperature to be at most 2, received 5` with none. `temperature_out_of_range`
+  in `rejection_parser.rs` reads these two forms on the direct Chat lane alone,
+  whole, and the request is sent again at the nearest allowed value, for that
+  request only
+  (`a_temperature_out_of_range_is_moved_on_every_request_and_learned_on_none`).
+  A range that allows the value sent, or an echo of another value, moves
+  nothing and proves no earlier repair. If the moved value is then refused as an
+  unsupported parameter, the field is removed and that is learned. The
+  grounding envelopes are `temperature-out-of-range-deepseek.json` and
+  `temperature-out-of-range-openrouter.json` in the folder named above.
+
 - **Client extras forward only from the Chat ingress.** A Chat client's
   unmodeled top-level fields (`metadata`, `service_tier`, `prediction`,
   ...) are merged onto the Chat body as sent; there is no key blocklist

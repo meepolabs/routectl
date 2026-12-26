@@ -737,6 +737,20 @@ impl LearnedProbeGuard {
         emit_refused_probe_settlement(&probe, self.surface, attempted);
     }
 
+    /// Let go of the held admission for `feature` when the attempt ends without
+    /// having tested it: the entry stays as it was and a later request
+    /// re-probes.
+    pub(super) fn release_untested(&mut self, feature: &str) {
+        let Some(probe) = self.take_held(feature) else {
+            return;
+        };
+        drop(Self {
+            registry: self.registry.clone(),
+            probes: vec![probe],
+            surface: self.surface,
+        });
+    }
+
     fn take_held(&mut self, feature: &str) -> Option<ProbeAdmission> {
         let held = self.probes.iter().position(|p| p.feature == feature)?;
         Some(self.probes.remove(held))

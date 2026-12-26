@@ -193,6 +193,44 @@ fn a_refusal_naming_a_minimum_resolves_no_generic_capability() {
     }
 }
 
+/// The refusals of a temperature out of range name the temperature row on the
+/// direct Chat lane, nothing on Bedrock Mantle, and no generic capability.
+#[test]
+fn a_temperature_range_refusal_resolves_no_generic_capability() {
+    use routectl_core::wire_check::EgressKind;
+
+    let messages = [
+        "Invalid temperature value, the valid range of temperature is [0, 2] (request_id: a-1)",
+        "Expected temperature to be at most 2, received 5",
+    ];
+    for message in messages {
+        let body = json!({"error": {"message": message, "param": null}}).to_string();
+        let err = Error::upstream("disjoint-mock", 400, body);
+        let kind = routectl_core::provider_kind::config::OPENAI_COMPAT;
+        let classified = classify(&err, Some(kind));
+        for (egress, is_named) in [
+            (EgressKind::OpenaiCompat, true),
+            (EgressKind::OpenaiCompatMantle, false),
+        ] {
+            let named = rejected_field(
+                crate::router::FieldRepairTable::default(),
+                &classified.class,
+                &err,
+                kind,
+                Some(egress),
+                SentEffort::Unknown,
+            );
+
+            assert_eq!(
+                named.map(|named| named.row.path),
+                is_named.then_some("temperature"),
+                "{egress:?} {message}"
+            );
+        }
+        assert_eq!(resolve_requested_capability(kind, &err, &classified), None);
+    }
+}
+
 /// What the field-row and carried-member proposers each make of `err` on an
 /// anthropic-api target, given the attempt's settlement.
 struct Proposed {

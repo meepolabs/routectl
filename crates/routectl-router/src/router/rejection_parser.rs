@@ -157,6 +157,15 @@ const BEDROCK_CEILING_MIDDLE: &str = ". Try again with a maximum tokens value th
 const BEDROCK_CEILING_CLOSE: &str = ".";
 const MAX_TOKENS_PATH: &str = "max_tokens";
 
+/// The two refusals of a temperature outside the accepted range, exactly as
+/// captured on the direct Chat lane:
+/// `<lead-in>LO, HI<middle><request id>)` and `<lead-in>HI<echo>SENT`.
+const TEMPERATURE_RANGE_LEAD_IN: &str =
+    "Invalid temperature value, the valid range of temperature is [";
+const TEMPERATURE_RANGE_MIDDLE: &str = "] (request_id: ";
+const TEMPERATURE_AT_MOST_LEAD_IN: &str = "Expected temperature to be at most ";
+const TEMPERATURE_AT_MOST_ECHO: &str = ", received ";
+
 /// The Messages-body refusal of an output token limit above the model's,
 /// exactly as captured on anthropic-api and on Bedrock Invoke:
 /// `<lead-in>SENT<middle>N<close><model id>`. The model id ends the message
@@ -204,7 +213,7 @@ pub(super) enum RejectionKind {
 }
 
 /// The value a rejection names for its row's field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum RejectionValue {
     /// A member of the row's closed accepted set.
     Shape(&'static str),
@@ -217,6 +226,65 @@ pub(super) enum RejectionValue {
     /// (bit `i` for member `i` of the effort rank); never empty, and never
     /// holding the level the ranked row's refusal was sent.
     Levels(u8),
+    /// The temperatures the upstream accepts.
+    Temperature(TemperatureRefusal),
+}
+
+/// A temperature bound a refusal names, in thousandths: a plain decimal from 0
+/// to 2 with at most three decimals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct TemperatureBound(u16);
+
+impl TemperatureBound {
+    const HIGHEST: Self = Self(2000);
+
+    fn parse(text: &str) -> Option<Self> {
+        let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+        if whole.len() != 1 || !is_index(whole) || !is_index(fraction) || fraction.len() > 3 {
+            return None;
+        }
+        let bound = Self(format!("{whole}{fraction:0<3}").parse().ok()?);
+        (bound <= Self::HIGHEST).then_some(bound)
+    }
+
+    /// The bound as a request sends it. Dividing the exact thousandths gives
+    /// the float its decimal parses to, so it serializes as that decimal.
+    pub(super) fn value(self) -> f64 {
+        f64::from(self.0) / 1000.0
+    }
+}
+
+/// What a refusal of a temperature out of range says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TemperatureRefusal {
+    Range {
+        low: TemperatureBound,
+        high: TemperatureBound,
+    },
+    /// Names the highest accepted temperature and repeats the one received.
+    AtMost {
+        high: TemperatureBound,
+        received: f64,
+    },
+    /// The refusal names no bound a request may be moved to.
+    Unusable,
+}
+
+impl TemperatureRefusal {
+    /// The accepted temperature nearest to `sent`, the one the request
+    /// carried. `None` when the refusal does not answer that request: it
+    /// accepts `sent`, repeats another value, or names nothing usable.
+    pub(super) fn nearest(self, sent: Option<f64>) -> Option<TemperatureBound> {
+        let sent = sent?;
+        match self {
+            Self::Range { high, .. } if sent > high.value() => Some(high),
+            Self::Range { low, .. } if sent < low.value() => Some(low),
+            Self::AtMost { high, received } if received == sent && sent > high.value() => {
+                Some(high)
+            }
+            Self::Range { .. } | Self::AtMost { .. } | Self::Unusable => None,
+        }
+    }
 }
 
 /// The token limit a refusal says the request sent, for a template that
@@ -285,13 +353,14 @@ pub(super) fn parse_rejection(
 
 /// The value `localized` names for `row`, in the slot `row`'s transform
 /// declares: a shape only for a rewrite row, a token limit only for a
-/// ceiling row.
+/// ceiling row, a temperature range only for a drop row.
 fn named_value(row: &FieldRepairRow, localized: &LocalizedPath<'_>) -> Option<RejectionValue> {
     match row.transform {
         FieldTransform::Ceiling | FieldTransform::Raise => localized.limit,
-        FieldTransform::Rewrite { .. } | FieldTransform::Drop => {
+        FieldTransform::Rewrite { .. } => {
             named_accepted(row, &localized.replacements).map(RejectionValue::Shape)
         }
+        FieldTransform::Drop => localized.temperature().map(RejectionValue::Temperature),
         FieldTransform::RankedRewrite { .. } => None,
     }
 }
@@ -485,13 +554,16 @@ impl fmt::Debug for FieldIdentity {
 
 /// A localized rejection's field identity and the tier its attribution earns,
 /// whether or not the closed table has a row for the field.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct LocalizedField {
     pub(super) identity: FieldIdentity,
     pub(super) tier: SignalTier,
     /// The token limit the refusal says the request sent, when its template
     /// repeats it.
     pub(super) echoed_limit: Option<EchoedLimit>,
+    /// What the refusal says about the temperature sent, when it is one of a
+    /// temperature out of range.
+    pub(super) temperature: Option<TemperatureRefusal>,
 }
 
 /// The field a rejection names and its tier. Reads only; `None` exactly when
@@ -507,6 +579,7 @@ pub(super) fn localized_field(
         identity: FieldIdentity::folded(localized.segments.iter().copied()),
         tier: localized.tier,
         echoed_limit: localized.echoed_limit(),
+        temperature: localized.temperature(),
     })
 }
 
@@ -628,8 +701,8 @@ struct LocalizedPath<'a> {
     presupposes_presence: bool,
     /// The tokens the envelope's template names as replacements.
     replacements: Vec<&'a str>,
-    /// The token limit or thinking budget the envelope's template names as
-    /// accepted.
+    /// The token limit, thinking budget or temperatures the envelope's template
+    /// names as accepted.
     limit: Option<RejectionValue>,
     /// The refused value the envelope's template echoes. A template echoing a
     /// token limit it names no accepted one for contradicts itself.
@@ -641,6 +714,13 @@ struct LocalizedPath<'a> {
 }
 
 impl LocalizedPath<'_> {
+    const fn temperature(&self) -> Option<TemperatureRefusal> {
+        match self.limit {
+            Some(RejectionValue::Temperature(refusal)) => Some(refusal),
+            _ => None,
+        }
+    }
+
     /// The token limit the envelope says was sent: the number its template
     /// echoes. An effort refusal echoes a level, never a limit.
     fn echoed_limit(&self) -> Option<EchoedLimit> {
@@ -704,6 +784,7 @@ fn localize<'a>(
         }
         Dialect::OpenAi => refused_parallel_tool_calls(egress, parsed)
             .or_else(|| openai_output_minimum(egress, parsed))
+            .or_else(|| temperature_out_of_range(egress, parsed))
             .or_else(|| localize_openai(parsed)),
         Dialect::OpenAiResponses => {
             openai_output_minimum(egress, parsed).or_else(|| localize_responses(parsed))
@@ -860,6 +941,82 @@ fn openai_output_minimum(
     };
     let param = parsed.value().pointer("/error/param");
     output_minimum(egress, parsed.error_message()?).filter(|_| param.is_none_or(is_limit))
+}
+
+/// Either refusal of a temperature out of range, the whole message, on the
+/// direct Chat egress alone, unless `error.param` says anything but
+/// `temperature`: only a missing or null one is silent. Numbers that are not
+/// usable leave a refusal that moves nothing. Whether the range excludes the
+/// value sent is the repair's check.
+fn temperature_out_of_range(
+    egress: Option<EgressKind>,
+    parsed: &ParsedErrorBody,
+) -> Option<Attribution<'static>> {
+    if egress != Some(EgressKind::OpenaiCompat) {
+        return None;
+    }
+    let message = parsed.error_message()?;
+    let refusal = temperature_range(message).or_else(|| temperature_at_most(message))?;
+    let param = parsed.value().pointer("/error/param");
+    param
+        .is_none_or(|param| param.is_null() || param.as_str() == Some(TEMPERATURE_PATH))
+        .then(|| Attribution {
+            path: TEMPERATURE_PATH,
+            tier: SignalTier::SelfIdentifying,
+            kind: RejectionKind::InvalidValue,
+            presupposes_presence: true,
+            replacements: Vec::new(),
+            limit: Some(RejectionValue::Temperature(refusal)),
+            echoed: None,
+            extra_member: false,
+        })
+}
+
+/// `Invalid temperature value, the valid range of temperature is [LO, HI]
+/// (request_id: ID)`, the ID one bounded token of name characters.
+fn temperature_range(message: &str) -> Option<TemperatureRefusal> {
+    let (bounds, id) = message
+        .strip_prefix(TEMPERATURE_RANGE_LEAD_IN)?
+        .split_once(TEMPERATURE_RANGE_MIDDLE)?;
+    let id = id.strip_suffix(')')?;
+    (is_safe_token(id) && is_name(id)).then(|| {
+        bounds
+            .split_once(", ")
+            .and_then(|(low, high)| {
+                Some((
+                    TemperatureBound::parse(low)?,
+                    TemperatureBound::parse(high)?,
+                ))
+            })
+            .filter(|(low, high)| low <= high)
+            .map_or(TemperatureRefusal::Unusable, |(low, high)| {
+                TemperatureRefusal::Range { low, high }
+            })
+    })
+}
+
+/// `Expected temperature to be at most HI, received SENT`.
+fn temperature_at_most(message: &str) -> Option<TemperatureRefusal> {
+    let (high, received) = message
+        .strip_prefix(TEMPERATURE_AT_MOST_LEAD_IN)?
+        .split_once(TEMPERATURE_AT_MOST_ECHO)?;
+    Some(
+        TemperatureBound::parse(high)
+            .zip(plain_decimal(received))
+            .map_or(TemperatureRefusal::Unusable, |(high, received)| {
+                TemperatureRefusal::AtMost { high, received }
+            }),
+    )
+}
+
+/// A number in plain decimal digits, with no sign, exponent or leading zero.
+fn plain_decimal(text: &str) -> Option<f64> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    let is_plain = is_safe_token(text)
+        && is_index(whole)
+        && is_index(fraction)
+        && (whole.len() == 1 || !whole.starts_with('0'));
+    is_plain.then(|| text.parse().ok()).flatten()
 }
 
 fn localize_message(message: &str) -> Option<Attribution<'_>> {

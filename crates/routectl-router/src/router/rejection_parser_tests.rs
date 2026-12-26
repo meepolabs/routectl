@@ -446,14 +446,14 @@ fn every_committed_rejection_fixture_resolves_to_a_row_or_is_reported_unresolved
             Outcome::NotLocalized,
         ),
         // Range errors that name the parameter only in prose, with a null or
-        // absent `param`.
+        // absent `param`: known forms on the direct Chat lane.
         (
             "openai-compat/temperature-out-of-range-deepseek",
-            Outcome::NotLocalized,
+            Outcome::Row(TEMPERATURE_PATH, SelfIdentifying, InvalidValue),
         ),
         (
             "openai-compat/temperature-out-of-range-openrouter",
-            Outcome::NotLocalized,
+            Outcome::Row(TEMPERATURE_PATH, SelfIdentifying, InvalidValue),
         ),
         (
             "openai-compat/unsupported-parameter-temperature",
@@ -2473,6 +2473,41 @@ fn minimum_form_near_misses_name_nothing() {
     let read = |message: &str| limit_read(BEDROCK, EgressKind::BedrockConverse, message);
     assert_eq!(read(&wrapped), read(exact), "Converse's own prefix");
     assert_eq!(read(&format!("{CONVERSE_WRAPPER}{wrapped}")), None);
+}
+
+/// A temperature range refusal is located on the direct Chat lane alone. On
+/// Bedrock Mantle it names no path, so it cannot prove an earlier repair there.
+#[test]
+fn a_temperature_range_refusal_is_located_on_the_direct_chat_lane_alone() {
+    for message in [
+        "Invalid temperature value, the valid range of temperature is [0, 2] (request_id: a-1)",
+        "Expected temperature to be at most 2, received 5",
+    ] {
+        let body = UpstreamBody::new(openai_body(message, None));
+        for (egress, is_located) in [
+            (EgressKind::OpenaiCompat, true),
+            (EgressKind::OpenaiCompatMantle, false),
+        ] {
+            let field = super::localized_field(OPENAI_COMPAT, Some(egress), 400, body.parsed());
+
+            assert_eq!(field.is_some(), is_located, "{egress:?} {message}");
+        }
+    }
+}
+
+/// Every bound the parser admits is sent as the float its own decimal parses
+/// to, so the body carries that decimal and no rounding.
+#[test]
+fn every_temperature_bound_serializes_as_a_short_decimal() {
+    for thousandths in 0..=2000_u16 {
+        let text = format!("{}.{:03}", thousandths / 1000, thousandths % 1000);
+        let bound = super::TemperatureBound::parse(&text).expect("a bound");
+        let parsed: f64 = text.parse().expect("a number");
+
+        assert_eq!(bound.value().to_bits(), parsed.to_bits(), "{text}");
+        assert!(json!(bound.value()).to_string().len() <= 5, "{text}");
+    }
+    assert_eq!(super::TemperatureBound::parse("2.001"), None);
 }
 
 include!("rejection_parser_effort_tests.rs");

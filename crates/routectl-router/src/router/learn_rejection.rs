@@ -8,9 +8,9 @@ use routectl_core::ChatRequest;
 use routectl_core::wire_check::EditSite;
 
 use super::super::DispatchMeta;
-use super::super::field_repair::{is_ranked, rejected_field};
+use super::super::field_repair::{FieldSurface, SamplingParam, is_ranked, rejected_field};
 use super::super::learn_revert::answer_declared_edit;
-use super::super::rejection_parser::NamedRejection;
+use super::super::rejection_parser::{NamedRejection, RejectionKind};
 use super::super::repair_budget::RepairBudget;
 use super::super::replay_repair::replay_rejection_body_free;
 use super::learn_beta_repair::EngineSink;
@@ -64,9 +64,10 @@ impl AttemptLearning<'_> {
     /// may replace (see [`Self::answer_declared`]): one required field
     /// routectl wrote with its own value, a value written at
     /// [`REPLACEABLE_VALUE_SITES`] when the rejection names an accepted one,
-    /// and an effort level the rejection refuses as a ranked one, written by
-    /// the egress's injection, a pre-flight or an earlier field repair, alone
-    /// or together. The proposers read those rejections as if no edit
+    /// a temperature an earlier field repair wrote when the rejection refuses
+    /// the field, and an effort level the rejection refuses as a ranked one,
+    /// written by the egress's injection, a pre-flight or an earlier field
+    /// repair, alone or together. The proposers read those rejections as if no edit
     /// explained them.
     ///
     /// On `Retry` after the replay repair the running error is the
@@ -124,8 +125,9 @@ impl AttemptLearning<'_> {
     /// when the one edit was undone, otherwise `Proceed` with no proposer
     /// consulted. `None` when no declared edit explains the rejection, or
     /// when the edits not undone are a required-field default, value edits the
-    /// rejection names a replacement for, or effort edits the rejection
-    /// refuses as a ranked level, which the proposers then answer.
+    /// rejection names a replacement for, a moved temperature it refuses
+    /// outright, or effort edits it refuses as a ranked level, which the
+    /// proposers then answer.
     fn answer_declared(
         &mut self,
         rejection: &Rejection<'_>,
@@ -148,6 +150,7 @@ impl AttemptLearning<'_> {
             if RejectionSite::unreverted_reaches_proposers(rejection.site.as_ref())
                 || self.ranks_declared_effort(rejection)
                 || self.names_a_value_for_declared_edits(rejection, attempt_req)
+                || self.refuses_a_moved_temperature(rejection)
             {
                 return None;
             }
@@ -199,6 +202,20 @@ impl AttemptLearning<'_> {
                 self.field_plan
                     .as_ref()
                     .is_some_and(|plan| plan.names_a_new_value(&named, attempt_req))
+            })
+    }
+
+    /// Whether a rejection refuses the temperature outright after an earlier
+    /// field repair moved it into a range: the upstream refuses the field
+    /// whatever its value, so it is removed as if it had not been moved.
+    fn refuses_a_moved_temperature(&self, rejection: &Rejection<'_>) -> bool {
+        rejection
+            .site
+            .as_ref()
+            .is_some_and(|site| site.matched_edit.made_only_at(&[EditSite::FieldRepair]))
+            && self.named_row(rejection).is_some_and(|named| {
+                named.kind == RejectionKind::UnsupportedField
+                    && named.row.surface == FieldSurface::SamplingParam(SamplingParam::Temperature)
             })
     }
 

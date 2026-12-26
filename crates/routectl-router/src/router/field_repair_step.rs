@@ -16,8 +16,9 @@
 //! retry the upstream refuses for a DIFFERENT field
 //! ([`FieldRepairPlan::moved_on_by`]), since an upstream that moved on to
 //! another field accepted the fields it passed. A refusal that repeats
-//! another limit than the one sent answers some other body
-//! ([`answers_another_body`]), so it neither repairs a field nor proves one.
+//! another limit than the one sent, or names temperatures that do not exclude
+//! the one sent, answers some other body ([`answers_another_body`]), so it
+//! neither repairs a field nor proves one.
 //!
 //! A field refused again is repaired again, pending or committed, when the
 //! refusal names a value this target was not sent yet ([`PastValue`]); a
@@ -54,8 +55,8 @@ use crate::state_key::StateKey;
 use super::super::field_verdict_observability::ChainStepTally;
 use super::super::learn_engine::{EffortRank, ThinkingShape};
 use super::super::rejection_parser::{
-    EchoedLimit, FieldIdentity, NamedRejection, RejectionKind, level_the_model_refuses,
-    localized_field,
+    EchoedLimit, FieldIdentity, NamedRejection, RejectionKind, RejectionValue, TemperatureRefusal,
+    level_the_model_refuses, localized_field,
 };
 use super::super::repair_budget::RepairBudget;
 use super::super::{CapabilityClearedEvent, CapabilityLearnEvent, DispatchMeta};
@@ -67,10 +68,12 @@ use super::{FieldRepairHandle, FieldRepairRow, FieldTransform, RepairRecord};
 /// ([`FieldRepairPlan::note_undone`]), changes its value, and both answer a
 /// refusal of the value that went out. So the entries of a field, with the
 /// value the request carries now, are every value this target was sent for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum PastValue {
     /// The value the upstream refused, which the repair replaced.
     Refused(VerdictValue),
+    /// The temperature the upstream refused, which the repair replaced.
+    RefusedTemperature(f64),
     /// The repair removed the field.
     Removed,
 }
@@ -252,6 +255,12 @@ fn answers_another_body(echoed_limit: Option<EchoedLimit>, sent: &ChatRequest) -
     })
 }
 
+/// Whether a refusal naming the temperatures it accepts answers some other
+/// body than `sent`, whose temperature it does not refuse.
+fn refuses_another_temperature(refusal: Option<TemperatureRefusal>, sent: &ChatRequest) -> bool {
+    refusal.is_some_and(|refusal| refusal.nearest(sent.temperature).is_none())
+}
+
 impl<'a> FieldRepairPlan<'a> {
     /// A plan over `candidates`, none of them repaired yet.
     pub(super) const fn admitted(
@@ -304,6 +313,20 @@ impl<'a> FieldRepairPlan<'a> {
         self.applied
     }
 
+    /// The path of the temperature row when a repair moved the temperature into
+    /// a range on this target: what the upstream then accepts is not the value
+    /// the client sent.
+    pub(in crate::router) fn moved_temperature_path(&self) -> Option<&'static str> {
+        self.candidates
+            .iter()
+            .map(|candidate| candidate.row)
+            .find(|row| {
+                self.past_values(&FieldIdentity::of_row(row))
+                    .any(|past| matches!(past, PastValue::RefusedTemperature(_)))
+            })
+            .map(|row| row.path)
+    }
+
     /// This plan, on a target whose base URL is local when `local`.
     pub(super) const fn on_local_target(mut self, local: bool) -> Self {
         self.local = local;
@@ -319,7 +342,8 @@ impl<'a> FieldRepairPlan<'a> {
     /// NATIVE class can name a field, it names one self-identifyingly, and
     /// that field is none a pending step repaired. The upstream then read
     /// past each pending field to refuse another, so each was accepted. A
-    /// refusal of a limit other than the one `sent` carries proves nothing.
+    /// refusal of a limit other than the one `sent` carries, or naming
+    /// temperatures that do not exclude the one it carries, proves nothing.
     ///
     /// The field is compared by identity, so a refused rewrite value
     /// (`thinking.type.<token>`) reads as the field it rewrote. The caller
@@ -344,6 +368,7 @@ impl<'a> FieldRepairPlan<'a> {
             |field| {
                 field.tier == SignalTier::SelfIdentifying
                     && !answers_another_body(field.echoed_limit, sent)
+                    && !refuses_another_temperature(field.temperature, sent)
                     && self
                         .pending
                         .iter()
@@ -466,8 +491,13 @@ impl<'a> FieldRepairPlan<'a> {
         if answers_another_body(named.echoed_limit, req) {
             return None;
         }
-        FieldEdit::for_rejection(named.row.transform, named, self.sent_levels(named.row))
-            .filter(|edit| self.is_unsent(named.row, *edit))
+        let edit = match named.value {
+            Some(RejectionValue::Temperature(refusal)) => refusal
+                .nearest(req.temperature)
+                .map(FieldEdit::MoveTemperature),
+            _ => FieldEdit::for_rejection(named.row.transform, named, self.sent_levels(named.row)),
+        };
+        edit.filter(|edit| self.is_unsent(named.row, *edit))
             .filter(|edit| !self.crosses_a_raised_budget(*edit, req))
     }
 
@@ -495,7 +525,7 @@ impl<'a> FieldRepairPlan<'a> {
         req: &ChatRequest,
     ) -> bool {
         self.next_edit(named, req)
-            .filter(|edit| edit.sent_value().is_some())
+            .filter(|edit| *edit != FieldEdit::Drop)
             .is_some_and(|edit| edit.apply_to(named.row.surface, &mut req.clone()))
     }
 
@@ -566,19 +596,28 @@ impl<'a> FieldRepairPlan<'a> {
         self.past_values(&FieldIdentity::of_row(row))
             .filter_map(|past| match past {
                 PastValue::Refused(VerdictValue::Shape(level)) => EffortRank::of_token(level),
-                PastValue::Refused(VerdictValue::Ceiling(_)) | PastValue::Removed => None,
+                PastValue::Refused(VerdictValue::Ceiling(_))
+                | PastValue::RefusedTemperature(_)
+                | PastValue::Removed => None,
             })
             .fold(0, |mask, level| mask | level.bit())
     }
 
     /// Whether `edit` would send this target something new for `row`'s field:
     /// the first repair of the field, or a value no earlier repair found
-    /// refused. A removed field stays removed.
+    /// refused. A temperature moved into a range may still be removed; a
+    /// removed field stays removed.
     fn is_unsent(&self, row: &FieldRepairRow, edit: FieldEdit) -> bool {
         self.past_values(&FieldIdentity::of_row(row))
-            .all(|past| match (past, edit.sent_value()) {
-                (PastValue::Refused(refused), Some(next)) => refused != next,
-                (PastValue::Refused(_), None) | (PastValue::Removed, _) => false,
+            .all(|past| match past {
+                PastValue::Refused(refused) => {
+                    edit.sent_value().is_some_and(|next| next != refused)
+                }
+                PastValue::RefusedTemperature(refused) => match edit {
+                    FieldEdit::MoveTemperature(next) => next.value() != refused,
+                    _ => edit == FieldEdit::Drop,
+                },
+                PastValue::Removed => false,
             })
     }
 
@@ -619,10 +658,14 @@ impl<'a> FieldRepairPlan<'a> {
         // unless it is a ranked replacement level, repaired without a claim.
         let claim = self.claim(idx, repair)?;
         let edit = repair.edit;
-        let past = if edit == FieldEdit::Drop {
-            Some(PastValue::Removed)
-        } else {
-            row.sent_value(attempt_req).map(PastValue::Refused)
+        let past = match edit {
+            FieldEdit::Drop => Some(PastValue::Removed),
+            FieldEdit::MoveTemperature(_) => {
+                attempt_req.temperature.map(PastValue::RefusedTemperature)
+            }
+            FieldEdit::Rewrite(_) | FieldEdit::Ceiling(_) | FieldEdit::Raise(_) => {
+                row.sent_value(attempt_req).map(PastValue::Refused)
+            }
         };
         let fill_clamped =
             matches!(edit, FieldEdit::Ceiling(_)) && surface.clamp_writes_fill(attempt_req);

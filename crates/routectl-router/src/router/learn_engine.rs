@@ -169,14 +169,17 @@ impl RejectionSite {
     }
 
     /// Whether `named` may be answered given what the body that went out is
-    /// known to carry. A value is raised only where that body carries the field
-    /// refused as too low; an unread body, or one whose shape does not say, is
-    /// not enough. A refusal of a second output limit names no row: the row is
+    /// known to carry. A value is raised, or a temperature moved into a range,
+    /// only where that body carries the refused field; an unread body, or one
+    /// whose shape does not say, is not enough. A refusal of a second output limit names no row: the row is
     /// the limit routectl wrote.
     pub(super) fn admits(site: Option<&Self>, named: &NamedRejection) -> bool {
-        let is_raise = matches!(named.value, Some(RejectionValue::Minimum(_)));
+        let needs_carried = matches!(
+            named.value,
+            Some(RejectionValue::Minimum(_) | RejectionValue::Temperature(_))
+        );
         let is_carried = site.and_then(|site| site.in_egress) == Some(true);
-        (!is_raise || is_carried) && !site.is_some_and(|site| site.is_second_limit)
+        (!needs_carried || is_carried) && !site.is_some_and(|site| site.is_second_limit)
     }
 
     /// Whether a declared edit that could not be undone still leaves the
@@ -836,7 +839,9 @@ impl<'a> AttemptLearning<'a> {
     /// whose requested capabilities the response evidence is read against.
     ///
     /// After a repair on a local target the held re-probes are let go and
-    /// nothing is learned or cleared; only the repair records settle.
+    /// nothing is learned or cleared; only the repair records settle. After a
+    /// temperature was moved into a range, its held re-probe is let go too: the
+    /// value the client sent was refused, so the success did not test it.
     ///
     /// Returns the scope the attempt's response evidence is read against, or
     /// `None` when none may be read: on the count surface (a token count
@@ -856,6 +861,14 @@ impl<'a> AttemptLearning<'a> {
         let teaches_nothing = self.success_teaches_nothing();
         if self.repaired_locally() {
             self.learned_probe_guard = LearnedProbeGuard::inert();
+        }
+        let moved_temperature = self
+            .field_plan
+            .as_ref()
+            .and_then(FieldRepairPlan::moved_temperature_path)
+            .and_then(crate::field_capability::field_capability_key);
+        if let Some(feature) = moved_temperature {
+            self.learned_probe_guard.release_untested(&feature);
         }
         let repaired = if teaches_nothing {
             &[][..]

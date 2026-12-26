@@ -116,7 +116,7 @@ use super::field_repair::{
     FieldRepairRow, FieldRepairTable, FieldSurface, FieldTransform, TransformClass,
     field_repair_admits_kind, is_ranked, learned_ceiling_is_usable, present_rows, ranked_pick,
 };
-use super::rejection_parser::{NamedRejection, RejectionKind};
+use super::rejection_parser::{NamedRejection, RejectionKind, RejectionValue};
 use super::repair_budget::RepairBudget;
 use super::{
     CapabilityClearedEvent, CapabilityLearnEvent, DispatchTarget, FieldPreflight,
@@ -1122,7 +1122,8 @@ impl Router {
     ///   verdict every request on this identity shares. The repaired retry
     ///   then only serves the request -- recorded as a lossy repair, never
     ///   learned -- and the canary is gone from `plan`, so no success can
-    ///   confirm.
+    ///   confirm. A temperature refused by a range that does not exclude the
+    ///   value sent is not repaired and settles nothing here.
     ///
     /// The repair draws the request's shared allowance like every other repair:
     /// availability is checked before the drop and the charge follows it, so an
@@ -1147,6 +1148,11 @@ impl Router {
     ) -> Option<CanaryRepair> {
         let surface = plan.canary_surface()?;
         if named.row.surface != surface {
+            return None;
+        }
+        if let Some(RejectionValue::Temperature(refusal)) = named.value
+            && refusal.nearest(attempt_req.temperature).is_none()
+        {
             return None;
         }
         let is_value_refused = named.kind == RejectionKind::InvalidValue;

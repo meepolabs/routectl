@@ -825,4 +825,6 @@ mod one_call {
     include!("preflight_daemon_local_server_tests.rs");
 
     include!("preflight_daemon_low_limit_tests.rs");
+
+    include!("preflight_daemon_temperature_range_tests.rs");
 }
