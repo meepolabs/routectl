@@ -8,7 +8,7 @@
 //! mode, so every such surface reads the same tiers dispatch applies: the operator wire pin, the lane's representability,
 //! overrides, the learned registry, and the shipped beta seed. What a learned
 //! refusal of a request field does is the router's own answer, read from its
-//! routing gates ([`LearnedFieldAnswers`]).
+//! routing gates ([`LearnedRefusalAnswers`]).
 //!
 //! A cell resolves once per nickname on the lane, because an override or a
 //! model `header_extras` pin can be nickname-scoped. The cell's lane-wide view
@@ -20,11 +20,11 @@ use std::time::Instant;
 
 use routectl_core::capability::Verdict;
 use routectl_router::{
-    ACTION_MIXED, BetaSeedScope, CellContext, Config, DisplayInputs, FieldAnswer, Layer,
-    LearnedFieldAnswers, LearnedInput, LearnedLaneProjection, LearnedRegistryEntry, ModelEntry,
-    OverrideRegistry, ProviderEntry, RECHECK_BACKSTOP, RefusalEffect, Resolution, SeedCell,
-    SeedClearMarker, StateKey, VerdictValue, beta_seed_state_for_key, learned_ceiling_is_usable,
-    operator_pins_capability, resolve_display,
+    ACTION_MIXED, BetaSeedScope, CellContext, Config, DisplayInputs, Layer, LearnedInput,
+    LearnedLaneProjection, LearnedRefusalAnswers, LearnedRegistryEntry, ModelEntry,
+    OverrideRegistry, ProviderEntry, RECHECK_BACKSTOP, RefusalAnswer, RefusalEffect, Resolution,
+    SeedCell, SeedClearMarker, StateKey, VerdictValue, beta_seed_state_for_key,
+    learned_ceiling_is_usable, operator_pins_capability, resolve_display,
 };
 
 /// One configured model that dispatches to a lane.
@@ -124,7 +124,7 @@ fn provider_kind_for(config: &Config, provider: &str) -> &'static str {
 pub struct LearnedSnapshot<'a> {
     pub entries: &'a [LearnedRegistryEntry],
     pub now: Option<(Instant, i64)>,
-    pub field_answers: &'a LearnedFieldAnswers,
+    pub refusal_answers: &'a LearnedRefusalAnswers,
     pub seed_clears: &'a [SeedClearMarker],
 }
 
@@ -243,7 +243,7 @@ pub fn resolve_cell<'a>(
         learned: entry
             .zip(sources.learned.now)
             .and_then(|(entry, (now, _))| LearnedInput::from_entry(entry, now)),
-        field_answer: sources.learned.field_answers.get(&meta.lane, capability),
+        refusal_answer: sources.learned.refusal_answers.get(&meta.lane, capability),
         seed: seed_cell(meta, capability, sources),
         ctx: cell_context(meta, capability, sources.config),
     };
@@ -386,7 +386,7 @@ impl LearnedCeiling {
 #[derive(Clone, Copy)]
 struct LaneInputs {
     learned: Option<LearnedInput>,
-    field_answer: Option<FieldAnswer>,
+    refusal_answer: Option<RefusalAnswer>,
     seed: Option<SeedCell>,
     ctx: CellContext,
 }
@@ -413,7 +413,7 @@ fn resolve_nickname(
             meta.provider_kind,
         ),
         learned: lane.learned,
-        field_answer: lane.field_answer,
+        refusal_answer: lane.refusal_answer,
         seed: lane.seed,
         ctx: lane.ctx,
     })
@@ -436,7 +436,7 @@ fn resolve_unmapped(
                 .resolve(provider, "", capability, meta.provider_kind)
         }),
         learned: lane.learned,
-        field_answer: lane.field_answer,
+        refusal_answer: lane.refusal_answer,
         seed: lane.seed,
         ctx: lane.ctx,
     })

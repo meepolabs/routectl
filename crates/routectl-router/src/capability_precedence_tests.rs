@@ -265,7 +265,7 @@ fn display_mode_picks_the_same_winner_as_the_staged_resolution() {
             pinned: row.pinned,
             override_verdict: row.override_verdict,
             learned: row.learned,
-            field_answer: None,
+            refusal_answer: None,
             seed: row.seed,
             ctx: row.ctx,
         });
@@ -341,7 +341,7 @@ const fn inputs(ctx: CellContext) -> DisplayInputs {
         pinned: false,
         override_verdict: None,
         learned: None,
-        field_answer: None,
+        refusal_answer: None,
         seed: None,
         ctx,
     }

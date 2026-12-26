@@ -446,20 +446,20 @@ async fn a_ceiling_without_a_value_for_its_incarnation_still_demotes_the_preferr
     }
 }
 
-/// The action a status read shows for the one stored refusal, with the field
-/// answer the router gives for it.
+/// The action a status read shows for the one stored refusal, with the
+/// router's own answer for it.
 fn shown_action(router: &Router) -> &'static str {
     let now = std::time::Instant::now();
     let stored = router.learned_capability_snapshot();
     let [entry] = stored.as_slice() else {
         panic!("one stored refusal: {}", stored.len());
     };
-    let answers = router.learned_field_answers(&stored, now);
+    let answers = router.learned_refusal_answers(&stored, now);
     crate::capability_precedence::resolve_display(crate::capability_precedence::DisplayInputs {
         pinned: false,
         override_verdict: None,
         learned: crate::capability_precedence::LearnedInput::from_entry(entry, now),
-        field_answer: answers.get(&entry.state_key, &entry.feature_key),
+        refusal_answer: answers.get(&entry.state_key, &entry.feature_key),
         seed: None,
         ctx: crate::capability_precedence::CellContext::new(
             &entry.feature_key,

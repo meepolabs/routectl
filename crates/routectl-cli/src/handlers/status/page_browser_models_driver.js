@@ -1461,6 +1461,7 @@
       }
       var parts = Array.prototype.filter.call(values[0].children, function (c) { return !isHidden(c); });
       if (parts.length > 1) { faults.push('values: ' + row.textContent); }
+      if (row.querySelectorAll('.models-note').length > 1) { faults.push('notes: ' + row.textContent); }
     });
     return faults;
   }
@@ -1533,15 +1534,54 @@
 
   // ---- evidence words ----------------------------------------------------
 
-  // One row of a lane as drawn: a capability row, a note row or another,
-  // its two cells' shown text and boxes, its name cell's element, its
-  // tooltip, its place in the tab order and its mark.
+  // Where the text of `node` is drawn, first line to last, or null for none.
+  function textBox(node) {
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    var rects = Array.prototype.slice.call(range.getClientRects());
+    if (!rects.length) { return null; }
+    return {
+      top: Math.min.apply(null, rects.map(function (r) { return r.top; })),
+      bottom: Math.max.apply(null, rects.map(function (r) { return r.bottom; })),
+      line: rects[0].height
+    };
+  }
+
+  // The rows of a lane as drawn, a note as an entry of its own after the row
+  // that holds it.
+  function evidenceRows(block) {
+    var out = [];
+    laneRows(block).forEach(function (row) {
+      out.push(evidenceRow(row));
+      var note = row.querySelector(':scope > .models-note');
+      if (note) { out.push(evidenceNote(row, note)); }
+    });
+    return out;
+  }
+
+  function evidenceNote(row, note) {
+    return {
+      kind: 'note',
+      value: d.shownText(note),
+      title: note.title,
+      tab_index: note.tabIndex,
+      follows_value: note.previousElementSibling === row.querySelector(':scope > .models-row-value'),
+      row_text: row.textContent,
+      name_box: box(row.querySelector(':scope > .models-row-name')),
+      value_box: box(note),
+      value_text: textBox(note),
+      row_box: box(row)
+    };
+  }
+
+  // One row of a lane as drawn: a capability row or another, its two cells'
+  // shown text and boxes, where their text is drawn, its name cell's element,
+  // its tooltip, its place in the tab order and its mark.
   function evidenceRow(row) {
     var name = row.querySelector(':scope > .models-row-name');
     var value = row.querySelector(':scope > .models-row-value');
     var kind = 'other';
     if (row.classList.contains('models-cap')) { kind = 'cap'; }
-    if (row.classList.contains('models-note')) { kind = 'note'; }
     return {
       kind: kind,
       name: d.shownText(name),
@@ -1552,8 +1592,19 @@
       unsupported: row.classList.contains('models-cap--unsupported'),
       name_box: box(name),
       value_box: box(value),
+      name_text: textBox(name),
+      value_text: textBox(value),
       row_box: box(row)
     };
+  }
+
+  // What a copy of the lane's rows holds.
+  function copiedRows(block) {
+    var selection = window.getSelection();
+    selection.selectAllChildren(block.querySelector(':scope > .models-lane-rows'));
+    var text = selection.toString();
+    selection.removeAllRanges();
+    return text;
   }
 
   // The picked pane's lanes row by row, its text as shown, where focus is,
@@ -1571,7 +1622,8 @@
       pane_scrolls_sideways: pane.scrollWidth > pane.clientWidth + 1,
       lanes: Array.prototype.map.call(pane.querySelectorAll('.models-lane'), function (block) {
         var head = block.querySelector(':scope > .models-lane-head');
-        return { label: head.textContent, rows: laneRows(block).map(evidenceRow) };
+        return { label: head.textContent, rows: evidenceRows(block),
+          copied: copiedRows(block) };
       })
     };
   }

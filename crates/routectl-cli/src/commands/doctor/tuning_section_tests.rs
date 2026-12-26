@@ -171,7 +171,7 @@ async fn the_served_no_network_report_carries_the_tuning_section() {
         Arc::new(config),
         ResidentLearned {
             entries: Vec::new(),
-            field_answers: routectl_router::LearnedFieldAnswers::default(),
+            refusal_answers: routectl_router::LearnedRefusalAnswers::default(),
             seed_clears: Vec::new(),
             now: Instant::now(),
             now_ms: 1_000,

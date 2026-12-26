@@ -45,7 +45,7 @@ fn display(router: &Router, capability: &str) -> Display {
             kind_of(capability),
         ),
         learned,
-        field_answer: None,
+        refusal_answer: None,
         seed: None,
         ctx: CellContext::for_lane(&router.config, "p1", "wire-1", capability),
     });

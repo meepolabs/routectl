@@ -282,9 +282,19 @@
 .models-cap-verdict { color: var(--muted); }
 .models-unseen-text { color: var(--faint); }
 .models-cap--unsupported .models-cap-verdict { color: var(--fg); }
-/* A qualifier under the row it qualifies: one step smaller and muted, so it
-   reads as part of that fact and not as a fact of its own. */
-.models-note-text { font-size: var(--fs-small); color: var(--muted); }
+/* A qualifier under the value it qualifies: one step smaller and muted, so it
+   reads as part of that fact and not as a fact of its own. The name spans both
+   lines and the second takes all the height a wrapped name adds, so the note
+   stays directly under its value; the room below sets it apart from the next
+   row. */
+.models-row--noted { grid-template-rows: auto 1fr; padding-bottom: var(--sp-2); }
+.models-row--noted .models-row-name { grid-row: 1 / span 2; }
+.models-note {
+  grid-column: 2;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  min-width: 0;
+}
 .models-unused-label {
   font-size: var(--fs-small);
   font-weight: 400;

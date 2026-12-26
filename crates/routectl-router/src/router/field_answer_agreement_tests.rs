@@ -4,7 +4,7 @@
 // `order` module, sharing the pair of targets and the per-row requests.
 
 use crate::capability_precedence::RefusalEffect;
-use crate::router::LearnedFieldAnswers;
+use crate::router::LearnedRefusalAnswers;
 
 /// What a status surface says about a refusal: its action token, and what the
 /// refusal does to a request before it is sent, when the router confirms that.
@@ -26,11 +26,11 @@ enum Seen {
 fn shown_for(pair: &Pair, nickname: &str, path: &str) -> Said {
     let entries = pair.router.learned_capability_snapshot();
     let now = std::time::Instant::now();
-    let answers = pair.router.learned_field_answers(&entries, now);
+    let answers = pair.router.learned_refusal_answers(&entries, now);
     said_with(pair, nickname, path, &answers)
 }
 
-fn said_with(pair: &Pair, nickname: &str, path: &str, answers: &LearnedFieldAnswers) -> Said {
+fn said_with(pair: &Pair, nickname: &str, path: &str, answers: &LearnedRefusalAnswers) -> Said {
     let shown = pair
         .router
         .displayed_refusal_for_tests(pair.lane, nickname, &key(path), answers);
@@ -104,7 +104,7 @@ const fn action_of(seen: Seen) -> &'static str {
 ///
 /// Mutation checks: answer `Adjust` whatever `blocked_reason` says -> red on
 /// every unconfirmed row; answer `MoveTarget` always -> red on every confirmed
-/// one; read zero confirmations in `LearnedFieldAnswers::at_start` -> red;
+/// one; read zero confirmations in `LearnedRefusalAnswers::at_start` -> red;
 /// map `PreflightEdit::Rewrite` or `PreflightEdit::Ceiling` to `Removed`, or
 /// `PreflightEdit::Drop` to `Changed`, in `RequestEdit::of` -> red.
 #[tokio::test]
@@ -119,7 +119,7 @@ async fn the_shown_action_is_what_dispatch_does_for_every_table_row() {
             // Act: the display first, so the request cannot change what it reads.
             let shown = shown_for(&pair, "m0", row.path);
             let entries = pair.router.learned_capability_snapshot();
-            let at_start = LearnedFieldAnswers::at_start(&pair.router.config, &entries);
+            let at_start = LearnedRefusalAnswers::at_start(&pair.router.config, &entries);
             let at_start = said_with(&pair, "m0", row.path, &at_start);
             let (did, effect) = seen(&pair, req_carrying(row), row.path).await;
             let repair = match row.transform {

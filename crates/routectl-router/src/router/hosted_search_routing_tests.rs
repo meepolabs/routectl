@@ -44,9 +44,20 @@ enum Lane {
     Chat,
     Gemini,
     Responses,
+    /// Converse to a model whose id proves it is not Claude.
+    ConverseOther,
+    /// The Responses format on Bedrock's managed endpoint.
+    ResponsesMantle,
 }
 
 impl Lane {
+    const fn upstream(self) -> &'static str {
+        match self {
+            Self::ConverseOther => "meta.zz-search",
+            _ => WIRE,
+        }
+    }
+
     const fn entry(self) -> &'static str {
         match self {
             Self::Anthropic => {
@@ -57,7 +68,7 @@ impl Lane {
                 "format = \"bedrock-invoke\"\ncloud = { name = \"aws\", region = \"us-east-1\" }\n\
                  credential = \"aws://chain\"\nauth = \"aws-sigv4\"\n"
             }
-            Self::Converse => {
+            Self::Converse | Self::ConverseOther => {
                 "format = \"bedrock-converse\"\n\
                  cloud = { name = \"aws\", region = \"us-east-1\" }\n\
                  credential = \"aws://chain\"\nauth = \"aws-sigv4\"\n"
@@ -74,6 +85,11 @@ impl Lane {
                 "format = \"openai-responses\"\nbase_url = \"https://r.test/v1\"\n\
                  credential = \"literal:k\"\nauth = \"bearer\"\n"
             }
+            Self::ResponsesMantle => {
+                "format = \"openai-responses\"\n\
+                 cloud = { name = \"aws\", region = \"us-east-1\" }\n\
+                 credential = \"aws://chain\"\nauth = \"aws-sigv4\"\n"
+            }
         }
     }
 
@@ -84,7 +100,7 @@ impl Lane {
                 "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
                 "usage": {"input_tokens": 3, "output_tokens": 1}, "input_tokens": 3, "inputTokens": 3
             }),
-            Self::Converse => json!({
+            Self::Converse | Self::ConverseOther => json!({
                 "output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}},
                 "stopReason": "end_turn",
                 "usage": {"inputTokens": 3, "outputTokens": 1, "totalTokens": 4}
@@ -101,7 +117,7 @@ impl Lane {
                 "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1,
                                   "totalTokenCount": 4}
             }),
-            Self::Responses => json!({
+            Self::Responses | Self::ResponsesMantle => json!({
                 "id": "resp_1", "object": "response", "status": "completed", "model": WIRE,
                 "output": [{"type": "message", "id": "m1", "role": "assistant",
                             "status": "completed",
@@ -116,7 +132,7 @@ impl Lane {
     /// a stream.
     fn answer(self) -> ResponseTemplate {
         let ok = ResponseTemplate::new(200);
-        if self == Self::Responses {
+        if matches!(self, Self::Responses | Self::ResponsesMantle) {
             let event = json!({"type": "response.completed", "response": self.success()});
             return ok
                 .set_body_string(format!("event: response.completed\ndata: {event}\n\n"))
@@ -132,8 +148,10 @@ impl Lane {
                 cfg.base_url = origin.to_string();
                 Arc::new(AnthropicApiProvider::new(cfg))
             }
-            Self::Invoke => bedrock(BedrockApiShape::Invoke, origin).await,
-            Self::Converse => bedrock(BedrockApiShape::Converse, origin).await,
+            Self::Invoke => bedrock(BedrockApiShape::Invoke, WIRE, origin).await,
+            Self::Converse | Self::ConverseOther => {
+                bedrock(BedrockApiShape::Converse, self.upstream(), origin).await
+            }
             Self::Chat => Arc::new(OpenAiCompatProvider::new(OpenAiCompatConfig::new(
                 "c", origin, "k",
             ))),
@@ -148,11 +166,17 @@ impl Lane {
                 cfg.auth_kind = AuthKind::ApiKey;
                 Arc::new(jar.provider(cfg))
             }
+            Self::ResponsesMantle => {
+                let mut cfg = OpenAiResponsesConfig::new("rm", "k");
+                cfg.base_url = origin.to_string();
+                cfg.auth_kind = AuthKind::BedrockMantle;
+                Arc::new(jar.provider(cfg))
+            }
         }
     }
 }
 
-async fn bedrock(shape: BedrockApiShape, origin: &str) -> Arc<dyn Provider> {
+async fn bedrock(shape: BedrockApiShape, model_id: &str, origin: &str) -> Arc<dyn Provider> {
     let creds = BedrockCreds::BearerKey {
         key: ["search", "test", "key"].join("-"),
     };
@@ -160,7 +184,7 @@ async fn bedrock(shape: BedrockApiShape, origin: &str) -> Arc<dyn Provider> {
     let cfg = BedrockConfig {
         id: "b".into(),
         region: REGION.into(),
-        model_id: WIRE.into(),
+        model_id: model_id.into(),
         api_shape: shape,
         creds,
         user_agent: None,
@@ -256,14 +280,14 @@ impl Chain {
                     nickname,
                     format!("p{i}"),
                     provider,
-                    WIRE,
+                    lane.upstream(),
                 )),
             );
             servers.push(server);
         }
         router.install_resolved_models(models);
-        for (i, (_, restriction)) in lanes.iter().enumerate() {
-            seed(&router, i, key, *restriction);
+        for (i, (lane, restriction)) in lanes.iter().enumerate() {
+            seed(&router, i, *lane, key, *restriction);
         }
         Self {
             router,
@@ -332,7 +356,7 @@ impl Chain {
     }
 }
 
-fn seed(router: &Router, target: usize, key: &str, restriction: Restriction) {
+fn seed(router: &Router, target: usize, lane: Lane, key: &str, restriction: Restriction) {
     let now = Instant::now();
     let expires_at = match restriction {
         Restriction::None | Restriction::Configured => return,
@@ -341,11 +365,12 @@ fn seed(router: &Router, target: usize, key: &str, restriction: Restriction) {
     };
     let provider = format!("p{target}");
     let kind = router.config.providers[&provider].kind_str();
+    let state_key = format!("{provider}#{}", lane.upstream());
     router
         .learned_capabilities
         .import_entries(vec![ExportedEntry {
             provider_kind: kind.into(),
-            state_key: format!("{provider}#{WIRE}"),
+            state_key: state_key.clone(),
             feature_key: key.into(),
             verdict: EntryVerdict::Negative,
             signal: SignalTier::SelfIdentifying,
@@ -360,12 +385,10 @@ fn seed(router: &Router, target: usize, key: &str, restriction: Restriction) {
             consecutive_failed_probes: 0,
         }]);
     if restriction == Restriction::LapsedHeld {
-        let claimed = router.learned_capabilities.acting_negative_for(
-            &format!("{provider}#{WIRE}"),
-            key,
-            kind,
-            Instant::now(),
-        );
+        let claimed =
+            router
+                .learned_capabilities
+                .acting_negative_for(&state_key, key, kind, Instant::now());
         assert_eq!(
             claimed,
             crate::learned_capability::RoutingDecision::ProbeAdmitted
@@ -1189,3 +1212,6 @@ mod freeform_routing_tests;
 
 #[path = "forced_choice_evidence_tests.rs"]
 mod forced_choice_evidence_tests;
+
+#[path = "refusal_effect_routing_tests.rs"]
+mod refusal_effect_routing_tests;

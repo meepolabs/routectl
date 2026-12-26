@@ -225,7 +225,7 @@ async fn both_gathers_look_in_the_config_folder() {
                 Arc::new(Config::default()),
                 ResidentLearned {
                     entries: Vec::new(),
-                    field_answers: routectl_router::LearnedFieldAnswers::default(),
+                    refusal_answers: routectl_router::LearnedRefusalAnswers::default(),
                     seed_clears: Vec::new(),
                     now: Instant::now(),
                     now_ms: 1_000,

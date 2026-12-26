@@ -101,7 +101,7 @@ use routectl_auth::oauth::types::TokenRecord;
 use routectl_core::ProbeOutcome;
 use routectl_router::prices::{PriceSource, PriceSources};
 use routectl_router::{
-    BetaSeedScope, Config, DoctorPanels, DoctorReport, FillCeiling, Finding, LearnedFieldAnswers,
+    BetaSeedScope, Config, DoctorPanels, DoctorReport, FillCeiling, Finding, LearnedRefusalAnswers,
     LearnedRegistryEntry, MatrixReplaySummary, MatrixWarm, PriceDimension, PriceTableDates,
     PricingConfig, SeedClearMarker, Status, TuningRow, overall_exit,
 };
@@ -634,7 +634,7 @@ enum CapabilityMatrixSource {
         entries: Vec<LearnedRegistryEntry>,
         /// What each resident field refusal does to later requests: the
         /// daemon's live answer, or what a start on the replayed ledger would do.
-        field_answers: LearnedFieldAnswers,
+        refusal_answers: LearnedRefusalAnswers,
         now: Instant,
         /// The wall-clock anchor paired with `now`: a cell's epoch-ms
         /// timestamps are `now_ms` offset by the instant's distance from

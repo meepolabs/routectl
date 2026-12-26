@@ -1,6 +1,10 @@
 //! Which learned refusals outside the field namespace the chain filter can act
 //! on: [`request_can_yield`] against the keys the dispatch path really derives
 //! from a request that uses each capability.
+//!
+//! This covers the key vocabulary only. No lane is involved, so it says nothing
+//! of what a target is sent or which one serves; the per-lane tables of
+//! `hosted_search_routing_tests.rs` and `freeform_routing_tests.rs` do.
 
 use routectl_core::capability::WELL_KNOWN_CAPABILITY_KEYS;
 use routectl_core::{

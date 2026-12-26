@@ -2676,7 +2676,7 @@ fn page_browser_models_list_and_pane_sit_side_by_side_or_stack() {
 /// grade of learned evidence on well-known keys: the third seat's
 /// unconfirmed and advisory suspicions read `Suspected (1 observation)` and
 /// `Possibly ignored`, each followed by its own `Does not affect routing`
-/// note row, and its probe-confirmed refusal reads `Refused`; the second
+/// note, and its probe-confirmed refusal reads `Refused`; the second
 /// seat's suspicion under the operator's override reads the override's
 /// words with no note. The three refusals a request can look up each add their
 /// own `May use fallback when requested`, and no other note is drawn. Positive
@@ -2687,8 +2687,8 @@ fn page_browser_models_list_and_pane_sit_side_by_side_or_stack() {
 /// not in use` or the grouped figure `1,234,567 tokens` are not.
 ///
 /// Mutation checks: draw a lane's refusals as one row of comma-joined
-/// capability names in modelsLaneRows -> red (a comma); drop the note row
-/// push in modelsLaneRows -> red (no note); count only commas followed by a
+/// capability names in modelsLaneRows -> red (a comma); drop the note
+/// in modelsLaneRows -> red (no note); count only commas followed by a
 /// space in joiningCommas -> red (the no-space row goes unreported).
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -2999,14 +2999,14 @@ fn built_panel_over(
     use crate::lane_cell::{CellSources, LearnedSnapshot, lane_metas, resolve_lanes};
     let overrides = routectl_router::OverrideRegistry::build(&config);
     let seed = routectl_router::shipped_beta_seed_scope();
-    let field_answers = routectl_router::LearnedFieldAnswers::at_start(&config, entries);
+    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, entries);
     let sources = CellSources {
         config: &config,
         overrides: &overrides,
         learned: LearnedSnapshot {
             entries,
             now: Some((now, FIXTURE_NOW_MS)),
-            field_answers: &field_answers,
+            refusal_answers: &refusal_answers,
             seed_clears: &[],
         },
         beta_seed: seed,
@@ -3114,20 +3114,20 @@ fn assert_cap(rows: &[Value], name: &str, want: &Shown, at: &str) {
     }
 }
 
-/// `note` is drawn as a note of `cap`: an empty name cell, its value
-/// starting at the row's value edge, under the row.
+/// `note` is drawn as a note of `cap`: read right after its value, starting at
+/// the value's edge, under it and inside the same row.
 fn assert_note_under(cap: &Value, note: &Value, at: &str) {
     assert_eq!(
-        note["name"], "",
-        "{at}: a note's name cell is empty: {note:#}"
+        note["follows_value"], true,
+        "{at}: name, value, then note: {note:#}"
     );
     assert!(
         (px(note, "value_box", "left") - px(cap, "value_box", "left")).abs() < 0.5,
         "{at}: the note starts at its row's value edge: {cap:#} {note:#}"
     );
     assert!(
-        px(note, "row_box", "top") >= px(cap, "row_box", "bottom") - 0.5,
-        "{at}: the note sits under its row: {cap:#} {note:#}"
+        px(note, "value_box", "top") >= px(cap, "value_box", "bottom") - 0.5,
+        "{at}: the note sits under its value: {cap:#} {note:#}"
     );
 }
 
@@ -3171,9 +3171,8 @@ fn pane_view<'a>(out: &'a Value, upstream: &str) -> &'a Value {
 /// A learned capability row reads how strong its evidence is, at 720 and
 /// 1440 px, on rows the real builders made: an unconfirmed suspicion reads
 /// `Suspected (1 observation)` and a corroborated advisory one `Possibly
-/// ignored`, each followed by one note row (an empty name cell and
-/// `Does not affect routing` at the value edge) and neither marked
-/// unsupported; a probe-confirmed and an explicit refusal read `Refused`,
+/// ignored`, each with the note `Does not affect routing` under its value,
+/// neither marked unsupported; a probe-confirmed and an explicit refusal read `Refused`,
 /// marked, with no note; a confirmed positive reads `Verified`. Each
 /// tooltip still starts with the raw key and verdict token and carries the
 /// evidence token. An override over a learned negative reads the
@@ -3182,7 +3181,7 @@ fn pane_view<'a>(out: &'a Value, upstream: &str) -> &'a Value {
 /// row and nothing scrolls sideways. Positive control: two notes are drawn.
 ///
 /// Mutation checks: map `advisory` to `Refused` in MODELS_EVIDENCE_WORDS ->
-/// red (the advisory row); drop the note row push in modelsLaneRows -> red
+/// red (the advisory row); drop the note in modelsLaneRows -> red
 /// (no note); drop `&& !modelsIsSuspicion(cell)` in modelsCapabilityRow ->
 /// red (a suspicion is marked); drop the seed arm of modelsCellWords -> red
 /// (the seed row reads `Refused`).
@@ -3381,7 +3380,7 @@ fn page_browser_models_a_seed_withhold_reads_withheld_and_a_learned_refusal_read
 
 /// A poll that moves a picked model's learned cell from advisory to
 /// verified, back to advisory, then to authoritative, all built by the real
-/// builders: the words, the note row (a suspicion's, then the refusal's own)
+/// builders: the words, the note (a suspicion's, then the refusal's own)
 /// and the mark follow each round, and focus stays on the picked item
 /// throughout.
 ///
@@ -3393,24 +3392,27 @@ fn page_browser_models_a_poll_swaps_evidence_words_and_keeps_focus() {
     let now = std::time::Instant::now();
     let advisory = built_rows(
         &[learned_negative(
-            GLM_LANE,
+            SONNET_LANE,
             "web_search",
             Grade::Advisory,
             now,
         )],
         now,
     );
-    let verified = built_rows(&[learned_positive(GLM_LANE, "web_search", now)], now);
+    let verified = built_rows(&[learned_positive(SONNET_LANE, "web_search", now)], now);
     let refused = built_rows(
         &[learned_negative(
-            GLM_LANE,
+            SONNET_LANE,
             "web_search",
             Grade::Explicit,
             now,
         )],
         now,
     );
-    let input = built_input(&[advisory.clone(), verified, advisory, refused], GLM_MODEL);
+    let input = built_input(
+        &[advisory.clone(), verified, advisory, refused],
+        SONNET_MODEL,
+    );
 
     let out = evidence_run("models-evidence-swap", input, WIDE);
 
@@ -3426,11 +3428,11 @@ fn page_browser_models_a_poll_swaps_evidence_words_and_keeps_focus() {
         let at = format!("round {i}");
         assert_eq!(
             view["focused"],
-            format!("item {GLM_MODEL}"),
+            format!("item {SONNET_MODEL}"),
             "{at}: {view:#}"
         );
-        assert_eq!(view["pane_upstream"], GLM_MODEL, "{at}: {view:#}");
-        let rows = lane_rows(view, "compat");
+        assert_eq!(view["pane_upstream"], SONNET_MODEL, "{at}: {view:#}");
+        let rows = lane_rows(view, "anthropic");
         let (cap, _) = cap_and_next(rows, "Web search");
         assert_eq!(cap["value"], words, "{at}: {cap:#}");
         assert_eq!(cap["unsupported"], unsupported, "{at}: {cap:#}");
@@ -3495,9 +3497,10 @@ const CHANGED_NOTE: &str = "Normally changed before sending";
 const MAY_MOVE_NOTE: &str = "May use fallback when requested";
 
 /// The learned refusals of every effect: on the glm chat lane a dropped
-/// temperature, a refused web search, a stripped tool type and a replayed
-/// artifact; on the sonnet API-key lane an effort level written as another
-/// and a withheld beta flag; and a dropped field due for a re-test.
+/// temperature and a replayed artifact; on the sonnet API-key lane a refused web
+/// search, a stripped tool type, an effort level written as another and a
+/// withheld beta flag; and a dropped field due for a re-test. The chat lane also
+/// holds the web search and the tool type, neither of which it is ever sent.
 fn refusals_of_every_effect(now: std::time::Instant) -> Vec<routectl_router::LearnedRegistryEntry> {
     let field = crate::handlers::status::health::fixture::field_key;
     let refusal = |lane, key: String, value| learned_value(lane, key, value, Grade::Explicit, now);
@@ -3506,6 +3509,8 @@ fn refusals_of_every_effect(now: std::time::Instant) -> Vec<routectl_router::Lea
         refusal(GLM_LANE, "web_search".into(), None),
         refusal(GLM_LANE, "advisor".into(), None),
         refusal(GLM_LANE, "reasoning_replay:codex".into(), None),
+        refusal(SONNET_LANE, "web_search".into(), None),
+        refusal(SONNET_LANE, "advisor".into(), None),
         refusal(
             SONNET_LANE,
             field("output_config.effort.xhigh"),
@@ -3526,13 +3531,13 @@ fn unseeded_flag_key() -> String {
     routectl_router::beta_capability_key("some-flag-2026-01-01").expect("a well-formed flag")
 }
 
-/// Each learned `Refused` row says what happens to a request in one note row
+/// Each learned `Refused` row says what happens to a request in one note
 /// of ordinary text under it, on rows the real builders made, at 720 and
 /// 1440 px: a dropped setting, a stripped tool and a withheld flag `Normally
 /// removed before sending`, a value written as another `Normally changed
 /// before sending`, and a refused web search `May use fallback when
 /// requested`. The rows with nothing certain to say read `Refused` with no
-/// note: a replayed artifact, a refusal due for a re-test, and cells whose
+/// note: a tool the lane is never sent, a replayed artifact, a refusal due for a re-test, and cells whose
 /// effect is absent, null or a value this page does not know, or whose action
 /// is `none` or `mixed`; a known effect on a row that is no confirmed refusal
 /// draws none either. No row or note is a tab stop, and each tooltip keeps its
@@ -3589,9 +3594,11 @@ fn page_browser_models_a_refused_row_says_what_happens_to_a_request() {
         let (chat, api) = (lane_rows(glm, "compat"), lane_rows(sonnet, "anthropic"));
         for (rows, key, action, note) in [
             (chat, field("temperature"), "adjust", Some(REMOVED_NOTE)),
-            (chat, "web_search".into(), "route_away", Some(MAY_MOVE_NOTE)),
-            (chat, "advisor".into(), "strip", Some(REMOVED_NOTE)),
+            (chat, "web_search".into(), "route_away", None),
+            (chat, "advisor".into(), "strip", None),
             (chat, "reasoning_replay:codex".into(), "route_away", None),
+            (api, "web_search".into(), "route_away", Some(MAY_MOVE_NOTE)),
+            (api, "advisor".into(), "strip", Some(REMOVED_NOTE)),
             (
                 api,
                 field("output_config.effort.xhigh"),
@@ -3650,7 +3657,8 @@ fn page_browser_models_a_refused_row_says_what_happens_to_a_request() {
 /// the real builders made: the temperature row says it is removed, then that
 /// fallback may serve (the entry now points at this machine, where nothing is
 /// repaired before sending), then only `Stored, not in use` with learning off,
-/// then removed again. The refused web search beside it follows the same rounds. The value stays
+/// then removed again. The web search beside it, which this chat lane is never
+/// sent, has a note only in the round with learning off. The value stays
 /// `Refused` and focus stays on the picked item.
 ///
 /// Mutation check: read modelsRefusalNote ahead of the learning-off test in
@@ -3678,10 +3686,10 @@ fn page_browser_models_a_refusals_note_follows_each_poll() {
 
     let views = out["views"].as_array().expect("views");
     let rounds: [(&[&str], &[&str]); 4] = [
-        (&[REMOVED_NOTE], &[MAY_MOVE_NOTE]),
-        (&[MAY_MOVE_NOTE], &[MAY_MOVE_NOTE]),
+        (&[REMOVED_NOTE], &[]),
+        (&[MAY_MOVE_NOTE], &[]),
         (&[STORED_NOTE], &[STORED_NOTE]),
-        (&[REMOVED_NOTE], &[MAY_MOVE_NOTE]),
+        (&[REMOVED_NOTE], &[]),
     ];
     assert_eq!(views.len(), rounds.len(), "{out:#}");
     for (i, (view, (temperature, search))) in views.iter().zip(rounds).enumerate() {
@@ -3698,6 +3706,148 @@ fn page_browser_models_a_refusals_note_follows_each_poll() {
         assert_eq!(view["focused"], format!("item {GLM_MODEL}"), "{at}");
         assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
     }
+}
+
+/// A refused capability whose name wraps at every size checked, longer than a
+/// beta flag's may be.
+fn cell_with_a_wrapping_name() -> Value {
+    let name = ["a-refused-setting-with-a-long-name"; 5].join("_");
+    json!([{
+        "capability": name,
+        "verdict": "broken", "supported": false, "layer": "learned",
+        "evidence": "authoritative", "action": "withhold", "refusal_effect": "removed"
+    }])
+}
+
+/// The sizes the page fully supports, with the default text size of each.
+const NOTE_SETUPS: [(&str, &str, u32); 4] = [
+    ("720 px", "--window-size=720,987", 16),
+    ("1024 px", "--window-size=1024,987", 16),
+    ("1440 px", "--window-size=1440,987", 16),
+    ("1440 px, 200% text", "--window-size=1440,987", 32),
+];
+
+/// Every note sits directly under its own value and well clear of the row after
+/// it, however many lines the name takes, at each supported size: a limit's, a
+/// suspicion's, a default withhold's and a refusal's, then with learning off the
+/// stored ones. The space above a note is that of a one-line name, and at most a
+/// third of the space below. A note is read, and copied, after the name and the
+/// value, a space between each two.
+///
+/// Mutation checks: drop `grid-template-rows` from `.models-row--noted` -> red
+/// (the wrapped name); drop its `padding-bottom` -> red (the space below); append
+/// the note without its space in modelsAddNote -> red (the row's text).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_every_note_is_nearest_its_own_value() {
+    let now = std::time::Instant::now();
+    let lane = bed_lane();
+    let seeded = routectl_router::shipped_beta_seed_scope().seeded_keys();
+    let entries = [
+        learned_negative(&lane, &unseeded_flag_key(), Grade::Explicit, now),
+        learned_negative(&lane, &seeded[0], Grade::Pending, now),
+        learned_negative(&lane, "web_search", Grade::Explicit, now),
+        learned_negative(&lane, "computer_use", Grade::Pending, now),
+        learned_ceiling(&lane, 8_192, Grade::Explicit, now),
+    ];
+    let on = built_panel_over(config_learning(true), &entries, now);
+    let off = built_panel_over(config_learning(false), &entries, now);
+    let wrapping = cell_with_a_wrapping_name();
+    let input = learning_input(&[on, off], BED_MODEL, Some(&wrapping));
+    let rounds: [&[&str]; 2] = [
+        &[
+            REMOVED_NOTE,
+            DEFAULT_SUSPICION_NOTE,
+            MAY_MOVE_NOTE,
+            ROUTING_NOTE,
+            "Higher limits are normally lowered to 8,192",
+        ],
+        &[STORED_NOTE, "Learned suspicion not in use"],
+    ];
+
+    for (at, window, font_px) in NOTE_SETUPS {
+        let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &browser::Scenario {
+                name: "models-evidence-swap",
+                hash: "models",
+                snippets: Box::leak(vec![input, MODELS_DRIVER].into_boxed_slice()),
+                budget_ms: MODELS_BUDGET_MS,
+            },
+            &[window],
+            &preferences,
+        )
+        .result;
+
+        let views = out["views"].as_array().expect("views");
+        assert_eq!(views.len(), rounds.len(), "{at}: {out:#}");
+        for (view, want) in views.iter().zip(rounds) {
+            assert_rows_fit(view, at);
+            assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+            let rows = lane_rows(view, "bed");
+            for text in want {
+                assert!(
+                    rows.iter()
+                        .any(|r| r["kind"] == "note" && r["value"] == *text),
+                    "{at}: positive control: `{text}`: {rows:#?}"
+                );
+            }
+            assert_notes_nearest_their_value(rows, at);
+            let copied = view["lanes"]
+                .as_array()
+                .expect("lanes")
+                .iter()
+                .find(|l| l["label"] == "bed")
+                .expect("the lane")["copied"]
+                .as_str()
+                .expect("the copied text")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            for pair in rows.windows(2).filter(|p| p[1]["kind"] == "note") {
+                let said = ["name", "value"].map(|k| pair[0][k].as_str().expect("a cell"));
+                let line = format!(
+                    "{} {}",
+                    said.join(" "),
+                    pair[1]["value"].as_str().expect("a note")
+                );
+                assert_eq!(pair[1]["row_text"], line, "{at}");
+                assert!(copied.contains(&line), "{at}: `{line}` in `{copied}`");
+            }
+        }
+    }
+}
+
+/// The space over every note is the same and at most a third of the space under
+/// it; at least one of the names beside them wraps and at least one does not.
+fn assert_notes_nearest_their_value(rows: &[Value], at: &str) {
+    let mut above = Vec::new();
+    let mut lines = Vec::new();
+    for (i, note) in rows.iter().enumerate().filter(|(_, r)| r["kind"] == "note") {
+        let cap = &rows[i - 1];
+        let next = &rows[i + 1];
+        let next_top = ["name_text", "value_text"]
+            .iter()
+            .filter(|cell| !next[**cell].is_null())
+            .map(|cell| px(next, cell, "top"))
+            .fold(f64::MAX, f64::min);
+        let over = px(note, "value_text", "top") - px(cap, "value_text", "bottom");
+        let under = next_top - px(note, "value_text", "bottom");
+        assert!(
+            under >= 3.0 * over.max(1.0),
+            "{at}: {over} px over the note, {under} px under it: {cap:#} {note:#}"
+        );
+        above.push(over);
+        lines.push(
+            (px(cap, "name_text", "bottom") - px(cap, "name_text", "top"))
+                / px(cap, "name_text", "line"),
+        );
+    }
+    assert!(
+        lines.iter().any(|n| *n > 1.5) && lines.iter().any(|n| *n < 1.5),
+        "{at}: positive control: a wrapped name and one on one line: {lines:?}"
+    );
+    assert!(spread(&above) < 1.0, "{at}: the space over each: {above:?}");
 }
 
 // ---- output limits and capability labels ----------------------------------
@@ -3760,7 +3910,7 @@ fn served_limit(rows: &Value, lane: &str) -> Value {
     json!([cell["ceiling"], cell["ceiling_usable"], cell["action"]])
 }
 
-/// The `Output limit` row of `rows`, and the note rows directly under it.
+/// The `Output limit` row of `rows`, and the notes under its value.
 fn limit_and_notes<'a>(rows: &'a [Value], at: &str) -> (&'a Value, Vec<&'a Value>) {
     let found: Vec<usize> = rows
         .iter()
@@ -4169,7 +4319,7 @@ fn config_learning(enabled: bool) -> routectl_router::Config {
     config
 }
 
-/// The note rows directly under the capability row named `name`.
+/// The notes of the capability row named `name`.
 fn notes_under<'a>(rows: &'a [Value], name: &str) -> Vec<&'a str> {
     let at = rows
         .iter()
@@ -4242,7 +4392,7 @@ fn operator_and_mixed_cells() -> Value {
 /// each learned row (`Suspected (1 observation)`, `Possibly ignored`,
 /// `Refused`, `Verified`, a usable limit `4,096 tokens` and `8,192 tokens`
 /// and an `Unusable limit`) keeps its value and is followed by exactly one
-/// note row, `Stored, not in use`, drawn as a note of it; no pane shows a
+/// note, `Stored, not in use`, drawn under its value; no pane shows a
 /// routing or fallback note. Rows another tier decides (the operator's
 /// overrides over learned entries, the shipped seed's withhold, a pin, a
 /// representability withhold) and a mixed cell carry no note. One value per
@@ -4309,7 +4459,7 @@ fn page_browser_models_learning_off_marks_each_learned_row_stored_not_in_use() {
             let (cap, next) = cap_and_next(rows, name);
             assert_eq!(cap["value"], words, "{at}: {cap:#}");
             assert_eq!(notes_under(rows, name), [STORED_NOTE], "{at}: {rows:#?}");
-            assert_note_under(cap, next.expect("a note row"), &at);
+            assert_note_under(cap, next.expect("a note"), &at);
         }
 
         let mut unmarked: Vec<(&Value, &str, String)> = vec![

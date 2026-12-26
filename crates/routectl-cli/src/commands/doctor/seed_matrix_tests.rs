@@ -181,7 +181,7 @@ fn a_suspicion_over_the_seed_leaves_routing_to_the_seed_and_says_so() {
         feature_key: beta(SEEDED),
     };
     let cleared = CapabilityMatrixSource::Available {
-        field_answers: LearnedFieldAnswers::default(),
+        refusal_answers: LearnedRefusalAnswers::default(),
         entries: vec![suspicion(SEEDED, 1, now)],
         now,
         now_ms: 0,

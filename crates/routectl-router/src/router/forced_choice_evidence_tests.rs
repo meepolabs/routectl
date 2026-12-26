@@ -103,13 +103,15 @@ fn carried() -> Vec<Row> {
                 json!({"type": "any"}),
                 json!({"type": "tool", "name": "shell"}),
             ),
-            Lane::Converse => (json!({"any": {}}), json!({"tool": {"name": "shell"}})),
+            Lane::Converse | Lane::ConverseOther => {
+                (json!({"any": {}}), json!({"tool": {"name": "shell"}}))
+            }
             Lane::Chat => (json!("required"), named()),
             Lane::Gemini => (
                 json!({"mode": "ANY"}),
                 json!({"mode": "ANY", "allowedFunctionNames": ["shell"]}),
             ),
-            Lane::Responses => (
+            Lane::Responses | Lane::ResponsesMantle => (
                 json!("required"),
                 json!({"type": "function", "name": "shell"}),
             ),
@@ -135,7 +137,7 @@ fn refusal(lane: Lane) -> Option<ResponseTemplate> {
             "type": "error",
             "error": {"type": "invalid_request_error",
                       "message": FORCED_TOOL_CHOICE_REJECTION}}))),
-        Lane::Invoke | Lane::Converse => Some(
+        Lane::Invoke | Lane::Converse | Lane::ConverseOther => Some(
             refused
                 .insert_header("x-amzn-errortype", "ValidationException")
                 .set_body_json(json!({"message": FORCED_TOOL_CHOICE_REJECTION})),
@@ -143,7 +145,7 @@ fn refusal(lane: Lane) -> Option<ResponseTemplate> {
         Lane::Chat => Some(refused.set_body_json(json!({
             "error": {"type": "invalid_request_error", "code": "unsupported_parameter",
                       "param": FORCED, "message": "unsupported"}}))),
-        Lane::Gemini | Lane::Responses => None,
+        Lane::Gemini | Lane::Responses | Lane::ResponsesMantle => None,
     }
 }
 
@@ -220,7 +222,7 @@ fn streamed(lane: Lane) -> ResponseTemplate {
             });
             ok.set_body_raw(frames.concat(), EVENT_STREAM)
         }
-        Lane::Converse => {
+        Lane::Converse | Lane::ConverseOther => {
             let usage = json!({"inputTokens": 3, "outputTokens": 1, "totalTokens": 4});
             let frames = [
                 ("messageStart", json!({"role": "assistant"})),
@@ -249,7 +251,7 @@ fn streamed(lane: Lane) -> ResponseTemplate {
             ])
         }
         Lane::Gemini => sse(&[lane.success()]),
-        Lane::Responses => sse(&[
+        Lane::Responses | Lane::ResponsesMantle => sse(&[
             json!({"type": "response.output_item.added", "output_index": 0,
                    "item": {"type": "message", "id": "m1", "role": "assistant",
                             "status": "in_progress", "content": []}}),

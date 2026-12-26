@@ -891,14 +891,14 @@ fn status_rows(entries: &[LearnedRegistryEntry]) -> Vec<Value> {
     );
     let overrides = routectl_router::OverrideRegistry::build(&config);
     let now = Instant::now();
-    let field_answers = routectl_router::LearnedFieldAnswers::at_start(&config, entries);
+    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, entries);
     crate::lane_cell::resolve_entries(&crate::lane_cell::CellSources {
         config: &config,
         overrides: &overrides,
         learned: crate::lane_cell::LearnedSnapshot {
             entries,
             now: Some((now, 10_000)),
-            field_answers: &field_answers,
+            refusal_answers: &refusal_answers,
             seed_clears: &[],
         },
         beta_seed: routectl_router::BetaSeedScope::EMPTY,

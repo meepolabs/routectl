@@ -443,14 +443,14 @@ fn refusals_are_the_cells_the_shared_resolver_shows_as_learned_unsupported() {
         "an override outranks the learned negative"
     );
     let overrides = OverrideRegistry::build(&config);
-    let field_answers = routectl_router::LearnedFieldAnswers::at_start(&config, &entries);
+    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, &entries);
     let sources = CellSources {
         config: &config,
         overrides: &overrides,
         learned: LearnedSnapshot {
             entries: &entries,
             now: Some((now, FIXTURE_NOW_MS)),
-            field_answers: &field_answers,
+            refusal_answers: &refusal_answers,
             seed_clears: &[],
         },
         beta_seed: BetaSeedScope::EMPTY,
@@ -818,8 +818,8 @@ fn capability_cells_carry_the_ceiling_and_whether_routing_acts_on_it() {
 }
 
 /// Each capability cell says what the learned refusal behind it does to a
-/// request, and carries a null where the router confirms nothing: a refusal
-/// no request looks up, one due for a re-test, a suspicion, a cell no learned
+/// request, and carries a null where the router confirms nothing: a capability
+/// the lane is never sent, a refusal no request looks up, one due for a re-test, a suspicion, a cell no learned
 /// entry backs, any cell while learning is off, and a cell whose nicknames
 /// differ.
 ///
@@ -850,8 +850,11 @@ fn capability_cells_say_what_a_refusal_does_and_null_where_nothing_is_confirmed(
         entry(sonnet, &field("max_tokens"), limit),
         entry(glm, &field("max_tokens"), None),
         entry(glm, "web_search", None),
+        entry(sonnet, "web_search", None),
         entry(glm, "tool_changes", None),
+        entry(sonnet, "tool_changes", None),
         entry(sonnet, &flag, None),
+        entry(glm, &flag, None),
         entry(glm, "reasoning_replay:codex", None),
         LearnedRegistryEntry {
             expires_at: now.checked_sub(Duration::from_secs(1)).expect("a lapse"),
@@ -893,9 +896,9 @@ fn capability_cells_say_what_a_refusal_does_and_null_where_nothing_is_confirmed(
     let mut split = fixture_config();
     split
         .models
-        .insert("glm-two".into(), split.models["glm"].clone());
+        .insert("sonnet-two".into(), split.models["sonnet"].clone());
     split.capability.overrides.insert(
-        "compat:glm-two".into(),
+        "anthropic:sonnet-two".into(),
         toml::from_str("force_supported = [\"web_search\"]").expect("an override entry"),
     );
     let temperature = field("temperature");
@@ -929,18 +932,42 @@ fn capability_cells_say_what_a_refusal_does_and_null_where_nothing_is_confirmed(
         (
             "a refused tool",
             &on,
-            glm,
+            sonnet,
             "web_search",
             "route_away",
             Some("may_move"),
         ),
         (
+            "a tool the lane is never sent",
+            &on,
+            glm,
+            "web_search",
+            "route_away",
+            None,
+        ),
+        (
             "a strip",
+            &on,
+            sonnet,
+            "tool_changes",
+            "strip",
+            Some("removed"),
+        ),
+        (
+            "a strip of what the lane is never sent",
             &on,
             glm,
             "tool_changes",
             "strip",
-            Some("removed"),
+            None,
+        ),
+        (
+            "a beta flag on a lane with no slot for one",
+            &on,
+            glm,
+            &flag,
+            "withhold",
+            None,
         ),
         (
             "a beta flag",
@@ -972,7 +999,7 @@ fn capability_cells_say_what_a_refusal_does_and_null_where_nothing_is_confirmed(
         (
             "nicknames that differ",
             &split,
-            glm,
+            sonnet,
             "web_search",
             "mixed",
             None,

@@ -43,7 +43,7 @@ pub struct OfflineInputs {
 pub fn offline_report(inputs: OfflineInputs) -> DoctorReport {
     let (now, now_ms) = inputs.now;
     let matrix = CapabilityMatrixSource::Available {
-        field_answers: routectl_router::LearnedFieldAnswers::at_start(
+        refusal_answers: routectl_router::LearnedRefusalAnswers::at_start(
             &inputs.config,
             &inputs.learned,
         ),

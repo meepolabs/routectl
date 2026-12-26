@@ -3385,10 +3385,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   recorded and settled, by cadence and after a lapse, whole and streamed
 - `src/router/field_repair_one_call_member_tests.rs` -- a dropped one-call
   choice counts as a loss on openai-responses and Bedrock Mantle
-- `src/router/field_answer.rs` -- what a learned `field:` refusal normally does
-  to later requests, for the read-only surfaces: `FieldAnswer`,
-  `LearnedFieldAnswers::at_start` (a ledger replay),
-  `Router::learned_field_answers` (live state, one registry read), and
+- `src/router/field_answer.rs` -- what a learned refusal normally does
+  to later requests, for the read-only surfaces: `RefusalAnswer`,
+  `LearnedRefusalAnswers::at_start` (a ledger replay),
+  `Router::learned_refusal_answers` (live state, one registry read), and
   `blocked_reason`, the lane-level pre-flight gates the fidelity status shares
 - `src/router/field_preflight.rs` -- the canonical PRE-DISPATCH envelope-field
   planner the dispatch walk runs on all three surfaces, and the proactive counterpart of
@@ -4065,6 +4065,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `feature_filter.rs`: a hosted web search restriction applies to a target
   that is sent the tool or when the client requires search, over real egresses
   on mock upstreams; also re-probe claims and what a rejection teaches
+- `src/router/refusal_effect_routing_tests.rs` -- `#[path]` sidecar: the effect a
+  read-only surface shows for a learned refusal, per lane, against what the lane
+  was sent and which target served
 - `src/router/forced_choice_evidence_tests.rs` -- `#[path]` sidecar: a reply
   clears (every provider kind, whole and streamed) or renews (the kinds whose
   refusal routectl recognizes) a learned `forced_tool_choice` refusal only when
@@ -9770,7 +9773,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   models); `resolve_cell(meta, capability, &CellSources) -> LaneCell` gathers
   every tier's inputs (`operator_pins_capability` per nickname,
   `OverrideRegistry::resolve`, `LearnedInput::from_entry`, the snapshot's
-  `LearnedFieldAnswers` for a refused request field,
+  `LearnedRefusalAnswers` for a learned refusal,
   `beta_seed_state_for_key` over the snapshot's seed-clear markers,
   `CellContext::for_lane`) and runs the router's
   `resolve_display` once per nickname. `LaneCell::{shown, layer, action,
@@ -10188,7 +10191,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   new section (producer + `section_title`); `NO_NETWORK_SECTIONS` is that list
   MINUS `probe` for the offline status surface. `DoctorContext` (plus the
   `CapabilityInputs` config-unavailable line, the `CapabilityMatrixSource`
-  availability tri-state -- `Available { entries, field_answers, now, now_ms, .. } | Empty |
+  availability tri-state -- `Available { entries, refusal_answers, now, now_ms, .. } | Empty |
   Unavailable(class)`, consumed by the capability matrix panel -- the
   `PricingRow`s (resolved prices, their `PriceSources` and the
   `PriceTableDates`, plus the subscription class), the `KnobRow`s (the

@@ -3417,7 +3417,7 @@ mod matrix_panel {
             ),
         ];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
-            field_answers: LearnedFieldAnswers::default(),
+            refusal_answers: LearnedRefusalAnswers::default(),
             entries,
             now,
             now_ms: 0,
@@ -3481,7 +3481,7 @@ mod matrix_panel {
             })
             .collect();
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
-            field_answers: LearnedFieldAnswers::default(),
+            refusal_answers: LearnedRefusalAnswers::default(),
             entries,
             now,
             now_ms,
@@ -3583,7 +3583,7 @@ mod matrix_panel {
             base,
         )];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
-            field_answers: LearnedFieldAnswers::default(),
+            refusal_answers: LearnedRefusalAnswers::default(),
             entries,
             now,
             now_ms: 0,
@@ -3615,7 +3615,7 @@ mod matrix_panel {
             base,
         )];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
-            field_answers: LearnedFieldAnswers::default(),
+            refusal_answers: LearnedRefusalAnswers::default(),
             entries,
             now,
             now_ms: 0,
@@ -3648,7 +3648,7 @@ mod matrix_panel {
             now,
         )];
         let ctx = matrix_ctx(CapabilityMatrixSource::Available {
-            field_answers: LearnedFieldAnswers::default(),
+            refusal_answers: LearnedRefusalAnswers::default(),
             entries,
             now,
             now_ms: 0,

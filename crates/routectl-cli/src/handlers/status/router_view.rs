@@ -312,14 +312,14 @@ impl StatusRouterView {
     pub fn learned_capabilities(&self, now: (Instant, i64)) -> Vec<ResolvedEntry> {
         let entries = self.router.learned_capability_snapshot();
         let seed_clears = self.router.learned_seed_clear_snapshot();
-        let field_answers = self.router.learned_field_answers(&entries, now.0);
+        let refusal_answers = self.router.learned_refusal_answers(&entries, now.0);
         resolve_entries(&CellSources {
             config: &self.router.config,
             overrides: self.router.override_registry(),
             learned: LearnedSnapshot {
                 entries: &entries,
                 now: Some(now),
-                field_answers: &field_answers,
+                refusal_answers: &refusal_answers,
                 seed_clears: &seed_clears,
             },
             beta_seed: shipped_beta_seed_scope(),
@@ -333,14 +333,14 @@ impl StatusRouterView {
     pub fn routed_lanes(&self, now: (Instant, i64)) -> Vec<ResolvedLane> {
         let entries = self.router.learned_capability_snapshot();
         let seed_clears = self.router.learned_seed_clear_snapshot();
-        let field_answers = self.router.learned_field_answers(&entries, now.0);
+        let refusal_answers = self.router.learned_refusal_answers(&entries, now.0);
         let sources = CellSources {
             config: &self.router.config,
             overrides: self.router.override_registry(),
             learned: LearnedSnapshot {
                 entries: &entries,
                 now: Some(now),
-                field_answers: &field_answers,
+                refusal_answers: &refusal_answers,
                 seed_clears: &seed_clears,
             },
             beta_seed: shipped_beta_seed_scope(),
@@ -457,7 +457,7 @@ impl StatusRouterView {
         let seed_clears = self.router.learned_seed_clear_snapshot();
         let now = Instant::now();
         let learned = ResidentLearned {
-            field_answers: self.router.learned_field_answers(&entries, now),
+            refusal_answers: self.router.learned_refusal_answers(&entries, now),
             entries,
             seed_clears,
             now,

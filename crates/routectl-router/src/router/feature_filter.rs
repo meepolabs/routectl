@@ -6,6 +6,7 @@ use std::time::Instant;
 use routectl_core::capability::{MODEL_ACCESS, normalize_capability_key};
 use routectl_core::failure_class::MatchedBy;
 use routectl_core::tool_def::FreeformLoss;
+use routectl_core::wire_check::EgressKind;
 use routectl_core::{ChatRequest, Error, Result, ToolDef, sanitize_for_log};
 
 use crate::capability_precedence::{
@@ -860,24 +861,33 @@ impl<'r> RequestFacts<'r> {
     }
 }
 
-impl DispatchTarget {
-    /// How this target's body delivers the hosted web search tools behind
-    /// `feature`; see [`search_delivery`]. A target whose egress is unknown
-    /// is taken to carry every tool.
+/// The wire one lane's requests go out on, for what is decided before a body
+/// exists: dispatch reads it off its target, a read-only surface off the
+/// lane's provider entry.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LaneWire<'a> {
+    /// `None` when unknown; every tool is then taken to be carried.
+    pub(super) egress: Option<EgressKind>,
+    pub(super) upstream: &'a str,
+}
+
+impl LaneWire<'_> {
+    /// How the lane's body delivers the hosted web search tools behind
+    /// `feature`; see [`search_delivery`].
     pub(super) fn search_delivery(
-        &self,
+        self,
         req: &ChatRequest,
         feature: &str,
     ) -> Option<SearchDelivery> {
         search_delivery(req, feature, |td| self.carries_tool(req, td))
     }
 
-    /// Whether this target's body leaves out the freeform tools, or the
+    /// Whether the lane's body leaves out the freeform tools, or the
     /// `tool_choice` naming one, behind `feature`; see [`freeform_withheld`].
-    pub(super) fn withholds_freeform(&self, req: &ChatRequest, feature: &str) -> bool {
+    pub(super) fn withholds_freeform(self, req: &ChatRequest, feature: &str) -> bool {
         let withholds_choice = || {
-            self.egress_kind.is_some_and(|egress| {
-                routectl_providers::egress_withholds_choice(egress, &self.upstream, req)
+            self.egress.is_some_and(|egress| {
+                routectl_providers::egress_withholds_choice(egress, self.upstream, req)
             })
         };
         freeform_withheld(
@@ -888,15 +898,38 @@ impl DispatchTarget {
         )
     }
 
-    /// Whether this target's body leaves out a freeform tool.
-    fn loses_freeform_tool(&self, req: &ChatRequest) -> bool {
-        FreeformLoss::of(req, true, |td| self.carries_tool(req, td)).tools
+    pub(super) fn carries_tool(self, req: &ChatRequest, td: &ToolDef) -> bool {
+        self.egress.is_none_or(|egress| {
+            routectl_providers::egress_carries_tool(egress, self.upstream, req, td)
+        })
+    }
+}
+
+impl DispatchTarget {
+    fn wire(&self) -> LaneWire<'_> {
+        LaneWire {
+            egress: self.egress_kind,
+            upstream: &self.upstream,
+        }
     }
 
-    fn carries_tool(&self, req: &ChatRequest, td: &ToolDef) -> bool {
-        self.egress_kind.is_none_or(|egress| {
-            routectl_providers::egress_carries_tool(egress, &self.upstream, req, td)
-        })
+    /// [`LaneWire::search_delivery`] on this target.
+    pub(super) fn search_delivery(
+        &self,
+        req: &ChatRequest,
+        feature: &str,
+    ) -> Option<SearchDelivery> {
+        self.wire().search_delivery(req, feature)
+    }
+
+    /// [`LaneWire::withholds_freeform`] on this target.
+    pub(super) fn withholds_freeform(&self, req: &ChatRequest, feature: &str) -> bool {
+        self.wire().withholds_freeform(req, feature)
+    }
+
+    /// Whether this target's body leaves out a freeform tool.
+    fn loses_freeform_tool(&self, req: &ChatRequest) -> bool {
+        FreeformLoss::of(req, true, |td| self.wire().carries_tool(req, td)).tools
     }
 }
 

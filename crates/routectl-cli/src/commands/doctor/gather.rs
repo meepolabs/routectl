@@ -12,7 +12,7 @@ use routectl_core::ProbeOutcome;
 use routectl_router::{
     BetaSeedScope, CapabilityEventRow, CapabilityRebuildSummary, Config, EffectiveView,
     FROZEN_CATALOG_VERSION, FROZEN_OVERLAY_REVISION, FillSource, LearnedCapabilityRegistry,
-    LearnedFieldAnswers, LearnedFills, LearnedLaneProjection, MatrixReplaySummary, ModelCell,
+    LearnedFills, LearnedLaneProjection, LearnedRefusalAnswers, MatrixReplaySummary, ModelCell,
     ProviderEntry, ReplayTombstone, StateKey, derive_effective_view,
     rebuild_capabilities_with_values,
 };
@@ -449,7 +449,7 @@ fn replay_matrix_slice(
         }
     } else {
         CapabilityMatrixSource::Available {
-            field_answers: LearnedFieldAnswers::at_start(config, &entries),
+            refusal_answers: LearnedRefusalAnswers::at_start(config, &entries),
             entries,
             now: reader.now(),
             now_ms: reader.now_ms(),

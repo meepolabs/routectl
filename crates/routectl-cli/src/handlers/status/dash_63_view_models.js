@@ -594,7 +594,7 @@
   // One thing per row: the state (left out on a model's only lane, whose
   // list item shows it), a nickname per row, the account, the transit count
   // over one changed path per row, and every capability with a result, one
-  // per row, each followed by at most one note row. The capabilities with
+  // per row, with at most one note under its value. The capabilities with
   // no result yet are one counted line under them. A learned refusal is a
   // capability row like the others, marked.
   function modelsLaneRows(row, ctx, isOnly) {
@@ -610,9 +610,10 @@
       row.capabilities.length ? null : modelsAbsent('none')));
     row.capabilities.forEach(function (cell) {
       if (modelsIsUnseen(cell)) { return; }
-      out.push(modelsCapabilityRow(cell, modelsRefusalOf(row, cell), ctx.isLearningOff));
+      var line = modelsCapabilityRow(cell, modelsRefusalOf(row, cell), ctx.isLearningOff);
       var note = modelsCapNote(cell, ctx.isLearningOff);
-      if (note) { out.push(modelsNoteRow(note)); }
+      if (note) { modelsAddNote(line, note); }
+      out.push(line);
     });
     if (unseen.length) { out.push(modelsUnseenRow(unseen)); }
     return out;
@@ -651,13 +652,13 @@
     return line;
   }
 
-  // A qualifier of the row above it: an empty name cell and one value.
-  function modelsNoteRow(text) {
-    var line = document.createElement('div');
-    line.className = 'models-row models-note';
-    line.appendChild(attentionText('span', 'models-row-name', ''));
-    line.appendChild(attentionText('span', 'models-row-value models-note-text', text));
-    return line;
+  // A qualifier of `line`'s value, drawn directly under it. The space draws
+  // nothing in the grid; it keeps the value and the note apart for a screen
+  // reader and a copy.
+  function modelsAddNote(line, text) {
+    line.classList.add('models-row--noted');
+    line.appendChild(document.createTextNode(' '));
+    line.appendChild(attentionText('span', 'models-note', text));
   }
 
   function modelsRowValue(cls, value) {
@@ -782,7 +783,7 @@
     verified: 'Verified'
   };
 
-  // The grades that route nothing: their row is followed by a note saying so,
+  // The grades that route nothing: their row carries a note saying so,
   // and is not marked as a capability the lane cannot use.
   var MODELS_SUSPICIONS = ['pending', 'advisory'];
   var MODELS_ROUTING_NOTE = 'Does not affect routing';
@@ -902,7 +903,7 @@
     return evidence ? MODELS_UNUSED_LEARNED_NOTES[evidence] : MODELS_STORED_NOTE;
   }
 
-  // The one note row a capability row carries, or null. A limit holds
+  // The one note a capability row carries, or null. A limit holds
   // routing authority and a suspicion holds none, so a cell is never both.
   function modelsCapNote(cell, isLearningOff) {
     if (modelsIsDefaultWithhold(cell, isLearningOff)) { return modelsDefaultWithholdNote(cell, isLearningOff); }

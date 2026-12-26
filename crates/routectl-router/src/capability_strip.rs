@@ -65,7 +65,7 @@ use crate::beta_capability::capability_key_is_beta;
 use crate::feature_keys::{TOOL_CHANGES, is_tool_change_block, strip_date_suffix};
 
 /// Feature key for the Anthropic `advisor` server tool.
-const ADVISOR: &str = "advisor";
+pub const ADVISOR: &str = "advisor";
 /// Feature key for the Anthropic context-management beta.
 pub const CONTEXT_MANAGEMENT: &str = "context_management";
 

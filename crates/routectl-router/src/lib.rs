@@ -172,14 +172,14 @@ pub use resolved::ResolvedModel;
 pub use router::{
     ALIAS_MAX_RECURSION_DEPTH, AccountIdentities, AccountIdentity, ActingFieldVerdict,
     AttemptOpening, CanaryPosture, CapabilityPersistenceHealth, DispatchMeta, Dispatched,
-    DispatchedStream, FidelitySnapshot, FieldAnswer, FieldPreflight,
-    FieldPreflightAuthorizationRecord, FieldRepairCounters, FieldVerdictStatus,
-    LaneBudgetExhaustions, LaneLossyRepairs, LearnedFieldAnswers, LearnedFills,
-    LearnedLaneProjection, LiveSampleSink, OpeningLane, PLACEMENT_RULE, PlacementBirths,
-    PlacementEvent, PlacementMoves, PlacementRecord, PlacementStatus, PolledUsageRejection,
-    PoolEligibility, PoolPlacement, PreflightBlockedReason, ProbeClearAcknowledgement, RequestEdit,
-    ResolvedLearnedLane, ResponseCheck, Router, RouterOptions, SeatPlacement, StreamEvidence,
-    acting_field_verdicts, class_debits, learned_ceiling_is_usable,
+    DispatchedStream, FidelitySnapshot, FieldPreflight, FieldPreflightAuthorizationRecord,
+    FieldRepairCounters, FieldVerdictStatus, LaneBudgetExhaustions, LaneLossyRepairs, LearnedFills,
+    LearnedLaneProjection, LearnedRefusalAnswers, LiveSampleSink, OpeningLane, PLACEMENT_RULE,
+    PlacementBirths, PlacementEvent, PlacementMoves, PlacementRecord, PlacementStatus,
+    PolledUsageRejection, PoolEligibility, PoolPlacement, PreflightBlockedReason,
+    ProbeClearAcknowledgement, RefusalAnswer, RequestEdit, ResolvedLearnedLane, ResponseCheck,
+    Router, RouterOptions, SeatPlacement, StreamEvidence, acting_field_verdicts, class_debits,
+    learned_ceiling_is_usable,
 };
 pub use router::{AliasStep, AliasStepKind, alias_steps, resolve_alias_value};
 #[cfg(any(test, feature = "test-utils"))]

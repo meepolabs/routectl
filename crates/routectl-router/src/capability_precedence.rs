@@ -43,7 +43,7 @@ use routectl_core::wire_check::EgressKind;
 use crate::config::{CapabilityConfig, Config, ProviderEntry};
 use crate::learned_capability::{BetaLaneReading, LearnedRegistryEntry, negative_is_advisory};
 use crate::override_registry::OverrideVerdict;
-use crate::router::{FieldAnswer, RequestEdit};
+use crate::router::{RefusalAnswer, RequestEdit};
 
 mod display;
 
@@ -131,18 +131,30 @@ impl RefusalEffect {
     }
 
     /// The effect of the decided axes, confirmed by the router's `answer`.
-    const fn confirmed(wire: Wire, routing: Routing, answer: Option<FieldAnswer>) -> Option<Self> {
-        match (routing, wire, answer) {
-            (Routing::Keep, Wire::Adjust, Some(FieldAnswer::Adjust(Some(edit)))) => {
-                Some(Self::Edited(edit))
+    const fn confirmed(
+        wire: Wire,
+        routing: Routing,
+        answer: Option<RefusalAnswer>,
+    ) -> Option<Self> {
+        match (routing, wire) {
+            (Routing::Keep, Wire::Adjust) => match answer {
+                Some(RefusalAnswer::Adjust(Some(edit))) => Some(Self::Edited(edit)),
+                _ => None,
+            },
+            (Routing::Keep, Wire::Strip | Wire::Withhold) => match answer {
+                Some(RefusalAnswer::ConfirmsResolved) => Some(Self::Edited(RequestEdit::Removed)),
+                _ => None,
+            },
+            (Routing::Tail, Wire::Send | Wire::Withhold | Wire::Strip | Wire::Adjust) => {
+                match answer {
+                    Some(RefusalAnswer::MoveTarget | RefusalAnswer::ConfirmsResolved) => {
+                        Some(Self::MayMove)
+                    }
+                    _ => None,
+                }
             }
-            (Routing::Keep, Wire::Strip | Wire::Withhold, Some(FieldAnswer::AsResolved)) => {
-                Some(Self::Edited(RequestEdit::Removed))
-            }
-            (Routing::Tail, _, Some(FieldAnswer::MoveTarget | FieldAnswer::AsResolved)) => {
-                Some(Self::MayMove)
-            }
-            _ => None,
+            (Routing::Keep, Wire::Send)
+            | (Routing::Drop, Wire::Send | Wire::Withhold | Wire::Strip | Wire::Adjust) => None,
         }
     }
 }
@@ -610,7 +622,7 @@ pub const fn resolve_operator(
         pinned,
         override_verdict,
         learned: None,
-        field_answer: None,
+        refusal_answer: None,
         seed: None,
         ctx,
     };
@@ -630,7 +642,7 @@ pub const fn resolve_open(
         pinned: cell.pinned,
         override_verdict: None,
         learned,
-        field_answer: None,
+        refusal_answer: None,
         seed,
         ctx: cell.ctx,
     };
@@ -666,7 +678,7 @@ const fn opinion(layer: Layer, inputs: DisplayInputs) -> Option<Resolution> {
         Layer::Pin => pin_opinion(inputs.pinned, inputs.ctx),
         Layer::Representability => representability_opinion(inputs.pinned, inputs.ctx),
         Layer::Override => override_opinion(inputs.pinned, inputs.override_verdict, inputs.ctx),
-        Layer::Learned => learned_opinion(inputs.learned, inputs.field_answer, cell),
+        Layer::Learned => learned_opinion(inputs.learned, inputs.refusal_answer, cell),
         Layer::Seed => seed_opinion(inputs.seed, cell),
     }
 }
@@ -736,7 +748,7 @@ const fn override_opinion(
 
 const fn learned_opinion(
     learned: Option<LearnedInput>,
-    field_answer: Option<FieldAnswer>,
+    refusal_answer: Option<RefusalAnswer>,
     cell: OpenCell,
 ) -> Option<Resolution> {
     let Some(input) = learned else {
@@ -754,17 +766,17 @@ const fn learned_opinion(
             phase: FailurePhase::F1,
             ..
         } if cell.ctx.droppable && !cell.pinned => (Wire::Strip, Routing::Keep, false),
-        LearnedInput::Acting { .. } => match field_answer {
-            Some(FieldAnswer::Adjust(_)) => (Wire::Adjust, Routing::Keep, false),
-            Some(FieldAnswer::SendAsAsked) => (Wire::Send, Routing::Keep, false),
-            Some(FieldAnswer::MoveTarget | FieldAnswer::AsResolved) | None => {
+        LearnedInput::Acting { .. } => match refusal_answer {
+            Some(RefusalAnswer::Adjust(_)) => (Wire::Adjust, Routing::Keep, false),
+            Some(RefusalAnswer::SendAsAsked) => (Wire::Send, Routing::Keep, false),
+            Some(RefusalAnswer::MoveTarget | RefusalAnswer::ConfirmsResolved) | None => {
                 (Wire::Send, Routing::Tail, false)
             }
         },
     };
     let mut decided = Resolution::new(wire, routing, Layer::Learned, Some(supported), cell.pinned);
     decided.learned = Some(input);
-    decided.refusal_effect = RefusalEffect::confirmed(wire, routing, field_answer);
+    decided.refusal_effect = RefusalEffect::confirmed(wire, routing, refusal_answer);
     Some(decided)
 }
 

@@ -577,7 +577,7 @@ mod field_actions {
     /// that the repaired refusals move their target, while a doctor without a
     /// daemon still says what a start would do. With learning off none acts.
     ///
-    /// Mutation checks: pass `LearnedFieldAnswers::default()` in
+    /// Mutation checks: pass `LearnedRefusalAnswers::default()` in
     /// `StatusRouterView::routed_lanes`, `learned_capabilities` or
     /// `served_doctor_inputs` -> red at that surface; the same in
     /// `replay_matrix_slice` -> red at the offline doctor.

@@ -3,12 +3,12 @@
 //!
 //! A `field:` refusal is answered from the gates pre-flight clears, below. Any
 //! other key's action is the precedence resolution's; what is answered here is
-//! whether dispatch carries that action out on this lane
-//! ([`resolution_holds`]).
+//! whether the lane sends what was refused, so that dispatch does there what
+//! the action names ([`resolution_holds`]).
 //!
 //! [`blocked_reason`] is the lane-level reading of the gates pre-flight clears
-//! before it repairs a request. The fidelity status row and [`FieldAnswer`] both
-//! ask it, and it is built from the pieces the planner itself calls: the
+//! before it repairs a request. The fidelity status row and [`RefusalAnswer`]
+//! both ask it, and it is built from the pieces the planner itself calls: the
 //! attributability decision, the lane's row view, the confirmations that back an
 //! incarnation, the class gate and the stored edit.
 //!
@@ -20,12 +20,19 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use routectl_core::capability::MODEL_ACCESS;
+use routectl_core::capability::{COMPUTER_USE, MODEL_ACCESS, STRUCTURED_OUTPUT};
+use routectl_core::wire_check::{EgressKind, forwards_unknowns};
+use routectl_core::{ChatRequest, CustomTool, RequestProvenance, ToolDef};
+use routectl_providers::anthropic_api::is_hosted_search_type;
+use serde_json::json;
 
-use crate::beta_capability::beta_flag_of;
+use crate::beta_capability::{beta_flag_of, refuses_beta_bag_key};
+use crate::capability_strip::ADVISOR;
 use crate::config::Config;
 use crate::factory::egress_ships_withheld_flag;
-use crate::feature_keys::request_can_yield;
+use crate::feature_keys::{
+    FORCED_TOOL_CHOICE, FREEFORM_TOOL, SearchDelivery, TOOL_CHANGES, request_can_yield,
+};
 use crate::field_capability::capability_key_is_field_verdict;
 use crate::field_verdict::FieldVerdictKey;
 use crate::field_verdict_value::VerdictValue;
@@ -33,6 +40,7 @@ use crate::learned_capability::LearnedRegistryEntry;
 use crate::state_key::StateKey;
 
 use super::Router;
+use super::feature_filter::LaneWire;
 use super::fidelity_status::PreflightBlockedReason;
 use super::field_preflight::{PreflightEdit, stored_edit};
 use super::field_repair::{
@@ -64,7 +72,7 @@ impl RequestEdit {
 /// What an acting learned refusal normally does to a later request that carries
 /// what was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FieldAnswer {
+pub enum RefusalAnswer {
     /// The field is removed or changed and the target keeps its place.
     /// `None` when that happens only after the target has refused the request.
     Adjust(Option<RequestEdit>),
@@ -72,16 +80,16 @@ pub enum FieldAnswer {
     MoveTarget,
     /// Neither: the target keeps its place and gets the field as asked.
     SendAsAsked,
-    /// Not a field refusal: dispatch does what the precedence resolution
-    /// decides for the capability.
-    AsResolved,
+    /// Not a field refusal: dispatch does on this lane what the precedence
+    /// resolution decides for the capability.
+    ConfirmsResolved,
 }
 
-/// The [`FieldAnswer`] of each resident refusal, by lane and capability key.
+/// The [`RefusalAnswer`] of each resident refusal, by lane and capability key.
 #[derive(Debug, Clone, Default)]
-pub struct LearnedFieldAnswers(BTreeMap<(String, String), FieldAnswer>);
+pub struct LearnedRefusalAnswers(BTreeMap<(String, String), RefusalAnswer>);
 
-impl LearnedFieldAnswers {
+impl LearnedRefusalAnswers {
     /// The answers a router started on a ledger holding `entries` would give:
     /// a start seeds every replayed refusal as confirmed as often as it was
     /// observed, suspends none, and begins with a healthy writer.
@@ -107,7 +115,7 @@ impl LearnedFieldAnswers {
     /// resident entry, and for one whose resolved action dispatch does not
     /// carry out there.
     #[must_use]
-    pub fn get(&self, lane: &str, capability_key: &str) -> Option<FieldAnswer> {
+    pub fn get(&self, lane: &str, capability_key: &str) -> Option<RefusalAnswer> {
         self.0
             .get(&(lane.to_string(), capability_key.to_string()))
             .copied()
@@ -116,7 +124,7 @@ impl LearnedFieldAnswers {
     fn collect(
         config: &Config,
         entries: &[LearnedRegistryEntry],
-        answer_of: impl Fn(&StateKey, &LearnedRegistryEntry) -> FieldAnswer,
+        answer_of: impl Fn(&StateKey, &LearnedRegistryEntry) -> RefusalAnswer,
     ) -> Self {
         Self(
             entries
@@ -126,7 +134,7 @@ impl LearnedFieldAnswers {
                     let answer = if capability_key_is_field_verdict(&entry.feature_key) {
                         answer_of(&lane, entry)
                     } else if resolution_holds(config, &lane, &entry.feature_key) {
-                        FieldAnswer::AsResolved
+                        RefusalAnswer::ConfirmsResolved
                     } else {
                         return None;
                     };
@@ -146,18 +154,18 @@ impl Router {
     /// differ per nickname, and the precedence resolution applies it above the
     /// learned tier.
     #[must_use]
-    pub fn learned_field_answers(
+    pub fn learned_refusal_answers(
         &self,
         entries: &[LearnedRegistryEntry],
         now: Instant,
-    ) -> LearnedFieldAnswers {
+    ) -> LearnedRefusalAnswers {
         let acting = self
             .learned_capabilities
             .field_acting_incarnations(now, |state_key| {
                 self.provider_kind_for_state_key(state_key)
             });
         let writes_durable = self.capability_writes_durable();
-        LearnedFieldAnswers::collect(&self.config, entries, |lane, entry| {
+        LearnedRefusalAnswers::collect(&self.config, entries, |lane, entry| {
             let key = FieldVerdictKey::from_capability_key(
                 lane.clone(),
                 entry.feature_key.clone(),
@@ -190,23 +198,124 @@ impl Router {
 /// Whether dispatch carries out on `lane` what the precedence resolution decides
 /// for a learned refusal of `capability_key`, a key outside the field namespace.
 ///
-/// - A beta flag: the router withholds it, and the egress does not ship it
-///   anyway. A forwarded credential withholds nothing.
+/// - A beta flag: the lane's wire has a slot for flags, the router withholds
+///   this one, and the egress does not ship it anyway. A forwarded credential
+///   withholds nothing.
 /// - Model access: the chain filter reads it for a stored Codex login only.
 /// - Any other key: the chain filter can read it off a request, which is what
-///   both the reorder and the strip in place start from.
+///   both the reorder and the strip in place start from, and the lane sends the
+///   capability ([`lane_sends`]). A target that is not sent a tool can serve the
+///   request in its place, without it.
 fn resolution_holds(config: &Config, lane: &StateKey, capability_key: &str) -> bool {
     let Some(entry) = config.providers.get(lane.provider_entry()) else {
         return false;
     };
+    let egress = entry.egress_kind();
     if let Some(flag) = beta_flag_of(capability_key) {
-        return entry.forwarded_base_url().is_none()
+        return sends_beta_flags(egress)
+            && entry.forwarded_base_url().is_none()
             && !egress_ships_withheld_flag(config, entry, flag);
     }
     if capability_key == MODEL_ACCESS {
         return own_codex_login(entry).is_some();
     }
-    request_can_yield(capability_key)
+    request_can_yield(capability_key) && lane_sends(egress, lane.upstream(), capability_key)
+}
+
+/// Whether bodies of the Anthropic format, with what routectl does not model in
+/// them, go out on `egress` as the client wrote them.
+fn speaks_anthropic(egress: EgressKind) -> bool {
+    forwards_unknowns(RequestProvenance::AnthropicIngress, egress)
+}
+
+/// Whether `egress` has a slot for client beta flags: the Anthropic format's
+/// own, or the Converse field bag.
+fn sends_beta_flags(egress: EgressKind) -> bool {
+    speaks_anthropic(egress) || egress == EgressKind::BedrockConverse
+}
+
+/// Whether the body `egress` builds for `upstream` carries the capability behind
+/// `key`, a key a request can yield, in at least one form clients send it in.
+/// Dispatch's own rules ([`LaneWire`]) decide each form.
+///
+/// A tool type routectl has no rule for could be any client's, so a lane is
+/// taken to send it only when it sends the form of every client.
+fn lane_sends(egress: EgressKind, upstream: &str, key: &str) -> bool {
+    let wire = LaneWire {
+        egress: Some(egress),
+        upstream,
+    };
+    let carries = |req: &ChatRequest| {
+        req.tools
+            .iter()
+            .flatten()
+            .any(|td| wire.carries_tool(req, td))
+    };
+    match key {
+        TOOL_CHANGES => speaks_anthropic(egress),
+        // Converse has a slot for an output format only in the field bag that
+        // carries the beta flags.
+        STRUCTURED_OUTPUT => !refuses_beta_bag_key(Some(egress), upstream),
+        FORCED_TOOL_CHOICE => !wire.withholds_freeform(&forced_call(), key),
+        FREEFORM_TOOL => !wire.withholds_freeform(&responses_tool(key), key),
+        ADVISOR => carries(&anthropic_tool(key)),
+        COMPUTER_USE => {
+            carries(&anthropic_tool(COMPUTER_TOOL)) || carries(&responses_tool(COMPUTER_TOOL))
+        }
+        _ if is_hosted_search_type(key) => [anthropic_tool(key), responses_tool(key)]
+            .iter()
+            .any(|req| wire.search_delivery(req, key) == Some(SearchDelivery::Sent)),
+        _ => carries(&anthropic_tool(key)) && carries(&responses_tool(key)),
+    }
+}
+
+/// The tool type both clients of [`COMPUTER_USE`] declare, dated or not.
+const COMPUTER_TOOL: &str = "computer";
+
+fn client_request(provenance: RequestProvenance, tool: ToolDef) -> ChatRequest {
+    let mut req = ChatRequest {
+        tools: Some(vec![tool]),
+        ..Default::default()
+    };
+    req.routectl_internal.provenance = provenance;
+    req
+}
+
+/// An Anthropic client's request with its built-in tool `kind`: a dated type
+/// beside a name.
+fn anthropic_tool(kind: &str) -> ChatRequest {
+    let tool = json!({"type": format!("{kind}_20250101"), "name": kind});
+    client_request(RequestProvenance::AnthropicIngress, ToolDef::Other(tool))
+}
+
+/// A Responses client's request with a tool of type `kind`. Only its freeform
+/// tools have a name.
+fn responses_tool(kind: &str) -> ChatRequest {
+    let tool = if kind == FREEFORM_TOOL {
+        json!({"type": kind, "name": "tool"})
+    } else {
+        json!({"type": kind})
+    };
+    client_request(RequestProvenance::ResponsesIngress, ToolDef::Other(tool))
+}
+
+/// A request that must call its one function tool.
+fn forced_call() -> ChatRequest {
+    let tool = ToolDef::Custom(CustomTool {
+        name: "tool".into(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        cache_control: None,
+        defer_loading: None,
+        strict: None,
+        type_tag: None,
+        extras: serde_json::Map::new(),
+        chat_function: None,
+    });
+    ChatRequest {
+        tool_choice: Some(json!("required")),
+        ..client_request(RequestProvenance::OpenaiIngress, tool)
+    }
 }
 
 #[cfg(test)]
@@ -219,7 +328,7 @@ impl Router {
         lane: &str,
         nickname: &str,
         capability_key: &str,
-        answers: &LearnedFieldAnswers,
+        answers: &LearnedRefusalAnswers,
     ) -> crate::capability_precedence::Resolution {
         use crate::capability_precedence::{
             CellContext, DisplayInputs, LearnedInput, operator_pins_capability, resolve_display,
@@ -244,7 +353,7 @@ impl Router {
                 self.provider_kind_for_state_key(lane),
             ),
             learned: LearnedInput::from_entry(&entry, Instant::now()),
-            field_answer: answers.get(lane, capability_key),
+            refusal_answer: answers.get(lane, capability_key),
             seed: None,
             ctx: CellContext::for_lane(
                 &self.config,
@@ -263,7 +372,7 @@ impl Router {
         capability_key: &str,
     ) -> (&'static str, Option<&'static str>) {
         let entries = self.learned_capability_snapshot();
-        let answers = self.learned_field_answers(&entries, Instant::now());
+        let answers = self.learned_refusal_answers(&entries, Instant::now());
         let shown = self.displayed_refusal_for_tests(lane, "", capability_key, &answers);
         (
             shown.as_str(),
@@ -404,7 +513,7 @@ fn lane_view_carries(gates: &FieldGates<'_>, lane: &AttributableLane<'_>) -> boo
 /// a key outside it never orders a chain: its field is repaired before sending
 /// or after a refusal, wherever this build repairs the lane at all. The row or
 /// the carried member it names is only ever dropped.
-fn answer(gates: &FieldGates<'_>, value: Option<VerdictValue>) -> FieldAnswer {
+fn answer(gates: &FieldGates<'_>, value: Option<VerdictValue>) -> RefusalAnswer {
     let Some(row) = gates.table.names_row(gates.capability_key) else {
         let is_repaired = repairable_field_lane(
             gates.config,
@@ -413,19 +522,19 @@ fn answer(gates: &FieldGates<'_>, value: Option<VerdictValue>) -> FieldAnswer {
         )
         .is_some_and(|lane| lane_view_carries(gates, &lane));
         return if is_repaired {
-            FieldAnswer::Adjust(
+            RefusalAnswer::Adjust(
                 blocked_reason(gates)
                     .is_none()
                     .then_some(RequestEdit::Removed),
             )
         } else {
-            FieldAnswer::SendAsAsked
+            RefusalAnswer::SendAsAsked
         };
     };
     match stored_edit(row, value) {
         Ok(edit) if blocked_reason(gates).is_none() => {
-            FieldAnswer::Adjust(Some(RequestEdit::of(edit)))
+            RefusalAnswer::Adjust(Some(RequestEdit::of(edit)))
         }
-        _ => FieldAnswer::MoveTarget,
+        _ => RefusalAnswer::MoveTarget,
     }
 }

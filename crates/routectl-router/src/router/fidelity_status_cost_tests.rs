@@ -91,7 +91,7 @@ fn a_status_read_takes_a_constant_number_of_entries_locks() {
 /// per-key read, which takes one.
 ///
 /// Mutation check: read each entry's incarnation through
-/// `field_acting_facts_in_generation` in `Router::learned_field_answers` -> red.
+/// `field_acting_facts_in_generation` in `Router::learned_refusal_answers` -> red.
 #[test]
 fn answering_for_every_refusal_takes_no_exclusive_entries_lock() {
     let acquisitions = |verdicts: usize| -> (usize, usize) {
@@ -119,7 +119,7 @@ fn answering_for_every_refusal_takes_no_exclusive_entries_lock() {
                 }
             }));
 
-        let answers = router.learned_field_answers(&entries, Instant::now());
+        let answers = router.learned_refusal_answers(&entries, Instant::now());
 
         assert!(
             entries

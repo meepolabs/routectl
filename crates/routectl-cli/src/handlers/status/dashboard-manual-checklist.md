@@ -449,19 +449,22 @@ banner, no retry signal -- silently mislabeled data.
 - A learned row reads how strong its evidence is, in sentence case. Seed
   one negative seen once on an inferred signal: it reads `Suspected (1
   observation)`. Seed a live F3 negative seen twice: it reads `Possibly
-  ignored`. Each is followed by its own row with an empty name cell and
-  `Does not affect routing` in the value column (visible text, not only a
+  ignored`. Each has the note `Does not affect routing` directly under its
+  words (visible text, not only a
   tooltip), and neither is marked as a capability the lane cannot use. An
-  explicit or probe-confirmed refusal reads `Refused`, marked, with one note
-  row saying what happens to a request (its own item below); a confirmed
+  explicit or probe-confirmed refusal reads `Refused`, marked; where the
+  panel serves a known `refusal_effect`, one note says what happens to a
+  request (its own item below), and otherwise it has none. A confirmed
   positive reads `Verified`. An override on a capability
   that also has a learned suspicion reads `Supported by config` or
-  `Unsupported by config` with no note row. Check at 720 and 1440 px that
-  each word and note sits on its own row and nothing scrolls sideways.
+  `Unsupported by config` with no note. Check at 720, 1024 and 1440 px, and
+  at 1440 px with 200% text, that each note sits directly under its own words,
+  clearly nearer to them than to the next row, also beside a name that wraps
+  (a long beta flag), and that nothing scrolls sideways.
 - An output limit with routing authority reads as the limit. Seed an
   explicit `ceiling:8192` on one lane: its row is named `Output limit` and
   reads `8,192 tokens` (grouped digits, tabular figures), not `Refused`, and
-  is not marked; while its action is `adjust` (tooltip), one note row under
+  is not marked; while its action is `adjust` (tooltip), one note under
   it reads `Higher limits are normally lowered to 8,192`. Force one capability
   write to fail (or serve the lane from a loopback address): the tooltip names
   `route_away` and the note reads `May use fallback above 8,192`.
@@ -481,11 +484,14 @@ banner, no retry signal -- silently mislabeled data.
   dark, and at 1440 px with 200% text: each fact on its own row and nothing
   scrolls sideways.
 - A learned `Refused` row says what happens to a request, as visible text in
-  the note row under it. Seed on a chat lane a temperature refusal and an
-  advisor refusal: each reads `Normally removed before sending`. Seed
+  the note under it. Seed a temperature refusal on a chat lane and an
+  advisor refusal on an Anthropic lane: each reads `Normally removed before
+  sending`. Seed
   `field:output_config.effort.xhigh` with `shape:high` on an Anthropic lane:
-  `Normally changed before sending`. Seed a web search refusal: `May use
-  fallback when requested`. Seed a beta flag on an API-key Anthropic lane:
+  `Normally changed before sending`. Seed a web search refusal on the
+  Anthropic lane: `May use fallback when requested`. Seed web search, advisor
+  and a beta flag on the chat lane, whose requests never carry them: each
+  reads `Refused` with no note. Seed a beta flag on an API-key Anthropic lane:
   `Normally removed before sending`; the same flag on an entry with
   `credential = "forwarded"`, and `reasoning_replay:codex` on any lane, read
   `Refused` with no note. Let the temperature refusal lapse: its note goes
@@ -501,7 +507,7 @@ banner, no retry signal -- silently mislabeled data.
   requests can still be repaired after rejection, within the per-request
   limit.` On Models each learned row keeps its value (`Suspected (1
   observation)`, `Possibly ignored`, `Refused`, `Verified`, `8,192 tokens`,
-  `Unusable limit`) and has exactly one note row under it, `Stored, not in
+  `Unusable limit`) and has exactly one note under it, `Stored, not in
   use`; no `Does not affect routing`, `May use fallback`, `Normally removed`,
   `Normally changed` or `Higher limits` text shows anywhere on the pane. The one exception is a learned row on a flag the
   shipped seed withholds, below. The overridden row, a Bedrock lane's

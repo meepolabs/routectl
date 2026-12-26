@@ -6942,7 +6942,11 @@ database read and no doctor gather.
     learned refusal acts (learning off, a suspicion, a refusal due for a
     re-test), when the request goes out as asked or is repaired only after a
     rejection, when the nicknames on the lane differ, and when requests on
-    the lane do not get what `action` names. Examples of the last: a beta flag
+    the lane do not get what `action` names. Examples of the last: a
+    capability the lane is never sent, such as web search, an advisor tool or a
+    beta flag on an `openai-chat` entry (the lane normally
+    keeps its place and serves the request without it); a tool type routectl has no rule for, on an entry that
+    is not sent every client's form of it; a beta flag
     on an entry that uses the client's own credential, a beta flag the entry
     adds back, and replayed reasoning, which is left out although its `action`
     reads `route_away`. On the dashboard's Models tab the note under a

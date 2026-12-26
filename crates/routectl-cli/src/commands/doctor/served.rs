@@ -17,7 +17,8 @@ use routectl_auth::oauth::known_provider_ids;
 use routectl_core::{EligibilityReason, UpstreamReason};
 use routectl_router::runtime_state::UnusableCause;
 use routectl_router::{
-    Config, Finding, LearnedFieldAnswers, LearnedRegistryEntry, MatrixWarm, SeedClearMarker, Status,
+    Config, Finding, LearnedRefusalAnswers, LearnedRegistryEntry, MatrixWarm, SeedClearMarker,
+    Status,
 };
 
 use routectl_router::prices::PriceBook;
@@ -254,7 +255,7 @@ pub struct ResidentLearned {
     /// Every resident entry under the kind the served config gives its lane.
     pub entries: Vec<LearnedRegistryEntry>,
     /// What the daemon's router does about each resident field refusal.
-    pub field_answers: LearnedFieldAnswers,
+    pub refusal_answers: LearnedRefusalAnswers,
     /// Every resident seed-clear marker.
     pub seed_clears: Vec<SeedClearMarker>,
     /// The `Instant` anchor, taken after the entries were read.
@@ -442,7 +443,7 @@ pub(super) fn resident_matrix(
 ) -> CapabilityMatrixSource {
     let ResidentLearned {
         entries,
-        field_answers,
+        refusal_answers,
         seed_clears,
         now,
         now_ms,
@@ -450,7 +451,7 @@ pub(super) fn resident_matrix(
     if !entries.is_empty() {
         return CapabilityMatrixSource::Available {
             entries,
-            field_answers,
+            refusal_answers,
             now,
             now_ms,
             replay: None,

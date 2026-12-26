@@ -58,7 +58,7 @@ const fn inputs(ctx: CellContext) -> DisplayInputs {
         pinned: false,
         override_verdict: None,
         learned: None,
-        field_answer: None,
+        refusal_answer: None,
         seed: None,
         ctx,
     }

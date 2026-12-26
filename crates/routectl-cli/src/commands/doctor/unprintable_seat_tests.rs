@@ -82,7 +82,7 @@ fn served(config_path: &Path) -> GatherSources {
         Arc::new(config),
         ResidentLearned {
             entries: Vec::new(),
-            field_answers: routectl_router::LearnedFieldAnswers::default(),
+            refusal_answers: routectl_router::LearnedRefusalAnswers::default(),
             seed_clears: Vec::new(),
             now: Instant::now(),
             now_ms: 1_000,

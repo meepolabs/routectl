@@ -108,7 +108,7 @@ pub use fidelity_status::{
     observe_field_verdict_for_tests, plant_acting_field_verdict_for_tests,
     seed_distinct_fidelity_counters_for_tests,
 };
-pub use field_answer::{FieldAnswer, LearnedFieldAnswers, RequestEdit};
+pub use field_answer::{LearnedRefusalAnswers, RefusalAnswer, RequestEdit};
 pub(crate) use field_repair::FieldRepairTable;
 pub use field_repair::learned_ceiling_is_usable;
 pub(crate) use field_repair::negative_recovers_only_by_recheck;
