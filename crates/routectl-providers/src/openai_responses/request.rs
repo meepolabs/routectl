@@ -32,9 +32,9 @@ use super::tools::{body_tool_choice, translate_tools};
 use super::types::{ResponseInput, ResponseInputItem, ResponsesContentItem, ResponsesRequest};
 use super::{AuthKind, OpenAiResponsesConfig, extras};
 use crate::conversation_identity::Row;
-use crate::hosted_search::{ConvertedSearch, convert_request};
+use crate::hosted_search::{ConvertedSearch, convert_chat_option, convert_request};
 use crate::managed_keys::{
-    ForeignDialectExtraTally, declare_foreign_keys, withhold_carried_members,
+    ForeignDialectExtraTally, claim_search_option, declare_foreign_keys, withhold_carried_members,
 };
 use crate::parallel_tools;
 use crate::translation_drop_metrics::{
@@ -108,9 +108,14 @@ pub fn translate_with_row(
             return Err(e);
         }
     };
-    let search = super::converts_search(req.routectl_internal.provenance, cfg.auth_kind)
-        .then(|| convert_request(req))
-        .flatten();
+    let shows_searches = super::converts_search(req.routectl_internal.provenance, cfg.auth_kind);
+    let search = if shows_searches {
+        convert_request(req)
+    } else if cfg.auth_kind == AuthKind::BedrockMantle {
+        None
+    } else {
+        convert_chat_option(req)
+    };
     let tooled = search.as_ref().map_or(req, |search| &search.request);
     let tools = translate_tools(tooled, cfg.auth_kind, tap, &mut member_withheld);
     let tool_choice = search
@@ -188,7 +193,9 @@ pub fn translate_with_row(
     // the encrypted-reasoning default.
     extras::finalize_reasoning_include(&mut request, req, tap);
     if let Some(search) = &search {
-        extras::include_search_sources(&mut request, req);
+        if shows_searches {
+            extras::include_search_sources(&mut request, req);
+        }
         apply_search_limit(&mut request, search, cfg.auth_kind, tap);
     }
 
@@ -741,7 +748,8 @@ const fn sampling_params(req: &ChatRequest) -> [(&'static str, bool); 2] {
 /// TRANSLATION-DROP: lane=openai-responses class=foreign_dialect_extra test=a_foreign_client_carried_member_is_absent_declared_and_counted_once_on_every_responses_surface
 fn withhold_foreign_extras(id: &str, auth_kind: AuthKind, req: &ChatRequest) {
     let mut withheld = ForeignDialectExtraTally::default();
-    let top_level = extras::foreign_top_level_keys(req, auth_kind);
+    let mut top_level = extras::foreign_top_level_keys(req, auth_kind);
+    claim_search_option(req, &mut top_level);
     withheld.record(&top_level);
     declare_foreign_keys(crate::wire_declare::tap(req), &top_level);
     withhold_carried_members(req, auth_kind.egress_kind(), &mut withheld);

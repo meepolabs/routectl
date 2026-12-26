@@ -43,7 +43,7 @@ use routectl_core::capability::{
 };
 use routectl_core::tool_def::{
     choice_forbids_calls, declared_outside_tools, demands_some_call, freeform_tool_name,
-    is_chat_freeform_tool, is_hosted_search_tool, responses_namespace_members,
+    is_chat_freeform_tool, is_hosted_search_tool, offered_chat_search, responses_namespace_members,
 };
 use routectl_core::{ChatRequest, ContentPart, Message, MessageContent, Role, ToolDef};
 use routectl_providers::anthropic_api::is_hosted_search_type;
@@ -332,8 +332,8 @@ pub enum SearchNeed {
     /// Every tool the client declared is a hosted web search and calls are
     /// allowed: the request exists to search, though nothing demands it.
     Only,
-    /// The client offers search beside other tools, or forbids calls: the turn
-    /// runs without it.
+    /// The client offers search beside other tools, or forbids calls, or asks
+    /// for it by a Chat request's option: the turn runs without it.
     Optional,
 }
 
@@ -343,6 +343,9 @@ pub fn search_need(req: &ChatRequest, carries: impl Fn(&ToolDef) -> bool) -> Opt
     let tools = req.tools.as_deref().unwrap_or(&[]);
     if !tools.iter().any(is_hosted_search) {
         return None;
+    }
+    if offered_chat_search(req).is_some() {
+        return Some(SearchNeed::Optional);
     }
     let reaches_another = |is_allowed: &dyn Fn(&ToolDef) -> bool| {
         tools

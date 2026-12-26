@@ -1,0 +1,619 @@
+---
+source: crates/routectl-cli/src/handlers/chat_bytes_tests.rs
+expression: bytes
+---
+{
+  "Chat target, a list, a choice of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":[]}"
+    ]
+  },
+  "Chat target, a list, a freeform tool": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"custom\":{\"name\":\"sh\"},\"type\":\"custom\"}],\"web_search_options\":[]}"
+    ]
+  },
+  "Chat target, a list, a function": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":[]}"
+    ]
+  },
+  "Chat target, a list, a required call": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":[]}"
+    ]
+  },
+  "Chat target, a list, a search tool of its own": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":[]}"
+    ]
+  },
+  "Chat target, a list, alone": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":[]}"
+    ]
+  },
+  "Chat target, a list, auto of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"auto\",\"web_search_options\":[]}"
+    ]
+  },
+  "Chat target, a list, empty tools": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":[]}"
+    ]
+  },
+  "Chat target, a list, one call at a time": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":[]}"
+    ]
+  },
+  "Chat target, a list, one call at a time of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"web_search_options\":[]}"
+    ]
+  },
+  "Chat target, a string, a choice of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":\"high\"}"
+    ]
+  },
+  "Chat target, a string, a freeform tool": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"custom\":{\"name\":\"sh\"},\"type\":\"custom\"}],\"web_search_options\":\"high\"}"
+    ]
+  },
+  "Chat target, a string, a function": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":\"high\"}"
+    ]
+  },
+  "Chat target, a string, a required call": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":\"high\"}"
+    ]
+  },
+  "Chat target, a string, a search tool of its own": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":\"high\"}"
+    ]
+  },
+  "Chat target, a string, alone": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":\"high\"}"
+    ]
+  },
+  "Chat target, a string, auto of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"auto\",\"web_search_options\":\"high\"}"
+    ]
+  },
+  "Chat target, a string, empty tools": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":\"high\"}"
+    ]
+  },
+  "Chat target, a string, one call at a time": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":\"high\"}"
+    ]
+  },
+  "Chat target, a string, one call at a time of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"web_search_options\":\"high\"}"
+    ]
+  },
+  "Chat target, an unknown member, a choice of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":{\"depth\":3}}"
+    ]
+  },
+  "Chat target, an unknown member, a freeform tool": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"custom\":{\"name\":\"sh\"},\"type\":\"custom\"}],\"web_search_options\":{\"depth\":3}}"
+    ]
+  },
+  "Chat target, an unknown member, a function": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{\"depth\":3}}"
+    ]
+  },
+  "Chat target, an unknown member, a required call": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{\"depth\":3}}"
+    ]
+  },
+  "Chat target, an unknown member, a search tool of its own": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{\"depth\":3}}"
+    ]
+  },
+  "Chat target, an unknown member, alone": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":{\"depth\":3}}"
+    ]
+  },
+  "Chat target, an unknown member, auto of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"auto\",\"web_search_options\":{\"depth\":3}}"
+    ]
+  },
+  "Chat target, an unknown member, empty tools": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":{\"depth\":3}}"
+    ]
+  },
+  "Chat target, an unknown member, one call at a time": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{\"depth\":3}}"
+    ]
+  },
+  "Chat target, an unknown member, one call at a time of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"web_search_options\":{\"depth\":3}}"
+    ]
+  },
+  "Chat target, empty, a choice of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":{}}"
+    ]
+  },
+  "Chat target, empty, a freeform tool": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"custom\":{\"name\":\"sh\"},\"type\":\"custom\"}],\"web_search_options\":{}}"
+    ]
+  },
+  "Chat target, empty, a function": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{}}"
+    ]
+  },
+  "Chat target, empty, a required call": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{}}"
+    ]
+  },
+  "Chat target, empty, a search tool of its own": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{}}"
+    ]
+  },
+  "Chat target, empty, alone": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":{}}"
+    ]
+  },
+  "Chat target, empty, auto of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"auto\",\"web_search_options\":{}}"
+    ]
+  },
+  "Chat target, empty, empty tools": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":{}}"
+    ]
+  },
+  "Chat target, empty, one call at a time": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{}}"
+    ]
+  },
+  "Chat target, empty, one call at a time of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"web_search_options\":{}}"
+    ]
+  },
+  "Chat target, full, a choice of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":{\"search_context_size\":\"low\",\"user_location\":{\"approximate\":{\"city\":\"Zürich\",\"country\":\"CH\",\"region\":null},\"type\":\"approximate\"}}}"
+    ]
+  },
+  "Chat target, full, a freeform tool": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"custom\":{\"name\":\"sh\"},\"type\":\"custom\"}],\"web_search_options\":{\"search_context_size\":\"low\",\"user_location\":{\"approximate\":{\"city\":\"Zürich\",\"country\":\"CH\",\"region\":null},\"type\":\"approximate\"}}}"
+    ]
+  },
+  "Chat target, full, a function": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{\"search_context_size\":\"low\",\"user_location\":{\"approximate\":{\"city\":\"Zürich\",\"country\":\"CH\",\"region\":null},\"type\":\"approximate\"}}}"
+    ]
+  },
+  "Chat target, full, a required call": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{\"search_context_size\":\"low\",\"user_location\":{\"approximate\":{\"city\":\"Zürich\",\"country\":\"CH\",\"region\":null},\"type\":\"approximate\"}}}"
+    ]
+  },
+  "Chat target, full, a search tool of its own": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{\"search_context_size\":\"low\",\"user_location\":{\"approximate\":{\"city\":\"Zürich\",\"country\":\"CH\",\"region\":null},\"type\":\"approximate\"}}}"
+    ]
+  },
+  "Chat target, full, alone": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":{\"search_context_size\":\"low\",\"user_location\":{\"approximate\":{\"city\":\"Zürich\",\"country\":\"CH\",\"region\":null},\"type\":\"approximate\"}}}"
+    ]
+  },
+  "Chat target, full, auto of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"auto\",\"web_search_options\":{\"search_context_size\":\"low\",\"user_location\":{\"approximate\":{\"city\":\"Zürich\",\"country\":\"CH\",\"region\":null},\"type\":\"approximate\"}}}"
+    ]
+  },
+  "Chat target, full, empty tools": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":{\"search_context_size\":\"low\",\"user_location\":{\"approximate\":{\"city\":\"Zürich\",\"country\":\"CH\",\"region\":null},\"type\":\"approximate\"}}}"
+    ]
+  },
+  "Chat target, full, one call at a time": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":{\"search_context_size\":\"low\",\"user_location\":{\"approximate\":{\"city\":\"Zürich\",\"country\":\"CH\",\"region\":null},\"type\":\"approximate\"}}}"
+    ]
+  },
+  "Chat target, full, one call at a time of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"web_search_options\":{\"search_context_size\":\"low\",\"user_location\":{\"approximate\":{\"city\":\"Zürich\",\"country\":\"CH\",\"region\":null},\"type\":\"approximate\"}}}"
+    ]
+  },
+  "Chat target, null, a choice of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":null}"
+    ]
+  },
+  "Chat target, null, a freeform tool": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"custom\":{\"name\":\"sh\"},\"type\":\"custom\"}],\"web_search_options\":null}"
+    ]
+  },
+  "Chat target, null, a function": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":null}"
+    ]
+  },
+  "Chat target, null, a required call": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":null}"
+    ]
+  },
+  "Chat target, null, a search tool of its own": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":null}"
+    ]
+  },
+  "Chat target, null, alone": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":null}"
+    ]
+  },
+  "Chat target, null, auto of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"tool_choice\":\"auto\",\"web_search_options\":null}"
+    ]
+  },
+  "Chat target, null, empty tools": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":false,\"web_search_options\":null}"
+    ]
+  },
+  "Chat target, null, one call at a time": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"name\":\"look\",\"parameters\":{\"type\":\"object\"}},\"type\":\"function\"}],\"web_search_options\":null}"
+    ]
+  },
+  "Chat target, null, one call at a time of nothing": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"ok\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"c1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"parallel_tool_calls\":false,\"stream\":false,\"web_search_options\":null}"
+    ]
+  },
+  "no option, Claude cited, streamed": {
+    "reply": [
+      "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"content\":\"a \"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"content\":\"Open.\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":9,\"prompt_tokens\":3,\"server_tool_use\":{\"web_search_requests\":1},\"total_tokens\":12}}",
+      "",
+      "data: [DONE]",
+      ""
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":true,\"tools\":[{\"input_schema\":{\"type\":\"object\"},\"name\":\"look\"}]}"
+    ]
+  },
+  "no option, Claude cited, whole": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"a Open.\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":9,\"prompt_tokens\":3,\"server_tool_use\":{\"web_search_requests\":1},\"total_tokens\":12}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"tools\":[{\"input_schema\":{\"type\":\"object\"},\"name\":\"look\"}]}"
+    ]
+  },
+  "no option, Claude searched, streamed": {
+    "reply": [
+      "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"reasoning\":\"t1\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"format\":\"anthropic-claude-v1\",\"id\":\"MINTED\",\"index\":0,\"signature\":\"sig1\",\"text\":\"t1\",\"type\":\"reasoning.text\"}]},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"content\":\"So: \"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"reasoning\":\"t2\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"format\":\"anthropic-claude-v1\",\"id\":\"MINTED\",\"index\":1,\"signature\":\"sig2\",\"text\":\"t2\",\"type\":\"reasoning.text\"}]},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"data\":\"blob\",\"format\":\"anthropic-claude-v1\",\"id\":\"MINTED\",\"index\":2,\"type\":\"reasoning.encrypted\"}]},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"content\":\"Open.\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\",\"name\":\"look\"},\"id\":\"toolu_1\",\"index\":0,\"type\":\"function\"}]},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"q\\\":\\\"x\\\"}\"},\"index\":0}]},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\",\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":9,\"prompt_tokens\":3,\"server_tool_use\":{\"web_search_requests\":1},\"total_tokens\":12}}",
+      "",
+      "data: [DONE]",
+      ""
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":true,\"tools\":[{\"input_schema\":{\"type\":\"object\"},\"name\":\"look\"}]}"
+    ]
+  },
+  "no option, Claude searched, whole": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"tool_calls\",\"index\":0,\"message\":{\"content\":[{\"text\":\"So: \",\"type\":\"text\"},{\"id\":\"srvtoolu_1\",\"input\":{\"query\":\"q\"},\"name\":\"web_search\",\"type\":\"server_tool_use\"},{\"content\":[{\"encrypted_content\":\"ENCRYPTED-COPY\",\"page_age\":null,\"title\":\"t\",\"type\":\"web_search_result\",\"url\":\"https://example.com/café\"}],\"tool_use_id\":\"srvtoolu_1\",\"type\":\"web_search_tool_result\"},{\"citations\":[{\"cited_text\":\"c\",\"encrypted_index\":\"aW5kZXg=\",\"title\":\"t\",\"type\":\"web_search_result_location\",\"url\":\"https://example.com/café\"}],\"text\":\"Open.\",\"type\":\"text\"}],\"reasoning_details\":[{\"format\":\"anthropic-claude-v1\",\"id\":\"MINTED\",\"index\":0,\"signature\":\"sig1\",\"text\":\"t1\",\"type\":\"reasoning.text\"},{\"format\":\"anthropic-claude-v1\",\"id\":\"MINTED\",\"index\":1,\"signature\":\"sig2\",\"text\":\"t2\",\"type\":\"reasoning.text\"},{\"data\":\"blob\",\"format\":\"anthropic-claude-v1\",\"id\":\"MINTED\",\"index\":2,\"type\":\"reasoning.encrypted\"}],\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"q\\\":\\\"x\\\"}\",\"name\":\"look\"},\"id\":\"toolu_1\",\"type\":\"function\"}]}}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":9,\"prompt_tokens\":3,\"server_tool_use\":{\"web_search_requests\":1},\"total_tokens\":12}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"tools\":[{\"input_schema\":{\"type\":\"object\"},\"name\":\"look\"}]}"
+    ]
+  },
+  "no option, OpenAI searched, streamed": {
+    "reply": [
+      "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"resp_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"content\":\"Open.\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"resp_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}],\"created\":\"MINTED\",\"id\":\"resp_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":10,\"prompt_tokens\":30,\"server_tool_use\":{\"web_search_requests\":1},\"total_tokens\":40}}",
+      "",
+      "data: [DONE]",
+      ""
+    ],
+    "sent": [
+      "{\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"content\":[{\"text\":\"café hours?\",\"type\":\"input_text\"}],\"role\":\"user\",\"type\":\"message\"}],\"instructions\":\"\",\"max_output_tokens\":64,\"model\":\"upstream\",\"parallel_tool_calls\":true,\"store\":false,\"stream\":true,\"tools\":[{\"name\":\"look\",\"parameters\":{\"type\":\"object\"},\"type\":\"function\"}]}"
+    ]
+  },
+  "no option, OpenAI searched, whole": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Open.\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"resp_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":10,\"prompt_tokens\":30,\"server_tool_use\":{\"web_search_requests\":1},\"total_tokens\":40}}"
+    ],
+    "sent": [
+      "{\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"content\":[{\"text\":\"café hours?\",\"type\":\"input_text\"}],\"role\":\"user\",\"type\":\"message\"}],\"instructions\":\"\",\"max_output_tokens\":64,\"model\":\"upstream\",\"parallel_tool_calls\":true,\"store\":false,\"stream\":true,\"tools\":[{\"name\":\"look\",\"parameters\":{\"type\":\"object\"},\"type\":\"function\"}]}"
+    ]
+  },
+  "no option, a search tool of the client's own, Claude, streamed": {
+    "reply": [
+      "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":9,\"prompt_tokens\":3,\"server_tool_use\":{\"web_search_requests\":1},\"total_tokens\":12}}",
+      "",
+      "data: [DONE]",
+      ""
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"stream\":true,\"tools\":[{\"input_schema\":{\"type\":\"object\"},\"name\":\"look\"}]}"
+    ]
+  },
+  "no option, a search tool of the client's own, Claude, whole": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"a\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"msg_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":9,\"prompt_tokens\":3,\"server_tool_use\":{\"web_search_requests\":1},\"total_tokens\":12}}"
+    ],
+    "sent": [
+      "{\"max_tokens\":64,\"messages\":[{\"content\":\"café hours?\",\"role\":\"user\"}],\"model\":\"upstream\",\"tools\":[{\"input_schema\":{\"type\":\"object\"},\"name\":\"look\"}]}"
+    ]
+  },
+  "no option, a search tool of the client's own, OpenAI, streamed": {
+    "reply": [
+      "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"resp_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{\"content\":\"Open.\"},\"index\":0}],\"created\":\"MINTED\",\"id\":\"resp_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null}",
+      "",
+      "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}],\"created\":\"MINTED\",\"id\":\"resp_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":10,\"prompt_tokens\":30,\"server_tool_use\":{\"web_search_requests\":1},\"total_tokens\":40}}",
+      "",
+      "data: [DONE]",
+      ""
+    ],
+    "sent": [
+      "{\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"content\":[{\"text\":\"café hours?\",\"type\":\"input_text\"}],\"role\":\"user\",\"type\":\"message\"}],\"instructions\":\"\",\"max_output_tokens\":64,\"model\":\"upstream\",\"parallel_tool_calls\":true,\"store\":false,\"stream\":true,\"tools\":[{\"name\":\"look\",\"parameters\":{\"type\":\"object\"},\"type\":\"function\"},{\"type\":\"web_search\"}]}"
+    ]
+  },
+  "no option, a search tool of the client's own, OpenAI, whole": {
+    "reply": [
+      "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Open.\",\"role\":\"assistant\"}}],\"created\":\"MINTED\",\"id\":\"resp_1\",\"model\":\"zero-detection\",\"object\":\"chat.completion\",\"system_fingerprint\":null,\"usage\":{\"completion_tokens\":10,\"prompt_tokens\":30,\"server_tool_use\":{\"web_search_requests\":1},\"total_tokens\":40}}"
+    ],
+    "sent": [
+      "{\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"content\":[{\"text\":\"café hours?\",\"type\":\"input_text\"}],\"role\":\"user\",\"type\":\"message\"}],\"instructions\":\"\",\"max_output_tokens\":64,\"model\":\"upstream\",\"parallel_tool_calls\":true,\"store\":false,\"stream\":true,\"tools\":[{\"name\":\"look\",\"parameters\":{\"type\":\"object\"},\"type\":\"function\"},{\"type\":\"web_search\"}]}"
+    ]
+  }
+}

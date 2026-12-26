@@ -1704,7 +1704,10 @@ pub(crate) fn normalize_for_lane(
     let converted = if mantle_lane {
         None
     } else {
-        crate::hosted_search::convert_for_claude(req)
+        crate::hosted_search::convert_for_claude(req).map(|(mut converted, lost_setting)| {
+            crate::managed_keys::take_search_option(req, &mut converted);
+            (converted, lost_setting)
+        })
     };
     let req = match &converted {
         Some((converted, lost_setting)) => {

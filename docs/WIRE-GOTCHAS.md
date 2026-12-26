@@ -218,8 +218,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `tool type 'web_search' is not supported for this model`. Off Bedrock
   Mantle, the anthropic-api egress converts a Responses client's tool to
   `web_search_20250305` (`crates/routectl-providers/src/hosted_search.rs`).
-  Where it does not (another tool is called `web_search`, the client speaks
-  another format, or the target is on Bedrock), the
+  Where it does not (another tool is called `web_search`, a client of another
+  format sent the tool itself, or the target is on Bedrock), the
   anthropic-api and bedrock-invoke egresses withhold the four Responses
   hosted web search types the Responses API reference lists
   (`web_search`, `web_search_2025_08_26`, `web_search_preview`,
@@ -234,6 +234,18 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   withheld the same way but not counted or reported
   (`RESPONSES_HOSTED_WEB_SEARCH_TYPES` in
   `crates/routectl-core/src/tool_def.rs`).
+
+- **A Chat request asks for a search by an option, not a tool.**
+  `web_search_options` nests its location under `user_location.approximate`;
+  the search tools of the Responses and the Messages formats have the same
+  members flat. The Chat ingress offers a hosted search made from the option
+  beside the client's tools (`offer_search` in
+  `crates/routectl-cli/src/ingress/openai.rs`) and leaves the option where it
+  was, so an openai-compat body is the same as without the conversion. An
+  egress that sends the search reads the settings from the option
+  (`crates/routectl-providers/src/hosted_search.rs`); every other one leaves
+  the tool out and counts it as it does any hosted search. The option counts
+  as `foreign_dialect_extra` only when the request offers no search for it.
 
 - **A search is two blocks at Claude and one item at OpenAI.** Claude sends
   a `server_tool_use` block, whose query streams as `input_json_delta`, and

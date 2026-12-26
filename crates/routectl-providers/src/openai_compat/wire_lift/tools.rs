@@ -12,7 +12,7 @@
 use serde_json::Value;
 
 use routectl_core::tool_def::{
-    FreeformLoss, choice_forbids_calls, choice_names_left_out_freeform,
+    FreeformLoss, chat_search_option, choice_forbids_calls, choice_names_left_out_freeform,
     demands_a_call_without_tools, holds_freeform_tool, is_chat_freeform_tool,
 };
 use routectl_core::wire_check::{EditKind, EditSite};
@@ -100,6 +100,8 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
                 }
                 lifted.push(without_cache_marker(v));
             }
+            // This wire has the option itself, sent as the client wrote it.
+            ToolDef::Other(_) if chat_search_option(tool).is_some() => {}
             ToolDef::Other(v) if holds_freeform_tool(v) => declare_tool_removed(req, index),
             ToolDef::Other(v) => {
                 // Cross-dialect translation lane: an Anthropic builtin

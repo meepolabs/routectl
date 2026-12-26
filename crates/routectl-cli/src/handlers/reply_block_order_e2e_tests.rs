@@ -233,7 +233,8 @@ impl Session {
         self.exchange(target, &body, ResponsesIngress).await
     }
 
-    async fn exchange<A: IngressAdapter + 'static>(
+    /// The bytes `client` gets for `body` sent to `target`.
+    pub(super) async fn exchange<A: IngressAdapter + 'static>(
         &self,
         target: &str,
         body: &Value,

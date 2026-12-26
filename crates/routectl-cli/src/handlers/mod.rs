@@ -22,6 +22,12 @@ pub mod stream_evidence_settle;
 pub mod usage_capture;
 
 #[cfg(test)]
+#[path = "chat_bytes_tests.rs"]
+mod chat_bytes_tests;
+#[cfg(test)]
+#[path = "chat_search_e2e_tests.rs"]
+mod chat_search_e2e_tests;
+#[cfg(test)]
 #[path = "codex_search_e2e_tests.rs"]
 mod codex_search_e2e_tests;
 #[cfg(test)]

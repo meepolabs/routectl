@@ -1097,6 +1097,14 @@ fn chat_cases() -> Vec<Case> {
             chat_provider,
         ),
         case(
+            "chat/search-option",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi,
+                   "web_search_options": {"search_context_size": "low"}}),
+            chat_complete(),
+            chat_provider,
+        ),
+        case(
             "chat/stream",
             Ingress::Chat,
             json!({"model": ALIAS, "stream": true, "messages": hi}),
@@ -2406,6 +2414,19 @@ fn cross_dialect_responses_cases() -> Vec<Case> {
                 Ingress::Chat,
                 json!({"model": ALIAS, "messages": hi}),
                 responses_stream_with_unmodeled_item(),
+                responses_provider,
+            )
+        },
+        Case {
+            egress: Egress::Translation {
+                provider: responses_provider,
+                lane: CHAT_TO_RESPONSES,
+            },
+            ..case(
+                "chat-to-responses/search-option",
+                Ingress::Chat,
+                json!({"model": ALIAS, "messages": hi, "web_search_options": {}}),
+                responses_stream(),
                 responses_provider,
             )
         },

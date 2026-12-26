@@ -1,6 +1,7 @@
 //! Conversion of a provider-run web search between Claude's format and
 //! OpenAI Responses: the tool, the choice that forces it, the item a reply
-//! carries, and the ids of the blocks made here.
+//! carries, and the ids of the blocks made here. A Chat client's search option
+//! becomes the tool of either.
 //!
 //! Pure functions over the canonical request and the upstream's JSON. The
 //! egress that calls them decides which client and target they apply to, and
@@ -10,9 +11,12 @@
 #[cfg(feature = "anthropic-api")]
 use routectl_core::{ChatRequest, ContentPart, MessageContent};
 
+use serde_json::{Map, Value, json};
+
 #[cfg(feature = "openai-responses")]
 pub use responses::{
-    ConvertedReply, ConvertedSearch, convert_request, counts_as_search, has_url_citation,
+    ConvertedReply, ConvertedSearch, convert_chat_option, convert_request, counts_as_search,
+    has_url_citation,
 };
 
 #[cfg(feature = "anthropic-api")]
@@ -23,6 +27,55 @@ pub use claude::{
 /// How the id of every Claude-format search block made here starts. Claude
 /// mints `srvtoolu_` ids too, so only the rest tells the two apart.
 const OWN_ID_PREFIX: &str = "srvtoolu_routectl_";
+
+/// The OpenAI Responses search tool with the settings the Chat option `option`
+/// shares with it, and whether another was left out. The location is nested
+/// there and flat here. A `null` and an empty location set nothing.
+fn responses_tool(option: &Map<String, Value>) -> (Map<String, Value>, bool) {
+    let mut tool = Map::from_iter([("type".to_owned(), json!("web_search"))]);
+    let mut is_lost = false;
+    for (key, value) in option.iter().filter(|(_, value)| !value.is_null()) {
+        match (key.as_str(), value) {
+            ("search_context_size", Value::String(_)) => {
+                tool.insert(key.clone(), value.clone());
+            }
+            ("user_location", Value::Object(nested)) => {
+                let (location, is_cut) = flat_location(nested);
+                is_lost |= is_cut;
+                if !location.is_empty() {
+                    tool.insert(key.clone(), Value::Object(location));
+                }
+            }
+            _ => is_lost = true,
+        }
+    }
+    (tool, is_lost)
+}
+
+/// The place in `nested`, a Chat option's location, with its members beside its
+/// type; empty when it names none.
+fn flat_location(nested: &Map<String, Value>) -> (Map<String, Value>, bool) {
+    const KIND: &str = "approximate";
+    let has_kind = |kind: &Value| kind.is_null() || kind == KIND;
+    let place = nested.get(KIND).filter(|place| !place.is_null());
+    let is_readable = nested.get("type").is_none_or(has_kind) && place.is_none_or(Value::is_object);
+    if !is_readable {
+        return (Map::new(), true);
+    }
+    let known = |key: &str| matches!(key, "city" | "country" | "region" | "timezone");
+    let stated = |(_, value): &(&String, &Value)| !value.is_null();
+    let named = place.and_then(Value::as_object).into_iter().flatten();
+    let (kept, lost): (Vec<_>, Vec<_>) = named
+        .filter(stated)
+        .partition(|(key, value)| known(key) && value.is_string());
+    let is_lost = !lost.is_empty() || nested.keys().any(|key| key != "type" && key != KIND);
+    if kept.is_empty() {
+        return (Map::new(), is_lost);
+    }
+    let members = kept.into_iter().map(|(key, v)| (key.clone(), v.clone()));
+    let kind = ("type".to_owned(), json!(KIND));
+    (members.chain([kind]).collect(), is_lost)
+}
 
 /// Whether `part` is a search block made here from another provider's reply.
 /// Claude refuses a request that holds a search result without its own
@@ -71,11 +124,11 @@ pub fn declare_own_blocks_left_out(req: &ChatRequest) -> bool {
 mod responses {
     use std::collections::HashMap;
 
-    use routectl_core::tool_def::is_claude_search_type;
+    use routectl_core::tool_def::{chat_search_option, is_claude_search_type, offered_chat_search};
     use routectl_core::{ChatRequest, ToolDef};
     use serde_json::{Map, Value, json};
 
-    use super::OWN_ID_PREFIX;
+    use super::{OWN_ID_PREFIX, responses_tool};
 
     /// Most bytes of query and results one converted search holds, and all
     /// searches of one reply together: the limits the Messages parser holds a
@@ -101,7 +154,7 @@ mod responses {
         "user_location",
     ];
 
-    /// A Messages client's request with its search tools in OpenAI's form.
+    /// A client's request with its search tools in OpenAI's form.
     pub struct ConvertedSearch {
         /// The request to read the tools from; nothing else in it changed.
         pub request: ChatRequest,
@@ -113,6 +166,27 @@ mod responses {
         pub is_only_builtin: bool,
         /// Whether a tool held a member OpenAI's search has none for.
         pub lost_member: bool,
+    }
+
+    /// Convert the search a Chat client's option offers; `None` when `req`
+    /// offers none by it.
+    pub fn convert_chat_option(req: &ChatRequest) -> Option<ConvertedSearch> {
+        let (search, lost_member) = responses_tool(offered_chat_search(req)?);
+        let search = ToolDef::Other(Value::Object(search));
+        let converted = req.tools.iter().flatten().map(|td| {
+            let is_option = chat_search_option(td).is_some();
+            if is_option { &search } else { td }.clone()
+        });
+        Some(ConvertedSearch {
+            choice: None,
+            max_uses: None,
+            is_only_builtin: false,
+            lost_member,
+            request: ChatRequest {
+                tools: Some(converted.collect()),
+                ..req.clone()
+            },
+        })
     }
 
     /// Convert the search tools of `req`; `None` when it has none.
@@ -397,17 +471,20 @@ mod responses {
     }
 }
 
-/// OpenAI Responses to and from Claude's format, for a Responses client.
+/// OpenAI Responses to and from Claude's format, for a Responses client, and
+/// the search a Chat client's option offers.
 #[cfg(feature = "anthropic-api")]
 mod claude {
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
     use routectl_core::tool_def::{
-        RESPONSES_HOSTED_WEB_SEARCH_TYPES, freeform_tool_name, is_hosted_search_type,
+        RESPONSES_HOSTED_WEB_SEARCH_TYPES, chat_search_option, freeform_tool_name,
+        is_hosted_search_type, offered_chat_search,
     };
     use routectl_core::{ChatRequest, ContentPart, KnownContentPart, RequestProvenance, ToolDef};
     use serde_json::{Map, Value, json};
 
+    use super::responses_tool;
     use crate::anthropic_api::request::carries_tool;
     use crate::anthropic_api::sse_opaque::{
         MAX_OPAQUE_BYTES_PER_BLOCK, MAX_TOTAL_OPAQUE_BYTES_PER_STREAM,
@@ -438,9 +515,14 @@ mod claude {
     /// does not when another tool it is sent has the name.
     pub fn sends_claude_search(req: &ChatRequest) -> bool {
         let tools = req.tools.as_deref().unwrap_or_default();
-        req.routectl_internal.provenance == RequestProvenance::ResponsesIngress
+        let offers_one = match req.routectl_internal.provenance {
+            RequestProvenance::ResponsesIngress => {
+                tools.iter().any(|td| responses_search(td).is_some())
+            }
+            _ => offered_chat_search(req).is_some(),
+        };
+        offers_one
             && req.tool_choice.as_ref().is_none_or(|c| c != "none")
-            && tools.iter().any(|td| responses_search(td).is_some())
             && !tools.iter().any(holds_the_name)
     }
 
@@ -466,8 +548,9 @@ mod claude {
                     lost_setting = true;
                     return None;
                 }
-                let (tool, is_cut) = claude_tool(search);
-                lost_setting |= is_cut;
+                let option = chat_search_option(td).map(responses_tool);
+                let (tool, is_cut) = claude_tool(option.as_ref().map_or(search, |(own, _)| own));
+                lost_setting |= is_cut || option.is_some_and(|(_, is_cut)| is_cut);
                 Some(ToolDef::Other(tool))
             })
             .collect();

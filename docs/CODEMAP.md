@@ -271,7 +271,9 @@ license.
   leaves out of a request (tools, a choice, past items), and
   `choice_names_left_out_freeform` / `demands_a_call_without_tools` whether a
   `tool_choice` goes with them; `is_hosted_search_type` /
-  `is_hosted_search_tool` recognize a provider-run web search tool
+  `is_hosted_search_tool` recognize a provider-run web search tool;
+  `chat_search_tool` / `chat_search_option` / `offered_chat_search` are the one
+  a Chat request's `web_search_options` offers
 - `src/tool_pairing.rs` -- `validate_tool_pairing`: pure, read-only check
   that every tool call has exactly one result (keyed on correlation id across
   `tool_calls`, typed / passthrough tool parts, and `tool_call_id`;
@@ -994,7 +996,9 @@ license.
   item as a `server_tool_use` and a `web_search_tool_result` block with own ids
   (`srvtoolu_routectl_`), inside the capture limits. `counts_as_search`: which
   item is one search in usage. `is_own_block` / `declare_own_blocks_left_out`:
-  the blocks made here, which no Claude-format body carries. The other way,
+  the blocks made here, which no Claude-format body carries.
+  `convert_chat_option`: the search a Chat client's `web_search_options` offers,
+  in OpenAI's form; `convert_for_claude` sends it to Claude. The other way,
   for a Responses client on Claude's own API: `convert_for_claude` /
   `sends_claude_search`: its hosted search and the choice that forces it, in
   Claude's form. `ClaudeSearches`: the two blocks of each search of a reply as
@@ -7822,6 +7826,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   on an openai-responses target through the real ingress: the body sent, the
   blocks, usage and ledger row the reply becomes, whole and streamed, what other
   clients of the lane get, and the reply sent back as history to each upstream
+- `src/handlers/chat_search_e2e_tests.rs` -- a Chat client's `web_search_options`:
+  the search each target is sent, its settings, what a target without one or a
+  `tool_choice` that is not `auto` loses, and that it never moves a request
+- `src/handlers/chat_bytes_tests.rs` -- recorded bytes no search conversion may
+  change: a Chat target's body for a request with `web_search_options`, and the
+  replies of a Chat client that did not send it
 - `src/handlers/codex_search_e2e_tests.rs` -- a Responses client's web search on
   an anthropic-messages target through the real ingress: the body sent, the
   items and their order, whole and streamed, what the reply proves about the

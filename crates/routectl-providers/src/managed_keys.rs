@@ -49,6 +49,13 @@ use routectl_core::tool_def::RESPONSES_FUNCTION_MEMBERS;
     feature = "openai-responses",
     feature = "gemini"
 ))]
+use routectl_core::tool_def::{CHAT_SEARCH_OPTION, offered_chat_search};
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
 use routectl_core::wire_check::WireTap;
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, forwards_unknowns};
 use routectl_core::{
@@ -233,6 +240,7 @@ pub fn client_extras_for<'a>(
         }
     }
     foreign_keys.sort_unstable();
+    claim_search_option(req, &mut foreign_keys);
     ClientExtras {
         forwardable: Some(Cow::Owned(Value::Object(kept))),
         foreign_keys,
@@ -329,6 +337,46 @@ pub fn readable_extra<'a>(
     ReadableExtra {
         value: operator,
         foreign: operator != Some(dispatched),
+    }
+}
+
+/// Take the Chat search option off `foreign_keys`, and declare it removed, while
+/// the request offers the search it asks for: what becomes of that tool is what
+/// the request is counted for.
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+pub fn claim_search_option(req: &ChatRequest, foreign_keys: &mut Vec<&str>) {
+    if offered_chat_search(req).is_none() {
+        return;
+    }
+    let before = foreign_keys.len();
+    foreign_keys.retain(|key| *key != CHAT_SEARCH_OPTION);
+    if foreign_keys.len() < before {
+        declare_foreign_keys(crate::wire_declare::tap(req), &[CHAT_SEARCH_OPTION]);
+    }
+}
+
+/// Take the client's Chat search option off `converted`, whose tools hold it in
+/// Claude's form, and declare it removed: `req` is the request it was made
+/// from. An operator's own value under that name stays.
+#[cfg(feature = "anthropic-api")]
+pub fn take_search_option(req: &ChatRequest, converted: &mut ChatRequest) {
+    let is_operators =
+        operator_payload_extras(req).is_some_and(|extras| extras.contains_key(CHAT_SEARCH_OPTION));
+    if offered_chat_search(req).is_none() || is_operators {
+        return;
+    }
+    let extras = converted.provider_extras.as_mut();
+    if extras
+        .and_then(Value::as_object_mut)
+        .and_then(|extras| extras.remove(CHAT_SEARCH_OPTION))
+        .is_some()
+    {
+        declare_foreign_keys(crate::wire_declare::tap(req), &[CHAT_SEARCH_OPTION]);
     }
 }
 

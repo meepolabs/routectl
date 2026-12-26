@@ -51,14 +51,14 @@ pub(super) fn found(id: &str, urls: &[&str]) -> Value {
     result(id, pages.collect())
 }
 
-fn failed(id: &str) -> Value {
+pub(super) fn failed(id: &str) -> Value {
     let error = json!({"type": "web_search_tool_result_error", "error_code": "unavailable"});
     result(id, error)
 }
 
 /// The stream frames of `blocks`, each search's input split over two deltas,
 /// as Claude sends it.
-fn frames(blocks: &[Value], stop: &str) -> Vec<Value> {
+pub(super) fn frames(blocks: &[Value], stop: &str) -> Vec<Value> {
     let mut out = Vec::new();
     for mut frame in messages_frames(blocks, (stop, Value::Null)) {
         let block = &mut frame["content_block"];

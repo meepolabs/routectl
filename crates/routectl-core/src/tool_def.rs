@@ -40,9 +40,9 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-use crate::ChatRequest;
 use crate::cache_control::CacheControl;
 use crate::member_slots::take_members_outside;
+use crate::{ChatRequest, RequestProvenance};
 
 /// Tool definition variants. See module docs.
 #[derive(Debug, Clone)]
@@ -423,6 +423,34 @@ pub fn is_hosted_search_tool(declared: &Value) -> bool {
         .get("type")
         .and_then(Value::as_str)
         .is_some_and(is_hosted_search_type)
+}
+
+/// The Chat Completions request member that asks for a web search.
+pub const CHAT_SEARCH_OPTION: &str = "web_search_options";
+
+/// The hosted web search tool a Chat request with [`CHAT_SEARCH_OPTION`] set to
+/// `option` offers. It holds the option as written: each egress reads the
+/// settings its own search tool has from it.
+pub fn chat_search_tool(option: &Map<String, Value>) -> ToolDef {
+    ToolDef::Other(serde_json::json!({"type": "web_search", CHAT_SEARCH_OPTION: option}))
+}
+
+/// The option `td` was made from by [`chat_search_tool`]; `None` for any other
+/// tool.
+pub fn chat_search_option(td: &ToolDef) -> Option<&Map<String, Value>> {
+    match td {
+        ToolDef::Other(v) if is_hosted_search_tool(v) => v.get(CHAT_SEARCH_OPTION)?.as_object(),
+        _ => None,
+    }
+}
+
+/// The search option `req`, a Chat client's request, still offers a search
+/// for; `None` once the search was left out, and for any other client.
+pub fn offered_chat_search(req: &ChatRequest) -> Option<&Map<String, Value>> {
+    if req.routectl_internal.provenance != RequestProvenance::OpenaiIngress {
+        return None;
+    }
+    req.tools.iter().flatten().find_map(chat_search_option)
 }
 
 /// Whether the client declared any tool, in `req.tools` or beside it.

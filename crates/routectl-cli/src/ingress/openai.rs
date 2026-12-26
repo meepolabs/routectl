@@ -18,10 +18,11 @@ use std::any::Any;
 use std::collections::BTreeMap;
 
 use axum::http::HeaderMap;
+use routectl_core::tool_def::{CHAT_SEARCH_OPTION, chat_search_tool, is_hosted_search_tool};
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, ContentPart, Error, KnownContentPart, Message,
-    MessageContent, OpenAiChatEnvelope, RefusalReason, Result, is_canonical_request_key,
+    MessageContent, OpenAiChatEnvelope, RefusalReason, Result, ToolDef, is_canonical_request_key,
     renders_unknowns,
 };
 use serde_json::{Map, Value};
@@ -204,6 +205,7 @@ impl IngressAdapter for OpenAiIngress {
         if let Some(alias) = read_alias_header(headers) {
             req.model = alias;
         }
+        offer_search(&mut req);
         // The leading run of Role::System messages is the system prompt:
         // lift it into `req.system` here at ingress so every egress reads
         // the same shape, joined with newlines. A later system message
@@ -793,6 +795,29 @@ fn merge_into_provider_extras(req: &mut ChatRequest, swept: Map<String, Value>) 
         combined.insert(k, v);
     }
     req.provider_extras = Some(Value::Object(combined));
+}
+
+/// Offer the hosted web search `web_search_options` asks for. The option stays
+/// in `provider_extras` for a target that takes it as written.
+///
+/// Only where the client leaves the choice of a tool to the model: a choice
+/// that demands a call, or lists the tools that may be called, means the
+/// client's own tools, and a call the target runs itself would not meet it. A
+/// client that declares a hosted search itself is offered that one.
+fn offer_search(req: &mut ChatRequest) {
+    let is_auto = |choice: &Value| choice.is_null() || choice == "auto" || choice["type"] == "auto";
+    let declares_one = |td: &ToolDef| matches!(td, ToolDef::Other(v) if is_hosted_search_tool(v));
+    let extras = req.provider_extras.as_ref();
+    let option = extras.and_then(|extras| extras.get(CHAT_SEARCH_OPTION)?.as_object());
+    let Some(option) = option else {
+        return;
+    };
+    if !req.tool_choice.as_ref().is_none_or(is_auto) || req.tools.iter().flatten().any(declares_one)
+    {
+        return;
+    }
+    let search = chat_search_tool(option);
+    req.tools.get_or_insert_default().push(search);
 }
 
 /// Coalesce `reasoning_content` into `reasoning` on each message

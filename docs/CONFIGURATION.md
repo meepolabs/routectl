@@ -2219,18 +2219,20 @@ Anthropic's dated one (`web_search_20250305`) both key as `web_search`. An
 Bedrock Mantle: a Responses client's search goes to Claude
 [in Claude's own form](#a-codex-web-search-on-a-claude-target), and a Messages
 client's goes to OpenAI
-[in OpenAI's own form](#a-claude-web-search-on-an-openai-target). What a target
+[in OpenAI's own form](#a-claude-web-search-on-an-openai-target). A Chat
+client's `web_search_options` is sent to both
+[as their own search](#a-chat-clients-web_search_options). What a target
 does with a web search also depends on what the request needs of it:
 
 | The request | A target that is not sent the search | A target that is sent it and is restricted by `unsupported = ["web_search"]` | A target that is sent it and has a learned refusal |
 |---|---|---|---|
 | **Requires search**: `tool_choice` forces web search itself, or demands some tool call (`required`, `any`, or an allowed-tools list in `required` mode) and no other tool it allows would reach the target | left out of the chain | skipped | tried after the others |
 | **Offers only search**: every tool is a hosted web search and `tool_choice` is `auto` or absent, as current Claude Code versions are reported to ask for a search | tried after the targets that are sent it, before those with a learned refusal | skipped | tried after the others |
-| **Offers search beside other tools**, as Codex does on every request, or forbids tool calls | keeps its place and answers without it | keeps its place and is sent the request without the search | keeps its place and is sent the request without the search |
+| **Offers search beside other tools**, as Codex does on every request, or forbids tool calls, or asks for it by `web_search_options` | keeps its place and answers without it | keeps its place and is sent the request without the search | keeps its place and is sent the request without the search |
 
 So `unsupported = ["web_search"]` skips a target for a request that
 requires search or offers nothing else, and only leaves the search out of a
-request that also carries other tools.
+request that also carries other tools or asks for it by `web_search_options`.
 
 When no target can be sent a search the request requires, the client gets
 400 `invalid_request_error` naming `web_search` before any provider is
@@ -2362,6 +2364,40 @@ asked yet.
 - **Later turns.** These blocks go back to no target. Claude refuses a
   search result without its own encrypted copy, so they are left out of
   every Claude-format request; the answer they led to stays.
+
+#### A Chat client's `web_search_options`
+
+A Chat Completions client asks for a web search with the request member
+`web_search_options`, an object that can be empty. An `openai-responses`
+target, with an API key or the ChatGPT login, is sent OpenAI's own
+`web_search` for it, and an `anthropic-messages` target Claude's own
+`web_search_20250305`. This was tested against synthetic replies only: no
+provider has been asked yet.
+
+- **Offered, not forced.** OpenAI's Chat search models always search before
+  they answer. Here the model decides, so an answer can come without a
+  search. The option never moves a request to another target, also when it is
+  all the request asks for.
+- **A Chat target** is sent the option as the client wrote it, and no search
+  tool. What it does with it is up to that provider.
+- **A target that cannot search answers without it.** That is every Bedrock and
+  Bedrock Mantle target that does not speak Chat, and every `gemini` one. So
+  does a target that refused the search before or has `web_search` as
+  `unsupported`. The loss is counted.
+- **Settings.** `user_location` carries over. `search_context_size` goes to
+  OpenAI; Claude has no match for it, so there it is left out and counted. So is
+  any other member, and a value of a type the format does not have.
+- **`tool_choice`.** The search is offered when `tool_choice` is `auto` or
+  absent. A choice that demands a call, or lists the tools that may be called,
+  means the client's own tools: a search the target runs itself would not meet
+  it. With such a choice, or `none`, the request goes out without the search,
+  as it would without the option, and the loss is counted.
+- **A function called `web_search`** in the client's own `tools` keeps the
+  search out at Claude, which tells tools apart by name. OpenAI is sent both. A
+  request that already declares a hosted search tool is sent that one alone.
+- **Not an object.** A `null`, a string or any other value asks for nothing. A
+  Chat target is sent it as written; for every other target it is left out like
+  any member of another format, and counted.
 
 Every finished web search of an OpenAI reply is counted in `server_tool_use`,
 whatever the client, so Codex searches show in the usage counts too.
