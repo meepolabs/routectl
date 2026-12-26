@@ -7827,6 +7827,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/reply_citations_e2e_tests.rs` -- the text blocks, citations and
   server tool counts of a Messages upstream reply as each client receives them,
   a Responses client's as annotations, and as the next upstream gets them back
+- `src/handlers/paused_reply_e2e_tests.rs` -- a turn Claude paused, from every
+  Claude lane to each client, whole and streamed
 - `src/handlers/same_format_search_bytes_tests.rs` -- the recorded request and
   reply bytes of a web search between a client and an upstream of one format
 - `src/handlers/refusal_reply_e2e_tests.rs` -- what each client receives, and
@@ -9482,7 +9484,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   returned call's client namespace, declared as `ResponsesNamespaceStamp`
 - `src/ingress/openai_responses/stream.rs` -- canonical `ChatChunk` ->
   Responses event-named SSE state machine (`response.created` ...
-  `response.completed`, or
+  `response.completed`, `response.incomplete` for a turn Claude paused, or
   `response.failed` on an error finish_reason) with
   monotonic `sequence_number`; echoes the upstream `created_at` (until the
   stream has started) and opens a separate message item, with its own content

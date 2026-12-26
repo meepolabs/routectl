@@ -15,6 +15,7 @@
 //! ```text
 //! stop / tool_calls -> "completed"
 //! length            -> "incomplete" + reason "max_output_tokens"
+//! pause_turn        -> "incomplete" + reason "pause_turn"
 //! content_filter    -> "incomplete" + reason "content_filter"
 //! error             -> "failed"
 //! unknown / None    -> "completed" (a normal finished turn)
@@ -260,9 +261,12 @@ fn merge_unreserved(
 ///   - "length"               -> "incomplete" + reason max_output_tokens
 ///   - "content_filter"       -> "incomplete" + reason content_filter
 ///   - "error"                -> "failed"
-///   - None / anything else   -> "completed" (a finished turn is the
-///     sensible default; the egress only ever emits the reasons above,
-///     and a client treats an unknown finished turn as completed)
+///   - "pause_turn"           -> "incomplete" + reason pause_turn (Claude
+///     stopped inside a turn that is not finished)
+///   - None / anything else   -> "completed". Other reasons do arrive: the
+///     Claude and Bedrock parsers pass a stop reason they do not map
+///     through as it is, and so does the Responses parser an unknown
+///     incomplete reason
 pub(super) fn status_from_finish_reason(finish_reason: Option<&str>) -> (String, Option<Value>) {
     match finish_reason {
         Some("length") => (
@@ -273,6 +277,7 @@ pub(super) fn status_from_finish_reason(finish_reason: Option<&str>) -> (String,
             "incomplete".to_string(),
             Some(json!({"reason": "content_filter"})),
         ),
+        Some(PAUSED) => ("incomplete".to_string(), Some(json!({"reason": PAUSED}))),
         Some("error") => (FAILED_STATUS.to_string(), None),
         _ => ("completed".to_string(), None),
     }
@@ -280,8 +285,14 @@ pub(super) fn status_from_finish_reason(finish_reason: Option<&str>) -> (String,
 
 /// The canonical finish reasons [`status_from_finish_reason`] maps back to
 /// the `status` the upstream sent.
-const FAITHFUL_FINISH_REASONS: [&str; 5] =
-    ["stop", "tool_calls", "length", "content_filter", "error"];
+const FAITHFUL_FINISH_REASONS: [&str; 6] = [
+    "stop",
+    "tool_calls",
+    "length",
+    "content_filter",
+    PAUSED,
+    "error",
+];
 
 /// `status` and `incomplete_details` are rebuilt from the canonical finish
 /// reason, not carried: a reason outside the faithful set becomes
@@ -317,6 +328,10 @@ pub(super) fn declare_error_omission(status: &str, edits: &mut ResponseEdits) {
 }
 
 const FAILED_STATUS: &str = "failed";
+
+/// Claude's stop reason for a turn it paused, as the canonical finish reason
+/// and as the reason the reply is incomplete.
+pub(super) const PAUSED: &str = "pause_turn";
 
 // ---------------------------------------------------------------------------
 // output[] (inverse of walk_output)

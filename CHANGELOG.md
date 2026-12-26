@@ -21,6 +21,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   counted. The pages Claude cites arrive as `url_citation` annotations on the text they support; a whole reply with
   such text beside a function call now has one text part, as in a stream, not one per block. Tested offline only: no
   provider has been asked yet. See "A Codex web search on a Claude target" in `docs/CONFIGURATION.md`.
+- **A turn Claude paused reaches a Responses client as unfinished.** When Claude stops with `pause_turn`, the reply has
+  the status `incomplete` with the reason `pause_turn`, and a stream ends with `response.incomplete`, from every Claude
+  provider. It used to read as a completed answer. By its source code, Codex shows the text so far and then stops the
+  turn with an error; this has not been seen with a provider. Messages and Chat clients see no change.
 - **Claude Code's web search works on OpenAI models.** A Messages client's web search is sent to an `openai-responses`
   target, with an API key or the ChatGPT login, as OpenAI's own search, and the reply comes back as Claude's search
   blocks, whole and streamed. Until now the tool went out in Claude's form and the search was dropped from the reply.

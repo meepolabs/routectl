@@ -2296,6 +2296,13 @@ synthetic replies only: no provider has been asked yet.
   text is complete. This holds for any reply of such a target to a Responses
   client, with or without a search in it. A citation of anything else than a
   page found, such as a document of the client's, is left out and counted.
+- **A paused turn.** Claude can pause a long turn (`pause_turn`). The reply
+  then has the status `incomplete` with the reason `pause_turn`, a stream
+  ends with `response.incomplete`, and a search still open in it is
+  `incomplete`. This holds for every provider that serves Claude. routectl
+  does not continue the turn on its own. By its source code, Codex shows the
+  text so far and then stops the turn with an error, where such a turn used
+  to look finished. This has not been seen with a provider.
 - **Left out.** Titles in the search item, the passages Claude quotes,
   everything it encrypts, and the blocks of its other server tools in a reply
   that searched.

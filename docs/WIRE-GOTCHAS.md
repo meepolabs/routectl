@@ -589,7 +589,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `openai_finish_to_anthropic_stop` reverse-maps the four overlap
   values and passes unknown values through, so claude-code's
   per-stop-reason error handling for `pause_turn`, `refusal`, and
-  `model_context_window_exceeded` works.
+  `model_context_window_exceeded` works. A Responses client gets
+  `pause_turn` as the status `incomplete` with that reason, and a stream ends
+  with the event `response.incomplete`, because Codex reads the ending by the
+  event's name. A turn cut at the token limit still ends with
+  `response.completed`, its status `incomplete`.
 
 - **Matched `stop_sequence` round-trip.** The canonical schema
   carries the matched value via `Choice.matched_stop_sequence:

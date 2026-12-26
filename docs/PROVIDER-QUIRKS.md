@@ -532,6 +532,7 @@ A Responses client's hosted search is sent as Claude's `web_search_20250305`; se
 - Later versions of the tool run through code execution by default. The one sent searches directly.
 - Claude always searches the live web. A search Codex limits to cached pages becomes a live one.
 - On a Claude login routectl prefixes a client's function names with `mcp__` and sorts the tools by name. The search tool keeps its name, and beside it the tools are not sorted: they go out in the order Codex sent them. The prompt cache still matches when a client keeps that order between turns, and does not when it changes it.
+- Claude can end a turn that searches with `pause_turn` and expects to be called again to go on. A Responses client sees the reply as `incomplete`; routectl does not call again. By its source code, Codex then shows the text so far and stops the turn with an error; this has not been seen with a provider.
 - The tool is part of the cached prompt. After an upgrade the first request of a Codex conversation writes its cache again, and so does the first one after Claude refused the tool and routectl left it out.
 
 No provider has been asked yet: this was tested against synthetic replies only.

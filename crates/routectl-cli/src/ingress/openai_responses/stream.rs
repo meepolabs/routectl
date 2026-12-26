@@ -60,8 +60,8 @@ use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use crate::ingress::{IngressStreamState, ResponseEdits, SseEvent, StreamErrorClass};
 
 use super::render::{
-    ANNOTATIONS, ReasoningItemBuilder, ReasoningPartKey, accumulate_reasoning_detail, citation_at,
-    declare_error_omission, declare_message_item_status, declare_status_rebuild,
+    ANNOTATIONS, PAUSED, ReasoningItemBuilder, ReasoningPartKey, accumulate_reasoning_detail,
+    citation_at, declare_error_omission, declare_message_item_status, declare_status_rebuild,
     function_call_item, message_item, output_text_block, reasoning_item,
     render_responses_response_declared, stamp_namespace, status_from_finish_reason,
     with_function_call_members, with_message_members, with_part_members, with_reasoning_members,
@@ -1375,11 +1375,14 @@ pub(super) fn render_eos_declared(
     let body = with_response_members(body, &state.response_members);
     // A "failed" status is delivered via the distinct `response.failed`
     // event -- real Responses SDKs and the egress reader key off the event
-    // NAME, so `response.completed(status=failed)` is non-conformant. The
-    // accumulated usage and partial output already sit in `body`; only the
-    // event name diverges (branch around the shared skeleton, not inside).
+    // NAME, so `response.completed(status=failed)` is non-conformant, and so
+    // would a paused turn read as finished. The accumulated usage and partial
+    // output already sit in `body`; only the event name diverges (branch
+    // around the shared skeleton, not inside).
     let event_name = if status == "failed" {
         "response.failed"
+    } else if finish_reason.as_deref() == Some(PAUSED) {
+        "response.incomplete"
     } else {
         "response.completed"
     };

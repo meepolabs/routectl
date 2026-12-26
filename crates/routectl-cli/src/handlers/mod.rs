@@ -46,6 +46,9 @@ mod parallel_call_history_e2e_tests;
 #[path = "past_freeform_call_e2e_tests.rs"]
 mod past_freeform_call_e2e_tests;
 #[cfg(test)]
+#[path = "paused_reply_e2e_tests.rs"]
+mod paused_reply_e2e_tests;
+#[cfg(test)]
 #[path = "refusal_reply_e2e_tests.rs"]
 mod refusal_reply_e2e_tests;
 #[cfg(test)]
