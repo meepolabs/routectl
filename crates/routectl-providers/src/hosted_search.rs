@@ -673,6 +673,7 @@ mod claude {
         chars: usize,
         held: usize,
         pages: Vec<(String, String)>,
+        addresses: HashSet<String>,
     }
 
     /// The searches of one Claude reply, each made one `web_search_call` item
@@ -824,7 +825,7 @@ mod claude {
                 self.lost_citation = true;
                 return;
             };
-            if self.text.pages.iter().any(|(held, _)| held == url) {
+            if self.text.addresses.contains(url) {
                 return;
             }
             let title = member("title").filter(|t| !t.is_empty()).unwrap_or(url);
@@ -832,6 +833,7 @@ mod claude {
             let mut held = self.text.held;
             if self.holds(&mut held, bytes) {
                 self.text.held = held;
+                self.text.addresses.insert(url.to_owned());
                 self.text.pages.push((url.to_owned(), title.to_owned()));
             } else {
                 self.lost_citation = true;

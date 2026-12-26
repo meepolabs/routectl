@@ -455,7 +455,8 @@ fn emit_annotations(
     let Some(content_index) = state.current_parts.len().checked_sub(1) else {
         return;
     };
-    let entry = state.message_texts.iter_mut().find(|e| e.source == source);
+    let mut entries = state.message_texts.iter_mut().rev();
+    let entry = entries.find(|e| e.source == source);
     if let Some(part) = entry.and_then(|entry| entry.parts.last_mut()) {
         part.annotate(citations);
     }
@@ -487,7 +488,7 @@ impl StreamedPart {
     fn annotate(&mut self, citations: &[Value]) {
         let block = citations.first().and_then(|c| c["end_index"].as_u64());
         let block = usize::try_from(block.unwrap_or_default()).unwrap_or(usize::MAX);
-        let offset = self.text.chars().count().saturating_sub(block);
+        let offset = self.chars.saturating_sub(block);
         let placed = citations.iter().map(|c| citation_at(c, offset));
         self.annotations.extend(placed);
     }
@@ -509,8 +510,8 @@ fn accumulate_message_part(state: &mut ResponsesStreamState, kind: PartKind, tex
     let source = &state.message_source;
     let entry = match state
         .message_texts
-        .iter_mut()
-        .position(|entry| entry.source == *source)
+        .iter()
+        .rposition(|entry| entry.source == *source)
     {
         Some(at) => &mut state.message_texts[at],
         None => {
@@ -537,12 +538,14 @@ fn append_part(parts: &mut Vec<StreamedPart>, kind: PartKind, upstream: Option<u
         parts.push(StreamedPart {
             kind,
             text: String::new(),
+            chars: 0,
             upstream: Vec::new(),
             annotations: Vec::new(),
         });
     }
     let last = parts.last_mut().expect("a part to append to");
     last.text.push_str(text);
+    last.chars += text.chars().count();
     if let Some(upstream) = upstream
         && !last.upstream.contains(&upstream)
     {
@@ -560,6 +563,7 @@ fn is_whole_part(
     state
         .message_texts
         .iter()
+        .rev()
         .any(|entry| entry.source == *source && entry.parts.contains(part))
 }
 
@@ -1462,18 +1466,22 @@ fn completed_output(state: &ResponsesStreamState) -> Vec<Value> {
     output
 }
 
-/// Place separately streamed items at their output indices. Their indices
-/// ascend across both sources, so each insertion accounts for earlier ones.
+/// Place separately streamed items at their output indices, or at the end of
+/// a list too short to reach one. Their indices ascend across both sources.
 fn insert_streamed_items<'a>(
     output: &mut Vec<Value>,
     items: impl Iterator<Item = &'a (u64, Value)>,
 ) {
     let mut items: Vec<_> = items.collect();
     items.sort_by_key(|(output_index, _)| *output_index);
+    let mut rest = std::mem::take(output).into_iter();
     for (output_index, item) in items {
-        let at = usize::try_from(*output_index).map_or(output.len(), |i| i.min(output.len()));
-        output.insert(at, item.clone());
+        let at = usize::try_from(*output_index).unwrap_or(usize::MAX);
+        let before = at.saturating_sub(output.len());
+        output.extend(rest.by_ref().take(before));
+        output.push(item.clone());
     }
+    output.extend(rest);
 }
 
 /// `parts` as canonical content, shaped as the complete parser shapes it:

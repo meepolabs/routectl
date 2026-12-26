@@ -260,6 +260,8 @@ enum PartKind {
 struct StreamedPart {
     kind: PartKind,
     text: String,
+    /// The length of `text` in characters, kept as it grows.
+    chars: usize,
     upstream: Vec<u32>,
     /// The citations of its text, for a reply whose citations were converted.
     annotations: Vec<Value>,
