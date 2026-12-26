@@ -19,8 +19,13 @@
 //! inputs this module accepts are small closed enums plus the HTTP
 //! method and path (for [`WarnOnce::warn_once`]), never headers or payloads.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
+use http::{Method, StatusCode};
+use parking_lot::Mutex;
 use routectl_core::warn_dedup::{CappedWarnSet, WarnDecision};
 
 /// Which leg of the proxy a request/stream belongs to.
@@ -73,7 +78,7 @@ impl ResultClass {
 /// Which path family a request landed in, independent of `Leg`
 /// (`Leg` is the split decision; `PathClass` is what the path looked
 /// like to the classifier).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PathClass {
     Inference,
     ControlPlane,
@@ -88,6 +93,15 @@ impl PathClass {
             Self::Inference => 0,
             Self::ControlPlane => 1,
             Self::Unknown => 2,
+        }
+    }
+
+    /// The name a log line gives this class.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inference => "inference",
+            Self::ControlPlane => "control_plane",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -321,6 +335,149 @@ impl WarnOnce {
         }
     }
 }
+
+/// Least time between two lines for one kind of refusal: often enough to show
+/// that it goes on, rare enough that a client polling a refused path does not
+/// bury other warnings.
+const REFUSAL_WARN_INTERVAL: Duration = Duration::from_hours(24);
+
+/// Most kinds of refusal remembered. The kinds are a closed set, but one of a
+/// few thousand, since a vendor may use any status.
+const MAX_REFUSAL_KINDS: usize = 1024;
+
+/// What tells one kind of refusal from another: the method as
+/// [`method_name`] gives it, the path class and the status.
+type RefusalKind = (&'static str, PathClass, StatusCode);
+
+/// `method` as a log line may show it: a client can send any token as its
+/// method, so one outside this set is `other`.
+fn method_name(method: &Method) -> &'static str {
+    match method.as_str() {
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        "OPTIONS" => "OPTIONS",
+        _ => "other",
+    }
+}
+
+/// Warns of requests the vendor refused, at most once per 24 hours for each
+/// method, path class and status, and counts the ones in between.
+///
+/// In memory only: a restart starts over. Time is monotonic, and on Linux that
+/// clock stands still while the machine is suspended.
+#[derive(Debug, Default)]
+pub struct VendorRefusals {
+    store: Mutex<RefusalStore>,
+}
+
+#[derive(Debug, Default)]
+struct RefusalStore {
+    kinds: HashMap<RefusalKind, Refused>,
+    is_full_noted: bool,
+}
+
+#[derive(Debug)]
+struct Refused {
+    logged_at: Instant,
+    /// Refusals counted after the last line.
+    unlogged: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RefusalLine {
+    /// Log a line for this many refusals, the current one included.
+    Due(u64),
+    Silent,
+    /// The first kind the full store could not take.
+    StoreFull,
+}
+
+impl VendorRefusals {
+    /// Count one refusal, and warn if its kind is due.
+    pub fn record(&self, method: &Method, path_class: PathClass, status: StatusCode) {
+        self.record_at(method, path_class, status, Instant::now);
+    }
+
+    /// [`Self::record`] with the clock to read, private so that only this
+    /// module's tests can supply another one.
+    fn record_at(
+        &self,
+        method: &Method,
+        path_class: PathClass,
+        status: StatusCode,
+        clock: impl FnOnce() -> Instant,
+    ) {
+        let method = method_name(method);
+        match self.count((method, path_class, status), clock) {
+            RefusalLine::Due(refused) => tracing::warn!(
+                target: "routectl_cli::proxy::metrics",
+                method,
+                path_class = path_class.as_str(),
+                status = status.as_u16(),
+                refused_since_last_line = refused,
+                "the vendor refused a request the proxy passed on (the count includes this \
+                 one and any since the last line for this method, path class and status)"
+            ),
+            RefusalLine::StoreFull => tracing::warn!(
+                target: "routectl_cli::proxy::metrics",
+                cap = MAX_REFUSAL_KINDS,
+                "the proxy's store of vendor refusals is full: a new combination of method, \
+                 path class and status is not logged, the stored ones still are"
+            ),
+            RefusalLine::Silent => {}
+        }
+    }
+
+    /// Counting and deciding share one lock, so concurrent refusals of one kind
+    /// get one line between them and none goes uncounted.
+    fn count(&self, kind: RefusalKind, clock: impl FnOnce() -> Instant) -> RefusalLine {
+        let mut store = self.store.lock();
+        // Read under the lock, so that refusals are counted in the order of
+        // their times.
+        let now = clock();
+        let RefusalStore {
+            kinds,
+            is_full_noted,
+        } = &mut *store;
+        let is_full = kinds.len() >= MAX_REFUSAL_KINDS;
+        match kinds.entry(kind) {
+            Entry::Occupied(mut entry) => entry.get_mut().count(now),
+            Entry::Vacant(_) if is_full => {
+                if std::mem::replace(is_full_noted, true) {
+                    RefusalLine::Silent
+                } else {
+                    RefusalLine::StoreFull
+                }
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(Refused {
+                    logged_at: now,
+                    unlogged: 0,
+                });
+                RefusalLine::Due(1)
+            }
+        }
+    }
+}
+
+impl Refused {
+    fn count(&mut self, now: Instant) -> RefusalLine {
+        self.unlogged = self.unlogged.saturating_add(1);
+        if now.duration_since(self.logged_at) < REFUSAL_WARN_INTERVAL {
+            return RefusalLine::Silent;
+        }
+        self.logged_at = now;
+        RefusalLine::Due(std::mem::take(&mut self.unlogged))
+    }
+}
+
+#[cfg(test)]
+#[path = "vendor_refusal_count_tests.rs"]
+mod vendor_refusal_count_tests;
 
 #[cfg(test)]
 mod tests {

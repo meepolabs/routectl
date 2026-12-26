@@ -16,7 +16,7 @@ use bytes::Bytes;
 use http::{HeaderName, Request, Response, StatusCode};
 use http_body_util::BodyExt;
 
-use super::forward::{ForwardBody, ForwardRequest, empty_response, forward};
+use super::forward::{ForwardBody, ForwardRequest, empty_response, forward, is_from_upstream};
 use super::listener::MitmCtx;
 use super::metrics::{Leg, PathClass};
 
@@ -186,12 +186,12 @@ where
     };
 
     let forward_req = ForwardRequest {
-        method,
+        method: method.clone(),
         raw_path_and_query,
         headers,
         body: reqwest_body,
     };
-    forward(
+    let response = forward(
         ctx.forward_state(),
         ctx.metrics(),
         ctx.upstream_origin(),
@@ -199,7 +199,12 @@ where
         Leg::ControlPlane,
         path_class,
     )
-    .await
+    .await;
+    let status = response.status();
+    if is_from_upstream(&response) && (status.is_client_error() || status.is_server_error()) {
+        ctx.vendor_refusals().record(&method, path_class, status);
+    }
+    response
 }
 
 #[cfg(test)]

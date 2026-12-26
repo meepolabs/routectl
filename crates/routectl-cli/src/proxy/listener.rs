@@ -36,7 +36,7 @@ use tokio_rustls::TlsAcceptor;
 
 use super::ca;
 use super::forward::{DEFAULT_MAX_CONCURRENT_STREAMS, ForwardState, STREAM_IDLE_WINDOW};
-use super::metrics::{Leg, PathClass, ProxyMetrics, ResultClass, WarnOnce};
+use super::metrics::{Leg, PathClass, ProxyMetrics, ResultClass, VendorRefusals, WarnOnce};
 use super::mitm::handle_mitm_connection;
 use super::pin::{MITM_HOST, MITM_UPSTREAM_ORIGIN};
 
@@ -533,8 +533,8 @@ impl ProxyListenerConfig {
 
 /// Shared, per-connection-reusable state for the MITM proxy: the CONNECT
 /// authority it decrypts, the forwarding machinery both split legs reuse
-/// ([`ForwardState`]), the observability counters and warn-dedup helper,
-/// the two fixed destinations a request can be dispatched to --
+/// ([`ForwardState`]), the observability counters, the warn-dedup helper,
+/// the vendor refusal count, the two fixed destinations a request can be dispatched to --
 /// `upstream_origin` (the real Anthropic origin, for the
 /// catch-all/control-plane leg) and `reinject_base` (routectl's own
 /// loopback listener, for the inference leg's re-inject) -- and the seam
@@ -546,6 +546,7 @@ pub struct MitmCtx {
     forward_state: ForwardState,
     metrics: Arc<ProxyMetrics>,
     warn_once: Arc<WarnOnce>,
+    vendor_refusals: VendorRefusals,
     upstream_origin: Url,
     reinject_base: Url,
     /// The per-process value `split::handle_request` stamps onto the seam
@@ -573,6 +574,10 @@ impl MitmCtx {
         &self.warn_once
     }
 
+    pub(crate) const fn vendor_refusals(&self) -> &VendorRefusals {
+        &self.vendor_refusals
+    }
+
     /// Where every forwarded (non-reinjected) request goes.
     pub(crate) const fn upstream_origin(&self) -> &Url {
         &self.upstream_origin
@@ -596,6 +601,7 @@ impl MitmCtx {
             forward_state: ForwardState::new(8, Duration::from_secs(30)).unwrap(),
             metrics: Arc::new(ProxyMetrics::new()),
             warn_once: Arc::new(WarnOnce::new()),
+            vendor_refusals: VendorRefusals::default(),
             upstream_origin,
             reinject_base,
             seam_nonce: Arc::new(crate::ingress::MitmSeamNonce::generate()),
@@ -651,6 +657,7 @@ pub async fn build_and_bind(
         forward_state,
         metrics,
         warn_once,
+        vendor_refusals: VendorRefusals::default(),
         upstream_origin,
         reinject_base,
         seam_nonce: config.seam_nonce,
@@ -679,6 +686,10 @@ pub fn spawn(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(run_listener(listener, acceptor, ctx, shutdown))
 }
+
+#[cfg(test)]
+#[path = "vendor_refusal_tests.rs"]
+mod vendor_refusal_tests;
 
 #[cfg(test)]
 mod tests {
