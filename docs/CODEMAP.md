@@ -3373,7 +3373,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `FieldRepairPlan::apply_member` removes a refused client member from every
   node carrier (or client top-level extras) at exactly the named index-free
   path, declares the Remove, and holds a `MemberStep` that commits
-  `field:<path>` only on a repaired success; `carries_unmodeled_members`;
+  `field:<path>` on a repaired success or once a different carried field is
+  refused; `carries_unmodeled_members`;
   `states_client_choice` / `member_drop_loses_choice` tell whether a drop loses
   the client's request for one tool call at a time, for the repair and pre-flight
 - `src/router/field_repair_effort.rs` -- child module of `field_repair`: the

@@ -131,6 +131,8 @@ mod beside_search {
         SearchAgain,
         /// Repeats a refusal of the limit the client sent first.
         FirstLimitAgain,
+        /// Refuses the temperature, then a limit above [`LOWER`], then is down.
+        TemperatureThenLower,
     }
 
     /// A model that refuses a limit by naming the first of `limits` below it,
@@ -167,6 +169,13 @@ mod beside_search {
                 }
                 End::SearchAgain => Some(form.refusal(form.search_message())),
                 End::FirstLimitAgain => Some(form.refusal(&limit_message(CLIENT, self.limits[0]))),
+                End::TemperatureThenLower if body.get("temperature").is_some() => {
+                    Some(form.refusal("temperature: Extra inputs are not permitted"))
+                }
+                End::TemperatureThenLower if sent > LOWER => {
+                    Some(form.refusal(&limit_message(sent, LOWER)))
+                }
+                End::TemperatureThenLower => Some(unavailable()),
             }
         }
     }
@@ -181,6 +190,14 @@ mod beside_search {
                 .iter()
                 .any(|tool| tool["type"] == "web_search_20250305")
         })
+    }
+
+    /// The names of the tools the last body of `seat` carried.
+    fn last_tools(seat: &Seat) -> Vec<String> {
+        let body = seat.chain.bodies().pop().expect("a body");
+        let tools = body["tools"].as_array().cloned().unwrap_or_default();
+        let name = |tool: &serde_json::Value| tool["name"].as_str().expect("a name").to_string();
+        tools.iter().map(name).collect()
     }
 
     /// When a streamed refusal arrives.
@@ -331,6 +348,16 @@ mod beside_search {
             client_version: None,
             bytes: serde_json::to_vec(&client).expect("serialize").into(),
         });
+        req
+    }
+
+    /// `req` with the member `name` set in the client's body.
+    fn stating(mut req: ChatRequest, name: &str, value: serde_json::Value) -> ChatRequest {
+        let wire = req.routectl_internal.ingress_wire.as_mut().expect("bytes");
+        let mut client: serde_json::Value =
+            serde_json::from_slice(&wire.bytes).expect("the client body");
+        client[name] = value;
+        wire.bytes = serde_json::to_vec(&client).expect("serialize").into();
         req
     }
 
@@ -486,6 +513,7 @@ mod beside_search {
                                 // Assert
                                 let first = known.unwrap_or(CLIENT);
                                 assert_eq!(served.is_ok(), end == End::Serve, "{name}");
+                                assert_eq!(last_tools(&seat), ["shell"], "{name}");
                                 assert_eq!(seat.sent(), order.sent_from(first), "{name}");
                                 let (lessons, next) = match end {
                                     End::Serve => {
@@ -674,6 +702,73 @@ mod beside_search {
         }
     }
 
+    /// The sixth refusal states the limit that was sent and asks for one the
+    /// target refused before, so it offers no repair: no call and no
+    /// exhaustion. One asking for a limit not sent yet is the control.
+    #[cfg(feature = "bedrock")]
+    #[tokio::test]
+    async fn a_sixth_refusal_asking_for_a_refused_limit_exhausts_no_allowance() {
+        const CONVERSE: &str = "format = \"bedrock-converse\"\n\
+            cloud = { name = \"aws\", region = \"us-east-1\" }\n\
+            credential = \"aws://chain\"\nauth = \"aws-sigv4\"\n";
+        const REFUSED: u32 = 40_000;
+        const UNSENT: u32 = 25_000;
+        fn sent_of(body: &serde_json::Value) -> (u32, bool) {
+            let limit = body["inferenceConfig"]["maxTokens"].as_u64();
+            let limit = u32::try_from(limit.expect("a limit")).expect("u32");
+            (limit, body.to_string().contains("web_search_20250305"))
+        }
+        fn answer(body: &serde_json::Value, minimum: u32) -> Option<Error> {
+            let message = match sent_of(body) {
+                (_, true) => Form::InvokeTemplate.search_message().to_string(),
+                (20_000, _) => format!(
+                    "Invalid 'max_tokens': integer below minimum value. Expected a value >= \
+                     {minimum}, but got 20000 instead."
+                ),
+                (sent, _) => {
+                    let limits = [50_000, REFUSED, 30_000, 20_000];
+                    let limit = limits.iter().find(|limit| **limit < sent)?;
+                    format!(
+                        "The maximum tokens you requested exceeds the model limit of {limit}. Try \
+                         again with a maximum tokens value that is lower than {limit}."
+                    )
+                }
+            };
+            Some(Form::InvokeTemplate.refusal(&message))
+        }
+        let rows: [(&str, Respond, usize); 2] = [
+            ("refused before", |body, _| answer(body, REFUSED), 0),
+            ("not sent yet", |body, _| answer(body, UNSENT), 1),
+        ];
+        for (name, respond, exhausted) in rows {
+            for streamed in WALKS {
+                let name = format!("{name} streamed={streamed}");
+                // Arrange
+                let seat = ChainSeat::new(Egress::BedrockConverse, respond);
+                let router = chain_router(&[(CONVERSE, &seat)], ONE_ATTEMPT);
+
+                // Act
+                let (served, meta) = send(&router, streamed, turn(true)).await;
+
+                // Assert
+                assert!(served.is_err(), "{name}");
+                let sent: Vec<_> = seat.bodies().iter().map(sent_of).collect();
+                let expected = [
+                    (CLIENT, true),
+                    (CLIENT, false),
+                    (50_000, false),
+                    (REFUSED, false),
+                    (30_000, false),
+                    (20_000, false),
+                ];
+                assert_eq!(sent, expected, "{name}");
+                assert_eq!(router.repairs_per_request(), one_request_in(5), "{name}");
+                assert_eq!(exhausted_lanes(&router).len(), exhausted, "{name}");
+                assert!(meta.learned_capabilities.is_empty(), "{name}");
+            }
+        }
+    }
+
     /// The next target is sent the client's own limit and search, and what is
     /// left of the five repairs.
     #[tokio::test]
@@ -681,7 +776,7 @@ mod beside_search {
         type Row = (
             &'static str,
             Model,
-            usize,
+            Vec<(u32, bool)>,
             Model,
             Vec<(u32, bool)>,
             &'static str,
@@ -705,7 +800,13 @@ mod beside_search {
             (
                 "one repair left",
                 four_then_down,
-                5,
+                vec![
+                    (CLIENT, true),
+                    (90_000, true),
+                    (80_000, true),
+                    (70_000, true),
+                    (70_000, false),
+                ],
                 Order::SearchThenLimit.model(End::Serve),
                 vec![(CLIENT, true), (CLIENT, false)],
                 "p1#upstream",
@@ -714,7 +815,14 @@ mod beside_search {
             (
                 "no repair left",
                 all_five,
-                6,
+                vec![
+                    (CLIENT, true),
+                    (90_000, true),
+                    (80_000, true),
+                    (70_000, true),
+                    (60_000, true),
+                    (60_000, false),
+                ],
                 SERVES,
                 vec![(CLIENT, true)],
                 LANE,
@@ -723,7 +831,14 @@ mod beside_search {
             (
                 "no repair left for the search",
                 search_denied,
-                6,
+                vec![
+                    (CLIENT, true),
+                    (90_000, true),
+                    (80_000, true),
+                    (70_000, true),
+                    (60_000, true),
+                    (50_000, true),
+                ],
                 SERVES,
                 vec![(CLIENT, true)],
                 LANE,
@@ -732,7 +847,8 @@ mod beside_search {
         ];
         for &form in FORMS {
             for streamed in WALKS {
-                for (name, first_model, calls, second_model, sent, exhausted, lessons) in &rows {
+                for (name, first_model, first_sent, second_model, sent, exhausted, lessons) in &rows
+                {
                     let name = format!("{name}: {form:?} streamed={streamed}");
                     // Arrange
                     let first = Seat::new(form, *first_model);
@@ -744,7 +860,7 @@ mod beside_search {
 
                     // Assert
                     assert_eq!(served.is_ok(), sent.len() == 1, "{name}: {served:?}");
-                    assert_eq!(first.sent().len(), *calls, "{name}");
+                    assert_eq!(&first.sent(), first_sent, "{name}");
                     assert_eq!(&second.sent(), sent, "{name}");
                     assert_eq!(router.repairs_per_request(), one_request_in(5), "{name}");
                     assert_eq!(
@@ -774,18 +890,33 @@ mod beside_search {
             .collect()
     }
 
+    #[derive(Clone, Copy)]
+    enum Refused {
+        Limit,
+        Search,
+        Temperature,
+        Stop,
+    }
+
+    impl Refused {
+        const fn path(self, form: Form) -> &'static str {
+            match self {
+                Self::Limit => "/max_tokens",
+                Self::Search => form.search_path(),
+                Self::Temperature => "/temperature",
+                Self::Stop => "/stop_sequences",
+            }
+        }
+    }
+
     /// Each refusal is recorded with what became of its own repair, a search
     /// between two refusals of the limit included. A prose search refusal
-    /// names no path, and its finding sits at the root.
+    /// names no path, and its finding sits at the root. In the last row the
+    /// refused temperature proves the first limit, and nothing the second.
     #[tokio::test]
     async fn each_refusal_of_a_mixed_request_is_found_with_its_own_outcome() {
-        use FieldRepairOutcome::{RepairedLossy, Unrepaired};
-        #[derive(Clone, Copy, PartialEq)]
-        enum Refused {
-            Limit,
-            Search,
-        }
-        use Refused::{Limit, Search};
+        use FieldRepairOutcome::{Repaired, RepairedLossy, Unrepaired};
+        use Refused::{Limit, Search, Stop, Temperature};
         const fn between(end: End) -> Model {
             Model {
                 limits: &[LEARNED, LOWER],
@@ -793,8 +924,9 @@ mod beside_search {
                 end,
             }
         }
-        type Row = (&'static str, fn(End) -> Model, &'static [Refused]);
-        let rows: [Row; 3] = [
+        type Shape = (&'static str, fn(End) -> Model, &'static [Refused]);
+        type Case = (String, Model, bool, Vec<(Refused, FieldRepairOutcome)>);
+        let shapes: [Shape; 3] = [
             (
                 "limit, search",
                 |end| Order::LimitThenSearch.model(end),
@@ -814,39 +946,62 @@ mod beside_search {
             (End::Unavailable, true, Unrepaired, Unrepaired),
             (End::OtherField, false, RepairedLossy, Unrepaired),
         ];
+        let mut cases: Vec<Case> = Vec::new();
+        for (name, model, refusals) in shapes {
+            for (end, has_fallback, limit, search) in ends {
+                let outcome = |refused: &Refused| match refused {
+                    Search => (Search, search),
+                    other => (*other, limit),
+                };
+                let mut expected: Vec<_> = refusals.iter().map(outcome).collect();
+                if end == End::OtherField {
+                    expected.push((Stop, Unrepaired));
+                }
+                let name = format!("{name}: {end:?} fallback={has_fallback}");
+                cases.push((name, model(end), has_fallback, expected));
+            }
+        }
+        cases.push((
+            "limit, search, temperature, limit".to_string(),
+            Model {
+                limits: &[LEARNED],
+                search_at: LEARNED,
+                end: End::TemperatureThenLower,
+            },
+            false,
+            vec![
+                (Limit, RepairedLossy),
+                (Search, Unrepaired),
+                (Temperature, Repaired),
+                (Limit, Unrepaired),
+            ],
+        ));
         for &form in FORMS {
             for streamed in WALKS {
-                for (name, model, refusals) in &rows {
-                    for (end, has_fallback, limit, search) in ends {
-                        let name = format!(
-                            "{name}: {form:?} streamed={streamed} {end:?} fallback={has_fallback}"
-                        );
-                        // Arrange
-                        let first = Seat::new(form, model(end));
-                        let second = Seat::new(Form::MessagesProse, SERVES);
-                        let mut seats = vec![(form.toml(), &first)];
-                        if has_fallback {
-                            seats.push((OTHER_ENDPOINT, &second));
-                        }
-                        let router = router_of(&seats);
-
-                        // Act
-                        let (served, _) = send(&router, streamed, turn(true)).await;
-
-                        // Assert
-                        assert_eq!(served.is_ok(), end == End::Serve || has_fallback, "{name}");
-                        let mut expected: Vec<_> = refusals
-                            .iter()
-                            .map(|refused| match refused {
-                                Limit => ("/max_tokens".to_string(), limit),
-                                Search => (form.search_path().to_string(), search),
-                            })
-                            .collect();
-                        if end == End::OtherField {
-                            expected.push(("/stop_sequences".to_string(), Unrepaired));
-                        }
-                        assert_eq!(findings(&router), expected, "{name}");
+                for (name, model, has_fallback, expected) in &cases {
+                    let name = format!("{name} {form:?} streamed={streamed}");
+                    // Arrange
+                    let first = Seat::new(form, *model);
+                    let second = Seat::new(Form::MessagesProse, SERVES);
+                    let mut seats = vec![(form.toml(), &first)];
+                    if *has_fallback {
+                        seats.push((OTHER_ENDPOINT, &second));
                     }
+                    let router = router_of(&seats);
+                    let mut req = stating(turn(true), "temperature", json!(0.5));
+                    req.temperature = Some(0.5);
+
+                    // Act
+                    let (served, _) = send(&router, streamed, req).await;
+
+                    // Assert
+                    let serves = model.end == End::Serve || *has_fallback;
+                    assert_eq!(served.is_ok(), serves, "{name}");
+                    let expected: Vec<_> = expected
+                        .iter()
+                        .map(|(refused, outcome)| (refused.path(form).to_string(), *outcome))
+                        .collect();
+                    assert_eq!(findings(&router), expected, "{name}");
                 }
             }
         }
@@ -907,24 +1062,47 @@ mod beside_search {
         let limit_first = Order::LimitThenSearch.model(End::Serve);
         let search_first = Order::SearchThenLimit.model(End::Serve);
         let both = || vec![limit_lesson(LOWER), search_lesson()];
+        let limit_first_sent = Order::LimitThenSearch.sent_from(CLIENT).to_vec();
+        let search_first_sent = Order::SearchThenLimit.sent_from(CLIENT).to_vec();
+        let search_alone_sent = vec![(CLIENT, true), (CLIENT, false)];
         let rows = [
-            ("local", local.as_str(), limit_first, vec![]),
-            ("local, search first", local.as_str(), search_first, vec![]),
+            (
+                "local",
+                local.as_str(),
+                limit_first,
+                &limit_first_sent,
+                vec![],
+            ),
+            (
+                "local, search first",
+                local.as_str(),
+                search_first,
+                &search_first_sent,
+                vec![],
+            ),
             (
                 "local, search alone",
                 local.as_str(),
                 search_alone,
+                &search_alone_sent,
                 vec![search_lesson()],
             ),
-            ("remote", ANTHROPIC_API_TOML, limit_first, both()),
+            (
+                "remote",
+                ANTHROPIC_API_TOML,
+                limit_first,
+                &limit_first_sent,
+                both(),
+            ),
             (
                 "remote, search first",
                 ANTHROPIC_API_TOML,
                 search_first,
+                &search_first_sent,
                 both(),
             ),
         ];
-        for (name, toml, model, lessons) in rows {
+        for (name, toml, model, sent, lessons) in rows {
             for streamed in WALKS {
                 for is_recheck in [false, true] {
                     let name = format!("{name} streamed={streamed} recheck={is_recheck}");
@@ -940,8 +1118,7 @@ mod beside_search {
 
                     // Assert
                     assert!(served.is_ok(), "{name}: {served:?}");
-                    let calls = if model.limits.is_empty() { 2 } else { 3 };
-                    assert_eq!(seat.sent().len(), calls, "{name}");
+                    assert_eq!(&seat.sent(), sent, "{name}");
                     let rechecks = router.metrics.probe_attempts_total();
                     assert_eq!(rechecks, u64::from(is_recheck), "{name}: premise");
                     assert_eq!(learned(&meta), lessons, "{name}");
@@ -994,68 +1171,97 @@ mod beside_search {
         body["thinking"]["budget_tokens"].as_u64()
     }
 
-    fn budget_refused(body: &serde_json::Value) -> Option<Error> {
+    fn budget_refused(body: &serde_json::Value) -> Option<String> {
         budget_of(body)
             .is_some_and(|budget| budget < u64::from(BUDGET_MINIMUM))
             .then(|| {
-                anthropic_rejection(&format!(
+                format!(
                     "thinking.enabled.budget_tokens: Input should be greater than or equal to \
                      {BUDGET_MINIMUM}"
-                ))
+                )
             })
     }
 
-    fn search_refused(body: &serde_json::Value) -> Option<Error> {
-        carries_search(body).then(|| anthropic_rejection(Form::MessagesProse.search_message()))
+    fn search_refused(body: &serde_json::Value) -> Option<String> {
+        carries_search(body).then(|| Form::MessagesProse.search_message().to_string())
     }
 
-    /// A token count raises a low thinking budget and leaves out the search,
-    /// and leaves nothing behind: no lesson, and no finding.
+    /// The first target's real Messages egress, sending to `origin`.
+    fn count_router(origin: &str) -> Router {
+        use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
+        let placeholder = ChainSeat::new(Egress::Anthropic, |_, _| None);
+        let mut router = anthropic_router(&placeholder, ONE_ATTEMPT);
+        let mut cfg = AnthropicApiConfig::new("a", "k");
+        cfg.base_url = origin.to_string();
+        let provider = Arc::new(AnthropicApiProvider::new(cfg));
+        let model = ResolvedModel::new("m0", "p0", provider, "upstream");
+        router.install_resolved_models(BTreeMap::from([("m0".to_string(), Arc::new(model))]));
+        router
+    }
+
+    /// A token count raises a low thinking budget and leaves out the search in
+    /// the body the count endpoint gets, which has no output limit, and leaves
+    /// nothing behind: no lesson, and no finding.
     #[tokio::test]
     async fn a_token_count_repairs_a_low_budget_and_a_search_and_keeps_nothing() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+        type Refuse = fn(&serde_json::Value) -> Option<String>;
         let low = u64::from(LOW_BUDGET);
         let raised = u64::from(BUDGET_MINIMUM);
-        let rows: [(&str, Respond, (u64, bool)); 2] = [
+        let rows: [(&str, Refuse, (u64, bool)); 2] = [
             (
                 "budget first",
-                |body, _| budget_refused(body).or_else(|| search_refused(body)),
+                |body| budget_refused(body).or_else(|| search_refused(body)),
                 (raised, true),
             ),
             (
                 "search first",
-                |body, _| search_refused(body).or_else(|| budget_refused(body)),
+                |body| search_refused(body).or_else(|| budget_refused(body)),
                 (low, false),
             ),
         ];
-        for (name, respond, between) in rows {
+        for (name, refuse, between) in rows {
             // Arrange
-            let seat = ChainSeat::new(Egress::Anthropic, respond);
-            let router = anthropic_router(&seat, ONE_ATTEMPT);
-            let mut req = turn(true);
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/messages/count_tokens"))
+                .respond_with(move |sent: &Request| {
+                    let body = serde_json::from_slice(&sent.body).expect("a JSON body");
+                    match refuse(&body) {
+                        None => {
+                            ResponseTemplate::new(200).set_body_json(json!({"input_tokens": 7}))
+                        }
+                        Some(message) => ResponseTemplate::new(400).set_body_json(json!({
+                            "type": "error",
+                            "error": {"type": "invalid_request_error", "message": message},
+                        })),
+                    }
+                })
+                .mount(&server)
+                .await;
+            let router = count_router(&server.uri());
             let thinking = json!({"type": "enabled", "budget_tokens": LOW_BUDGET});
+            let mut req = stating(turn(true), "thinking", thinking.clone());
             req.reasoning = Some(ReasoningConfig {
                 effort: None,
                 max_tokens: Some(LOW_BUDGET),
                 exclude: None,
                 enabled: Some(true),
             });
-            req.routectl_internal.anthropic_thinking = native_thinking(thinking.clone());
-            let wire = req.routectl_internal.ingress_wire.as_mut().expect("bytes");
-            let mut client: serde_json::Value =
-                serde_json::from_slice(&wire.bytes).expect("the client body");
-            client["thinking"] = thinking;
-            wire.bytes = serde_json::to_vec(&client).expect("serialize").into();
+            req.routectl_internal.anthropic_thinking = native_thinking(thinking);
 
             // Act
             let counted = router.count_tokens_with_meta(req).await;
 
             // Assert
             assert!(counted.result.is_ok(), "{name}: {:?}", counted.result.err());
-            let sent: Vec<_> = seat
-                .bodies()
-                .iter()
-                .map(|body| (budget_of(body).expect("a budget"), carries_search(body)))
-                .collect();
+            let mut sent = Vec::new();
+            for request in server.received_requests().await.expect("recording") {
+                let body = serde_json::from_slice(&request.body).expect("a JSON body");
+                assert_eq!(sent_max_tokens(&body), None, "{name}: no limit in a count");
+                sent.push((budget_of(&body).expect("a budget"), carries_search(&body)));
+            }
             assert_eq!(sent, [(low, true), between, (raised, false)], "{name}");
             assert!(counted.meta.learned_capabilities.is_empty(), "{name}");
             assert!(router.learned_capability_snapshot().is_empty(), "{name}");
@@ -1064,32 +1270,62 @@ mod beside_search {
     }
 
     /// A refusal inside a stream is repaired while the client has no content
-    /// yet, and never after it.
+    /// yet.
     #[tokio::test]
-    async fn a_refusal_inside_a_stream_is_repaired_only_before_its_first_content() {
+    async fn a_refusal_after_the_role_of_a_stream_is_repaired() {
         for &form in FORMS {
             for order in ORDERS {
-                for arrives in [Arrives::AfterTheRole, Arrives::AfterContent] {
-                    let name = format!("{form:?} {order:?} {arrives:?}");
-                    // Arrange
-                    let seat = Seat::with(form, order.model(End::Serve), true, arrives);
-                    let router = router_of(&[(form.toml(), &seat)]);
+                let name = format!("{form:?} {order:?}");
+                // Arrange
+                let model = order.model(End::Serve);
+                let seat = Seat::with(form, model, true, Arrives::AfterTheRole);
+                let router = router_of(&[(form.toml(), &seat)]);
 
-                    // Act
-                    let (served, meta) = send(&router, true, turn(true)).await;
+                // Act
+                let (served, meta) = send(&router, true, turn(true)).await;
 
-                    // Assert
-                    if arrives == Arrives::AfterTheRole {
-                        assert!(served.is_ok(), "{name}: {served:?}");
-                        assert_eq!(seat.sent(), order.sent_from(CLIENT), "{name}");
-                        let lessons = [limit_lesson(LOWER), search_lesson()];
-                        assert_eq!(learned(&meta), lessons, "{name}");
-                    } else {
-                        assert!(served.is_err(), "{name}: the error ends the stream");
-                        assert_eq!(seat.sent(), [(CLIENT, true)], "{name}");
-                        assert!(meta.learned_capabilities.is_empty(), "{name}");
-                    }
-                }
+                // Assert
+                assert!(served.is_ok(), "{name}: {served:?}");
+                assert_eq!(seat.sent(), order.sent_from(CLIENT), "{name}");
+                let lessons = [limit_lesson(LOWER), search_lesson()];
+                assert_eq!(learned(&meta), lessons, "{name}");
+            }
+        }
+    }
+
+    /// Once the client has content, the refusal ends its stream and nothing
+    /// is sent again.
+    #[tokio::test]
+    async fn a_refusal_after_the_first_content_of_a_stream_reaches_the_client() {
+        for &form in FORMS {
+            for (order, message) in [
+                (Order::LimitThenSearch, limit_message(CLIENT, LOWER)),
+                (Order::SearchThenLimit, form.search_message().to_string()),
+            ] {
+                let name = format!("{form:?} {order:?}");
+                // Arrange
+                let model = order.model(End::Serve);
+                let seat = Seat::with(form, model, true, Arrives::AfterContent);
+                let router = router_of(&[(form.toml(), &seat)]);
+
+                // Act
+                let opened = router
+                    .stream_with_options(turn(true), RouterOptions::new())
+                    .await;
+                let frames: Vec<_> = opened.result.expect("the stream opens").collect().await;
+
+                // Assert
+                let [Ok(content), Err(Error::Upstream { body, .. })] = frames.as_slice() else {
+                    panic!("{name}: content, then the refusal: {frames:?}");
+                };
+                assert_eq!(
+                    content.choices[0].delta.content.as_deref(),
+                    Some("ok"),
+                    "{name}"
+                );
+                assert!(body.contains(&message), "{name}: {body}");
+                assert_eq!(seat.sent(), [(CLIENT, true)], "{name}");
+                assert!(opened.meta.learned_capabilities.is_empty(), "{name}");
             }
         }
     }

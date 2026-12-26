@@ -2237,8 +2237,9 @@ target that refuses a search offered beside other tools, with an answer
 routectl recognizes, is asked again at once without it; the refusal is
 remembered once a later attempt on that target succeeds without it (see
 [when a repair is proven](#learned-capability-tempo-capability)). A recognized
-refusal of any other search, or one that comes when the request has used its
-five repairs, moves the request to the next target and is remembered.
+refusal of any other search moves the request to the next target and is
+remembered. When the request has used its five repairs, the search stays in and
+the refusal follows the usual rules for fallback and learning.
 
 routectl does not yet recognize a refusal of the search tool from an
 `openai-responses` target. Such a request, a search offered beside other
@@ -4467,11 +4468,25 @@ the five.
 later attempt on the same target succeeds with the repair, or when the provider
 goes on to refuse a different request field. That refusal must name the field in
 a form routectl reads as certain, and the request that was sent must be known to
-carry the field. A refused web search tool is no such refusal. A web search left
-out is proven only by a later successful attempt on the same target without it,
-and a token count does not prove it. A repair that ends any other way teaches
-nothing and leaves what was learned before. A server on this machine has a rule
-of its own, below.
+carry the field. One that repeats a value other than the one sent, or contradicts
+it, proves nothing. A refused web search tool is no such refusal: a web search
+left out is proven only by a later successful attempt on the same target without
+it, and no token count learns one. A repair that is not proven teaches nothing
+and leaves what was learned before.
+
+Proof alone does not decide what is learned:
+
+- A raised token limit or thinking budget, a temperature moved into a range, and
+  a setting removed because only its value was refused are never learned.
+- An effort level is learned only when
+  [the thinking in the refused request](LOGGING.md#envelope-field-repair-warn)
+  allows it.
+- A refusal that only suggests the field needs
+  [a second request](LOGGING.md#envelope-field-pre-flight-decision-debug--warn)
+  that confirms it.
+- A re-test of a learned refusal follows
+  [its own rule](LOGGING.md#envelope-field-repair-warn), and so does a server on
+  this machine, below.
 
 A client that turned thinking off can end with thinking on, when the provider
 accepts nothing else: a refused `disabled` can become `adaptive`, and a
