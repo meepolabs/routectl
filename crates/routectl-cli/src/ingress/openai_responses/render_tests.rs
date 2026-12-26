@@ -16,7 +16,7 @@ use routectl_core::{
     schema::Choice,
 };
 
-use super::{RESERVED_OUTPUT_TEXT_PART, output_text_block, render_responses_response};
+use super::{RESERVED_OUTPUT_TEXT_PART, citation_at, output_text_block, render_responses_response};
 
 // ---------------------------------------------------------------------------
 // Builders
@@ -1624,6 +1624,21 @@ fn a_carried_part_member_never_replaces_the_render_text_type_or_annotations() {
     assert_eq!(
         output(&v)[0]["content"],
         json!([{"type": "output_text", "text": "x", "annotations": [], "logprobs": []}])
+    );
+}
+
+/// A client sends the entry back, so it holds OpenAI's own members alone.
+#[test]
+fn a_placed_citation_holds_the_members_of_openais_entry_and_no_other() {
+    let citation = json!({"type": "url_citation", "url": "https://example.com/a", "title": "t",
+        "start_index": 0, "end_index": 2, "cited_text": "c", "encrypted_index": "e"});
+
+    let placed = citation_at(&citation, 3);
+
+    assert_eq!(
+        placed,
+        json!({"type": "url_citation", "url": "https://example.com/a", "title": "t",
+               "start_index": 3, "end_index": 5})
     );
 }
 

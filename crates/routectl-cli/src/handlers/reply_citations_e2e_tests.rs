@@ -13,8 +13,8 @@ use super::reply_content_e2e_tests::{
 };
 use super::reply_lane_content_e2e_tests::MessagesLane;
 use super::zero_detection_tests::{
-    Case, Ingress, anthropic_complete, case, chat_complete, chat_provider, converse_complete,
-    event_payloads, responses_stream,
+    Case, Egress, Ingress, anthropic_complete, case, chat_complete, chat_provider,
+    converse_complete, event_payloads, responses_stream,
 };
 
 fn plain(text: &str) -> Value {
@@ -340,6 +340,61 @@ fn assert_annotations_streamed(events: &[Value], contents: &[Value], context: &s
         .collect();
     assert_eq!(json!(added), json!(listed), "{context}");
     assert_eq!(closed, contents, "{context}");
+}
+
+/// What a Claude-format reply brings in OpenAI's own form was not made here: a
+/// citation of that type reaches no Responses client, and an item of that type
+/// does not change how the text around it is shown.
+#[tokio::test]
+async fn openai_forms_a_claude_format_reply_brings_itself_are_not_taken_for_ours() {
+    let own = with_citations(
+        "a",
+        json!([{"type": "url_citation", "url": PAGE, "title": "t", "start_index": 0,
+                "end_index": 1, "cited_text": "CITED", "encrypted_index": "INDEX",
+                "extra": {"x": 1}}]),
+    );
+    let item = json!({"type": "web_search_call", "id": "ws_1", "status": "completed"});
+    let part = |text: &str| json!({"type": "output_text", "text": text, "annotations": []});
+    let message = |parts: Vec<Value>| json!({"type": "message", "role": "assistant", "status": "completed", "content": parts});
+    for lane in ["invoke", "mantle", "direct"] {
+        for streamed in [false, true] {
+            // Arrange
+            let probe = |blocks: &[Value]| {
+                let messages = if lane == "invoke" {
+                    MessagesLane::BedrockInvoke
+                } else {
+                    MessagesLane::AnthropicApi
+                };
+                let mut probe = searched(messages, Ingress::Responses, streamed, blocks);
+                if lane == "mantle" {
+                    probe.egress = Egress::AnthropicMantle;
+                }
+                probe
+            };
+
+            // Act
+            let cited = received(&probe(&[own.clone(), plain("b")])).await;
+            let around = received(&probe(&[plain("a"), item.clone(), plain("b")])).await;
+
+            // Assert
+            let context = format!("{lane}, streamed={streamed}");
+            let (items, _, _) = responses_reply(&cited, streamed);
+            assert_eq!(items, [message(vec![part("ab")])], "{context}");
+            let bytes = String::from_utf8_lossy(&cited);
+            for hidden in ["CITED", "INDEX", "extra", PAGE] {
+                assert!(!bytes.contains(hidden), "{context}: {hidden}");
+            }
+            let (items, _, _) = responses_reply(&around, streamed);
+            let expected = if streamed {
+                vec![message(vec![part("ab")])]
+            } else {
+                let mut shown = item.clone();
+                shown.as_object_mut().expect("item").remove("id");
+                vec![message(vec![part("a"), part("b")]), shown]
+            };
+            assert_eq!(items, expected, "{context}");
+        }
+    }
 }
 
 /// Codex keeps a reply's annotations and sends them back. OpenAI gets them as

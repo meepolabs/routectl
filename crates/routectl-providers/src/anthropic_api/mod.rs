@@ -437,8 +437,10 @@ impl Provider for AnthropicApiProvider {
             let mut searches = crate::hosted_search::ClaudeSearches::default();
             if let Some(choice) = chat_resp.choices.first_mut()
                 && let routectl_core::MessageContent::Parts(parts) = &mut choice.message.content
+                && searches.convert_parts(parts, thinking)
             {
-                searches.convert_parts(parts, thinking);
+                let meta = chat_resp.upstream_meta.take().unwrap_or_default();
+                chat_resp.upstream_meta = Some(meta.with_converted_search());
             }
             if is_client_traffic(&req) {
                 let slot = req.routectl_internal.observation.as_ref();

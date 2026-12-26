@@ -698,12 +698,13 @@ mod claude {
         /// stands, or its call when none came, and drop every other block the
         /// canonical form does not model; a reply with no search block keeps
         /// its blocks. In a reply that searched or cites a page, `thinking`,
-        /// from [`thinking_places`], goes back in its place among them.
+        /// from [`thinking_places`], goes back in its place among them, and the
+        /// result is `true`.
         pub fn convert_parts(
             &mut self,
             parts: &mut Vec<ContentPart>,
             thinking: Vec<(usize, ContentPart)>,
-        ) {
+        ) -> bool {
             let mut blocks = parts.iter().filter_map(as_block);
             let has_search = blocks.any(|(kind, block)| is_search(kind, block));
             let merged = in_place(std::mem::take(parts), thinking);
@@ -739,10 +740,12 @@ mod claude {
                 }
             }
             kept.extend(self.unanswered().into_iter().map(item_part));
-            if !has_search && !cites_page {
+            let is_converted = has_search || cites_page;
+            if !is_converted {
                 kept.retain(|part| !is_thinking(part));
             }
             *parts = kept;
+            is_converted
         }
 
         /// Take in the opening of a streamed block the canonical form does not

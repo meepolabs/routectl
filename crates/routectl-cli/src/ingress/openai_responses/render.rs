@@ -96,12 +96,8 @@ pub(super) fn render_responses_response_declared(
     tool_namespaces: &BTreeMap<String, String>,
     edits: &mut ResponseEdits,
 ) -> Result<Value> {
-    let is_from_messages = renders_unknowns(IngressDialect::Anthropic, resp.upstream_meta.as_ref());
-    let is_converted = is_from_messages
-        && resp
-            .choices
-            .first()
-            .is_some_and(|c| holds_converted_parts(&c.message.content));
+    let meta = resp.upstream_meta.as_ref();
+    let is_converted = meta.is_some_and(routectl_core::UpstreamMeta::converted_search);
     if !is_converted {
         join_text_kept_apart(&mut resp);
     }
@@ -213,7 +209,6 @@ const RESERVED_MESSAGE_ITEM: &[&str] = OUTPUT_MESSAGE_ITEM_KEYS;
 pub(super) const RESERVED_OUTPUT_TEXT_PART: &[&str] = OUTPUT_TEXT_PART_KEYS;
 
 const MESSAGE: &str = "message";
-const SEARCH_ITEM: &str = "web_search_call";
 const URL_CITATION: &str = "url_citation";
 pub(super) const ANNOTATIONS: &str = "annotations";
 
@@ -597,33 +592,16 @@ fn build_unmodeled_items(content: &MessageContent) -> Vec<Value> {
         .collect()
 }
 
-/// Whether `content` holds a web search or a citation in OpenAI's form.
-fn holds_converted_parts(content: &MessageContent) -> bool {
-    let is_converted = |part: &ContentPart| match part {
-        ContentPart::Other { type_tag, .. } => type_tag == SEARCH_ITEM,
-        ContentPart::Known(KnownContentPart::Text { citations, .. }) => {
-            url_citations(citations.as_ref()).next().is_some()
-        }
-        ContentPart::Known(_) => false,
-    };
-    matches!(content, MessageContent::Parts(parts) if parts.iter().any(is_converted))
-}
-
-/// The citations among a text part's `citations` that are in OpenAI's form.
-fn url_citations(citations: Option<&Value>) -> impl Iterator<Item = &Value> {
-    let entries = citations.and_then(Value::as_array).into_iter().flatten();
-    entries.filter(|entry| entry["type"] == URL_CITATION)
-}
-
 /// `citation`, whose span counts from the start of its block, for a block that
-/// starts `offset` characters into its part.
+/// starts `offset` characters into its part. It holds OpenAI's own members and
+/// no other: a client sends the entry back.
 pub(super) fn citation_at(citation: &Value, offset: usize) -> Value {
-    let mut placed = citation.clone();
-    for key in ["start_index", "end_index"] {
-        let within = placed[key].as_u64().unwrap_or_default();
-        placed[key] = json!(within.saturating_add(offset as u64));
-    }
-    placed
+    let placed = |key: &str| {
+        let within = citation[key].as_u64().unwrap_or_default();
+        within.saturating_add(offset as u64)
+    };
+    json!({"type": URL_CITATION, "url": citation["url"], "title": citation["title"],
+           "start_index": placed("start_index"), "end_index": placed("end_index")})
 }
 
 /// Whether `content` says where the thinking of its reply stood.
@@ -669,8 +647,11 @@ fn build_items_in_order(msg: &Message) -> Vec<Value> {
                 ..
             }) => {
                 let offset = message.chars;
-                let cited = url_citations(citations.as_ref());
-                let placed = cited.map(|citation| citation_at(citation, offset));
+                let cited = citations.as_ref().and_then(Value::as_array);
+                let placed = cited
+                    .into_iter()
+                    .flatten()
+                    .map(|citation| citation_at(citation, offset));
                 message.annotations.extend(placed);
                 message.text.push_str(more);
                 message.chars += more.chars().count();

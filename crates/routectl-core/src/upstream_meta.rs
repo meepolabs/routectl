@@ -95,6 +95,9 @@ pub struct UpstreamMeta {
     /// stamp it, which a render must treat as a foreign dialect. Not a
     /// quota family.
     pub wire_dialect: Option<IngressDialect>,
+    /// Whether the parser put this response's web searches and citations in
+    /// another dialect's form. See [`Self::converted_search`].
+    converted_search: bool,
     /// Whether the upstream marked this response or chunk as a refusal. Read
     /// only to keep a refused turn from counting as capability evidence;
     /// never rendered. See [`Self::refused`].
@@ -115,6 +118,7 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            converted_search: false,
             refused: false,
         }
     }
@@ -130,6 +134,7 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            converted_search: false,
             refused: false,
         }
     }
@@ -145,6 +150,7 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            converted_search: false,
             refused: false,
         }
     }
@@ -160,6 +166,7 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            converted_search: false,
             refused: false,
         }
     }
@@ -180,6 +187,7 @@ impl UpstreamMeta {
             }),
             openai_responses: None,
             wire_dialect: None,
+            converted_search: false,
             refused: false,
         }
     }
@@ -196,6 +204,7 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: Some(envelope),
             wire_dialect: None,
+            converted_search: false,
             refused: false,
         }
     }
@@ -213,6 +222,21 @@ impl UpstreamMeta {
     pub const fn with_wire_dialect(mut self, dialect: IngressDialect) -> Self {
         self.wire_dialect = Some(dialect);
         self
+    }
+
+    /// This carrier with the mark that the parser put the response's web
+    /// searches and citations in the client dialect's form.
+    #[must_use]
+    pub const fn with_converted_search(mut self) -> Self {
+        self.converted_search = true;
+        self
+    }
+
+    /// Whether the parser made the search items and citations of this response
+    /// for the client's dialect. An upstream can send objects of those types
+    /// itself; without this mark a render must not take them for the parser's.
+    pub const fn converted_search(&self) -> bool {
+        self.converted_search
     }
 
     /// The upstream OpenAI Chat Completions `system_fingerprint`, if carried.
@@ -299,6 +323,7 @@ impl UpstreamMeta {
                 (mine, theirs) => mine.or(theirs),
             },
             wire_dialect: self.wire_dialect.or(other.wire_dialect),
+            converted_search: self.converted_search || other.converted_search,
             refused: self.refused || other.refused,
         }
     }
@@ -1359,6 +1384,16 @@ mod tests {
         assert_eq!(tag_from_other, Some(IngressDialect::Anthropic));
         assert_eq!(tag_from_self, Some(IngressDialect::Anthropic));
         assert_eq!(both, Some(IngressDialect::Anthropic));
+    }
+
+    #[test]
+    fn meta_merge_keeps_the_converted_search_mark_from_either_side() {
+        let marked = UpstreamMeta::default().with_converted_search();
+        let quota = UpstreamMeta::from_codex(CodexQuota::default());
+
+        assert!(quota.clone().merge(marked.clone()).converted_search());
+        assert!(marked.merge(quota.clone()).converted_search());
+        assert!(!quota.clone().merge(quota).converted_search());
     }
 
     fn envelope_extras(pairs: &[(&str, i64)]) -> ResponsesEnvelope {
