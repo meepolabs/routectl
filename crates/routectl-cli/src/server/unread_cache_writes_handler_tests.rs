@@ -352,3 +352,86 @@ async fn unread_writes_of_the_front_marker_warn_with_and_without_the_terminal_on
         drain_usage_writer_strict(writer).await;
     }
 }
+
+/// Whether each request `server` received held a terminal marker.
+async fn terminal_markers(server: &MockServer) -> Vec<bool> {
+    let requests = server.received_requests().await.expect("recording is on");
+    requests
+        .iter()
+        .map(|request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).expect("JSON");
+            body["cache_control"].is_object()
+        })
+        .collect()
+}
+
+/// The first target takes no marker and the second does, so an outcome read
+/// from the first one's preparation would log nothing.
+#[tokio::test]
+#[serial_test::serial]
+async fn unread_writes_are_counted_for_the_target_that_served_after_a_fallback() {
+    for stream in [false, true] {
+        // Arrange
+        let fails = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&fails)
+            .await;
+        let serves = upstream().await;
+        let dir = tempfile::tempdir().expect("config dir");
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let provider = |name: &str, server: &MockServer, has_marker: bool| {
+            format!(
+                "[providers.{name}]\nformat = \"anthropic-messages\"\nbase_url = \"{}\"\n\
+                 credential = \"{}\"\nauth = \"x-api-key\"\ncircuit_failures = 0\n\
+                 cache_capability = {{ supports_top_level_cache_control = {has_marker}, \
+                 cache_hit_observable = true }}\n\n\
+                 [models.{name}-model]\nprovider = \"{name}\"\nupstream = \"{name}-up\"\n\n",
+                server.uri(),
+                crate::test_secret::file_ref("k"),
+            )
+        };
+        let text = format!(
+            "version = {CURRENT_CONFIG_VERSION}\n\n{}{}\
+             [aliases]\nm = [\"first-model\", \"second-model\"]\n\n\
+             [retry]\nmax_attempts = 1\n",
+            provider("first", &fails, false),
+            provider("second", &serves, true),
+        );
+        let mut config = parse_config(&text).expect("config parses");
+        let _usage_dir = isolate_usage_db(&mut config);
+        let config = Arc::new(config);
+        let (handle, writer) = build_usage_writer(&config);
+        let router = super::build_router_from_config(config, Arc::new(MemoryStore::new()))
+            .await
+            .expect("router builds");
+        let state = AppState::for_test_with_usage(Arc::new(ArcSwap::from_pointee(router)), handle);
+
+        // Act
+        let mut lines = Vec::new();
+        for id in 1..=20 {
+            lines.push(turn(&state, id, stream).await);
+        }
+
+        // Assert: each request was prepared for and sent to both targets.
+        assert_eq!(terminal_markers(&fails).await, [false; 20]);
+        assert_eq!(terminal_markers(&serves).await, [true; 20]);
+        // Assert: one outcome a request, and one count, for the second target.
+        for (at, events) in lines.iter().enumerate() {
+            let levels: Vec<Level> = events.iter().map(|e| e.level).collect();
+            let want: &[Level] = if at == 19 {
+                &[Level::DEBUG, Level::WARN]
+            } else {
+                &[Level::DEBUG]
+            };
+            assert_eq!(levels, want, "stream={stream}, request {}", at + 1);
+            for event in events {
+                assert_eq!(event.field("provider"), Some("second"));
+                assert_eq!(event.field("model"), Some("second-up"));
+            }
+        }
+        assert_eq!(lines[19][1].field("unread_writes"), Some("20"));
+        drop(state);
+        drain_usage_writer_strict(writer).await;
+    }
+}

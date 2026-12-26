@@ -215,26 +215,20 @@ pub fn client_extras_for<'a>(
             foreign_keys: Vec::new(),
         };
     };
-    let operator = operator_payload_extras(req);
     let mut kept = Map::new();
     let mut foreign_keys = Vec::new();
     for (key, value) in dispatched {
-        let refused_as_managed = match matching {
-            #[cfg(any(feature = "anthropic-api", feature = "openai-compat"))]
-            MatchingIngress::SameDialect(_) => is_managed_key(egress, key),
-            MatchingIngress::Http(_) => is_managed_key(egress, key),
-            #[cfg(feature = "gemini")]
-            MatchingIngress::LibraryOnly => false,
-        };
-        if refused_as_managed || handled_by_egress.contains(&key.as_str()) {
-            kept.insert(key.clone(), value.clone());
-            continue;
-        }
-        let operator_value = operator.and_then(|o| o.get(key));
-        if operator_value != Some(value) {
+        let kept_value = kept_across_dialects(
+            req,
+            egress,
+            matching,
+            handled_by_egress,
+            (key.as_str(), value),
+        );
+        if kept_value != Some(value) {
             foreign_keys.push(key.as_str());
         }
-        if let Some(v) = operator_value {
+        if let Some(v) = kept_value {
             kept.insert(key.clone(), v.clone());
         }
     }
@@ -243,6 +237,50 @@ pub fn client_extras_for<'a>(
         forwardable: Some(Cow::Owned(Value::Object(kept))),
         foreign_keys,
     }
+}
+
+/// The value [`client_extras_for`] keeps for one entry of a request that does
+/// not speak the egress's dialect: the entry's own under a key the egress
+/// handles itself, otherwise the operator's, if any.
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "openai-compat",
+    feature = "gemini"
+))]
+fn kept_across_dialects<'a>(
+    req: &'a ChatRequest,
+    egress: Dialect,
+    matching: MatchingIngress,
+    handled_by_egress: &[&str],
+    (key, value): (&str, &'a Value),
+) -> Option<&'a Value> {
+    let refused_as_managed = match matching {
+        #[cfg(any(feature = "anthropic-api", feature = "openai-compat"))]
+        MatchingIngress::SameDialect(_) => is_managed_key(egress, key),
+        MatchingIngress::Http(_) => is_managed_key(egress, key),
+        #[cfg(feature = "gemini")]
+        MatchingIngress::LibraryOnly => false,
+    };
+    if refused_as_managed || handled_by_egress.contains(&key) {
+        return Some(value);
+    }
+    operator_payload_extras(req)?.get(key)
+}
+
+/// The `key` entry of what [`client_extras_for`] forwards for an egress that
+/// handles no key itself, borrowed.
+#[cfg(feature = "anthropic-api")]
+pub fn forwardable_extra<'a>(
+    req: &'a ChatRequest,
+    egress: Dialect,
+    matching: MatchingIngress,
+    key: &str,
+) -> Option<&'a Value> {
+    let value = req.provider_extras.as_ref()?.get(key)?;
+    if speaks_egress_dialect(req.routectl_internal.provenance, matching) {
+        return Some(value);
+    }
+    kept_across_dialects(req, egress, matching, &[], (key, value))
 }
 
 /// One top-level extras entry an egress reads into a field it composes

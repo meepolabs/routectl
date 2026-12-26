@@ -676,7 +676,7 @@ use apply::MutatedCandidate;
 mod member;
 pub(in crate::router) use member::{
     carried_member_paths, carries_unmodeled_members, is_carried_member_path,
-    member_drop_loses_choice, without_carried_member,
+    member_drop_loses_choice, states_client_choice, without_carried_member,
 };
 
 #[cfg(test)]

@@ -29,7 +29,7 @@ use routectl_core::{
 };
 
 use crate::effort::{budget_from_level, wire_effort};
-use crate::managed_keys::{Dialect, MatchingIngress, client_extras_for, is_managed_key};
+use crate::managed_keys::{Dialect, MatchingIngress, forwardable_extra, is_managed_key};
 
 use super::tools::{forced_tool_choice_type, withholds_choice};
 use super::types::{OutputConfig, ThinkingConfig, WireThinking};
@@ -451,18 +451,34 @@ pub fn emitted_effort(req: &ChatRequest) -> Option<String> {
             serde_json::json!({"type": thinking_type}),
         );
     }
-    let extras = client_extras_for(req, Dialect::AnthropicApi, MESSAGES_INGRESS, &[]).forwardable;
-    if let Some(config) = extras
-        .as_deref()
-        .and_then(|extras| extras.get("output_config"))
-    {
-        body.insert("output_config".into(), config.clone());
+    if let Some(config) = forwardable_extra(
+        req,
+        Dialect::AnthropicApi,
+        MESSAGES_INGRESS,
+        "output_config",
+    ) {
+        body.insert("output_config".into(), effort_member(config));
     }
     let mut body = Value::Object(body);
     reconcile_output_config_effort(req, &mut body);
     body.pointer("/output_config/effort")?
         .as_str()
         .map(str::to_string)
+}
+
+/// `config` with its `effort` alone, since an `output_config` can also hold a
+/// whole output schema. One that is not an object holds no effort.
+fn effort_member(config: &Value) -> Value {
+    let Some(config) = config.as_object() else {
+        return Value::Null;
+    };
+    let effort = config.get("effort");
+    Value::Object(
+        effort
+            .map(|effort| ("effort".to_string(), effort.clone()))
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// Whether `thinking_type` spends reasoning budget, and so pins sampling

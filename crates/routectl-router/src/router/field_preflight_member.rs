@@ -84,7 +84,10 @@ impl Router {
         let (adopted, pointer) = super::field_repair::without_carried_member(planned, &member.path)
             .ok_or(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION)?;
         Ok(MemberEdit {
-            loses_choice: super::field_repair::member_drop_loses_choice(planned, &adopted),
+            loses_choice: super::field_repair::member_drop_loses_choice(
+                super::field_repair::states_client_choice(planned),
+                &adopted,
+            ),
             adopted,
             pointer,
             authorization,

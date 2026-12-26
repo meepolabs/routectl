@@ -29,6 +29,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Url;
+use routectl_core::sanitize_for_log;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
@@ -180,6 +181,12 @@ async fn read_connect_target(stream: &mut TcpStream) -> io::Result<Option<Connec
     Ok(Some(parse_connect_request(&buf)))
 }
 
+/// The CONNECT host as a log line shows it: the part after the last `@`, with
+/// control characters filtered and the length capped.
+fn loggable_host(host: &str) -> String {
+    sanitize_for_log(host.rsplit_once('@').map_or(host, |(_, host)| host))
+}
+
 async fn respond_connect_established(stream: &mut TcpStream) -> io::Result<()> {
     stream
         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -227,7 +234,7 @@ async fn run_blind_tunnel(
         Err(error) => {
             tracing::debug!(
                 target: "routectl_cli::proxy::listener",
-                host = %host,
+                host = %loggable_host(&host),
                 port,
                 %error,
                 "blind tunnel ended with an I/O error"
@@ -343,7 +350,7 @@ async fn handle_connection(
         Err(error) => {
             tracing::warn!(
                 target: "routectl_cli::proxy::listener",
-                host = %target.host,
+                host = %loggable_host(&target.host),
                 port = target.port,
                 %error,
                 "blind-tunnel target unreachable"
@@ -694,6 +701,10 @@ mod vendor_refusal_tests;
 #[cfg(test)]
 #[path = "unreachable_vendor_tests.rs"]
 mod unreachable_vendor_tests;
+
+#[cfg(test)]
+#[path = "connect_host_log_tests.rs"]
+mod connect_host_log_tests;
 
 #[cfg(test)]
 mod tests {

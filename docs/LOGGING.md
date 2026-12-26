@@ -523,7 +523,9 @@ path in `url` by the same rule. The client never receives any of it.
 The rule covers routectl's own lines. With `ROUTECTL_LOG` set to DEBUG or
 TRACE for every target, the HTTP and TLS libraries (`reqwest`,
 `hyper_util`, `hyper`, `rustls`) also log the host and port they connect
-to.
+to, and `cookie_store` (DEBUG, target `cookie_store::cookie_store`) can log
+whole cookies a provider sets, values included. Only a cookie marked
+`Secure` shows by name alone. Do not share such a log as it is.
 
 ### Reasoning-replay degradation WARN
 
@@ -3133,7 +3135,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 
 | Level | Target | Message prefix | Why actionable / operator action |
 |---|---|---|---|
-| WARN | `routectl_cli::handlers::ingress_handle` | `upstream error sanitized in HTTP response`; fields `provider`, `status`, `upstream_type`, and `error` only when the provider could not be reached | The upstream refused the request, and its verdict was relayed to the client and recorded on the usage row; or, with `status=0`, it gave no usable answer. `error` then says [which address could not be reached and why](#the-address-of-a-provider-that-cannot-be-reached); for a token count this is the only line at the default level that does. If one provider or status repeats, check that provider's credential, quota, or reachability. |
+| WARN | `routectl_cli::handlers::ingress_handle` | `upstream error sanitized in HTTP response`; fields `provider`, `status`, `upstream_type`, and `error` only when the provider could not be reached | The upstream refused the request, and its verdict was relayed to the client and recorded on the usage row; or, with `status=0`, it gave no usable answer. `error` then says [which address could not be reached and why](#the-address-of-a-provider-that-cannot-be-reached); for a token count, or a request with fallback off, this is the only line at the default level that does. If one provider or status repeats, check that provider's credential, quota, or reachability. |
 | WARN | `routectl_cli::handlers::ingress_handle` | `upstream stream error -- emitting terminal error event` | An upstream stream failed after the response head (overload and the like); the client got a terminal error event. If one provider repeats, check its status and capacity. |
 | ERROR | `routectl_cli::handlers::ingress_handle` | `{auth,config,internal,I/O,JSON} error suppressed in HTTP response` | A routectl-side failure was hidden from the client behind a generic error. Auth: re-login or fix the provider credential. Config: fix config.toml per the error. I/O: check the disk or filesystem. Internal or JSON: file a bug with the `request_id`. |
 | WARN | `routectl_cli::handlers::ingress_handle` | `credential error suppressed in HTTP response` (every request while the condition lasts); fields `error`, `reason` (`credential-expired` / `credential-invalid`), `parked_until_ms` | routectl already knows the credential is unusable and the request failed on that: an OAuth login can no longer refresh, or every account the request could use is parked after a credential rejection. The client gets a fixed message with the `reason` token. Log in again or fix the credential; the `seat credential rejected; parking the seat` WARN names the account. |

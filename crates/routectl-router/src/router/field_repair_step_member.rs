@@ -296,20 +296,24 @@ pub(in crate::router) fn without_carried_member(
     Some((scratch, kind.pointer(segments.last()?)))
 }
 
-/// Whether the member drop that made `after` of `before` loses the client's
-/// request for one tool call per reply: the body stated it with a tool to call,
-/// and no longer does. A value the operator's `payload_extras` put there is not
-/// the client's.
-pub(in crate::router) fn member_drop_loses_choice(
-    before: &ChatRequest,
-    after: &ChatRequest,
-) -> bool {
-    let states = |req: &ChatRequest| {
-        req.routectl_internal
-            .egress
-            .is_some_and(|egress| routectl_providers::egress_states_one_call(egress, req))
-    };
-    !carries_operator_choice(before) && states(before) && !states(after)
+/// Whether the body `req` becomes states the client's request for one tool
+/// call per reply, with a tool to call. A value the operator's `payload_extras`
+/// put there is not the client's.
+pub(in crate::router) fn states_client_choice(req: &ChatRequest) -> bool {
+    !carries_operator_choice(req) && states_one_call(req)
+}
+
+/// Whether the member drop that made `after` loses the client's request for
+/// one tool call per reply. `was_stated` is [`states_client_choice`] of the
+/// request before the drop.
+pub(in crate::router) fn member_drop_loses_choice(was_stated: bool, after: &ChatRequest) -> bool {
+    was_stated && !states_one_call(after)
+}
+
+fn states_one_call(req: &ChatRequest) -> bool {
+    req.routectl_internal
+        .egress
+        .is_some_and(|egress| routectl_providers::egress_states_one_call(egress, req))
 }
 
 /// Whether the `parallel_tool_calls` of `req` is the operator's `payload_extras`
@@ -423,7 +427,7 @@ impl<'a> FieldRepairPlan<'a> {
             return None;
         }
         let claim = self.claim_member(&dotted)?;
-        let before = attempt_req.clone();
+        let was_stated = states_client_choice(attempt_req);
         let removed = remove_member(attempt_req, kind, &segments);
         debug_assert!(removed > 0, "a carried member is removed from its carrier");
         let charged = budget.draw();
@@ -441,7 +445,7 @@ impl<'a> FieldRepairPlan<'a> {
         self.members.push(MemberStep {
             path: path.clone(),
             dotted,
-            action: if member_drop_loses_choice(&before, attempt_req) {
+            action: if member_drop_loses_choice(was_stated, attempt_req) {
                 FIELD_ACTION_LOSSY_DROP_REPAIR
             } else {
                 FIELD_ACTION_DROP_REPAIR

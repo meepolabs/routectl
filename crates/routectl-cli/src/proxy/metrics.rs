@@ -350,8 +350,7 @@ const MAX_REFUSAL_KINDS: usize = 1024;
 /// [`method_name`] gives it, the path class and the status.
 type RefusalKind = (&'static str, PathClass, StatusCode);
 
-/// `method` as a log line may show it: a client can send any token as its
-/// method, so one outside this set is `other`.
+/// The method as a log line shows it: one of these names, or `other`.
 pub(super) fn method_name(method: &Method) -> &'static str {
     match method.as_str() {
         "GET" => "GET",

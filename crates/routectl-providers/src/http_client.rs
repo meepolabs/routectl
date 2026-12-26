@@ -279,8 +279,8 @@ pub fn send_error(
 /// The log text for a request that could not be sent: scheme, host, port and
 /// path of where it was going, the provider entry if there is one, and why.
 /// The path of `configured_base`, the entry's `base_url` when an operator
-/// wrote it, shows as `[redacted]`. Nothing else of the error is rendered:
-/// its own text and `Debug` carry the whole URL.
+/// wrote it, shows as `[redacted]`. Only these parts of the error are
+/// rendered.
 pub fn unreachable_text(
     provider: Option<&str>,
     configured_base: Option<&str>,
