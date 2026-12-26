@@ -3113,6 +3113,19 @@ refusal learns it again. Lowering a client value is recorded as a lossy
 repair; lowering the value routectl filled in is not, since the client
 asked for no particular limit.
 
+A client's output limit below the provider's minimum is raised instead. On
+`openai-chat` and `openai-responses` providers and on `bedrock-converse`,
+when the refusal names the minimum in the one form
+[PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#bedrock-any-region) describes, the
+request is sent again at that minimum. The raise never passes the model's
+`max_output_tokens`, or `64000` when none is set; a higher minimum reaches the
+client as the provider's error. It is recorded as a lossy repair and nothing
+is learned from it, so a client that always sends such a small limit pays one
+extra call on every request. A fallback target gets the client's own limit.
+Bedrock Mantle lanes and the `openai-responses` codex OAuth lane raise
+nothing. A raised availability probe is still treated as a
+[probe](#retry-and-fallback-defaults).
+
 `routectl doctor`'s **Model knobs** section names, for every configured
 model, the ceiling it sends and whether that is `model-config` (its
 `max_output_tokens`) or `learned` (a learned ceiling that lowers what would

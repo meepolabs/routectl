@@ -38,6 +38,8 @@ type Respond = fn(&serde_json::Value, usize) -> Option<Error>;
 enum Egress {
     Anthropic,
     OpenAiCompat,
+    /// OpenAI Chat with an upstream id that gets the modern chat shape.
+    OpenAiCompatModern,
     /// OpenAI Responses on one auth lane.
     #[cfg(feature = "openai-responses")]
     OpenAiResponses(routectl_providers::openai_responses::AuthKind),
@@ -91,7 +93,7 @@ impl ChainSeat {
                 }
                 Ok(body)
             }
-            Egress::OpenAiCompat => normalize(
+            Egress::OpenAiCompat | Egress::OpenAiCompatModern => normalize(
                 "chain-seat",
                 req,
                 ReasoningDialect::OpenAi,
@@ -173,6 +175,7 @@ fn chain_router(seats: &[(&str, &Arc<ChainSeat>)], extra_toml: &str) -> Router {
                 let upstream = match seat.egress {
                     Egress::Anthropic => "upstream",
                     Egress::OpenAiCompat => UNPROFILED_MODEL,
+                    Egress::OpenAiCompatModern => "gpt-5.6-terra",
                     #[cfg(feature = "openai-responses")]
                     Egress::OpenAiResponses(_) => "gpt-5.6-terra",
                     #[cfg(feature = "bedrock")]

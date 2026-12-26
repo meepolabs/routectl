@@ -165,6 +165,23 @@ const MESSAGES_CEILING_LEAD_IN: &str = "max_tokens: ";
 const MESSAGES_CEILING_MIDDLE: &str = " > ";
 const MESSAGES_CEILING_CLOSE: &str = ", which is the maximum allowed number of output tokens for ";
 
+/// The refusal of an output token limit below the model's minimum, in the one
+/// form public user reports quote for the Chat, Responses and Converse lanes:
+/// `<lead-in><field><middle>N<echo>SENT<close>`. `<field>` is one of
+/// [`OUTPUT_LIMIT_NAMES`] and need not be the name the body used.
+const OUTPUT_MINIMUM_LEAD_IN: &str = "Invalid '";
+const OUTPUT_MINIMUM_MIDDLE: &str = "': integer below minimum value. Expected a value >= ";
+const OUTPUT_MINIMUM_ECHO: &str = ", but got ";
+const OUTPUT_MINIMUM_CLOSE: &str = " instead.";
+
+/// The names the output token limit goes by at the root of a request body.
+/// They mean one setting, and a body carries one of them.
+pub(super) const OUTPUT_LIMIT_NAMES: [&str; 3] = [
+    MAX_TOKENS_PATH,
+    "max_completion_tokens",
+    "max_output_tokens",
+];
+
 /// The location-prefix reason that refuses the field itself; every other
 /// reason refuses the value.
 const LOCATION_UNSUPPORTED_FIELD_REASON: &str = "Extra inputs are not permitted";
@@ -183,12 +200,24 @@ pub(super) enum RejectionKind {
 pub(super) enum RejectionValue {
     /// A member of the row's closed accepted set.
     Shape(&'static str),
-    /// A token limit the upstream named for the field.
+    /// The highest token limit the upstream accepts for the field.
     Ceiling(u32),
+    /// The lowest token limit the upstream accepts for the field.
+    Minimum(u32),
     /// The effort levels the upstream listed as accepted, as a rank bitmask
     /// (bit `i` for member `i` of the effort rank); never empty, and never
     /// holding the level the ranked row's refusal was sent.
     Levels(u8),
+}
+
+/// The token limit a refusal says the request sent, for a template that
+/// repeats it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EchoedLimit {
+    Sent(u32),
+    /// The refusal repeats something no request of ours can have sent, or
+    /// contradicts itself, so it describes no body of ours.
+    Unusable,
 }
 
 /// A rejection attributed to one closed-table row.
@@ -203,7 +232,7 @@ pub(super) struct NamedRejection {
     pub(super) value: Option<RejectionValue>,
     /// The token limit the refusal says the request sent, when its template
     /// repeats it.
-    pub(super) echoed_limit: Option<u32>,
+    pub(super) echoed_limit: Option<EchoedLimit>,
 }
 
 /// Name the closed-table row a rejection rejected, or `None` when the kind
@@ -245,11 +274,11 @@ pub(super) fn parse_rejection(
 }
 
 /// The value `localized` names for `row`, in the slot `row`'s transform
-/// declares: a shape only for a rewrite row, a ceiling only for a ceiling
-/// row.
+/// declares: a shape only for a rewrite row, a token limit only for a
+/// ceiling row.
 fn named_value(row: &FieldRepairRow, localized: &LocalizedPath<'_>) -> Option<RejectionValue> {
     match row.transform {
-        FieldTransform::Ceiling => localized.ceiling.map(RejectionValue::Ceiling),
+        FieldTransform::Ceiling => localized.limit,
         FieldTransform::Rewrite { .. } | FieldTransform::Drop => {
             named_accepted(row, &localized.replacements).map(RejectionValue::Shape)
         }
@@ -280,6 +309,31 @@ pub(super) struct RejectedWirePath {
     /// parameter there never undoes or warns about an operator edit, and is
     /// left to the learners, which act only on a member the client sent.
     pub(super) may_name_an_edit: bool,
+    /// Whether the rejection refuses the value of the output token limit in a
+    /// template repeating it. Such a template may use another of
+    /// [`OUTPUT_LIMIT_NAMES`] than the body did.
+    is_output_limit_value: bool,
+}
+
+impl RejectedWirePath {
+    /// This path under the name `sent`, the body that went out, spells the
+    /// output limit by, when the rejection refuses that limit's value; any
+    /// other path unchanged.
+    pub(super) fn spelled_in(self, sent: Option<&serde_json::Value>) -> Self {
+        let carried = || {
+            OUTPUT_LIMIT_NAMES
+                .into_iter()
+                .find(|name| sent.is_some_and(|body| body.get(name).is_some()))
+        };
+        match self.is_output_limit_value.then(carried).flatten() {
+            Some(name) => Self {
+                wire: WirePath::root().child(name),
+                locator: RawPath::new([name]),
+                ..self
+            },
+            None => self,
+        }
+    }
 }
 
 /// Path segments exactly as a rejection named them, for lookups and joins
@@ -329,6 +383,8 @@ pub(super) fn rejected_wire_path(
         provider_kind != kind::OPENAI_RESPONSES || is_effort_field(&localized.segments);
     Some(RejectedWirePath {
         may_name_an_edit,
+        is_output_limit_value: localized.echoed.is_some()
+            && localized.segments == [MAX_TOKENS_PATH],
         wire: raw_segments
             .iter()
             .fold(WirePath::root(), |path, name| push_raw_name(path, name)),
@@ -341,8 +397,9 @@ pub(super) fn rejected_wire_path(
 /// The field a rejection or a closed-table row names, with a value segment
 /// folded away (`thinking.type.<token>` -> `thinking.type`, a ranked row's
 /// `output_config.effort.<level>` -> `output_config.effort`), so a refused
-/// rewrite of a field compares equal to the field it rewrote. Segments are
-/// canonical names only; `Debug` prints their count.
+/// rewrite of a field compares equal to the field it rewrote, and with the
+/// [`OUTPUT_LIMIT_NAMES`] read as one. Segments are canonical names only;
+/// `Debug` prints their count.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct FieldIdentity(Vec<String>);
 
@@ -354,7 +411,18 @@ impl FieldIdentity {
         if thinking_type || effort::is_ranked_row_path(&segments) {
             segments.pop();
         }
+        if let [name] = segments.as_mut_slice()
+            && OUTPUT_LIMIT_NAMES.contains(&name.as_str())
+        {
+            MAX_TOKENS_PATH.clone_into(name);
+        }
         Self(segments)
+    }
+
+    /// The identity of a client member at exactly `segments`: a member is not
+    /// modeled, so its name never stands for another field's.
+    pub(super) fn of_member<'s>(segments: impl IntoIterator<Item = &'s str>) -> Self {
+        Self(segments.into_iter().map(str::to_owned).collect())
     }
 
     pub(super) fn of_row(row: &FieldRepairRow) -> Self {
@@ -376,7 +444,7 @@ pub(super) struct LocalizedField {
     pub(super) tier: SignalTier,
     /// The token limit the refusal says the request sent, when its template
     /// repeats it.
-    pub(super) echoed_limit: Option<u32>,
+    pub(super) echoed_limit: Option<EchoedLimit>,
 }
 
 /// The field a rejection names and its tier. Reads only; `None` exactly when
@@ -513,10 +581,10 @@ struct LocalizedPath<'a> {
     presupposes_presence: bool,
     /// The tokens the envelope's template names as replacements.
     replacements: Vec<&'a str>,
-    /// The token limit the envelope's template names.
-    ceiling: Option<u32>,
-    /// The refused value the envelope's template echoes, a nonempty run of
-    /// name bytes.
+    /// The token limit the envelope's template names as accepted.
+    limit: Option<RejectionValue>,
+    /// The refused value the envelope's template echoes. A template echoing a
+    /// token limit it names no accepted one for contradicts itself.
     echoed: Option<&'a str>,
     /// The effort levels among `replacements`, as a [`effort::levels_mask`]; `0`
     /// unless the path is the effort field.
@@ -527,10 +595,23 @@ struct LocalizedPath<'a> {
 impl LocalizedPath<'_> {
     /// The token limit the envelope says was sent: the number its template
     /// echoes. An effort refusal echoes a level, never a limit.
-    fn echoed_limit(&self) -> Option<u32> {
-        self.echoed
-            .filter(|_| !is_effort_field(&self.segments))
-            .and_then(canonical_ceiling)
+    fn echoed_limit(&self) -> Option<EchoedLimit> {
+        let echoed = self.echoed.filter(|_| !is_effort_field(&self.segments))?;
+        Some(
+            self.limit
+                .and_then(|_| sent_limit(echoed))
+                .map_or(EchoedLimit::Unusable, EchoedLimit::Sent),
+        )
+    }
+}
+
+/// A token limit a request can send, from its canonical decimal: zero too,
+/// which no upstream accepts but a client may send.
+fn sent_limit(digits: &str) -> Option<u32> {
+    if digits == "0" {
+        Some(0)
+    } else {
+        canonical_ceiling(digits)
     }
 }
 
@@ -544,7 +625,7 @@ struct Attribution<'a> {
     /// that `path` is missing.
     presupposes_presence: bool,
     replacements: Vec<&'a str>,
-    ceiling: Option<u32>,
+    limit: Option<RejectionValue>,
     echoed: Option<&'a str>,
     /// The reason is a grounded template refusing the member at `path`
     /// itself, whatever the member is: `Extra inputs are not permitted`, or
@@ -565,12 +646,15 @@ fn localize<'a>(
     let attribution = match dialect {
         Dialect::AnthropicApi => localize_message(anthropic_message(parsed)?),
         Dialect::Bedrock => {
-            localize_bedrock(strip_converse_errors_prefix(bedrock_message(parsed)?))
+            let message = strip_converse_errors_prefix(bedrock_message(parsed)?);
+            output_minimum(egress, message, None).or_else(|| localize_bedrock(message))
         }
-        Dialect::OpenAi => {
-            refused_parallel_tool_calls(egress, parsed).or_else(|| localize_openai(parsed))
+        Dialect::OpenAi => refused_parallel_tool_calls(egress, parsed)
+            .or_else(|| openai_output_minimum(egress, parsed))
+            .or_else(|| localize_openai(parsed)),
+        Dialect::OpenAiResponses => {
+            openai_output_minimum(egress, parsed).or_else(|| localize_responses(parsed))
         }
-        Dialect::OpenAiResponses => localize_responses(parsed),
     }?;
     let segments = canonical_segments(dialect, attribution.path)?;
     let levels = effort_field_levels(&segments, &attribution.replacements);
@@ -582,7 +666,7 @@ fn localize<'a>(
         kind: attribution.kind,
         presupposes_presence: attribution.presupposes_presence,
         replacements: attribution.replacements,
-        ceiling: attribution.ceiling,
+        limit: attribution.limit,
         echoed: attribution.echoed,
         levels,
         extra_member: attribution.extra_member,
@@ -618,7 +702,7 @@ fn unsupported_temperature(message: &str) -> Option<Attribution<'static>> {
         kind: RejectionKind::UnsupportedField,
         presupposes_presence: true,
         replacements: Vec::new(),
-        ceiling: None,
+        limit: None,
         echoed: None,
         extra_member: false,
     })
@@ -639,7 +723,7 @@ fn output_ceiling(message: &str) -> Option<Attribution<'static>> {
         kind: RejectionKind::InvalidValue,
         presupposes_presence: true,
         replacements: Vec::new(),
-        ceiling: Some(ceiling),
+        limit: Some(RejectionValue::Ceiling(ceiling)),
         echoed: None,
         extra_member: false,
     })
@@ -662,10 +746,57 @@ fn messages_output_ceiling(message: &str) -> Option<Attribution<'_>> {
         kind: RejectionKind::InvalidValue,
         presupposes_presence: true,
         replacements: Vec::new(),
-        ceiling: Some(ceiling),
+        limit: Some(RejectionValue::Ceiling(ceiling)),
         echoed: Some(sent),
         extra_member: false,
     })
+}
+
+/// `Invalid '<field>': integer below minimum value. Expected a value >= N,
+/// but got SENT instead.`, the whole message, on the lanes reports show it
+/// on, unless `param` names another field. The minimum is read only when both
+/// numbers are plain and N is above SENT; any other reading of the form names
+/// none. Whether SENT is the value the request sent is the repair's check.
+fn output_minimum<'a>(
+    egress: Option<EgressKind>,
+    message: &'a str,
+    param: Option<&str>,
+) -> Option<Attribution<'a>> {
+    let is_read_on = matches!(
+        egress,
+        Some(EgressKind::OpenaiCompat | EgressKind::OpenaiResponses | EgressKind::BedrockConverse)
+    );
+    let is_limit = |name: &str| OUTPUT_LIMIT_NAMES.contains(&name);
+    let (field, rest) = message
+        .strip_prefix(OUTPUT_MINIMUM_LEAD_IN)?
+        .split_once(OUTPUT_MINIMUM_MIDDLE)?;
+    let (minimum, sent) = rest
+        .strip_suffix(OUTPUT_MINIMUM_CLOSE)?
+        .split_once(OUTPUT_MINIMUM_ECHO)?;
+    if !is_read_on || !is_limit(field) || !param.is_none_or(is_limit) {
+        return None;
+    }
+    let limit = canonical_ceiling(minimum)
+        .zip(sent_limit(sent))
+        .filter(|(minimum, sent)| minimum > sent)
+        .map(|(minimum, _)| RejectionValue::Minimum(minimum));
+    Some(Attribution {
+        path: MAX_TOKENS_PATH,
+        tier: SignalTier::SelfIdentifying,
+        kind: RejectionKind::InvalidValue,
+        presupposes_presence: true,
+        replacements: Vec::new(),
+        limit,
+        echoed: Some(sent),
+        extra_member: false,
+    })
+}
+
+fn openai_output_minimum(
+    egress: Option<EgressKind>,
+    parsed: &ParsedErrorBody,
+) -> Option<Attribution<'_>> {
+    output_minimum(egress, parsed.error_message()?, parsed.error_param())
 }
 
 fn localize_message(message: &str) -> Option<Attribution<'_>> {
@@ -695,7 +826,7 @@ fn quoted_not_supported(message: &str) -> Option<Attribution<'_>> {
         kind: RejectionKind::UnsupportedField,
         presupposes_presence: replacement.is_some(),
         replacements: replacement.flatten().into_iter().collect(),
-        ceiling: None,
+        limit: None,
         echoed: None,
         extra_member: false,
     })
@@ -713,7 +844,7 @@ fn bare_adaptive_unsupported(message: &str) -> Option<Attribution<'static>> {
         kind: RejectionKind::UnsupportedField,
         presupposes_presence: true,
         replacements: vec![thinking_type("enabled")?.path],
-        ceiling: None,
+        limit: None,
         echoed: None,
         extra_member: false,
     })
@@ -734,7 +865,7 @@ fn thinking_off_switch(message: &str) -> Option<Attribution<'static>> {
         kind: RejectionKind::UnsupportedField,
         presupposes_presence: true,
         replacements: vec![thinking_type(accepted)?.path],
-        ceiling: None,
+        limit: None,
         echoed: None,
         extra_member: false,
     })
@@ -764,7 +895,7 @@ fn unknown_thinking_variant(message: &str) -> Option<Attribution<'static>> {
         kind: RejectionKind::UnsupportedField,
         presupposes_presence: true,
         replacements,
-        ceiling: None,
+        limit: None,
         echoed: None,
         extra_member: false,
     })
@@ -795,7 +926,7 @@ fn location_prefix(message: &str) -> Option<Attribution<'_>> {
         kind,
         presupposes_presence: grounded,
         replacements: listed.map(quoted_list).unwrap_or_default(),
-        ceiling: None,
+        limit: None,
         echoed: None,
         extra_member: reason == LOCATION_UNSUPPORTED_FIELD_REASON,
     })
@@ -825,7 +956,7 @@ fn refused_parallel_tool_calls(
         kind: RejectionKind::UnsupportedField,
         presupposes_presence: true,
         replacements: Vec::new(),
-        ceiling: None,
+        limit: None,
         echoed: None,
         extra_member: false,
     })
@@ -857,7 +988,7 @@ fn localize_openai(parsed: &ParsedErrorBody) -> Option<Attribution<'_>> {
         kind,
         presupposes_presence: unsupported,
         replacements: Vec::new(),
-        ceiling: None,
+        limit: None,
         echoed: None,
         extra_member: unsupported,
     })

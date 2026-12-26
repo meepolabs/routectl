@@ -102,7 +102,7 @@ fn each_direct_egress_carries_its_kinds_literal_row_set() {
             "openai-responses",
             OPENAI_RESPONSES,
             EgressKind::OpenaiResponses,
-            set(RANKED_ROWS),
+            RANKED_ROWS.iter().copied().chain(["max_tokens"]).collect(),
         ),
     ];
 

@@ -362,7 +362,7 @@ pub(super) struct MemberStep<'a> {
 
 impl MemberStep<'_> {
     pub(super) fn identity(&self) -> FieldIdentity {
-        FieldIdentity::folded(self.path.segments())
+        FieldIdentity::of_member(self.path.segments())
     }
 
     /// Persist this step's verdict, or release its guard when it holds none.
@@ -414,7 +414,7 @@ impl<'a> FieldRepairPlan<'a> {
     ) -> Option<u16> {
         self.wire?;
         let segments: Vec<&str> = path.segments().collect();
-        let identity = FieldIdentity::folded(segments.iter().copied());
+        let identity = FieldIdentity::of_member(segments.iter().copied());
         if self.past_values(&identity).next().is_some() {
             return None;
         }

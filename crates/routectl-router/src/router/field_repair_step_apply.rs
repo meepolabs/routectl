@@ -173,21 +173,24 @@ impl<'a> FieldRepairPlan<'a> {
             mintable,
             guard,
         });
-        if let Some(written) = repair.edit.verdict_value() {
-            self.release_unlearnable(&FieldIdentity::of_row(&row), written);
+        if repair.edit != FieldEdit::Drop {
+            self.release_unlearnable(&FieldIdentity::of_row(&row), repair.edit.verdict_value());
         }
         self.applied = true;
         reject_status
     }
 
     /// Release the guard of every pending step on the field `identity` whose
-    /// row cannot learn `written`, the value the request now sends there: such
-    /// a step commits nothing, and its slot would keep a request beside this
-    /// one from learning. A later step that writes a value its row can learn
-    /// claims the slot again.
-    fn release_unlearnable(&mut self, identity: &FieldIdentity, written: VerdictValue) {
+    /// row cannot learn `written`, the value the request now sends there, or
+    /// `None` when that is a raised limit no row learns: such a step commits
+    /// nothing, and its slot would keep a request beside this one from
+    /// learning. A later step that writes a value its row can learn claims the
+    /// slot again.
+    fn release_unlearnable(&mut self, identity: &FieldIdentity, written: Option<VerdictValue>) {
         for step in &mut self.pending {
-            if FieldIdentity::of_row(&step.row) == *identity && !step.row.can_learn(written) {
+            if FieldIdentity::of_row(&step.row) == *identity
+                && !written.is_some_and(|value| step.row.can_learn(value))
+            {
                 drop(step.guard.take());
             }
         }

@@ -17,8 +17,8 @@ use super::super::field_repair::{FieldRepairRow, FieldTransform, closed_table, g
 use super::super::learn_engine::SentEffort;
 use super::super::wire_rejection::effort_and_thinking;
 use super::{
-    FieldIdentity, LocalizedPath, RejectionKind, RejectionValue, THINKING_TYPES, localize,
-    parse_rejection, rejected_wire_path,
+    EchoedLimit, FieldIdentity, LocalizedPath, RejectionKind, RejectionValue, THINKING_TYPES,
+    localize, parse_rejection, rejected_wire_path,
 };
 
 const BEDROCK_CAPTURE: &str = include_str!("../../tests/fixtures/bedrock_validation_capture.json");
@@ -2367,6 +2367,112 @@ fn messages_ceiling_near_misses_name_no_ceiling() {
         Outcome::NotLocalized,
         "same message on openai-compat",
     );
+}
+
+/// The refusal of an output limit below the minimum, as public reports quote it.
+const MINIMUM_MESSAGE: &str = "Invalid 'max_output_tokens': integer below minimum value. \
+     Expected a value >= 16, but got 1 instead.";
+
+/// What the parser reads from `message` on `kind` sending with `egress`: the
+/// row it names, the accepted limit and the limit it says was sent.
+fn limit_read(
+    kind: &str,
+    egress: EgressKind,
+    message: &str,
+) -> Option<(&'static str, Option<RejectionValue>, Option<EchoedLimit>)> {
+    let body = UpstreamBody::new(if kind == BEDROCK {
+        bedrock_body(message)
+    } else {
+        openai_body(message, None)
+    });
+    parse_rejection(
+        crate::router::FieldRepairTable::default(),
+        kind,
+        Some(egress),
+        400,
+        body.parsed(),
+        SentEffort::Unknown,
+    )
+    .map(|named| (named.row.path, named.value, named.echoed_limit))
+}
+
+/// The lanes the minimum form is read on, each with its provider kind.
+const MINIMUM_LANES: [(&str, EgressKind); 3] = [
+    (OPENAI_COMPAT, EgressKind::OpenaiCompat),
+    (OPENAI_RESPONSES, EgressKind::OpenaiResponses),
+    (BEDROCK, EgressKind::BedrockConverse),
+];
+
+/// Each number of the form is read as a plain decimal or not at all: a form
+/// whose numbers are not usable still names the limit, but no minimum, and
+/// reads as describing no body of ours.
+#[test]
+fn the_minimum_form_names_a_limit_only_from_two_plain_numbers_in_order() {
+    use EchoedLimit::{Sent, Unusable};
+    let raise = |limit| Some(RejectionValue::Minimum(limit));
+    let rows = [
+        ("as reported", "16", "1", raise(16), Sent(1)),
+        ("zero sent", "1", "0", raise(1), Sent(0)),
+        ("one apart", "16", "15", raise(16), Sent(15)),
+        ("equal", "16", "16", None, Unusable),
+        ("minimum below", "16", "32", None, Unusable),
+        ("negative sent", "1", "-15335", None, Unusable),
+        ("leading zero", "16", "01", None, Unusable),
+        ("double zero", "16", "00", None, Unusable),
+        ("padded minimum", "016", "1", None, Unusable),
+        ("fraction", "16.0", "1", None, Unusable),
+        ("signed minimum", "+16", "1", None, Unusable),
+        ("past u32", "4294967296", "1", None, Unusable),
+        ("no number", "", "1", None, Unusable),
+        ("non-ascii digit", "16", "\u{0661}", None, Unusable),
+    ];
+    for (kind, egress) in MINIMUM_LANES {
+        for (name, minimum, sent, value, echoed) in rows {
+            let message = MINIMUM_MESSAGE
+                .replace(">= 16", &format!(">= {minimum}"))
+                .replace("got 1", &format!("got {sent}"));
+            assert_eq!(
+                limit_read(kind, egress, &message),
+                Some((MAX_TOKENS_PATH, value, Some(echoed))),
+                "{egress:?} {name}",
+            );
+        }
+    }
+}
+
+/// Only the whole message, naming one of the limit's three names, is the form;
+/// Converse's own prefix is the one thing allowed before it.
+#[test]
+fn minimum_form_near_misses_name_nothing() {
+    let exact = MINIMUM_MESSAGE;
+    let misses = [
+        (
+            "another field",
+            exact.replace("max_output_tokens", "top_logprobs"),
+        ),
+        (
+            "a nested name",
+            exact.replace("max_output_tokens", "a.max_tokens"),
+        ),
+        ("text before", format!("Error: {exact}")),
+        ("text after", format!("{exact} (tid: 1)")),
+        ("no number sent", exact.replace(", but got 1 instead", "")),
+        ("another case", exact.replace("Invalid", "invalid")),
+        (
+            "above a maximum",
+            exact.replace("below minimum", "above maximum"),
+        ),
+    ];
+    for (kind, egress) in MINIMUM_LANES {
+        assert!(limit_read(kind, egress, exact).is_some(), "premise");
+        for (name, message) in &misses {
+            assert_eq!(limit_read(kind, egress, message), None, "{egress:?} {name}");
+        }
+    }
+    let wrapped = format!("{CONVERSE_WRAPPER}{exact}");
+    let read = |message: &str| limit_read(BEDROCK, EgressKind::BedrockConverse, message);
+    assert_eq!(read(&wrapped), read(exact), "Converse's own prefix");
+    assert_eq!(read(&format!("{CONVERSE_WRAPPER}{wrapped}")), None);
 }
 
 include!("rejection_parser_effort_tests.rs");

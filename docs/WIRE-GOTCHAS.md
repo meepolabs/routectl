@@ -918,6 +918,17 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   the Anthropic `max_tokens: SENT > N` form (see the
   [Anthropic API surface](#anthropic-api-surface)).
 
+- **An output limit below the minimum is refused under any of its three
+  names.** `Invalid '<field>': integer below minimum value. Expected a value
+  >= N, but got SENT instead.` names `max_tokens`, `max_completion_tokens` or
+  `max_output_tokens`, and Converse names `max_output_tokens` for a body that
+  sent `inferenceConfig.maxTokens`. `output_minimum` in `rejection_parser.rs`
+  reads the three as one setting, so it checks SENT against the limit that
+  went out instead of the name. A number there that no request can have sent
+  means the refusal is about another body. The form is grounded on public user
+  reports, not on a capture, and is read on the direct Chat and Responses
+  lanes and on Converse alone.
+
 - **Bedrock rejects unsupported `anthropic_beta` values + unknown
   body fields.** Bedrock validates each entry of `anthropic_beta`
   independently and 400s the entire request on the first unsupported

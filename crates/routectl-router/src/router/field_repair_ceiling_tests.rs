@@ -243,13 +243,13 @@ fn the_emitted_max_tokens_is_the_client_value_else_the_fill_else_none() {
 }
 
 #[test]
-fn a_max_tokens_clamp_declares_a_rewrite_of_its_root_pointer_on_a_root_spelling_wire() {
+fn a_changed_limit_declares_a_rewrite_at_the_name_its_wire_spells_it_by() {
     use routectl_core::wire_check::IngressDialect;
     let surface = super::FieldSurface::MaxTokens;
     let rows = [
         (IngressDialect::Anthropic, Some("/max_tokens")),
         (IngressDialect::Chat, Some("/max_tokens")),
-        (IngressDialect::Responses, None),
+        (IngressDialect::Responses, Some("/max_output_tokens")),
     ];
 
     for (wire, pointer) in rows {

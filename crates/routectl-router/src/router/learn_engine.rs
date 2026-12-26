@@ -44,7 +44,9 @@ use super::learn_proposers::{
     ToolChangeProposer,
 };
 use super::learn_revert::{MatchedEdit, SentSlot, TargetRevert};
-use super::rejection_parser::{NamedRejection, RawPath, RejectionKind, RejectionValue};
+use super::rejection_parser::{
+    EchoedLimit, NamedRejection, RawPath, RejectionKind, RejectionValue,
+};
 use super::repair_budget::RepairBudget;
 use super::replay_repair::{REPLAY_ACTION_STRIP_REPAIR, REPLAY_REASON_UPSTREAM_REJECTION};
 use super::replay_repair::{
@@ -221,7 +223,7 @@ pub(super) enum Proposal {
         kind: RejectionKind,
         tier: SignalTier,
         value: Option<RejectionValue>,
-        echoed_limit: Option<u32>,
+        echoed_limit: Option<EchoedLimit>,
     },
     /// Remove the client member the rejection named, at exactly that path,
     /// from every node carrier (or the client's top-level extras) holding it.

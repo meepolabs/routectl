@@ -170,6 +170,9 @@ mod one_call {
             created["output"] = json!([]);
             let events: String = [
                 json!({"type": "response.created", "response": created}),
+                json!({"type": "response.output_item.added", "output_index": 0,
+                       "item": {"type": "message", "id": "m1", "role": "assistant",
+                                "status": "in_progress", "content": []}}),
                 json!({"type": "response.output_text.delta", "output_index": 0,
                        "content_index": 0, "delta": "ok"}),
                 json!({"type": "response.completed", "response": done}),
@@ -820,4 +823,6 @@ mod one_call {
     }
 
     include!("preflight_daemon_local_server_tests.rs");
+
+    include!("preflight_daemon_low_limit_tests.rs");
 }

@@ -252,7 +252,7 @@ pub(super) fn unsupported_effort_level(message: &str) -> Option<Attribution<'_>>
         kind: RejectionKind::InvalidValue,
         presupposes_presence: true,
         replacements: levels,
-        ceiling: None,
+        limit: None,
         echoed: Some(echoed),
         extra_member: false,
     })
@@ -277,7 +277,7 @@ pub(super) fn unknown_effort_variant(message: &str) -> Option<Attribution<'_>> {
         kind: RejectionKind::InvalidValue,
         presupposes_presence: false,
         replacements: variants,
-        ceiling: None,
+        limit: None,
         echoed: Some(echoed),
         extra_member: false,
     })

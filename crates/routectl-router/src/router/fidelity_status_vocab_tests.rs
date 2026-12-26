@@ -371,9 +371,13 @@ fn lane_view_cases() -> Vec<LaneViewCase> {
     ]);
     #[cfg(feature = "openai-responses")]
     cases.push((
-        "openai-responses direct (effort rows only)",
+        "openai-responses direct (effort rows and the output limit)",
         "format = \"openai-responses\"\nbase_url = \"https://api.openai.com/v1\"\ncredential = \"literal:k\"\nauth = \"bearer\"\n",
-        &[("output_config.effort.xhigh", IN), ("temperature", OUT)],
+        &[
+            ("output_config.effort.xhigh", IN),
+            ("max_tokens", IN),
+            ("temperature", OUT),
+        ],
     ));
     #[cfg(all(feature = "openai-responses", feature = "bedrock"))]
     cases.push((

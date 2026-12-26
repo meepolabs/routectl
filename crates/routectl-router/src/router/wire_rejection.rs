@@ -111,15 +111,11 @@ impl Router {
             let record = record?.with_rejection(err);
             let sent = parsed_egress(&record);
             compare_parsed_request(&self.wire_check, lane, &record, sent.as_ref());
-            Some(read_site(
-                lane,
-                &record,
-                sent.as_ref(),
-                rejected.as_ref(),
-                pending,
-            ))
+            let rejected = rejected.map(|named| named.spelled_in(sent.as_ref()));
+            let site = read_site(lane, &record, sent.as_ref(), rejected.as_ref(), pending);
+            Some((site, rejected))
         });
-        let Some(site) = site else {
+        let Some((site, rejected)) = site else {
             self.wire_check.record_incomplete(lane);
             return None;
         };

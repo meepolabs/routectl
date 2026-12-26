@@ -25,6 +25,9 @@ pub(in crate::router::field_repair) enum FieldEdit {
     Drop,
     Rewrite(&'static str),
     Ceiling(u32),
+    /// A token limit raised to the lowest one the upstream accepts. Serves the
+    /// request at hand and teaches nothing.
+    Raise(u32),
 }
 
 impl FieldEdit {
@@ -47,12 +50,20 @@ impl FieldEdit {
             (FieldTransform::Ceiling, Some(RejectionValue::Ceiling(ceiling))) => {
                 Some(Self::Ceiling(ceiling))
             }
+            (FieldTransform::Ceiling, Some(RejectionValue::Minimum(minimum))) => {
+                Some(Self::Raise(minimum))
+            }
             (FieldTransform::RankedRewrite { .. }, Some(RejectionValue::Levels(listed))) => {
                 effort::ranked_edit_value(named.row, listed, sent).map(Self::Rewrite)
             }
             (
                 FieldTransform::Rewrite { .. },
-                Some(RejectionValue::Ceiling(_) | RejectionValue::Levels(_)) | None,
+                Some(
+                    RejectionValue::Ceiling(_)
+                    | RejectionValue::Minimum(_)
+                    | RejectionValue::Levels(_),
+                )
+                | None,
             )
             | (
                 FieldTransform::Ceiling,
@@ -60,7 +71,12 @@ impl FieldEdit {
             )
             | (
                 FieldTransform::RankedRewrite { .. },
-                Some(RejectionValue::Shape(_) | RejectionValue::Ceiling(_)) | None,
+                Some(
+                    RejectionValue::Shape(_)
+                    | RejectionValue::Ceiling(_)
+                    | RejectionValue::Minimum(_),
+                )
+                | None,
             ) => None,
         }
     }
@@ -70,28 +86,40 @@ impl FieldEdit {
             Self::Drop => surface.drop_from(req),
             Self::Rewrite(value) => surface.rewrite_in(req, value),
             Self::Ceiling(ceiling) => surface.clamp_to(req, ceiling),
+            Self::Raise(minimum) => surface.raise_to(req, minimum),
         }
     }
 
     pub(in crate::router::field_repair) const fn declared_kind(self) -> EditKind {
         match self {
             Self::Drop => EditKind::Remove,
-            Self::Rewrite(_) | Self::Ceiling(_) => EditKind::Rewrite,
+            Self::Rewrite(_) | Self::Ceiling(_) | Self::Raise(_) => EditKind::Rewrite,
         }
     }
 
-    /// The value a verdict committed for this edit applies: none for a drop.
-    pub(super) const fn verdict_value(self) -> Option<VerdictValue> {
+    /// The value the request sends for the field after this edit: none for a
+    /// drop.
+    pub(super) const fn sent_value(self) -> Option<VerdictValue> {
         match self {
             Self::Drop => None,
             Self::Rewrite(value) => Some(VerdictValue::Shape(value)),
-            Self::Ceiling(ceiling) => Some(VerdictValue::Ceiling(ceiling)),
+            Self::Ceiling(limit) | Self::Raise(limit) => Some(VerdictValue::Ceiling(limit)),
+        }
+    }
+
+    /// The value a verdict committed for this edit applies: none for a drop,
+    /// and none for a raise, whose value is no upper limit.
+    pub(super) const fn verdict_value(self) -> Option<VerdictValue> {
+        match self {
+            Self::Raise(_) => None,
+            Self::Drop | Self::Rewrite(_) | Self::Ceiling(_) => self.sent_value(),
         }
     }
 }
 
 impl RepairStep<'_> {
-    /// The value this repair wrote, or `None` for a drop.
+    /// The value this repair wrote that a verdict may hold, or `None` for a
+    /// drop and a raise.
     pub(super) const fn written_value(&self) -> Option<VerdictValue> {
         self.edit.verdict_value()
     }
@@ -100,7 +128,7 @@ impl RepairStep<'_> {
     pub(super) fn ranked_pick(&self) -> Option<effort::RankedPick> {
         match self.edit {
             FieldEdit::Rewrite(value) => effort::ranked_pick(&self.row, value),
-            FieldEdit::Drop | FieldEdit::Ceiling(_) => None,
+            FieldEdit::Drop | FieldEdit::Ceiling(_) | FieldEdit::Raise(_) => None,
         }
     }
 
@@ -111,6 +139,7 @@ impl RepairStep<'_> {
             .is_some_and(|pick| pick.direction == effort::PickDirection::Higher);
         match self.edit {
             FieldEdit::Rewrite(_) if higher => FIELD_ACTION_REWRITE_HIGHER_REPAIR,
+            FieldEdit::Raise(_) => FIELD_ACTION_REWRITE_HIGHER_REPAIR,
             FieldEdit::Rewrite(_) => FIELD_ACTION_REWRITE_REPAIR,
             FieldEdit::Ceiling(_) if self.fill_clamped => FIELD_ACTION_CEILING_FILL_REPAIR,
             FieldEdit::Ceiling(_) => FIELD_ACTION_CEILING_REPAIR,
@@ -128,7 +157,9 @@ impl RepairStep<'_> {
         self.mintable
             && match self.edit {
                 FieldEdit::Drop => self.kind == RejectionKind::UnsupportedField,
-                FieldEdit::Rewrite(_) | FieldEdit::Ceiling(_) => value.is_some(),
+                FieldEdit::Rewrite(_) | FieldEdit::Ceiling(_) | FieldEdit::Raise(_) => {
+                    value.is_some()
+                }
             }
     }
 

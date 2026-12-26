@@ -464,6 +464,44 @@ fn only_a_request_whose_last_limit_may_be_learned_holds_the_ceilings_slot() {
     }
 }
 
+/// A raise lets the ceiling's slot go, whatever limit was lowered before it
+/// and however large the raised one is: the request teaches no limit, and one
+/// beside it can.
+///
+/// Mutation check: answer the raised limit in `FieldEdit::verdict_value` ->
+/// red (the raised limit is learned and the slot stays held).
+#[test]
+fn a_raised_limit_frees_the_ceilings_slot_and_commits_none_before_it() {
+    const RAISED: u32 = 8192;
+    let lowered_first = RejectionValue::Ceiling(6000);
+    for before in [None, Some(lowered_first)] {
+        let router = router();
+        let mut req = three_field_req();
+        req.max_tokens = Some(if before.is_some() {
+            CLIENT_MAX_TOKENS
+        } else {
+            5000
+        });
+        let mut first = plan(&router, &req, FieldSettlementMode::Settling);
+        let mut budget = RepairBudget::per_request();
+        for value in before.into_iter().chain([RejectionValue::Minimum(RAISED)]) {
+            let _injection = provisional::inject_value(MAX_TOKENS, value);
+            assert!(
+                apply(&mut first, &mut req, &mut budget, 400).is_some(),
+                "{before:?}"
+            );
+        }
+        assert_eq!(req.max_tokens, Some(RAISED), "premise");
+        let mut beside = three_field_req();
+        let mut sibling = plan(&router, &beside, FieldSettlementMode::Settling);
+        let mut other = RepairBudget::per_request();
+        assert!(apply_ceiling(&mut sibling, &mut beside, &mut other, 5000).is_some());
+
+        assert_eq!(learned_ceilings(&mut sibling), [5000], "{before:?}");
+        assert_eq!(learned_ceilings(&mut first), [0; 0], "{before:?}");
+    }
+}
+
 /// A row the first repair released, then claimed by a sibling request, is
 /// still repaired when it is refused: the step draws once and drops the
 /// field, but holds no claim, so it commits nothing and the sibling keeps

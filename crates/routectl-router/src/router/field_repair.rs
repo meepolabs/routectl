@@ -80,9 +80,10 @@ pub(super) const FIELD_ACTION_LOSSY_DROP_REPAIR: &str = "field_lossy_drop_repair
 /// the one accepted value the rejection named. Closed set.
 pub(super) const FIELD_ACTION_REWRITE_REPAIR: &str = "field_rewrite_repair";
 
-/// Action token for the field-repair WARN when a ranked rewrite served a level
-/// above the refused one, so the served request may cost more than the one
-/// the client sent. Closed set.
+/// Action token for the field-repair WARN when the repair served a value above
+/// the refused one, a higher effort level or a token limit raised to the
+/// minimum the rejection named, so the served request may cost more than the
+/// one the client sent. Closed set.
 pub(super) const FIELD_ACTION_REWRITE_HIGHER_REPAIR: &str = "field_rewrite_higher_repair";
 
 /// Action token for the field-repair WARN when the repair lowered a token
@@ -97,10 +98,10 @@ pub(super) const FIELD_ACTION_CEILING_FILL_REPAIR: &str = "field_ceiling_fill_re
 /// Whether a repair recorded under `action` served the attempt on a request
 /// carrying something other than what the client sent: a drop of a field
 /// whose VALUE was refused or that held a choice of the client's, a rewrite to
-/// the accepted value or to a higher effort level, or a lowered client token
-/// limit. Any other drop of a field the lane does not take, or a lowered fill
-/// routectl itself supplied, changes nothing the client asked for. The lossy
-/// counter and the wire finding's repair outcome both read this.
+/// the accepted value or to a higher effort level, or a lowered or raised
+/// client token limit. Any other drop of a field the lane does not take, or a
+/// lowered fill routectl itself supplied, changes nothing the client asked
+/// for. The lossy counter and the wire finding's repair outcome both read this.
 pub(super) fn repair_action_is_lossy(action: &str) -> bool {
     matches!(
         action,
@@ -178,8 +179,9 @@ pub(super) enum FieldSurface {
     /// fills it (`routectl_internal.fills_max_tokens`) from the model's
     /// ceiling, else its baseline. The client's value wins on the wire, so it
     /// is the emitted value whenever it is set.
-    /// Never dropped and never probed; a ceiling repair lowers the emitted
-    /// value (see [`Self::clamp_to`]).
+    /// Never dropped and never probed; a repair lowers the emitted value to a
+    /// ceiling (see [`Self::clamp_to`]) or raises the client's to a minimum
+    /// (see [`Self::raise_to`]).
     MaxTokens,
     /// The effort level a Messages-shape body emits at `output_config.effort`
     /// (`reasoning.effort` on Responses), PRESENT when that effort is exactly
@@ -689,6 +691,31 @@ impl FieldSurface {
         }
     }
 
+    /// Raise the client's token limit on `req` to `minimum`, returning whether
+    /// it changed. Only a minimum above the limit sent is applied, and never
+    /// one above the model's configured output limit, or
+    /// [`DEFAULT_MAX_OUTPUT_TOKENS`](routectl_providers::anthropic_api::DEFAULT_MAX_OUTPUT_TOKENS)
+    /// with none. A repair lowers the configured slot only for a client that
+    /// sent no limit, whose request this never raises, so the slot read here
+    /// is the configured one.
+    pub(super) const fn raise_to(&self, req: &mut ChatRequest, minimum: u32) -> bool {
+        let configured = req.routectl_internal.max_output_tokens;
+        let highest = if configured > 0 {
+            configured
+        } else {
+            routectl_providers::anthropic_api::DEFAULT_MAX_OUTPUT_TOKENS
+        };
+        match req.max_tokens {
+            Some(sent)
+                if matches!(self, Self::MaxTokens) && sent < minimum && minimum <= highest =>
+            {
+                req.max_tokens = Some(minimum);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Whether [`Self::clamp_to`] on `req` writes the ceiling slot the egress
     /// fills from rather than a value the client sent. Such a clamp changes no client field, and
     /// the egress already declares the wire field as its own default.
@@ -1070,7 +1097,8 @@ pub(super) enum FieldTransform {
     /// Lower a token limit to the ceiling the rejection names, only when that
     /// ceiling is below the value sent. Repaired for the attempt, and a learned
     /// ceiling also lowers a later request's limit before dispatch; it never
-    /// raises one.
+    /// raises one. A rejection naming a minimum raises the limit to it for the
+    /// attempt alone.
     Ceiling,
     /// Replace the refused level with another member of `rank`, the closed
     /// level set in order. The persisted value is the bare level, decoded
@@ -1602,8 +1630,9 @@ pub(super) fn recheck_payloads(
 ///
 /// `openai-responses` is admitted for its effort refusals and for refusals
 /// of a member the client sent: its lane view carries only the ranked effort
-/// rows ([`FieldRepairTable::for_lane`]), so every other refusal it acts on
-/// is a carried member the generic arm removes.
+/// rows and, on the direct egress, the output limit row
+/// ([`FieldRepairTable::for_lane`]), so every other refusal it acts on is a
+/// carried member the generic arm removes.
 /// Absent on purpose: `gemini`.
 const FIELD_REPAIR_KINDS: &[&str] = &[
     ANTHROPIC_API_KIND,
@@ -1623,7 +1652,7 @@ const OPENAI_RESPONSES_KIND: &str = routectl_core::provider_kind::config::OPENAI
 
 /// The openai `error.code` that refuses a value of a named parameter. Lifted
 /// out of `BadRequest` on every kind; a field rejection only on
-/// openai-responses, whose lane view names nothing but an effort level.
+/// openai-responses, whose readers take it for an effort level alone.
 const OPENAI_UNSUPPORTED_VALUE_CODE: &str = "unsupported_value";
 
 /// Whether a field stage may act on a lane of `provider_kind` at all.
@@ -1969,8 +1998,8 @@ pub(super) fn direct_egress(provider_kind: &str) -> Option<routectl_core::wire_c
 /// the classifier lifts out of `BadRequest` and which is precisely the code
 /// that refuses a named parameter; and the openai-responses
 /// `unsupported_value` code, the code a refused effort level arrives with
-/// there, admitted only because that lane's view names nothing but the effort
-/// level rows. The region token refuses no field on any kind. A subset of
+/// there, admitted only because that lane's readers take a bare value refusal
+/// for an effort level alone. The region token refuses no field on any kind. A subset of
 /// the generic learner's deterministic-class gate
 /// ([`super::capability_learn::f2_class_is_deterministic`]); the field arm runs
 /// first and the two learners never claim the same path (pinned by the

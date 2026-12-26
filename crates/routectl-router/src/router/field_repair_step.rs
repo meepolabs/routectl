@@ -54,7 +54,8 @@ use crate::state_key::StateKey;
 use super::super::field_verdict_observability::ChainStepTally;
 use super::super::learn_engine::{EffortRank, ThinkingShape};
 use super::super::rejection_parser::{
-    FieldIdentity, NamedRejection, RejectionKind, level_the_model_refuses, localized_field,
+    EchoedLimit, FieldIdentity, NamedRejection, RejectionKind, level_the_model_refuses,
+    localized_field,
 };
 use super::super::repair_budget::RepairBudget;
 use super::super::{CapabilityClearedEvent, CapabilityLearnEvent, DispatchMeta};
@@ -244,8 +245,11 @@ struct Repair {
 /// Whether a refusal that repeats `echoed_limit` as the token limit it was
 /// sent answers some other body than `sent`. False for a refusal repeating
 /// none.
-fn answers_another_body(echoed_limit: Option<u32>, sent: &ChatRequest) -> bool {
-    echoed_limit.is_some_and(|echoed| super::emitted_max_tokens(sent) != Some(echoed))
+fn answers_another_body(echoed_limit: Option<EchoedLimit>, sent: &ChatRequest) -> bool {
+    echoed_limit.is_some_and(|echoed| match echoed {
+        EchoedLimit::Sent(limit) => super::emitted_max_tokens(sent) != Some(limit),
+        EchoedLimit::Unusable => true,
+    })
 }
 
 impl<'a> FieldRepairPlan<'a> {
@@ -474,7 +478,7 @@ impl<'a> FieldRepairPlan<'a> {
         req: &ChatRequest,
     ) -> bool {
         self.next_edit(named, req)
-            .filter(|edit| edit.verdict_value().is_some())
+            .filter(|edit| edit.sent_value().is_some())
             .is_some_and(|edit| edit.apply_to(named.row.surface, &mut req.clone()))
     }
 
@@ -549,12 +553,11 @@ impl<'a> FieldRepairPlan<'a> {
     /// the first repair of the field, or a value no earlier repair found
     /// refused. A removed field stays removed.
     fn is_unsent(&self, row: &FieldRepairRow, edit: FieldEdit) -> bool {
-        self.past_values(&FieldIdentity::of_row(row)).all(|past| {
-            match (past, edit.verdict_value()) {
+        self.past_values(&FieldIdentity::of_row(row))
+            .all(|past| match (past, edit.sent_value()) {
                 (PastValue::Refused(refused), Some(next)) => refused != next,
                 (PastValue::Refused(_), None) | (PastValue::Removed, _) => false,
-            }
-        })
+            })
     }
 
     /// The EFFECT half of [`Self::apply_named`], for the candidate at `idx`: the
@@ -665,7 +668,8 @@ impl<'a> FieldRepairPlan<'a> {
     }
 
     /// The value `step` commits once proven: the one the latest pending step
-    /// on its field wrote, or `None` when `step`'s row cannot learn it.
+    /// on its field wrote, or `None` when `step`'s row cannot learn it or that
+    /// step raised a limit.
     fn proven_value(&self, step: &RepairStep<'_>) -> Option<VerdictValue> {
         let identity = FieldIdentity::of_row(&step.row);
         self.pending

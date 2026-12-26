@@ -287,9 +287,10 @@ pub(super) enum RowScope {
     /// The direct Chat egress: every row but the ranked effort rows, which no
     /// captured refusal there grounds.
     WithoutRanked,
-    /// The ranked effort rows alone: the kind's only grounded refusals are of
-    /// an effort level, so no other row may be carried or named there.
-    RankedOnly,
+    /// The direct Responses egress: the ranked effort rows, and the output
+    /// limit row for a refusal naming a minimum. No reader of that lane names a
+    /// highest limit, so none is learned there.
+    RankedAndOutputLimit,
     /// Exactly the rows at these paths: a lane whose admitted rows are each
     /// grounded by a refusal captured on that lane itself, never borrowed
     /// from a sibling lane that shares its wire dialect.
@@ -348,7 +349,7 @@ impl RowScope {
     fn kind_scope(provider_kind: &str) -> Self {
         match provider_kind {
             kind::OPENAI_COMPAT => Self::WithoutRanked,
-            kind::OPENAI_RESPONSES => Self::RankedOnly,
+            kind::OPENAI_RESPONSES => Self::RankedAndOutputLimit,
             _ => Self::All,
         }
     }
@@ -357,7 +358,9 @@ impl RowScope {
         match self {
             Self::All => !is_direct_chat_only(row),
             Self::WithoutRanked => !is_ranked(row),
-            Self::RankedOnly => is_ranked(row),
+            Self::RankedAndOutputLimit => {
+                is_ranked(row) || matches!(row.surface, FieldSurface::MaxTokens)
+            }
             Self::Admitted(paths) => paths.contains(&row.path),
         }
     }

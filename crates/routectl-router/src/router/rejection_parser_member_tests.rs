@@ -19,7 +19,7 @@ fn grounded() -> LocalizedPath<'static> {
         kind: RejectionKind::UnsupportedField,
         presupposes_presence: true,
         replacements: Vec::new(),
-        ceiling: None,
+        limit: None,
         echoed: None,
         levels: 0,
         extra_member: true,

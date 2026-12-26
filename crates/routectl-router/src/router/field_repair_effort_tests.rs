@@ -568,16 +568,16 @@ fn an_openai_compat_lane_admits_no_effort_candidate() {
     );
 }
 
-/// The openai-responses view carries the effort rows alone: a request
-/// carrying `temperature` beside a canonical effort presents only the effort
-/// row, and a codex or Mantle Responses refusal naming `temperature` resolves
+/// The openai-responses view carries the effort rows and the output limit: a
+/// request carrying `temperature` and a limit beside a canonical effort presents
+/// only the limit and the effort row, and a codex or Mantle Responses refusal naming `temperature` resolves
 /// to no row. The parser does not localize that param either, so the view is
 /// asserted on its own through `present_rows`.
 ///
 /// Mutation check: make `RowScope::of_lane` answer `All` for openai-responses
 /// -> red on the present rows and the row count.
 #[test]
-fn the_openai_responses_view_carries_only_the_effort_rows() {
+fn the_openai_responses_view_carries_only_the_effort_rows_and_the_output_limit() {
     let responses = FieldRepairTable::grounded_only().for_lane(
         "openai-responses",
         crate::router::field_repair::direct_egress("openai-responses"),
@@ -585,11 +585,12 @@ fn the_openai_responses_view_carries_only_the_effort_rows() {
     let mut req = base_req();
     req.reasoning = canonical_effort("high");
     req.temperature = Some(0.5);
+    req.max_tokens = Some(64);
 
     let paths: Vec<&str> = present_rows(responses, &req).map(|row| row.path).collect();
 
-    assert_eq!(paths, vec!["output_config.effort.high"]);
-    assert_eq!(responses.lane_rows().count(), ranked_rows().len());
+    assert_eq!(paths, vec!["max_tokens", "output_config.effort.high"]);
+    assert_eq!(responses.lane_rows().count(), ranked_rows().len() + 1);
     assert_eq!(
         responses.rows().len(),
         FIELD_REPAIRS.len(),
