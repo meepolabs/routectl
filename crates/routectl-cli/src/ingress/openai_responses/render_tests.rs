@@ -1629,7 +1629,7 @@ fn a_carried_part_member_never_replaces_the_render_text_type_or_annotations() {
 
 #[test]
 fn the_reserved_part_names_are_what_the_render_writes() {
-    let mut written: Vec<String> = output_text_block("x")
+    let mut written: Vec<String> = output_text_block("x", Vec::new())
         .as_object()
         .expect("part object")
         .keys()

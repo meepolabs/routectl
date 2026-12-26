@@ -16,7 +16,9 @@ pub use responses::{
 };
 
 #[cfg(feature = "anthropic-api")]
-pub use claude::{ClaudeSearches, convert_for_claude, converted_search_ran, sends_claude_search};
+pub use claude::{
+    ClaudeSearches, convert_for_claude, converted_search_ran, sends_claude_search, thinking_places,
+};
 
 /// How the id of every Claude-format search block made here starts. Claude
 /// mints `srvtoolu_` ids too, so only the rest tells the two apart.
@@ -403,7 +405,7 @@ mod claude {
     use routectl_core::tool_def::{
         RESPONSES_HOSTED_WEB_SEARCH_TYPES, freeform_tool_name, is_hosted_search_type,
     };
-    use routectl_core::{ChatRequest, ContentPart, RequestProvenance, ToolDef};
+    use routectl_core::{ChatRequest, ContentPart, KnownContentPart, RequestProvenance, ToolDef};
     use serde_json::{Map, Value, json};
 
     use crate::anthropic_api::request::carries_tool;
@@ -420,6 +422,7 @@ mod claude {
     const RESULT_BLOCK: &str = "web_search_tool_result";
     const ITEM_TYPE: &str = "web_search_call";
     const COMPLETED: &str = "completed";
+    const CITATION: &str = "web_search_result_location";
 
     /// How the id of every search item made here starts.
     const OWN_ITEM_ID_PREFIX: &str = "ws_routectl_";
@@ -627,9 +630,18 @@ mod claude {
         Result(Option<Value>),
     }
 
+    /// The text block being read: its length in characters, and the address and
+    /// title of each page it cites.
+    #[derive(Debug, Default)]
+    struct CitedText {
+        chars: usize,
+        held: usize,
+        pages: Vec<(String, String)>,
+    }
+
     /// The searches of one Claude reply, each made one `web_search_call` item
-    /// from its two blocks. Holds a query and addresses, never a result's
-    /// other content.
+    /// from its two blocks, and the pages its text cites. Holds a query,
+    /// addresses and titles, never a result's or a citation's other content.
     #[derive(Debug, Default)]
     pub struct ClaudeSearches {
         waiting: Vec<Call>,
@@ -638,19 +650,28 @@ mod claude {
         bytes: usize,
         holds_search: bool,
         unsent: Vec<String>,
+        text: CitedText,
+        lost_citation: bool,
     }
 
     impl ClaudeSearches {
-        /// Replace the search blocks among `parts` by their items, each where
-        /// its result stands, or its call when none came, and drop every other
-        /// block the canonical form does not model. Leaves a reply with no
-        /// search block as it is.
-        pub fn convert_parts(&mut self, parts: &mut Vec<ContentPart>) {
-            let blocks = parts.iter().filter_map(as_block);
-            let mut searches = blocks.filter(|(kind, block)| is_search(kind, block));
-            if searches.next().is_none() {
-                return;
+        /// Put the citations of the text among `parts` in OpenAI's form.
+        /// Replace the search blocks by their items, each where its result
+        /// stands, or its call when none came, and drop every other block the
+        /// canonical form does not model; a reply with no search block keeps
+        /// its blocks. In a reply that searched or cites a page, `thinking`,
+        /// from [`thinking_places`], goes back in its place among them.
+        pub fn convert_parts(
+            &mut self,
+            parts: &mut Vec<ContentPart>,
+            thinking: Vec<(usize, ContentPart)>,
+        ) {
+            let mut blocks = parts.iter().filter_map(as_block);
+            let has_search = blocks.any(|(kind, block)| is_search(kind, block));
+            for (at, part) in thinking.into_iter().rev() {
+                parts.insert(at.min(parts.len()), part);
             }
+            let mut cites_page = false;
             let answered: HashSet<String> = parts
                 .iter()
                 .filter_map(as_block)
@@ -658,8 +679,18 @@ mod claude {
                 .map(|(_, block)| text(block, "tool_use_id").to_owned())
                 .collect();
             let mut kept = Vec::with_capacity(parts.len());
-            for part in std::mem::take(parts) {
-                let Some((kind, block)) = as_block(&part) else {
+            for mut part in std::mem::take(parts) {
+                if let ContentPart::Known(KnownContentPart::Text {
+                    text, citations, ..
+                }) = &mut part
+                {
+                    self.open_text(citations.as_ref());
+                    self.push_text(text);
+                    let cited = self.close_text();
+                    cites_page |= !cited.is_empty();
+                    *citations = (!cited.is_empty()).then_some(Value::Array(cited));
+                }
+                let Some((kind, block)) = as_block(&part).filter(|_| has_search) else {
                     kept.push(part);
                     continue;
                 };
@@ -676,6 +707,9 @@ mod claude {
                 }
             }
             kept.extend(self.unanswered().into_iter().map(item_part));
+            if !has_search && !cites_page {
+                kept.retain(|part| !is_thinking(part));
+            }
             *parts = kept;
         }
 
@@ -736,6 +770,63 @@ mod claude {
                     None
                 }
             }
+        }
+
+        /// Start a text block, with the citations it opens with.
+        pub fn open_text(&mut self, citations: Option<&Value>) {
+            self.lost_citation |= !self.text.pages.is_empty();
+            self.text = CitedText::default();
+            for citation in citations.and_then(Value::as_array).into_iter().flatten() {
+                self.cite(citation);
+            }
+        }
+
+        /// Add `part` to the length of the open text block.
+        pub fn push_text(&mut self, part: &str) {
+            self.text.chars += part.chars().count();
+        }
+
+        /// Take in a citation of the open text block. A page counts once per
+        /// block, because each citation covers the whole block. One that names
+        /// no page a search found, or does not fit the limits, is lost.
+        pub fn cite(&mut self, citation: &Value) {
+            let member = |key: &str| citation.get(key).and_then(Value::as_str);
+            let is_page = type_of(citation) == Some(CITATION);
+            let Some(url) = member("url").filter(|_| is_page) else {
+                self.lost_citation = true;
+                return;
+            };
+            if self.text.pages.iter().any(|(held, _)| held == url) {
+                return;
+            }
+            let title = member("title").filter(|t| !t.is_empty()).unwrap_or(url);
+            let bytes = url_citation(url, title, 0).to_string().len();
+            let mut held = self.text.held;
+            if self.holds(&mut held, bytes) {
+                self.text.held = held;
+                self.text.pages.push((url.to_owned(), title.to_owned()));
+            } else {
+                self.lost_citation = true;
+            }
+        }
+
+        /// Close the open text block; its citations, each spanning the whole
+        /// block and counted from its start.
+        pub fn close_text(&mut self) -> Vec<Value> {
+            let text = std::mem::take(&mut self.text);
+            if text.chars == 0 {
+                self.lost_citation |= !text.pages.is_empty();
+                return Vec::new();
+            }
+            let pages = text.pages.iter();
+            pages
+                .map(|(url, title)| url_citation(url, title, text.chars))
+                .collect()
+        }
+
+        /// Whether the reply held a citation the client was not sent.
+        pub const fn lost_citation(&self) -> bool {
+            self.lost_citation
         }
 
         /// The items of the searches no result came for.
@@ -837,6 +928,40 @@ mod claude {
             }
             fits
         }
+    }
+
+    const fn is_thinking(part: &ContentPart) -> bool {
+        matches!(
+            part,
+            ContentPart::Known(
+                KnownContentPart::Thinking { .. } | KnownContentPart::RedactedThinking { .. }
+            )
+        )
+    }
+
+    /// The thinking blocks of `body`, a whole Claude reply, each with how many
+    /// canonical parts come before it. The canonical parts hold no thinking.
+    pub fn thinking_places(body: &Value) -> Vec<(usize, ContentPart)> {
+        let mut place = 0;
+        let mut found = Vec::new();
+        let blocks = body.get("content").and_then(Value::as_array);
+        for block in blocks.into_iter().flatten() {
+            match type_of(block) {
+                Some("thinking" | "redacted_thinking") => {
+                    let part = serde_json::from_value(block.clone());
+                    found.extend(part.ok().map(|part| (place, part)));
+                }
+                Some("tool_result") => {}
+                _ => place += 1,
+            }
+        }
+        found
+    }
+
+    /// OpenAI's citation of a page, over the first `chars` characters.
+    fn url_citation(url: &str, title: &str, chars: usize) -> Value {
+        json!({"type": "url_citation", "url": url, "title": title,
+               "start_index": 0, "end_index": chars})
     }
 
     fn is_search(kind: &str, block: &Map<String, Value>) -> bool {

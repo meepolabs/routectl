@@ -547,6 +547,110 @@ async fn what_a_responses_client_loses_of_a_reply_that_searched_counts_once() {
     }
 }
 
+fn cited(text: &str, citations: Value) -> Value {
+    json!({"type": "text", "text": text, "citations": citations})
+}
+
+fn page(url: &str) -> Value {
+    json!({"type": "web_search_result_location", "url": url, "title": "TITLE-SENTINEL",
+           "cited_text": "TEXT-SENTINEL", "encrypted_index": "COPY-SENTINEL"})
+}
+
+/// A citation OpenAI has no form for, one of no text and one past the size
+/// limit are one loss a reply. A page cited in OpenAI's form is none.
+#[tokio::test]
+async fn a_citation_a_responses_client_cannot_be_sent_counts_once() {
+    const URL: &str = "https://example.com/a";
+    let long = format!("https://example.com/{}", "a".repeat(300 * 1024));
+    let of_document = json!({"type": "char_location", "cited_text": "c", "document_index": 0});
+    let responses = RequestProvenance::ResponsesIngress;
+    let rows = [
+        (
+            "a page",
+            vec![cited("a", json!([page(URL), page(URL)]))],
+            responses,
+            0,
+        ),
+        (
+            "another kind, twice",
+            vec![
+                cited("a", json!([of_document, page(URL)])),
+                cited("b", json!([of_document])),
+            ],
+            responses,
+            1,
+        ),
+        ("no text", vec![cited("", json!([page(URL)]))], responses, 1),
+        (
+            "too large",
+            vec![cited("a", json!([page(&long)]))],
+            responses,
+            1,
+        ),
+        (
+            "a Messages client",
+            vec![cited("a", json!([of_document]))],
+            RequestProvenance::AnthropicIngress,
+            0,
+        ),
+    ];
+    for (name, blocks, provenance, losses) in rows {
+        for streamed in [false, true] {
+            let slot = RequestObservation::new();
+            let mut req = from_client(provenance, vec![]);
+            req.tools = None;
+            req.routectl_internal.observation = Some(slot.clone());
+            let before = drops("citation_unrepresentable");
+
+            served(&blocks, req, streamed).await;
+
+            let context = format!("{name}, streamed={streamed}");
+            assert_eq!(
+                drops("citation_unrepresentable") - before,
+                losses,
+                "{context}"
+            );
+            assert_eq!(slot.snapshot().translation_drops, losses, "{context}");
+        }
+    }
+}
+
+/// Citations stop at the limit on one block, and count with the searches
+/// toward the limit on one reply.
+#[test]
+fn the_citations_of_one_claude_reply_stay_inside_the_capture_limits() {
+    let url = |at: usize| format!("https://example.com/{at}/{}", "a".repeat(100 * 1024));
+    let mut searches = ClaudeSearches::default();
+    searches.open_text(None);
+    searches.push_text("ab");
+    for at in 0..3 {
+        searches.cite(&page(&url(at)));
+    }
+    assert!(
+        searches.lost_citation(),
+        "the third is past one block's limit"
+    );
+    assert_eq!(searches.close_text().len(), 2);
+
+    let mut searches = ClaudeSearches::default();
+    for at in 0..30 {
+        let id = format!("srvtoolu_{at}");
+        searches.open_block(&used(&id, "q"));
+        searches.close_block();
+        searches.open_block(&found(&id, &[&url(at)]));
+        searches.close_block();
+    }
+    assert!(!searches.lost_citation());
+    let mut held = 0;
+    for at in 0..30 {
+        searches.open_text(Some(&json!([page(&url(at))])));
+        searches.push_text("a");
+        held += searches.close_text().len();
+    }
+    assert!(searches.lost_citation());
+    assert!((5..=11).contains(&held), "{held} beside 30 searches");
+}
+
 /// A log line may name the kinds of block lost, never what a search asked for
 /// or found.
 #[tokio::test]
@@ -559,6 +663,11 @@ async fn no_query_address_or_copy_of_a_claude_search_is_logged() {
         found("srvtoolu_9", &["https://URL-SENTINEL.example/b"]),
     ];
     blocks.extend(code());
+    blocks.push(cited(
+        "a",
+        json!([page("https://URL-SENTINEL.example/c"),
+               {"type": "char_location", "cited_text": "TEXT-SENTINEL"}]),
+    ));
     for streamed in [false, true] {
         let mut req = codex(vec![]);
         req.tools = None;
@@ -575,6 +684,7 @@ async fn no_query_address_or_copy_of_a_claude_search_is_logged() {
         "the kinds are logged"
     );
     assert!(logs_contain("past the size limit"), "the cut is logged");
+    assert!(logs_contain("dropping citations"), "the loss is logged");
     logs_assert(|lines: &[&str]| {
         let mut ours = lines.iter().filter(|line| line.contains("routectl"));
         match ours.find(|line| line.contains("-SENTINEL")) {

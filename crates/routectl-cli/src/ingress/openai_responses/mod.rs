@@ -261,6 +261,8 @@ struct StreamedPart {
     kind: PartKind,
     text: String,
     upstream: Vec<u32>,
+    /// The citations of its text, for a reply whose citations were converted.
+    annotations: Vec<Value>,
 }
 
 /// The content streamed for one upstream message item.

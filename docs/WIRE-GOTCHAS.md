@@ -244,7 +244,20 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   order than their calls, so they are matched by id; a result with no call is
   dropped and counted. A result past the size limit keeps its addresses and
   does not degrade the stream, as a block captured for a Messages client
-  would. Message items are split only around these items.
+  would. Message items are split only around these items. In a whole reply that
+  searched or cites a page, thinking keeps its place too, as in a stream.
+
+- **A citation is a block at Claude and a span at OpenAI.** Claude splits its
+  answer into text blocks and puts the pages one rests on in that block's
+  `citations`, which stream as `citations_delta` before or between its text. A
+  Responses client gets one `output_text` part with a `url_citation` for each
+  page of a block. `start_index` and `end_index` are the block's place in the
+  part, in Unicode characters, the end not included, so a stream can send
+  `response.output_text.annotation.added` only once the block has closed. A
+  page cited twice on one block is sent once. `cited_text` and
+  `encrypted_index` never reach the client; another kind of citation counts as
+  the `citation_unrepresentable` drop class. Only on Claude's own API
+  (`crates/routectl-providers/src/hosted_search.rs`).
 
 - **A search result needs Claude's own encrypted copy.** Claude refuses a
   request whose history holds a `web_search_tool_result` it cannot decrypt.

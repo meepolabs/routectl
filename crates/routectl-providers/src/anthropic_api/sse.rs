@@ -242,8 +242,8 @@ pub struct SseState {
     /// The open thinking block's `thinking_delta` members, folded until the
     /// block's stop carries them.
     pub(super) thinking_delta_members: ThinkingDeltaMembers,
-    /// The reply's web searches, for a client that gets them as OpenAI's
-    /// output items; `None` for any other client.
+    /// The reply's web searches and citations, for a client that gets them in
+    /// OpenAI's form; `None` for any other client.
     searches: Option<crate::hosted_search::ClaudeSearches>,
 }
 
@@ -314,7 +314,7 @@ impl SseState {
         self
     }
 
-    /// Send each web search as OpenAI's output item for one: the client speaks
+    /// Send each web search and citation in OpenAI's form: the client speaks
     /// Responses.
     #[must_use]
     pub(super) fn with_converted_searches(mut self) -> Self {
@@ -329,6 +329,13 @@ impl SseState {
             .as_mut()
             .map(crate::hosted_search::ClaudeSearches::take_unsent)
             .unwrap_or_default()
+    }
+
+    /// Whether the reply held a citation the client was not sent.
+    pub(super) fn lost_citation(&self) -> bool {
+        self.searches
+            .as_ref()
+            .is_some_and(crate::hosted_search::ClaudeSearches::lost_citation)
     }
 
     /// The chunk that carries the buffered search items, stamped as parsed
@@ -435,6 +442,10 @@ impl SseState {
                 use super::types::SseContentBlockStart;
                 match content_block {
                     SseContentBlockStart::Text { text, extras } => {
+                        if let Some(searches) = &mut self.searches {
+                            searches.open_text(extras.get("citations"));
+                            searches.push_text(&text);
+                        }
                         self.carry_block_start_members(provider_id, index, "text", extras)?;
                         self.open_block = Some(OpenBlockKind::Text {
                             upstream_index: index,
@@ -575,7 +586,12 @@ impl SseState {
                     return Ok(None);
                 }
                 match delta {
-                    SseDelta::TextDelta { text } => Ok(Some(self.make_text_chunk(text))),
+                    SseDelta::TextDelta { text } => {
+                        if let Some(searches) = &mut self.searches {
+                            searches.push_text(&text);
+                        }
+                        Ok(Some(self.make_text_chunk(text)))
+                    }
                     SseDelta::ThinkingDelta { thinking, members } => {
                         // Strategy A: accumulate text on the open block;
                         // emit a chunk carrying the live `reasoning`
@@ -610,7 +626,16 @@ impl SseState {
                         }
                         Ok(Some(self.make_tool_delta_chunk(partial_json)))
                     }
-                    SseDelta::Other(delta) => self.carry_unknown_delta(provider_id, index, delta),
+                    SseDelta::Other(delta) => {
+                        if let Some(searches) = &mut self.searches
+                            && matches!(self.open_block, Some(OpenBlockKind::Text { .. }))
+                            && let Some(citation) = delta.get("citation")
+                        {
+                            searches.cite(citation);
+                            return Ok(None);
+                        }
+                        self.carry_unknown_delta(provider_id, index, delta)
+                    }
                 }
             }
 
@@ -623,6 +648,19 @@ impl SseState {
                 }
                 if !matches!(self.open_block, Some(OpenBlockKind::Unknown { .. })) {
                     self.carry_block_stop(provider_id, index)?;
+                }
+                if matches!(self.open_block, Some(OpenBlockKind::Text { .. })) {
+                    let cited = self.searches.as_mut().map(|s| s.close_text());
+                    if let Some(cited) = cited.filter(|cited| !cited.is_empty()) {
+                        self.event_carriage.push(OpaqueSseEvent::KnownEventExtras {
+                            event_type: "content_block_stop".to_owned(),
+                            upstream_index: Some(index),
+                            members: serde_json::Map::from_iter([(
+                                "annotations".to_owned(),
+                                serde_json::Value::Array(cited),
+                            )]),
+                        });
+                    }
                 }
                 let held_input = match &mut self.open_block {
                     Some(OpenBlockKind::ToolUse { start_input, .. }) => start_input.take(),

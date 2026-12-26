@@ -60,11 +60,12 @@ use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use crate::ingress::{IngressStreamState, ResponseEdits, SseEvent, StreamErrorClass};
 
 use super::render::{
-    ReasoningItemBuilder, ReasoningPartKey, accumulate_reasoning_detail, declare_error_omission,
-    declare_message_item_status, declare_status_rebuild, function_call_item, message_item,
-    output_text_block, reasoning_item, render_responses_response_declared, stamp_namespace,
-    status_from_finish_reason, with_function_call_members, with_message_members, with_part_members,
-    with_reasoning_members, with_response_members,
+    ANNOTATIONS, ReasoningItemBuilder, ReasoningPartKey, accumulate_reasoning_detail, citation_at,
+    declare_error_omission, declare_message_item_status, declare_status_rebuild,
+    function_call_item, message_item, output_text_block, reasoning_item,
+    render_responses_response_declared, stamp_namespace, status_from_finish_reason,
+    with_function_call_members, with_message_members, with_part_members, with_reasoning_members,
+    with_response_members,
 };
 use super::stream_carriage::{
     merge_held_members, note_opened, replay_carried, replay_held, withhold_unplaced,
@@ -155,6 +156,9 @@ pub(super) fn render_chunk_declared(
         } else {
             emit_opaque_event(opaque, state, &mut events, edits);
         }
+    }
+    if is_from_messages {
+        emit_annotations(&chunk, state, &mut events);
     }
     let usage = renderable_usage(&chunk);
     if let Some(choice) = chunk.choices.first() {
@@ -411,6 +415,77 @@ fn emit_part_delta(
     );
 }
 
+/// Emit the converted citations of the Claude text block that ended with
+/// `chunk`, and keep them for the closing events. The block's text is the end
+/// of the open part, so each span moves from the block to the part.
+fn emit_annotations(
+    chunk: &ChatChunk,
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<SseEvent>,
+) {
+    let ended = chunk.opaque_events.iter().find_map(|event| match event {
+        OpaqueSseEvent::KnownEventExtras { members, .. } => members.get(ANNOTATIONS)?.as_array(),
+        _ => None,
+    });
+    let Some(citations) = ended else {
+        return;
+    };
+    let Some(OpenOutputItem::Text {
+        output_index,
+        source,
+    }) = state.open.clone()
+    else {
+        return;
+    };
+    let Some(content_index) = state.current_parts.len().checked_sub(1) else {
+        return;
+    };
+    let entry = state.message_texts.iter_mut().find(|e| e.source == source);
+    if let Some(part) = entry.and_then(|entry| entry.parts.last_mut()) {
+        part.annotate(citations);
+    }
+    let part = &mut state.current_parts[content_index];
+    let first = part.annotations.len();
+    part.annotate(citations);
+    let added = part.annotations[first..].to_vec();
+    for (at, annotation) in added.into_iter().enumerate() {
+        push_event(
+            state,
+            events,
+            "response.output_text.annotation.added",
+            with_item_id(
+                source.id.as_deref(),
+                json!({
+                    "output_index": output_index,
+                    "content_index": content_index,
+                    "annotation_index": first + at,
+                    "annotation": annotation,
+                }),
+            ),
+        );
+    }
+}
+
+impl StreamedPart {
+    /// Add `citations`, each spanning the whole block that ends this part's
+    /// text and counted from that block's start.
+    fn annotate(&mut self, citations: &[Value]) {
+        let block = citations.first().and_then(|c| c["end_index"].as_u64());
+        let block = usize::try_from(block.unwrap_or_default()).unwrap_or(usize::MAX);
+        let offset = self.text.chars().count().saturating_sub(block);
+        let placed = citations.iter().map(|c| citation_at(c, offset));
+        self.annotations.extend(placed);
+    }
+
+    /// The content block this part is, whole.
+    fn block(&self) -> Value {
+        match self.kind {
+            PartKind::Text => output_text_block(&self.text, self.annotations.clone()),
+            PartKind::Refusal => part_block(self.kind, &self.text),
+        }
+    }
+}
+
 /// Append `text` to the completed-body accumulator of the upstream
 /// message item it belongs to, opening an entry the first time an item
 /// is seen.
@@ -448,6 +523,7 @@ fn append_part(parts: &mut Vec<StreamedPart>, kind: PartKind, upstream: Option<u
             kind,
             text: String::new(),
             upstream: Vec::new(),
+            annotations: Vec::new(),
         });
     }
     let last = parts.last_mut().expect("a part to append to");
@@ -475,16 +551,13 @@ fn is_whole_part(
 /// The content block of a `kind` part holding `text`.
 fn part_block(kind: PartKind, text: &str) -> Value {
     match kind {
-        PartKind::Text => output_text_block(text),
+        PartKind::Text => output_text_block(text, Vec::new()),
         PartKind::Refusal => json!({"type": "refusal", "refusal": text}),
     }
 }
 
 fn part_blocks(parts: &[StreamedPart]) -> Vec<Value> {
-    parts
-        .iter()
-        .map(|part| part_block(part.kind, &part.text))
-        .collect()
+    parts.iter().map(StreamedPart::block).collect()
 }
 
 /// Close the open message item's part at `content_index`: its whole text,
@@ -501,7 +574,7 @@ fn close_message_part(
         .upstream_part(&part)
         .filter(|_| is_whole_part(state, source, &part));
     let done_part = with_part_members(
-        part_block(part.kind, &part.text),
+        part.block(),
         content_index,
         &finished_item_members(state),
         upstream.as_ref(),
@@ -1346,10 +1419,19 @@ fn completed_output(state: &ResponsesStreamState) -> Vec<Value> {
             entry.source.sole_part(&entry.parts).as_ref(),
         )
     });
-    let after_first_message = output
+    let first_message = output
         .iter()
-        .position(|item| item.get("type").and_then(Value::as_str) == Some("message"))
-        .map_or(output.len(), |index| index + 1);
+        .position(|item| item.get("type").and_then(Value::as_str) == Some("message"));
+    if let (Some(at), Some(entry)) = (first_message, state.message_texts.first())
+        && let Some(blocks) = output[at]["content"].as_array_mut()
+    {
+        for (block, part) in blocks.iter_mut().zip(&entry.parts) {
+            if !part.annotations.is_empty() {
+                block[ANNOTATIONS] = Value::Array(part.annotations.clone());
+            }
+        }
+    }
+    let after_first_message = first_message.map_or(output.len(), |index| index + 1);
     output.splice(after_first_message..after_first_message, later_items);
     insert_streamed_items(
         &mut output,

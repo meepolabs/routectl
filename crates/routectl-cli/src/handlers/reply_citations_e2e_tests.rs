@@ -1,8 +1,8 @@
 //! The text blocks, citations and server tool counts of a Messages upstream
 //! reply, whole and streamed, as each client receives them, and what the next
-//! upstream gets when a Messages client sends the reply back. Every request
-//! runs through the real `ingress_handle`. Upstreams are loopback mocks; no
-//! test leaves the host.
+//! upstream gets when a Messages or a Responses client sends the reply back.
+//! Every request runs through the real `ingress_handle`. Upstreams are loopback
+//! mocks; no test leaves the host.
 
 use serde_json::{Value, json};
 
@@ -12,7 +12,10 @@ use super::reply_content_e2e_tests::{
     responses_reply, tool_use_blocks,
 };
 use super::reply_lane_content_e2e_tests::MessagesLane;
-use super::zero_detection_tests::{Case, Ingress, case, chat_provider};
+use super::zero_detection_tests::{
+    Case, Ingress, anthropic_complete, case, chat_complete, chat_provider, converse_complete,
+    event_payloads, responses_stream,
+};
 
 fn plain(text: &str) -> Value {
     json!({"type": "text", "text": text})
@@ -125,10 +128,11 @@ async fn whole_and_streamed_replies_carry_the_same_text_blocks_citations_and_too
 }
 
 /// A Chat client gets one string and a Responses client one text part for a
-/// text answer, with no citations, however the upstream split it. Beside a
-/// call, a Responses client gets one part per block.
+/// text answer, however the upstream split it. Beside a call, a Responses
+/// client gets one part per block, unless a block is cited. Only a Responses
+/// client of Claude's own API gets the citations.
 #[tokio::test]
-async fn chat_and_responses_clients_get_plain_text_for_split_and_cited_answers() {
+async fn chat_and_responses_clients_get_the_text_of_split_and_cited_answers() {
     let [paris, _] = tool_use_blocks();
     // (row, upstream blocks, the texts a Responses client gets)
     let rows = [
@@ -154,10 +158,16 @@ async fn chat_and_responses_clients_get_plain_text_for_split_and_cited_answers()
             // Arrange
             let calls = blocks.contains(&paris);
             let mut message = json!({"role": "assistant", "content": "ab"});
-            let parts: Vec<Value> = texts
-                .iter()
-                .map(|text| json!({"type": "output_text", "text": text, "annotations": []}))
-                .collect();
+            let cites = blocks.contains(&cited("b")) || blocks.contains(&cited("ab"));
+            let parts: Vec<Value> = if cites && matches!(lane, MessagesLane::AnthropicApi) {
+                let start = usize::from(!blocks.contains(&cited("ab")));
+                vec![json!({"type": "output_text", "text": "ab",
+                            "annotations": [url_citation("t", start, 2)]})]
+            } else {
+                let part =
+                    |text: &&str| json!({"type": "output_text", "text": text, "annotations": []});
+                texts.iter().map(part).collect()
+            };
             let mut items = vec![json!({"type": "message", "role": "assistant",
                                         "status": "completed", "content": parts})];
             if calls {
@@ -176,6 +186,222 @@ async fn chat_and_responses_clients_get_plain_text_for_split_and_cited_answers()
             assert_eq!(chat["choices"][0]["message"], message, "{row}, {lane:?}");
             let (output, _, _) = responses_reply(&to_responses, false);
             assert_eq!(output, items, "{row}, {lane:?}");
+        }
+    }
+}
+
+fn url_citation(title: &str, start: usize, end: usize) -> Value {
+    json!({"type": "url_citation", "url": PAGE, "title": title,
+           "start_index": start, "end_index": end})
+}
+
+const PAGE: &str = "https://example.com/a";
+
+/// A Responses client of Claude's own API reads each page Claude cites on the
+/// text it stands on, counted in characters within the part that holds it,
+/// after a search or without one. Nothing else of a citation is sent.
+#[tokio::test]
+async fn a_responses_client_gets_each_cited_page_on_the_text_it_supports() {
+    let [search, found] = search_blocks();
+    let [paris, _] = tool_use_blocks();
+    let untitled = with_citations(
+        "b",
+        json!([{"type": "web_search_result_location", "cited_text": "c", "url": PAGE,
+                "title": null, "encrypted_index": "e"}]),
+    );
+    let of_document = with_citations(
+        "a",
+        json!([{"type": "char_location", "cited_text": "c", "document_index": 0,
+                "document_title": "d", "start_char_index": 0, "end_char_index": 1}]),
+    );
+    let thought = json!({"type": "thinking", "thinking": "hm", "signature": "sig"});
+    // (row, upstream blocks, (text, annotations) of each message item)
+    let rows = vec![
+        (
+            "after a search, past text of several bytes a character",
+            vec![
+                search.clone(),
+                found.clone(),
+                plain("\u{1f600}\u{e9} "),
+                cited("\u{6771}\u{4eac}"),
+                plain("."),
+            ],
+            vec![(
+                "\u{1f600}\u{e9} \u{6771}\u{4eac}.",
+                vec![url_citation("t", 3, 5)],
+            )],
+        ),
+        (
+            "no search",
+            vec![cited("ab")],
+            vec![("ab", vec![url_citation("t", 0, 2)])],
+        ),
+        (
+            "one page on two blocks",
+            vec![cited("ab"), plain(" "), cited("c")],
+            vec![(
+                "ab c",
+                vec![url_citation("t", 0, 2), url_citation("t", 3, 4)],
+            )],
+        ),
+        (
+            "before and after a search",
+            vec![plain("a"), cited("b"), search, found, cited("cd")],
+            vec![
+                ("ab", vec![url_citation("t", 1, 2)]),
+                ("cd", vec![url_citation("t", 0, 2)]),
+            ],
+        ),
+        (
+            "a page without a title",
+            vec![plain("a"), untitled],
+            vec![("ab", vec![url_citation(PAGE, 1, 2)])],
+        ),
+        (
+            "another kind of citation",
+            vec![of_document, cited("b")],
+            vec![("ab", vec![url_citation("t", 1, 2)])],
+        ),
+        (
+            "beside thinking and a call",
+            vec![thought, plain("a"), cited("b"), paris],
+            vec![("ab", vec![url_citation("t", 1, 2)])],
+        ),
+    ];
+    for (row, blocks, expected) in &rows {
+        for streamed in [false, true] {
+            // Arrange
+            let lane = MessagesLane::AnthropicApi;
+            let probe = searched(lane, Ingress::Responses, streamed, blocks);
+
+            // Act
+            let client = received(&probe).await;
+
+            // Assert
+            let context = format!("{row}, streamed={streamed}");
+            let expected: Vec<Value> = expected
+                .iter()
+                .map(|(text, cited)| {
+                    json!([{"type": "output_text", "text": text, "annotations": cited}])
+                })
+                .collect();
+            let (items, _, _) = responses_reply(&client, streamed);
+            let messages = items.iter().filter(|item| item["type"] == "message");
+            let contents: Vec<Value> = messages.map(|item| item["content"].clone()).collect();
+            assert_eq!(contents, expected, "{context}");
+            let bytes = String::from_utf8_lossy(&client);
+            for hidden in ["cited_text", "encrypted_index", "Zmlyc3Q=", "char_location"] {
+                assert!(!bytes.contains(hidden), "{context}: {hidden}");
+            }
+            if streamed {
+                assert_annotations_streamed(&event_payloads(&client), &expected, &context);
+            }
+        }
+    }
+}
+
+/// Each annotation of `contents`, the content of each message item in order,
+/// has one event of its own, sent when exactly the text up to its end has
+/// streamed, and stands in the event that closes its part.
+fn assert_annotations_streamed(events: &[Value], contents: &[Value], context: &str) {
+    let mut texts: Vec<(Value, String)> = Vec::new();
+    let mut added: Vec<Vec<Value>> = Vec::new();
+    let mut closed = Vec::new();
+    for event in events {
+        match event["type"].as_str().unwrap_or_default() {
+            "response.content_part.added" => {
+                texts.push((event["output_index"].clone(), String::new()));
+                added.push(Vec::new());
+            }
+            "response.output_text.delta" => {
+                let more = event["delta"].as_str().expect("delta");
+                texts.last_mut().expect("an open part").1.push_str(more);
+            }
+            "response.output_text.annotation.added" => {
+                let (output_index, text) = texts.last().expect("an open part");
+                let seen = added.last_mut().expect("an open part");
+                assert_eq!(event["output_index"], *output_index, "{context}");
+                assert_eq!(event["content_index"], 0, "{context}");
+                assert_eq!(event["annotation_index"], seen.len(), "{context}");
+                assert_eq!(
+                    event["annotation"]["end_index"],
+                    text.chars().count(),
+                    "{context}: sent as its block ended"
+                );
+                seen.push(event["annotation"].clone());
+            }
+            "response.content_part.done" => closed.push(json!([event["part"]])),
+            _ => {}
+        }
+    }
+    let listed: Vec<Value> = contents
+        .iter()
+        .map(|c| c[0]["annotations"].clone())
+        .collect();
+    assert_eq!(json!(added), json!(listed), "{context}");
+    assert_eq!(closed, contents, "{context}");
+}
+
+/// Codex keeps a reply's annotations and sends them back. OpenAI gets them as
+/// Codex wrote them; every other upstream gets the text without them.
+#[tokio::test]
+async fn a_cited_reply_sent_back_by_a_responses_client_keeps_its_citations_for_openai_alone() {
+    let gemini = wiremock::ResponseTemplate::new(200).set_body_json(json!({
+        "candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]},
+                        "finishReason": "STOP", "index": 0}],
+        "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1,
+                          "totalTokenCount": 4}}));
+    let blocks = [plain("It is "), cited("open")];
+    for streamed in [false, true] {
+        // Arrange
+        let lane = MessagesLane::AnthropicApi;
+        let client = received(&searched(lane, Ingress::Responses, streamed, &blocks)).await;
+        let sent = responses_reply(&client, streamed).0.remove(0);
+        assert_eq!(
+            sent["content"][0]["annotations"],
+            json!([url_citation("t", 6, 10)])
+        );
+        let user = |text: &str| json!({"type": "message", "role": "user", "content": text});
+        let input = json!([user("first"), sent, user("more")]);
+        let session = Session::with([
+            ("responses", responses_stream()),
+            ("anthropic-api", anthropic_complete()),
+            ("anthropic-api-mantle", anthropic_complete()),
+            ("invoke", anthropic_complete()),
+            ("converse", converse_complete()),
+            ("chat", chat_complete()),
+            ("gemini", gemini.clone()),
+        ])
+        .await;
+
+        // Act
+        session
+            .responses_client_bytes("responses", &input, false)
+            .await;
+
+        // Assert
+        let body = session.upstream_body("responses").await;
+        assert_eq!(
+            body["input"][1]["content"], sent["content"],
+            "streamed={streamed}"
+        );
+        for target in [
+            "anthropic-api",
+            "anthropic-api-mantle",
+            "invoke",
+            "converse",
+            "chat",
+            "gemini",
+        ] {
+            // Act
+            session.responses_client_bytes(target, &input, false).await;
+
+            // Assert
+            let wire = session.upstream_body(target).await.to_string();
+            assert!(wire.contains("It is open"), "{target}: {wire}");
+            for trace in ["annotations", "url_citation", "citations", PAGE] {
+                assert!(!wire.contains(trace), "{target}: {trace} in {wire}");
+            }
         }
     }
 }

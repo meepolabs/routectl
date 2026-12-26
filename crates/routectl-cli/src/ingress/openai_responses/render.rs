@@ -35,8 +35,8 @@
 //! model (e.g. `custom_tool_call`), so it goes back to the top level where
 //! the upstream had it: a client's message content type set is closed,
 //! while its output item set tolerates unknown types. A Claude reply whose web
-//! searches were converted is rendered in the order it was written: a message
-//! item, the search, a message item.
+//! searches or citations were converted is rendered in the order it was
+//! written: a message item, the search, a message item.
 //!
 //! `usage` inverts `translate_usage`:
 //!
@@ -95,7 +95,15 @@ pub(super) fn render_responses_response_declared(
     tool_namespaces: &BTreeMap<String, String>,
     edits: &mut ResponseEdits,
 ) -> Result<Value> {
-    join_text_kept_apart(&mut resp);
+    let is_from_messages = renders_unknowns(IngressDialect::Anthropic, resp.upstream_meta.as_ref());
+    let is_converted = is_from_messages
+        && resp
+            .choices
+            .first()
+            .is_some_and(|c| holds_converted_parts(&c.message.content));
+    if !is_converted {
+        join_text_kept_apart(&mut resp);
+    }
     let message_item_id = resp
         .upstream_meta
         .as_ref()
@@ -131,12 +139,11 @@ pub(super) fn render_responses_response_declared(
         body.insert("incomplete_details".into(), details);
     }
 
-    let is_from_messages = renders_unknowns(IngressDialect::Anthropic, resp.upstream_meta.as_ref());
     let output = first
         .map(|c| {
             build_output(
                 &c.message,
-                is_from_messages && holds_search_item(&c.message.content),
+                is_converted,
                 message_item_id.as_deref(),
                 message_part.as_ref(),
                 item_members,
@@ -206,6 +213,8 @@ pub(super) const RESERVED_OUTPUT_TEXT_PART: &[&str] = OUTPUT_TEXT_PART_KEYS;
 
 const MESSAGE: &str = "message";
 const SEARCH_ITEM: &str = "web_search_call";
+const URL_CITATION: &str = "url_citation";
+pub(super) const ANNOTATIONS: &str = "annotations";
 
 /// The `output_text` part type.
 const OUTPUT_TEXT: &str = "output_text";
@@ -317,8 +326,8 @@ const FAILED_STATUS: &str = "failed";
 /// Order: reasoning items, then a message item (text + refusal blocks),
 /// then one top-level item per forward-compat Other part, then one
 /// function_call item per tool_call. With `in_order`, for a reply whose
-/// searches were converted from another format, a new message item starts
-/// after each unmodeled item instead. The message item carries
+/// searches or citations were converted from another format, a new message
+/// item starts after each unmodeled item instead. The message item carries
 /// `message_item_id` when the upstream supplied one, and its text part the
 /// members of `message_part`, the one upstream part its text is, if any.
 fn build_output(
@@ -332,11 +341,13 @@ fn build_output(
 ) -> Vec<Value> {
     let mut output: Vec<Value> = Vec::new();
 
-    output.extend(
-        build_reasoning_items(&msg.reasoning_details)
-            .into_iter()
-            .map(|item| with_reasoning_members(item, item_members)),
-    );
+    if !(in_order && holds_thinking(&msg.content)) {
+        output.extend(
+            build_reasoning_items(&msg.reasoning_details)
+                .into_iter()
+                .map(|item| with_reasoning_members(item, item_members)),
+        );
+    }
 
     if in_order {
         for item in build_items_in_order(msg) {
@@ -524,7 +535,7 @@ fn text_blocks(text: &str) -> Vec<Value> {
     if text.is_empty() {
         Vec::new()
     } else {
-        vec![output_text_block(text)]
+        vec![output_text_block(text, Vec::new())]
     }
 }
 
@@ -537,7 +548,9 @@ fn text_blocks(text: &str) -> Vec<Value> {
 /// to avoid emitting the call twice).
 fn content_block_from_part(part: &ContentPart) -> Option<Value> {
     match part {
-        ContentPart::Known(KnownContentPart::Text { text, .. }) => Some(output_text_block(text)),
+        ContentPart::Known(KnownContentPart::Text { text, .. }) => {
+            Some(output_text_block(text, Vec::new()))
+        }
         ContentPart::Known(_) => None,
         ContentPart::Other {
             type_tag, extras, ..
@@ -569,48 +582,122 @@ fn build_unmodeled_items(content: &MessageContent) -> Vec<Value> {
         .collect()
 }
 
-/// Whether `content` holds a web search in OpenAI's form.
-fn holds_search_item(content: &MessageContent) -> bool {
-    let is_search = |part: &ContentPart| matches!(part, ContentPart::Other { type_tag, .. } if type_tag == SEARCH_ITEM);
-    matches!(content, MessageContent::Parts(parts) if parts.iter().any(is_search))
+/// Whether `content` holds a web search or a citation in OpenAI's form.
+fn holds_converted_parts(content: &MessageContent) -> bool {
+    let is_converted = |part: &ContentPart| match part {
+        ContentPart::Other { type_tag, .. } => type_tag == SEARCH_ITEM,
+        ContentPart::Known(KnownContentPart::Text { citations, .. }) => {
+            url_citations(citations.as_ref()).next().is_some()
+        }
+        ContentPart::Known(_) => false,
+    };
+    matches!(content, MessageContent::Parts(parts) if parts.iter().any(is_converted))
+}
+
+/// The citations among a text part's `citations` that are in OpenAI's form.
+fn url_citations(citations: Option<&Value>) -> impl Iterator<Item = &Value> {
+    let entries = citations.and_then(Value::as_array).into_iter().flatten();
+    entries.filter(|entry| entry["type"] == URL_CITATION)
+}
+
+/// `citation`, whose span counts from the start of its block, for a block that
+/// starts `offset` characters into its part.
+pub(super) fn citation_at(citation: &Value, offset: usize) -> Value {
+    let mut placed = citation.clone();
+    for key in ["start_index", "end_index"] {
+        let within = placed[key].as_u64().unwrap_or_default();
+        placed[key] = json!(within.saturating_add(offset as u64));
+    }
+    placed
+}
+
+/// Whether `content` says where the thinking of its reply stood.
+fn holds_thinking(content: &MessageContent) -> bool {
+    matches!(content, MessageContent::Parts(parts) if parts.iter().any(is_thinking))
+}
+
+const fn is_thinking(part: &ContentPart) -> bool {
+    matches!(
+        part,
+        ContentPart::Known(
+            KnownContentPart::Thinking { .. } | KnownContentPart::RedactedThinking { .. }
+        )
+    )
 }
 
 /// The message and unmodeled items of `msg` in arrival order. Text with no
-/// item between it is one `output_text` part, as a stream sends it.
+/// item between it is one `output_text` part, as a stream sends it. Each
+/// thinking part stands for the next reasoning detail; its item goes where a
+/// stream sends it, after the message it interrupts.
 fn build_items_in_order(msg: &Message) -> Vec<Value> {
     let MessageContent::Parts(parts) = &msg.content else {
         return Vec::new();
     };
     let mut items = Vec::new();
-    let mut text = String::new();
-    let close_text = |text: &mut String, items: &mut Vec<Value>| {
-        let blocks = text_blocks(&std::mem::take(text));
-        if !blocks.is_empty() {
-            items.push(message_item(None, "completed", blocks));
-        }
-    };
+    let mut message = MessageInOrder::default();
+    let renders_thinking = claude_reasoning::renders(&msg.reasoning_details);
+    let mut details = msg.reasoning_details.iter();
     for part in parts {
         match part {
-            ContentPart::Known(KnownContentPart::Text { text: more, .. }) => text.push_str(more),
+            part if is_thinking(part) => {
+                let detail = details.next().filter(|_| renders_thinking);
+                let item = detail.and_then(claude_reasoning::item);
+                if message.text.is_empty() {
+                    items.extend(item);
+                } else {
+                    message.after.extend(item);
+                }
+            }
+            ContentPart::Known(KnownContentPart::Text {
+                text: more,
+                citations,
+                ..
+            }) => {
+                let offset = message.chars;
+                let cited = url_citations(citations.as_ref());
+                let placed = cited.map(|citation| citation_at(citation, offset));
+                message.annotations.extend(placed);
+                message.text.push_str(more);
+                message.chars += more.chars().count();
+            }
             ContentPart::Other {
                 type_tag, extras, ..
             } => {
-                close_text(&mut text, &mut items);
+                std::mem::take(&mut message).close(&mut items);
                 items.push(other_item(type_tag, extras));
             }
             ContentPart::Known(_) => {}
         }
     }
-    close_text(&mut text, &mut items);
+    message.close(&mut items);
     items
+}
+
+/// The message item [`build_items_in_order`] is writing.
+#[derive(Default)]
+struct MessageInOrder {
+    text: String,
+    chars: usize,
+    annotations: Vec<Value>,
+    /// The reasoning items that arrived inside it.
+    after: Vec<Value>,
+}
+
+impl MessageInOrder {
+    fn close(self, items: &mut Vec<Value>) {
+        if !self.text.is_empty() {
+            let block = output_text_block(&self.text, self.annotations);
+            items.push(message_item(None, "completed", vec![block]));
+        }
+        items.extend(self.after);
+    }
 }
 
 /// `output_text` content block. `annotations` is required by the
 /// Responses wire shape (`ResponsesOutputContent::OutputText` always
-/// deserializes it via `#[serde(default)]`); emit an empty array since
-/// canonical does not carry annotations.
-pub(super) fn output_text_block(text: &str) -> Value {
-    json!({"type": OUTPUT_TEXT, "text": text, "annotations": []})
+/// deserializes it via `#[serde(default)]`), so an empty array is written too.
+pub(super) fn output_text_block(text: &str, annotations: Vec<Value>) -> Value {
+    json!({"type": OUTPUT_TEXT, "text": text, "annotations": annotations})
 }
 
 /// Re-emit a forward-compat `ContentPart::Other` as a Responses output

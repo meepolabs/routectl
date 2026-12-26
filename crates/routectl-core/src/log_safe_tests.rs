@@ -1472,6 +1472,20 @@ fn redact_the_address_of_a_page_a_search_found() {
             ],
         ),
         (
+            "openai citation of a Claude reply, stream event",
+            json!({"type": "response.output_text.annotation.added", "output_index": 1,
+                "content_index": 0, "annotation_index": 2, "sequence_number": 7,
+                "annotation": {"type": "url_citation", "url": page, "title": page,
+                    "start_index": 6, "end_index": 10}}),
+            vec![
+                ("/content_index", json!(0)),
+                ("/annotation_index", json!(2)),
+                ("/annotation/type", json!("url_citation")),
+                ("/annotation/start_index", json!(6)),
+                ("/annotation/end_index", json!(10)),
+            ],
+        ),
+        (
             "openai search results",
             json!({"output": [{"type": "web_search_call", "id": "ws_1", "status": "completed",
                 "action": {"type": "search"}, "results": [

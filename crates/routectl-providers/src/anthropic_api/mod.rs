@@ -110,8 +110,8 @@ fn declare_tool_name_restore(tap: Option<&routectl_core::wire_check::WireTap>) {
     );
 }
 
-/// Whether a web search in the reply to `req` becomes OpenAI's output item:
-/// for a Responses client, off the Mantle lane.
+/// Whether the web searches and citations in the reply to `req` take OpenAI's
+/// form: for a Responses client, off the Mantle lane.
 fn converts_search_reply(req: &ChatRequest, is_mantle: bool) -> bool {
     req.routectl_internal.provenance == routectl_core::RequestProvenance::ResponsesIngress
         && !is_mantle
@@ -136,6 +136,21 @@ fn count_unsent_blocks(
     );
     let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(observation);
     crate::translation_drop_metrics::record_translation_drop(LANE, "output_item_unrepresentable");
+}
+
+/// Count, once per reply, the citations a Responses client is not sent: one
+/// of a kind OpenAI has none for, one of no text, or one past the size limit.
+/// TRANSLATION-DROP: lane=anthropic class=citation_unrepresentable test=a_citation_a_responses_client_cannot_be_sent_counts_once
+fn count_lost_citations(
+    provider_id: &str,
+    observation: Option<&routectl_core::RequestObservation>,
+) {
+    tracing::debug!(
+        provider = provider_id,
+        "anthropic-api: dropping citations the client dialect cannot carry"
+    );
+    let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(observation);
+    crate::translation_drop_metrics::record_translation_drop(LANE, "citation_unrepresentable");
 }
 
 /// The stream parser state for a response from `base_url`. Only the
@@ -405,6 +420,8 @@ impl Provider for AnthropicApiProvider {
         } else {
             None
         };
+        let thinking = converts_search_reply(&req, self.is_mantle())
+            .then(|| crate::hosted_search::thinking_places(&raw_body));
         let mut chat_resp = self.normalize_response(raw_body)?;
         // Restore the client's original tool names on the response. The
         // forward pass normalized non-`mcp__` names to the `mcp__` prefix
@@ -416,16 +433,19 @@ impl Provider for AnthropicApiProvider {
         {
             declare_tool_name_restore(crate::wire_declare::tap(&req));
         }
-        if converts_search_reply(&req, self.is_mantle()) {
+        if let Some(thinking) = thinking {
             let mut searches = crate::hosted_search::ClaudeSearches::default();
-            for choice in &mut chat_resp.choices {
-                if let routectl_core::MessageContent::Parts(parts) = &mut choice.message.content {
-                    searches.convert_parts(parts);
-                }
+            if let Some(choice) = chat_resp.choices.first_mut()
+                && let routectl_core::MessageContent::Parts(parts) = &mut choice.message.content
+            {
+                searches.convert_parts(parts, thinking);
             }
             if is_client_traffic(&req) {
                 let slot = req.routectl_internal.observation.as_ref();
                 count_unsent_blocks(&self.cfg.id, &searches.take_unsent(), slot);
+                if searches.lost_citation() {
+                    count_lost_citations(&self.cfg.id, slot);
+                }
             }
         }
         chat_resp.routectl_provider = Some(self.cfg.id.clone());
@@ -745,6 +765,9 @@ impl Provider for AnthropicApiProvider {
             if counts_losses {
                 let unsent = state.take_unsent_blocks();
                 count_unsent_blocks(&provider_id, &unsent, observation.as_ref());
+                if state.lost_citation() {
+                    count_lost_citations(&provider_id, observation.as_ref());
+                }
             }
             // Post-stream cache-write tail for context_management emulation.
             // Drains pending_cache_writes accumulated during SSE parsing into

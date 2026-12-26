@@ -219,6 +219,9 @@ fn reply_rows() -> Vec<Row> {
             {"type": "web_search_result_location", "url": PAGE, "title": "t",
              "encrypted_index": ENCRYPTED, "cited_text": "c"}]})
     };
+    let mut cited_message = message("It is open today.");
+    cited_message["content"][0]["annotations"] = json!([{"type": "url_citation", "url": PAGE,
+        "title": "t", "start_index": 6, "end_index": 10}]);
     vec![
         Row {
             name: "text, search, text",
@@ -333,12 +336,31 @@ fn reply_rows() -> Vec<Row> {
         Row {
             name: "thinking before a search",
             blocks: vec![
-                thought,
+                thought.clone(),
                 used("srvtoolu_1", "q"),
                 found("srvtoolu_1", &[PAGE]),
                 text("Open."),
             ],
-            items: vec![reasoning, searched("q", &[PAGE]), message("Open.")],
+            items: vec![reasoning.clone(), searched("q", &[PAGE]), message("Open.")],
+        },
+        Row {
+            name: "thinking on both sides of a search",
+            blocks: vec![
+                text("Look"),
+                thought.clone(),
+                text("ing."),
+                used("srvtoolu_1", "q"),
+                found("srvtoolu_1", &[PAGE]),
+                thought,
+                text("Open."),
+            ],
+            items: vec![
+                message("Looking."),
+                reasoning.clone(),
+                searched("q", &[PAGE]),
+                reasoning,
+                message("Open."),
+            ],
         },
         Row {
             name: "another server tool beside a search",
@@ -363,7 +385,7 @@ fn reply_rows() -> Vec<Row> {
                 cited("open"),
                 text(" today."),
             ],
-            items: vec![searched("q", &[PAGE]), message("It is open today.")],
+            items: vec![searched("q", &[PAGE]), cited_message],
         },
     ]
 }
@@ -405,7 +427,12 @@ async fn a_claude_search_reaches_a_responses_client_as_one_item_in_its_place() {
                 assert!(!ids[..at].contains(id), "{context}: {id} twice");
             }
             let bytes = String::from_utf8_lossy(&client);
-            for hidden in [ENCRYPTED, "encrypted_index", "web_search_requests"] {
+            for hidden in [
+                ENCRYPTED,
+                "encrypted_index",
+                "cited_text",
+                "web_search_requests",
+            ] {
                 assert!(!bytes.contains(hidden), "{context}: {hidden}");
             }
             // The reasoning item of thinking has a member of this name.

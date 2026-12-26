@@ -996,11 +996,13 @@ license.
   for a Responses client on Claude's own API: `convert_for_claude` /
   `sends_claude_search`: its hosted search and the choice that forces it, in
   Claude's form. `ClaudeSearches`: the two blocks of each search of a reply as
-  one `web_search_call` item (`ws_routectl_`), whole or event by event.
+  one `web_search_call` item (`ws_routectl_`), and the pages its text cites as
+  `url_citation` entries, whole or event by event. `thinking_places`: where the
+  thinking of a whole reply stood.
   `converted_search_ran`: whether the search behind such an item ran
 - `src/hosted_search_claude_tests.rs` -- that direction's settings, choice, name
-  clash, losses, ids, limits and logs, and the clients and surfaces it leaves
-  alone
+  clash, losses, ids, citations, limits and logs, and the clients and surfaces
+  it leaves alone
 - `src/hosted_search_tests.rs` -- its settings, choice, losses, ids, limits and
   logs, and which clients, surfaces and history blocks it leaves alone
 - `src/carried_tool_egress_tests.rs` -- cross-lane guard:
@@ -7824,7 +7826,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   target, and the reply sent back as history to each upstream
 - `src/handlers/reply_citations_e2e_tests.rs` -- the text blocks, citations and
   server tool counts of a Messages upstream reply as each client receives them,
-  and as the next upstream gets them back
+  a Responses client's as annotations, and as the next upstream gets them back
 - `src/handlers/same_format_search_bytes_tests.rs` -- the recorded request and
   reply bytes of a web search between a client and an upstream of one format
 - `src/handlers/refusal_reply_e2e_tests.rs` -- what each client receives, and
@@ -9470,7 +9472,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/ingress/openai_responses/render.rs` -- canonical `ChatResponse` ->
   Responses response body (`object:"response"`, `status`, `output[]` of
   message / function_call / reasoning items, plus one top-level item per
-  unmodeled upstream item); `message_item` echoes the upstream message item
+  unmodeled upstream item; `build_items_in_order` keeps the order of a Claude
+  reply whose searches or citations were converted); `message_item` echoes the upstream message item
   id from `upstream_meta` when one was carried and `with_part_members` puts a
   sole upstream `output_text` part's carried members on its text part
   (`RESERVED_OUTPUT_TEXT_PART` reserved); reasoning parts group per vendor
@@ -9479,13 +9482,15 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   returned call's client namespace, declared as `ResponsesNamespaceStamp`
 - `src/ingress/openai_responses/stream.rs` -- canonical `ChatChunk` ->
   Responses event-named SSE state machine (`response.created` ...
-  `response.completed`, or `response.failed` on an error finish_reason) with
+  `response.completed`, or
+  `response.failed` on an error finish_reason) with
   monotonic `sequence_number`; echoes the upstream `created_at` (until the
   stream has started) and opens a separate message item, with its own content
   accumulator, for each upstream message item the parser keyed
   (`capture_message_source`), a text part taking a sole upstream part's
   carried members; streams `ChunkDelta.refusal` text as a `refusal`
-  part of its message item (`emit_part_delta`); streams each reasoning part
+  part of its message item (`emit_part_delta`) and converted citations as
+  annotations of its text part (`emit_annotations`); streams each reasoning part
   with its own part added / done events (a summary part cut by a failure
   closes `incomplete`);
   re-emits each

@@ -2289,12 +2289,21 @@ synthetic replies only: no provider has been asked yet.
   the addresses found. In a stream it is sent when its result is complete. A
   failed search has the status `failed`. One whose result never came has
   `incomplete`, and a stream shows it at the end.
-- **Left out.** Page titles, citations and everything Claude encrypts, and
-  the blocks of Claude's other server tools in a reply that searched.
+- **Citations.** Each page Claude cites is a `url_citation` in the
+  `annotations` of the text it supports, with its address, its title (the
+  address when Claude gives none) and the first and last position of the
+  cited text, counted in characters. In a stream it is sent when the cited
+  text is complete. This holds for any reply of such a target to a Responses
+  client, with or without a search in it. A citation of anything else than a
+  page found, such as a document of the client's, is left out and counted.
+- **Left out.** Titles in the search item, the passages Claude quotes,
+  everything it encrypts, and the blocks of its other server tools in a reply
+  that searched.
 - **Later turns.** Codex sends the item back with its history. A Claude
   target is not sent it, and no note takes its place: Claude still sees the
   answer it led to. An `openai-responses` target is sent it as Codex wrote
-  it.
+  it. The same holds for the citations: an `openai-responses` target is sent
+  them, and every other target the text alone.
 
 #### A Claude web search on an OpenAI target
 
