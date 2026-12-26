@@ -616,25 +616,57 @@ mod low_limit {
         }
     }
 
+    /// A router over `seat`, and a Chat request for it, whose body carries
+    /// `other` as `max_output_tokens` beside `limit`: the operator's extra or the
+    /// client's own member.
+    fn with_second_limit(
+        seat: &Arc<ChainSeat>,
+        limit: u32,
+        other: &serde_json::Value,
+        is_operators: bool,
+    ) -> (Router, ChatRequest) {
+        let extra = if is_operators {
+            format!("payload_extras = {{ max_output_tokens = {other} }}\n")
+        } else {
+            String::new()
+        };
+        let toml = format!("{OPENAI_COMPAT_TOML}{extra}");
+        let router = chain_router(&[(&toml, seat)], ONE_ATTEMPT);
+        let mut req = chat_req(limit);
+        if !is_operators {
+            req.provider_extras = Some(json!({"max_output_tokens": other}));
+            let client = json!({
+                "model": ALIAS,
+                "max_tokens": limit,
+                "max_output_tokens": other,
+                "messages": [{"role": "user", "content": "hello"}],
+            });
+            if let Some(wire) = req.routectl_internal.ingress_wire.as_mut() {
+                wire.bytes = serde_json::to_vec(&client).expect("serialize").into();
+            }
+        }
+        (router, req)
+    }
+
     /// A Chat body can carry a second limit under a name routectl does not
-    /// write there. A refusal of it is about that setting: the operator's is
-    /// undone, a client's stays, and the real limit is raised only once it is
-    /// refused itself.
+    /// write there. A refusal using that name and repeating that member's number
+    /// is about that setting: the operator's is undone, a client's stays, and the
+    /// real limit is raised only once it is refused itself.
     #[tokio::test]
     async fn a_refusal_of_a_second_limit_name_is_laid_to_that_name() {
         fn reads(body: &serde_json::Value, names: &[&str]) -> Option<Error> {
             names.iter().find_map(|name| {
-                let sent = body.get(*name)?.as_u64()?;
-                (sent < u64::from(MINIMUM))
+                let sent = body.get(*name)?.as_i64()?;
+                (sent < i64::from(MINIMUM))
                     .then(|| openai_refusal(&message(name, "16", &sent.to_string()), Some(name)))
             })
         }
         let second: Respond = |body, _| reads(body, &[MAX_OUTPUT_TOKENS]);
         let both: Respond = |body, _| reads(body, &[MAX_OUTPUT_TOKENS, MAX_TOKENS_PATH]);
-        type Sent = (u32, Option<u32>);
+        type Sent = (u32, Option<i64>);
         /// Name, client limit, second limit, whether the operator set it.
-        type Row = (&'static str, u32, u32, bool, Respond, bool, &'static [Sent]);
-        let rows: [Row; 4] = [
+        type Row = (&'static str, u32, i64, bool, Respond, bool, &'static [Sent]);
+        let rows: [Row; 5] = [
             (
                 "the operator's alone",
                 4096,
@@ -643,6 +675,15 @@ mod low_limit {
                 second,
                 true,
                 &[(4096, Some(8)), (4096, None)],
+            ),
+            (
+                "the operator's, negative",
+                4096,
+                -5,
+                true,
+                second,
+                true,
+                &[(4096, Some(-5)), (4096, None)],
             ),
             (
                 "equal values",
@@ -675,43 +716,55 @@ mod low_limit {
         for (name, limit, other, is_operators, respond, serves, sent) in rows {
             for streamed in WALKS {
                 let seat = ChainSeat::new(Egress::OpenAiCompat, respond);
-                let extra = if is_operators {
-                    format!("payload_extras = {{ max_output_tokens = {other} }}\n")
-                } else {
-                    String::new()
-                };
-                let toml = format!("{OPENAI_COMPAT_TOML}{extra}");
-                let router = chain_router(&[(&toml, &seat)], ONE_ATTEMPT);
-                let mut req = chat_req(limit);
-                if !is_operators {
-                    req.provider_extras = Some(json!({"max_output_tokens": other}));
-                    let client = json!({
-                        "model": ALIAS,
-                        "max_tokens": limit,
-                        "max_output_tokens": other,
-                        "messages": [{"role": "user", "content": "hello"}],
-                    });
-                    if let Some(wire) = req.routectl_internal.ingress_wire.as_mut() {
-                        wire.bytes = serde_json::to_vec(&client).expect("serialize").into();
-                    }
-                }
+                let (router, req) = with_second_limit(&seat, limit, &json!(other), is_operators);
 
                 let (served, _) = send(&router, streamed, req).await;
 
                 assert_eq!(served, serves, "{name} {streamed}");
-                let read = |body: &serde_json::Value, key: &str| {
-                    let value = body.get(key)?.as_u64().expect("a limit");
-                    Some(u32::try_from(value).expect("u32"))
-                };
                 let pairs: Vec<Sent> = seat
                     .bodies()
                     .iter()
                     .map(|body| {
-                        let limit = read(body, MAX_TOKENS_PATH).expect("the limit");
-                        (limit, read(body, MAX_OUTPUT_TOKENS))
+                        let (_, limit) = limit_in(body).expect("the limit");
+                        let other = body.get(MAX_OUTPUT_TOKENS);
+                        (limit, other.map(|other| other.as_i64().expect("a number")))
                     })
                     .collect();
                 assert_eq!(pairs, sent, "{name} {streamed}");
+            }
+        }
+    }
+
+    /// A refusal that uses the second limit's name but repeats another number
+    /// is about the limit routectl wrote: that is raised, and the second
+    /// setting stays as whoever set it left it.
+    #[tokio::test]
+    async fn a_refusal_repeating_another_number_than_the_second_limit_raises_the_real_one() {
+        let refuse: Respond = |body, _| {
+            let (_, sent) = limit_in(body)?;
+            (sent < MINIMUM).then(|| {
+                let message = message(MAX_OUTPUT_TOKENS, "16", &sent.to_string());
+                openai_refusal(&message, Some(MAX_OUTPUT_TOKENS))
+            })
+        };
+        let rows = [
+            ("the client's", json!(4096), false),
+            ("the client's null", json!(null), false),
+            ("the operator's", json!(4096), true),
+        ];
+        for (name, other, is_operators) in rows {
+            for streamed in WALKS {
+                let seat = ChainSeat::new(Egress::OpenAiCompat, refuse);
+                let (router, req) = with_second_limit(&seat, 1, &other, is_operators);
+
+                let (served, meta) = send(&router, streamed, req).await;
+
+                assert!(served, "{name} {streamed}");
+                assert_eq!(limits(&seat), [1, MINIMUM], "{name} {streamed}");
+                for body in seat.bodies() {
+                    assert_eq!(body.get(MAX_OUTPUT_TOKENS), Some(&other), "{name}");
+                }
+                assert_eq!(actions(&meta), [RAISED], "{name} {streamed}");
             }
         }
     }

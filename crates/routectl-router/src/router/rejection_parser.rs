@@ -326,6 +326,8 @@ pub(super) struct RejectedWirePath {
     /// Whether the refused limit is a second one the body carries beside the
     /// output limit routectl wrote; set by [`Self::spelled_in`].
     pub(super) is_second_limit: bool,
+    /// The number the refusal repeats as the value it refused.
+    echoed: Option<serde_json::Number>,
 }
 
 impl RejectedWirePath {
@@ -333,7 +335,8 @@ impl RejectedWirePath {
     /// it. A refusal of the output limit may use another of
     /// [`OUTPUT_LIMIT_NAMES`] than the body did, so it is read at the name that
     /// egress writes the limit under, unless the body carries the very name the
-    /// refusal used beside it: then the refusal is about that second setting.
+    /// refusal used beside it, holding the number the refusal repeats: then the
+    /// refusal is about that second setting.
     /// Any other path is unchanged.
     pub(super) fn spelled_in(self, egress: EgressKind, sent: Option<&serde_json::Value>) -> Self {
         if !self.is_output_limit_value {
@@ -355,7 +358,7 @@ impl RejectedWirePath {
             .locator
             .segments()
             .next()
-            .is_some_and(|named| named != written && carries(named));
+            .is_some_and(|named| named != written && self.is_echo_of(sent, named));
         if is_second_limit {
             return Self {
                 is_second_limit,
@@ -367,6 +370,12 @@ impl RejectedWirePath {
             locator: RawPath::new([written]),
             ..self
         }
+    }
+
+    /// Whether `sent` holds, under `name`, the number the refusal repeats.
+    fn is_echo_of(&self, sent: Option<&serde_json::Value>, name: &str) -> bool {
+        let held = sent.and_then(|body| body.get(name)?.as_number());
+        held.is_some() && held == self.echoed.as_ref()
     }
 }
 
@@ -418,6 +427,9 @@ pub(super) fn rejected_wire_path(
     Some(RejectedWirePath {
         may_name_an_edit,
         is_second_limit: false,
+        echoed: localized
+            .echoed
+            .and_then(|echoed| serde_json::from_str(echoed).ok()),
         is_output_limit_value: localized.echoed.is_some()
             && localized.segments == [MAX_TOKENS_PATH],
         wire: raw_segments

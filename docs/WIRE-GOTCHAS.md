@@ -938,7 +938,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   body carries it, so a Converse token count, whose body has none, is not sent
   again. A Chat body can carry a second limit under a name routectl does not
   write there (an operator's `payload_extras`): a refusal using that name is
-  about that setting. A number there that no request can have sent
+  about that setting only when that member holds SENT, and otherwise about the
+  limit routectl wrote. A number there that no request can have sent
   means the refusal is about another body. The form is grounded on public user
   reports, not on a capture, and is read on the direct Chat and Responses
   lanes and on Converse alone.

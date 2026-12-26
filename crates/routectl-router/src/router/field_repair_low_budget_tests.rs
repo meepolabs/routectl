@@ -123,12 +123,22 @@ mod low_budget {
         thinking_client(Some(CLIENT_LIMIT), enabled(json!(budget)))
     }
 
+    /// A low budget beside a forced tool, which leaves thinking out of the body.
+    fn forced_tool_req() -> ChatRequest {
+        let mut req = budget_req(200);
+        let tool = json!({"name": "lookup", "input_schema": {"type": "object"}});
+        req.tools = Some(vec![serde_json::from_value(tool).expect("a tool")]);
+        req.tool_choice = Some(json!({"type": "any"}));
+        req
+    }
+
     #[derive(Clone, Copy)]
     struct Lane {
         name: &'static str,
         toml: &'static str,
         egress: Egress,
         below_minimum: Respond,
+        always: Respond,
         /// Whether the lane forwards the client's body in its own shape.
         is_native: bool,
     }
@@ -140,6 +150,7 @@ mod low_budget {
                 toml: ANTHROPIC_API_TOML,
                 egress: Egress::Anthropic,
                 below_minimum: |body, _| below(body, MINIMUM),
+                always: |_, _| Some(anthropic_rejection(&message(MINIMUM))),
                 is_native: true,
             },
             #[cfg(feature = "bedrock")]
@@ -152,6 +163,7 @@ mod low_budget {
                 below_minimum: |body, _| {
                     is_below(body, MINIMUM).then(|| bedrock_refusal(&message(MINIMUM)))
                 },
+                always: |_, _| Some(bedrock_refusal(&message(MINIMUM))),
                 is_native: true,
             },
             #[cfg(feature = "bedrock")]
@@ -162,6 +174,7 @@ mod low_budget {
                     credential = \"aws://chain\"\nauth = \"aws-sigv4\"\n",
                 egress: Egress::BedrockConverse,
                 below_minimum: |body, _| is_below(body, MINIMUM).then(|| prefixed(MINIMUM)),
+                always: |_, _| Some(prefixed(MINIMUM)),
                 is_native: false,
             },
         ]
@@ -594,10 +607,7 @@ mod low_budget {
     #[tokio::test]
     async fn a_budget_the_sent_body_is_not_known_to_carry_is_not_raised() {
         let refuse: Respond = |_, _| Some(anthropic_rejection(&message(MINIMUM)));
-        let mut forced = budget_req(200);
-        let tool = json!({"name": "lookup", "input_schema": {"type": "object"}});
-        forced.tools = Some(vec![serde_json::from_value(tool).expect("a tool")]);
-        forced.tool_choice = Some(json!({"type": "any"}));
+        let forced = forced_tool_req();
         let mut without_ingress = budget_req(200);
         without_ingress.routectl_internal.ingress_wire = None;
         let rows = [
@@ -615,6 +625,33 @@ mod low_budget {
                 assert!(!served, "{name} {surface:?}");
                 assert_eq!(seat.calls(), 1, "{name} {surface:?}");
                 assert!(meta.field_repairs.is_empty(), "{name} {surface:?}");
+            }
+        }
+    }
+
+    /// A `type` member at the root of the body, or of Converse's field bag, names
+    /// no thinking: a client member it happens to point at is no budget.
+    #[tokio::test]
+    async fn a_type_member_at_the_root_names_no_thinking_budget() {
+        let stray = json!({"type": "thinking", "enabled": {"budget_tokens": 5}});
+        for lane in lanes() {
+            for surface in SURFACES {
+                let name = format!("{} {surface:?}", lane.name);
+                let seat = ChainSeat::new(lane.egress, lane.always);
+                let router = lane_router(&lane, &seat);
+                let mut req = forced_tool_req();
+                req.provider_extras = Some(stray.clone());
+
+                let (served, meta) = send(&router, surface, req).await;
+
+                assert!(!served, "{name}");
+                let body = seat.bodies().remove(0);
+                let sent = members(&body);
+                assert_eq!(sent["type"], stray["type"], "{name}: premise");
+                assert_eq!(sent["enabled"], stray["enabled"], "{name}: premise");
+                assert!(sent.get("thinking").is_none(), "{name}: premise");
+                assert_eq!(seat.calls(), 1, "{name}");
+                assert!(meta.field_repairs.is_empty(), "{name}");
             }
         }
     }

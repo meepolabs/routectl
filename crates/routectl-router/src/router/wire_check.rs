@@ -266,7 +266,7 @@ pub(super) fn compare_parsed_request(
             if lane.ingress() == IngressDialect::Chat && loses_chat_limit(&received, sent) {
                 let edits: Vec<DeclaredEdit> = edits
                     .iter()
-                    .filter(|edit| !removes_chat_limit(edit))
+                    .filter(|edit| !moves_chat_limit_away(edit, edits))
                     .cloned()
                     .collect();
                 diff(&received, sent, LaneClass::Fidelity, &edits)
@@ -308,11 +308,17 @@ fn loses_chat_limit(received: &Value, sent: &Value) -> bool {
     carries(received) && !carries(sent)
 }
 
-/// Whether `edit` declares the output limit gone from one of its Chat names.
-/// Every such declaration is one half of a move to the other name, so it
-/// explains nothing in a body that carries neither.
-fn removes_chat_limit(edit: &DeclaredEdit) -> bool {
-    edit.kind() == EditKind::Remove && CHAT_LIMIT_POINTERS.contains(&edit.path())
+/// Whether `edit` is the removing half of a move of the output limit: declared
+/// gone from one Chat name where `edits` also declare it added under the other.
+/// Such a half explains nothing in a body that carries neither name, where a
+/// removal declared alone, of a second name beside the one kept, still does.
+fn moves_chat_limit_away(edit: &DeclaredEdit, edits: &[DeclaredEdit]) -> bool {
+    let is_limit = |edit: &DeclaredEdit| CHAT_LIMIT_POINTERS.contains(&edit.path());
+    edit.kind() == EditKind::Remove
+        && is_limit(edit)
+        && edits.iter().any(|added| {
+            added.kind() == EditKind::Add && is_limit(added) && added.path() != edit.path()
+        })
 }
 
 /// Add `outcome`'s findings to a request's observation slot, one per

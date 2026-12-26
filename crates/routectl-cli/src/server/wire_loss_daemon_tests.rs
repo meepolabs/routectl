@@ -436,3 +436,276 @@ async fn a_member_lost_on_chat_to_openai_compat_is_counted_and_named_by_path() {
 async fn a_member_lost_on_responses_to_openai_responses_is_counted_and_named_by_path() {
     a_lost_member_is_counted_and_named(FidelityLane::OpenaiResponses).await;
 }
+
+/// A Chat output limit on its way to a real openai-compat egress, and what the
+/// live check reports missing from the body that left.
+mod chat_limit {
+    use super::*;
+
+    use futures::stream::BoxStream;
+    use routectl_core::wire_check::Leg;
+    use routectl_core::{ChatChunk, ChatRequest, ChatResponse, Provider, Result};
+    use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
+    use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageWriter};
+
+    use super::super::capability_rebuild::{WarmOutcome, warm_capability_registry_from_ledger};
+    use super::super::ledger_reader::epoch_ms_now;
+    use super::super::test_support::drain_usage_writer_strict;
+
+    const LIMIT_NAMES: [&str; 2] = ["max_tokens", "max_completion_tokens"];
+    const MINIMUM: u64 = 16;
+    const LEARNED_MAXIMUM: u64 = 8_000;
+    /// An upstream whose body spells the limit `max_completion_tokens`.
+    const MODERN_UPSTREAM: &str = "gpt-5";
+
+    /// Where the config places the provider: a start restores nothing learned
+    /// about a server on this machine, which is where the mock listens.
+    const CONFIGURED_BASE: &str = "https://chat.example.test/v1";
+
+    /// The real egress, whose recorded body of a served request has lost the
+    /// output limit. The bytes sent and the edits declared are its own.
+    struct LosesTheLimit(OpenAiCompatProvider);
+
+    #[async_trait::async_trait]
+    impl Provider for LosesTheLimit {
+        fn id(&self) -> &str {
+            self.0.id()
+        }
+        fn normalize_request(&self, req: &ChatRequest) -> Result<Value> {
+            self.0.normalize_request(req)
+        }
+        fn normalize_response(&self, raw: Value) -> Result<ChatResponse> {
+            self.0.normalize_response(raw)
+        }
+        async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
+            let tap = req.routectl_internal.wire_tap.clone().expect("a tap");
+            let served = self.0.complete(req).await?;
+            let recorded = tap.take_request();
+            let mut body: Value =
+                serde_json::from_slice(recorded.request().expect("a body")).expect("JSON");
+            let members = body.as_object_mut().expect("an object");
+            let removed = LIMIT_NAMES.map(|name| members.remove(name));
+            assert!(removed.iter().any(Option::is_some), "the limit was sent");
+            tap.deposit(serde_json::to_vec(&body).expect("serialize").into());
+            for edit in recorded.edits(Leg::Request) {
+                tap.declare(edit.clone());
+            }
+            Ok(served)
+        }
+        async fn stream(&self, req: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
+            self.0.stream(req).await
+        }
+    }
+
+    fn limit_of(body: &Value) -> Option<u64> {
+        LIMIT_NAMES.iter().find_map(|name| body[*name].as_u64())
+    }
+
+    /// Refuses a limit below [`MINIMUM`], naming it.
+    async fn upstream_with_a_minimum() -> MockServer {
+        let upstream = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&request.body).expect("a JSON body");
+                let Some(sent) = limit_of(&body).filter(|sent| *sent < MINIMUM) else {
+                    return FidelityLane::OpenaiCompat.upstream_answer();
+                };
+                let message = format!(
+                    "Invalid 'max_tokens': integer below minimum value. Expected a value >= \
+                     {MINIMUM}, but got {sent} instead."
+                );
+                ResponseTemplate::new(400).set_body_json(json!({"error": {
+                    "message": message, "type": "invalid_request_error", "param": null,
+                    "code": null}}))
+            })
+            .mount(&upstream)
+            .await;
+        upstream
+    }
+
+    /// Have `router` start knowing [`LEARNED_MAXIMUM`] for `upstream_model`,
+    /// read from a ledger as a start reads it.
+    async fn learn_the_maximum(router: &Router, upstream_model: &str) {
+        let dir = tempfile::tempdir().expect("ledger scratch");
+        let db = dir.path().join("usage.db");
+        drop(routectl_usage::open(db.clone()).expect("create the ledger"));
+        let (usage, writer) = UsageWriter::start(db.clone(), CHANNEL_CAPACITY, 0);
+        let catalog = i64::from(router.catalog_version());
+        let overlay = i64::try_from(router.overlay_revision()).expect("a small revision");
+        let ts = epoch_ms_now();
+        let learned = CapabilityEvent {
+            ts,
+            lane_key: format!("{PROVIDER}#{upstream_model}"),
+            capability: format!("{}{}max_tokens", "fie", "ld:"),
+            verdict: "broken".to_string(),
+            phase: "f1".to_string(),
+            source: "live".to_string(),
+            tier: "self-identifying".to_string(),
+            evidence_class: None,
+            upstream_token: Some(format!("ceiling:{LEARNED_MAXIMUM}")),
+            catalog_version: catalog,
+            overlay_revision: overlay,
+            provider_kind: Some("openai-compat".to_string()),
+            vocab_version: Some(routectl_router::CURRENT_VOCAB_VERSION),
+        };
+        let events = vec![CapabilityEvent::tombstone(ts, catalog, overlay), learned];
+        let (committed, warmed) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    (
+                        usage.commit_capability_events_blocking(events, 1),
+                        warm_capability_registry_from_ledger(&db, router, &usage).outcome,
+                    )
+                })
+                .join()
+                .expect("ledger thread")
+        });
+        assert_eq!(committed, BatchCommit::Committed { rows: 2 }, "premise");
+        assert_eq!(warmed, WarmOutcome::Replayed, "premise");
+        drop(usage);
+        drain_usage_writer_strict(writer).await;
+    }
+
+    /// Serve a Chat request carrying `limits` twice on `upstream_model`, and
+    /// return the limits sent upstream and the paths reported lost. The daemon
+    /// knows [`LEARNED_MAXIMUM`] from its start.
+    async fn lost_paths(
+        upstream_model: &str,
+        limits: &Value,
+        is_lost: bool,
+    ) -> (Vec<Option<u64>>, Vec<String>) {
+        let upstream = upstream_with_a_minimum().await;
+        let entry =
+            ProviderEntry::openai_compat(CONFIGURED_BASE, crate::test_secret::file_ref("k"));
+        let mut config = single_target_config(entry);
+        config.models.insert(
+            NICKNAME.to_string(),
+            ModelEntry::new(PROVIDER, upstream_model),
+        );
+        let egress =
+            OpenAiCompatProvider::new(OpenAiCompatConfig::new(PROVIDER, upstream.uri(), "k"));
+        let provider: Arc<dyn Provider> = if is_lost {
+            Arc::new(LosesTheLimit(egress))
+        } else {
+            Arc::new(egress)
+        };
+        let mut router = Router::new(Arc::new(config.clone()));
+        router.install_resolved_models(BTreeMap::from([(
+            NICKNAME.to_string(),
+            Arc::new(ResolvedModel::new(
+                NICKNAME,
+                PROVIDER,
+                provider,
+                upstream_model,
+            )),
+        )]));
+        learn_the_maximum(&router, upstream_model).await;
+        let daemon = Daemon::spawn(config, router).await;
+        let mut body = json!({"model": ALIAS, "messages": [{"role": "user", "content": "hi"}]});
+        body.as_object_mut()
+            .expect("an object")
+            .extend(limits.as_object().expect("an object").clone());
+        for _ in 0..2 {
+            let reply = reqwest::Client::new()
+                .post(format!("{}/v1/chat/completions", daemon.base_url))
+                .json(&body)
+                .send()
+                .await
+                .expect("the daemon answers");
+            assert!(
+                reply.status().is_success(),
+                "{limits}: {:?}",
+                reply.text().await
+            );
+        }
+        let rows = daemon.wire_check_rows().await;
+        daemon.shutdown().await;
+        let sent = upstream
+            .received_requests()
+            .await
+            .expect("recording")
+            .iter()
+            .map(|request| limit_of(&serde_json::from_slice(&request.body).expect("JSON")))
+            .collect();
+        let mut lost: Vec<String> = rows["loss_findings"]
+            .as_array()
+            .expect("loss finding rows")
+            .iter()
+            .map(|row| row["path"].as_str().expect("a path").to_string())
+            .collect();
+        lost.sort_unstable();
+        lost.dedup();
+        (sent, lost)
+    }
+
+    /// A second limit name dropped beside a null is an edit routectl made on
+    /// purpose, whatever it held, so only the null itself is reported; a limit that was raised,
+    /// lowered or merely renamed and then vanished is reported under the name
+    /// the client used. Each lost row's twin, its limit in place, reports
+    /// nothing.
+    #[tokio::test]
+    async fn only_a_limit_the_client_set_and_no_body_carries_is_reported_lost() {
+        /// Name, limit members, limits sent, the path lost with the limit.
+        type Row = (&'static str, Value, Vec<Option<u64>>, &'static str);
+        let rows: [Row; 6] = [
+            (
+                "raised",
+                json!({"max_tokens": 1}),
+                vec![Some(1), Some(16), Some(1), Some(16)],
+                "/max_tokens",
+            ),
+            (
+                "raised, other name",
+                json!({"max_completion_tokens": 1}),
+                vec![Some(1), Some(16), Some(1), Some(16)],
+                "/max_completion_tokens",
+            ),
+            (
+                "lowered",
+                json!({"max_tokens": 100_000}),
+                vec![Some(8_000), Some(8_000)],
+                "/max_tokens",
+            ),
+            (
+                "lowered, other name",
+                json!({"max_completion_tokens": 100_000}),
+                vec![Some(8_000), Some(8_000)],
+                "/max_completion_tokens",
+            ),
+            (
+                "unchanged",
+                json!({"max_tokens": 32}),
+                vec![Some(32), Some(32)],
+                "/max_tokens",
+            ),
+            (
+                "both names",
+                json!({"max_tokens": 32, "max_completion_tokens": 32}),
+                vec![Some(32), Some(32)],
+                "/max_tokens",
+            ),
+        ];
+        for upstream_model in [UPSTREAM, MODERN_UPSTREAM] {
+            for other in [json!(16), json!(null)] {
+                let name = format!("null beside {other} on {upstream_model}");
+                let limits = json!({"max_tokens": null, "max_completion_tokens": other});
+
+                let (sent, lost) = lost_paths(upstream_model, &limits, false).await;
+
+                assert_eq!(sent, [None, None], "{name}");
+                assert_eq!(lost, ["/max_tokens"], "{name}");
+            }
+            for (name, limits, expected_sent, path) in &rows {
+                for is_lost in [true, false] {
+                    let name = format!("{name} on {upstream_model}, lost {is_lost}");
+
+                    let (sent, lost) = lost_paths(upstream_model, limits, is_lost).await;
+
+                    assert_eq!(&sent, expected_sent, "{name}");
+                    let expected: &[&str] = if is_lost { &[*path] } else { &[] };
+                    assert_eq!(lost, expected, "{name}");
+                }
+            }
+        }
+    }
+}

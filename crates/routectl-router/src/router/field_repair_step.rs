@@ -692,8 +692,7 @@ impl<'a> FieldRepairPlan<'a> {
     /// The value `step` commits once proven: the one the LATEST pending step on
     /// its field wrote, whatever the steps between wrote. `None` when that
     /// latest step wrote no value a verdict may hold (a drop or a raise), or
-    /// `step`'s row cannot learn it. A limit lowered again after a raise is
-    /// therefore learned.
+    /// `step`'s row cannot learn it.
     fn proven_value(&self, step: &RepairStep<'_>) -> Option<VerdictValue> {
         let identity = FieldIdentity::of_row(&step.row);
         self.pending

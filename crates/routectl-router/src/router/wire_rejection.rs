@@ -507,13 +507,15 @@ enum TagOrKey {
 /// tagged-union member by its tag (`thinking.enabled.display` for
 /// `{"thinking": {"type": "enabled", "display": ..}}`), so a segment an
 /// object lacks but carries as its own `type` tag is consumed without
-/// descending. A segment the object carries both ways is read per `both`.
+/// descending. A segment the object carries both ways is read per `both`. The
+/// object the path starts at is no union, so its `type` names no segment.
 fn walk<'v>(body: &'v Value, path: &[String], both: TagOrKey) -> Walk<'v> {
     let mut node = body;
     for (at, key) in path.iter().enumerate() {
         node = match node {
             Value::Object(map) => {
-                let tagged = map.get(UNION_TAG).and_then(Value::as_str) == Some(key.as_str());
+                let tagged =
+                    at > 0 && map.get(UNION_TAG).and_then(Value::as_str) == Some(key.as_str());
                 match (map.get(key), tagged, both) {
                     (Some(_), true, TagOrKey::Unresolved) => return Walk::Ambiguous,
                     (Some(child), _, _) => child,
