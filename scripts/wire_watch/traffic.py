@@ -46,7 +46,6 @@ from evidence import UpstreamError
 COUNT_MAX = 2**32
 
 TOTALS_COUNTS: Tuple[Tuple[str, str], ...] = (
-    ("ok", "requests answered"),
     ("client_disconnect_total", "requests whose client left before the end"),
     ("cancelled_total", "requests cancelled with no upstream failure and no client seen leaving"),
     ("server_tool_calls", "tool calls the provider ran itself"),

@@ -45,7 +45,7 @@ SHOWN = tuple(name for name, _ in traffic.TOTALS_COUNTS + traffic.OBSERVATION_CO
 # Every field of the two usage structs that is not shown as a count.
 NOT_SHOWN: Dict[str, Dict[str, Tuple[str, ...]]] = {
     "UsageTotals": {
-        "decides a result": ("requests", "errors", "errors_by_class"),
+        "decides a result": ("requests", "ok", "errors", "errors_by_class"),
         "token column": ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_billed",
                          "cache_write_tokens"),
     },
@@ -103,20 +103,14 @@ class WeldTests(unittest.TestCase):
 class CountsTests(unittest.TestCase):
     def test_each_count_at_one_changes_its_row_and_no_result(self) -> None:
         zero = Built([same("a"), translated("b")])
-        base = {name: row for name, row in zero.counts().items() if name != "ok"}
-        self.assertEqual({tuple(row[1:]) for row in base.values()}, {("0", "0", "-")})
+        self.assertEqual({tuple(row[1:]) for row in zero.counts().values()}, {("0", "0", "-")})
         for name in SHOWN:
             with self.subTest(name):
-                # One answered request already counts; the others start at 0.
-                value = 2 if name == "ok" else 1
-                targets = (("p", "m", 2, 0),) if name == "ok" else None
-
-                one = Built([same("a"), translated("b", counts={name: value}, targets=targets)])
+                one = Built([same("a"), translated("b", counts={name: 1})])
 
                 changed = {n for n, row in one.counts().items() if row != zero.counts()[n]}
                 self.assertEqual(changed, {name})
-                self.assertEqual(one.counts()[name][1:], ["3", "2", "anthropic-api, " + OLLAMA]
-                                 if name == "ok" else ["1", "1", OLLAMA])
+                self.assertEqual(one.counts()[name][1:], ["1", "1", OLLAMA])
                 self.assertEqual(one.judged(), zero.judged())
 
     def test_the_rows_are_always_there_in_one_order(self) -> None:

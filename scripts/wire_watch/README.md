@@ -31,6 +31,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `harness_summary.py` | The five harness pins with labels, and per client routectl presents (Claude Code, Codex) the compiled version, the harness version and the gap (`same`, `differs`, `not compared`); the one definition the report header and the plan both render |
 | `cells_record.py` | Writes and strictly loads `cells.jsonl`, one record per cell of a run (outcome, reason, driver exit, findings with their source, markers, learned verdicts), kept with a report so a later run can be compared cell by cell (see Cells record) |
 | `compare.py` | What changed between a run and a baseline run: models new, gone, tier changed and upstream changed by (lane, nickname), and each harness pin and compiled client version changed, old -> new; a nickname whose upstream changed gets no baseline |
+| `left_out.py` | Which planned cells are missing from `run.json` without an `--only` glob leaving them out, and the header lines for a run or a baseline whose `run.json` records neither globs nor file digests |
 | `set_apart.py` | Which findings the report shows apart and never counts new: the tool-sort class and an overflow beside detailed rows (see Report) |
 | `sources_summary.py` | Per lane: model list state, as_of, source, window, primary, extras, listed count, and "models refreshed: N of M lanes"; the one definition the report's sources table and the plan both render |
 | `lane_verdict.py`, `decide_md.py` | The per-lane verdict over the full planned matrix, and its report section |
