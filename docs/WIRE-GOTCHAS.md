@@ -207,7 +207,7 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   reported on its translation report; a background probe request is
   withheld the same way but not counted or reported
   (`RESPONSES_HOSTED_WEB_SEARCH_TYPES` in
-  `crates/routectl-providers/src/anthropic_api/tools.rs`).
+  `crates/routectl-core/src/tool_def.rs`).
 
 - **A search result needs Claude's own encrypted copy.** Claude refuses a
   request whose history holds a `web_search_tool_result` it cannot decrypt.

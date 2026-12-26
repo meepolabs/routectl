@@ -2163,15 +2163,18 @@ reaches Vertex today, and a Vertex `cloud` value is documentation only
 Some upstreams reject specific built-in tool shapes (Bedrock, for
 example, currently 400s on Anthropic's `web_search_*` tool families).
 Without a declaration the router learns this on its own: the first
-such request on each Bedrock lane gets the 400, falls back to the next
-chain entry, and records the refused capability, and later requests
-carrying it skip that lane (see "Learned capability tempo" below).
+such request on each Bedrock lane gets the 400 and the refused capability
+is recorded (see "Learned capability tempo" below). What happens to that
+request and to later ones depends on what they need: a request that only
+offers search beside other tools stays on the lane without it, any other
+goes to the next chain entry first (see the table below).
 
 When you already know the answer, declare it under `unsupported` in
 [`[capability.overrides]`](#capabilityoverrides-is-the-durable-decision-surface),
 keyed by the provider (or `"<provider>:<nickname>"` for one model). The
-target is skipped before the first dispatch, so even that one miss (the
-added latency and the 400 in your dashboards) never happens. The miss
+target is skipped before the first dispatch, or, for a search offered
+beside other tools, sent the request without the search. So even that one
+miss (the added latency and the 400 in your dashboards) never happens. The miss
 does not count against the circuit breaker in either case: a 400 or 422
 returned by the upstream never debits it.
 
@@ -2219,7 +2222,7 @@ does with a web search also depends on what the request needs of it:
 | The request | A target that is not sent the search | A target that is sent it and is restricted by `unsupported = ["web_search"]` | A target that is sent it and has a learned refusal |
 |---|---|---|---|
 | **Requires search**: `tool_choice` forces web search itself, or demands some tool call (`required`, `any`, or an allowed-tools list in `required` mode) and no other tool it allows would reach the target | left out of the chain | skipped | tried after the others |
-| **Offers only search**: every tool is a hosted web search and `tool_choice` is `auto` or absent, as current Claude Code versions ask for a search | tried after the targets that are sent it, before those with a learned refusal | skipped | tried after the others |
+| **Offers only search**: every tool is a hosted web search and `tool_choice` is `auto` or absent, as current Claude Code versions are reported to ask for a search | tried after the targets that are sent it, before those with a learned refusal | skipped | tried after the others |
 | **Offers search beside other tools**, as Codex does on every request, or forbids tool calls | keeps its place and answers without it | keeps its place and is sent the request without the search | keeps its place and is sent the request without the search |
 
 So `unsupported = ["web_search"]` skips a target for a request that
@@ -2231,8 +2234,18 @@ When no target can be sent a search the request requires, the client gets
 called. A request that only offers search is then served without one. A
 target that refuses a search offered beside other tools, with an answer
 routectl recognizes, is asked again at once without it; the refusal is
-remembered when that second try succeeds. A refusal of any other search
-moves the request to the next target and is remembered. Listing `web_search`
+remembered when that second try succeeds. A recognized refusal of any other
+search moves the request to the next target and is remembered.
+
+routectl does not yet recognize a refusal of the search tool from an
+`openai-responses` target. Such a request, a search offered beside other
+tools included, goes to the next target in the chain if there is one, else
+the client gets the error. Nothing is remembered, so the next request meets
+the refusal again. To stop that, list `web_search` as `unsupported` for the
+target: a request with other tools then goes out without the search, and
+one that requires search or offers nothing else skips the target.
+
+Listing `web_search`
 in [`essential`](#global-essential-capabilities-essential), or in
 `force_supported` for the target, keeps the search in the request, so a
 refusal always moves it. A token count is never refused for a missing
@@ -2269,7 +2282,7 @@ asked yet.
   search result without its own encrypted copy, so they are left out of
   every Claude-format request; the answer they led to stays.
 
-Every web search an OpenAI reply holds is counted in `server_tool_use`,
+Every finished web search of an OpenAI reply is counted in `server_tool_use`,
 whatever the client, so Codex searches show in the usage counts too.
 
 #### Older capability lists

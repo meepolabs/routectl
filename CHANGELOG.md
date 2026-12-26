@@ -59,16 +59,19 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
-- **A web search offered beside other tools never moves a request.** Codex offers search on every request. When a
-  provider refuses the search tool, routectl now asks the same provider again without it, remembers the refusal
-  when that succeeds, and leaves the search out for that model from then on. Before, the request went to the next
-  model, and so did every later one. **`unsupported = ["web_search"]` changes meaning for these requests**: the
+- **A web search offered beside other tools no longer moves a request when routectl recognizes the refusal.** Codex
+  offers search on every request. When a provider refuses the search tool in words routectl knows, routectl now asks
+  the same provider again without it, remembers the refusal when that succeeds, and leaves the search out for that
+  model from then on. Before, the request went to the next model, and so did every later one. **A refusal from an
+  `openai-responses` provider is not recognized yet**: as before, the request goes to the next provider if there is
+  one, else the client gets the error, and the next request meets the refusal again. To stop that, list `web_search`
+  as `unsupported` for the provider. **`unsupported = ["web_search"]` changes meaning for these requests**: the
   search is left out and the provider keeps its place. It still skips the provider for a request that requires
   search or whose only tool is search. `essential = ["web_search"]` keeps the old behavior after a refusal. See
   "Per-provider capability filter" in `docs/CONFIGURATION.md`.
-- **A request whose only tool is web search prefers providers that are sent it.** Current Claude Code versions ask
-  for a search this way. A provider whose format has no search tool is now tried after those that have one. When
-  none has, the request is served without a search, as before.
+- **A request whose only tool is web search prefers providers that are sent it.** Current Claude Code versions are
+  reported to ask for a search this way. A provider whose format has no search tool is now tried after those that
+  have one. When none has, the request is served without a search, as before.
 - **`routectl test` follows aliases as a request does.** When a model of the chain cannot be set up and another one
   answers, a note names the broken one and the command succeeds. It fails when no model of the chain can be set up,
   also for nested, glob and `default` targets. The hint after `routectl login` no longer suggests an alias that
@@ -95,8 +98,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **A model that refused a setting routectl can remove or change keeps its place.** After a refusal of, for example,
   `temperature`, an output limit, an effort level or a thinking type, later requests that carry the setting still go
   to that model first, without the setting or with the value it accepts, instead of moving to the next model in the
-  chain. A refusal of something the request depends on, such as web search, still moves it, and so does a setting
-  routectl will not repair before sending. See "Which learned refusals change the order of a chain" in
+  chain. A refusal of something the request depends on, such as a search it requires, still moves it, and so does a
+  setting routectl will not repair before sending. See "Which learned refusals change the order of a chain" in
   `docs/CONFIGURATION.md`.
 - **routectl forgets what it learned about a provider entry when the entry gets another address.** Refused features,
   removed or changed settings, learned limits and purged beta defaults end when `base_url`, or the `region` of its
@@ -450,7 +453,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 - **Prompt redaction covers the pages of a web search and a web fetch.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, body
   traces redact the address of every page that a search found or a fetch opened, whichever provider ran it, whole and
-  streamed. The same applies to the citations in stream events. Block types, ids and positions stay visible.
+  streamed. The same applies to the citations in stream events. Block types and positions stay visible, and so do ids;
+  the id of a listed page only when it looks like one.
 - **An OpenAI-compatible provider no longer gets an empty assistant turn.** An earlier turn that held only a web search,
   or other blocks such a provider has no form for, was sent with an empty `content` list. The turn is now left out. When
   it also carries tool calls, a refusal or reasoning, it is sent with `content: null`.
