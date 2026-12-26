@@ -100,11 +100,17 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   temperature to be at most 2, received 5` with none. `temperature_out_of_range`
   in `rejection_parser.rs` reads these two forms on the direct Chat lane alone,
   whole, and the request is sent again at the nearest allowed value, for that
-  request only
+  request only and under the conditions in
+  [CONFIGURATION.md](CONFIGURATION.md#context-window-and-output-ceiling)
   (`a_temperature_out_of_range_is_moved_on_every_request_and_learned_on_none`).
   A range that allows the value sent, or an echo of another value, moves
-  nothing and proves no earlier repair. If the moved value is then refused as an
-  unsupported parameter, the field is removed and that is learned. The
+  nothing and proves no earlier repair, even with `error.param` `temperature`. A
+  message with any other text or numbers is not one of the forms, so
+  `error.param` alone decides, as for every other refusal
+  (`a_near_miss_of_a_known_form_is_judged_by_its_param_alone`). If the moved
+  value is then refused as an unsupported parameter, the field is removed under
+  the ordinary learning rules (nothing is learned for a server on this
+  machine). The
   grounding envelopes are `temperature-out-of-range-deepseek.json` and
   `temperature-out-of-range-openrouter.json` in the folder named above.
 
@@ -614,7 +620,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
     Only once the upstream refuses it and names the minimum is it raised,
     for that request alone
     (`a_budget_below_the_minimum_is_raised_on_every_request_and_learned_on_none`),
-    and never to or above the output limit sent beside it
+    and never to or above the output limit sent beside it, or, on a token
+    count that sends none, the one the completion would carry
     (`a_budget_is_raised_only_below_the_limit_sent`).
     The refusal says `thinking.enabled.budget_tokens`, the type tag standing
     in for a key the body does not have; its text is grounded on public user
@@ -952,9 +959,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   body carries it, so a Converse token count, whose body has none, is not sent
   again. A Chat body can carry a second limit under a name routectl does not
   write there (an operator's `payload_extras`): a refusal using that name is
-  about that setting only when that member holds SENT, and otherwise about the
-  limit routectl wrote. A number there that no request can have sent
-  means the refusal is about another body. The form is grounded on public user
+  about that setting only when that member holds SENT, compared as a number
+  (`5.0` is 5). Otherwise SENT is checked against the limit routectl wrote. A
+  SENT that is no plain whole number is not usable to raise that limit. The form is grounded on public user
   reports, not on a capture, and is read on the direct Chat and Responses
   lanes and on Converse alone.
 

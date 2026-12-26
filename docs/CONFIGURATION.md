@@ -3150,8 +3150,12 @@ A `temperature` outside the range the provider names is moved to the nearest
 allowed value on `openai-chat` providers, Bedrock Mantle excepted. The value is
 sent as the client set it; when the refusal has one of the two forms
 [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#openai--o-series--gpt-5) describes and
-excludes the value sent, the request is sent again at the bound it passed. Any
-other refusal of a value is handled as before. The change is recorded as a lossy
+excludes the value sent, the request is sent again at the bound it passed, a
+stream only before its first content, and within the request's allowance of five
+repairs. A refusal in one of these forms whose range allows the value sent, or
+that repeats another value, changes nothing, even when `error.param` names
+`temperature`. Every message that is not exactly one of the two forms, one with
+other numbers included, is handled as before. The change is recorded as a lossy
 repair and nothing is learned from it, so a client that always sends such a
 value pays at least one extra call each time. A fallback target gets the
 client's own temperature. A learned drop of `temperature` is neither cleared nor

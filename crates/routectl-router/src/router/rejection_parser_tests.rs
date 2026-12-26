@@ -2475,6 +2475,30 @@ fn minimum_form_near_misses_name_nothing() {
     assert_eq!(read(&format!("{CONVERSE_WRAPPER}{wrapped}")), None);
 }
 
+/// Numbers are the same whatever their JSON spelling, except where a float no
+/// longer tells neighboring integers apart: there only two integers compare.
+#[test]
+fn numbers_compare_by_value_while_a_float_is_exact() {
+    let rows = [
+        ("5", "5", true),
+        ("5", "5.0", true),
+        ("5.0", "5", true),
+        ("-5", "-5.0", true),
+        ("0.0", "0", true),
+        ("5.5", "5.50", true),
+        ("5", "5.5", false),
+        ("5", "-5", false),
+        ("9007199254740993", "9007199254740993", true),
+        ("9007199254740993", "9007199254740992", false),
+        ("9007199254740993", "9007199254740992.0", false),
+        ("18446744073709551617", "18446744073709551618", false),
+    ];
+    for (a, b, same) in rows {
+        let number = |text: &str| serde_json::from_str(text).expect("a number");
+        assert_eq!(super::same_number(&number(a), &number(b)), same, "{a} {b}");
+    }
+}
+
 /// A temperature range refusal is located on the direct Chat lane alone. On
 /// Bedrock Mantle it names no path, so it cannot prove an earlier repair there.
 #[test]

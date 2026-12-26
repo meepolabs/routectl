@@ -735,6 +735,47 @@ mod low_limit {
         }
     }
 
+    /// The second limit is compared as a number: `5`, `5.0` and `5e0` are one,
+    /// whichever the body holds and the refusal repeats, whatever the real limit
+    /// is.
+    #[tokio::test]
+    async fn a_second_limit_is_the_number_repeated_however_either_is_written() {
+        fn repeat(body: &serde_json::Value, echo: &str) -> Option<Error> {
+            body.get(MAX_OUTPUT_TOKENS)
+                .map(|_| openai_refusal(&message(MAX_OUTPUT_TOKENS, "16", echo), None))
+        }
+        let rows: [(serde_json::Value, Respond); 3] = [
+            (json!(5.0), |body, _| repeat(body, "5")),
+            (json!(5), |body, _| repeat(body, "5.0")),
+            (json!(5), |body, _| repeat(body, "5e0")),
+        ];
+        for (other, refuse) in rows {
+            for limit in [3, 5] {
+                for is_operators in [true, false] {
+                    for streamed in WALKS {
+                        let name = format!("{other} {limit} {is_operators} {streamed}");
+                        let seat = ChainSeat::new(Egress::OpenAiCompat, refuse);
+                        let (router, req) = with_second_limit(&seat, limit, &other, is_operators);
+
+                        let (served, meta) = send(&router, streamed, req).await;
+
+                        assert_eq!(served, is_operators, "{name}");
+                        let others: Vec<_> = seat
+                            .bodies()
+                            .iter()
+                            .map(|body| body.get(MAX_OUTPUT_TOKENS).cloned())
+                            .collect();
+                        let mut expected = vec![Some(other.clone())];
+                        expected.extend(is_operators.then_some(None));
+                        assert_eq!(others, expected, "{name}");
+                        assert!(limits(&seat).iter().all(|sent| *sent == limit), "{name}");
+                        assert!(meta.field_repairs.is_empty(), "{name}");
+                    }
+                }
+            }
+        }
+    }
+
     /// A refusal that uses the second limit's name but repeats another number
     /// is about the limit routectl wrote: that is raised, and the second
     /// setting stays as whoever set it left it.
@@ -751,6 +792,8 @@ mod low_limit {
             ("the client's", json!(4096), false),
             ("the client's null", json!(null), false),
             ("the operator's", json!(4096), true),
+            ("the client's float", json!(1.5), false),
+            ("the operator's float", json!(1.5), true),
         ];
         for (name, other, is_operators) in rows {
             for streamed in WALKS {

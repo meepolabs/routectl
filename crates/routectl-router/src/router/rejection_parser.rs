@@ -266,14 +266,12 @@ pub(super) enum TemperatureRefusal {
         high: TemperatureBound,
         received: f64,
     },
-    /// The refusal names no bound a request may be moved to.
-    Unusable,
 }
 
 impl TemperatureRefusal {
     /// The accepted temperature nearest to `sent`, the one the request
     /// carried. `None` when the refusal does not answer that request: it
-    /// accepts `sent`, repeats another value, or names nothing usable.
+    /// accepts `sent` or repeats another value.
     pub(super) fn nearest(self, sent: Option<f64>) -> Option<TemperatureBound> {
         let sent = sent?;
         match self {
@@ -282,7 +280,7 @@ impl TemperatureRefusal {
             Self::AtMost { high, received } if received == sent && sent > high.value() => {
                 Some(high)
             }
-            Self::Range { .. } | Self::AtMost { .. } | Self::Unusable => None,
+            Self::Range { .. } | Self::AtMost { .. } => None,
         }
     }
 }
@@ -443,9 +441,21 @@ impl RejectedWirePath {
 
     /// Whether `sent` holds, under `name`, the number the refusal repeats.
     fn is_echo_of(&self, sent: Option<&serde_json::Value>, name: &str) -> bool {
-        let held = sent.and_then(|body| body.get(name)?.as_number());
-        held.is_some() && held == self.echoed.as_ref()
+        sent.and_then(|body| body.get(name)?.as_number())
+            .zip(self.echoed.as_ref())
+            .is_some_and(|(held, echoed)| same_number(held, echoed))
     }
+}
+
+/// Whether two JSON numbers are the same number, `5` and `5.0` included. Past
+/// 2^53 a float no longer tells neighboring integers apart, so there only two
+/// integers can be the same.
+fn same_number(a: &serde_json::Number, b: &serde_json::Number) -> bool {
+    const EXACT_END: f64 = 9_007_199_254_740_992.0;
+    a == b && !a.is_f64()
+        || a.as_f64()
+            .zip(b.as_f64())
+            .is_some_and(|(a, b)| a == b && a.abs() < EXACT_END)
 }
 
 /// Path segments exactly as a rejection named them, for lookups and joins
@@ -945,9 +955,10 @@ fn openai_output_minimum(
 
 /// Either refusal of a temperature out of range, the whole message, on the
 /// direct Chat egress alone, unless `error.param` says anything but
-/// `temperature`: only a missing or null one is silent. Numbers that are not
-/// usable leave a refusal that moves nothing. Whether the range excludes the
-/// value sent is the repair's check.
+/// `temperature`: only a missing or null one is silent. A message with other
+/// numbers than a form admits is not that form, so `error.param` alone decides
+/// what it refuses. Whether the range excludes the value sent is the repair's
+/// check.
 fn temperature_out_of_range(
     egress: Option<EgressKind>,
     parsed: &ParsedErrorBody,
@@ -979,20 +990,13 @@ fn temperature_range(message: &str) -> Option<TemperatureRefusal> {
         .strip_prefix(TEMPERATURE_RANGE_LEAD_IN)?
         .split_once(TEMPERATURE_RANGE_MIDDLE)?;
     let id = id.strip_suffix(')')?;
-    (is_safe_token(id) && is_name(id)).then(|| {
-        bounds
-            .split_once(", ")
-            .and_then(|(low, high)| {
-                Some((
-                    TemperatureBound::parse(low)?,
-                    TemperatureBound::parse(high)?,
-                ))
-            })
-            .filter(|(low, high)| low <= high)
-            .map_or(TemperatureRefusal::Unusable, |(low, high)| {
-                TemperatureRefusal::Range { low, high }
-            })
-    })
+    let (low, high) = bounds.split_once(", ")?;
+    let (low, high) = (
+        TemperatureBound::parse(low)?,
+        TemperatureBound::parse(high)?,
+    );
+    (is_safe_token(id) && is_name(id) && low <= high)
+        .then_some(TemperatureRefusal::Range { low, high })
 }
 
 /// `Expected temperature to be at most HI, received SENT`.
@@ -1000,13 +1004,10 @@ fn temperature_at_most(message: &str) -> Option<TemperatureRefusal> {
     let (high, received) = message
         .strip_prefix(TEMPERATURE_AT_MOST_LEAD_IN)?
         .split_once(TEMPERATURE_AT_MOST_ECHO)?;
-    Some(
-        TemperatureBound::parse(high)
-            .zip(plain_decimal(received))
-            .map_or(TemperatureRefusal::Unusable, |(high, received)| {
-                TemperatureRefusal::AtMost { high, received }
-            }),
-    )
+    Some(TemperatureRefusal::AtMost {
+        high: TemperatureBound::parse(high)?,
+        received: plain_decimal(received)?,
+    })
 }
 
 /// A number in plain decimal digits, with no sign, exponent or leading zero.

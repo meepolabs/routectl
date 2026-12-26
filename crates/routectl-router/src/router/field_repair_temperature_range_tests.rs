@@ -50,6 +50,11 @@ mod temperature_range {
         refusal(&json!({"error": {"message": message, "param": null}}).to_string())
     }
 
+    /// `message` in an envelope whose `error.param` is `param`.
+    fn with_param(message: &str, param: &serde_json::Value) -> Error {
+        refusal(&json!({"error": {"message": message, "param": param}}).to_string())
+    }
+
     fn range_message(low: &str, high: &str) -> String {
         format!(
             "Invalid temperature value, the valid range of temperature is [{low}, {high}] \
@@ -407,7 +412,8 @@ mod temperature_range {
     }
 
     /// A form that is not whole, or whose numbers are not short plain decimals
-    /// within 0 to 2 in order, names no range.
+    /// within 0 to 2 in order, is not one of the two known forms, and with no
+    /// `error.param` it names no setting at all.
     #[tokio::test]
     async fn a_message_that_names_no_usable_range_changes_nothing() {
         let rows: [(&str, Respond); 29] = [
@@ -494,11 +500,89 @@ mod temperature_range {
         }
     }
 
+    /// A message close to a known form, whose text or numbers are not the ones
+    /// read, is judged by `error.param` alone, like any other message: naming the
+    /// temperature, the refused value is left out for this request and an earlier
+    /// repair is proven; naming nothing, it changes and proves nothing.
+    #[tokio::test]
+    async fn a_near_miss_of_a_known_form_is_judged_by_its_param_alone() {
+        const NEAR_MISSES: [&str; 9] = [
+            "Expected temperature to be at most 2, received 5 (tid: 1)",
+            "Expected temperature to be at most 2, received -5",
+            "Expected temperature to be at most 2, received 5e0",
+            "Expected temperature to be at most 3, received 5",
+            "Expected temperature to be at most 1.0000, received 5",
+            "Invalid temperature value, the valid range of temperature is [0, 2] \
+             (request_id: a-1) (tid: 1)",
+            "Invalid temperature value, the valid range of temperature is [0, 4] (request_id: a-1)",
+            "Invalid temperature value, the valid range of temperature is [2, 0] (request_id: a-1)",
+            "Invalid temperature value, the valid range of temperature is [0, 1.0000] \
+             (request_id: a-1)",
+        ];
+        fn refuse<const MISS: usize, const NAMES_IT: bool>(
+            body: &serde_json::Value,
+            _: usize,
+        ) -> Option<Error> {
+            let param = if NAMES_IT { json!(FIELD) } else { json!(null) };
+            refuse_first_of(&["top_p"], body)
+                .or_else(|| sent(body).map(|_| with_param(NEAR_MISSES[MISS], &param)))
+        }
+        const RESPONDS: [[Respond; 2]; 9] = [
+            [refuse::<0, false>, refuse::<0, true>],
+            [refuse::<1, false>, refuse::<1, true>],
+            [refuse::<2, false>, refuse::<2, true>],
+            [refuse::<3, false>, refuse::<3, true>],
+            [refuse::<4, false>, refuse::<4, true>],
+            [refuse::<5, false>, refuse::<5, true>],
+            [refuse::<6, false>, refuse::<6, true>],
+            [refuse::<7, false>, refuse::<7, true>],
+            [refuse::<8, false>, refuse::<8, true>],
+        ];
+        const DROPPED: (&str, &str, bool, bool) = (FIELD, "field_lossy_drop_repair", true, false);
+        for (message, responds) in NEAR_MISSES.into_iter().zip(RESPONDS) {
+            for (names_it, respond) in [false, true].into_iter().zip(responds) {
+                for earlier in [&[][..], &["top_p"][..]] {
+                    for streamed in WALKS {
+                        let name = format!("{message} {names_it} {earlier:?} {streamed}");
+                        let (seat, router) = compat_router(respond);
+
+                        let req = client_req(IngressDialect::Chat, 5.0, earlier);
+                        let (served, meta) = send(&router, streamed, req).await;
+
+                        assert_eq!(served, names_it, "{name}");
+                        let mut values = vec![Some(5.0); 1 + earlier.len()];
+                        values.extend(names_it.then_some(None));
+                        assert_eq!(temperatures(&seat), values, "{name}");
+                        let moved: Vec<_> = records(&meta)
+                            .into_iter()
+                            .filter(|(field, ..)| *field == FIELD)
+                            .collect();
+                        let expected: Vec<_> = names_it.then_some(DROPPED).into_iter().collect();
+                        assert_eq!(moved, expected, "{name}");
+                        let learned: Vec<_> = verdicts(&meta).into_iter().map(|(k, _)| k).collect();
+                        let proven: Vec<_> = earlier
+                            .iter()
+                            .filter(|_| names_it)
+                            .map(|field| key(field))
+                            .collect();
+                        assert_eq!(learned, proven, "{name}");
+                    }
+                }
+            }
+        }
+    }
+
     /// A range that allows the value sent, or that repeats another value than
     /// the one sent, contradicts the request it answers.
     #[tokio::test]
     async fn a_refusal_that_contradicts_the_value_sent_changes_nothing() {
-        let rows: [(&str, f64, Respond); 6] = [
+        let rows: [(&str, f64, Respond); 8] = [
+            ("inside, naming the param", 1.0, |b, _| {
+                sent(b).map(|_| with_param(&range_message("0", "2"), &json!(FIELD)))
+            }),
+            ("another value received, naming the param", 5.0, |b, _| {
+                sent(b).map(|_| with_param(&at_most_message("2", "3"), &json!(FIELD)))
+            }),
             ("inside", 1.0, |b, _| always(b, &range_message("0", "2"))),
             ("the upper bound", 2.0, |b, _| {
                 always(b, &range_message("0", "2"))
@@ -525,25 +609,15 @@ mod temperature_range {
     /// the refusal is read as before: by that name alone.
     #[tokio::test]
     async fn a_refusal_whose_param_is_another_setting_moves_no_temperature() {
-        fn with_param(body: &serde_json::Value, param: serde_json::Value) -> Option<Error> {
-            outside(body, "0", "2")?;
-            let error = json!({"error": {"message": range_message("0", "2"), "param": param}});
-            Some(refusal(&error.to_string()))
+        fn naming(body: &serde_json::Value, param: serde_json::Value) -> Option<Error> {
+            outside(body, "0", "2").map(|_| with_param(&range_message("0", "2"), &param))
         }
         let rows: [(&str, Respond, bool); 5] = [
-            (
-                "temperature",
-                |b, _| with_param(b, json!("temperature")),
-                true,
-            ),
-            ("null", |b, _| with_param(b, json!(null)), true),
-            ("another name", |b, _| with_param(b, json!("seed")), false),
-            (
-                "a list",
-                |b, _| with_param(b, json!(["temperature"])),
-                false,
-            ),
-            ("a number", |b, _| with_param(b, json!(1)), false),
+            ("temperature", |b, _| naming(b, json!("temperature")), true),
+            ("null", |b, _| naming(b, json!(null)), true),
+            ("another name", |b, _| naming(b, json!("seed")), false),
+            ("a list", |b, _| naming(b, json!(["temperature"])), false),
+            ("a number", |b, _| naming(b, json!(1)), false),
         ];
         for (name, respond, moves) in rows {
             let (seat, router) = compat_router(respond);
@@ -933,7 +1007,16 @@ mod temperature_range {
     /// the body that was sent.
     #[tokio::test]
     async fn only_a_refusal_of_the_value_sent_proves_the_field_repaired_before_it() {
-        let rows: [(&str, Respond, bool); 3] = [
+        let rows: [(&str, Respond, bool); 4] = [
+            (
+                "another value, naming the param",
+                |body, _| {
+                    refuse_first_of(&["top_p"], body).or_else(|| {
+                        sent(body).map(|_| with_param(&at_most_message("2", "3"), &json!(FIELD)))
+                    })
+                },
+                false,
+            ),
             (
                 "the value sent",
                 |body, _| {
@@ -1058,8 +1141,8 @@ mod temperature_range {
                 true,
             ),
             (
-                "an unusable range",
-                |body, _| always(body, &range_message("0", "2").replace("[0, 2]", "[5, 5]")),
+                "a contradiction",
+                |body, _| always(body, &at_most_message("2", "3")),
                 &[Some(5.0)],
                 false,
             ),
