@@ -258,6 +258,16 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   sources are held and go out once, before the finish (`HeldSources` in
   `crates/routectl-cli/src/ingress/openai_search.rs`).
 
+- **A Chat client cannot send a search back, so thinking after one loses its
+  signature.** A Chat history has no place for a search, and Claude's signed
+  thinking is only valid behind what it followed. `unsigns_thinking` and
+  `take_unsigned_thinking` in `crates/routectl-providers/src/hosted_search.rs`
+  take it off the reply before it is parsed and before the context-management
+  cache reads it, else that cache would put it back by the call it led to. It
+  goes out as the plain `reasoning` value, which every Claude lane leaves out of
+  a request and counts as `reasoning_plaintext_unsupported`. An unsigned
+  `reasoning_details` entry would log a warning on each later request.
+
 - **A search is two blocks at Claude and one item at OpenAI.** Claude sends
   a `server_tool_use` block, whose query streams as `input_json_delta`, and
   later a `web_search_tool_result` with the same id, which arrives whole with

@@ -901,6 +901,7 @@ mod claude {
         /// The characters of all text so far.
         chars: usize,
         lost_citation: bool,
+        lost_thinking: bool,
         is_for_chat: bool,
     }
 
@@ -916,6 +917,49 @@ mod claude {
 
         pub const fn is_for_chat(&self) -> bool {
             self.is_for_chat
+        }
+
+        /// Whether thinking that starts now goes to the client as text alone.
+        /// A Chat client's next request holds no search, and by Anthropic's
+        /// documentation Claude checks signed thinking against what stood
+        /// before it, so none from after a search may come back signed.
+        pub const fn unsigns_thinking(&self) -> bool {
+            self.is_for_chat && (self.holds_search || self.open.is_some())
+        }
+
+        /// Note a thinking block with no text to send in its place.
+        pub const fn lose_thinking(&mut self) {
+            self.lost_thinking = true;
+        }
+
+        /// Whether the reply held thinking the client was not sent.
+        pub const fn lost_thinking(&self) -> bool {
+            self.lost_thinking
+        }
+
+        /// Take the thinking that goes to the client as text alone off the
+        /// whole reply `body`; its text.
+        pub fn take_unsigned_thinking(&mut self, body: &mut Value) -> String {
+            let mut taken = String::new();
+            let blocks = body.get_mut("content").and_then(Value::as_array_mut);
+            let Some(blocks) = blocks.filter(|_| self.is_for_chat) else {
+                return taken;
+            };
+            let mut has_searched = false;
+            blocks.retain(|block| {
+                let kind = type_of(block).unwrap_or_default();
+                has_searched |= block.as_object().is_some_and(|b| is_search(kind, b));
+                if !has_searched || !matches!(kind, "thinking" | "redacted_thinking") {
+                    return true;
+                }
+                let member = |key: &str| block.get(key).and_then(Value::as_str);
+                let text = member("thinking").unwrap_or_default();
+                let is_blank = kind == "thinking" && member("signature").is_none_or(str::is_empty);
+                self.lost_thinking |= text.is_empty() && !is_blank;
+                taken.push_str(text);
+                false
+            });
+            taken
         }
 
         /// Put the citations of the text among `parts` in the client's form.

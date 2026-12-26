@@ -412,6 +412,15 @@ fn frames(blocks: &[Value]) -> Vec<Value> {
     for (index, block) in blocks.iter().enumerate() {
         frames.push(json!({"type": "content_block_start", "index": index,
                            "content_block": block}));
+        if block["type"] == "thinking" {
+            for delta in [
+                json!({"type": "thinking_delta", "thinking": block["thinking"]}),
+                json!({"type": "signature_delta", "signature": block["signature"]}),
+            ] {
+                frames.push(json!({"type": "content_block_delta", "index": index,
+                                   "delta": delta}));
+            }
+        }
         frames.push(json!({"type": "content_block_stop", "index": index}));
     }
     frames.push(
@@ -631,6 +640,116 @@ async fn a_citation_a_responses_client_cannot_be_sent_counts_once() {
                 "{context}"
             );
             assert_eq!(slot.snapshot().translation_drops, losses, "{context}");
+        }
+    }
+}
+
+/// Thinking after a search that has no text is one loss a reply for a Chat
+/// client that was offered a search, and none for a client that keeps it.
+#[tokio::test]
+async fn thinking_a_chat_client_cannot_be_sent_counts_once() {
+    const URL: &str = "https://example.com/a";
+    let late = json!({"type": "redacted_thinking", "data": "d"});
+    let searched = [used("srvtoolu_1", "q"), found("srvtoolu_1", &[URL])];
+    let after = [&searched[..], &[late.clone(), late.clone()]].concat();
+    let before = [&[late][..], &searched].concat();
+    let offered = || {
+        let tools = vec![routectl_core::tool_def::chat_search_tool(&Map::new())];
+        from_client(RequestProvenance::OpenaiIngress, tools)
+    };
+    let plain = || from_client(RequestProvenance::OpenaiIngress, vec![function("look")]);
+    let rows = [
+        ("after a search", &after, offered(), 1),
+        ("before it", &before, offered(), 0),
+        ("no search offered", &after, plain(), 0),
+        ("a Responses client", &after, codex(vec![]), 0),
+    ];
+    for (name, blocks, req, expected) in rows {
+        for streamed in [false, true] {
+            let slot = RequestObservation::new();
+            let mut req = req.clone();
+            req.routectl_internal.observation = Some(slot.clone());
+            let before = drops("thinking_after_search_unsupported");
+
+            served(blocks, req, streamed).await;
+
+            let counted = drops("thinking_after_search_unsupported") - before;
+            assert_eq!(counted, expected, "{name}, streamed={streamed}");
+            assert_eq!(
+                slot.snapshot().translation_drops,
+                expected,
+                "{name}, streamed={streamed}"
+            );
+        }
+    }
+}
+
+/// On a target whose missing thinking routectl puts back from its cache by the
+/// call it led to, a turn that searched gets back only what stood before the
+/// search. The history holds no thinking itself.
+#[tokio::test]
+async fn thinking_from_after_a_search_is_not_put_back_from_the_cache() {
+    const URL: &str = "https://example.com/a";
+    let thought = |text: &str| json!({"type": "thinking", "thinking": text, "signature": text});
+    let blocks = [
+        thought("EARLY"),
+        used("srvtoolu_1", "q"),
+        found("srvtoolu_1", &[URL]),
+        thought("LATE"),
+        json!({"type": "tool_use", "id": "toolu_1", "name": "look", "input": {}}),
+    ];
+    let search = routectl_core::tool_def::chat_search_tool(&Map::new());
+    let mut next = from_client(RequestProvenance::AnthropicIngress, vec![function("look")]);
+    let mut turn = next.messages[0].clone();
+    turn.role = Role::Assistant;
+    turn.content = MessageContent::Null;
+    turn.tool_calls = Some(vec![json!({"id": "toolu_1", "type": "function",
+        "function": {"name": "look", "arguments": "{}"}})]);
+    let mut answer = next.messages[0].clone();
+    answer.role = Role::Tool;
+    answer.tool_call_id = Some("toolu_1".into());
+    next.messages = vec![next.messages[0].clone(), turn, answer].into();
+    next.provider_extras = Some(json!({"context_management": {"edits": [
+        {"type": "clear_thinking_20251015", "keep": "all"}]}}));
+    let rows = [
+        ("offered", vec![search, function("look")], vec!["EARLY"]),
+        ("not offered", vec![function("look")], vec!["EARLY", "LATE"]),
+    ];
+    for (name, tools, expected) in rows {
+        for streamed in [false, true] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(upstream(&blocks, streamed))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(upstream(&[], false))
+                .mount(&server)
+                .await;
+            let mut cfg = AnthropicApiConfig::new("claude", "synthetic");
+            cfg.base_url = server.uri();
+            cfg.context_management = true;
+            let provider = AnthropicApiProvider::new(cfg);
+            let mut req = from_client(RequestProvenance::OpenaiIngress, tools.clone());
+
+            if streamed {
+                req.stream = Some(true);
+                let mut chunks = provider.stream(req).await.expect("stream");
+                while let Some(chunk) = chunks.next().await {
+                    chunk.expect("chunk");
+                }
+            } else {
+                provider.complete(req).await.expect("complete");
+            }
+
+            provider.complete(next.clone()).await.expect("next");
+            let received = server.received_requests().await.expect("recording");
+            let sent: Value = serde_json::from_slice(&received[1].body).expect("body");
+            let blocks = sent["messages"][1]["content"].as_array().expect("blocks");
+            let thoughts = blocks.iter().filter_map(|block| block["thinking"].as_str());
+            let thoughts: Vec<&str> = thoughts.collect();
+            assert_eq!(thoughts, expected, "{name}, streamed={streamed}");
         }
     }
 }

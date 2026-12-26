@@ -325,6 +325,19 @@ impl SseState {
         self
     }
 
+    /// The searches of a client that gets thinking that starts now, after a
+    /// search, as text alone.
+    fn unsigned_after_search(&mut self) -> Option<&mut crate::hosted_search::ClaudeSearches> {
+        self.searches.as_mut().filter(|s| s.unsigns_thinking())
+    }
+
+    /// Whether the client was not sent thinking of this reply.
+    pub(super) fn lost_thinking(&self) -> bool {
+        self.searches
+            .as_ref()
+            .is_some_and(crate::hosted_search::ClaudeSearches::lost_thinking)
+    }
+
     /// Whether the searches and citations are put in the Chat form.
     fn converts_for_chat(&self) -> bool {
         self.searches
@@ -547,6 +560,10 @@ impl SseState {
                             "redacted_thinking",
                             extras,
                         )?;
+                        if let Some(searches) = self.unsigned_after_search() {
+                            searches.lose_thinking();
+                            return Ok(None);
+                        }
                         // No per-token deltas follow a redacted_thinking
                         // block. Emit it immediately as a synthesized
                         // reasoning_details entry; the open_block stays
@@ -712,6 +729,11 @@ impl SseState {
                         // not push an empty Thinking block that
                         // Anthropic would 400 on.
                         if accumulated.is_empty() && signature.is_none() {
+                            None
+                        } else if let Some(searches) = self.unsigned_after_search() {
+                            if accumulated.is_empty() {
+                                searches.lose_thinking();
+                            }
                             None
                         } else {
                             // Build the aggregated detail via the shared

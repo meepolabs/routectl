@@ -1000,7 +1000,9 @@ license.
   `convert_chat_option`: the search a Chat client's `web_search_options` offers,
   in OpenAI's form; `convert_for_claude` sends it to Claude. `ChatSources`: the
   `url_citation` entries of an OpenAI reply in the Chat form, placed in the one
-  text of that format; `ClaudeSearches::for_chat` does it for Claude. The other way,
+  text of that format; `ClaudeSearches::for_chat` does it for Claude, and
+  `take_unsigned_thinking` / `unsigns_thinking` take the signature off its thinking
+  after a search. The other way,
   for a Responses client on Claude's own API: `convert_for_claude` /
   `sends_claude_search`: its hosted search and the choice that forces it, in
   Claude's form. `ClaudeSearches`: the two blocks of each search of a reply as
@@ -7834,6 +7836,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/chat_search_reply_e2e_tests.rs` -- the reply to such a request
   from OpenAI and Claude, whole and streamed: one text, its sources, their
   places and their chunk, and nothing else of the search
+- `src/handlers/chat_search_thinking_e2e_tests.rs` -- Claude's thinking around a
+  search for such a client: what it gets, and what the next two requests carry
+  to every Claude lane and to the other targets
 - `src/handlers/chat_bytes_tests.rs` -- recorded bytes no search conversion may
   change: a Chat target's body for a request with `web_search_options`, and the
   replies of a Chat client that did not send it

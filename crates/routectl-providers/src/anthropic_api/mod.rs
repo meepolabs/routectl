@@ -191,6 +191,35 @@ fn count_lost_citations(
     crate::translation_drop_metrics::record_translation_drop(LANE, "citation_unrepresentable");
 }
 
+/// Give the message of `resp` its thinking as plain text when it ends with
+/// `unsigned`, text that has no signed entry. As in a stream, the plain text
+/// is all of the thinking, the signed part too.
+fn add_unsigned_thinking(resp: &mut routectl_core::ChatResponse, unsigned: &str) {
+    if unsigned.is_empty() {
+        return;
+    }
+    if let Some(choice) = resp.choices.first_mut() {
+        let details = choice.message.reasoning_details.iter();
+        let signed = details.filter_map(|detail| detail.payload.get("text")?.as_str());
+        choice.message.reasoning = Some(signed.chain([unsigned]).collect());
+    }
+}
+
+/// Count, once per reply, the thinking after a search that has no text to go
+/// to a Chat client as.
+/// TRANSLATION-DROP: lane=anthropic class=thinking_after_search_unsupported test=thinking_a_chat_client_cannot_be_sent_counts_once
+fn count_lost_thinking(provider_id: &str, observation: Option<&routectl_core::RequestObservation>) {
+    tracing::debug!(
+        provider = provider_id,
+        "anthropic-api: dropping thinking without text that follows a search"
+    );
+    let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(observation);
+    crate::translation_drop_metrics::record_translation_drop(
+        LANE,
+        "thinking_after_search_unsupported",
+    );
+}
+
 /// The stream parser state for a response from `base_url`. Only the
 /// first-party endpoint's first event counts as the vendor's own input
 /// measurement; an Anthropic-compatible proxy's is unverified.
@@ -442,10 +471,17 @@ impl Provider for AnthropicApiProvider {
             );
         }
         let body_bytes = crate::wire_declare::deposit_response(&req, body_bytes);
-        let raw_body: Value =
+        let mut raw_body: Value =
             crate::upstream_error::map_success_body(&self.cfg.id, &body_bytes, hit_cap)?;
         // Trace upstream success body pre-normalize.
         trace_upstream_success_body(PROVIDER_KIND, &self.cfg.id, &raw_body);
+        let mut searches = searches_for(&req, self.is_mantle());
+        // Before the clone below: thinking taken off here must not come back
+        // from the cache either.
+        let unsigned_thinking = searches
+            .as_mut()
+            .map(|searches| searches.take_unsigned_thinking(&mut raw_body))
+            .unwrap_or_default();
         // Clone the raw body before normalize consumes it. Only pay the
         // allocation cost on the context_management emulation path; the
         // default false path skips the clone entirely.
@@ -458,7 +494,6 @@ impl Provider for AnthropicApiProvider {
         } else {
             None
         };
-        let searches = searches_for(&req, self.is_mantle());
         let thinking = match &searches {
             Some(searches) if !searches.is_for_chat() => {
                 crate::hosted_search::thinking_places(&raw_body)
@@ -478,11 +513,15 @@ impl Provider for AnthropicApiProvider {
         }
         if let Some(mut searches) = searches {
             convert_searches(&mut chat_resp, &mut searches, thinking);
+            add_unsigned_thinking(&mut chat_resp, &unsigned_thinking);
             if is_client_traffic(&req) {
                 let slot = req.routectl_internal.observation.as_ref();
                 count_unsent_blocks(&self.cfg.id, &searches.take_unsent(), slot);
                 if searches.lost_citation() {
                     count_lost_citations(&self.cfg.id, slot);
+                }
+                if searches.lost_thinking() {
+                    count_lost_thinking(&self.cfg.id, slot);
                 }
             }
         }
@@ -801,6 +840,9 @@ impl Provider for AnthropicApiProvider {
                 count_unsent_blocks(&provider_id, &unsent, observation.as_ref());
                 if state.lost_citation() {
                     count_lost_citations(&provider_id, observation.as_ref());
+                }
+                if state.lost_thinking() {
+                    count_lost_thinking(&provider_id, observation.as_ref());
                 }
             }
             // Post-stream cache-write tail for context_management emulation.

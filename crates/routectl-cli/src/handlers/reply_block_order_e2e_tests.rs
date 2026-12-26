@@ -161,6 +161,14 @@ impl Session {
     pub(super) async fn with(
         replies: impl IntoIterator<Item = (&'static str, ResponseTemplate)>,
     ) -> Self {
+        Self::keeping(replies, None).await
+    }
+
+    /// As [`Self::with`], every model with `policy` as its `history_reasoning`.
+    pub(super) async fn keeping(
+        replies: impl IntoIterator<Item = (&'static str, ResponseTemplate)>,
+        policy: Option<routectl_router::HistoryReasoning>,
+    ) -> Self {
         let mut upstreams = BTreeMap::new();
         let mut models = BTreeMap::new();
         for (target, reply) in replies {
@@ -170,7 +178,8 @@ impl Session {
                 .mount(&server)
                 .await;
             let (provider, upstream) = provider(target, &server.uri()).await;
-            let model = ResolvedModel::new(target, target, provider, upstream);
+            let mut model = ResolvedModel::new(target, target, provider, upstream);
+            model.history_reasoning = policy;
             models.insert(target.to_string(), Arc::new(model));
             upstreams.insert(target, server);
         }

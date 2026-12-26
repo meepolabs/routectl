@@ -352,6 +352,7 @@ const EXPECTED_UNMARKED_LOSS_LOGS: &[(&str, &str, &str, &str)] = &[
 /// `(file, symbol)`, so a count that moves either way is a review moment.
 const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("anthropic_api/mod.rs", "count_lost_citations", 1),
+    ("anthropic_api/mod.rs", "count_lost_thinking", 1),
     ("anthropic_api/mod.rs", "count_unsent_blocks", 1),
     ("anthropic_api/request.rs", "build_wire_system", 1),
     ("anthropic_api/request.rs", "count_own_search_blocks", 1),

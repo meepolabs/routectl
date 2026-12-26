@@ -2407,6 +2407,21 @@ provider has been asked yet.
   type has no such member, so a client that only knows that type may not show
   them. They come together because OpenAI's Python library fails on a second
   such list.
+- **Claude's reasoning after a search.** What Claude thinks after the first
+  search of a reply, also one that failed or did not run, reaches the client as
+  plain `reasoning` text and gets no entry in `reasoning_details`. A redacted
+  block has no text, so it is left out and counted. What Claude thought before
+  the search keeps its signature. By Anthropic's documentation Claude checks
+  signed reasoning against what stood before it, and the next request no longer
+  holds the search. This follows the documentation and was not checked with a
+  provider.
+- **Later turns.** No Claude target is sent that text, on Anthropic's API,
+  Bedrock Mantle or Bedrock, and each request that holds it counts the loss.
+  [`history_reasoning = "preserve"`](#history_reasoning-reasoning-echo-back) does
+  not change that: it keeps unsigned `thinking` blocks, and this is plain text.
+  An `openai-responses` or `gemini` target is not sent it either. An
+  `openai-chat` target is, if its settings keep reasoning. The sources in
+  `annotations` go to no Claude target.
 - **Not an object.** A `null`, a string or any other value asks for nothing. A
   Chat target is sent it as written; for every other target it is left out like
   any member of another format, and counted.
