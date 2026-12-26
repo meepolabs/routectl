@@ -17,7 +17,8 @@
 //! No token, credential, or request/response body ever flows into a
 //! counter dimension or a log line here -- by construction, the only
 //! inputs this module accepts are small closed enums plus the HTTP
-//! method and path (for [`WarnOnce::warn_once`]), never headers or payloads.
+//! method and path (for [`WarnOnce::warn_once`]) and, for [`VendorRefusals`],
+//! an address already reduced for the log: never a query, headers or payloads.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -367,6 +368,10 @@ pub(super) fn method_name(method: &Method) -> &'static str {
 /// Warns of requests the vendor refused, at most once per 24 hours for each
 /// method, path class and status, and counts the ones in between.
 ///
+/// A line shows the address of the refusal that triggered it. The address is
+/// not part of the kind and is not stored, so ids in paths multiply neither
+/// the lines nor the store.
+///
 /// In memory only: a restart starts over. Time is monotonic, and on Linux that
 /// clock stands still while the machine is suspended.
 #[derive(Debug, Default)]
@@ -397,9 +402,10 @@ enum RefusalLine {
 }
 
 impl VendorRefusals {
-    /// Count one refusal, and warn if its kind is due.
-    pub fn record(&self, method: &Method, path_class: PathClass, status: StatusCode) {
-        self.record_at(method, path_class, status, Instant::now);
+    /// Count one refusal, and warn if its kind is due. `url` goes on the line
+    /// as given: pass it without user info or query, and length-capped.
+    pub fn record(&self, method: &Method, url: &str, path_class: PathClass, status: StatusCode) {
+        self.record_at(method, url, path_class, status, Instant::now);
     }
 
     /// [`Self::record`] with the clock to read, private so that only this
@@ -407,6 +413,7 @@ impl VendorRefusals {
     fn record_at(
         &self,
         method: &Method,
+        url: &str,
         path_class: PathClass,
         status: StatusCode,
         clock: impl FnOnce() -> Instant,
@@ -416,6 +423,7 @@ impl VendorRefusals {
             RefusalLine::Due(refused) => tracing::warn!(
                 target: "routectl_cli::proxy::metrics",
                 method,
+                url,
                 path_class = path_class.as_str(),
                 status = status.as_u16(),
                 refused_since_last_line = refused,

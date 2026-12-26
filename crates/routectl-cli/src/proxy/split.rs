@@ -15,6 +15,7 @@
 use bytes::Bytes;
 use http::{HeaderName, Request, Response, StatusCode};
 use http_body_util::BodyExt;
+use routectl_providers::loggable_url;
 
 use super::forward::{ForwardBody, ForwardRequest, empty_response, forward, is_from_upstream};
 use super::listener::MitmCtx;
@@ -204,7 +205,10 @@ where
     .await;
     let status = response.status();
     if is_from_upstream(&response) && (status.is_client_error() || status.is_server_error()) {
-        ctx.vendor_refusals().record(&method, path_class, status);
+        let mut url = ctx.upstream_origin().clone();
+        url.set_path(&path);
+        ctx.vendor_refusals()
+            .record(&method, &loggable_url(&url, None), path_class, status);
     }
     response
 }

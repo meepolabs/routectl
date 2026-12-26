@@ -32,10 +32,21 @@ impl Held {
         class: PathClass,
         status: u16,
     ) -> Vec<CapturedEvent> {
+        self.refuse_url(after, method, "https://h.example/a", class, status)
+    }
+
+    fn refuse_url(
+        &self,
+        after: Duration,
+        method: &Method,
+        url: &str,
+        class: PathClass,
+        status: u16,
+    ) -> Vec<CapturedEvent> {
         let status = StatusCode::from_u16(status).unwrap();
         capture_events(|| {
             self.refusals
-                .record_at(method, class, status, || self.start + after);
+                .record_at(method, url, class, status, || self.start + after);
         })
     }
 
@@ -77,6 +88,7 @@ fn the_first_refusal_is_logged_and_counts_itself() {
         fields,
         [
             ("method", "GET"),
+            ("url", "https://h.example/a"),
             ("path_class", "control_plane"),
             ("status", "404"),
             ("refused_since_last_line", "1"),
@@ -96,6 +108,24 @@ fn a_refusal_that_goes_on_is_logged_once_a_day_with_those_since_the_last_line() 
 
     // Assert: each later line counts its own refusal and the 23 silent ones.
     assert_eq!(lines, [(0, 1), (24, 24), (48, 24)]);
+}
+
+#[test]
+fn a_line_shows_the_refusal_that_triggers_it_and_paths_share_one_count() {
+    let held = Held::new();
+    let refuse = |after, path: &str| {
+        let url = format!("https://h.example/{path}");
+        held.refuse_url(after, &Method::GET, &url, PathClass::Unknown, 404)
+    };
+
+    let first = refuse(Duration::ZERO, "one");
+    let silent = [refuse(HOUR, "two"), refuse(HOUR, "three")].concat();
+    let later = refuse(DAY, "four");
+
+    assert_eq!(first[0].field("url"), Some("https://h.example/one"));
+    assert!(silent.is_empty(), "{silent:#?}");
+    assert_eq!(count(&later), Some(3));
+    assert_eq!(later[0].field("url"), Some("https://h.example/four"));
 }
 
 #[test]

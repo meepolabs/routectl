@@ -306,16 +306,16 @@ impl OpenAiResponsesProvider {
         self
     }
 
-    /// URL for the `/responses` endpoint. ChatgptOauth talks to the
-    /// `backend-api/codex` surface; api-key talks to `/v1/responses`
-    /// directly. The base_url already encodes the difference -- we
-    /// just append `/responses`.
     /// The base URL as configured; `None` on the mantle lane, whose address
     /// routectl derives from the region.
     pub(super) fn configured_base(&self) -> Option<&str> {
         (!self.is_mantle()).then_some(self.cfg.base_url.as_str())
     }
 
+    /// URL for the `/responses` endpoint. ChatgptOauth talks to the
+    /// `backend-api/codex` surface; api-key talks to `/v1/responses`
+    /// directly. The base_url already encodes the difference -- we
+    /// just append `/responses`.
     pub(super) fn responses_url(&self) -> String {
         format!("{}/responses", self.cfg.base_url.trim_end_matches('/'))
     }

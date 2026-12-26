@@ -99,6 +99,15 @@ async fn answering(status: u16) -> MockServer {
     server
 }
 
+/// The `url` of every refusal line.
+fn urls(events: &[CapturedEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter(|e| e.message == REFUSED)
+        .map(|e| e.field("url").expect("the url"))
+        .collect()
+}
+
 /// `(method, path_class, status)` of every refusal line, each a first one.
 fn refusals(events: &[CapturedEvent]) -> Vec<(&str, &str, &str)> {
     events
@@ -109,7 +118,13 @@ fn refusals(events: &[CapturedEvent]) -> Vec<(&str, &str, &str)> {
             let names: Vec<&str> = e.fields.iter().map(|(name, _)| name.as_str()).collect();
             assert_eq!(
                 names,
-                ["method", "path_class", "status", "refused_since_last_line"]
+                [
+                    "method",
+                    "url",
+                    "path_class",
+                    "status",
+                    "refused_since_last_line"
+                ]
             );
             assert_eq!(e.field("refused_since_last_line"), Some("1"));
             let field = |name| e.field(name).expect("the field");
@@ -119,20 +134,14 @@ fn refusals(events: &[CapturedEvent]) -> Vec<(&str, &str, &str)> {
 }
 
 #[tokio::test]
-async fn a_refusal_names_method_class_and_status_and_nothing_the_client_or_vendor_wrote() {
+async fn a_refusal_names_the_path_and_nothing_else_the_client_or_vendor_wrote() {
     const PLANTED: &str = "PLANTEDTEXT";
     // (method sent, path, status, method logged, class logged)
     let rows = [
-        ("GET", "/api/PLANTEDTEXT", 404, "GET", "control_plane"),
-        ("POST", "/v1/code/PLANTEDTEXT", 401, "POST", "control_plane"),
-        ("DELETE", "/v1/PLANTEDTEXT", 500, "DELETE", "unknown"),
-        (
-            "PLANTEDTEXT",
-            "/api/PLANTEDTEXT",
-            529,
-            "other",
-            "control_plane",
-        ),
+        ("GET", "/api/ID-7f3a", 404, "GET", "control_plane"),
+        ("POST", "/v1/code/ID-7f3a", 401, "POST", "control_plane"),
+        ("DELETE", "/v1/ID-7f3a", 500, "DELETE", "unknown"),
+        ("PLANTEDTEXT", "/api/ID-7f3a", 529, "other", "control_plane"),
     ];
     for (sent, path, status, logged, class) in rows {
         let body = if sent == "GET" { "" } else { PLANTED };
@@ -172,6 +181,7 @@ async fn a_refusal_names_method_class_and_status_and_nothing_the_client_or_vendo
             [(logged, class, status.to_string().as_str())],
             "{sent} {path}"
         );
+        assert_eq!(urls(&events), [format!("{}{path}", upstream.uri())]);
         let line = events.iter().find(|e| e.message == REFUSED).unwrap();
         assert!(!format!("{line:?}").contains(PLANTED), "{line:?}");
         let seen = &upstream.received_requests().await.unwrap()[0];
@@ -220,12 +230,15 @@ async fn a_repeated_refusal_is_logged_once_and_a_different_one_again() {
             ("GET", "control_plane", "503"),
         ],
     );
+    let shown = ["/api/poll", "/api/poll", "/v1/elsewhere", "/api/poll"]
+        .map(|path| format!("{}{path}", upstream.uri()));
+    assert_eq!(urls(&events), shown);
 }
 
-/// The class is one of two names whatever the path holds, so nothing of a path
-/// reaches the line.
+/// The class is one of two names whatever the path holds, and the path is shown
+/// as it was dialed, without the query and cut to a fixed length.
 #[tokio::test]
-async fn a_path_gives_only_a_fixed_class_name() {
+async fn a_path_gives_a_fixed_class_name_and_a_bounded_url() {
     // Arrange
     let long = format!("/v1/{}", "a".repeat(16_000));
     let long_known = format!("/api/{}", "a".repeat(16_000));
@@ -277,6 +290,10 @@ async fn a_path_gives_only_a_fixed_class_name() {
         let shown: String = target.chars().take(40).collect();
         assert_eq!(response.status(), 404, "{shown:?}");
         assert_eq!(refusals(&events), [("GET", class, "404")], "{shown:?}");
+        let path = target.split('?').next().unwrap_or_default();
+        let slash = if path.starts_with('/') { "" } else { "/" };
+        let path: String = format!("{slash}{path}").chars().take(256).collect();
+        assert_eq!(urls(&events), [format!("{}{path}", upstream.uri())]);
     }
 }
 
