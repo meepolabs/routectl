@@ -54,10 +54,44 @@ fn tool_choice_choice(req: &ChatRequest) -> Option<bool> {
     Some(!disabled)
 }
 
+/// The operator's `payload_extras` value still standing on `req`, as it goes
+/// out: whatever kind of value it is, no client choice replaces it. An object
+/// is merged with a client's object, as every extras key is.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini",
+    feature = "bedrock"
+))]
+pub fn operator_value(req: &ChatRequest) -> Option<&Value> {
+    let operator = carried_value(req.routectl_internal.operator_payload_extras.as_deref())?;
+    carried_value(req.provider_extras.as_ref()).filter(|carried| still_holds(carried, operator))
+}
+
+/// Whether `carried` still holds `operator`, each member of an object counted
+/// on its own.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini",
+    feature = "bedrock"
+))]
+fn still_holds(carried: &Value, operator: &Value) -> bool {
+    match (carried, operator) {
+        (Value::Object(carried), Value::Object(operator)) => operator.iter().all(|(key, value)| {
+            carried
+                .get(key)
+                .is_some_and(|held| still_holds(held, value))
+        }),
+        _ => carried == operator,
+    }
+}
+
 /// Whether `req` allows several tool calls in one reply.
 ///
 /// An operator's `payload_extras` value still on the request wins, as it
-/// does for every other extras key. Otherwise one call only wins when the
+/// does for every other extras key; one that is not a boolean leaves the
+/// request with no choice. Otherwise one call only wins when the
 /// request holds both forms and they disagree: a client that allows several
 /// calls also handles one, never the reverse, and the Anthropic egress
 /// resolves the pair the same way.
@@ -68,11 +102,10 @@ fn tool_choice_choice(req: &ChatRequest) -> Option<bool> {
     feature = "bedrock"
 ))]
 pub fn parallel_calls_allowed(req: &ChatRequest) -> Option<bool> {
-    let carried = carried_choice(req.provider_extras.as_ref());
-    let operator = carried_choice(req.routectl_internal.operator_payload_extras.as_deref());
-    if operator.is_some() && operator == carried {
-        return operator;
+    if let Some(operator) = operator_value(req) {
+        return operator.as_bool();
     }
+    let carried = carried_choice(req.provider_extras.as_ref());
     match (carried, tool_choice_choice(req)) {
         (Some(false), _) | (_, Some(false)) => Some(false),
         (carried, in_tool_choice) => carried.or(in_tool_choice),
@@ -101,21 +134,19 @@ fn chat_offers_callable_tools(req: &ChatRequest) -> bool {
 /// Whether the Chat body for `req` carries `parallel_tool_calls` on the
 /// client's account: its own field forwarded as sent, or the one-call choice
 /// this egress writes for it. Where the operator's `payload_extras` set the
-/// key, the value there is the client's only when it is a boolean other than
-/// the operator's: two objects merge into one that is part the operator's.
+/// key, the value there is the client's only once the operator's no longer
+/// stands.
 ///
 /// Reads a request whose operator extras are already merged in; a separate
 /// `payload_extras` argument to the body writer is not seen.
 #[cfg(feature = "openai-compat")]
 #[must_use]
 pub fn chat_carries_client_choice(req: &ChatRequest) -> bool {
-    let carried = carried_value(req.provider_extras.as_ref());
-    let operator = carried_value(req.routectl_internal.operator_payload_extras.as_deref());
-    if operator.is_some() && carried.is_some_and(|value| !value.is_boolean() || operator == carried)
-    {
+    if operator_value(req).is_some() {
         return false;
     }
-    let forwarded = carried.is_some() && crate::openai_compat::forwards_client_extras(req);
+    let forwarded = carried_value(req.provider_extras.as_ref()).is_some()
+        && crate::openai_compat::forwards_client_extras(req);
     forwarded || chat_states_one_call(req)
 }
 

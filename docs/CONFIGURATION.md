@@ -1074,6 +1074,17 @@ provider + model ON TOP. A provider-side `payload_extras = { foo = "p" }`
 wins over a swept ingress value at the same key; a model-side value
 wins over both.
 
+`parallel_tool_calls` takes `true` or `false`. Any other value loads: on an
+`openai-chat` or `openai-responses` entry it is sent as written, and a client's
+request for one tool call at a time does not replace it. On `openai-responses`
+and on Bedrock Mantle, a refusal of the setting that routectl remembers from a
+client takes the operator's value off later requests too, as it does with `true`
+or `false`. The
+`payload_extras warning` advisory names the provider or model entry and the
+kind of value (a string, a number, a list, an object), never the value itself,
+once at `serve` startup and once per accepted config reload;
+`routectl config check` shows the same line.
+
 `store` has no effect on an `openai-responses` entry: every request goes
 upstream with `store: false`, whatever the client, the provider's
 `payload_extras` or the model's `payload_extras` set. On an entry with a

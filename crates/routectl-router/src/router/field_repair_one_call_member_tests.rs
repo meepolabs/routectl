@@ -269,6 +269,46 @@ mod own_member {
         }
     }
 
+    /// On these lanes a remembered refusal is of the member, whoever set it: an
+    /// operator's value goes with it, of any kind, whole and streamed, and is no
+    /// loss of the client's. Until one is remembered the value is sent.
+    #[tokio::test]
+    async fn a_remembered_refusal_takes_an_operators_value_of_any_kind() {
+        for lane in &LANES {
+            for (literal, value) in [("true", json!(true)), ("\"no\"", json!("no"))] {
+                for stream in [false, true] {
+                    // Arrange
+                    let name = format!("{}, {literal}, stream {stream}", lane.name);
+                    let seat = ChainSeat::new(lane.egress, accept);
+                    let extras = format!("payload_extras = {{ {FIELD} = {literal} }}\n");
+                    let router = router_of(lane, &seat, &extras);
+                    let req = || request(lane.client, Some(false));
+
+                    // Act
+                    let (_, before) = drive(&router, req(), stream).await;
+                    plant_on(&router, lane.key, false);
+                    let (_, after) = drive(&router, req(), stream).await;
+
+                    // Assert
+                    assert!(before && after, "{name}");
+                    let sent: Vec<_> = seat
+                        .bodies()
+                        .iter()
+                        .map(|body| body.get(FIELD).cloned())
+                        .collect();
+                    let without = (lane.client == From::ResponsesIngress).then_some(json!(true));
+                    assert_eq!(sent, [Some(value.clone()), without], "{name}");
+                    let counters = router.field_repair_counters();
+                    assert_eq!(
+                        (counters.preflight_actions, counters.preflight_lossy_drops),
+                        (1, 0),
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
+
     /// An undone operator value leaves the client's own on the wire, and the
     /// drop of that one is the client's loss.
     #[tokio::test]

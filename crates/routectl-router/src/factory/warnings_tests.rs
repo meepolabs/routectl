@@ -298,6 +298,59 @@ fn auth_reserved_header_warnings_skip_a_config_without_reserved_model_headers() 
     assert!(super::auth_reserved_header_warnings(&config).is_empty());
 }
 
+/// One line per entry that sets the value itself, naming the entry, the setting
+/// and the kind, never the value; a boolean and an absent key are silent.
+#[test]
+fn payload_extras_warnings_name_the_entry_and_the_kind_of_a_non_boolean_one_call_value() {
+    let entries = |provider: Option<serde_json::Value>, model: Option<serde_json::Value>| {
+        let mut config = parse(
+            "version = 5\n\
+             [providers.p]\nformat = \"openai-chat\"\nbase_url = \"https://example.invalid\"\ncredential = \"env://ROUTECTL_TEST_ABSENT\"\nauth = \"bearer\"\n\
+             [models.m]\nprovider = \"p\"\nupstream = \"u\"\n",
+        );
+        let extras = |value| serde_json::json!({ "parallel_tool_calls": value, "other": "x" });
+        config.providers.get_mut("p").expect("p").payload_extras = provider.map(extras);
+        config.models.get_mut("m").expect("m").payload_extras = model.map(extras);
+        config
+    };
+    let line = |entry: &str, kind: &str| {
+        format!(
+            "[{entry}] payload_extras.parallel_tool_calls is {kind}, not true or false: \
+             routectl does not correct it, and a provider that receives it may refuse the request"
+        )
+    };
+    for (value, kind) in [
+        (serde_json::json!("secret-value"), "a string"),
+        (serde_json::json!(41), "a number"),
+        (serde_json::json!(null), "null"),
+        (serde_json::json!(["secret-value"]), "a list"),
+        (serde_json::json!({"k": "secret-value"}), "an object"),
+    ] {
+        let config = entries(Some(value.clone()), Some(value));
+
+        let warnings = super::payload_extras_warnings(&config);
+
+        assert_eq!(
+            warnings,
+            [line("providers.p", kind), line("models.m", kind)]
+        );
+        let checked = crate::factory::validate::collect_config_validation(&config);
+        assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+        for warning in &warnings {
+            let shown = checked.warnings.iter().filter(|w| *w == warning).count();
+            assert_eq!(shown, 1, "{:?}", checked.warnings);
+        }
+    }
+    for value in [
+        None,
+        Some(serde_json::json!(true)),
+        Some(serde_json::json!(false)),
+    ] {
+        let config = entries(value.clone(), value);
+        assert_eq!(super::payload_extras_warnings(&config), [""; 0]);
+    }
+}
+
 /// The context_management warning links the PROVIDER-QUIRKS section for
 /// this release, and stays silent once the model preserves reasoning.
 #[test]

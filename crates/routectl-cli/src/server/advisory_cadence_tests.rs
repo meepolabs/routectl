@@ -24,13 +24,15 @@ use super::build_router_from_config;
 const AUTH_RESERVED_CATEGORY: &str = "auth-reserved header warning";
 const OVERLAY_DROP_MESSAGE: &str = "ignoring auth-reserved header from [models.X] header_extras";
 
-/// A config whose only advisory finding is one auth-reserved header on a
-/// model that no alias routes to, so no request ever dials it.
+/// A config whose advisory findings are one auth-reserved header and one
+/// one-call value that is not a boolean, both on a model that no alias routes
+/// to, so no request ever dials it.
 fn advisory_config_text() -> String {
     format!(
         "version = {CURRENT_CONFIG_VERSION}\n\
          [providers.compat]\nformat = \"openai-chat\"\nbase_url = \"http://127.0.0.1:1/v1\"\ncredential = \"{}\"\nauth = \"bearer\"\n\n\
          [models.idle]\nprovider = \"compat\"\nupstream = \"u\"\n\n\
+         [models.idle.payload_extras]\nparallel_tool_calls = \"operator-typed\"\n\n\
          [models.idle.header_extras]\nAuthorization = \"Bearer operator-typed\"\n",
         crate::test_secret::file_ref("cadence-key")
     )
@@ -45,6 +47,21 @@ fn advisory_warns(events: &[CapturedEvent]) -> usize {
                 && e.message == AUTH_RESERVED_CATEGORY
                 && e.field("warning")
                     .is_some_and(|w| w.contains("[models.idle.header_extras]"))
+        })
+        .count()
+}
+
+/// WARN events for the one-call value on `[models.idle]`.
+fn payload_warns(events: &[CapturedEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| {
+            e.level == tracing::Level::WARN
+                && e.message == "payload_extras warning"
+                && e.field("warning").is_some_and(|w| {
+                    w.contains("[models.idle] payload_extras.parallel_tool_calls is a string")
+                        && !w.contains("operator-typed")
+                })
         })
         .count()
 }
@@ -102,6 +119,7 @@ async fn serve_startup_logs_an_advisory_warning_once() {
 
     // Assert
     assert_eq!(advisory_warns(&events), 1, "{events:#?}");
+    assert_eq!(payload_warns(&events), 1, "{events:#?}");
 }
 
 #[tokio::test]
@@ -140,6 +158,7 @@ async fn an_accepted_config_reload_logs_an_advisory_warning_once() {
         .expect("the reload applies")
         .expect("the reload returns its config");
     assert_eq!(advisory_warns(&events), 1, "{events:#?}");
+    assert_eq!(payload_warns(&events), 1, "{events:#?}");
     drop(usage);
     drain_usage_writer_strict(writer).await;
 }
@@ -217,6 +236,7 @@ async fn a_seat_change_rebuild_logs_no_advisory_warning() {
         "a seat-set change must rebuild the router"
     );
     assert_eq!(advisory_warns(&events), 0, "{events:#?}");
+    assert_eq!(payload_warns(&events), 0, "{events:#?}");
 }
 
 fn chat_completion() -> ResponseTemplate {

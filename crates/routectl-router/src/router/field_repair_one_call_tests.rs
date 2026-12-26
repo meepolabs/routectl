@@ -656,6 +656,68 @@ mod one_call {
         }
     }
 
+    /// An operator's value that is not a boolean is refused like any other of
+    /// the operator's: a client of another format gets the error, a Chat client
+    /// is retried once with its own request, a refusal learned from a client
+    /// neither removes the value nor is settled by it. Whole and streamed.
+    #[tokio::test]
+    async fn a_refused_non_boolean_operator_value_is_the_operators() {
+        fn refuse_non_boolean(body: &serde_json::Value, _: usize) -> Option<Error> {
+            body.get(FIELD)
+                .filter(|v| !v.is_boolean())
+                .map(|_| refusal())
+        }
+        for (literal, value) in [
+            ("\"no\"", json!("no")),
+            ("0", json!(0)),
+            ("[]", json!([])),
+            ("{ a = 1 }", json!({"a": 1})),
+        ] {
+            for from in CLIENTS {
+                for learned in [false, true] {
+                    for stream in [false, true] {
+                        // Arrange
+                        let name = format!("{literal}, {from:?}, {learned}, {stream}");
+                        let seat = chat_seat(refuse_non_boolean);
+                        let extras = format!("payload_extras = {{ {FIELD} = {literal} }}\n");
+                        let router = chat_router(&seat, &extras);
+                        if learned {
+                            plant(&router, false);
+                        }
+                        let req = request(from, Some(false));
+
+                        // Act
+                        let (served, meta) = if stream {
+                            let done = router.stream_with_options(req, RouterOptions::new()).await;
+                            (done.result.is_ok(), done.meta)
+                        } else {
+                            let done = send(&router, req).await;
+                            (done.result.is_ok(), done.meta)
+                        };
+
+                        // Assert
+                        let sent: Vec<_> = seat
+                            .bodies()
+                            .iter()
+                            .map(|b| b.get(FIELD).cloned())
+                            .collect();
+                        let own = from == From::OpenaiIngress;
+                        let mut expected = vec![Some(value.clone())];
+                        expected.extend(own.then_some(Some(json!(false))));
+                        assert_eq!((served, sent), (own, expected), "{name}");
+                        assert!(verdicts(&meta).is_empty(), "{name}");
+                        assert!(meta.cleared_capabilities.is_empty(), "{name}");
+                        assert_eq!(
+                            router.field_verdicts().snapshot_len(),
+                            usize::from(learned),
+                            "{name}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// The loss counters count targets, not requests: a target that left the
     /// choice out and failed, then one that refused it, are one loss each.
     #[tokio::test]

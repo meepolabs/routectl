@@ -1,5 +1,8 @@
 //! Non-fatal config warnings.
 
+use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
+use serde_json::Value;
+
 use crate::config::ProviderEntry;
 #[cfg(feature = "gemini")]
 use crate::config::provider_descriptor::Format;
@@ -251,6 +254,40 @@ pub fn auth_reserved_header_warnings(config: &crate::config::Config) -> Vec<Stri
                          (credential / auth) instead"
                     )
                 })
+        })
+        .collect()
+}
+
+/// Advisory (never fatal) load-time check on `payload_extras`: one line per
+/// `[providers.X]` or `[models.X]` entry whose own `parallel_tool_calls` is not
+/// a boolean. The value is kept as written, so the line is what tells the
+/// operator about it. It names the kind of value, never the value.
+pub fn payload_extras_warnings(config: &crate::config::Config) -> Vec<String> {
+    let providers = config
+        .providers
+        .iter()
+        .map(|(name, entry)| ("providers", name, entry.payload_extras.as_ref()));
+    let models = config
+        .models
+        .iter()
+        .map(|(name, entry)| ("models", name, entry.payload_extras.as_ref()));
+    providers
+        .chain(models)
+        .filter_map(|(table, name, extras)| {
+            let value = extras?.get(PARALLEL_TOOL_CALLS_KEY)?;
+            let kind = match value {
+                Value::Bool(_) => return None,
+                Value::Null => "null",
+                Value::Number(_) => "a number",
+                Value::String(_) => "a string",
+                Value::Array(_) => "a list",
+                Value::Object(_) => "an object",
+            };
+            Some(format!(
+                "[{table}.{name}] payload_extras.{PARALLEL_TOOL_CALLS_KEY} is {kind}, not true \
+                 or false: routectl does not correct it, and a provider that receives it may \
+                 refuse the request"
+            ))
         })
         .collect()
 }

@@ -45,7 +45,8 @@ pub struct ResponsesRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) tool_choice: Option<Value>,
 
-    pub(crate) parallel_tool_calls: bool,
+    /// A boolean, unless the operator's `payload_extras` hold another value.
+    pub(crate) parallel_tool_calls: Value,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reasoning: Option<ResponsesReasoning>,
@@ -764,7 +765,7 @@ mod tests {
             input: Vec::new(),
             tools: vec![ResponsesTool::Other(json!({}))],
             tool_choice: Some(json!("auto")),
-            parallel_tool_calls: true,
+            parallel_tool_calls: Value::Bool(true),
             reasoning: Some(ResponsesReasoning {
                 effort: None,
                 summary: None,

@@ -610,11 +610,15 @@ mod one_call {
         }
     }
 
-    /// An operator's value replaces the client's choice at either level, and
-    /// none takes the field off the body.
+    /// An operator's value of any kind replaces the client's choice at either
+    /// level and is sent as written; none takes the field off the body.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn payload_extras_can_send_true_and_never_remove_the_setting() {
-        for level in ["provider", "model"] {
+    async fn payload_extras_send_the_setting_as_written_and_never_remove_it() {
+        for (lane, level) in [
+            (Lane::Chat, "provider"),
+            (Lane::Chat, "model"),
+            (Lane::Responses, "provider"),
+        ] {
             for literal in ["true", "false", "\"\"", "\"null\"", "0", "[]", "{}"] {
                 let extras = format!("{{ {KEY} = {literal} }}");
                 let provider = if level == "provider" {
@@ -622,7 +626,7 @@ mod one_call {
                 } else {
                     String::new()
                 };
-                let (config, _ledger) = config_of(Lane::Chat, &provider);
+                let (config, _ledger) = config_of(lane, &provider);
                 let mut config = Arc::try_unwrap(config).expect("one owner");
                 if level == "model" {
                     let model: ModelEntry = toml::from_str(&format!(
@@ -633,20 +637,17 @@ mod one_call {
                     config.models.insert(MODEL_NAME.to_string(), model);
                 }
                 let config = Arc::new(config);
-                let origin = origin(Lane::Chat, NOTHING, quoted_refusal()).await;
-                let daemon = boot(&config, Lane::Chat, &origin).await;
+                let origin = origin(lane, NOTHING, quoted_refusal()).await;
+                let daemon = boot(&config, lane, &origin).await;
                 for client in CLIENTS {
-                    let name = format!("{level} {literal}, {client:?}");
+                    let name = format!("{lane:?} {level} {literal}, {client:?}");
 
                     let (status, sent) =
                         turn(&daemon, &origin, client, &client.body(Some(false))).await;
 
                     assert_eq!((status, sent.len()), (200, 1), "{name}");
-                    let setting = sent[0].get(KEY);
-                    assert!(setting.is_some(), "{name}: still sent");
-                    if literal == "true" {
-                        assert_eq!(setting, Some(&json!(true)), "{name}");
-                    }
+                    let written: Value = serde_json::from_str(literal).expect("a JSON literal");
+                    assert_eq!(sent[0].get(KEY), Some(&written), "{name}");
                 }
                 daemon.shutdown().await;
             }

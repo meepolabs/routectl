@@ -30,7 +30,7 @@ fn sanitize_warning_for_log(warning: &str) -> String {
 /// seat-set change, which would repeat findings about a config that did not
 /// change.
 pub fn log_advisory_warnings(config: &Config) {
-    let categories: [(&str, Vec<String>); 4] = [
+    let categories: [(&str, Vec<String>); 5] = [
         (
             "codex identity warning",
             routectl_router::codex_identity_warnings(config),
@@ -50,6 +50,10 @@ pub fn log_advisory_warnings(config: &Config) {
         (
             "auth-reserved header warning",
             routectl_router::auth_reserved_header_warnings(config),
+        ),
+        (
+            "payload_extras warning",
+            routectl_router::payload_extras_warnings(config),
         ),
     ];
     for (category, warnings) in categories {

@@ -81,8 +81,9 @@ fn with_setting(req: &ChatRequest, one_call: &Value) -> ChatRequest {
     req
 }
 
-fn with_operator_value(mut req: ChatRequest, parallel: bool) -> ChatRequest {
-    let layer = json!({"parallel_tool_calls": parallel});
+fn with_operator_value(mut req: ChatRequest, parallel: impl Into<Value>) -> ChatRequest {
+    let parallel: Value = parallel.into();
+    let layer = json!({ "parallel_tool_calls": parallel });
     req.provider_extras = Some(layer.clone());
     req.routectl_internal.operator_payload_extras = Some(Arc::new(layer));
     req
@@ -1092,6 +1093,68 @@ fn an_operator_value_on_the_request_does_not_read_as_the_clients() {
             assert_eq!(body["parallel_tool_calls"], operator, "{from:?}, {name}");
             assert!(!super::chat_carries_client_choice(&req), "{from:?}, {name}");
         }
+    }
+}
+
+/// An operator's value of any other kind goes out as written on both formats,
+/// whatever the client asked for in either form, and reads as no choice of the
+/// client's. A `null` is a value like any other.
+///
+/// Mutation check: read the operator's value as a boolean in `operator_value`
+/// -> red.
+#[test]
+fn an_operators_non_boolean_value_goes_out_as_written_and_is_no_client_choice() {
+    let kinds = [
+        json!("no"),
+        json!(0),
+        json!(null),
+        json!([]),
+        json!({"a": 1}),
+    ];
+    for lane in [
+        Lane::Chat,
+        Lane::ChatMantle,
+        Lane::Responses,
+        Lane::ResponsesChatgptOauth,
+        Lane::ResponsesMantle,
+    ] {
+        for from in CLIENTS {
+            let plain = request(from, vec![function_tool("lookup")], None);
+            for client in [plain.clone(), with_setting(&plain, &json!(true))] {
+                for value in &kinds {
+                    // Act
+                    let req = with_operator_value(client.clone(), value.clone());
+                    let sent = send(lane, &req);
+
+                    // Assert
+                    let name = format!("{lane:?}, {from:?}, {value}");
+                    assert_eq!(sent.body.get("parallel_tool_calls"), Some(value), "{name}");
+                    assert_eq!(parallel_calls_allowed(&req), None, "{name}");
+                    assert!(!super::chat_carries_client_choice(&req), "{name}");
+                    assert_eq!(sent.edits, [], "{name}: the egress edits nothing");
+                }
+            }
+        }
+    }
+}
+
+/// Once the operator's value is taken back, the client's own is read again.
+#[test]
+fn an_undone_operator_value_leaves_the_clients_own() {
+    let plain = request(From::OpenaiIngress, vec![function_tool("lookup")], None);
+    for (operator, client, one_call) in [
+        (json!("no"), json!(false), true),
+        (json!({"a": 1}), json!(false), true),
+        (json!({"a": 1}), json!({"b": 2}), false),
+    ] {
+        // Arrange
+        let mut req = with_operator_value(plain.clone(), operator);
+        req.provider_extras = Some(json!({ "parallel_tool_calls": client }));
+
+        // Act / Assert
+        assert!(super::chat_carries_client_choice(&req), "{client}");
+        assert_eq!(super::chat_states_one_call(&req), one_call, "{client}");
+        assert_eq!(send(Lane::Chat, &req).body["parallel_tool_calls"], client);
     }
 }
 

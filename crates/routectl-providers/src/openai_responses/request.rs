@@ -475,15 +475,22 @@ fn declare_instructions(
 /// value makes to what the request carried (`None` when it sends the
 /// request's own value).
 struct ParallelToolCalls {
-    value: bool,
+    value: Value,
     edit: Option<(EditSite, EditKind)>,
 }
 
 /// Resolve `parallel_tool_calls` for the body and its declaration alike: the
-/// client's choice in whichever form it was written, else the `true` this
+/// operator's value as written, which the router declares, else the client's
+/// choice in whichever form it was written, else the `true` this
 /// egress always sent. The field goes out with or without tools, as the
 /// default does.
 fn resolve_parallel_tool_calls(req: &ChatRequest) -> ParallelToolCalls {
+    if let Some(operator) = parallel_tools::operator_value(req) {
+        return ParallelToolCalls {
+            value: operator.clone(),
+            edit: None,
+        };
+    }
     let choice = parallel_tools::parallel_calls_allowed(req);
     let site = if choice.is_some() {
         EditSite::ParallelToolCallsProjection
@@ -492,7 +499,7 @@ fn resolve_parallel_tool_calls(req: &ChatRequest) -> ParallelToolCalls {
     };
     let value = choice.unwrap_or(true);
     ParallelToolCalls {
-        value,
+        value: Value::Bool(value),
         edit: parallel_tools::written_edit(req, value).map(|kind| (site, kind)),
     }
 }
