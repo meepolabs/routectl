@@ -731,18 +731,25 @@ license.
   request-build or body-serialize failure at its call sites (every egress
   except Bedrock complete/stream, which map body serialization to
   `Error::Internal` directly) to `Error::Internal` (classifies `Unknown`: no retry, no fallback, no breaker
-  debit; the URL is dropped from the detail)
+  debit; the URL is dropped from the detail); `send_error` maps a request that
+  could not be sent to `Error::unreachable`, and public `unreachable_text` /
+  `loggable_url` render the one address rule for log lines (scheme, host, port,
+  path, entry, fixed reason; the configured base path masked; no user info or
+  query), used by every egress and by `routectl-cli`'s proxy
 - `src/effort.rs` -- shared effort helpers: `VALID_EFFORT_TOKENS`,
   `wire_effort` (the one `none` = omit decision for the translating
   egresses), the one effort/budget table (`budget_from_level`,
-  `level_from_budget`) and (cfg `anthropic-api`) public
-  `anthropic_effort_level`, a canonical level in Anthropic's effort range
+  `level_from_budget`), (cfg `anthropic-api`) public
+  `anthropic_effort_level`, a canonical level in Anthropic's effort range, and
+  public `egress_effort`: the effort an egress's body carries, answered before
+  the body exists by the code that writes it there
 - `src/later_turn_placement.rs` -- `LaterTurnPlacement` over a lane's
   `TurnShape`: places a later system turn in the adjacent user message
   (Bedrock Converse, gemini), else leaves it for the lane to lift
 - `src/managed_keys.rs` -- `is_managed_key`, `client_extras_for` /
   `ClientExtras` (keyed by `MatchingIngress`: `Http(provenance)`, or
   `LibraryOnly` for the gemini egress), `readable_extra`,
+  `forwardable_extra` (one entry of the same answer, borrowed),
   `ForeignDialectExtraTally`: which extras keys an egress merge may forward,
   by egress and ingress dialect; `carried_members` /
   `withhold_carried_members` (a translation egress declares and counts once
@@ -776,7 +783,8 @@ license.
   `declare_client_value_strip`: the client-identity withhold the Bedrock
   `metadata` seams and the Bedrock Mantle Responses `client_metadata`
   share
-- `src/parallel_tools.rs` -- `parallel_calls_allowed`: the client's choice
+- `src/parallel_tools.rs` -- `operator_value`: the `payload_extras` value still
+  standing, sent as written; `parallel_calls_allowed`: the client's choice
   about parallel tool calls, read from `parallel_tool_calls` or the Anthropic
   `tool_choice` member, for the Chat and Responses egresses; `carried_choice`
   reads the first form alone for the Anthropic body; `account_uncarried_choice`
@@ -812,7 +820,8 @@ license.
   `egress_carries_tool` answers, before a body exists, whether an egress's
   body carries a given tool, by that egress's own `carries_tool`, and
   `egress_withholds_choice` whether it leaves out the `tool_choice`, by its
-  own `withholds_choice`; `warn_freeform_loss` is the one content-free WARN
+  own `withholds_choice`; `egress_states_one_call` whether it asks for one tool
+  call per reply with a tool to call; `warn_freeform_loss` is the one content-free WARN
   for a lost freeform tool
 - `src/system_filter.rs` -- predicate + strip helpers for the Claude Code
   billing/attribution system block, shared by every egress
@@ -977,6 +986,8 @@ license.
 - `src/carried_tool_egress_tests.rs` -- cross-lane guard:
   `egress_carries_tool` agrees with the tools in the real body of every egress
   kind, and which tool types count as hosted web search
+- `src/effort_egress_tests.rs` -- cross-lane guard: `egress_effort` equals the
+  effort in the real body of every egress
 - `src/chat_function_tool_egress_tests.rs` -- cross-lane guard: a Chat
   client's function tool reaches every egress in that egress's own function
   shape, its unmodeled members reach only the openai-compat wire (declared
@@ -1019,7 +1030,7 @@ license.
   `count_tokens`, `on_auth_failure`, `probe`; `stream` captures unmodeled
   reply members by `captures_stream_unknowns`), the public
   `DEFAULT_MAX_OUTPUT_TOKENS`, `resolve_max_tokens`, `egress_fills_max_tokens`,
-  `egress_composes_anthropic_effort`, `emitted_thinking_type`,
+  `emitted_thinking_type`,
   `is_active_thinking_type` and `legacy_thinking_budget` re-exports from
   `extras.rs`, the `is_hosted_search_type` re-export from `tools.rs`, the
   `anthropic_effort_level` re-export from `effort.rs`, plus
@@ -1152,8 +1163,8 @@ license.
   `clamp_budget_to_legacy_window` (`build_thinking` is a `cfg(test)` wrapper);
   public `legacy_thinking_budget`
   (the `budget_tokens` the legacy shape composes, read by the router's
-  `thinking.type` repair); public `egress_composes_anthropic_effort(EgressKind)`
-  (the router stamps it into `routectl_internal.composes_anthropic_effort`);
+  `thinking.type` repair); `emitted_effort`, the Messages arm of
+  `effort::egress_effort`;
   owns the `max_tokens` fill rule: public
   `egress_fills_max_tokens(EgressKind)` (true for `AnthropicApi`,
   `AnthropicApiMantle`, `BedrockInvoke`; the router stamps it into
@@ -2516,7 +2527,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the production host, exact parsed-host match); `cloudcode_model_warnings`
   (a `gemini-cloud-code` model `upstream` with a deprecated alias);
   `auth_reserved_header_warnings` (an auth-reserved key in `[models.X]
-  header_extras`). Units in the `#[path]`-included `warnings_tests.rs`
+  header_extras`); `payload_extras_warnings` (a `parallel_tool_calls` in a
+  provider's or model's `payload_extras` that is not a boolean). Units in the `#[path]`-included `warnings_tests.rs`
 - `src/factory/beta_floor_warnings.rs` -- `beta_floor_override_warnings`,
   the `config check` advisory for an `unsupported` `beta:<flag>` override on
   an anthropic-api provider naming a flag the egress re-adds after the
@@ -2994,7 +3006,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `const fn` rows on `class_observe::DispatchSurface`
   (`unknown_provider_walks`, `health_error_walks`,
   `sleeps_between_attempts`, `records_success_on_commit`, `shapes_message`,
-  `holds_recovered_errors`,
+  `records_strip_refusals`,
   `gate_refusal_walks`, plus the `gate_blocked_message` text).
   `Router::finish_dispatch` is the single finish point every
   public entry point calls once after `run_walk` returns on any exit: it
@@ -3288,7 +3300,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `FieldRepair` edit because the egress already declares that field as its
   required default); `repair_action_is_lossy` is the one lossy predicate
   over those tokens.
-  `note_field_repair` and the canary's lossy repair both record
+  `note_field_repair` and every canary repair both record
   through `note_field_repair_at` (the one `DispatchMeta.field_repairs`
   recorder, bumping the attempted and per-lane lossy counters);
   `note_field_repair_succeeded` bumps succeeded / learned, and
@@ -3330,13 +3342,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `FieldRepairPlan::apply_member` removes a refused client member from every
   node carrier (or client top-level extras) at exactly the named index-free
   path, declares the Remove, and holds a `MemberStep` that commits
-  `field:<path>` only on a repaired success; `carries_unmodeled_members`
+  `field:<path>` only on a repaired success; `carries_unmodeled_members`;
+  `states_client_choice` / `member_drop_loses_choice` tell whether a drop loses
+  the client's request for one tool call at a time, for the repair and pre-flight
 - `src/router/field_repair_effort.rs` -- child module of `field_repair`: the
   `FieldSurface::Effort(level)` carrier reads (`emitted_effort`,
   `effort_present`) and the
-  carrier-preserving rewrite (`write_effort`), both reading the canonical
-  effort at the level the attempt's egress ships (`wire_level`, keyed on
-  `routectl_internal.composes_anthropic_effort`), plus `RowScope`, the per-lane
+  carrier-preserving rewrite (`write_effort`); the reads ask the providers'
+  `egress_effort` for the attempt's `routectl_internal.egress`, plus `RowScope`, the per-lane
   view `FieldRepairTable::for_lane` applies (ranked effort rows off
   openai-compat, the `parallel_tool_calls` row on its direct egress alone,
   ranked rows alone on openai-responses, each Bedrock Mantle
@@ -3366,7 +3379,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`RowScope::RankedOnly`), its router rows (codex `minimal` -> `low` on both
   auth lanes, the pre-content stream 400, the inert status-0 text) in
   `src/router/field_repair_chain_responses_tests.rs`, an `include!`d fragment
-  of `field_repair_chain_tests.rs`
+  of `field_repair_chain_tests.rs`; an operator effort the body leaves out in
+  `src/router/field_repair_operator_effort_tests.rs`
+- `src/router/field_repair_retest_tests.rs` -- how a refusal's re-test is
+  recorded and settled, by cadence and after a lapse, whole and streamed
+- `src/router/field_repair_one_call_member_tests.rs` -- a dropped one-call
+  choice counts as a loss on openai-responses and Bedrock Mantle
 - `src/router/field_answer.rs` -- what a learned `field:` refusal normally does
   to later requests, for the read-only surfaces: `FieldAnswer`,
   `LearnedFieldAnswers::at_start` (a ledger replay),
@@ -3626,7 +3644,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   refusal raised before dialing (`refusal_name`, `record_local`), gate
   refusals folded apart
   (`merge_refusal`; `merge_dialed_login` for a dialed login whose refresh was
-  refused). `returned_after` predicts the returned error for the
+  refused; `end_on_gate_refusal` for a token count a gate ends).
+  `note_incapable` keeps a count's wire 501 until a refusal follows it. `returned_after` predicts the returned error for the
   exhausted-chain WARN; the tier rules are in its `//!` doc. Also carries
   `HeldRateLimits`, the walk's 429s waiting for their log line: one INFO per
   target when a later one serves, else one WARN per attempt, on drop too.
@@ -3645,6 +3664,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `chain_error.rs`: a dialed error is returned over a refusal raised before
   dialing through each exit of the walk, held recovery errors included, and
   the WARN names the refusal
+- `src/router/chain_error_count_tests.rs` -- `#[path]` sidecar of
+  `chain_error.rs`: a token count returns the dialed error over a later refusal,
+  ends at the same target and dials no later one
 - `src/router/chain_error_login_tests.rs` -- `#[path]` sidecar of
   `chain_error.rs`: where a dialed login whose refresh token was refused
   ranks among pre-dial refusals, gate refusals and other dialed errors
@@ -7827,7 +7849,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   per-lifetime split as one pair from one usage object (the effective total --
   stated, else the split's sum -- is also what input subtracts); `mark_body_delivered` stamps the 200; also the auto-cache outcome
   signal (`is_cache_thrash` + `emit_cache_outcome`: `cache_auto_outcome` at
-  DEBUG when an auto-emitted terminal breakpoint is created with a reported
+  DEBUG when an auto-emitted front or terminal breakpoint is created with a reported
   read, a WARN beside it when `server::unread_cache_writes` says repeated
   unread writes are due one, silent when no read was reported).
   Also owns `StreamStage` +
@@ -9364,7 +9386,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   rather than re-parsing the X.509 DER `notAfter`
 - `src/proxy/forward.rs` -- classification-agnostic byte forwarder both split
   legs reuse: `forward`, `ForwardState` (per-leg clients + concurrency cap),
-  `ForwardRequest`, `ForwardBody`
+  `ForwardRequest`, `ForwardBody`; `is_from_upstream` tells an upstream's own
+  answer from an empty one built here. Address lines through the listener:
+  `unreachable_vendor_tests.rs`
 - `src/proxy/listener.rs` -- the CONNECT front-listener assembly point: binds
   a loopback TCP port, speaks the HTTP `CONNECT` tunneling protocol a client
   configures via `HTTPS_PROXY`, and dispatches each accepted connection to
@@ -9378,7 +9402,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   production constructor `pinned` reads the pin), `MitmCtx` the shared
   per-proxy context built once behind an `Arc` (fields private here, read
   through `pub(crate)` accessors): the pinned host, `forward_state`,
-  `metrics`, `warn_once`, `upstream_origin` (real Anthropic origin),
+  `metrics`, `warn_once`, `vendor_refusals`, `upstream_origin` (real Anthropic origin),
   `reinject_base` (routectl's own loopback listener), and the `seam_nonce`
   (the SAME `Arc<ingress::MitmSeamNonce>` on `AppState`, so the proxy
   stamper and the ingress checkers agree without re-generating it);
@@ -9396,9 +9420,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   closed dims (`Leg` / `ResultClass` / `PathClass`), open/closed streams, idle
   aborts, unknown forwarded paths, and TLS handshake failures/timeouts;
   `WarnOnce::warn_once(method, path)` dedups a per-path warning over a shared
-  `routectl_core::warn_dedup::CappedWarnSet`. By
-  construction no token / credential / body ever enters a counter dimension or
-  a log line -- the only inputs are the small closed enums plus method + path
+  `routectl_core::warn_dedup::CappedWarnSet`; `VendorRefusals` warns of requests
+  the vendor refused, at most once per 24 hours for each method, path class and
+  status, with a count (`vendor_refusal_count_tests.rs`, and through the listener
+  `vendor_refusal_tests.rs`); `method_name` is the closed set of names a line may
+  show. By construction no token / credential / body ever enters a counter
+  dimension or a log line -- the only inputs are the small closed enums plus
+  method, path and an address already reduced for the log
 - `src/proxy/mitm.rs` -- per-connection TLS termination + HTTP/1.1 serving.
   `handle_mitm_connection(tcp, acceptor, ctx, permit)` is the per-connection
   entry the listener spawns once per accepted tunnel: it assumes `tcp` is the
@@ -9784,7 +9812,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   dir under the testkit temp reaper's per-process dir, for fixtures whose
   writer thread may open the DB after the test's own scope has ended
 - `src/commands/test.rs` -- `routectl test <target>` one-shot completion
-  against an alias or model nickname
+  against an alias or model nickname, expanded as dispatch does; a note on stderr
+  names the chain's models that could not be built (`report_unbuilt_chain_models`)
 - `src/commands/prompt_size.rs` -- `routectl prompt-size --alias <X> --request
   <fixture.json>` offline report of a request fixture's per-tier (SYSTEM /
   TOOLS / MESSAGES / TOTAL) byte + approx-token footprint and the projected
@@ -9887,7 +9916,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   a committed write and on the `Nothing` path. No model names the entry or its
   pool -> the `[models.X]` shape (pointing at the POOL when pooled, with the
   upstream id left a placeholder -- never guessed); models exist but no alias
-  chain reaches them -> the `[aliases]` gap. Availability only, never routing
+  chain reaches them -> the `[aliases]` gap, or a rename when every model has an
+  alias key's name. Availability only, never routing
   advice
 - `src/commands/logout.rs` -- `routectl logout <provider> [--label <name>]` --
   removes one seat (`--label` removes only the named seat; no label removes
@@ -11030,7 +11060,10 @@ Dev-dependency crate: shared test doubles and harnesses every other crate's
   thread-local subscriber for the captured closure's own thread only), and
   `block_on_with_capture`, which drives a future on its own `current_thread`
   runtime with the capture installed on every runtime thread too, so
-  `spawn_blocking` events are captured (call from a plain `#[test]`); plus the
+  `spawn_blocking` events are captured (call from a plain `#[test]`). One silent
+  dispatch lives for the whole process so that no capture misses a shared line's
+  first use (`capture_tests.rs`). Also `ClosingServer`, a loopback server that
+  answers and hangs up; plus the
   `ScopedEnv` / `secret_file_ref` re-exports. Carries `#![warn(missing_docs)]`
 - `src/scoped_env.rs` -- `ScopedEnv`, a restore-on-drop guard over one
   environment variable; std-only, and its `#[serial_test::serial]` requirement

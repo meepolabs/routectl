@@ -12,6 +12,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Added
 
+- **The log shows two failures that left no line.** A `/v1/models` request with a forwarded credential that the upstream
+  refuses is answered with the local list, and a warning now gives the upstream's status. A request that the front
+  proxy passes on and the vendor refuses is logged at the first refusal, then at most once a day while it goes on,
+  with the address, the path and the number refused.
+- **A warning for `parallel_tool_calls` in `payload_extras` that is not `true` or `false`.** It names the entry and the
+  kind of value, at start, on a reload and in `routectl config check`. The value is sent as written, and a client's
+  request for one tool call at a time no longer replaces it.
 - **The usage database records which kinds of content a request lost, not only how many.** A row whose
   `translation_drops` is above 0 now names them in its `extra` JSON under `translation_kinds.dropped`, as
   routectl's own fixed names and never as content. Older rows are unchanged. `docs/LOGGING.md` has the shape
@@ -41,6 +48,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **`routectl test` follows aliases as a request does.** When a model of the chain cannot be set up and another one
+  answers, a note names the broken one and the command succeeds. It fails when no model of the chain can be set up,
+  also for nested, glob and `default` targets. The hint after `routectl login` no longer suggests an alias that
+  cannot reach the account.
+- **The log names a provider that cannot be reached by its address and the reason.** For example `could not reach
+  https://api.anthropic.com/v1/messages (provider: anthropic): connection refused`. A path written in `base_url` shows
+  as `[redacted]`, and what follows a `?` is left out. Token counts now say it too. Lines about a proxied tunnel show
+  the target's host name alone. Replies are unchanged. For Rust users, `routectl_core::Error` gains `unreachable` and
+  `unreachable_detail`.
 - **The wire-watch report keeps two results apart, and its files have new schemas.** COMPLETE or INCOMPLETE says
   whether the run itself worked. A wire check that did not finish is a `FINDING` that names its cause, and where a
   check ran so is a request that failed at the client, its reply cut off included, or a session with no answered
@@ -103,10 +119,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   and model it happens on, also when a Chat client's own `false` is dropped, which was reported as no loss before.
   This covers `openai-chat` providers and the refusal wordings listed in `docs/PROVIDER-QUIRKS.md` under "One tool
   call at a time". A model server on this machine gets the retry, but its refusal is not remembered. Chain order does
-  not change. To notice a
-  provider that starts accepting the setting, routectl sends it again on the first non-streaming request after a
-  restart that carries the setting, on about one in 100 after that, and once the memory has expired; if it is still
-  refused, that request costs one extra upstream call. New counter: `rc_field_preflight_lossy_drops_total`.
+  not change. To notice a provider that starts accepting the setting, routectl sends it again on the first
+  non-streaming completion after a restart that asks for one tool call at a time and offers tools, and on about one in
+  100 after that; streams and token counts never run this test. Once the memory has expired, requests carry the
+  setting again, and an accepted request for one tool call at a time ends the memory. If the setting is still refused,
+  that request costs one extra upstream call. New counter: `rc_field_preflight_lossy_drops_total`.
 - **A Chat client's freeform tool reaches a Chat upstream.** A request to `/v1/chat/completions` that declared
   `{"type": "custom", "custom": {"name": ...}}` used to be refused with a 400 (``missing field `name` ``). An
   `openai-compat` provider now receives the tool as the client wrote it, in its place among the other tools
@@ -403,6 +420,19 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A token count returns the error of the provider it called.** When routectl refused a later attempt, because of a
+  breaker, a rate limit or an unusable login, a count returned that refusal and the real error was lost. It now
+  returns the provider's error, as message requests do, so a 503 with `Retry-After` can become that error without
+  one. The same providers are called as before.
+- **A refused setting that is tested again is no longer logged as not repaired.** When the request was then served
+  without the setting, the log warned that it was not repaired. It now logs the repair. A refusal that expires
+  during such a test is no longer forgotten by mistake.
+- **An effort level a model refused is repaired beside an effort in `payload_extras`.** On `openai-responses` and
+  `bedrock-converse` such an operator value is not sent, but it hid the client's refused level, which went out again.
+- **Losing "one tool call at a time" is reported on `openai-responses` and Bedrock Mantle too.** The log and the lossy
+  counters now show it there, as on OpenAI-compatible providers.
+- **The warning about prompt-cache writes that nothing reads covers routectl's front marker.** With
+  `supports_top_level_cache_control = false` only that marker is sent, and its unread writes were not counted.
 - **A tool call cut off before `[DONE]` is no longer a normal finish.** When an OpenAI-compatible provider sent
   `[DONE]` in the middle of a tool call, with no finish reason, a client could take the partial arguments as
   complete. The stream now ends with an error, as it already did without `[DONE]`. The same applies when several
