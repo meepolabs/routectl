@@ -279,6 +279,9 @@ pub struct ResponsesStreamState {
     converted: crate::hosted_search::ConvertedReply,
     /// Set once this stream counted citations it did not send.
     citations_counted: bool,
+    /// Where the text sent so far stands, for a Chat client that gets the
+    /// sources of it.
+    pub(super) sources: Option<crate::hosted_search::ChatSources>,
 }
 
 impl ResponsesStreamState {
@@ -612,6 +615,9 @@ impl ResponsesStreamState {
                 return Vec::new();
             }
         };
+        if let Some(sources) = &mut self.sources {
+            sources.push_text(output_index, content_index, delta);
+        }
         self.last_text_part = Some((output_index, content_index));
         self.last_refusal_item = None;
         let mut chunk = self.text_chunk(delta.to_string());
@@ -858,6 +864,9 @@ impl ResponsesStreamState {
         let Some(idx) = event.output_index else {
             return chunks;
         };
+        if let Some(item) = event.item.as_ref() {
+            chunks.extend(self.sources_chunk(idx, item));
+        }
         if matches!(self.blocks.get(&idx), Some(BlockState::Passthrough { .. })) {
             chunks.extend(self.settle_passthrough(provider_id, idx, event.item.as_ref()));
             return chunks;
@@ -1023,8 +1032,10 @@ impl ResponsesStreamState {
             }
         };
         self.report_late_body(provider_id, &event.kind, &resp_value);
-        for item in resp_value["output"].as_array().into_iter().flatten() {
+        let mut sources = Vec::new();
+        for (idx, item) in (0..).zip(resp_value["output"].as_array().into_iter().flatten()) {
             self.count_citations(item);
+            sources.extend(self.sources_chunk(idx, item));
         }
         let unsettled_items = self.flush_unsettled_passthrough(provider_id, &resp_value);
         let mut resp = ResponsesResponse::deserialize(&resp_value).unwrap_or_default_resp();
@@ -1089,7 +1100,8 @@ impl ResponsesStreamState {
             self.model = resp.model;
         }
 
-        let mut chunks = self.settle_body_refusals(&resp_value);
+        let mut chunks = sources;
+        chunks.extend(self.settle_body_refusals(&resp_value));
         chunks.extend(self.flush_unsettled_calls(provider_id, &resp_value));
         chunks.extend(unsettled_items);
         chunks.push(ChatChunk {
@@ -1195,6 +1207,9 @@ impl ResponsesStreamState {
         if let Some(chunk) = self.converted_search_chunk(provider_id, idx, &item, is_final) {
             return vec![chunk];
         }
+        if self.sources.is_some() && item_type_of(&item) == super::SEARCH_ITEM {
+            return Vec::new();
+        }
         if !super::client_carries_unmodeled_items(self.provenance) {
             self.drop_unrepresentable_item(provider_id, idx, item_type_of(&item));
             return Vec::new();
@@ -1241,6 +1256,28 @@ impl ResponsesStreamState {
             self.drop_unrepresentable_item(provider_id, idx, super::CUT_SEARCH);
         }
         Some(self.opaque_chunk(events))
+    }
+
+    /// The chunk that names the sources of the finished `item`, for a Chat
+    /// client that gets them; `None` when it names none, or did so before.
+    fn sources_chunk(&mut self, idx: u32, item: &Value) -> Option<ChatChunk> {
+        let reply = self.sources.as_mut()?;
+        let sources = reply.take(idx, item);
+        if reply.is_lost() && !std::mem::replace(&mut self.citations_counted, true) {
+            super::count_sources_left_out(self.observation.as_ref());
+        }
+        if sources.is_empty() {
+            return None;
+        }
+        let name = super::ANNOTATIONS.to_owned();
+        let mut chunk = self.opaque_chunk(vec![OpaqueSseEvent::KnownEventExtras {
+            event_type: "response.output_item.done".to_owned(),
+            upstream_index: Some(idx),
+            members: serde_json::Map::from_iter([(name, Value::Array(sources))]),
+        }]);
+        let meta = UpstreamMeta::default().with_wire_dialect(IngressDialect::Responses);
+        chunk.upstream_meta = Some(meta.with_converted_search());
+        Some(chunk)
     }
 
     /// Count, once per stream, that `item` cites a page for a client whose

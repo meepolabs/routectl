@@ -44,12 +44,15 @@ pub(super) struct Served {
 }
 
 impl Served {
+    /// The warnings of the request, less the one that says what a target was
+    /// seen to do for the first time, whoever asked.
     pub(super) fn warnings(&self) -> Vec<&str> {
+        const LEARNED: &str = "response-evidence capability observation acted";
         let warned = self
             .events
             .iter()
-            .filter(|e| e.level <= tracing::Level::WARN);
-        warned.filter_map(|e| e.field("message")).collect()
+            .filter(|e| e.level <= tracing::Level::WARN && e.message != LEARNED);
+        warned.map(|e| e.message.as_str()).collect()
     }
 }
 

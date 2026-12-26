@@ -37,8 +37,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **`web_search_options` of a Chat client works on OpenAI Responses and Claude models.** The option is sent to an
   `openai-responses` or `anthropic-messages` target as that provider's own web search. Until now only an `openai-chat`
   target got it, as it still does, unchanged; everywhere else it was dropped. The model decides whether to search,
-  while OpenAI's Chat search models always do. A target that cannot search answers without it, and the option never
-  moves a request. Tested offline only: no provider has been asked yet. See "A Chat client's `web_search_options`" in
+  while OpenAI's Chat search models always do. The sources come back as `annotations`, whole and streamed. A target that
+  cannot search answers without it, and the option never moves a request. Tested offline only: no provider has been asked yet. See "A Chat client's `web_search_options`" in
   `docs/CONFIGURATION.md`.
 - **Searches on OpenAI targets appear in the usage counts, Codex's included.** Each finished search of an
   `openai-responses` reply counts under `server_tool_use`, in the usage database and the dashboard, for every client. A

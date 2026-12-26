@@ -18,17 +18,17 @@ use std::any::Any;
 use std::collections::BTreeMap;
 
 use axum::http::HeaderMap;
-use routectl_core::tool_def::{CHAT_SEARCH_OPTION, chat_search_tool, is_hosted_search_tool};
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, ContentPart, Error, KnownContentPart, Message,
-    MessageContent, OpenAiChatEnvelope, RefusalReason, Result, ToolDef, is_canonical_request_key,
+    MessageContent, OpenAiChatEnvelope, RefusalReason, Result, is_canonical_request_key,
     renders_unknowns,
 };
 use serde_json::{Map, Value};
 
 use super::join_text_kept_apart;
 use super::normalize_client_betas;
+use super::openai_search::{HeldSources, holds_nothing, offer_search, take_searches};
 use super::openai_tool_identity::ToolCallIdentity;
 use super::{
     ErrorEnvelopeShape, IngressAdapter, IngressStreamState, RenderContext, ResponseEdits, SseEvent,
@@ -65,6 +65,8 @@ pub struct OpenAiStreamState {
     /// The tool-call identity each `(choice, index)` slot already sent, so
     /// later deltas omit it.
     tool_identity: ToolCallIdentity,
+    /// The sources of the text sent so far, until the finish.
+    sources: HeldSources,
 }
 
 impl IngressStreamState for OpenAiStreamState {
@@ -289,66 +291,35 @@ impl IngressAdapter for OpenAiIngress {
 
     fn render_chunk_declared(
         &self,
-        chunk: ChatChunk,
+        mut chunk: ChatChunk,
         state: &mut dyn IngressStreamState,
         edits: &mut ResponseEdits,
     ) -> Result<Vec<SseEvent>> {
-        // No tool_use part dedup on the streaming path: the canonical
-        // `ChunkDelta` has no `MessageContent::Parts` slot (`content` is
-        // `Option<String>`, tool calls ride `tool_calls`), so a streamed
-        // chunk can never carry a `tool_use` content block. Repeated
-        // tool-call identity is a separate matter, handled below: lanes may
-        // name a call's id, type and name on every delta, and an OpenAI SDK
-        // appends each copy, so each is sent once per slot.
-        //
-        // Strip `matched_stop_sequence` before serializing: it is an
-        // Anthropic-internal field (see `Choice.matched_stop_sequence`
-        // docs) and OpenAI Chat-Completions clients do not expect it on
-        // streaming chunks.
-        let chunk = strip_matched_stop_sequence_from_chunk(chunk);
-        // Normalize any non-spec upstream stop value to a valid OpenAI
-        // finish_reason (see `map_openai_finish_reason`). OpenAI-out
-        // only -- the Anthropic ingress keeps the raw stop_reason.
-        let mut chunk = normalize_finish_reason_in_chunk(chunk, edits);
         let state = openai_state_mut(state);
-        state.tool_identity.emit_once(&mut chunk)?;
-        if let Some(fp) = chunk
-            .upstream_meta
-            .as_ref()
-            .and_then(|meta| meta.system_fingerprint().map(str::to_string))
+        let mut events = Vec::new();
+        state.sources.take_from(&mut chunk);
+        if chunk.choices.iter().any(|c| c.finish_reason.is_some())
+            && let Some((own, sources)) = state.sources.release()
         {
-            state.system_fingerprint = Some(fp);
+            events.push(render_one_chunk(own, Some(sources), state, edits)?);
         }
-        let mut value = serde_json::to_value(&chunk)
-            .map_err(|e| Error::Internal(format!("openai ingress: serialize chunk: {e}")))?;
-        let carries_unknowns = renders_unknowns(IngressDialect::Chat, chunk.upstream_meta.as_ref());
-        if carries_unknowns && let Some(usage) = chunk.usage.as_ref() {
-            merge_carried_usage_members(&mut value, &usage.extras);
+        if !holds_nothing(&chunk) {
+            events.push(render_one_chunk(chunk, None, state, edits)?);
         }
-        rebuild_usage_details(&mut value, edits);
-        // Stamp the OpenAI streaming envelope a strict SDK requires on
-        // `ChatCompletionChunk`: `object:"chat.completion.chunk"`, a
-        // stream-stable `id`, a `created` stamp (the canonical chunk
-        // carries none), and the upstream `system_fingerprint` (null when
-        // none was sent). The id and created are held on the stream state so
-        // every chunk shares one value. OpenAI-dialect only -- the Anthropic
-        // ingress renders chunks through its own module.
-        apply_openai_chunk_envelope(&mut value, state, edits);
-        if carries_unknowns
-            && let Some(envelope) = chunk
-                .upstream_meta
-                .as_ref()
-                .and_then(|meta| meta.openai_chat.as_ref())
-        {
-            merge_chunk_carriers(&mut value, envelope);
-        }
-        let data = serde_json::to_string(&value)
-            .map_err(|e| Error::Internal(format!("openai ingress: serialize chunk: {e}")))?;
-        Ok(vec![SseEvent::unnamed(data)])
+        Ok(events)
     }
 
-    fn render_eos(&self, _state: &mut dyn IngressStreamState) -> Vec<SseEvent> {
-        vec![SseEvent::unnamed(DONE_SENTINEL)]
+    fn render_eos(&self, state: &mut dyn IngressStreamState) -> Vec<SseEvent> {
+        let state = openai_state_mut(state);
+        // A reply can end without naming a finish.
+        let held = state.sources.release().and_then(|(own, sources)| {
+            render_one_chunk(own, Some(sources), state, &mut ResponseEdits::default())
+                .inspect_err(|e| tracing::warn!(error = %e, "openai ingress: sources not sent"))
+                .ok()
+        });
+        held.into_iter()
+            .chain([SseEvent::unnamed(DONE_SENTINEL)])
+            .collect()
     }
 
     fn render_error_eos(
@@ -389,11 +360,80 @@ impl IngressAdapter for OpenAiIngress {
     }
 }
 
+/// One streamed chunk as its event, with `sources` on the delta of its choice.
+fn render_one_chunk(
+    chunk: ChatChunk,
+    sources: Option<Vec<Value>>,
+    state: &mut OpenAiStreamState,
+    edits: &mut ResponseEdits,
+) -> Result<SseEvent> {
+    // No tool_use part dedup on the streaming path: the canonical
+    // `ChunkDelta` has no `MessageContent::Parts` slot (`content` is
+    // `Option<String>`, tool calls ride `tool_calls`), so a streamed
+    // chunk can never carry a `tool_use` content block. Repeated
+    // tool-call identity is a separate matter, handled below: lanes may
+    // name a call's id, type and name on every delta, and an OpenAI SDK
+    // appends each copy, so each is sent once per slot.
+    //
+    // Strip `matched_stop_sequence` before serializing: it is an
+    // Anthropic-internal field (see `Choice.matched_stop_sequence`
+    // docs) and OpenAI Chat-Completions clients do not expect it on
+    // streaming chunks.
+    let chunk = strip_matched_stop_sequence_from_chunk(chunk);
+    // Normalize any non-spec upstream stop value to a valid OpenAI
+    // finish_reason (see `map_openai_finish_reason`). OpenAI-out
+    // only -- the Anthropic ingress keeps the raw stop_reason.
+    let mut chunk = normalize_finish_reason_in_chunk(chunk, edits);
+    state.tool_identity.emit_once(&mut chunk)?;
+    if let Some(fp) = chunk
+        .upstream_meta
+        .as_ref()
+        .and_then(|meta| meta.system_fingerprint().map(str::to_string))
+    {
+        state.system_fingerprint = Some(fp);
+    }
+    let mut value = serde_json::to_value(&chunk)
+        .map_err(|e| Error::Internal(format!("openai ingress: serialize chunk: {e}")))?;
+    let carries_unknowns = renders_unknowns(IngressDialect::Chat, chunk.upstream_meta.as_ref());
+    if carries_unknowns && let Some(usage) = chunk.usage.as_ref() {
+        merge_carried_usage_members(&mut value, &usage.extras);
+    }
+    rebuild_usage_details(&mut value, edits);
+    // Stamp the OpenAI streaming envelope a strict SDK requires on
+    // `ChatCompletionChunk`: `object:"chat.completion.chunk"`, a
+    // stream-stable `id`, a `created` stamp (the canonical chunk
+    // carries none), and the upstream `system_fingerprint` (null when
+    // none was sent). The id and created are held on the stream state so
+    // every chunk shares one value. OpenAI-dialect only -- the Anthropic
+    // ingress renders chunks through its own module.
+    apply_openai_chunk_envelope(&mut value, state, edits);
+    if carries_unknowns
+        && let Some(envelope) = chunk
+            .upstream_meta
+            .as_ref()
+            .and_then(|meta| meta.openai_chat.as_ref())
+    {
+        merge_chunk_carriers(&mut value, envelope);
+    }
+    if let Some(sources) = sources
+        && let Some(Value::Object(delta)) = value.pointer_mut("/choices/0/delta")
+    {
+        delta.insert("annotations".into(), Value::Array(sources));
+    }
+    let data = serde_json::to_string(&value)
+        .map_err(|e| Error::Internal(format!("openai ingress: serialize chunk: {e}")))?;
+    Ok(SseEvent::unnamed(data))
+}
+
 /// Build the OpenAI Chat-Completions wire `Value` for a canonical
 /// `ChatResponse`. Kept separate from the trait `render_response` so the
 /// dialect-specific render logic stays directly testable while the trait
 /// method finishes with the single shared serialize.
-fn render_openai_response_value(resp: ChatResponse, edits: &mut ResponseEdits) -> Result<Value> {
+fn render_openai_response_value(
+    mut resp: ChatResponse,
+    edits: &mut ResponseEdits,
+) -> Result<Value> {
+    let sources = take_searches(&mut resp);
     // OpenAI-side mirror of the Anthropic ingress's tool_use dedup
     // (see `strip_tool_use_parts_when_tool_calls_present`). Strip
     // duplicate `tool_use` content blocks before the bare serde so
@@ -425,6 +465,11 @@ fn render_openai_response_value(resp: ChatResponse, edits: &mut ResponseEdits) -
         .map_err(|e| Error::Internal(format!("openai ingress: serialize response: {e}")))?;
     if carries_unknowns {
         merge_choice_carriers(&mut value, &resp);
+    }
+    if let Some(sources) = sources
+        && let Some(Value::Object(message)) = value.pointer_mut("/choices/0/message")
+    {
+        message.insert("annotations".into(), sources);
     }
     echo_upstream_system_fingerprint(&mut value, upstream_fingerprint);
     // Surface Anthropic/Bedrock cache-read counts under the standard
@@ -795,29 +840,6 @@ fn merge_into_provider_extras(req: &mut ChatRequest, swept: Map<String, Value>) 
         combined.insert(k, v);
     }
     req.provider_extras = Some(Value::Object(combined));
-}
-
-/// Offer the hosted web search `web_search_options` asks for. The option stays
-/// in `provider_extras` for a target that takes it as written.
-///
-/// Only where the client leaves the choice of a tool to the model: a choice
-/// that demands a call, or lists the tools that may be called, means the
-/// client's own tools, and a call the target runs itself would not meet it. A
-/// client that declares a hosted search itself is offered that one.
-fn offer_search(req: &mut ChatRequest) {
-    let is_auto = |choice: &Value| choice.is_null() || choice == "auto" || choice["type"] == "auto";
-    let declares_one = |td: &ToolDef| matches!(td, ToolDef::Other(v) if is_hosted_search_tool(v));
-    let extras = req.provider_extras.as_ref();
-    let option = extras.and_then(|extras| extras.get(CHAT_SEARCH_OPTION)?.as_object());
-    let Some(option) = option else {
-        return;
-    };
-    if !req.tool_choice.as_ref().is_none_or(is_auto) || req.tools.iter().flatten().any(declares_one)
-    {
-        return;
-    }
-    let search = chat_search_tool(option);
-    req.tools.get_or_insert_default().push(search);
 }
 
 /// Coalesce `reasoning_content` into `reasoning` on each message

@@ -590,6 +590,12 @@ fn upstream(items: &[Value]) -> ResponseTemplate {
             json!({"type": "response.output_item.added", "output_index": index,
                            "item": opening}),
         );
+        for (at, part) in (0_usize..).zip(item["content"].as_array().into_iter().flatten()) {
+            frames.push(
+                json!({"type": "response.output_text.delta", "output_index": index,
+                       "content_index": at, "delta": part["text"]}),
+            );
+        }
         frames.push(
             json!({"type": "response.output_item.done", "output_index": index,
                            "item": item}),
@@ -674,6 +680,47 @@ async fn citations_count_once_per_reply_for_a_messages_client_alone() {
                 slot.snapshot().translation_drops,
                 expected,
                 "{name}, streamed={streamed}: the request's own count"
+            );
+        }
+    }
+}
+
+/// A citation of another kind, and one of no text the client has, are one loss
+/// a reply for a Chat client that was offered a search. A page cited on the
+/// text is none, and without the search the reply counts nothing.
+#[tokio::test]
+async fn a_citation_a_chat_client_cannot_be_sent_counts_once() {
+    const URL: &str = "https://example.com/a";
+    let cited = cited_message("msg_1", &[URL]);
+    let mut others = cited.clone();
+    others["content"][0]["annotations"] = json!([
+        {"type": "file_citation", "file_id": "f", "index": 0},
+        {"type": "url_citation", "url": URL, "title": "t", "start_index": 900, "end_index": 901}]);
+    let offered = vec![routectl_core::tool_def::chat_search_tool(&Map::new())];
+    let rows = [
+        ("a page", &cited, offered.clone(), 0),
+        ("two others", &others, offered, 1),
+        (
+            "two others, no search offered",
+            &others,
+            vec![function("look")],
+            0,
+        ),
+    ];
+    for (name, item, tools, expected) in rows {
+        for streamed in [false, true] {
+            let (mut req, slot) = observed(RequestProvenance::OpenaiIngress);
+            req.tools = Some(tools.clone());
+            let before = drops(LANE, "citation_unrepresentable");
+
+            served(std::slice::from_ref(item), req, streamed).await;
+
+            let counted = drops(LANE, "citation_unrepresentable") - before;
+            assert_eq!(counted, expected, "{name}, streamed={streamed}");
+            assert_eq!(
+                slot.snapshot().translation_drops,
+                expected,
+                "{name}, streamed={streamed}"
             );
         }
     }

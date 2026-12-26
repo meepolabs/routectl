@@ -32,6 +32,7 @@ pub mod anthropic;
 pub(crate) mod conversation_key;
 pub mod openai;
 pub mod openai_responses;
+mod openai_search;
 mod openai_tool_identity;
 mod response_edits;
 pub mod session_key;

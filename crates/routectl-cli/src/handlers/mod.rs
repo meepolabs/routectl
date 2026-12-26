@@ -28,6 +28,9 @@ mod chat_bytes_tests;
 #[path = "chat_search_e2e_tests.rs"]
 mod chat_search_e2e_tests;
 #[cfg(test)]
+#[path = "chat_search_reply_e2e_tests.rs"]
+mod chat_search_reply_e2e_tests;
+#[cfg(test)]
 #[path = "codex_search_e2e_tests.rs"]
 mod codex_search_e2e_tests;
 #[cfg(test)]

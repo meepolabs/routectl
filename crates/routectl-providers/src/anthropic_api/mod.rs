@@ -96,6 +96,7 @@ pub(crate) const LANE: &str = PROVIDER_KIND;
 pub(crate) use crate::skipped_format::ANTHROPIC_FORMAT;
 pub(crate) use tools::{PARALLEL_TOOL_CALLS_KEY, forcing_type};
 
+use crate::hosted_search::ClaudeSearches;
 use crate::stream_completion::StreamCompletion;
 use sse::SseState;
 
@@ -110,15 +111,52 @@ fn declare_tool_name_restore(tap: Option<&routectl_core::wire_check::WireTap>) {
     );
 }
 
-/// Whether the web searches and citations in the reply to `req` take OpenAI's
-/// form: for a Responses client, off the Mantle lane.
-fn converts_search_reply(req: &ChatRequest, is_mantle: bool) -> bool {
-    req.routectl_internal.provenance == routectl_core::RequestProvenance::ResponsesIngress
-        && !is_mantle
+/// What puts the web searches and citations of the reply to `req` in the
+/// client's form: a Responses client's, or a Chat client's that was offered a
+/// search. `None` for any other client, and on the Mantle lane.
+fn searches_for(req: &ChatRequest, is_mantle: bool) -> Option<ClaudeSearches> {
+    use routectl_core::RequestProvenance::ResponsesIngress;
+    if is_mantle {
+        None
+    } else if req.routectl_internal.provenance == ResponsesIngress {
+        Some(ClaudeSearches::default())
+    } else {
+        routectl_core::tool_def::offered_chat_search(req).map(|_| ClaudeSearches::for_chat())
+    }
 }
 
-/// Count, once per reply that searched, the blocks a Responses client has no
-/// item for and is not sent: another server tool's, a search result with no
+/// The member that names the sources of a text, in OpenAI's formats.
+const ANNOTATIONS: &str = "annotations";
+
+/// Put the searches and citations of `resp` in the client's form. `thinking` is
+/// where the thinking of the reply stood, for a client that gets it in place.
+fn convert_searches(
+    resp: &mut routectl_core::ChatResponse,
+    searches: &mut ClaudeSearches,
+    thinking: Vec<(usize, routectl_core::ContentPart)>,
+) {
+    let Some(choice) = resp.choices.first_mut() else {
+        return;
+    };
+    let routectl_core::MessageContent::Parts(parts) = &mut choice.message.content else {
+        return;
+    };
+    if !searches.convert_parts(parts, thinking) {
+        return;
+    }
+    if searches.is_for_chat() {
+        let sources = crate::hosted_search::take_citations(parts);
+        if !sources.is_empty() {
+            let extras = &mut choice.message.extras;
+            extras.insert(ANNOTATIONS.to_owned(), Value::Array(sources));
+        }
+    }
+    let meta = resp.upstream_meta.take().unwrap_or_default();
+    resp.upstream_meta = Some(meta.with_converted_search());
+}
+
+/// Count, once per reply that searched, the blocks a Responses or Chat client
+/// has no form for and is not sent: another server tool's, a search result with no
 /// search, or what of a search passed the size limit. Logs types alone.
 /// TRANSLATION-DROP: lane=anthropic class=output_item_unrepresentable test=what_a_responses_client_loses_of_a_reply_that_searched_counts_once
 fn count_unsent_blocks(
@@ -138,7 +176,7 @@ fn count_unsent_blocks(
     crate::translation_drop_metrics::record_translation_drop(LANE, "output_item_unrepresentable");
 }
 
-/// Count, once per reply, the citations a Responses client is not sent: one
+/// Count, once per reply, the citations a Responses or Chat client is not sent: one
 /// of a kind OpenAI has none for, one of no text, or one past the size limit.
 /// TRANSLATION-DROP: lane=anthropic class=citation_unrepresentable test=a_citation_a_responses_client_cannot_be_sent_counts_once
 fn count_lost_citations(
@@ -420,8 +458,13 @@ impl Provider for AnthropicApiProvider {
         } else {
             None
         };
-        let thinking = converts_search_reply(&req, self.is_mantle())
-            .then(|| crate::hosted_search::thinking_places(&raw_body));
+        let searches = searches_for(&req, self.is_mantle());
+        let thinking = match &searches {
+            Some(searches) if !searches.is_for_chat() => {
+                crate::hosted_search::thinking_places(&raw_body)
+            }
+            _ => Vec::new(),
+        };
         let mut chat_resp = self.normalize_response(raw_body)?;
         // Restore the client's original tool names on the response. The
         // forward pass normalized non-`mcp__` names to the `mcp__` prefix
@@ -433,15 +476,8 @@ impl Provider for AnthropicApiProvider {
         {
             declare_tool_name_restore(crate::wire_declare::tap(&req));
         }
-        if let Some(thinking) = thinking {
-            let mut searches = crate::hosted_search::ClaudeSearches::default();
-            if let Some(choice) = chat_resp.choices.first_mut()
-                && let routectl_core::MessageContent::Parts(parts) = &mut choice.message.content
-                && searches.convert_parts(parts, thinking)
-            {
-                let meta = chat_resp.upstream_meta.take().unwrap_or_default();
-                chat_resp.upstream_meta = Some(meta.with_converted_search());
-            }
+        if let Some(mut searches) = searches {
+            convert_searches(&mut chat_resp, &mut searches, thinking);
             if is_client_traffic(&req) {
                 let slot = req.routectl_internal.observation.as_ref();
                 count_unsent_blocks(&self.cfg.id, &searches.take_unsent(), slot);
@@ -658,11 +694,7 @@ impl Provider for AnthropicApiProvider {
         } else {
             base_state
         };
-        let base_state = if converts_search_reply(&req, self.is_mantle()) {
-            base_state.with_converted_searches()
-        } else {
-            base_state
-        };
+        let base_state = base_state.with_searches(searches_for(&req, self.is_mantle()));
         let counts_losses = is_client_traffic(&req);
         let response_tap = crate::wire_declare::response_tap(&req);
         let observation = req.routectl_internal.observation.clone();

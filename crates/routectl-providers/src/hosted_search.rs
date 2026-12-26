@@ -15,13 +15,14 @@ use serde_json::{Map, Value, json};
 
 #[cfg(feature = "openai-responses")]
 pub use responses::{
-    ConvertedReply, ConvertedSearch, convert_chat_option, convert_request, counts_as_search,
-    has_url_citation,
+    ChatSources, ConvertedReply, ConvertedSearch, convert_chat_option, convert_request,
+    counts_as_search, has_url_citation,
 };
 
 #[cfg(feature = "anthropic-api")]
 pub use claude::{
-    ClaudeSearches, convert_for_claude, converted_search_ran, sends_claude_search, thinking_places,
+    ClaudeSearches, convert_for_claude, converted_search_ran, sends_claude_search, take_citations,
+    thinking_places,
 };
 
 /// How the id of every Claude-format search block made here starts. Claude
@@ -77,6 +78,13 @@ fn flat_location(nested: &Map<String, Value>) -> (Map<String, Value>, bool) {
     (members.chain([kind]).collect(), is_lost)
 }
 
+/// A source as a Chat reply names it: a page, and the characters of the
+/// message's text it stands for, the end not included.
+fn chat_source(url: &str, title: &str, start: usize, end: usize) -> Value {
+    json!({"type": "url_citation", "url_citation": {
+        "url": url, "title": title, "start_index": start, "end_index": end}})
+}
+
 /// Whether `part` is a search block made here from another provider's reply.
 /// Claude refuses a request that holds a search result without its own
 /// encrypted copy, so no Claude-format body carries one. The id alone
@@ -122,13 +130,13 @@ pub fn declare_own_blocks_left_out(req: &ChatRequest) -> bool {
 /// Claude's format to and from OpenAI Responses, for a Messages client.
 #[cfg(feature = "openai-responses")]
 mod responses {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
 
     use routectl_core::tool_def::{chat_search_option, is_claude_search_type, offered_chat_search};
     use routectl_core::{ChatRequest, ToolDef};
     use serde_json::{Map, Value, json};
 
-    use super::{OWN_ID_PREFIX, responses_tool};
+    use super::{OWN_ID_PREFIX, chat_source, responses_tool};
 
     /// Most bytes of query and results one converted search holds, and all
     /// searches of one reply together: the limits the Messages parser holds a
@@ -267,6 +275,109 @@ mod responses {
             && !tools
                 .iter()
                 .any(|td| matches!(td, ToolDef::Custom(f) if Some(f.name.as_str()) == named))
+    }
+
+    /// Where one text part of a reply stands in the one text a Chat client gets.
+    #[derive(Debug)]
+    struct Place {
+        start: usize,
+        end: usize,
+        is_in_one_piece: bool,
+    }
+
+    /// The sources of a reply for a Chat client, which gets the text of every
+    /// part joined: a citation counts from the start of its own part.
+    #[derive(Debug, Default)]
+    pub struct ChatSources {
+        chars: usize,
+        /// The parts the client was sent text of, by the index of their item
+        /// and their own.
+        places: BTreeMap<(u32, u32), Place>,
+        /// The items whose sources were taken: a stream lists each again in its
+        /// last event.
+        taken: BTreeSet<u32>,
+        is_lost: bool,
+    }
+
+    impl ChatSources {
+        /// The sources of a whole reply, whose items are `output`, and whether
+        /// a citation was left out.
+        pub fn of_output(output: &[Value]) -> (Vec<Value>, bool) {
+            let mut reply = Self::default();
+            let mut sources = Vec::new();
+            for (index, item) in (0..).zip(output) {
+                for (at, part) in text_parts(item) {
+                    let text = part.get("text").and_then(Value::as_str);
+                    reply.push_text(index, at, text.unwrap_or_default());
+                }
+                sources.extend(reply.take(index, item));
+            }
+            (sources, reply.is_lost)
+        }
+
+        /// Note that the client was sent `text` as the next of part `at` of the
+        /// item `index`.
+        pub fn push_text(&mut self, index: u32, at: u32, text: &str) {
+            let start = self.chars;
+            self.chars += text.chars().count();
+            let place = self.places.entry((index, at)).or_insert(Place {
+                start,
+                end: start,
+                is_in_one_piece: true,
+            });
+            place.is_in_one_piece &= place.end == start;
+            place.end = self.chars;
+        }
+
+        /// The sources the finished `item` at `index` names, taken once.
+        pub fn take(&mut self, index: u32, item: &Value) -> Vec<Value> {
+            let mut sources = Vec::new();
+            if !self.taken.insert(index) {
+                return sources;
+            }
+            for (at, part) in text_parts(item) {
+                let place = self.places.remove(&(index, at));
+                let place = place.filter(|place| place.is_in_one_piece);
+                let cited = part.get("annotations").and_then(Value::as_array);
+                for citation in cited.into_iter().flatten() {
+                    let source = place.as_ref().and_then(|place| placed(citation, place));
+                    self.is_lost |= source.is_none();
+                    sources.extend(source);
+                }
+            }
+            sources
+        }
+
+        /// Whether a citation was left out: one of another kind, or one that
+        /// names no text the client has.
+        pub const fn is_lost(&self) -> bool {
+            self.is_lost
+        }
+    }
+
+    /// The citation of a page `citation` in the Chat form, moved from its part
+    /// to `place`. An end past the part's text stands for the text's end.
+    fn placed(citation: &Value, place: &Place) -> Option<Value> {
+        let index = |key: &str| usize::try_from(citation.get(key)?.as_u64()?).ok();
+        let text = |key: &str| citation.get(key).and_then(Value::as_str);
+        let url = text("url").filter(|_| is_url_citation(citation))?;
+        let title = text("title").filter(|title| !title.is_empty());
+        let start = place.start.checked_add(index("start_index")?)?;
+        let end = place
+            .start
+            .saturating_add(index("end_index")?)
+            .min(place.end);
+        (start < end).then(|| chat_source(url, title.unwrap_or(url), start, end))
+    }
+
+    /// The text parts of the message `item`, each with its index.
+    fn text_parts(item: &Value) -> impl Iterator<Item = (u32, &Value)> {
+        let is_message = item.get("type").is_some_and(|kind| kind == "message");
+        let parts = item.get("content").filter(|_| is_message);
+        let parts = parts.and_then(Value::as_array).into_iter().flatten();
+        (0..)
+            .zip(parts)
+            .filter(|(_, part)| part.get("type").is_some_and(|kind| kind == "output_text"))
     }
 
     /// Whether the output item `item` is one search to count: a completed one
@@ -484,7 +595,7 @@ mod claude {
     use routectl_core::{ChatRequest, ContentPart, KnownContentPart, RequestProvenance, ToolDef};
     use serde_json::{Map, Value, json};
 
-    use super::responses_tool;
+    use super::{chat_source, responses_tool};
     use crate::anthropic_api::request::carries_tool;
     use crate::anthropic_api::sse_opaque::{
         MAX_OPAQUE_BYTES_PER_BLOCK, MAX_TOTAL_OPAQUE_BYTES_PER_STREAM,
@@ -509,6 +620,19 @@ mod claude {
 
     /// Most kinds of loss named for one reply.
     const MAX_LOSSES_NAMED: usize = 16;
+
+    /// The converted citations of the text among `parts`, taken off it.
+    pub fn take_citations(parts: &mut [ContentPart]) -> Vec<Value> {
+        let mut taken = Vec::new();
+        for part in parts {
+            if let ContentPart::Known(KnownContentPart::Text { citations, .. }) = part
+                && let Some(Value::Array(cited)) = citations.take()
+            {
+                taken.extend(cited);
+            }
+        }
+        taken
+    }
 
     /// Whether the body for `req` on Claude's own API carries the client's
     /// hosted search in Claude's form. Claude tells tools apart by name, so it
@@ -754,6 +878,8 @@ mod claude {
     /// title of each page it cites.
     #[derive(Debug, Default)]
     struct CitedText {
+        /// The characters of the reply's text before the block.
+        start: usize,
         chars: usize,
         held: usize,
         pages: Vec<(String, String)>,
@@ -772,11 +898,27 @@ mod claude {
         holds_search: bool,
         unsent: Vec<String>,
         text: CitedText,
+        /// The characters of all text so far.
+        chars: usize,
         lost_citation: bool,
+        is_for_chat: bool,
     }
 
     impl ClaudeSearches {
-        /// Put the citations of the text among `parts` in OpenAI's form.
+        /// For a Chat client, whose reply is one text: its citations take the
+        /// Chat form and count from the start of that text.
+        pub fn for_chat() -> Self {
+            Self {
+                is_for_chat: true,
+                ..Self::default()
+            }
+        }
+
+        pub const fn is_for_chat(&self) -> bool {
+            self.is_for_chat
+        }
+
+        /// Put the citations of the text among `parts` in the client's form.
         /// Replace the search blocks by their items, each where its result
         /// stands, or its call when none came, and drop every other block the
         /// canonical form does not model; a reply with no search block keeps
@@ -891,7 +1033,10 @@ mod claude {
 
         /// Start a text block, with the citations it opens with.
         pub fn open_text(&mut self, citations: Option<&Value>) {
-            self.text = CitedText::default();
+            self.text = CitedText {
+                start: self.chars,
+                ..CitedText::default()
+            };
             for citation in citations.and_then(Value::as_array).into_iter().flatten() {
                 self.cite(citation);
             }
@@ -899,7 +1044,9 @@ mod claude {
 
         /// Add `part` to the length of the open text block.
         pub fn push_text(&mut self, part: &str) {
-            self.text.chars += part.chars().count();
+            let chars = part.chars().count();
+            self.text.chars += chars;
+            self.chars += chars;
         }
 
         /// Take in a citation of the open text block. A page counts once per
@@ -928,7 +1075,7 @@ mod claude {
         }
 
         /// Close the open text block; its citations, each spanning the whole
-        /// block and counted from its start.
+        /// block, counted from its start or, for a Chat client, the reply's.
         pub fn close_text(&mut self) -> Vec<Value> {
             let text = std::mem::take(&mut self.text);
             if text.chars == 0 {
@@ -936,6 +1083,12 @@ mod claude {
                 return Vec::new();
             }
             let pages = text.pages.iter();
+            if self.is_for_chat {
+                let (start, end) = (text.start, text.start + text.chars);
+                return pages
+                    .map(|(url, title)| chat_source(url, title, start, end))
+                    .collect();
+            }
             pages
                 .map(|(url, title)| url_citation(url, title, text.chars))
                 .collect()

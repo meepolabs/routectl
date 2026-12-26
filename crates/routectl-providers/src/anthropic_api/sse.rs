@@ -243,7 +243,7 @@ pub struct SseState {
     /// block's stop carries them.
     pub(super) thinking_delta_members: ThinkingDeltaMembers,
     /// The reply's web searches and citations, for a client that gets them in
-    /// OpenAI's form; `None` for any other client.
+    /// a form of its own; `None` for any other client.
     searches: Option<crate::hosted_search::ClaudeSearches>,
 }
 
@@ -314,12 +314,22 @@ impl SseState {
         self
     }
 
-    /// Send each web search and citation in OpenAI's form: the client speaks
-    /// Responses.
+    /// Send each web search and citation in the client's form, made by
+    /// `searches`; `None` for a client that has none.
     #[must_use]
-    pub(super) fn with_converted_searches(mut self) -> Self {
-        self.searches = Some(crate::hosted_search::ClaudeSearches::default());
+    pub(super) fn with_searches(
+        mut self,
+        searches: Option<crate::hosted_search::ClaudeSearches>,
+    ) -> Self {
+        self.searches = searches;
         self
+    }
+
+    /// Whether the searches and citations are put in the Chat form.
+    fn converts_for_chat(&self) -> bool {
+        self.searches
+            .as_ref()
+            .is_some_and(crate::hosted_search::ClaudeSearches::is_for_chat)
     }
 
     /// The types of what a reply that searched held and the client was not
@@ -339,7 +349,7 @@ impl SseState {
     }
 
     /// Close the open search or text block, for a client that gets searches and
-    /// citations in OpenAI's form, and carry what it became. A block is over
+    /// citations in its own form, and carry what it became. A block is over
     /// at its stop, and without one when the next starts or the reply ends.
     fn finish_converted_block(&mut self) {
         let Some(searches) = &mut self.searches else {
@@ -352,7 +362,7 @@ impl SseState {
                     event_type: "content_block_stop".to_owned(),
                     upstream_index: Some(upstream_index),
                     members: serde_json::Map::from_iter([(
-                        "annotations".to_owned(),
+                        super::ANNOTATIONS.to_owned(),
                         Value::Array(cited),
                     )]),
                 })
@@ -408,6 +418,10 @@ impl SseState {
             }
             if !carried.is_empty() {
                 chunk.upstream_meta = carried_meta(chunk.upstream_meta.take());
+                if self.converts_for_chat() {
+                    let meta = chunk.upstream_meta.take().unwrap_or_default();
+                    chunk.upstream_meta = Some(meta.with_converted_search());
+                }
             }
             chunk.opaque_events.extend(carried);
             chunk
@@ -752,6 +766,10 @@ impl SseState {
             } => {
                 let members = message_delta_members(extras, std::mem::take(&mut delta.members));
                 self.carry_event_members(provider_id, "message_delta", None, members, &[])?;
+                // A Chat client takes the finish for the end of the message.
+                if self.converts_for_chat() {
+                    self.finish_converted_block();
+                }
                 let finish_reason = map_stop_reason(delta.stop_reason.as_deref());
                 // Lift the matched stop sequence so the Anthropic ingress
                 // can render `stop_reason:"stop_sequence"` +

@@ -2395,6 +2395,18 @@ provider has been asked yet.
 - **A function called `web_search`** in the client's own `tools` keeps the
   search out at Claude, which tells tools apart by name. OpenAI is sent both. A
   request that already declares a hosted search tool is sent that one alone.
+- **The reply.** The text is one `content` string. Its sources are the
+  message's `annotations`, each a `url_citation` with the address, the title (the
+  address when there is none) and the place in `content` it stands for: the
+  position of its first character and the one after its last, counted in
+  characters. Without a source there is no `annotations`. The search itself does
+  not show, nor does anything Claude encrypts or quotes. A citation of anything
+  else than a page is left out and counted.
+- **In a stream** all sources come in one chunk, on `delta.annotations`, after
+  the text and before the chunk with `finish_reason`. OpenAI's published chunk
+  type has no such member, so a client that only knows that type may not show
+  them. They come together because OpenAI's Python library fails on a second
+  such list.
 - **Not an object.** A `null`, a string or any other value asks for nothing. A
   Chat target is sent it as written; for every other target it is left out like
   any member of another format, and counted.

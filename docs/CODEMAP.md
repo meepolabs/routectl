@@ -998,7 +998,9 @@ license.
   item is one search in usage. `is_own_block` / `declare_own_blocks_left_out`:
   the blocks made here, which no Claude-format body carries.
   `convert_chat_option`: the search a Chat client's `web_search_options` offers,
-  in OpenAI's form; `convert_for_claude` sends it to Claude. The other way,
+  in OpenAI's form; `convert_for_claude` sends it to Claude. `ChatSources`: the
+  `url_citation` entries of an OpenAI reply in the Chat form, placed in the one
+  text of that format; `ClaudeSearches::for_chat` does it for Claude. The other way,
   for a Responses client on Claude's own API: `convert_for_claude` /
   `sends_claude_search`: its hosted search and the choice that forces it, in
   Claude's form. `ClaudeSearches`: the two blocks of each search of a reply as
@@ -7829,6 +7831,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/chat_search_e2e_tests.rs` -- a Chat client's `web_search_options`:
   the search each target is sent, its settings, what a target without one or a
   `tool_choice` that is not `auto` loses, and that it never moves a request
+- `src/handlers/chat_search_reply_e2e_tests.rs` -- the reply to such a request
+  from OpenAI and Claude, whole and streamed: one text, its sources, their
+  places and their chunk, and nothing else of the search
 - `src/handlers/chat_bytes_tests.rs` -- recorded bytes no search conversion may
   change: a Chat target's body for a request with `web_search_options`, and the
   replies of a Chat client that did not send it
@@ -9353,6 +9358,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (`snapshot`), carried on `StreamRequestContext::early_opening` for the
   Anthropic early frame; `served()` is true when that attempt id is the
   slot's committed one (identity, never value equality)
+- `src/ingress/openai_search.rs` -- web search in the Chat format: `offer_search`
+  offers the hosted search `web_search_options` asks for, `take_searches` and
+  `HeldSources` leave a converted reply its text and its sources, whole and
+  streamed
 - `src/ingress/openai.rs` -- OpenAI Chat Completions ingress; lifts the
   leading `role:"system"` / `role:"developer"` messages into `req.system`
   (preserving per-block `cache_control`), promotes the Cursor-style

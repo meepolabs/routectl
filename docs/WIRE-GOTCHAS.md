@@ -247,6 +247,17 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   the tool out and counts it as it does any hosted search. The option counts
   as `foreign_dialect_extra` only when the request offers no search for it.
 
+- **A Chat reply has one text, so every citation is moved to its place in it.**
+  OpenAI counts a `url_citation` from the start of its own `output_text` part,
+  and Claude's stands for a whole text block. Both parsers count the characters
+  sent so far (`ChatSources` and `ClaudeSearches::for_chat` in
+  `crates/routectl-providers/src/hosted_search.rs`). A streamed part whose text
+  went out in pieces around another part has no single place, so its citations
+  count as `citation_unrepresentable`. openai-python joins the lists of two
+  deltas by an `index` in each entry and raises on an entry without one, so the
+  sources are held and go out once, before the finish (`HeldSources` in
+  `crates/routectl-cli/src/ingress/openai_search.rs`).
+
 - **A search is two blocks at Claude and one item at OpenAI.** Claude sends
   a `server_tool_use` block, whose query streams as `input_json_delta`, and
   later a `web_search_tool_result` with the same id, which arrives whole with
