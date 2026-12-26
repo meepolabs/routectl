@@ -1094,3 +1094,80 @@ fn an_operator_value_on_the_request_does_not_read_as_the_clients() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Which bodies state one call
+// ---------------------------------------------------------------------------
+
+/// [`crate::egress_states_one_call`] agrees with the body each egress builds:
+/// `false` under the key beside a tool the model may call.
+#[test]
+fn the_one_call_answer_is_what_each_body_states_beside_a_callable_tool() {
+    use routectl_core::wire_check::EgressKind;
+    let lanes = [
+        (Lane::Chat, EgressKind::OpenaiCompat),
+        (Lane::ChatMantle, EgressKind::OpenaiCompatMantle),
+        (Lane::Responses, EgressKind::OpenaiResponses),
+        (Lane::ResponsesChatgptOauth, EgressKind::OpenaiResponses),
+        (Lane::ResponsesMantle, EgressKind::OpenaiResponsesMantle),
+    ];
+    let inline = json!({"type": "additional_tools", "tools": [{"type": "web_search"}]});
+    for (lane, egress) in lanes {
+        let mut stated = 0;
+        for from in CLIENTS {
+            let mut declared_in_input = request(from, vec![], None);
+            if from == From::ResponsesIngress {
+                declared_in_input
+                    .routectl_internal
+                    .responses_input_passthrough = vec![routectl_core::ResponsesPassthroughItem {
+                    modeled_prefix: 1,
+                    item: inline.clone(),
+                }];
+            }
+            let forbids = if from == From::AnthropicIngress {
+                json!({"type": "none"})
+            } else {
+                json!("none")
+            };
+            let shapes = [
+                ("a tool", request(from, vec![function_tool("f")], None)),
+                ("no tools", request(from, vec![], None)),
+                (
+                    "forbidden",
+                    request(from, vec![function_tool("f")], Some(forbids)),
+                ),
+                (
+                    "a freeform tool",
+                    request(from, vec![freeform_tool()], None),
+                ),
+                ("a hosted tool", request(from, vec![hosted_tool()], None)),
+                ("a tool declared in the input", declared_in_input),
+            ];
+            for (shape, plain) in shapes {
+                for one_call in [true, false] {
+                    // Arrange
+                    let req = with_setting(&plain, &json!(one_call));
+
+                    // Act
+                    let body = lane.body(&req);
+                    let answer = crate::egress_states_one_call(egress, &req);
+
+                    // Assert
+                    let filled = |list: Option<&Value>| {
+                        list.and_then(Value::as_array)
+                            .is_some_and(|l| !l.is_empty())
+                    };
+                    let inline = body["input"]
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|item| filled(item.get("tools"))));
+                    let callable =
+                        (filled(body.get("tools")) || inline) && body["tool_choice"] != "none";
+                    let want = body["parallel_tool_calls"] == json!(false) && callable;
+                    assert_eq!(answer, want, "{lane:?} {from:?} {shape} {one_call}: {body}");
+                    stated += usize::from(answer);
+                }
+            }
+        }
+        assert!(stated > 0, "premise: {lane:?} states one call somewhere");
+    }
+}

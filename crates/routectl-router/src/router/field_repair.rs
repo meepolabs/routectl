@@ -71,8 +71,8 @@ pub(super) const FIELD_ACTION_DROP_REPAIR: &str = "field_drop_repair";
 /// something it asked for. Either the upstream refused the VALUE sent in the
 /// field, and the drop served this attempt only and teaches nothing; or it
 /// refused the FIELD while the field held a choice nothing else on the wire
-/// states ([`FieldSurface::drop_loses_choice`]), and the drop is learned like
-/// any refused field. Closed set.
+/// states ([`FieldSurface::drop_loses_choice`], [`member_drop_loses_choice`]),
+/// and the drop is learned like any refused field. Closed set.
 pub(super) const FIELD_ACTION_LOSSY_DROP_REPAIR: &str = "field_lossy_drop_repair";
 
 /// Action token for the field-repair WARN when the repair rewrote the field to
@@ -1994,7 +1994,9 @@ pub(super) use effort::ranked_pick;
 use field_repair_step::FieldEdit;
 pub(super) use field_repair_step::FieldRepairPlan;
 use field_repair_step::{FieldRepairCandidate, GuardAdmission};
-pub(super) use field_repair_step::{carried_member_paths, without_carried_member};
+pub(super) use field_repair_step::{
+    carried_member_paths, member_drop_loses_choice, without_carried_member,
+};
 
 impl Router {
     /// Claim the envelope-field repair slot for EVERY closed-table field the
@@ -2319,15 +2321,15 @@ impl Router {
         target: RepairTarget<'_>,
         plan: &mut FieldRepairPlan<'_>,
     ) {
-        let member = plan
-            .latest_member_path()
+        let (member, action) = plan
+            .latest_member_record()
             .expect("a reported member repair names the member it removed");
         let handle = self.record_field_repair(
             meta,
             target,
             RepairRecord {
                 field_path: FIELD_PATH_CARRIED_MEMBER,
-                action: FIELD_ACTION_DROP_REPAIR,
+                action,
                 pick: None,
             },
         );

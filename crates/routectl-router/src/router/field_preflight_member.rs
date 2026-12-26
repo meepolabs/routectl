@@ -11,10 +11,12 @@ struct MemberVerdict {
 }
 
 /// The request without one member, the wire pointer the removal is declared
-/// under, and what the authorization rests on.
+/// under, whether the removal loses a choice of the client's, and what the
+/// authorization rests on.
 struct MemberEdit {
     adopted: ChatRequest,
     pointer: String,
+    loses_choice: bool,
     authorization: PreflightAuthorization,
 }
 
@@ -82,6 +84,7 @@ impl Router {
         let (adopted, pointer) = super::field_repair::without_carried_member(planned, &member.path)
             .ok_or(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION)?;
         Ok(MemberEdit {
+            loses_choice: super::field_repair::member_drop_loses_choice(planned, &adopted),
             adopted,
             pointer,
             authorization,
@@ -118,6 +121,7 @@ impl Router {
         let MemberEdit {
             adopted,
             pointer,
+            loses_choice,
             authorization,
         } = match self.decide_member(planned, target, &member) {
             Ok(decision) => decision,
@@ -133,11 +137,18 @@ impl Router {
         *planned = adopted;
         super::edit_declare::declare(planned, EditSite::Preflight, pointer, EditKind::Remove);
         self.metrics.incr_field_preflight_action();
+        if loses_choice {
+            self.metrics.incr_field_preflight_lossy_drop();
+        }
         let mut record = unchanged_record(
             target,
             Some(super::field_repair::FIELD_PATH_CARRIED_MEMBER),
             Some(TransformClass::Envelope),
-            FIELD_PREFLIGHT_ACTION_DROP,
+            if loses_choice {
+                FIELD_PREFLIGHT_ACTION_LOSSY_DROP
+            } else {
+                FIELD_PREFLIGHT_ACTION_DROP
+            },
         );
         record.acted = true;
         record.authorization = Some(authorization_record(authorization));

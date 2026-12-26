@@ -150,18 +150,23 @@ mod one_call {
     /// Hold a self-identifying negative on the field for the first seat, of
     /// which `lapsed` says whether its deadline has passed.
     fn plant(router: &Router, lapsed: bool) {
+        plant_on(router, LANE, lapsed);
+    }
+
+    /// [`plant`] on the lane keyed `lane`.
+    fn plant_on(router: &Router, lane: &str, lapsed: bool) {
         use crate::learned_capability::{EntryVerdict, ExportedEntry};
         if !lapsed {
-            crate::plant_acting_field_verdict_for_tests(router, LANE, FIELD, 1);
+            crate::plant_acting_field_verdict_for_tests(router, lane, FIELD, 1);
             return;
         }
         let stamped = std::time::Instant::now();
         router
             .learned_registry()
             .import_entries(vec![ExportedEntry {
-                state_key: LANE.into(),
+                state_key: lane.into(),
                 feature_key: key(FIELD),
-                provider_kind: "openai-compat".into(),
+                provider_kind: router.provider_kind_for_state_key(lane).to_string(),
                 verdict: EntryVerdict::Negative,
                 signal: routectl_core::capability::SignalTier::SelfIdentifying,
                 observations: 1,
@@ -721,4 +726,6 @@ mod one_call {
             }
         }
     }
+
+    include!("field_repair_one_call_member_tests.rs");
 }

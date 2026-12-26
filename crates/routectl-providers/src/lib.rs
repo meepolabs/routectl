@@ -139,7 +139,9 @@ pub mod stream_terminal_metrics;
 // What each egress tells the router about the thinking, structured-output and
 // forced-choice controls its finished body went out without.
 pub(crate) mod withheld_capability;
-pub use withheld_capability::{egress_carries_tool, egress_withholds_choice};
+pub use withheld_capability::{
+    egress_carries_tool, egress_states_one_call, egress_withholds_choice,
+};
 
 // The carried-tool rule agrees with the body each egress builds.
 #[cfg(all(

@@ -106,6 +106,30 @@ pub fn egress_withholds_choice(egress: EgressKind, upstream: &str, req: &ChatReq
     }
 }
 
+/// Whether the body `egress` builds for `req` states one tool call per reply
+/// and offers a tool the model may call: with none there is nothing to limit.
+/// Each arm asks the rule that egress's own body follows; `false` where no
+/// body carries `parallel_tool_calls`.
+#[must_use]
+#[cfg_attr(
+    not(any(feature = "openai-compat", feature = "openai-responses")),
+    allow(unused_variables, clippy::missing_const_for_fn)
+)]
+pub fn egress_states_one_call(egress: EgressKind, req: &ChatRequest) -> bool {
+    match egress {
+        #[cfg(feature = "openai-compat")]
+        EgressKind::OpenaiCompat | EgressKind::OpenaiCompatMantle => {
+            crate::parallel_tools::chat_states_one_call(req)
+        }
+        #[cfg(feature = "openai-responses")]
+        EgressKind::OpenaiResponses | EgressKind::OpenaiResponsesMantle => {
+            let mantle = matches!(egress, EgressKind::OpenaiResponsesMantle);
+            crate::openai_responses::tools::states_one_call(req, mantle)
+        }
+        _ => false,
+    }
+}
+
 /// Log, once per body built, what of the client's freeform tools an egress
 /// without a form for them left out. Says which kinds of thing were lost,
 /// never a name, definition, input or result.

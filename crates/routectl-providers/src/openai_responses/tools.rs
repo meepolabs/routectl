@@ -229,6 +229,22 @@ pub fn withholds_choice(req: &ChatRequest, mantle: bool) -> bool {
             || (declares_tools(req) && demands_a_call_without_tools(req, carries)))
 }
 
+/// Whether the body states one tool call per reply and offers a tool the model
+/// may call. A Responses client's tools reach the API-key and ChatGPT lanes
+/// wherever it declared them.
+pub fn states_one_call(req: &ChatRequest, mantle: bool) -> bool {
+    let offers_tools = || {
+        req.tools
+            .iter()
+            .flatten()
+            .any(|td| carries_tool(req, td, mantle))
+            || (is_native(req, mantle) && declares_tools(req))
+    };
+    crate::parallel_tools::parallel_calls_allowed(req) == Some(false)
+        && !choice_forbids_calls(req.tool_choice.as_ref())
+        && offers_tools()
+}
+
 /// Whether the lane sends a Responses client its own dialect in full.
 fn is_native(req: &ChatRequest, mantle: bool) -> bool {
     !mantle && req.routectl_internal.provenance == RequestProvenance::ResponsesIngress

@@ -800,14 +800,22 @@ mod one_call {
                 assert_eq!(status, 200, "{name}");
                 assert_eq!(first[1..], [repaired.clone()], "{name}: one retry");
                 await_learned(&daemon, &db_path).await;
+                assert_eq!(losses(&daemon), (1, 0), "{name}: lost at the repair");
                 daemon.shutdown().await;
                 assert_eq!(ledger_rows(&db_path), [learned_row(lane.kind())], "{name}");
                 let restarted = boot(&config, lane, &origin).await;
                 let (status, next) = turn(&restarted, &origin, client, &body).await;
                 assert_eq!((status, next), (200, vec![repaired]), "{name}: restart");
+                assert_eq!(losses(&restarted), (0, 1), "{name}: lost before sending");
                 restarted.shutdown().await;
             }
         }
+    }
+
+    /// The one-call choices `daemon` lost at a repair, and before sending.
+    fn losses(daemon: &Daemon) -> (u64, u64) {
+        let counters = daemon.live_router().field_repair_counters();
+        (counters.repair_lossy, counters.preflight_lossy_drops)
     }
 
     include!("preflight_daemon_local_server_tests.rs");

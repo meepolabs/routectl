@@ -21,6 +21,7 @@ use std::time::Instant;
 use routectl_core::capability::SignalTier;
 use routectl_core::wire_check::{EditKind, EditSite};
 use routectl_core::{ChatRequest, ContentPart, MessageContent, SystemContent, ToolDef};
+use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
 use serde_json::{Map, Value};
 
 use crate::field_verdict::{FieldAdmission, FieldRepairGuard, FieldVerdictKey};
@@ -29,7 +30,7 @@ use super::super::super::DispatchMeta;
 use super::super::super::edit_declare::declare;
 use super::super::super::rejection_parser::{FieldIdentity, RawPath};
 use super::super::super::repair_budget::RepairBudget;
-use super::super::FieldRepairHandle;
+use super::super::{FIELD_ACTION_DROP_REPAIR, FIELD_ACTION_LOSSY_DROP_REPAIR, FieldRepairHandle};
 use super::{FieldRepairPlan, SettledStep};
 
 /// Where a node carrier sits in a canonical request, as the index-free
@@ -295,6 +296,44 @@ pub(in crate::router) fn without_carried_member(
     Some((scratch, kind.pointer(segments.last()?)))
 }
 
+/// Whether the member drop that made `after` of `before` loses the client's
+/// request for one tool call per reply: the body stated it with a tool to call,
+/// and no longer does. A value the operator's `payload_extras` put there is not
+/// the client's.
+pub(in crate::router) fn member_drop_loses_choice(
+    before: &ChatRequest,
+    after: &ChatRequest,
+) -> bool {
+    let states = |req: &ChatRequest| {
+        req.routectl_internal
+            .egress
+            .is_some_and(|egress| routectl_providers::egress_states_one_call(egress, req))
+    };
+    !carries_operator_choice(before) && states(before) && !states(after)
+}
+
+/// Whether the `parallel_tool_calls` of `req` is the operator's `payload_extras`
+/// value, laid over a client that sent none or another one. An equal value from
+/// both is the client's too, and an undone one no longer stands.
+fn carries_operator_choice(req: &ChatRequest) -> bool {
+    let pointer = Carrier::TopLevel.pointer(PARALLEL_TOOL_CALLS_KEY);
+    let internal = &req.routectl_internal;
+    let operator = internal
+        .operator_payload_extras
+        .as_deref()
+        .and_then(|extras| extras.get(PARALLEL_TOOL_CALLS_KEY));
+    let carried = req
+        .provider_extras
+        .as_ref()
+        .and_then(|extras| extras.get(PARALLEL_TOOL_CALLS_KEY));
+    operator.is_some()
+        && operator == carried
+        && internal
+            .declared_edits
+            .iter()
+            .any(|edit| edit.site() == EditSite::OperatorPayloadExtras && edit.path() == pointer)
+}
+
 /// Whether `req` carries any member the generic arm could be asked to
 /// remove: a client top-level extras key or a non-empty node carrier.
 pub(in crate::router) fn carries_unmodeled_members(req: &ChatRequest) -> bool {
@@ -309,6 +348,8 @@ pub(super) struct MemberStep<'a> {
     /// The index-free dotted path, the verdict key's path and the repair
     /// record's member path.
     dotted: String,
+    /// The record's action token.
+    action: &'static str,
     tier: SignalTier,
     reject_status: u16,
     handle: Option<FieldRepairHandle>,
@@ -382,6 +423,7 @@ impl<'a> FieldRepairPlan<'a> {
             return None;
         }
         let claim = self.claim_member(&dotted)?;
+        let before = attempt_req.clone();
         let removed = remove_member(attempt_req, kind, &segments);
         debug_assert!(removed > 0, "a carried member is removed from its carrier");
         let charged = budget.draw();
@@ -399,6 +441,11 @@ impl<'a> FieldRepairPlan<'a> {
         self.members.push(MemberStep {
             path: path.clone(),
             dotted,
+            action: if member_drop_loses_choice(&before, attempt_req) {
+                FIELD_ACTION_LOSSY_DROP_REPAIR
+            } else {
+                FIELD_ACTION_DROP_REPAIR
+            },
             tier,
             reject_status,
             handle: None,
@@ -432,9 +479,12 @@ impl<'a> FieldRepairPlan<'a> {
         }
     }
 
-    /// The latest member step's dotted path, for its repair record.
-    pub(in crate::router) fn latest_member_path(&self) -> Option<String> {
-        self.members.last().map(|step| step.dotted.clone())
+    /// The latest member step's dotted path and action token, for its repair
+    /// record.
+    pub(in crate::router) fn latest_member_record(&self) -> Option<(String, &'static str)> {
+        self.members
+            .last()
+            .map(|step| (step.dotted.clone(), step.action))
     }
 
     /// Bind the latest member step to the request record `handle` names.
