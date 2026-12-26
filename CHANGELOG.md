@@ -95,6 +95,17 @@ standalone release tags; their changes are folded into the 0.4.0 and
   which make the run INCOMPLETE. `cells.jsonl` is schema `routectl-wire-watch-cells/3` and `run.json` is schema
   `routectl-wire-watch-run/3`; the earlier schemas still load, and the report says what they could not record. See
   `scripts/wire_watch/README.md`.
+- **A setting refused a second time is adjusted again.** When a provider refuses an output limit, effort level or
+  thinking type that routectl had already changed, and names another value, routectl now retries with that value
+  instead of returning the error. The new value replaces the learned one once the provider accepts it or goes on to
+  refuse a different setting. An output limit below 4096 serves that request only.
+- **An output limit or thinking budget below the provider's minimum is raised to it.** When the refusal names the
+  minimum in a known form, routectl retries there instead of returning the error: output limits on OpenAI Chat, OpenAI
+  Responses and Bedrock Converse, up to the model's `max_output_tokens` (64000 when none is set); thinking budgets on
+  the Anthropic API, Bedrock Invoke and Bedrock Converse, only below the output limit. Nothing is learned, so such a
+  request costs an extra call each time, and a raised value can cost more than the one the client sent.
+- **A temperature out of range is moved to the nearest allowed value.** This applies to `openai-chat` providers, Bedrock
+  Mantle excepted, whose refusal names the range in one of two known forms. Nothing is learned from it.
 - **A model that refused a setting routectl can remove or change keeps its place.** After a refusal of, for example,
   `temperature`, an output limit, an effort level or a thinking type, later requests that carry the setting still go
   to that model first, without the setting or with the value it accepts, instead of moving to the next model in the
