@@ -839,7 +839,13 @@ sent without those flags succeeds, the rejection counts as
 `repaired_lossy` (the client asked for the flag) and never WARNs; a
 failed repaired attempt leaves it unrepaired. A rejection answered by
 leaving out tools (an optional web search, or the blocks that announce a
-tool change) is joined the same way.
+tool change) is joined the same way. The retry itself logs `retrying
+once without tools the turn runs without` at DEBUG on
+`routectl_router::router::learn_engine::learn_beta_repair`, with
+`state_key`, `capability_key` and `reason`: `named` when the rejection
+named the tools, `unrecognized` when routectl did not recognize it and
+left out the web search in case that was the cause. An `unrecognized`
+one is never learned, so it repeats on each request.
 
 Field values are closed labels: `lane` is `<ingress>-><egress>` (for
 example `anthropic->bedrock-invoke`), `leg` is `request` / `response`,

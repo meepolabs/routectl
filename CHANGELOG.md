@@ -35,15 +35,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   model, which would refuse it. Tested offline only: no provider has been asked yet. See "A Claude web search on an
   OpenAI target" in `docs/CONFIGURATION.md`.
 - **`web_search_options` of a Chat client works on OpenAI Responses and Claude models.** The option is sent to an
-  `openai-responses` or `anthropic-messages` target as that provider's own web search. Until now only an `openai-chat`
-  target got it, as it still does, unchanged; everywhere else it was dropped. The model decides whether to search,
-  while OpenAI's Chat search models always do. The sources come back as `annotations`, whole and streamed. A target
-  without a search answers without it. But if an `openai-responses` target refuses the search tool, routectl does not
-  recognize that: the request goes to the next target, or the client gets the provider's error when there is none, on
-  every request, where the dropped option used to give an answer. List `web_search` as `unsupported` for such a target
-  to get the answer without a search. What Claude thinks after a search reaches the client as plain `reasoning` text
-  and is not sent back to Claude. Tested offline only: no provider has been asked yet. See "A Chat client's
-  `web_search_options`" in `docs/CONFIGURATION.md`.
+  `openai-responses` or `anthropic-messages` target as that provider's own web search. Until now only an
+  `openai-chat` target got it, as it still does, unchanged; everywhere else it was dropped. The model decides
+  whether to search, while OpenAI's Chat search models always do. The sources come back as `annotations`, whole and
+  streamed. A target without a search answers without it, and one that refuses the request is asked again without
+  the search. What Claude thinks after a search reaches the client as plain `reasoning` text and is not sent back to
+  Claude. Tested offline only: no provider has been asked yet. See "A Chat client's `web_search_options`" in
+  `docs/CONFIGURATION.md`.
 - **Searches on OpenAI targets appear in the usage counts, Codex's included.** Each finished search of an
   `openai-responses` reply counts under `server_tool_use`, in the usage database and the dashboard, for every client. A
   Messages or Chat client also reads the count in its `usage`; a Responses client's reply is unchanged. Search also
@@ -84,16 +82,17 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
-- **A web search offered beside other tools no longer moves a request when routectl recognizes the refusal.** Codex
-  offers search on every request. When a provider refuses the search tool in words routectl knows, routectl now asks
-  the same provider again without it, remembers the refusal when that succeeds, and leaves the search out for that
-  model from then on. Before, the request went to the next model, and so did every later one. **A refusal from an
-  `openai-responses` provider is not recognized yet**: as before, the request goes to the next provider if there is
-  one, else the client gets the error, and the next request meets the refusal again. To stop that, list `web_search`
-  as `unsupported` for the provider. **`unsupported = ["web_search"]` changes meaning for these requests**: the
-  search is left out and the provider keeps its place. It still skips the provider for a request that requires
-  search or whose only tool is search. `essential = ["web_search"]` keeps the old behavior after a refusal. See
-  "Per-provider capability filter" in `docs/CONFIGURATION.md`.
+- **A web search offered beside other tools no longer moves a request.** Codex offers search on every request. When a
+  provider refuses such a request, routectl now asks the same provider again without the search. If the refusal names
+  the search in words routectl knows, it is remembered once that succeeds, and the search is left out for that model
+  from then on. Before, the request went to the next model, and so did every later one. **After any other 400 or 422
+  that routectl does not recognize nothing is remembered**, because it may be about something else: a provider without a
+  search then refuses one request on every turn, and an unrelated error, such as Claude's for a prompt that is too long,
+  costs one more request. To save the refused request, list `web_search` as `unsupported` for the provider.
+  **`unsupported = ["web_search"]` changes meaning for these requests**: the search is left out and the provider keeps
+  its place. It still skips the provider for a request that requires search or whose only tool is search. `essential =
+  ["web_search"]` keeps the old behavior after a refusal. See "Per-provider capability filter" in
+  `docs/CONFIGURATION.md`.
 - **A request whose only tool is web search prefers providers that are sent it.** Current Claude Code versions are
   reported to ask for a search this way. A provider whose format has no search tool is now tried after those that
   have one. When none has, the request is served without a search, as before.
@@ -500,10 +499,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **A failed web search no longer counts as proof that a model can search.** routectl took any search result in a
   reply as proof, a failed one included. Now only a search that returned results, an empty list included, or a
   positive search count proves it. A reply whose searches all failed says nothing either way.
-- **A request that requires a web search is no longer answered without one.** A provider that cannot be sent the
-  search tool used to answer such a request from memory. It is now left out, and the next provider in the chain
-  that can be sent the search gets the request. When there is none, the client gets HTTP 400 naming `web_search`
-  before any provider is called. Token counts are not affected.
+- **A request that requires a web search no longer goes to a provider that is not sent the search tool.** A provider
+  that cannot be sent the search tool used to answer such a request from memory. It is now left out, and the next
+  provider in the chain that can be sent the search gets the request. When there is none, the client gets HTTP 400
+  naming `web_search` before any provider is called. Token counts are not affected. One case remains: when a Responses
+  client forces the search with a `tool_choice` that names it or an allowed-tools list, an `openai-responses` target
+  gets the search tool but not the choice, so the model may still answer without searching.
 - **Gemini is no longer sent Claude's web search as a function.** Claude's `web_search_<date>` tool carries a name, so
   a Gemini model was offered a function called `web_search` that nothing could answer. It is left out and
   counted as `gemini/hosted_web_search_unrepresentable`. A client's own function of that name still goes out.

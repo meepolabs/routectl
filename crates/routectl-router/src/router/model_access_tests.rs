@@ -778,9 +778,9 @@ async fn neither_learning_nor_clearing_rides_out_to_the_ledger() {
 /// request flow refused over an ordinary capability writes its row.
 #[tokio::test]
 async fn a_refused_recheck_reports_a_ledger_row_for_every_key_but_the_model() {
-    const TOOL: &str = "unsupported_parameter";
+    const TOOL: &str = "unsupported_country_region_territory";
     let tool_refusal = json!({"error": {
-        "type": "invalid_request_error", "code": TOOL, "message": "Unsupported parameter."
+        "type": "invalid_request_error", "code": TOOL, "message": "Not available."
     }})
     .to_string();
     for (key, body, expected) in [

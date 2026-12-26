@@ -194,7 +194,7 @@ pub fn translate_with_row(
     extras::finalize_reasoning_include(&mut request, req, tap);
     if let Some(search) = &search {
         if shows_searches {
-            extras::include_search_sources(&mut request, req);
+            extras::include_search_sources(&mut request, req, tap);
         }
         apply_search_limit(&mut request, search, cfg.auth_kind, tap);
     }

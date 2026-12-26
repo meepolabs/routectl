@@ -3854,7 +3854,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `Proposal` enum (`ReplayStrip` / `FieldRow` / `CarriedMember` / `Beta` /
   `ToolRemoval` / `Capability`) --
   replay strip -> field repair -> canary retry (on the field-row proposal) ->
-  carried member -> named beta withhold -> tool removal -> generic capability,
+  carried member -> named beta withhold -> tool removal -> generic capability ->
+  an optional web search left out after a rejection nothing recognizes,
   repairs applied in place on
   `attempt_req` through the `RepairSink` effects. A site with `in_egress == Some(false)` skips every
   path-keyed slot (the field-row slot, and with it the canary), so the
@@ -3885,6 +3886,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `src/router/learn_engine_presence_tests.rs`), and the dispatch behavior on
   both surfaces (absent-path skip, repair when carried) in its child module
   `src/router/learn_engine_dispatch_tests.rs`
+- `src/router/learn_engine_reading_tests.rs` -- `#[path]` sidecar of
+  `learn_engine_tests.rs`: the rejections each proposer says it knows without a
+  repair, none of which costs an optional web search
 - `src/router/learn_settle.rs` -- child module of `learn_engine.rs`: how
   `AttemptLearning` settles each carry on success. Replay: a stripped repair
   commits the negative and reports `learned` only when the commit stored a
@@ -3919,7 +3923,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   arbitrates: `ReplayProposer`, `FieldRowProposer`, `CarriedMemberProposer`,
   `BetaProposer`, `ToolChangeProposer` (`is_tool_changes_rejection` on an
   attempt carrying the blocks, or a refusal the generic resolver lays to a
-  search the turn runs without) and `CapabilityProposer`
+  search the turn runs without), `CapabilityProposer` and
+  `UnrecognizedSearchProposer`. Each returns a `Reading` (`NotMine`,
+  `Recognized` or `Proposes`); the last one is consulted only when every other
+  said `NotMine`, and its removal (`RemovedTools::Search` with `is_named` false)
+  teaches nothing. `may_name_the_search` holds the fields that count as the
+  search's
 - `src/router/learn_revert.rs` -- a rejection naming a path a declared
   routectl edit put on the wire: `MatchedEdit` (`None` / `One` / `Conflict`,
   computed at settlement from the attempt's request edits, only for a
@@ -4181,6 +4190,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   above: which target serves a turn that requires search, offers only search,
   or offers it beside other tools, whole, streamed, counted, after a refusal
   and after a restart
+- `src/router/search_unknown_refusal_tests.rs` -- `#[path]` sidecar of the file
+  above: an optional search left out after a refusal nothing recognizes, what
+  counts as recognized, and what follows the second attempt
 - `src/router/refusal_effect_routing_tests.rs` -- `#[path]` sidecar: the effect a
   read-only surface shows for a learned refusal, per lane, against what the lane
   was sent and which target served

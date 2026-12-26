@@ -235,6 +235,13 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   (`RESPONSES_HOSTED_WEB_SEARCH_TYPES` in
   `crates/routectl-core/src/tool_def.rs`).
 
+- **An upstream can refuse a web search without naming it.** "Web search is not
+  enabled for this organization", an unknown tool variant, or a missing
+  `input_schema` in the search tool's place read like any other 400 or 422. For
+  a search the turn runs without, the router asks the target once more without
+  it and remembers nothing (`UnrecognizedSearchProposer` in
+  `crates/routectl-router/src/router/learn_proposers.rs`).
+
 - **A Chat request asks for a search by an option, not a tool.**
   `web_search_options` nests its location under `user_location.approximate`;
   the search tools of the Responses and the Messages formats have the same

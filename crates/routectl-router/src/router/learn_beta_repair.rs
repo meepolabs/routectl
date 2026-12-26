@@ -161,7 +161,7 @@ impl AttemptLearning<'_> {
     ) -> bool {
         let is_removable = match &removed {
             RemovedTools::Changes => tool_change_repair::carries_tool_changes(attempt_req),
-            RemovedTools::Search(_) => {
+            RemovedTools::Search { .. } => {
                 target.wire().sends_search(attempt_req)
                     && !search_repair::requires_search(target, attempt_req)
             }
@@ -176,7 +176,7 @@ impl AttemptLearning<'_> {
             RemovedTools::Changes => {
                 tool_change_repair::strip_and_declare(target, attempt_req, EditSite::FieldRepair)
             }
-            RemovedTools::Search(_) => {
+            RemovedTools::Search { .. } => {
                 search_repair::leave_out_and_declare(target, attempt_req, EditSite::FieldRepair)
             }
         };
@@ -184,7 +184,8 @@ impl AttemptLearning<'_> {
         tracing::debug!(
             state_key = %sanitize_for_log(&target.state_key),
             capability_key = %removed.capability_key(),
-            "upstream refused tools the turn runs without; retrying once without them",
+            reason = removed.reason(),
+            "retrying once without tools the turn runs without",
         );
         self.tools_removed.push(removed);
         self.left_out_rejections.extend(pending_rejection);

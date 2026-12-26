@@ -244,7 +244,7 @@ fn propose_on_anthropic(
     in_egress: Option<bool>,
 ) -> Proposed {
     use crate::router::learn_engine::ThinkingShape;
-    use crate::router::learn_engine::{Proposal, Proposer, RejectionInput, RejectionSite};
+    use crate::router::learn_engine::{Proposal, Proposer, Reading, RejectionInput, RejectionSite};
     use crate::router::learn_proposers::{CarriedMemberProposer, FieldRowProposer};
 
     let config: crate::config::Config =
@@ -260,6 +260,7 @@ fn propose_on_anthropic(
         .expect("one target");
     let site = RejectionSite {
         is_second_limit: false,
+        search_added_include: false,
         provenance,
         in_egress,
         matched_edit: crate::router::learn_revert::MatchedEdit::None,
@@ -283,15 +284,16 @@ fn propose_on_anthropic(
         beta_assembly: None,
         carries_tool_changes: false,
         optional_search: &[],
+        account_refused_model: false,
     };
     Proposed {
         field_row: matches!(
             FieldRowProposer.propose(&input),
-            Some(Proposal::FieldRow { .. })
+            Reading::Proposes(Proposal::FieldRow { .. })
         ),
         carried_member: matches!(
             CarriedMemberProposer.propose(&input),
-            Some(Proposal::CarriedMember { .. })
+            Reading::Proposes(Proposal::CarriedMember { .. })
         ),
     }
 }

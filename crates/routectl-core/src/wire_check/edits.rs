@@ -142,6 +142,8 @@ pub enum EditSite {
     ReasoningSummaryDefault,
     /// Provider: the encrypted-reasoning `include` entry added.
     ReasoningIncludeInjection,
+    /// Provider: the `include` entry that lists a web search's pages added.
+    SearchSourcesInclude,
     /// Provider: the per-installation id stamped into `client_metadata`.
     InstallationIdStamp,
     /// Provider: the Claude Code billing/attribution block withheld from
@@ -213,7 +215,7 @@ pub enum EditSite {
 
 impl EditSite {
     /// Every site, in declaration order.
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 60] = [
         Self::ModelRename,
         Self::OperatorPayloadExtras,
         Self::ContextReduction,
@@ -250,6 +252,7 @@ impl EditSite {
         Self::RequiredFieldDefault,
         Self::ReasoningSummaryDefault,
         Self::ReasoningIncludeInjection,
+        Self::SearchSourcesInclude,
         Self::InstallationIdStamp,
         Self::ClientFingerprintStrip,
         Self::HistoryReasoningRename,
@@ -314,6 +317,7 @@ impl EditSite {
             Self::RequiredFieldDefault => "required_field_default",
             Self::ReasoningSummaryDefault => "reasoning_summary_default",
             Self::ReasoningIncludeInjection => "reasoning_include_injection",
+            Self::SearchSourcesInclude => "search_sources_include",
             Self::InstallationIdStamp => "installation_id_stamp",
             Self::ClientFingerprintStrip => "client_fingerprint_strip",
             Self::HistoryReasoningRename => "history_reasoning_rename",

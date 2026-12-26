@@ -41,7 +41,7 @@ use super::field_repair::{
 };
 use super::learn_proposers::{
     BetaProposer, CapabilityProposer, CarriedMemberProposer, FieldRowProposer, ReplayProposer,
-    ToolChangeProposer,
+    ToolChangeProposer, UnrecognizedSearchProposer,
 };
 use super::learn_revert::{MatchedEdit, SentSlot, TargetRevert};
 use super::rejection_parser::{
@@ -88,6 +88,9 @@ pub(super) struct RejectionSite {
     /// Whether the rejection refuses a second output limit the body carries
     /// beside the one routectl wrote, under the name it used.
     pub(super) is_second_limit: bool,
+    /// Whether routectl added an `include` entry to the attempt's body for the
+    /// sake of its web search, on any lane.
+    pub(super) search_added_include: bool,
 }
 
 /// A member of the effort rank, by its index in [`VALID_EFFORT_TOKENS`].
@@ -225,6 +228,9 @@ pub(super) struct RejectionInput<'r> {
     /// The keys of the client's hosted web search tools the turn runs without
     /// on this target.
     pub(super) optional_search: &'r [String],
+    /// Whether the upstream refused the target's model for the account that
+    /// asked.
+    pub(super) account_refused_model: bool,
 }
 
 /// What one proposer says a rejection supports. Closed: a new learner is a
@@ -261,8 +267,13 @@ pub(super) enum Proposal {
 pub(super) enum RemovedTools {
     /// The tool-change blocks of prior system turns.
     Changes,
-    /// Every hosted web search tool; holds the key the rejection named.
-    Search(String),
+    /// Every hosted web search tool.
+    Search {
+        key: String,
+        /// Whether the rejection named the search. A removal tried after one
+        /// that named nothing proves nothing about it, even when it helps.
+        is_named: bool,
+    },
 }
 
 impl RemovedTools {
@@ -270,14 +281,53 @@ impl RemovedTools {
     pub(super) fn capability_key(&self) -> &str {
         match self {
             Self::Changes => crate::feature_keys::TOOL_CHANGES,
-            Self::Search(key) => key,
+            Self::Search { key, .. } => key,
+        }
+    }
+
+    /// Whether a success without the tools teaches that the lane refuses them.
+    const fn is_proven(&self) -> bool {
+        match self {
+            Self::Changes => true,
+            Self::Search { is_named, .. } => *is_named,
+        }
+    }
+
+    /// What the rejection said about the tools, as the retry's log line names
+    /// it.
+    pub(super) const fn reason(&self) -> &'static str {
+        if self.is_proven() {
+            "named"
+        } else {
+            "unrecognized"
+        }
+    }
+}
+
+/// What one proposer makes of a rejection. [`arbitrate`] keeps whether any
+/// proposer knew it for the slot that acts only on one nothing recognizes.
+#[derive(Clone, Debug)]
+pub(super) enum Reading {
+    /// The rejection is none this proposer knows.
+    NotMine,
+    /// This proposer knows the rejection and has no repair to offer.
+    Recognized,
+    Proposes(Proposal),
+}
+
+impl Reading {
+    /// The proposal, if the proposer made one.
+    pub(super) fn proposal(self) -> Option<Proposal> {
+        match self {
+            Self::Proposes(proposal) => Some(proposal),
+            Self::NotMine | Self::Recognized => None,
         }
     }
 }
 
 /// One learner's reading of a rejection.
 pub(super) trait Proposer {
-    fn propose(&self, input: &RejectionInput<'_>) -> Option<Proposal>;
+    fn propose(&self, input: &RejectionInput<'_>) -> Reading;
 }
 
 /// One slot of the arbitration order. An enum rather than a trait object so
@@ -290,6 +340,7 @@ pub(super) enum ProposerSlot {
     Beta(BetaProposer),
     ToolChange(ToolChangeProposer),
     Capability(CapabilityProposer),
+    UnrecognizedSearch(UnrecognizedSearchProposer),
 }
 
 impl ProposerSlot {
@@ -299,10 +350,15 @@ impl ProposerSlot {
     const fn is_path_keyed(self) -> bool {
         matches!(self, Self::FieldRow(_) | Self::CarriedMember(_))
     }
+
+    /// Whether this slot acts only on a rejection no earlier slot recognized.
+    const fn needs_unrecognized(self) -> bool {
+        matches!(self, Self::UnrecognizedSearch(_))
+    }
 }
 
 impl Proposer for ProposerSlot {
-    fn propose(&self, input: &RejectionInput<'_>) -> Option<Proposal> {
+    fn propose(&self, input: &RejectionInput<'_>) -> Reading {
         match self {
             Self::Replay(proposer) => proposer.propose(input),
             Self::FieldRow(proposer) => proposer.propose(input),
@@ -310,19 +366,21 @@ impl Proposer for ProposerSlot {
             Self::Beta(proposer) => proposer.propose(input),
             Self::ToolChange(proposer) => proposer.propose(input),
             Self::Capability(proposer) => proposer.propose(input),
+            Self::UnrecognizedSearch(proposer) => proposer.propose(input),
         }
     }
 }
 
 /// THE precedence among the learners: the first slot whose proposal takes
 /// decides the rejection.
-pub(super) const ARBITRATION_ORDER: [ProposerSlot; 6] = [
+pub(super) const ARBITRATION_ORDER: [ProposerSlot; 7] = [
     ProposerSlot::Replay(ReplayProposer),
     ProposerSlot::FieldRow(FieldRowProposer),
     ProposerSlot::CarriedMember(CarriedMemberProposer),
     ProposerSlot::Beta(BetaProposer),
     ProposerSlot::ToolChange(ToolChangeProposer),
     ProposerSlot::Capability(CapabilityProposer),
+    ProposerSlot::UnrecognizedSearch(UnrecognizedSearchProposer),
 ];
 
 /// The effects a winning repair proposal has on the attempt. Each returns
@@ -358,13 +416,23 @@ pub(super) enum Arbitration {
 /// path-keyed slot: nothing is repaired or learned for that path. The
 /// generic capability slot still runs, behind its own request-membership
 /// gate, since a capability name is not a body path.
+///
+/// A slot that knew the rejection, whether it had no repair, was skipped or
+/// proposed one that did not take, closes the slots that need an unrecognized
+/// one.
 pub(super) fn arbitrate(input: &RejectionInput<'_>, sink: &mut impl RepairSink) -> Arbitration {
     let skip_path_keyed = RejectionSite::names_absent_path(input.site.as_ref());
+    let mut is_recognized = false;
     for slot in ARBITRATION_ORDER {
+        if is_recognized && slot.needs_unrecognized() {
+            continue;
+        }
+        let reading = slot.propose(input);
+        is_recognized |= !matches!(reading, Reading::NotMine);
         if skip_path_keyed && slot.is_path_keyed() {
             continue;
         }
-        if let Some(proposal) = slot.propose(input)
+        if let Some(proposal) = reading.proposal()
             && let Some(decided) = take_proposal(proposal, sink)
         {
             return decided;
@@ -476,7 +544,7 @@ pub(super) struct AttemptLearning<'a> {
     /// them repaired.
     left_out_rejections: Vec<usize>,
     /// What this target's tool repairs removed, each at most once; settled as
-    /// a negative for each only by a later success.
+    /// a negative for each proven one only by a later success.
     tools_removed: Vec<RemovedTools>,
     skip_replay_backoff: bool,
     /// The generic capability proposal of the last rejection that took no
@@ -876,7 +944,11 @@ impl<'a> AttemptLearning<'a> {
             self.repaired_betas.as_slice()
         };
         if !teaches_nothing {
-            for removed in &self.tools_removed {
+            let proven = self
+                .tools_removed
+                .iter()
+                .filter(|removed| removed.is_proven());
+            for removed in proven {
                 self.router.learn_repaired_tool_removal(
                     removed.capability_key(),
                     target,

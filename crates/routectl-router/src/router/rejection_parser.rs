@@ -555,6 +555,11 @@ impl FieldIdentity {
     pub(super) fn of_row(row: &FieldRepairRow) -> Self {
         Self::folded(row.path.split('.'))
     }
+
+    /// The top-level member the field is or lies in.
+    pub(super) fn root(&self) -> Option<&str> {
+        self.0.first().map(String::as_str)
+    }
 }
 
 impl fmt::Debug for FieldIdentity {

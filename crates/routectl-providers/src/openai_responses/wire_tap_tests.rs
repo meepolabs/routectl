@@ -230,6 +230,18 @@ fn with_include(include: serde_json::Value) -> ChatRequest {
     }
 }
 
+/// A Messages client's turn that offers Claude's web search.
+fn with_claude_search(provider_extras: Option<serde_json::Value>) -> ChatRequest {
+    let search = json!({"type": "web_search_20250305", "name": "web_search"});
+    let mut req = ChatRequest {
+        tools: Some(vec![routectl_core::ToolDef::Other(search)]),
+        provider_extras,
+        ..request()
+    };
+    req.routectl_internal.provenance = routectl_core::RequestProvenance::AnthropicIngress;
+    req
+}
+
 /// One row per declaring site: the auth lane, a request that makes the site
 /// fire, the declaration it must leave, and a sibling request on the same
 /// path that must not leave it.
@@ -323,6 +335,14 @@ fn site_rows() -> Vec<SiteRow> {
                 ..request()
             },
             EditSite::ReasoningIncludeInjection,
+            "/include",
+            EditKind::Add,
+        ),
+        row(
+            "search sources include",
+            || with_claude_search(None),
+            || with_claude_search(Some(json!({"include": []}))),
+            EditSite::SearchSourcesInclude,
             "/include",
             EditKind::Add,
         ),

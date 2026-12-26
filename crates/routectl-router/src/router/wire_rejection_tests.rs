@@ -731,6 +731,26 @@ async fn a_refused_tool_takes_the_outcome_of_the_attempt_without_it() {
             serves: false,
         },
         Removal {
+            name: "unknown refusal beside an optional search, retry served",
+            request: optional_search_request,
+            router: direct,
+            answer: |req| {
+                if offers_search(req) {
+                    Err(unlocalized_rejection())
+                } else {
+                    Ok(())
+                }
+            },
+            serves: true,
+        },
+        Removal {
+            name: "unknown refusal beside an optional search, retry refused",
+            request: optional_search_request,
+            router: direct,
+            answer: |_| Err(unlocalized_rejection()),
+            serves: false,
+        },
+        Removal {
             name: "tool changes, retry served",
             request: tool_change_request,
             router: invoke_router,
@@ -781,6 +801,10 @@ async fn a_refused_tool_takes_the_outcome_of_the_attempt_without_it() {
                 .filter(|e| e.target == WARN_TARGET && e.message == UNREPAIRED_WARN)
                 .count();
             assert_eq!(warned, usize::from(!row.serves), "{surface:?} {name}: log");
+            if name.starts_with("unknown") {
+                let learned = router.learned_capability_snapshot();
+                assert!(learned.is_empty(), "{surface:?} {name}: {learned:?}");
+            }
         }
     }
 }

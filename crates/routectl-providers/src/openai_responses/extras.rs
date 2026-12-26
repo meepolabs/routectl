@@ -994,10 +994,23 @@ pub(super) fn finalize_reasoning_include(
 
 /// Ask for the pages each search found, for a request whose search tool was
 /// converted. An explicit `include` stays as written here too.
-pub(super) fn include_search_sources(request: &mut ResponsesRequest, req: &ChatRequest) {
-    if !operator_set_include(req) {
-        request.include.push(SEARCH_SOURCES_INCLUDE.to_string());
+pub(super) fn include_search_sources(
+    request: &mut ResponsesRequest,
+    req: &ChatRequest,
+    tap: Option<&WireTap>,
+) {
+    if operator_set_include(req) {
+        return;
     }
+    if let Some(tap) = tap {
+        declare(
+            tap,
+            EditSite::SearchSourcesInclude,
+            "/include",
+            EditKind::Add,
+        );
+    }
+    request.include.push(SEARCH_SOURCES_INCLUDE.to_string());
 }
 
 /// Whether the operator explicitly supplied `include` via

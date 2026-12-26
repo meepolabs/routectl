@@ -432,6 +432,9 @@ mod field_actions {
     const ADJUSTED: &str = "chat#m-a";
     const UNUSABLE: &str = "chat#m-b";
     const LOCAL: &str = "local#m-a";
+    const RESPONSES: &str = "resp#m-a";
+    /// An error code a refusal on a Responses lane was once kept under.
+    const CODE: &str = "unsupported_parameter";
 
     fn config_toml(db_path: &std::path::Path, learning: bool) -> String {
         let entry = |name: &str, base: &str| {
@@ -445,13 +448,16 @@ mod field_actions {
         };
         format!(
             "version = {CURRENT_CONFIG_VERSION}\n[usage]\ndb_path = \"{}\"\n\
-             [capability]\nenabled = {learning}\n{}{}{}{}{}",
+             [capability]\nenabled = {learning}\n{}{}{}{}{}{}{}",
             db_path.display(),
             entry("chat", "https://chat.example.invalid/v1"),
             entry("local", "http://127.0.0.1:9/v1"),
             model("first", "chat", "m-a"),
             model("second", "chat", "m-b"),
             model("near", "local", "m-a"),
+            entry("resp", "https://resp.example.invalid/v1")
+                .replace("openai-chat", "openai-responses"),
+            model("resp", "resp", "m-a"),
         )
     }
 
@@ -463,6 +469,7 @@ mod field_actions {
             (ADJUSTED, "web_search", "route_away"),
             (UNUSABLE, limit, "route_away"),
             (LOCAL, drop, "route_away"),
+            (RESPONSES, CODE, "route_away"),
         ]
         .map(|(lane, key, action)| (lane.to_string(), key.to_string(), action.to_string()))
         .into()
@@ -494,6 +501,10 @@ mod field_actions {
             broken(ADJUSTED, "web_search".to_string(), None),
             broken(UNUSABLE, field_key("max_tokens"), Some("ceiling:1000")),
             broken(LOCAL, field_key("temperature"), None),
+            CapabilityEvent {
+                provider_kind: Some("openai-responses".to_string()),
+                ..broken(RESPONSES, CODE.to_string(), None)
+            },
         ] {
             routectl_usage::insert_capability_event(db.conn(), &event).expect("insert a row");
         }

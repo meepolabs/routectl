@@ -45,10 +45,12 @@ impl AttemptLearning<'_> {
     /// proposer reads it, and the first proposal in [`ARBITRATION_ORDER`] that
     /// takes decides it -- replay strip, envelope field (the canary's repaired
     /// retry answering the same proposal when the reactive repair does not),
-    /// beta withhold, then the generic capability learner. The field repair
-    /// never sends one value of a field twice to a target, and every other
-    /// repair fires at most once per target; none nests inside the per-target retry or the fallback walk, so the
-    /// call count stays additive. Before the proposers, a repaired retry
+    /// beta withhold, tool removal, the generic capability learner, then, for a
+    /// rejection none of them recognizes, leaving out an optional search. The
+    /// field repair never sends one value of a field twice to a target, and
+    /// every other repair fires at most once per target; none nests inside the
+    /// per-target retry or the fallback walk, so the call count stays
+    /// additive. Before the proposers, a repaired retry
     /// refused for a different field commits the field steps it proves.
     ///
     /// On `Proceed` the generic capability proposal is held for
@@ -268,6 +270,7 @@ impl AttemptLearning<'_> {
                 attempt_req,
             ),
             optional_search: &optional_search,
+            account_refused_model: self.router.is_model_refusal(target, err),
         };
         let mut sink = EngineSink {
             learning: self,

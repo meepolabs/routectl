@@ -2236,23 +2236,45 @@ request that also carries other tools or asks for it by `web_search_options`.
 
 When no target can be sent a search the request requires, the client gets
 400 `invalid_request_error` naming `web_search` before any provider is
-called. A request that only offers search is then served without one. A
-target that refuses a search offered beside other tools, with an answer
-routectl recognizes, is asked again at once without it; the refusal is
-remembered once a later attempt on that target succeeds without it (see
-[when a repair is proven](#learned-capability-tempo-capability)). A recognized
-refusal of any other search moves the request to the next target and is
-remembered. When the request has used its five repairs, the search stays in and
-the refusal follows the usual rules for fallback and learning.
+called. A request that only offers search is then served without one.
 
-routectl does not yet recognize a refusal of the search tool from an
-`openai-responses` target. Such a request, a search offered beside other
-tools included, goes to the next target in the chain if there is one, else
-the client gets the error. Nothing is remembered, so the next request meets
-the refusal again. To stop that, list `web_search` as `unsupported` for the
-target: a request with other tools, or one with `web_search_options`, then goes
-out without the search, and one that requires search or offers nothing else
-skips the target.
+Being sent the search is not always being made to search. On an
+`openai-responses` target, a Responses client's `tool_choice` of
+`{"type": "web_search"}`, or an allowed-tools list, is left out of the request
+and counted. The tool is still sent, but the model may answer without
+searching.
+
+A search from the last row never moves a request by itself. When a target
+refuses such a request, routectl asks the same target again at once without
+the search, before anything reaches the client:
+
+- **The refusal names the search tool in words routectl recognizes.** It is
+  remembered once a later attempt on that target succeeds without the search
+  (see [when a repair is proven](#learned-capability-tempo-capability)), and
+  later requests go out without it.
+- **routectl does not recognize a 400 or 422 at all.** The refusal may be about
+  the search or about something else, for example a bad domain list, so nothing
+  is remembered and the next request carries the search again.
+
+The second case has a cost. A target without a web search that says so in words
+routectl does not know refuses one request on every turn. To avoid that, list
+`web_search` as `unsupported` for the target: a request from the last row then
+goes out without the search at once, and one that requires search or offers
+nothing else skips the target. Any other unrecognized 400 or 422 costs one more
+request too, for example Claude's answer that a prompt is too long.
+
+Not asked again: a refusal routectl recognizes as being about something else,
+such as a named request field, a context window or a content policy reported by
+its error code, or another capability. A field among the tools, in
+`tool_choice`, or an `include` entry routectl added for the search does count as
+the search's, and so does an "unsupported" error code that names no field.
+
+The second attempt is one of the request's five repairs, and its own answer
+counts: it can be repaired, move the request on, or reach the client. When the
+five are used up, the search stays in and the refusal follows the usual rules
+for fallback and learning. A recognized refusal of a search the request
+requires, or offers alone, moves the request to the next target and is
+remembered.
 
 Listing `web_search`
 in [`essential`](#global-essential-capabilities-essential), or in
@@ -2267,9 +2289,12 @@ target, with an API key or a Claude login, as Claude's own
 `web_search_20250305`, and each search of the reply comes back as one
 `web_search_call` item, whole and streamed. Codex offers search with nearly
 every request, so most Codex requests to such a target now carry the tool. It
-is left out when the target refused it before, when `web_search` is
-`unsupported` for the target, when the client has a function of that name,
-and when the request forbids tool calls. Bedrock and Bedrock Mantle are still
+is left out when routectl remembers that the target refused it, when
+`web_search` is `unsupported` for the target, when the client has a function of
+that name, and when the request forbids tool calls. A target that refuses a
+request with it is
+[asked again without it](#per-provider-capability-filter), on every turn when
+routectl does not recognize the refusal. Bedrock and Bedrock Mantle are still
 not sent it. This was tested against
 synthetic replies only: no provider has been asked yet.
 
@@ -2347,6 +2372,10 @@ asked yet.
 - **Settings.** `allowed_domains`, `blocked_domains` and `user_location`
   carry over. A `tool_choice` that names the search forces it, unless the
   client has a function of the same name: the name then means the function.
+- **A refusal.** When Claude Code offers the search beside its other tools and
+  the target refuses the request, the target is
+  [asked again without it](#per-provider-capability-filter), on every turn. A
+  request that only searches goes to the next target instead.
 - **The limit on searches.** `max_uses` is sent as `max_tool_calls` with an
   API key, when search is the only built-in tool. It is not sent on the
   ChatGPT login, or beside another built-in tool, because `max_tool_calls`
@@ -2378,22 +2407,20 @@ provider has been asked yet.
 - **Offered, not forced.** OpenAI's Chat search models always search before
   they answer. Here the model decides, so an answer can come without a
   search. A target that has no search, or is known not to take one, keeps its
-  place in the chain, also when the option is all the request asks for. If a
-  Claude target refuses the search with an answer routectl recognizes, it is
-  asked again without it. With `web_search` in `essential`, or in
-  `force_supported` for the target, that refusal moves the request instead.
-- **If an `openai-responses` target refuses the search tool,** routectl does not
-  recognize the refusal. The request then goes to the next target in the chain,
-  or the client gets the provider's error when there is none, and this repeats
-  on every request. Before the option was converted it was dropped for such a
-  target, and the client got an answer. To get that back, list `web_search` as
-  `unsupported` for the target: it then answers without the search.
+  place in the chain, also when the option is all the request asks for. With
+  `web_search` in `essential`, or in `force_supported` for the target, a refusal
+  moves the request instead.
+- **If the target refuses the request,** it is
+  [asked again without the search](#per-provider-capability-filter). routectl
+  recognizes no refusal of the search from an `openai-responses` target, so
+  there this repeats on every request. To save the refused attempt, list
+  `web_search` as `unsupported` for the target.
 - **A Chat target** is sent the option as the client wrote it, and no search
   tool. What it does with it is up to that provider.
 - **A target that cannot search answers without it.** That is every Bedrock and
   Bedrock Mantle target that does not speak Chat, and every `gemini` one. So
-  does a target that refused the search before or has `web_search` as
-  `unsupported`. The loss is counted.
+  does one that routectl remembers refused it, and one that has `web_search`
+  as `unsupported`. The loss is counted.
 - **Settings.** `user_location` carries over. `search_context_size` goes to
   OpenAI; Claude has no match for it, so there it is left out and counted. So is
   any other member, and a value of a type the format does not have.
@@ -2635,10 +2662,13 @@ chain target it would hit the same way, for the rest of that request:
   timeout) is the failed seat's alone: it may be retried within the
   request-wide count, and the walk does not dial that seat again.
 
-None of these is retried on the same target except the last, and a
-native 400 or 422 never debits the breaker. A
-request whose targets were all excluded returns the error the
-exhausted-chain ranking below chooses.
+A repair comes first: when routectl can change the request to meet a
+refusal, it asks the same target again, the second attempt without an
+optional web search included, and this list applies to what is left.
+Beyond that, none of these is retried on the same target except the
+last, and a native 400 or 422 never debits the breaker. A request
+whose targets were all excluded returns the error the exhausted-chain
+ranking below chooses.
 
 When no target serves, the request returns the error that says the
 most about the request, ranked by failure class, highest first:
@@ -4627,7 +4657,8 @@ carry the field. A refused token limit that repeats another number than the one
 sent, or a temperature range that allows the value sent, proves nothing. A
 refused web search tool is no such refusal: a web search left out is proven only
 by a later successful attempt on the same target without it, and no token count
-learns one. A repair that is not proven teaches nothing and leaves what was
+learns one. One left out after a refusal routectl did not recognize is never
+proven. A repair that is not proven teaches nothing and leaves what was
 learned before.
 
 Proof alone does not decide what is learned:

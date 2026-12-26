@@ -42,6 +42,16 @@ async fn start(lanes: &[(Lane, Restriction)], stream: bool) -> Chain {
     Chain::answering(lanes, answers.collect()).await
 }
 
+/// Whether the body `sent` carries the search in any form. A choice of a
+/// function is none, whatever the function is called.
+fn carries_search(sent: &wiremock::Request) -> bool {
+    let mut body: Value = serde_json::from_slice(&sent.body).expect("JSON body");
+    if body["tool_choice"]["type"] == "function" {
+        body["tool_choice"].take();
+    }
+    body.to_string().contains("web_search")
+}
+
 /// Make `target` answer a body with a search tool with `with_search`, and any
 /// other with `without`.
 async fn answer_by_search(
@@ -54,7 +64,7 @@ async fn answer_by_search(
     server.reset().await;
     Mock::given(method("POST"))
         .respond_with(move |sent: &wiremock::Request| {
-            if String::from_utf8_lossy(&sent.body).contains("web_search") {
+            if carries_search(sent) {
                 with_search.clone()
             } else {
                 without.clone()
@@ -95,7 +105,7 @@ async fn searches_sent(chain: &Chain, target: usize) -> Vec<bool> {
     received
         .expect("recording")
         .iter()
-        .map(|sent| String::from_utf8_lossy(&sent.body).contains("web_search"))
+        .map(carries_search)
         .collect()
 }
 
@@ -952,3 +962,6 @@ async fn a_remote_servers_tool_of_the_searchs_name_does_not_move_the_turn() {
         assert_eq!(served_by[1], served_by[0], "{restriction:?}");
     }
 }
+
+#[path = "search_unknown_refusal_tests.rs"]
+mod search_unknown_refusal_tests;

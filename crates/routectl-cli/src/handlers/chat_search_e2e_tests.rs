@@ -746,8 +746,8 @@ async fn answers_after_turns(
 }
 
 /// The search never moves the request: not off a target that has none, not
-/// after a refusal routectl recognizes, now or learned, and not under
-/// `unsupported`. A refused target is asked again without it.
+/// after a refusal that names the search, on this turn or an earlier one, and
+/// not under `unsupported`. The refusing target is asked again without it.
 #[tokio::test]
 async fn the_option_never_moves_a_request() {
     for streamed in [false, true] {
@@ -807,18 +807,18 @@ async fn the_option_never_moves_a_request() {
     }
 }
 
-/// A refusal of the search by an OpenAI target is not recognized: the client
-/// gets the error, or the next target the request, on every turn. Listing the
-/// search as `unsupported` for the target keeps the request there.
+/// A refusal of the search by an OpenAI target is in no words routectl knows,
+/// so the target is asked again without it on every turn, and keeps the
+/// request. Listing the search as `unsupported` saves the refused attempt.
 #[tokio::test]
-async fn an_openai_refusal_moves_the_request_until_the_search_is_listed_unsupported() {
+async fn an_openai_refusal_costs_an_attempt_until_the_search_is_listed_unsupported() {
     let unsupported = "[overrides.p0]\nunsupported = [\"web_search\"]\n";
     for streamed in [false, true] {
-        for (overrides, has_next, statuses, first, next) in [
-            ("", false, [400, 400], [true, true], &[][..]),
-            ("", true, [200, 200], [true, true], &[true, true]),
-            (unsupported, false, [200, 200], [false, false], &[]),
-            (unsupported, true, [200, 200], [false, false], &[]),
+        for (overrides, has_next, first) in [
+            ("", false, &[true, false, true, false][..]),
+            ("", true, &[true, false, true, false]),
+            (unsupported, false, &[false, false]),
+            (unsupported, true, &[false, false]),
         ] {
             // Arrange
             let refusing = MockServer::start().await;
@@ -855,9 +855,9 @@ async fn an_openai_refusal_moves_the_request_until_the_search_is_listed_unsuppor
                 has.extend(bodies.iter().map(|b| b.to_string().contains("web_search")));
                 has
             };
-            assert_eq!(got, statuses, "{context}");
+            assert_eq!(got, [200, 200], "{context}");
             assert_eq!(searches(&sent[0]), first, "{context}");
-            assert_eq!(sent.get(1).map_or(vec![], searches), next, "{context}");
+            assert!(sent.get(1).is_none_or(Vec::is_empty), "{context}");
         }
     }
 }
@@ -885,29 +885,35 @@ async fn unsupported_leaves_the_option_of_a_chat_target_alone() {
     }
 }
 
-/// A search left out after a refusal is a loss of the request that lost it.
+/// A search left out after a refusal, in words routectl knows or not, is a loss
+/// of the request that lost it.
 #[tokio::test]
 async fn a_search_the_target_refused_counts_as_lost() {
-    let refusal = json!({"type": "error", "error": {"type": "invalid_request_error",
-        "message": "'upstream' does not support tool types: web_search_20250305. \
-                    Did you mean one of bash_20250124, custom?"}});
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(wiremock::matchers::body_string_contains("web_search"))
-        .respond_with(ResponseTemplate::new(400).set_body_json(refusal))
-        .with_priority(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .respond_with(anthropic_complete())
-        .mount(&server)
-        .await;
-    let probe = on_claude(&json!({}), &json!({}), false);
+    for message in [
+        "'upstream' does not support tool types: web_search_20250305. \
+         Did you mean one of bash_20250124, custom?",
+        "Web search is not enabled for this organization.",
+    ] {
+        let refusal = json!({"type": "error", "error": {"type": "invalid_request_error",
+        "message": message}});
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::body_string_contains("web_search"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(refusal))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(anthropic_complete())
+            .mount(&server)
+            .await;
+        let probe = on_claude(&json!({}), &json!({}), false);
 
-    // Act
-    let served = Box::pin(served_by(&probe, &server)).await;
+        // Act
+        let served = Box::pin(served_by(&probe, &server)).await;
 
-    // Assert
-    assert_eq!(served.sent.len(), 2);
-    assert_eq!(served.losses, ["anthropic/foreign_dialect_extra"]);
+        // Assert
+        assert_eq!(served.sent.len(), 2);
+        assert_eq!(served.losses, ["anthropic/foreign_dialect_extra"]);
+    }
 }

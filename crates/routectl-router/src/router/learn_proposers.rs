@@ -4,6 +4,7 @@
 //! in [`super::learn_engine::ARBITRATION_ORDER`], not here.
 
 use routectl_core::capability::SignalTier;
+use routectl_core::failure_class::FailureClass;
 use routectl_core::sanitize_for_log;
 use routectl_core::wire_check::RejectionProvenance;
 
@@ -13,8 +14,13 @@ use crate::capability_strip::strippable_keys;
 use super::Router;
 use super::class_observe::upstream_facts;
 use super::field_repair::{class_can_name_a_field, rejected_field};
-use super::learn_engine::{Proposal, Proposer, RejectionInput, RejectionSite, RemovedTools};
-use super::rejection_parser::{refused_member, rejected_beta_flags};
+use super::learn_engine::{
+    Proposal, Proposer, Reading, RejectionInput, RejectionSite, RemovedTools,
+};
+use super::rejection_parser::{
+    LocalizedField, REJECTION_STATUSES, RawPath, localized_field, refused_member,
+    rejected_beta_flags,
+};
 use super::replay_repair::replay_rejection_body_free;
 use super::tool_change_repair::is_tool_changes_rejection;
 
@@ -25,29 +31,44 @@ use super::tool_change_repair::is_tool_changes_rejection;
 pub(super) struct ReplayProposer;
 
 impl Proposer for ReplayProposer {
-    fn propose(&self, input: &RejectionInput<'_>) -> Option<Proposal> {
-        (input.replay_carried && Router::is_replay_rejection_class(&input.class.class))
-            .then_some(Proposal::ReplayStrip)
+    fn propose(&self, input: &RejectionInput<'_>) -> Reading {
+        if !Router::is_replay_rejection_class(&input.class.class) {
+            Reading::NotMine
+        } else if input.replay_carried {
+            Reading::Proposes(Proposal::ReplayStrip)
+        } else {
+            Reading::Recognized
+        }
     }
 }
 
 /// Proposes an edit of the closed-table row the rejection names, read from
-/// the NATIVE class through the field-rejection parser.
+/// the NATIVE class through the field-rejection parser. It also owns every
+/// other rejection that names a field with certainty, row or not, except at
+/// the places a hosted web search puts something ([`may_name_the_search`]).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FieldRowProposer;
 
 impl Proposer for FieldRowProposer {
-    fn propose(&self, input: &RejectionInput<'_>) -> Option<Proposal> {
-        let named = rejected_field(
+    fn propose(&self, input: &RejectionInput<'_>) -> Reading {
+        let Some(named) = rejected_field(
             input.table,
             input.native_class,
             input.err,
             input.target.provider_kind.unwrap_or(""),
             input.target.egress_kind,
             RejectionSite::sent_effort_of(input.site.as_ref()),
-        )
-        .filter(|named| RejectionSite::admits(input.site.as_ref(), named))?;
-        Some(Proposal::FieldRow {
+        ) else {
+            return if names_another_field(input) {
+                Reading::Recognized
+            } else {
+                Reading::NotMine
+            };
+        };
+        if !RejectionSite::admits(input.site.as_ref(), &named) {
+            return Reading::Recognized;
+        }
+        Reading::Proposes(Proposal::FieldRow {
             row: named.row,
             kind: named.kind,
             tier: named.tier,
@@ -55,6 +76,56 @@ impl Proposer for FieldRowProposer {
             echoed_limit: named.echoed_limit,
         })
     }
+}
+
+/// Whether the rejection names, with certainty, a field that has nothing to do
+/// with a web search. An `include` the client or the operator wrote stays on a
+/// retry without the search, so any refusal of it is one.
+fn names_another_field(input: &RejectionInput<'_>) -> bool {
+    let provider_kind = input.target.provider_kind.unwrap_or("");
+    class_can_name_a_field(input.native_class, provider_kind)
+        && !may_name_the_search(input)
+        && (named_root(input).as_deref() == Some(INCLUDE)
+            || localized(input).is_some_and(|field| field.tier == SignalTier::SelfIdentifying))
+}
+
+/// The request member an openai-responses search adds an entry to.
+const INCLUDE: &str = "include";
+
+/// Whether the rejection names a place where a hosted web search puts
+/// something: where a request declares or chooses its tools, or the `include`
+/// entry routectl added for the search.
+fn may_name_the_search(input: &RejectionInput<'_>) -> bool {
+    match named_root(input).as_deref() {
+        Some("tools" | "tool_choice") => true,
+        Some(INCLUDE) => {
+            let site = input.site.as_ref();
+            site.is_some_and(|site| site.search_added_include)
+        }
+        _ => false,
+    }
+}
+
+/// The top-level member the rejection names, in its message or its
+/// `error.param`, certain or not.
+fn named_root(input: &RejectionInput<'_>) -> Option<String> {
+    if let Some(field) = localized(input) {
+        return field.identity.root().map(str::to_string);
+    }
+    let param = input.err.parsed_body()?.error_param()?;
+    let root = param.split(['.', '[']).next();
+    root.filter(|root| !root.is_empty()).map(str::to_string)
+}
+
+fn localized(input: &RejectionInput<'_>) -> Option<LocalizedField> {
+    let status = upstream_facts(input.err).status?;
+    let parsed = input.err.parsed_body();
+    localized_field(
+        input.target.provider_kind?,
+        input.target.egress_kind,
+        status,
+        parsed,
+    )
 }
 
 /// Proposes removing a client member no closed-table row names, when the
@@ -71,32 +142,43 @@ impl Proposer for FieldRowProposer {
 pub(super) struct CarriedMemberProposer;
 
 impl Proposer for CarriedMemberProposer {
-    fn propose(&self, input: &RejectionInput<'_>) -> Option<Proposal> {
-        let site = input.site.as_ref()?;
-        let attributed =
-            site.provenance == RejectionProvenance::ClientUnchanged && site.in_egress == Some(true);
-        if !attributed || FieldRowProposer.propose(input).is_some() {
-            return None;
+    fn propose(&self, input: &RejectionInput<'_>) -> Reading {
+        let Some(path) = refused_client_member(input) else {
+            return Reading::NotMine;
+        };
+        if path
+            .segments()
+            .last()
+            .is_none_or(|leaf| strippable_keys().any(|owned| owned == leaf))
+        {
+            return Reading::Recognized;
         }
-        let provider_kind = input.target.provider_kind?;
-        if !class_can_name_a_field(input.native_class, provider_kind) {
-            return None;
-        }
-        let path = refused_member(
-            provider_kind,
-            input.target.egress_kind,
-            upstream_facts(input.err).status?,
-            input.err.parsed_body(),
-        )?;
-        let leaf = path.segments().last()?;
-        if strippable_keys().any(|owned| owned == leaf) {
-            return None;
-        }
-        Some(Proposal::CarriedMember {
+        Reading::Proposes(Proposal::CarriedMember {
             path,
             tier: SignalTier::SelfIdentifying,
         })
     }
+}
+
+/// The member of the client's the rejection refuses, unless a closed-table row
+/// is proposed for it.
+fn refused_client_member(input: &RejectionInput<'_>) -> Option<RawPath> {
+    let site = input.site.as_ref()?;
+    let attributed =
+        site.provenance == RejectionProvenance::ClientUnchanged && site.in_egress == Some(true);
+    if !attributed || FieldRowProposer.propose(input).proposal().is_some() {
+        return None;
+    }
+    let provider_kind = input.target.provider_kind?;
+    if !class_can_name_a_field(input.native_class, provider_kind) {
+        return None;
+    }
+    refused_member(
+        provider_kind,
+        input.target.egress_kind,
+        upstream_facts(input.err).status?,
+        input.err.parsed_body(),
+    )
 }
 
 /// Proposes withholding the `anthropic-beta` flags a beta rejection names,
@@ -115,15 +197,20 @@ impl Proposer for CarriedMemberProposer {
 pub(super) struct BetaProposer;
 
 impl Proposer for BetaProposer {
-    fn propose(&self, input: &RejectionInput<'_>) -> Option<Proposal> {
-        let provider_kind = input.target.provider_kind?;
+    fn propose(&self, input: &RejectionInput<'_>) -> Reading {
         let facts = upstream_facts(input.err);
-        let flags = rejected_beta_flags(
-            provider_kind,
-            facts.status?,
-            facts.upstream_type,
-            input.err.parsed_body(),
-        )?;
+        let Some(flags) =
+            input
+                .target
+                .provider_kind
+                .zip(facts.status)
+                .and_then(|(provider_kind, status)| {
+                    let parsed = input.err.parsed_body();
+                    rejected_beta_flags(provider_kind, status, facts.upstream_type, parsed)
+                })
+        else {
+            return Reading::NotMine;
+        };
         let refusal = if input.target.use_forwarded_credential {
             Some("forwarded credential")
         } else if let Some(assembly) = input.beta_assembly {
@@ -151,9 +238,9 @@ impl Proposer for BetaProposer {
                 reason,
                 "named beta rejection not repairable",
             );
-            return None;
+            return Reading::Recognized;
         }
-        Some(Proposal::Beta { flags })
+        Reading::Proposes(Proposal::Beta { flags })
     }
 }
 
@@ -167,19 +254,28 @@ impl Proposer for BetaProposer {
 pub(super) struct ToolChangeProposer;
 
 impl Proposer for ToolChangeProposer {
-    fn propose(&self, input: &RejectionInput<'_>) -> Option<Proposal> {
-        let provider_kind = input.target.provider_kind?;
-        if input.carries_tool_changes && is_tool_changes_rejection(provider_kind, input.err) {
-            return Some(Proposal::ToolRemoval(RemovedTools::Changes));
+    fn propose(&self, input: &RejectionInput<'_>) -> Reading {
+        let provider_kind = input.target.provider_kind.unwrap_or("");
+        if is_tool_changes_rejection(provider_kind, input.err) {
+            return if input.carries_tool_changes {
+                Reading::Proposes(Proposal::ToolRemoval(RemovedTools::Changes))
+            } else {
+                Reading::Recognized
+            };
         }
         if input.optional_search.is_empty() {
-            return None;
+            return Reading::NotMine;
         }
-        match CapabilityProposer.propose(input)? {
-            Proposal::Capability((key, _, _)) if input.optional_search.contains(&key) => {
-                Some(Proposal::ToolRemoval(RemovedTools::Search(key)))
+        match CapabilityProposer.propose(input) {
+            Reading::Proposes(Proposal::Capability((key, _, _)))
+                if input.optional_search.contains(&key) =>
+            {
+                Reading::Proposes(Proposal::ToolRemoval(RemovedTools::Search {
+                    key,
+                    is_named: true,
+                }))
             }
-            _ => None,
+            _ => Reading::NotMine,
         }
     }
 }
@@ -189,16 +285,60 @@ impl Proposer for ToolChangeProposer {
 ///
 /// Resolves against the error the generic learner is handed: a replay
 /// rejection's body-free rebuild, so a body the walk has already discarded
-/// cannot attribute a capability.
+/// cannot attribute a capability. The refusal of the model itself for one
+/// account is recognized here and learned by the walk
+/// ([`super::model_access`]).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CapabilityProposer;
 
 impl Proposer for CapabilityProposer {
-    fn propose(&self, input: &RejectionInput<'_>) -> Option<Proposal> {
-        let provider_kind = input.target.provider_kind?;
+    fn propose(&self, input: &RejectionInput<'_>) -> Reading {
         let body_free =
             replay_rejection_body_free(input.err, &input.class.class, &input.target.provider_name);
         let err = body_free.as_ref().unwrap_or(input.err);
-        resolve_requested_capability(provider_kind, err, input.class).map(Proposal::Capability)
+        let resolved = input
+            .target
+            .provider_kind
+            .and_then(|kind| resolve_requested_capability(kind, err, input.class));
+        match resolved {
+            Some(resolved) => Reading::Proposes(Proposal::Capability(resolved)),
+            None if input.account_refused_model => Reading::Recognized,
+            None => Reading::NotMine,
+        }
+    }
+}
+
+/// Proposes re-sending the attempt without its hosted web search, when the
+/// turn runs without one and the rejection is a request fault nothing
+/// recognizes: it may be about the search, in words routectl does not know.
+///
+/// The arbitration consults it only for a rejection no other slot knew. The
+/// classes the classifier lifts out of [`FailureClass::BadRequest`] say what
+/// went wrong, so they are no such rejection either. A refused feature is one
+/// when it names no place, or one that may be the search's.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct UnrecognizedSearchProposer;
+
+impl Proposer for UnrecognizedSearchProposer {
+    fn propose(&self, input: &RejectionInput<'_>) -> Reading {
+        let is_request_fault = upstream_facts(input.err)
+            .status
+            .is_some_and(|status| REJECTION_STATUSES.contains(&status));
+        let may_be_the_search = match &input.class.class {
+            FailureClass::BadRequest => true,
+            FailureClass::FeatureUnsupported { .. } => {
+                may_name_the_search(input) || named_root(input).is_none()
+            }
+            _ => false,
+        };
+        match input.optional_search.first() {
+            Some(key) if is_request_fault && may_be_the_search => {
+                Reading::Proposes(Proposal::ToolRemoval(RemovedTools::Search {
+                    key: key.clone(),
+                    is_named: false,
+                }))
+            }
+            _ => Reading::NotMine,
+        }
     }
 }

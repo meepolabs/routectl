@@ -22,7 +22,8 @@
 //! state the repair settles.
 
 use routectl_core::wire_check::{
-    AttemptRecord, EgressKind, Lane, LaneClass, Leg, RejectionProvenance, WirePath, WireTap,
+    AttemptRecord, EditSite, EgressKind, Lane, LaneClass, Leg, RejectionProvenance, WirePath,
+    WireTap,
 };
 use routectl_core::{ChatRequest, Error, sanitize_for_log};
 use serde_json::Value;
@@ -270,6 +271,10 @@ fn read_site(
         sent_effort,
         thinking,
         is_second_limit: rejected.is_some_and(|named| named.is_second_limit),
+        search_added_include: record
+            .edits(Leg::Request)
+            .iter()
+            .any(|edit| edit.site() == EditSite::SearchSourcesInclude),
     }
 }
 

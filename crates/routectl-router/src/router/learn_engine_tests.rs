@@ -191,6 +191,7 @@ fn the_arbitration_order_decides_every_contested_rejection() {
             beta_assembly: None,
             carries_tool_changes: false,
             optional_search: &[],
+            account_refused_model: false,
         };
 
         // Act
@@ -223,6 +224,7 @@ fn the_field_row_proposer_reads_the_sent_effort_off_the_site() {
     let class = effective(FailureClass::BadRequest);
     let site = |sent_effort| RejectionSite {
         is_second_limit: false,
+        search_added_include: false,
         provenance: routectl_core::wire_check::RejectionProvenance::ClientUnchanged,
         in_egress: Some(true),
         matched_edit: super::MatchedEdit::None,
@@ -255,10 +257,11 @@ fn the_field_row_proposer_reads_the_sent_effort_off_the_site() {
             beta_assembly: None,
             carries_tool_changes: false,
             optional_search: &[],
+            account_refused_model: false,
         };
 
         // Act
-        let proposed = FieldRowProposer.propose(&input);
+        let proposed = FieldRowProposer.propose(&input).proposal();
 
         // Assert
         let row = proposed.map(|proposal| match proposal {
@@ -268,6 +271,9 @@ fn the_field_row_proposer_reads_the_sent_effort_off_the_site() {
         assert_eq!(row, expected, "{name}");
     }
 }
+
+#[path = "learn_engine_reading_tests.rs"]
+mod learn_engine_reading_tests;
 
 #[path = "learn_engine_surface_tests.rs"]
 mod learn_engine_surface_tests;
