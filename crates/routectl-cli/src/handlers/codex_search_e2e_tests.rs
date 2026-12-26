@@ -16,8 +16,8 @@ use super::reply_content_e2e_tests::{
 };
 use super::reply_lane_content_e2e_tests::MessagesLane;
 use super::zero_detection_tests::{
-    ALIAS, Case, Egress, Ingress, anthropic_complete, anthropic_provider, case, event_payloads,
-    responses_stream, serve_recording,
+    ALIAS, Case, Egress, Ingress, UPSTREAM, anthropic_complete, anthropic_provider, case,
+    event_payloads, responses_provider, responses_stream, serve_recording,
 };
 
 const PAGE: &str = "https://example.com/caf\u{e9}";
@@ -838,6 +838,49 @@ async fn a_converted_reply_proves_search_only_when_one_ran() {
         matches!(learned[..], [Verdict::LearnedBroken(_)]),
         "{learned:?}"
     );
+}
+
+/// Only a search item proves a search, whatever id an upstream gives another.
+#[tokio::test]
+async fn an_item_of_another_type_proves_no_search() {
+    let id = format!("{OWN_ID}1_x");
+    for streamed in [false, true] {
+        // Arrange
+        let call = json!({"type": "custom_tool_call", "id": id, "status": "completed",
+                          "call_id": "c", "name": "n", "input": "i"});
+        let response = |status: &str, output: Value| {
+            json!({"id": "resp_1", "object": "response", "created_at": 1_700_000_000_i64,
+                   "status": status, "model": UPSTREAM, "output": output,
+                   "usage": {"input_tokens": 30, "input_tokens_details": {"cached_tokens": 5},
+                             "output_tokens": 10, "total_tokens": 40}})
+        };
+        let openai = named_sse(&[
+            json!({"type": "response.created", "response": response("in_progress", json!([]))}),
+            json!({"type": "response.output_item.added", "output_index": 0, "item": call}),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": call}),
+            json!({"type": "response.completed", "response": response("completed", json!([call]))}),
+        ]);
+        let mut native = searching(streamed, openai);
+        native.egress = Egress::Entry(responses_provider);
+        let blocks = [
+            json!({"type": "future_block", "id": id, "status": "completed"}),
+            text("a"),
+        ];
+        let mut claude = messages_body(&blocks, ("end_turn", Value::Null));
+        claude["usage"]["cache_read_input_tokens"] = json!(5);
+        let claude = searching(false, ResponseTemplate::new(200).set_body_json(claude));
+
+        for (name, probe) in [("openai", native), ("claude", claude)] {
+            // Act
+            let learned = learned_about_search(&probe).await;
+
+            // Assert
+            assert!(
+                learned.is_empty(),
+                "{name}, streamed={streamed}: {learned:?}"
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -603,11 +603,12 @@ mod claude {
             })
     }
 
-    /// Whether the search behind `item`, the members of an output item, ran;
-    /// `None` for any item not made here from a Claude reply.
-    pub fn converted_search_ran(item: &Map<String, Value>) -> Option<bool> {
+    /// Whether the search behind an output item of type `kind` with the members
+    /// `item` ran; `None` for any item not made here from a Claude reply. An
+    /// upstream can give an item of another type any id.
+    pub fn converted_search_ran(kind: &str, item: &Map<String, Value>) -> Option<bool> {
         let id = item.get("id")?.as_str()?;
-        id.starts_with(OWN_ITEM_ID_PREFIX)
+        (kind == ITEM_TYPE && id.starts_with(OWN_ITEM_ID_PREFIX))
             .then(|| item.get("status").is_some_and(|status| status == COMPLETED))
     }
 

@@ -199,7 +199,9 @@ impl EvidenceFold {
                 self.search = self.search.max(streamed_search_outcome(raw_data));
             }
             if let OpaqueSseEvent::OutputItem { item } = event {
-                let outcome = item.as_object().and_then(SearchOutcome::of_converted_item);
+                let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+                let members = item.as_object();
+                let outcome = members.and_then(|m| SearchOutcome::of_converted_item(kind, m));
                 self.search = self.search.max(outcome.unwrap_or_default());
             }
         }

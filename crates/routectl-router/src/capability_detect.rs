@@ -79,10 +79,10 @@ impl SearchOutcome {
         }
     }
 
-    /// What an output item shows when it is a Claude search converted for a
-    /// Responses client; `None` for any other item.
-    pub fn of_converted_item(item: &serde_json::Map<String, Value>) -> Option<Self> {
-        routectl_providers::converted_search_ran(item)
+    /// What an output item of type `kind` shows when it is a Claude search
+    /// converted for a Responses client; `None` for any other item.
+    pub fn of_converted_item(kind: &str, item: &serde_json::Map<String, Value>) -> Option<Self> {
+        routectl_providers::converted_search_ran(kind, item)
             .map(|ran| if ran { Self::Ran } else { Self::Failed })
     }
 }
@@ -371,7 +371,9 @@ fn search_outcome(message: &Message) -> SearchOutcome {
             } if type_tag == SEARCH_RESULT_TYPE_TAG => {
                 Some(SearchOutcome::of_block(extras.get("content")))
             }
-            ContentPart::Other { extras, .. } => SearchOutcome::of_converted_item(extras),
+            ContentPart::Other {
+                type_tag, extras, ..
+            } => SearchOutcome::of_converted_item(type_tag, extras),
             ContentPart::Known(_) => None,
         })
         .max()
