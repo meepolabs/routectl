@@ -7825,6 +7825,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/reply_citations_e2e_tests.rs` -- the text blocks, citations and
   server tool counts of a Messages upstream reply as each client receives them,
   and as the next upstream gets them back
+- `src/handlers/same_format_search_bytes_tests.rs` -- the recorded request and
+  reply bytes of a web search between a client and an upstream of one format
 - `src/handlers/refusal_reply_e2e_tests.rs` -- what each client receives, and
   the router and ledger record, for refusal text streamed by a scripted
   provider or whole from a Chat upstream
