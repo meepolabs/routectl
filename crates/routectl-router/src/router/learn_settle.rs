@@ -152,7 +152,13 @@ impl AttemptLearning<'_> {
         };
         let provider_kind = rejection.target.provider_kind.unwrap_or("");
         let egress = rejection.target.egress_kind;
-        if plan.moved_on_by(rejection.native_class, rejection.err, provider_kind, egress) {
+        if plan.moved_on_by(
+            rejection.native_class,
+            rejection.err,
+            sent,
+            provider_kind,
+            egress,
+        ) {
             let effort_proven = plan.has_pending_effort();
             let thinking_type_proven = plan.has_pending_thinking_type();
             self.commit_field_steps(&mut plan, rejection.client_req, meta);

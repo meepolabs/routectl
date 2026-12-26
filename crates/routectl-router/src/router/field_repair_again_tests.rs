@@ -1,6 +1,7 @@
 // A field the upstream refuses again: a value pre-flight, an earlier step or
 // an earlier commit wrote is replaced by the value the new refusal names, and
-// the replacement is learned only once it is accepted. A repeated, a
+// the replacement is learned only once the upstream accepts it or goes on to
+// refuse a different field. A repeated, a
 // contradictory and an unlearnable value each leave what was learned as it
 // was. Read off the bodies an upstream would receive.
 // An `include!`d FRAGMENT of `field_repair_chain_tests.rs`, inside its
@@ -69,6 +70,8 @@ mod again {
     }
 
     const SURFACES: [Surface; 3] = [Surface::Whole, Surface::Stream, Surface::Count];
+    /// The walks whose request the upstream answers with content.
+    const WALKS: [Surface; 2] = [Surface::Whole, Surface::Stream];
 
     async fn send(
         router: &Router,
@@ -154,6 +157,16 @@ mod again {
     /// The limits a client asking for [`CLIENT`] is sent at by a router
     /// started from the ledger rows `events`.
     async fn sent_after_restart(events: &[crate::router::CapabilityLearnEvent]) -> Vec<u32> {
+        let bodies = bodies_after_restart(events, limit_req(CLIENT)).await;
+        bodies.iter().map(sent_limit).collect()
+    }
+
+    /// The bodies `req` is sent as by a router started from the ledger rows
+    /// `events`, to an upstream that takes everything.
+    async fn bodies_after_restart(
+        events: &[crate::router::CapabilityLearnEvent],
+        req: ChatRequest,
+    ) -> Vec<serde_json::Value> {
         let seat = ChainSeat::new(Egress::Anthropic, |_, _| None);
         let router = anthropic_router(&seat, ONE_ATTEMPT);
         let (catalog, overlay) = (router.catalog_version(), router.overlay_revision());
@@ -183,9 +196,9 @@ mod again {
             overlay,
             rows,
         });
-        let (served, _) = send(&router, Surface::Whole, limit_req(CLIENT)).await;
+        let (served, _) = send(&router, Surface::Whole, req).await;
         assert!(served, "the seat serves everything");
-        sent_limits(&seat)
+        seat.bodies()
     }
 
     /// A learned limit the model has since lowered: the request pre-flight
@@ -280,13 +293,12 @@ mod again {
         served: bool,
     }
 
-    /// The learned limit stays, in memory and after a restart, unless a retry
-    /// at another learnable limit is served.
+    /// The learned limit stays, in memory and after a restart, unless the
+    /// provider accepts another learnable one.
     ///
     /// Mutation checks: let `can_learn` admit any ceiling -> red on "a limit
-    /// too small to learn"; drop the `echoed_limit` check in `apply_named` ->
-    /// red on "the refusal of another body"; draw before `is_unsent` -> red on
-    /// the draw of the unrepaired rows.
+    /// too small to learn"; drop the `answers_another_body` check in
+    /// `next_edit` -> red on "the refusal of another body".
     #[tokio::test]
     async fn a_refusal_that_teaches_no_limit_keeps_the_learned_one() {
         let rows = [
@@ -295,6 +307,24 @@ mod again {
                 respond: |body, position| {
                     above(body, if position < 2 { LEARNED } else { LOWER })
                         .or_else(|| (position > 1).then(unavailable))
+                },
+                sent: &[LEARNED, LOWER],
+                served: false,
+            },
+            Kept {
+                name: "the retry is refused naming no setting",
+                respond: |body, position| {
+                    above(body, if position < 2 { LEARNED } else { LOWER })
+                        .or_else(|| (position > 1).then(unlocalized_rejection))
+                },
+                sent: &[LEARNED, LOWER],
+                served: false,
+            },
+            Kept {
+                name: "the retry draws the refusal of another body",
+                respond: |body, position| {
+                    above(body, if position < 2 { LEARNED } else { LOWER })
+                        .or_else(|| (position > 1).then(|| limit_message(CLIENT, LOWER / 2)))
                 },
                 sent: &[LEARNED, LOWER],
                 served: false,
@@ -366,7 +396,7 @@ mod again {
     /// On a lane that learned nothing, a chain ending at a limit too small to
     /// learn teaches none of the limits it passed through.
     ///
-    /// Mutation check: commit each step's own value in `proven_value` -> red.
+    /// Mutation check: let `can_learn` admit any ceiling -> red.
     #[tokio::test]
     async fn a_chain_ending_at_a_limit_too_small_to_learn_teaches_nothing() {
         let seat = ChainSeat::new(Egress::Anthropic, |body, position| {
@@ -507,9 +537,8 @@ mod again {
     /// there: nothing is repaired, and the field repaired before it is not
     /// taken as proven.
     ///
-    /// Mutation check: answer for any named value in
-    /// `names_a_value_for_declared_edits` -> red (the thinking type is
-    /// learned).
+    /// Mutation check: drop the `answers_another_body` check in `next_edit` ->
+    /// red on "the refusal of another body" (the limit is repaired).
     #[tokio::test]
     async fn a_refused_learned_limit_naming_no_usable_one_proves_nothing() {
         let rows: [(&str, Respond); 2] = [
@@ -543,6 +572,165 @@ mod again {
                 vec![(THINKING_DISABLED_PATH, false, false)],
                 "{name}",
             );
+        }
+    }
+
+    /// A limit is learned, as the lane's first one and in place of a learned
+    /// one alike, once the provider goes on to refuse a different setting,
+    /// even when the request then fails.
+    ///
+    /// Mutation check: delete the `settle_field_moved_on` call in
+    /// `decide_rejection` -> red (the limit is not learned).
+    #[tokio::test]
+    async fn a_limit_the_provider_read_past_is_learned_though_the_request_fails() {
+        let rows: [(&str, bool, Respond, &[u32], u32); 2] = [
+            (
+                "the first limit",
+                false,
+                |body, _| above(body, LEARNED).or_else(|| disabled_then(body, unavailable)),
+                &[CLIENT, LEARNED, LEARNED],
+                LEARNED,
+            ),
+            (
+                "a replacement",
+                true,
+                |body, position| {
+                    if position < 2 {
+                        return above(body, LEARNED);
+                    }
+                    above(body, LOWER).or_else(|| disabled_then(body, unavailable))
+                },
+                &[LEARNED, LOWER, LOWER],
+                LOWER,
+            ),
+        ];
+        for (name, taught, respond, sent, learned) in rows {
+            for surface in WALKS {
+                let name = format!("{name} {surface:?}");
+                let seat = ChainSeat::new(Egress::Anthropic, respond);
+                let router = anthropic_router(&seat, ONE_ATTEMPT);
+                let mut rows = Vec::new();
+                if taught {
+                    rows.push(learn(&router).await);
+                }
+                let before = seat.calls();
+
+                let (served, meta) = send(&router, surface, anthropic_req(CLIENT, false)).await;
+
+                assert!(!served, "{name}: the client gets the error");
+                assert_eq!(sent_limits(&seat)[before..], *sent, "{name}");
+                assert_eq!(
+                    succeeded(&meta),
+                    vec![
+                        (MAX_TOKENS_PATH, true, true),
+                        (THINKING_DISABLED_PATH, false, false),
+                    ],
+                    "{name}: the limit is proven, the type is not",
+                );
+                assert_eq!(learned_limits(&meta), vec![learned], "{name}");
+                assert_eq!(
+                    resident_limit(&router),
+                    Some(VerdictValue::Ceiling(learned)),
+                    "{name}",
+                );
+                rows.extend(meta.learned_capabilities);
+                assert_eq!(sent_after_restart(&rows).await, vec![learned], "{name}");
+            }
+        }
+    }
+
+    /// The disabled thinking request of an Anthropic client that sends no
+    /// limit, so routectl fills one in.
+    fn no_limit_req() -> ChatRequest {
+        let mut req = disabled_req(None);
+        req.max_tokens = None;
+        let mut client = disabled_client_body(None);
+        client
+            .as_object_mut()
+            .expect("an object")
+            .remove("max_tokens");
+        if let Some(wire) = req.routectl_internal.ingress_wire.as_mut() {
+            wire.bytes = serde_json::to_vec(&client).expect("serialize").into();
+        }
+        req
+    }
+
+    /// A limit refusal repeating another limit than the one sent answers some
+    /// other body: it repairs nothing, and proves no field repaired before it.
+    ///
+    /// Mutation check: drop the `answers_another_body` check in `moved_on_by`
+    /// -> red (the thinking type is learned).
+    #[tokio::test]
+    async fn a_limit_refusal_repeating_a_limit_not_sent_proves_nothing() {
+        const OTHER: u32 = 50_000;
+        type Row = (
+            &'static str,
+            bool,
+            Respond,
+            fn() -> ChatRequest,
+            &'static [u32],
+            &'static [u32],
+        );
+        let rows: [Row; 3] = [
+            (
+                "a limit the client sent",
+                false,
+                |body, _| disabled_then(body, || limit_message(OTHER, LOWER)),
+                || anthropic_req(CLIENT, false),
+                &[CLIENT, CLIENT],
+                &[],
+            ),
+            (
+                "after a client limit was replaced",
+                true,
+                |body, position| {
+                    if position < 2 {
+                        return above(body, LEARNED);
+                    }
+                    above(body, LOWER)
+                        .or_else(|| disabled_then(body, || limit_message(OTHER, LOWER / 2)))
+                },
+                || anthropic_req(CLIENT, false),
+                &[LEARNED, LOWER, LOWER],
+                &[LOWER],
+            ),
+            (
+                "after the fill was replaced",
+                true,
+                |body, position| {
+                    if position < 2 {
+                        return above(body, LEARNED);
+                    }
+                    above(body, LOWER)
+                        .or_else(|| disabled_then(body, || limit_message(OTHER, LOWER / 2)))
+                },
+                no_limit_req,
+                &[LEARNED, LOWER, LOWER],
+                &[LOWER],
+            ),
+        ];
+        for (name, taught, respond, req, sent, learned) in rows {
+            for surface in WALKS {
+                let name = format!("{name} {surface:?}");
+                let seat = ChainSeat::new(Egress::Anthropic, respond);
+                let router = anthropic_router(&seat, ONE_ATTEMPT);
+                if taught {
+                    learn(&router).await;
+                }
+                let before = seat.calls();
+
+                let (served, meta) = send(&router, surface, req()).await;
+
+                assert!(!served, "{name}");
+                assert_eq!(sent_limits(&seat)[before..], *sent, "{name}");
+                assert_eq!(learned_limits(&meta), learned, "{name}");
+                assert_eq!(
+                    succeeded(&meta).last(),
+                    Some(&(THINKING_DISABLED_PATH, false, false)),
+                    "{name}: the type repaired before it is not proven",
+                );
+                assert_eq!(meta.learned_capabilities.len(), learned.len(), "{name}");
+            }
         }
     }
 
@@ -691,13 +879,14 @@ mod again {
         async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
             self.answer(&req).await.map(|()| success_response())
         }
-        async fn stream(&self, _: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
-            Err(Error::normalize_response("held-seat", "unused"))
+        async fn stream(&self, req: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
+            self.answer(&req).await?;
+            Ok(stream::iter(vec![Ok(content_chunk())]).boxed())
         }
     }
 
-    fn held_router(held: &Arc<HeldSeat>) -> Arc<Router> {
-        let mut router = anthropic_router(&held.seat, ONE_ATTEMPT);
+    fn held_router(held: &Arc<HeldSeat>, config: &str) -> Arc<Router> {
+        let mut router = anthropic_router(&held.seat, config);
         router.install_resolved_models(BTreeMap::from([(
             "m0".to_string(),
             Arc::new(ResolvedModel::new(
@@ -717,6 +906,38 @@ mod again {
         tokio::spawn(async move { send(&router, Surface::Whole, limit_req(CLIENT)).await })
     }
 
+    /// A retry at the named limit that is never answered runs into the
+    /// attempt deadline, and leaves the learned limit in memory and in the
+    /// rows.
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_that_times_out_keeps_the_learned_limit() {
+        const RETRY: usize = 3;
+        let config =
+            format!("{ONE_ATTEMPT}request_timeout_ms = 50\nstream_first_byte_timeout_ms = 50\n");
+        for surface in WALKS {
+            let held = HeldSeat::new(lowered_after_learning, &[RETRY]);
+            let router = held_router(&held, &config);
+            let first = learn(&router).await;
+
+            let (served, meta) = send(&router, surface, limit_req(CLIENT)).await;
+
+            assert!(!served, "{surface:?}");
+            assert_eq!(
+                sent_limits(&held.seat)[2..],
+                [LEARNED, LOWER],
+                "{surface:?}"
+            );
+            assert!(meta.learned_capabilities.is_empty(), "{surface:?}");
+            assert!(meta.cleared_capabilities.is_empty(), "{surface:?}");
+            assert_eq!(
+                resident_limit(&router),
+                Some(VerdictValue::Ceiling(LEARNED)),
+                "{surface:?}",
+            );
+            assert_eq!(sent_after_restart(&[first]).await, vec![LEARNED]);
+        }
+    }
+
     /// A request sent at the old learned limit and served only after another
     /// one replaced it leaves the new limit, in memory, in the rows it hands
     /// the ledger, and after a restart from them.
@@ -732,7 +953,7 @@ mod again {
             |body, position| above(body, if position <= LATE { LEARNED } else { LOWER }),
             &[LATE],
         );
-        let router = held_router(&held);
+        let router = held_router(&held, ONE_ATTEMPT);
         let mut rows = vec![learn(&router).await];
         let late = spawn_send(&router);
         held.reached(LATE).await;
@@ -760,7 +981,8 @@ mod again {
     }
 
     /// Two requests refused at the old learned limit at once are both served,
-    /// and exactly one of them replaces it, whichever finishes first.
+    /// and the one holding the slot, the first refused, replaces it, in either
+    /// finishing order.
     ///
     /// Mutation check: check the acting verdict before the slot in
     /// `admit_repair_as` and admit it -> red (both learn).
@@ -770,7 +992,7 @@ mod again {
             // Position 2 and 4 are each request's refused attempt, 3 and 5
             // its retry.
             let held = HeldSeat::new(lowered_after_learning, &[3, 5]);
-            let router = held_router(&held);
+            let router = held_router(&held, ONE_ATTEMPT);
             let mut rows = vec![learn(&router).await];
             let first = spawn_send(&router);
             held.reached(3).await;
@@ -823,7 +1045,8 @@ mod again {
     /// the row that can hold it; the client's own row holds no `enabled`, so
     /// it learns nothing.
     ///
-    /// Mutation check: refuse a repaired field in `is_unsent` -> red.
+    /// Mutation checks: refuse a repaired field in `is_unsent` -> red; make
+    /// `FieldIdentity` keep the value segment -> red.
     #[test]
     fn a_thinking_type_refused_twice_is_reported_like_a_first_refusal() {
         use crate::wire_check_state::FieldRepairOutcome::RepairedLossy;
@@ -893,6 +1116,100 @@ mod again {
             );
             let snapshot = router.wire_check_snapshot();
             assert!(snapshot.loss.is_empty(), "{name}: {:?}", snapshot.findings);
+        }
+    }
+
+    /// `(request, the one value it goes out with once a repair is learned)`.
+    type LaterRequest = (fn() -> ChatRequest, &'static str);
+
+    /// One repeated setting: what the client sends and the values that go out
+    /// for it, what is learned, and what later requests go out with.
+    struct Repeated {
+        name: &'static str,
+        respond: Respond,
+        req: fn() -> ChatRequest,
+        read: fn(&serde_json::Value) -> Option<&str>,
+        sent: &'static [&'static str],
+        learned: &'static [(&'static str, &'static str)],
+        later: &'static [LaterRequest],
+    }
+
+    /// An effort level and a thinking type refused twice are learned on both
+    /// walks at the value that was served, and the next request goes out with
+    /// it at once, also from a router started from the rows. The row of the
+    /// client's `disabled` cannot hold `enabled`, so a restarted router still
+    /// sends `disabled`.
+    #[tokio::test]
+    async fn an_effort_and_a_thinking_type_refused_twice_reach_the_next_request() {
+        let rows = [
+            Repeated {
+                name: "effort",
+                respond: refuse_max_then_xhigh,
+                req: || effort_req("max", Some(json!({"type": "adaptive"}))),
+                read: sent_effort,
+                sent: &["max", "xhigh", "high"],
+                learned: &[(MAX_PATH, "high"), (XHIGH_PATH, "high")],
+                later: &[
+                    (
+                        || effort_req("max", Some(json!({"type": "adaptive"}))),
+                        "high",
+                    ),
+                    (
+                        || effort_req("xhigh", Some(json!({"type": "adaptive"}))),
+                        "high",
+                    ),
+                ],
+            },
+            Repeated {
+                name: "thinking type",
+                respond: |body, _| match thinking_type(body) {
+                    Some("disabled") => Some(anthropic_disabled_rejection()),
+                    Some("adaptive") => Some(adaptive_refused_for_enabled()),
+                    _ => None,
+                },
+                req: || anthropic_req(4096, false),
+                read: thinking_type,
+                sent: &["disabled", "adaptive", "enabled"],
+                learned: &[("thinking.type.adaptive", "thinking.type.enabled")],
+                later: &[(|| anthropic_adaptive_req(CLIENT), "enabled")],
+            },
+        ];
+        for row in rows {
+            for surface in WALKS {
+                let name = format!("{} {surface:?}", row.name);
+                let seat = ChainSeat::new(Egress::Anthropic, row.respond);
+                let router = anthropic_router(&seat, ONE_ATTEMPT);
+                let read = |bodies: &[serde_json::Value]| -> Vec<String> {
+                    let values = bodies.iter().filter_map(row.read);
+                    values.map(str::to_string).collect()
+                };
+
+                let (served, meta) = send(&router, surface, (row.req)()).await;
+
+                assert!(served, "{name}");
+                assert_eq!(read(&seat.bodies()), row.sent, "{name}");
+                let expected: Vec<_> = row
+                    .learned
+                    .iter()
+                    .map(|(path, value)| (key(path), Some(VerdictValue::Shape(value))))
+                    .collect();
+                assert_eq!(verdicts(&meta), expected, "{name}");
+                assert!(meta.cleared_capabilities.is_empty(), "{name}");
+                acknowledge_meta(&router, &meta);
+                for (later, value) in row.later {
+                    let before = seat.calls();
+                    let (served, next) = send(&router, surface, later()).await;
+                    assert!(served && next.field_repairs.is_empty(), "{name}: next");
+                    assert_eq!(read(&seat.bodies()[before..]), [*value], "{name}: next");
+                    let restarted = bodies_after_restart(&meta.learned_capabilities, later()).await;
+                    assert_eq!(read(&restarted), [*value], "{name}: after a restart");
+                }
+                if row.name == "thinking type" {
+                    let restarted =
+                        bodies_after_restart(&meta.learned_capabilities, (row.req)()).await;
+                    assert_eq!(read(&restarted), ["disabled"], "{name}: nothing learned");
+                }
+            }
         }
     }
 

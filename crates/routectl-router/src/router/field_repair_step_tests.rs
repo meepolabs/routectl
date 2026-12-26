@@ -227,11 +227,9 @@ type ReplacementRow = (&'static str, &'static [(u32, SignalTier)], Option<u32>);
 /// self-identifying one naming another limit the lane may learn replaces the
 /// ceiling. Anything else leaves the verdict acting on the value it held.
 ///
-/// Mutation checks: admit an acting verdict whatever the value in
-/// `admit_repair_as` -> red on "the same limit"; drop the tier filter in
-/// `claim` -> red on "an inferred refusal"; drop the tier condition in
-/// `FieldRepairGuard::commit` -> red on "an inferred second refusal"; let
-/// `can_learn` admit any ceiling -> red on "below the floor".
+/// Mutation checks: drop the tier condition in `FieldRepairGuard::commit` ->
+/// red on "an inferred second refusal"; let `can_learn` admit any ceiling ->
+/// red on "below the floor".
 #[test]
 fn only_an_identified_refusal_naming_another_learnable_limit_replaces_an_acting_one() {
     use SignalTier::{Inferred, SelfIdentifying};
@@ -315,23 +313,115 @@ fn only_an_identified_refusal_naming_another_learnable_limit_replaces_an_acting_
     }
 }
 
-/// A repair that may not replace the acting ceiling leaves the slot to a
-/// request that may, while one that may holds it.
+/// `(row, limit acting on the lane, field repaired first, refusals as (named
+/// limit, tier), whether the request holds the slot)`.
+type SlotRow = (
+    &'static str,
+    Option<u32>,
+    Option<&'static str>,
+    &'static [(u32, SignalTier)],
+    bool,
+);
+
+/// The ceilings `plan` learns when its pending steps are proven.
+fn learned_ceilings(plan: &mut FieldRepairPlan<'_>) -> Vec<u32> {
+    plan.commit_pending(&[], Instant::now())
+        .into_iter()
+        .filter_map(|step| match step.learned?.value? {
+            crate::VerdictValue::Ceiling(ceiling) => Some(ceiling),
+            crate::VerdictValue::Shape(shape) => panic!("a ceiling, not {shape}"),
+        })
+        .collect()
+}
+
+/// A request holds the ceiling's slot only while the last limit it wrote may
+/// be learned: a chain that moved on to a limit too small to learn leaves the
+/// slot to a request beside it, and a learnable limit after that takes it
+/// back. A slot let go neither learns nor clears.
 ///
-/// Mutation check: drop the tier filter in `claim` -> red on "an inferred
-/// refusal" (the slot is held by a step that can only release it).
+/// Mutation checks: drop the tier filter in `claim` -> red on "an inferred
+/// refusal" (the slot is held by a step that can only release it); admit an
+/// acting verdict holding the same value in `admit_repair_as` -> red on "the
+/// same limit"; drop
+/// `release_unlearnable` from `install_step` -> red on "another limit, then
+/// below the floor".
 #[test]
-fn only_a_step_that_may_replace_the_acting_ceiling_holds_its_slot() {
+fn only_a_request_whose_last_limit_may_be_learned_holds_the_ceilings_slot() {
     use SignalTier::{Inferred, SelfIdentifying};
-    let rows = [
-        ("another limit", 6000, SelfIdentifying, true),
-        ("the same limit", 8192, SelfIdentifying, false),
-        ("an inferred refusal", 6000, Inferred, false),
-        ("below the floor", 2000, SelfIdentifying, false),
+    let rows: [SlotRow; 9] = [
+        (
+            "another limit",
+            Some(8192),
+            None,
+            &[(6000, SelfIdentifying)],
+            true,
+        ),
+        (
+            "the same limit",
+            Some(8192),
+            None,
+            &[(8192, SelfIdentifying)],
+            false,
+        ),
+        (
+            "an inferred refusal",
+            Some(8192),
+            None,
+            &[(6000, Inferred)],
+            false,
+        ),
+        (
+            "below the floor",
+            Some(8192),
+            None,
+            &[(2000, SelfIdentifying)],
+            false,
+        ),
+        (
+            "another limit, then below the floor",
+            Some(8192),
+            None,
+            &[(6000, SelfIdentifying), (2000, SelfIdentifying)],
+            false,
+        ),
+        (
+            "below the floor, then another limit",
+            Some(8192),
+            None,
+            &[
+                (6000, SelfIdentifying),
+                (2000, SelfIdentifying),
+                (5500, SelfIdentifying),
+            ],
+            true,
+        ),
+        (
+            "nothing learned, below the floor",
+            None,
+            None,
+            &[(2000, SelfIdentifying)],
+            false,
+        ),
+        (
+            "nothing learned, a limit, then below the floor",
+            None,
+            None,
+            &[(6000, SelfIdentifying), (2000, SelfIdentifying)],
+            false,
+        ),
+        (
+            "nothing learned, below the floor after another field",
+            None,
+            Some(TEMPERATURE),
+            &[(2000, SelfIdentifying)],
+            false,
+        ),
     ];
-    for (name, limit, tier, holds) in rows {
+    for (name, acting, repaired_before, refusals, holds) in rows {
         let router = router();
-        teach_ceiling(&router, 8192);
+        if let Some(ceiling) = acting {
+            teach_ceiling(&router, ceiling);
+        }
         let mut budget = RepairBudget::per_request();
         let mut refuse = |plan: &mut FieldRepairPlan<'_>, limit, tier| {
             let _injection = provisional::inject_value_with_tier(
@@ -343,16 +433,34 @@ fn only_a_step_that_may_replace_the_acting_ceiling_holds_its_slot() {
             assert!(applied.is_some(), "{name}: repaired");
         };
         let mut first = plan(&router, &three_field_req(), FieldSettlementMode::Settling);
-        refuse(&mut first, limit, tier);
+        if let Some(path) = repaired_before {
+            let mut other = RepairBudget::per_request();
+            let applied = apply_field(&mut first, &mut three_field_req(), &mut other, path);
+            assert!(applied.is_some(), "{name}: premise");
+        }
+        for (limit, tier) in refusals {
+            refuse(&mut first, *limit, *tier);
+        }
         let mut sibling = plan(&router, &three_field_req(), FieldSettlementMode::Settling);
 
         refuse(&mut sibling, 5000, SelfIdentifying);
 
-        let learned = sibling
-            .commit_pending(&[], Instant::now())
-            .into_iter()
-            .any(|step| step.learned.is_some());
-        assert_eq!(learned, !holds, "{name}");
+        let sibling_limits = learned_ceilings(&mut sibling);
+        let first_limits = learned_ceilings(&mut first);
+        if holds {
+            let last = refusals.last().map(|(limit, _)| *limit).expect("a refusal");
+            assert_eq!(
+                (first_limits, sibling_limits),
+                (vec![last], vec![]),
+                "{name}"
+            );
+        } else {
+            assert_eq!(
+                (first_limits, sibling_limits),
+                (vec![], vec![5000]),
+                "{name}"
+            );
+        }
     }
 }
 
@@ -1053,6 +1161,11 @@ fn a_committed_effort_is_repaired_again_only_at_a_level_not_sent_yet() {
 
 /// A request whose native thinking carrier is `{type: enabled}`.
 fn thinking_enabled_req() -> ChatRequest {
+    thinking_req(serde_json::json!({"type": "enabled", "budget_tokens": 2048}))
+}
+
+/// A request whose native thinking carrier is `thinking`.
+fn thinking_req(thinking: serde_json::Value) -> ChatRequest {
     let mut req = three_field_req();
     req.temperature = None;
     req.top_p = None;
@@ -1063,19 +1176,60 @@ fn thinking_enabled_req() -> ChatRequest {
         enabled: Some(true),
     });
     req.routectl_internal.anthropic_thinking = routectl_core::AnthropicThinking::Sent(
-        routectl_core::ThinkingObject::from_client(
-            serde_json::json!({"type": "enabled", "budget_tokens": 2048}),
-        )
-        .expect("an object builds a carrier"),
+        routectl_core::ThinkingObject::from_client(thinking).expect("an object builds a carrier"),
     );
     req
+}
+
+/// The row of a refused `disabled` can hold `adaptive` but not `enabled`: its
+/// slot is held while the request sends `adaptive` and free once a second
+/// repair sends `enabled`, which the adaptive row alone learns.
+///
+/// Mutation check: release only steps on the repaired row in
+/// `release_unlearnable` -> red (the disabled row's slot stays held).
+#[test]
+fn a_thinking_type_row_lets_its_slot_go_when_the_request_sends_a_type_it_cannot_hold() {
+    let router = router();
+    let client = thinking_req(serde_json::json!({"type": "disabled"}));
+    let mut req = client.clone();
+    let mut plan = plan(&router, &req, FieldSettlementMode::Settling);
+    let mut budget = RepairBudget::per_request();
+    let mut refuse = |refused: &str, named: &'static str, plan: &mut FieldRepairPlan<'_>| {
+        let _injection = provisional::inject_value(refused, RejectionValue::Shape(named));
+        assert!(
+            apply(plan, &mut req, &mut budget, 400).is_some(),
+            "{refused}"
+        );
+    };
+    let (disabled, adaptive, enabled) = (
+        "thinking.type.disabled",
+        "thinking.type.adaptive",
+        "thinking.type.enabled",
+    );
+    let is_free = || {
+        plan_or_none(&router, &client).is_some_and(|plan| plan.claimed_paths().contains(&disabled))
+    };
+
+    refuse(disabled, adaptive, &mut plan);
+    assert!(!is_free(), "held while adaptive is sent");
+    refuse(adaptive, enabled, &mut plan);
+    assert!(is_free(), "free once enabled is sent");
+
+    let learned: Vec<_> = plan
+        .commit_pending(&[], Instant::now())
+        .into_iter()
+        .map(|step| step.learned.map(|event| event.value))
+        .collect();
+    assert_eq!(
+        learned,
+        vec![None, Some(Some(crate::VerdictValue::Shape(enabled)))]
+    );
+    assert_eq!(router.field_verdicts().snapshot_len(), 1);
 }
 
 /// The two thinking-type rows name one field: a request rewritten from
 /// `enabled` to `adaptive` is not sent back to `enabled` when a refusal of
 /// `adaptive` names it.
-///
-/// Mutation check: make `FieldIdentity` keep the value segment -> red.
 #[test]
 fn a_thinking_type_already_refused_is_not_sent_again_by_the_other_row() {
     let router = router();

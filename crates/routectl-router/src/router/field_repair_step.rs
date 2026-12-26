@@ -15,7 +15,9 @@
 //! the pending steps: a success of the repaired request, and a repaired
 //! retry the upstream refuses for a DIFFERENT field
 //! ([`FieldRepairPlan::moved_on_by`]), since an upstream that moved on to
-//! another field accepted the fields it passed.
+//! another field accepted the fields it passed. A refusal that repeats
+//! another limit than the one sent answers some other body
+//! ([`answers_another_body`]), so it neither repairs a field nor proves one.
 //!
 //! A field refused again is repaired again, pending or committed, when the
 //! refusal names a value this target was not sent yet ([`PastValue`]); a
@@ -28,7 +30,8 @@
 //! LAST step on its field wrote, the one the upstream accepted, and only where
 //! its own refusal may be learned. A value its row cannot store
 //! ([`FieldRepairRow::can_learn`]) is not learned, and neither is any value it
-//! replaced.
+//! replaced, so a step's guard is released as soon as such a value is written
+//! ([`FieldRepairPlan::release_unlearnable`]).
 //!
 //! A level that pre-flight wrote is not a step here: when the upstream then
 //! refuses that level, the commit learns the written level's own row and
@@ -238,6 +241,13 @@ struct Repair {
     mintable: bool,
 }
 
+/// Whether a refusal that repeats `echoed_limit` as the token limit it was
+/// sent answers some other body than `sent`. False for a refusal repeating
+/// none.
+fn answers_another_body(echoed_limit: Option<u32>, sent: &ChatRequest) -> bool {
+    echoed_limit.is_some_and(|echoed| super::emitted_max_tokens(sent) != Some(echoed))
+}
+
 impl<'a> FieldRepairPlan<'a> {
     /// A plan over `candidates`, none of them repaired yet.
     pub(super) const fn admitted(
@@ -304,7 +314,8 @@ impl<'a> FieldRepairPlan<'a> {
     /// Whether `rejection` of a repaired retry proves every pending step: its
     /// NATIVE class can name a field, it names one self-identifyingly, and
     /// that field is none a pending step repaired. The upstream then read
-    /// past each pending field to refuse another, so each was accepted.
+    /// past each pending field to refuse another, so each was accepted. A
+    /// refusal of a limit other than the one `sent` carries proves nothing.
     ///
     /// The field is compared by identity, so a refused rewrite value
     /// (`thinking.type.<token>`) reads as the field it rewrote. The caller
@@ -314,6 +325,7 @@ impl<'a> FieldRepairPlan<'a> {
         &self,
         native_class: &FailureClass,
         rejection: &Error,
+        sent: &ChatRequest,
         provider_kind: &str,
         egress: Option<EgressKind>,
     ) -> bool {
@@ -327,6 +339,7 @@ impl<'a> FieldRepairPlan<'a> {
         localized_field(provider_kind, egress, status, rejection.parsed_body()).is_some_and(
             |field| {
                 field.tier == SignalTier::SelfIdentifying
+                    && !answers_another_body(field.echoed_limit, sent)
                     && self
                         .pending
                         .iter()
@@ -445,10 +458,7 @@ impl<'a> FieldRepairPlan<'a> {
     /// the refusal is of the limit `req` sends and the edit sends this target
     /// something new.
     fn next_edit(&self, named: &NamedRejection, req: &ChatRequest) -> Option<FieldEdit> {
-        let is_of_another_body = named
-            .echoed_limit
-            .is_some_and(|echoed| super::emitted_max_tokens(req) != Some(echoed));
-        if is_of_another_body {
+        if answers_another_body(named.echoed_limit, req) {
             return None;
         }
         FieldEdit::for_rejection(named.row.transform, named, self.sent_levels(named.row))

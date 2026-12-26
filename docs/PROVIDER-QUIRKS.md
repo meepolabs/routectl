@@ -370,10 +370,10 @@ other value forwards unchanged with no beta, and upstream rules on it.
 on Converse answer a request carrying `temperature` with a 400: `This
 model doesn't support the temperature field. Remove temperature and try
 again.` routectl retries once on the same target without `temperature`.
-When that retry succeeds, the lane learns the drop, and later requests to
-it go out without the field and draw no 400. A retry the upstream refuses
-again learns nothing. Only that exact message is read; a different wording
-repairs nothing.
+When that retry succeeds, or is refused for a different setting, the lane
+learns the drop, and later requests to it go out without the field and draw
+no 400. A retry that fails in any other way learns nothing. Only that exact
+message is read; a different wording repairs nothing.
 
 **A `max_tokens` above the model's limit is clamped and learned.** Some
 models on Converse refuse a client `max_tokens` above their output limit:
@@ -382,16 +382,18 @@ with a maximum tokens value that is lower than N.` routectl reads N from
 both positions, uses it only when the two agree and N is nonzero and below
 the value sent, and retries once on the same target with `max_tokens`
 lowered to N. The repair is recorded as `repaired_lossy`, because the
-client asked for more. When the retry succeeds the lane learns N as its
-output ceiling (`ceiling:N`), and a later request whose limit is above N
+client asked for more. When N is 4096 or more and the provider accepts it,
+or goes on to refuse a different setting, the lane learns N as its output
+ceiling (`ceiling:N`), and a later request whose limit is above N
 is lowered to N before it is sent. A stored ceiling never raises a limit:
 a request at or below N ships unchanged. The ceiling recovers by decay
 only: it acts for
 [`decay_hours`](CONFIGURATION.md#learned-capability-tempo-capability) (48
 hours by default) and is never canaried, and the first refusal after it
-lapses learns the limit again. A retry the upstream refuses again learns
-nothing, a fallback target still receives the client's original limit, and
-a refusal that arrives after a stream has delivered content is not
+lapses learns the limit again. A refusal of the learned limit that names a
+lower one replaces it on the same terms. A retry that fails in any other way
+learns nothing, a fallback target still receives the client's original limit,
+and a refusal that arrives after a stream has delivered content is not
 repaired. Converse sends no `maxTokens` the client did not send, so on
 Converse only a client value is ever clamped. The same ceiling applies on
 `anthropic-api` and on Invoke to the Anthropic refusal `max_tokens: SENT >
@@ -1021,7 +1023,7 @@ own `body_excerpt`, cut at 512 characters.
 | Empty `content` + non-zero `reasoning_tokens` | Model used full `max_tokens` budget on reasoning. Increase `max_tokens` |
 | `400 thinking enabled requires temperature 1.0` | Don't set `temperature` when reasoning is enabled. routectl rewrites a client `temperature` to 1.0 while thinking is active and sends none when the client sent none |
 | `400 This model doesn't support the temperature field` (Bedrock Converse) | Expected once per lane: routectl retries without `temperature` and learns the drop for the lane; no config needed |
-| `400 The maximum tokens you requested exceeds the model limit of N` (Bedrock Converse) | Expected once per lane: routectl retries with `max_tokens` lowered to N and learns N as the lane's ceiling when N is 4096 or more. Send a lower `max_tokens` to skip the first refusal |
+| `400 The maximum tokens you requested exceeds the model limit of N` (Bedrock Converse) | Expected when the lane first meets this limit, and again if the provider lowers it or the learned limit lapses: routectl retries with `max_tokens` lowered to N and learns N as the lane's ceiling when N is 4096 or more. Send a lower `max_tokens` to skip the first refusal |
 | `400 context_management is not allowed` or `400 anthropic-beta header not recognised` | Set `context_management = true` on the provider (DeepSeek /anthropic or similar) |
 
 ## When in doubt

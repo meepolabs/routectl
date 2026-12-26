@@ -75,7 +75,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   when the body carries several. For `temperature`, `top_p`,
   `presence_penalty` and `frequency_penalty` the refusal resolves to a
   field-repair drop row: one retry without the parameter, learned for
-  the lane when the retry succeeds (never for a loopback `base_url`); a body carrying several refused
+  the lane when the retry succeeds or is refused for a different setting
+  (never for a loopback `base_url`); a body carrying several refused
   parameters is repaired one parameter per retry. Ids the OpenAI
   chat-lane rule matches never reach that refusal:
   `uses_modern_chat_shape` in `model_profile.rs` (the id, lowercased
@@ -428,7 +429,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   number of output tokens for <model>`, on Messages and on Invoke
   alike. That refusal resolves to the `max_tokens` ceiling row: one
   retry with the value lowered to N, learned as the lane's ceiling
-  when the retry succeeds and N is 4096 or more. Because a declared default cannot be undone
+  when N is 4096 or more and the upstream accepts it or goes on to refuse a
+  different setting. Because a declared default cannot be undone
   (dropping a required field trades one 400 for another), a refusal
   that matches it still reaches field repair instead of stopping at
   the declaration. Lowering the fill writes the per-model ceiling slot,

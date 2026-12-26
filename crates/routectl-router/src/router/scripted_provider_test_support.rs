@@ -26,9 +26,9 @@ pub(super) type Answer = fn(&ChatRequest) -> Result<()>;
 pub(super) struct ScriptedProvider {
     shape: Option<Shape>,
     answer: Answer,
-    /// An edit the provider declares on every deposit, as an egress
-    /// declaring its own body change would.
-    declares: Option<DeclaredEdit>,
+    /// The edits the provider declares on every deposit, as an egress
+    /// declaring its own body changes would.
+    declares: Vec<DeclaredEdit>,
     pub(super) calls: AtomicUsize,
     pub(super) messages: Mutex<Vec<Value>>,
     pub(super) sent: Mutex<Vec<Value>>,
@@ -36,7 +36,7 @@ pub(super) struct ScriptedProvider {
 
 impl ScriptedProvider {
     pub(super) fn new(shape: Option<Shape>, answer: Answer) -> Arc<Self> {
-        Arc::new(Self::build(shape, answer, None))
+        Arc::new(Self::build(shape, answer, Vec::new()))
     }
 
     pub(super) fn boxed(shape: Shape, answer: Answer) -> Arc<dyn Provider> {
@@ -44,10 +44,18 @@ impl ScriptedProvider {
     }
 
     pub(super) fn declaring(shape: Shape, answer: Answer, edit: DeclaredEdit) -> Arc<Self> {
-        Arc::new(Self::build(Some(shape), answer, Some(edit)))
+        Self::declaring_all(shape, answer, vec![edit])
     }
 
-    fn build(shape: Option<Shape>, answer: Answer, declares: Option<DeclaredEdit>) -> Self {
+    pub(super) fn declaring_all(
+        shape: Shape,
+        answer: Answer,
+        edits: Vec<DeclaredEdit>,
+    ) -> Arc<Self> {
+        Arc::new(Self::build(Some(shape), answer, edits))
+    }
+
+    fn build(shape: Option<Shape>, answer: Answer, declares: Vec<DeclaredEdit>) -> Self {
         Self {
             shape,
             answer,
@@ -76,7 +84,7 @@ impl ScriptedProvider {
             let sent = shape(req, client);
             tap.deposit(serde_json::to_vec(&sent).expect("serialize").into());
             self.sent.lock().push(sent);
-            if let Some(edit) = self.declares.as_ref() {
+            for edit in &self.declares {
                 tap.declare(edit.clone());
             }
         }

@@ -1990,8 +1990,9 @@ lists, and learns it. A Responses lane refusal in the exact form
 `Unsupported parameter: '<name>' is not supported with this model.`, whose
 `error.param` names the same member, is read as a refusal of that member:
 when the client sent the member unchanged, routectl retries once without it
-and, if the retry succeeds, learns to drop that member on that lane. A
-member routectl or the operator's `payload_extras` put on the wire is never
+and, if the retry succeeds or is refused for a different setting, learns to
+drop that member on that lane. A member routectl or the operator's
+`payload_extras` put on the wire is never
 dropped or reverted this way, and its refusal reaches the client. The
 sampling parameters the Responses egress never sends draw no such refusal. Learned field-repair history
 lasts as long as the entry's address: a `region` change starts fresh, exactly
@@ -3101,9 +3102,11 @@ thinking is the legacy `enabled` shape, where it sends this chain's value
 otherwise no limit appears on the wire. A value at or below the
 ceiling ships unchanged: a learned ceiling never raises a limit. When the
 provider refuses the learned ceiling and names a lower limit, the request
-is sent again at that limit, and the new limit replaces the learned one
-once the request succeeds; if it fails, the old ceiling stays. A limit
-below 4096 serves the one request that was refused and is not learned.
+is sent again at that limit. A limit is learned, as the first one or in
+place of the learned one, once the provider accepts it or goes on to refuse
+a different setting, even if the request then fails. When the retry fails in
+any other way, nothing is learned and an earlier learned ceiling stays. A
+limit below 4096 serves the one request that was refused and is not learned.
 The ceiling rises again by decay only: it lapses after
 [`decay_hours`](#learned-capability-tempo-capability) and the next
 refusal learns it again. Lowering a client value is recorded as a lossy

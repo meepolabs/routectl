@@ -117,7 +117,8 @@ impl<'a> FieldRepairPlan<'a> {
     /// Install the step for a candidate whose edit is already in
     /// `attempt_req`: charge the allowance, declare the edit, hand the step
     /// its guard, release every other candidate's guard, re-stamp the
-    /// estimate, and record the step. Returns the rejection's status.
+    /// estimate, record the step, and release each guard the value it wrote
+    /// left with nothing to learn. Returns the rejection's status.
     ///
     /// This is the one place that must not have a refusal branch. The field
     /// is already changed, so reporting "no repair" here would leave the
@@ -172,8 +173,24 @@ impl<'a> FieldRepairPlan<'a> {
             mintable,
             guard,
         });
+        if let Some(written) = repair.edit.verdict_value() {
+            self.release_unlearnable(&FieldIdentity::of_row(&row), written);
+        }
         self.applied = true;
         reject_status
+    }
+
+    /// Release the guard of every pending step on the field `identity` whose
+    /// row cannot learn `written`, the value the request now sends there: such
+    /// a step commits nothing, and its slot would keep a request beside this
+    /// one from learning. A later step that writes a value its row can learn
+    /// claims the slot again.
+    fn release_unlearnable(&mut self, identity: &FieldIdentity, written: VerdictValue) {
+        for step in &mut self.pending {
+            if FieldIdentity::of_row(&step.row) == *identity && !step.row.can_learn(written) {
+                drop(step.guard.take());
+            }
+        }
     }
 
     /// Declare the repair's edit on the attempt's wire. Not called for a

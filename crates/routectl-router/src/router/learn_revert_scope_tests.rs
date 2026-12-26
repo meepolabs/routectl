@@ -507,7 +507,7 @@ async fn an_unrevertible_required_field_default_reaches_the_count_repair() {
 /// error and teaches nothing.
 ///
 /// Mutation check: drop the named-value condition in
-/// `names_a_value_for_declared_edits` -> red on the four value sites.
+/// `names_a_value_for_declared_edits` -> red.
 #[tokio::test]
 async fn a_refused_field_at_another_unrevertible_site_reaches_no_proposer() {
     for site in [
@@ -592,23 +592,31 @@ fn refuse_the_limit_field(req: &ChatRequest) -> Result<()> {
 }
 
 /// A refused output limit at a declared edit is repaired and learned only
-/// when the edit put a replaceable value there and the refusal names the
-/// limit to send instead. At any other site, and for a refusal naming no
-/// usable limit at any site, it stops: one call, nothing learned.
+/// when every edit there put a replaceable value and the refusal names the
+/// limit to send instead. At any other site, alone or beside a value site, and
+/// for a refusal naming no usable limit at any site, it stops: one call,
+/// nothing learned.
 ///
 /// Mutation checks: let `names_a_value_for_declared_edits` answer for every
-/// site -> red on the clamp site; drop a site from `REPLACEABLE_VALUE_SITES`
+/// site -> red on the clamp site; answer for any matched site in
+/// `made_only_at` -> red on the clamp beside a pre-flight; drop a site from
+/// `REPLACEABLE_VALUE_SITES`
 /// -> red on that site (the required-field default passes by its own rule
 /// too).
 #[tokio::test]
 async fn a_limit_a_declared_edit_wrote_is_replaced_only_by_a_named_one_at_a_value_site() {
-    let sites = [
-        (EditSite::Preflight, true),
-        (EditSite::FieldRepair, true),
-        (EditSite::RequiredFieldDefault, true),
-        (EditSite::MaxTokensRename, true),
-        (EditSite::LegacyFieldFold, true),
-        (EditSite::ThinkingSamplingClamp, false),
+    let sites: [(&[EditSite], bool); 8] = [
+        (&[EditSite::Preflight], true),
+        (&[EditSite::FieldRepair], true),
+        (&[EditSite::RequiredFieldDefault], true),
+        (&[EditSite::MaxTokensRename], true),
+        (&[EditSite::LegacyFieldFold], true),
+        (&[EditSite::ThinkingSamplingClamp], false),
+        (&[EditSite::Preflight, EditSite::LegacyFieldFold], true),
+        (
+            &[EditSite::Preflight, EditSite::ThinkingSamplingClamp],
+            false,
+        ),
     ];
     let answers: [(&str, Answer, bool); 4] = [
         ("the limit named", refuse_naming_the_limit, true),
@@ -616,20 +624,23 @@ async fn a_limit_a_declared_edit_wrote_is_replaced_only_by_a_named_one_at_a_valu
         ("the limit sent named", refuse_naming_the_limit_sent, false),
         ("the field refused", refuse_the_limit_field, false),
     ];
-    for (site, is_value_site) in sites {
+    for (declared, are_value_sites) in sites {
         for (answer_name, answer, names_value) in answers {
             for surface in SURFACES {
-                let name = format!("{site:?}, {answer_name}, {surface:?}");
-                let edit = DeclaredEdit::new(site, LIMIT_POINTER, EditKind::Add)
-                    .expect("a matchable pattern");
-                let provider = ScriptedProvider::declaring(with_limit, answer, edit);
+                let name = format!("{declared:?}, {answer_name}, {surface:?}");
+                let edits = declared
+                    .iter()
+                    .map(|site| DeclaredEdit::new(*site, LIMIT_POINTER, EditKind::Add))
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .expect("matchable patterns");
+                let provider = ScriptedProvider::declaring_all(with_limit, answer, edits);
                 let router = router(ANTHROPIC, false, &[Arc::clone(&provider)]);
                 let mut req = anthropic_request();
                 req.max_tokens = Some(SENT_LIMIT);
 
                 let outcome = dispatch(&router, surface, req).await;
 
-                let repaired = is_value_site && names_value;
+                let repaired = are_value_sites && names_value;
                 assert_eq!(outcome.served, repaired, "{name}");
                 assert_eq!(outcome.field_repairs, usize::from(repaired), "{name}");
                 assert_eq!(provider.calls(), 1 + usize::from(repaired), "{name}");

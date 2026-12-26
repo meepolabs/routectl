@@ -240,9 +240,7 @@ pub(super) fn parse_rejection(
         tier: localized.tier,
         kind: localized.kind,
         value: named_value(row, &localized),
-        echoed_limit: matches!(row.transform, FieldTransform::Ceiling)
-            .then(|| localized.echoed.and_then(canonical_ceiling))
-            .flatten(),
+        echoed_limit: localized.echoed_limit(),
     })
 }
 
@@ -376,6 +374,9 @@ impl fmt::Debug for FieldIdentity {
 pub(super) struct LocalizedField {
     pub(super) identity: FieldIdentity,
     pub(super) tier: SignalTier,
+    /// The token limit the refusal says the request sent, when its template
+    /// repeats it.
+    pub(super) echoed_limit: Option<u32>,
 }
 
 /// The field a rejection names and its tier. Reads only; `None` exactly when
@@ -390,6 +391,7 @@ pub(super) fn localized_field(
     Some(LocalizedField {
         identity: FieldIdentity::folded(localized.segments.iter().copied()),
         tier: localized.tier,
+        echoed_limit: localized.echoed_limit(),
     })
 }
 
@@ -520,6 +522,16 @@ struct LocalizedPath<'a> {
     /// unless the path is the effort field.
     levels: u8,
     extra_member: bool,
+}
+
+impl LocalizedPath<'_> {
+    /// The token limit the envelope says was sent: the number its template
+    /// echoes. An effort refusal echoes a level, never a limit.
+    fn echoed_limit(&self) -> Option<u32> {
+        self.echoed
+            .filter(|_| !is_effort_field(&self.segments))
+            .and_then(canonical_ceiling)
+    }
 }
 
 /// One arm's reading of an envelope: the raw path and what it says about it.

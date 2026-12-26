@@ -221,8 +221,8 @@ mod ceiling_fill {
     /// below the floor is not learned, so it lowers each request only once
     /// refused.
     ///
-    /// Mutation check: let `can_learn` admit any ceiling -> red on the "below
-    /// the floor" row.
+    /// Mutation check: compare the ceiling with the floor in
+    /// `FieldSurface::clamp_lowers` -> red on the "below the floor" row.
     #[tokio::test]
     async fn the_fill_is_the_configured_value_lowered_by_a_learned_ceiling_to_the_floor() {
         use super::super::MIN_LEARNED_OUTPUT_CEILING as FLOOR;

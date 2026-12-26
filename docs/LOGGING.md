@@ -1047,8 +1047,9 @@ the whole information content of a fail-open:
 attribution tier (`signal_tier` on the `field_verdict_commit` line): a verdict
 learned from an INFERRED attribution drives pre-flight exactly as a
 self-identifying one does, once it acts. What differs is when it starts acting.
-A self-identifying verdict acts on its first repaired success. An inferred one
-persists PENDING on its first and acts only when a repaired success on a later
+A self-identifying verdict acts once its repair is first proven: the repaired
+retry succeeded, or was refused for a different field. An inferred one
+persists PENDING at that point and acts only when a proven repair on a later
 request corroborates it within `inferred_window_hours` of the first; a
 corroboration arriving later restarts it as a fresh pending observation, and
 two rejections inside one request count once. While pending, its durable
@@ -1057,7 +1058,7 @@ and the request goes out as the client sent it, to be repaired reactively
 again. The effort rows' only inferred source that names a level to move to is
 the Bedrock serde refusal (``unknown variant `<x>`, expected one of ...``): an
 inferred effort verdict from it rewrites before dispatch only once the
-second request's repaired success has corroborated it and that commit's
+second request's proven repair has corroborated it and that commit's
 durable write has been acknowledged.
 
 Content-free by construction, at BOTH tiers. Every field is a closed-set

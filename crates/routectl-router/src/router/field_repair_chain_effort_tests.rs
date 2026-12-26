@@ -421,8 +421,7 @@ fn disabled_xhigh_then_high(body: &serde_json::Value, _: usize) -> Option<Error>
 ///
 /// Mutation check: make a refusal of the pending effort read as moved-on
 /// (skip ranked steps in `moved_on_by`) -> red (the `xhigh` step commits
-/// `high` at the `high` refusal, so the effort field is committed and that
-/// refusal reaches the client).
+/// `high`, the level just refused).
 #[tokio::test]
 async fn a_refusal_of_the_replacement_level_is_repaired_again_and_both_levels_learn() {
     let seat = ChainSeat::new(Egress::Anthropic, disabled_xhigh_then_high);
