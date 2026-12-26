@@ -105,9 +105,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   (`a_temperature_out_of_range_is_moved_on_every_request_and_learned_on_none`).
   A range that allows the value sent, or an echo of another value, moves
   nothing and proves no earlier repair, even with `error.param` `temperature`. A
-  message with any other text or numbers is not one of the forms, so
-  `error.param` alone decides, as for every other refusal
-  (`a_near_miss_of_a_known_form_is_judged_by_its_param_alone`). If the moved
+  message with any other text or numbers is not one of the forms and goes
+  through the ordinary classifier like any other refusal
+  (`a_near_miss_of_a_known_form_is_read_like_any_other_refusal`). If the moved
   value is then refused as an unsupported parameter, the field is removed under
   the ordinary learning rules (nothing is learned for a server on this
   machine). The

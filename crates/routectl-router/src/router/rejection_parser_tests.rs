@@ -2475,23 +2475,31 @@ fn minimum_form_near_misses_name_nothing() {
     assert_eq!(read(&format!("{CONVERSE_WRAPPER}{wrapped}")), None);
 }
 
-/// Numbers are the same whatever their JSON spelling, except where a float no
-/// longer tells neighboring integers apart: there only two integers compare.
+/// Numbers are the same whatever their JSON spelling. An integer and a float
+/// compare only while a float tells neighboring integers apart; decimals that
+/// read as one float are one number.
 #[test]
-fn numbers_compare_by_value_while_a_float_is_exact() {
+fn numbers_compare_by_value_whatever_their_spelling() {
     let rows = [
         ("5", "5", true),
         ("5", "5.0", true),
         ("5.0", "5", true),
         ("-5", "-5.0", true),
         ("0.0", "0", true),
+        ("5.5", "5.5", true),
         ("5.5", "5.50", true),
+        ("-5", "-5", true),
         ("5", "5.5", false),
         ("5", "-5", false),
         ("9007199254740993", "9007199254740993", true),
         ("9007199254740993", "9007199254740992", false),
         ("9007199254740993", "9007199254740992.0", false),
-        ("18446744073709551617", "18446744073709551618", false),
+        ("18446744073709551615", "18446744073709551614", false),
+        ("18446744073709551616", "18446744073709551616", true),
+        ("1e20", "1e20", true),
+        ("1e20", "100000000000000000000", true),
+        ("1e20", "2e20", false),
+        ("18446744073709551617", "18446744073709551618", true),
     ];
     for (a, b, same) in rows {
         let number = |text: &str| serde_json::from_str(text).expect("a number");

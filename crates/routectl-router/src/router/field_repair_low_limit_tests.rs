@@ -744,7 +744,12 @@ mod low_limit {
             body.get(MAX_OUTPUT_TOKENS)
                 .map(|_| openai_refusal(&message(MAX_OUTPUT_TOKENS, "16", echo), None))
         }
-        let rows: [(serde_json::Value, Respond); 3] = [
+        let past_u64 = serde_json::from_str("18446744073709551616").expect("a number");
+        let rows: [(serde_json::Value, Respond); 7] = [
+            (json!(1e20), |body, _| repeat(body, "1e20")),
+            (past_u64, |body, _| repeat(body, "18446744073709551616")),
+            (json!(5.5), |body, _| repeat(body, "5.5")),
+            (json!(-5), |body, _| repeat(body, "-5")),
             (json!(5.0), |body, _| repeat(body, "5")),
             (json!(5), |body, _| repeat(body, "5.0")),
             (json!(5), |body, _| repeat(body, "5e0")),

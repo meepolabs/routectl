@@ -447,12 +447,12 @@ impl RejectedWirePath {
     }
 }
 
-/// Whether two JSON numbers are the same number, `5` and `5.0` included. Past
-/// 2^53 a float no longer tells neighboring integers apart, so there only two
-/// integers can be the same.
+/// Whether two JSON numbers are the same number, `5` and `5.0` included. From
+/// 2^53 on a float no longer tells neighboring integers apart, so there an
+/// integer never equals a float. Decimals that read as the same float are equal.
 fn same_number(a: &serde_json::Number, b: &serde_json::Number) -> bool {
     const EXACT_END: f64 = 9_007_199_254_740_992.0;
-    a == b && !a.is_f64()
+    a == b
         || a.as_f64()
             .zip(b.as_f64())
             .is_some_and(|(a, b)| a == b && a.abs() < EXACT_END)
@@ -956,9 +956,9 @@ fn openai_output_minimum(
 /// Either refusal of a temperature out of range, the whole message, on the
 /// direct Chat egress alone, unless `error.param` says anything but
 /// `temperature`: only a missing or null one is silent. A message with other
-/// numbers than a form admits is not that form, so `error.param` alone decides
-/// what it refuses. Whether the range excludes the value sent is the repair's
-/// check.
+/// numbers than a form admits is not that form and is left to
+/// [`localize_openai`], like any other refusal. Whether the range excludes the
+/// value sent is the repair's check.
 fn temperature_out_of_range(
     egress: Option<EgressKind>,
     parsed: &ParsedErrorBody,

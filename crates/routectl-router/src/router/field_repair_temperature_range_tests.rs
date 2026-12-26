@@ -501,11 +501,12 @@ mod temperature_range {
     }
 
     /// A message close to a known form, whose text or numbers are not the ones
-    /// read, is judged by `error.param` alone, like any other message: naming the
-    /// temperature, the refused value is left out for this request and an earlier
-    /// repair is proven; naming nothing, it changes and proves nothing.
+    /// read, goes through the ordinary classifier like any other refusal: with
+    /// `error.param` naming the temperature, the refused value is left out for this
+    /// request and an earlier repair is proven; with nothing naming a field, it
+    /// changes and proves nothing.
     #[tokio::test]
-    async fn a_near_miss_of_a_known_form_is_judged_by_its_param_alone() {
+    async fn a_near_miss_of_a_known_form_is_read_like_any_other_refusal() {
         const NEAR_MISSES: [&str; 9] = [
             "Expected temperature to be at most 2, received 5 (tid: 1)",
             "Expected temperature to be at most 2, received -5",
