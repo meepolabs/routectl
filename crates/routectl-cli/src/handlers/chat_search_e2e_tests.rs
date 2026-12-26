@@ -533,6 +533,19 @@ async fn after_turns(
     body: &Value,
     turns: usize,
 ) -> Vec<Vec<bool>> {
+    let sent = bodies_after_turns(providers, overrides, body, turns).await;
+    let has_search = |body: &Value| body.to_string().contains("web_search");
+    let searched = |bodies: &Vec<Value>| bodies.iter().map(has_search).collect();
+    sent.iter().map(searched).collect()
+}
+
+/// The bodies each of `providers` was sent, as in [`after_turns`].
+async fn bodies_after_turns(
+    providers: Vec<(ProviderEntry, MockServer)>,
+    overrides: &str,
+    body: &Value,
+    turns: usize,
+) -> Vec<Vec<Value>> {
     let mut retry = RetryPolicy::default();
     retry.max_attempts = 1;
     let mut config = Config {
@@ -575,8 +588,8 @@ async fn after_turns(
     let mut sent = Vec::new();
     for server in servers {
         let received = server.received_requests().await.expect("recording");
-        let bodies = received.iter().map(|r| String::from_utf8_lossy(&r.body));
-        sent.push(bodies.map(|body| body.contains("web_search")).collect());
+        let bodies = received.iter().map(|r| serde_json::from_slice(&r.body));
+        sent.push(bodies.map(|body| body.expect("upstream body")).collect());
     }
     sent
 }
@@ -640,6 +653,29 @@ async fn the_option_never_moves_a_request() {
             let stays = without.is_none_or(|sent| sent == [vec![false], vec![]]);
             assert!(stays, "{context}: a target without a search");
         }
+    }
+}
+
+/// `web_search` listed as `unsupported` for a Chat target is about a tool that
+/// target is never sent: the client's own option still reaches it as written.
+#[tokio::test]
+async fn unsupported_leaves_the_option_of_a_chat_target_alone() {
+    let unsupported = "[overrides.p0]\nunsupported = [\"web_search\"]\n";
+    for more in [json!({}), json!({"tools": [function("look")]})] {
+        let mut sent = Vec::new();
+        for overrides in ["", unsupported] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(chat_complete())
+                .mount(&server)
+                .await;
+            let target = vec![(chat_provider(&server.uri()), server)];
+            let body = asking(&json!({"search_context_size": "low"}), &more, false);
+            sent.push(bodies_after_turns(target, overrides, &body, 1).await);
+        }
+        let option = &sent[0][0][0]["web_search_options"];
+        assert_eq!(option, &json!({"search_context_size": "low"}), "{more}");
+        assert_eq!(sent[1], sent[0], "{more}");
     }
 }
 
