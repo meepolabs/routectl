@@ -419,10 +419,10 @@ Converse, not from our own captures; the field may also read `max_tokens` or
 `max_completion_tokens`, and need not be the name that was sent. routectl
 retries on the same target at the minimum named, only when that is the whole
 message (Converse's own prefix aside), the body that was sent carries an output
-limit, the number after `got` is that limit, and the minimum is not above the model's `max_output_tokens`, or 64000
-when none is set. The repair is recorded as `repaired_lossy`. Nothing is
-learned, so a client that always sends such a limit pays one extra call each
-time, and a learned upper limit stays as it was. Bedrock Mantle, Invoke and
+limit, the number after `got` is that limit, and the minimum is not above the
+model's `max_output_tokens`, or 64000 when none is set. The repair is recorded as `repaired_lossy`. Nothing is
+learned, so a client that always sends such a limit pays one extra call for
+each repair, on every request, and a learned upper limit stays as it was. Bedrock Mantle, Invoke and
 the Anthropic API are not covered: no report shows the text there.
 
 **A thinking budget below the model's minimum is raised, and not learned.**
@@ -433,11 +433,14 @@ routectl sends a Messages client's budget as it is and, on the Anthropic API,
 Invoke and Converse, retries on the same target at the minimum named. It does
 so only when that is the whole message (Converse's own prefix aside), the body
 that was sent carries a whole-number budget below the minimum, and the minimum
-is below the output limit sent and at most 4096. A missing, negative or
-fractional budget, or one sent as a string, stays the provider's error, and so
-does a message with anything after the number, such as an id a relay adds. The
-repair is recorded as `repaired_lossy`. Nothing is learned, so such a client
-pays one extra call each time. Bedrock Mantle and Vertex are not covered.
+is below the output limit sent, for a token count the limit the completion
+would carry. A missing, negative or fractional budget, or one sent as a
+string, is not raised, and neither is one refused in a message with anything
+after the number, such as an id a relay adds: such a refusal is handled like
+any other, by a fallback target or else as the provider's error. The repair
+of a completion is recorded as `repaired_lossy`; a token count records no
+such finding. Nothing is learned, so such a client pays one extra call for
+each repair, on every request. Bedrock Mantle and Vertex are not covered.
 
 **Example provider + model:**
 
@@ -1053,7 +1056,7 @@ own `body_excerpt`, cut at 512 characters.
 | `400 This model doesn't support the temperature field` (Bedrock Converse) | Expected once per lane: routectl retries without `temperature` and learns the drop for the lane; no config needed |
 | `400 The maximum tokens you requested exceeds the model limit of N` (Bedrock Converse) | Expected when the lane first meets this limit, and again if the provider lowers it or the learned limit lapses: routectl retries with `max_tokens` lowered to N and learns N as the lane's ceiling when N is 4096 or more. Send a lower `max_tokens` to skip the first refusal |
 | `400 Invalid 'max_output_tokens': integer below minimum value` (OpenAI Chat, OpenAI Responses, Bedrock Converse) | Expected on every request whose limit is below the model's minimum. When the message repeats the limit that was sent and the minimum is not above the model's `max_output_tokens` (64000 when none is set), routectl retries at the minimum and learns nothing; any other such refusal is handled like any error. Send at least that limit to save the extra call |
-| `400 thinking.enabled.budget_tokens: Input should be greater than or equal to 1024` (Anthropic API, Bedrock Invoke, Bedrock Converse) | Expected on every request whose budget is below the minimum. When the minimum is below the `max_tokens` sent and at most 4096, routectl retries at it and learns nothing; otherwise send a higher `max_tokens`. Send at least that budget to save the extra call |
+| `400 thinking.enabled.budget_tokens: Input should be greater than or equal to 1024` (Anthropic API, Bedrock Invoke, Bedrock Converse) | Expected on every request whose budget is below the minimum. When the minimum is below the `max_tokens` sent, routectl retries at it and learns nothing. When the minimum does not fit below `max_tokens`, send a higher `max_tokens`. Send at least that budget to save the extra call |
 | `400 context_management is not allowed` or `400 anthropic-beta header not recognised` | Set `context_management = true` on the provider (DeepSeek /anthropic or similar) |
 
 ## When in doubt

@@ -589,9 +589,10 @@ Surfaces: [openai-compat](#openai-compat-surface) -
     byte-identical to the committed driver captures,
     `committed_driver_captures_reach_the_wire_byte_identical`). No config
     key edits it any more (see
-    [CONFIGURATION.md](CONFIGURATION.md#removed-model-keys)); a forcing
-    `tool_choice` and a learned thinking repair are the only edits, and
-    each is declared.
+    [CONFIGURATION.md](CONFIGURATION.md#removed-model-keys)). Three things
+    still do, and each is declared: a forcing `tool_choice` and a missed
+    context-management cache remove it, and a field repair changes it, either
+    learned (the type, the display) or for the one request (the budget below).
     A native `budget_tokens` below Anthropic's 1024 minimum is sent as it
     is, where a budget routectl translates from canonical reasoning is
     floored before sending
@@ -600,10 +601,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
     for that request alone
     (`a_budget_below_the_minimum_is_raised_on_every_request_and_learned_on_none`),
     and never to or above the output limit sent beside it
-    (`a_budget_is_raised_only_below_the_limit_sent_and_never_past_the_bound`).
+    (`a_budget_is_raised_only_below_the_limit_sent`).
     The refusal says `thinking.enabled.budget_tokens`, the type tag standing
     in for a key the body does not have; its text is grounded on public user
-    reports, not on a capture. So such a client pays one extra call each time.
+    reports, not on a capture. So such a client pays one extra call for each
+    repair, on every request.
     An unknown type cannot cross dialects: openai-compat,
     openai-responses and gemini build their reasoning from the default and
     count one `thinking_type_unrepresentable` translation drop per request

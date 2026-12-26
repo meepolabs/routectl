@@ -745,12 +745,6 @@ const fn raise_client_limit(req: &mut ChatRequest, minimum: u32) -> bool {
     }
 }
 
-/// The highest thinking budget a refusal may raise a request to. Thinking is
-/// billed as output and the number comes from upstream text, so the output
-/// limit alone, 64,000 by default, is too loose a bound. The one minimum
-/// reported is 1,024; this leaves room for a model with a higher one.
-const MAX_RAISED_THINKING_BUDGET: u32 = 4096;
-
 const BUDGET_TOKENS_KEY: &str = "budget_tokens";
 
 /// The budget a forwarded `enabled` thinking object carries; `None` for any
@@ -769,14 +763,14 @@ pub(super) fn sent_thinking_budget(req: &ChatRequest) -> Option<u32> {
 }
 
 /// Raise the forwarded thinking budget on `req` to `minimum`, returning whether
-/// it changed. Only a minimum above the budget sent, below the output limit
-/// that goes out beside it and at most [`MAX_RAISED_THINKING_BUDGET`] is
-/// applied: a budget at or above the output limit is refused in its own right,
-/// and no limit is raised to make room for one.
+/// it changed. Only a minimum above the budget sent and below the output limit
+/// that goes out beside it is applied: a budget at or above the output limit is
+/// refused in its own right, and no limit is raised to make room for one. The
+/// output limit counts thinking too, so it also bounds what a raise can cost.
 fn raise_thinking_budget(req: &mut ChatRequest, minimum: u32) -> bool {
     let is_too_low = sent_thinking_budget(req).is_some_and(|sent| sent < minimum);
     let has_room = wire_max_tokens(req).is_some_and(|limit| minimum < limit);
-    if !is_too_low || !has_room || minimum > MAX_RAISED_THINKING_BUDGET {
+    if !is_too_low || !has_room {
         return false;
     }
     let routectl_core::AnthropicThinking::Sent(thinking) =

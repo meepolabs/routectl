@@ -344,12 +344,12 @@ mod low_budget {
     }
 
     /// The minimum is applied only below the output limit that goes out,
-    /// whoever set that limit, and never above 4096.
+    /// whoever set that limit and however high the minimum is.
     #[tokio::test]
-    async fn a_budget_is_raised_only_below_the_limit_sent_and_never_past_the_bound() {
+    async fn a_budget_is_raised_only_below_the_limit_sent() {
         /// Name, client limit, configured limit, minimum named, raised.
         type Row = (&'static str, Option<u32>, u32, Respond, Option<u32>);
-        let rows: [Row; 9] = [
+        let rows: [Row; 10] = [
             ("limit 500", Some(500), 0, |b, _| below(b, 1024), None),
             ("limit 1024", Some(1024), 0, |b, _| below(b, 1024), None),
             (
@@ -388,17 +388,24 @@ mod low_budget {
                 None,
             ),
             (
-                "at the bound",
-                Some(8_000),
+                "a high minimum that fits",
+                Some(16_000),
                 0,
-                |b, _| below(b, 4096),
-                Some(4096),
+                |b, _| below(b, 8_000),
+                Some(8_000),
             ),
             (
-                "past the bound",
-                Some(8_000),
+                "a high minimum at the limit",
+                Some(16_000),
                 0,
-                |b, _| below(b, 4097),
+                |b, _| below(b, 16_000),
+                None,
+            ),
+            (
+                "a high minimum above the limit",
+                Some(16_000),
+                0,
+                |b, _| below(b, 16_001),
                 None,
             ),
         ];
@@ -686,7 +693,7 @@ mod low_budget {
     async fn a_lowered_limit_and_a_raised_budget_never_cross() {
         type Pair = (u64, u32);
         const SENT: u64 = CLIENT_LIMIT as u64;
-        let rows: [(&str, u32, Respond, bool, &[Pair]); 6] = [
+        let rows: [(&str, u32, Respond, bool, &[Pair]); 8] = [
             (
                 "budget first, room left",
                 200,
@@ -707,6 +714,20 @@ mod low_budget {
                 |body, _| below(body, 1024).or_else(|| above(body, 1_000)),
                 false,
                 &[(SENT, 200), (SENT, 1024)],
+            ),
+            (
+                "high budget first, limit equal to it",
+                200,
+                |body, _| below(body, 6_000).or_else(|| above(body, 6_000)),
+                false,
+                &[(SENT, 200), (SENT, 6_000)],
+            ),
+            (
+                "high budget first, limit below it",
+                200,
+                |body, _| below(body, 6_000).or_else(|| above(body, 5_999)),
+                false,
+                &[(SENT, 200), (SENT, 6_000)],
             ),
             (
                 "limit first, room left",
@@ -827,6 +848,77 @@ mod low_budget {
         assert_eq!(budgets(&first), [200, 1024]);
         assert_eq!(budgets(&second), [200]);
         assert_eq!(succeeded(&meta), [(BUDGET_PATH, false, false)]);
+    }
+
+    /// A minimum with no room below the output limit is the provider's refusal
+    /// as it stands: the client gets its status and message after one call, and
+    /// a fallback on another endpoint gets the client's own budget and limit. A
+    /// token count takes no fallback after a refusal.
+    #[tokio::test]
+    async fn a_minimum_with_no_room_leaves_the_refusal_and_the_fallback_untouched() {
+        const LIMIT: u32 = 16_000;
+        const OTHER_ENDPOINT: &str = "format = \"anthropic-messages\"\n\
+            base_url = \"https://other.example.test\"\n\
+            credential = \"literal:k\"\nauth = \"x-api-key\"\n";
+        async fn failure_of(router: &Router, surface: Surface, req: ChatRequest) -> Option<Error> {
+            match surface {
+                Surface::Whole => {
+                    let done = router
+                        .complete_with_options(req, RouterOptions::new())
+                        .await;
+                    done.result.err()
+                }
+                Surface::Stream => {
+                    let opened = router.stream_with_options(req, RouterOptions::new()).await;
+                    opened.result.err()
+                }
+                Surface::Count => router.count_tokens_with_meta(req).await.result.err(),
+            }
+        }
+        let rows: [(&str, u32, Respond); 2] = [
+            ("at the limit", LIMIT, |b, _| below(b, 16_000)),
+            ("above the limit", LIMIT + 1, |b, _| below(b, 16_001)),
+        ];
+        for (name, minimum, respond) in rows {
+            for surface in SURFACES {
+                let name = format!("{name} {surface:?}");
+                let req = thinking_client(Some(LIMIT), enabled(json!(200)));
+
+                let (alone, router) = messages_router(respond);
+                let refused = failure_of(&router, surface, req.clone()).await;
+
+                let refused = refused.unwrap_or_else(|| panic!("{name}: refused"));
+                let facts = crate::router::class_observe::upstream_facts(&refused);
+                assert_eq!(facts.status, Some(400), "{name}");
+                assert_eq!(
+                    refused.parsed_body().and_then(|body| body.error_message()),
+                    Some(message(minimum).as_str()),
+                    "{name}: the provider's own message"
+                );
+                assert_eq!(alone.calls(), 1, "{name}");
+
+                let first = ChainSeat::new(Egress::Anthropic, respond);
+                let second = ChainSeat::new(Egress::Anthropic, |_, _| None);
+                let router = chain_router(
+                    &[(ANTHROPIC_API_TOML, &first), (OTHER_ENDPOINT, &second)],
+                    ONE_ATTEMPT,
+                );
+                let (served, meta) = send(&router, surface, req).await;
+
+                assert_eq!(first.calls(), 1, "{name}");
+                if matches!(surface, Surface::Count) {
+                    assert!(!served, "{name}");
+                    assert_eq!(second.calls(), 0, "{name}");
+                } else {
+                    assert!(served, "{name}: the fallback serves");
+                    assert_eq!(budgets(&second), [200], "{name}");
+                    let limit = limit_of(&second.bodies()[0]);
+                    assert_eq!(limit, Some(LIMIT.into()), "{name}");
+                }
+                assert!(meta.field_repairs.is_empty(), "{name}");
+                assert_nothing_known(&router, &meta, &name);
+            }
+        }
     }
 
     // -------------------------------------------------------------------
