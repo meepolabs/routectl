@@ -118,10 +118,26 @@ fn learned_keys(meta: &DispatchMeta) -> Vec<&str> {
 
 #[tokio::test]
 async fn a_required_search_goes_to_a_target_that_is_sent_it() {
-    let rows: [(&str, RequestFn, Vec<Lane>, usize); 6] = [
+    let rows: [(&str, RequestFn, Vec<Lane>, usize); 8] = [
         (
             "codex",
             forced_codex,
+            vec![Lane::Invoke, Lane::Responses],
+            1,
+        ),
+        (
+            "codex to claude",
+            forced_codex,
+            vec![Lane::Invoke, Lane::Chat, Lane::Anthropic],
+            2,
+        ),
+        (
+            "codex past a claude target its own function shadows",
+            || {
+                let tools = vec![function_tool("web_search"), hosted()];
+                let req = request(RequestProvenance::ResponsesIngress, tools);
+                choosing(req, json!({"type": "web_search"}))
+            },
             vec![Lane::Anthropic, Lane::Responses],
             1,
         ),
@@ -158,7 +174,7 @@ async fn a_required_search_goes_to_a_target_that_is_sent_it() {
         (
             "first target is sent it",
             forced_codex,
-            vec![Lane::Responses, Lane::Anthropic],
+            vec![Lane::Responses, Lane::Invoke],
             0,
         ),
     ];
@@ -199,8 +215,8 @@ async fn a_required_search_no_target_is_sent_fails_before_any_call() {
     use Restriction::{Configured, Lapsed, Learned};
     type Row = (&'static str, RequestFn, Vec<(Lane, Restriction)>);
     let rows: [Row; 6] = [
-        ("single", forced_codex, vec![(Lane::Anthropic, OPEN)]),
-        ("lapsed", forced_codex, vec![(Lane::Anthropic, Lapsed)]),
+        ("single", forced_codex, vec![(Lane::Invoke, OPEN)]),
+        ("lapsed", forced_codex, vec![(Lane::Invoke, Lapsed)]),
         ("configured", forced_codex, vec![(Lane::Chat, Configured)]),
         (
             "chain",
@@ -252,7 +268,7 @@ async fn a_token_count_never_fails_or_moves_for_a_search_a_target_is_not_sent() 
         ("optional", codex),
     ];
     for (name, req) in rows {
-        let lanes = [(Lane::Anthropic, OPEN), (Lane::Invoke, OPEN)];
+        let lanes = [(Lane::Invoke, OPEN), (Lane::Anthropic, OPEN)];
         let chain = start(&lanes, false).await;
 
         let counted = chain.router.count_tokens_with_meta(req()).await;
@@ -349,18 +365,25 @@ async fn a_required_search_tries_a_target_that_refused_it_last() {
 
 #[tokio::test]
 async fn a_refused_optional_search_is_left_out_on_the_same_target_and_learned() {
-    for lane in [Lane::Anthropic, Lane::Invoke, Lane::Converse] {
+    let clients: [(Lane, RequestFn, RequestFn); 4] = [
+        (Lane::Anthropic, claude_code, forced_claude_code),
+        (Lane::Anthropic, codex, forced_codex),
+        (Lane::Invoke, claude_code, forced_claude_code),
+        (Lane::Converse, claude_code, forced_claude_code),
+    ];
+    for (lane, optional_turn, required_turn) in clients {
         for stream in [false, true] {
             // Arrange
-            let row = format!("{lane:?} stream={stream}");
+            let client = optional_turn().routectl_internal.provenance;
+            let row = format!("{lane:?} {client:?} stream={stream}");
             let lanes = [(lane, OPEN), (Lane::Anthropic, OPEN)];
             let chain = start(&lanes, stream).await;
             refuse_search(&chain, 0, lane, stream).await;
 
             // Act
-            let (first, meta) = send(&chain, claude_code(), stream).await;
-            let (second, _) = send(&chain, claude_code(), stream).await;
-            let (required, _) = send(&chain, forced(claude_code()), stream).await;
+            let (first, meta) = send(&chain, optional_turn(), stream).await;
+            let (second, _) = send(&chain, optional_turn(), stream).await;
+            let (required, _) = send(&chain, required_turn(), stream).await;
 
             // Assert
             assert!(
@@ -383,8 +406,8 @@ async fn a_refused_optional_search_is_left_out_on_the_same_target_and_learned() 
 
             // Act: the same two turns after a restart.
             let chain = restarted(&lanes, stream, &meta).await;
-            let (optional, _) = send(&chain, claude_code(), stream).await;
-            let (required, _) = send(&chain, forced(claude_code()), stream).await;
+            let (optional, _) = send(&chain, optional_turn(), stream).await;
+            let (required, _) = send(&chain, required_turn(), stream).await;
 
             // Assert
             assert!(optional.is_ok() && required.is_ok(), "{row}: restarted");
@@ -519,8 +542,9 @@ async fn an_operator_who_insists_on_search_has_a_refused_turn_moved() {
 
 #[tokio::test]
 async fn an_unsupported_setting_leaves_out_only_a_search_the_turn_can_do_without() {
-    let rows: [(&str, RequestFn, usize); 4] = [
+    let rows: [(&str, RequestFn, usize); 5] = [
         ("optional", claude_code, 0),
+        ("optional, codex", codex, 0),
         (
             "choice forbids calls",
             || choosing(claude_search(), json!({"type": "none"})),
@@ -613,7 +637,14 @@ async fn a_turn_that_offers_only_search_prefers_targets_that_are_sent_it() {
         (
             "codex",
             codex_search(),
-            vec![(Lane::Anthropic, OPEN), (Lane::Responses, OPEN)],
+            vec![(Lane::Invoke, OPEN), (Lane::Responses, OPEN)],
+            vec![],
+            vec![0, 1],
+        ),
+        (
+            "codex to claude",
+            codex_search(),
+            vec![(Lane::Invoke, OPEN), (Lane::Anthropic, OPEN)],
             vec![],
             vec![0, 1],
         ),

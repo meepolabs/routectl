@@ -507,7 +507,7 @@ const RESTRICTIONS: [Restriction; 3] = [
 #[tokio::test]
 async fn a_restricted_single_target_serves_a_turn_whose_search_tool_it_withholds() {
     let rows: [(Lane, fn() -> ChatRequest); 7] = [
-        (Lane::Anthropic, codex),
+        (Lane::ResponsesMantle, codex),
         (Lane::Invoke, codex),
         (Lane::Converse, codex),
         (Lane::Chat, codex),
@@ -599,13 +599,13 @@ async fn each_target_of_a_mixed_chain_is_judged_by_what_it_receives_and_the_turn
         (
             "withheld, configured",
             codex,
-            [(Lane::Anthropic, Configured), (Lane::Chat, Open)],
+            [(Lane::Invoke, Configured), (Lane::Chat, Open)],
             0,
         ),
         (
             "withheld, learned",
             codex,
-            [(Lane::Anthropic, Learned), (Lane::Chat, Open)],
+            [(Lane::Invoke, Learned), (Lane::Chat, Open)],
             0,
         ),
         (
@@ -635,25 +635,25 @@ async fn each_target_of_a_mixed_chain_is_judged_by_what_it_receives_and_the_turn
         (
             "both restricted, first withholds",
             codex,
-            [(Lane::Anthropic, Learned), (Lane::Responses, Learned)],
+            [(Lane::Invoke, Learned), (Lane::Responses, Learned)],
             0,
         ),
         (
             "both restricted, second withholds",
             codex,
-            [(Lane::Responses, Learned), (Lane::Anthropic, Learned)],
+            [(Lane::Responses, Learned), (Lane::Invoke, Learned)],
             0,
         ),
         (
             "both configured, second withholds",
             codex,
-            [(Lane::Responses, Configured), (Lane::Anthropic, Configured)],
+            [(Lane::Responses, Configured), (Lane::Invoke, Configured)],
             0,
         ),
         (
             "restriction on a later withholding target",
             codex,
-            [(Lane::Responses, Open), (Lane::Anthropic, Learned)],
+            [(Lane::Responses, Open), (Lane::Invoke, Learned)],
             0,
         ),
     ];
@@ -677,14 +677,14 @@ async fn a_restricted_withholding_target_keeps_its_place_when_an_earlier_one_fai
     // Arrange: the first target answers 500, so the walk shows the order.
     let lanes = [
         (Lane::Chat, Restriction::None),
-        (Lane::Anthropic, Restriction::Learned),
+        (Lane::Invoke, Restriction::Learned),
         (Lane::Gemini, Restriction::None),
     ];
     let chain = Chain::answering(
         &lanes,
         vec![
             ResponseTemplate::new(500),
-            ResponseTemplate::new(200).set_body_json(Lane::Anthropic.success()),
+            ResponseTemplate::new(200).set_body_json(Lane::Invoke.success()),
             ResponseTemplate::new(200).set_body_json(Lane::Gemini.success()),
         ],
     )
@@ -824,7 +824,7 @@ async fn a_target_that_withholds_a_required_search_is_not_sent_the_turn() {
         ("auto", only(), json!("auto"), false),
         ("none", only(), json!("none"), false),
     ];
-    assert_required(Lane::Anthropic, RequestProvenance::ResponsesIngress, rows).await;
+    assert_required(Lane::Invoke, RequestProvenance::ResponsesIngress, rows).await;
 }
 
 #[tokio::test]
@@ -838,7 +838,7 @@ async fn an_allowed_tools_list_requires_search_only_when_nothing_else_it_allows_
     let flat = |mode: &str, tools: Vec<Value>| json!({"type": "allowed_tools", "mode": mode, "tools": tools});
     let chat = |mode: &str, tools: Vec<Value>| json!({"type": "allowed_tools", "allowed_tools": {"mode": mode, "tools": tools}});
     assert_required(
-        Lane::Anthropic,
+        Lane::Invoke,
         RequestProvenance::ResponsesIngress,
         vec![
             (
@@ -1039,7 +1039,7 @@ async fn a_freeform_tool_stands_in_for_search_only_on_a_target_that_is_sent_it()
             .collect()
     };
     let client = RequestProvenance::OpenaiIngress;
-    assert_required(Lane::Anthropic, client, on(false)).await;
+    assert_required(Lane::Invoke, client, on(false)).await;
     assert_required(Lane::Chat, client, on(true)).await;
 }
 
@@ -1050,10 +1050,10 @@ async fn force_supported_and_other_restrictions_are_untouched_by_a_withheld_sear
     let config: Config = toml::from_str(&format!(
         "[providers.p0]\n{}[capability.overrides.p0]\n\
          unsupported = [\"web_search\", \"computer_use\"]\n[aliases]\n\"{ALIAS}\" = [\"m0\"]\n",
-        Lane::Anthropic.entry()
+        Lane::Invoke.entry()
     ))
     .expect("valid test toml");
-    let mut chain = Chain::start(&[(Lane::Anthropic, Restriction::None)]).await;
+    let mut chain = Chain::start(&[(Lane::Invoke, Restriction::None)]).await;
     let models = chain.router.resolved_models.clone();
     chain.router = Router::new(Arc::new(config));
     chain.router.resolved_models = models;
@@ -1074,26 +1074,14 @@ async fn force_supported_and_other_restrictions_are_untouched_by_a_withheld_sear
 
 #[tokio::test]
 async fn a_stream_and_a_token_count_judge_a_withheld_search_as_a_completion_does() {
-    const SSE: &str = concat!(
-        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",",
-        "\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"m\",",
-        "\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
-        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,",
-        "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
-        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,",
-        "\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
-        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
-    );
-    for (name, req, withheld) in [
-        ("hosted", codex as fn() -> ChatRequest, true),
-        ("dated", forced_claude_code, false),
+    for (name, req, lane, withheld) in [
+        ("hosted", codex as fn() -> ChatRequest, Lane::Invoke, true),
+        ("dated", forced_claude_code, Lane::Anthropic, false),
     ] {
         for restriction in [Restriction::Configured, Restriction::Learned] {
             // Arrange
-            let lanes = [(Lane::Anthropic, restriction)];
-            let sse = ResponseTemplate::new(200)
-                .set_body_string(SSE)
-                .append_header("content-type", "text/event-stream");
+            let lanes = [(lane, restriction)];
+            let sse = forced_choice_evidence_tests::streamed(lane);
             let streaming = Chain::answering(&lanes, vec![sse]).await;
             let counting = Chain::start(&[lanes[0], (Lane::Invoke, Restriction::None)]).await;
 

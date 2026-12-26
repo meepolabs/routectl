@@ -73,7 +73,14 @@ pub fn egress_effort<'r>(
 ) -> Option<Cow<'r, str>> {
     match egress {
         #[cfg(feature = "anthropic-api")]
-        EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle | EgressKind::BedrockInvoke => {
+        EgressKind::AnthropicApi => {
+            // A converted search choice forces a call, which strips thinking.
+            let converted = crate::hosted_search::convert_for_claude(req);
+            let req = converted.as_ref().map_or(req, |(converted, _)| converted);
+            crate::anthropic_api::emitted_effort(req).map(Cow::Owned)
+        }
+        #[cfg(feature = "anthropic-api")]
+        EgressKind::AnthropicApiMantle | EgressKind::BedrockInvoke => {
             crate::anthropic_api::emitted_effort(req).map(Cow::Owned)
         }
         #[cfg(feature = "bedrock")]

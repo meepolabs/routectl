@@ -215,7 +215,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   'web_search' found using 'type' does not match any of the expected tags`
   for the Responses hosted tool Codex sends on every request (`{"type":
   "web_search", "external_web_access": true}`); Bedrock Invoke answers 400
-  `tool type 'web_search' is not supported for this model`. The
+  `tool type 'web_search' is not supported for this model`. Off Bedrock
+  Mantle, the anthropic-api egress converts a Responses client's tool to
+  `web_search_20250305` (`crates/routectl-providers/src/hosted_search.rs`).
+  Where it does not (another tool is called `web_search`, the client speaks
+  another format, or the target is on Bedrock), the
   anthropic-api and bedrock-invoke egresses withhold the four Responses
   hosted web search types the Responses API reference lists
   (`web_search`, `web_search_2025_08_26`, `web_search_preview`,
@@ -230,6 +234,17 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   withheld the same way but not counted or reported
   (`RESPONSES_HOSTED_WEB_SEARCH_TYPES` in
   `crates/routectl-core/src/tool_def.rs`).
+
+- **A search is two blocks at Claude and one item at OpenAI.** Claude sends
+  a `server_tool_use` block, whose query streams as `input_json_delta`, and
+  later a `web_search_tool_result` with the same id, which arrives whole with
+  the event that opens it. A Responses client gets one `web_search_call` item
+  when the result closes, with an id that starts with `ws_routectl_`. The
+  result's `encrypted_content` never reaches it. Results can come in another
+  order than their calls, so they are matched by id; a result with no call is
+  dropped and counted. A result past the size limit keeps its addresses and
+  does not degrade the stream, as a block captured for a Messages client
+  would. Message items are split only around these items.
 
 - **A search result needs Claude's own encrypted copy.** Claude refuses a
   request whose history holds a `web_search_tool_result` it cannot decrypt.

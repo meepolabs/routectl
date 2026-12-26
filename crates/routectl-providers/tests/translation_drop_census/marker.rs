@@ -31,6 +31,7 @@ pub const SURFACES: &[&str] = &[
 /// one also holds a nested directory and response-side modules, which the flat
 /// directory sweep would refuse or would have to classify wholesale.
 pub const SURFACE_FILES: &[&str] = &[
+    "anthropic_api/mod.rs",
     "anthropic_api/request.rs",
     "bedrock/invoke.rs",
     "openai_compat/request.rs",

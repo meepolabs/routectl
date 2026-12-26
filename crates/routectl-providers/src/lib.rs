@@ -536,6 +536,8 @@ mod chat_function_tool_egress_tests;
 // Responses. Gated on the egresses that send or receive one of the two.
 #[cfg(any(feature = "anthropic-api", feature = "openai-responses"))]
 pub(crate) mod hosted_search;
+#[cfg(feature = "anthropic-api")]
+pub use hosted_search::converted_search_ran;
 
 // Every lane's request entry counts a client request once per observation
 // slot, and once per call without one.

@@ -144,7 +144,13 @@ fn requests() -> Vec<(&'static str, ChatRequest)> {
     split.provider_extras = Some(json!({"output_config": {"format": {"type": "json_object"}}}));
     let mut non_string = messages_client("xhigh", None);
     non_string.provider_extras = Some(json!({"output_config": {"effort": 3}}));
+    let mut forced_search = request(From::ResponsesIngress, effort("high"), None);
+    forced_search.tools = Some(vec![routectl_core::ToolDef::Other(
+        json!({"type": "web_search"}),
+    )]);
+    forced_search.tool_choice = Some(json!({"type": "web_search"}));
     vec![
+        ("a forced hosted search", forced_search),
         ("effort alone", messages_client("minimal", None)),
         ("effort none", messages_client("none", Some("adaptive"))),
         ("adaptive", messages_client("xhigh", Some("adaptive"))),

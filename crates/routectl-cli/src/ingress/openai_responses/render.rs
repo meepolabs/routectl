@@ -34,7 +34,9 @@
 //! A forward-compat Other is an upstream output item the egress did not
 //! model (e.g. `custom_tool_call`), so it goes back to the top level where
 //! the upstream had it: a client's message content type set is closed,
-//! while its output item set tolerates unknown types.
+//! while its output item set tolerates unknown types. A Claude reply whose web
+//! searches were converted is rendered in the order it was written: a message
+//! item, the search, a message item.
 //!
 //! `usage` inverts `translate_usage`:
 //!
@@ -129,10 +131,12 @@ pub(super) fn render_responses_response_declared(
         body.insert("incomplete_details".into(), details);
     }
 
+    let is_from_messages = renders_unknowns(IngressDialect::Anthropic, resp.upstream_meta.as_ref());
     let output = first
         .map(|c| {
             build_output(
                 &c.message,
+                is_from_messages && holds_search_item(&c.message.content),
                 message_item_id.as_deref(),
                 message_part.as_ref(),
                 item_members,
@@ -199,6 +203,9 @@ const RESERVED_MESSAGE_ITEM: &[&str] = OUTPUT_MESSAGE_ITEM_KEYS;
 /// writes, the same list the egress leaves out of the part's carried
 /// members.
 pub(super) const RESERVED_OUTPUT_TEXT_PART: &[&str] = OUTPUT_TEXT_PART_KEYS;
+
+const MESSAGE: &str = "message";
+const SEARCH_ITEM: &str = "web_search_call";
 
 /// The `output_text` part type.
 const OUTPUT_TEXT: &str = "output_text";
@@ -309,11 +316,14 @@ const FAILED_STATUS: &str = "failed";
 /// Build the `output[]` array from a canonical assistant `Message`.
 /// Order: reasoning items, then a message item (text + refusal blocks),
 /// then one top-level item per forward-compat Other part, then one
-/// function_call item per tool_call. The message item carries
+/// function_call item per tool_call. With `in_order`, for a reply whose
+/// searches were converted from another format, a new message item starts
+/// after each unmodeled item instead. The message item carries
 /// `message_item_id` when the upstream supplied one, and its text part the
 /// members of `message_part`, the one upstream part its text is, if any.
 fn build_output(
     msg: &Message,
+    in_order: bool,
     message_item_id: Option<&str>,
     message_part: Option<&(MessageItemKey, u32)>,
     item_members: &ResponsesItemMembers,
@@ -328,7 +338,14 @@ fn build_output(
             .map(|item| with_reasoning_members(item, item_members)),
     );
 
-    if let Some(message_item) =
+    if in_order {
+        for item in build_items_in_order(msg) {
+            if item["type"] == MESSAGE {
+                declare_message_item_status(output.len(), edits);
+            }
+            output.push(item);
+        }
+    } else if let Some(message_item) =
         build_message_item(&msg.content, msg.refusal.as_deref(), message_item_id)
     {
         declare_message_item_status(output.len(), edits);
@@ -339,7 +356,9 @@ fn build_output(
         ));
     }
 
-    output.extend(build_unmodeled_items(&msg.content));
+    if !in_order {
+        output.extend(build_unmodeled_items(&msg.content));
+    }
     for item in build_function_call_items(msg) {
         let item = stamp_namespace(item, tool_namespaces);
         let item = with_function_call_members(item, item_members);
@@ -548,6 +567,42 @@ fn build_unmodeled_items(content: &MessageContent) -> Vec<Value> {
             _ => None,
         })
         .collect()
+}
+
+/// Whether `content` holds a web search in OpenAI's form.
+fn holds_search_item(content: &MessageContent) -> bool {
+    let is_search = |part: &ContentPart| matches!(part, ContentPart::Other { type_tag, .. } if type_tag == SEARCH_ITEM);
+    matches!(content, MessageContent::Parts(parts) if parts.iter().any(is_search))
+}
+
+/// The message and unmodeled items of `msg` in arrival order. Text with no
+/// item between it is one `output_text` part, as a stream sends it.
+fn build_items_in_order(msg: &Message) -> Vec<Value> {
+    let MessageContent::Parts(parts) = &msg.content else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    let mut text = String::new();
+    let close_text = |text: &mut String, items: &mut Vec<Value>| {
+        let blocks = text_blocks(&std::mem::take(text));
+        if !blocks.is_empty() {
+            items.push(message_item(None, "completed", blocks));
+        }
+    };
+    for part in parts {
+        match part {
+            ContentPart::Known(KnownContentPart::Text { text: more, .. }) => text.push_str(more),
+            ContentPart::Other {
+                type_tag, extras, ..
+            } => {
+                close_text(&mut text, &mut items);
+                items.push(other_item(type_tag, extras));
+            }
+            ContentPart::Known(_) => {}
+        }
+    }
+    close_text(&mut text, &mut items);
+    items
 }
 
 /// `output_text` content block. `annotations` is required by the

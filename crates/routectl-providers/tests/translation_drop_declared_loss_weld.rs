@@ -351,10 +351,12 @@ const EXPECTED_UNMARKED_LOSS_LOGS: &[(&str, &str, &str, &str)] = &[
 /// symbol passes every weld in this repository. Content-pinned by
 /// `(file, symbol)`, so a count that moves either way is a review moment.
 const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
+    ("anthropic_api/mod.rs", "count_unsent_blocks", 1),
     ("anthropic_api/request.rs", "build_wire_system", 1),
     ("anthropic_api/request.rs", "count_own_search_blocks", 1),
     ("anthropic_api/request.rs", "count_plaintext_reasoning", 1),
     ("anthropic_api/request.rs", "count_reasoning_remainder", 1),
+    ("anthropic_api/request.rs", "count_search_setting", 1),
     ("anthropic_api/request.rs", "flush_foreign_dialect_tally", 1),
     ("anthropic_api/request.rs", "flush_marker_member_tally", 1),
     ("anthropic_api/request.rs", "flush_system_part_tally", 1),

@@ -1191,11 +1191,11 @@ async fn a_codex_turn_with_hosted_web_search_completes_on_an_anthropic_upstream(
             .collect();
         assert_eq!(
             names,
-            ["shell", "apply_patch", "view_image"],
+            ["shell", "apply_patch", "view_image", "web_search"],
             "{upstream_body}"
         );
-        assert!(
-            !upstream_body.to_string().contains("web_search"),
+        assert_eq!(
+            upstream_body["tools"][3]["type"], "web_search_20250305",
             "{upstream_body}"
         );
         assert_eq!(

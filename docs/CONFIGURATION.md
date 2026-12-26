@@ -2212,11 +2212,13 @@ sent another tool typed `custom` (one with an `input_schema`), and one on
 A hosted web search tool counts per target. An OpenAI Responses client's
 hosted tool (`web_search`, as Codex sends on every request) and
 Anthropic's dated one (`web_search_20250305`) both key as `web_search`. An
-`anthropic-messages`, `openai-chat` or Bedrock target is never sent the
-OpenAI tool, and an `openai-chat` or `gemini` target is sent neither (see
+`openai-chat` or Bedrock target is never sent the OpenAI tool, and an
+`openai-chat` or `gemini` target is sent neither (see
 [WIRE-GOTCHAS.md](WIRE-GOTCHAS.md#anthropic-api-surface)). An
-`openai-responses` target is sent both, except on Bedrock Mantle; a Messages
-client's goes out
+`anthropic-messages` or `openai-responses` target is sent both, except on
+Bedrock Mantle: a Responses client's search goes to Claude
+[in Claude's own form](#a-codex-web-search-on-a-claude-target), and a Messages
+client's goes to OpenAI
 [in OpenAI's own form](#a-claude-web-search-on-an-openai-target). What a target
 does with a web search also depends on what the request needs of it:
 
@@ -2254,6 +2256,45 @@ in [`essential`](#global-essential-capabilities-essential), or in
 `force_supported` for the target, keeps the search in the request, so a
 refusal always moves it. A token count is never refused for a missing
 search, and its target order does not depend on one.
+
+#### A Codex web search on a Claude target
+
+A Responses client's hosted web search goes to an `anthropic-messages`
+target, with an API key or a Claude login, as Claude's own
+`web_search_20250305`, and each search of the reply comes back as one
+`web_search_call` item, whole and streamed. Codex offers search on every
+request, so every Codex request to such a target now carries the tool.
+Bedrock and Bedrock Mantle are still not sent it. This was tested against
+synthetic replies only: no provider has been asked yet.
+
+- **A cached-only search becomes a live one.** Codex can be set to search
+  only cached pages (`external_web_access: false`). Claude has no such
+  mode: the search is converted all the same, and Claude then searches the
+  live web. routectl does not log this. To send no search to a Claude
+  target, turn web search off in Codex, or list `web_search` as
+  `unsupported` for the target.
+- **Settings.** `filters.allowed_domains`, `filters.blocked_domains` and
+  `user_location` carry over; an empty domain list is left out.
+  `search_context_size`, `return_token_budget` and any other setting have no
+  match and are left out and counted.
+- **A forced search.** A `tool_choice` that names the search forces Claude's.
+  An allowed-tools list that requires a call and allows only the search does
+  too; any other list is sent as before. Claude does not think in a request
+  that forces a tool, so thinking is left out of one.
+- **A function called `web_search`.** Claude tells tools apart by name, so
+  beside a function of that name the hosted search is not sent. A request
+  that requires the search then goes to the next target.
+- **The reply.** Text, a search and more text arrive as a message item, the
+  search item and a message item, in that order. An item names the query and
+  the addresses found. In a stream it is sent when its result is complete. A
+  failed search has the status `failed`. One whose result never came has
+  `incomplete`, and a stream shows it at the end.
+- **Left out.** Page titles, citations and everything Claude encrypts, and
+  the blocks of Claude's other server tools in a reply that searched.
+- **Later turns.** Codex sends the item back with its history. A Claude
+  target is not sent it, and no note takes its place: Claude still sees the
+  answer it led to. An `openai-responses` target is sent it as Codex wrote
+  it.
 
 #### A Claude web search on an OpenAI target
 

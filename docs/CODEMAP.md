@@ -992,7 +992,15 @@ license.
   item as a `server_tool_use` and a `web_search_tool_result` block with own ids
   (`srvtoolu_routectl_`), inside the capture limits. `counts_as_search`: which
   item is one search in usage. `is_own_block` / `declare_own_blocks_left_out`:
-  the blocks made here, which no Claude-format body carries
+  the blocks made here, which no Claude-format body carries. The other way,
+  for a Responses client on Claude's own API: `convert_for_claude` /
+  `sends_claude_search`: its hosted search and the choice that forces it, in
+  Claude's form. `ClaudeSearches`: the two blocks of each search of a reply as
+  one `web_search_call` item (`ws_routectl_`), whole or event by event.
+  `converted_search_ran`: whether the search behind such an item ran
+- `src/hosted_search_claude_tests.rs` -- that direction's settings, choice, name
+  clash, losses, ids, limits and logs, and the clients and surfaces it leaves
+  alone
 - `src/hosted_search_tests.rs` -- its settings, choice, losses, ids, limits and
   logs, and which clients, surfaces and history blocks it leaves alone
 - `src/carried_tool_egress_tests.rs` -- cross-lane guard:
@@ -7810,6 +7818,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   on an openai-responses target through the real ingress: the body sent, the
   blocks, usage and ledger row the reply becomes, whole and streamed, what other
   clients of the lane get, and the reply sent back as history to each upstream
+- `src/handlers/codex_search_e2e_tests.rs` -- a Responses client's web search on
+  an anthropic-messages target through the real ingress: the body sent, the
+  items and their order, whole and streamed, what the reply proves about the
+  target, and the reply sent back as history to each upstream
 - `src/handlers/reply_citations_e2e_tests.rs` -- the text blocks, citations and
   server tool counts of a Messages upstream reply as each client receives them,
   and as the next upstream gets them back

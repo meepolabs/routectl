@@ -125,7 +125,7 @@ fn refusals() -> Vec<Refusal> {
                 vec![ToolDef::Other(json!({"type": "web_search_2025_08_26"}))],
             )],
             "\"web_search",
-            &[Responses],
+            &[Anthropic, Responses],
         ),
         Refusal {
             stays_unsent: true,

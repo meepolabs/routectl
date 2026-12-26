@@ -12,6 +12,14 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Added
 
+- **Codex's web search works on Claude models.** A Responses client's hosted web search is sent to an
+  `anthropic-messages` target, with an API key or a Claude login, as Claude's own search, and each search of the reply
+  comes back as one search item in its place between the text, whole and streamed. Until now the tool was left out.
+  Codex offers search on every request, so every Codex request to a Claude model now carries it. **A search Codex
+  limits to cached pages becomes a live web search on Claude**, which has no cached mode; to prevent that, turn search
+  off in Codex or list `web_search` as `unsupported` for the target. Settings Claude has none for are left out and
+  counted, and citations are not carried yet. Tested offline only: no provider has been asked yet. See "A Codex web
+  search on a Claude target" in `docs/CONFIGURATION.md`.
 - **Claude Code's web search works on OpenAI models.** A Messages client's web search is sent to an `openai-responses`
   target, with an API key or the ChatGPT login, as OpenAI's own search, and the reply comes back as Claude's search
   blocks, whole and streamed. Until now the tool went out in Claude's form and the search was dropped from the reply.

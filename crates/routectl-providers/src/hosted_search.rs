@@ -15,6 +15,9 @@ pub use responses::{
     ConvertedReply, ConvertedSearch, convert_request, counts_as_search, has_url_citation,
 };
 
+#[cfg(feature = "anthropic-api")]
+pub use claude::{ClaudeSearches, convert_for_claude, converted_search_ran, sends_claude_search};
+
 /// How the id of every Claude-format search block made here starts. Claude
 /// mints `srvtoolu_` ids too, so only the rest tells the two apart.
 const OWN_ID_PREFIX: &str = "srvtoolu_routectl_";
@@ -391,6 +394,498 @@ mod responses {
         annotation.get("type").and_then(Value::as_str) == Some("url_citation")
     }
 }
+
+/// OpenAI Responses to and from Claude's format, for a Responses client.
+#[cfg(feature = "anthropic-api")]
+mod claude {
+    use std::collections::HashSet;
+
+    use routectl_core::tool_def::{
+        RESPONSES_HOSTED_WEB_SEARCH_TYPES, freeform_tool_name, is_hosted_search_type,
+    };
+    use routectl_core::{ChatRequest, ContentPart, RequestProvenance, ToolDef};
+    use serde_json::{Map, Value, json};
+
+    use crate::anthropic_api::request::carries_tool;
+    use crate::anthropic_api::sse_opaque::{
+        MAX_OPAQUE_BYTES_PER_BLOCK, MAX_TOTAL_OPAQUE_BYTES_PER_STREAM,
+    };
+
+    /// Claude's search tool: the version that searches directly, and the name
+    /// it must have.
+    const TOOL_TYPE: &str = "web_search_20250305";
+    const TOOL_NAME: &str = "web_search";
+
+    const CALL_BLOCK: &str = "server_tool_use";
+    const RESULT_BLOCK: &str = "web_search_tool_result";
+    const ITEM_TYPE: &str = "web_search_call";
+    const COMPLETED: &str = "completed";
+
+    /// How the id of every search item made here starts.
+    const OWN_ITEM_ID_PREFIX: &str = "ws_routectl_";
+
+    /// Most characters of an own item id: OpenAI takes no longer one back.
+    const MAX_ITEM_ID_CHARS: usize = 64;
+
+    /// Most kinds of loss named for one reply.
+    const MAX_LOSSES_NAMED: usize = 16;
+
+    /// Whether the body for `req` on Claude's own API carries the client's
+    /// hosted search in Claude's form. Claude tells tools apart by name, so it
+    /// does not when another tool it is sent has the name.
+    pub fn sends_claude_search(req: &ChatRequest) -> bool {
+        let tools = req.tools.as_deref().unwrap_or_default();
+        req.routectl_internal.provenance == RequestProvenance::ResponsesIngress
+            && req.tool_choice.as_ref().is_none_or(|c| c != "none")
+            && tools.iter().any(|td| responses_search(td).is_some())
+            && !tools.iter().any(holds_the_name)
+    }
+
+    /// `req` with its hosted search and a choice that forces it in Claude's
+    /// form, and whether a setting was left out; `None` when it sends none.
+    pub fn convert_for_claude(req: &ChatRequest) -> Option<(ChatRequest, bool)> {
+        if !sends_claude_search(req) {
+            return None;
+        }
+        let tools = req.tools.as_deref()?;
+        let choice = req.tool_choice.as_ref();
+        let is_forced =
+            choice.is_some_and(|c| names_search(c, tools) || list_leaves_only_search(c, tools));
+        let mut lost_setting = false;
+        let mut is_first = true;
+        let converted = tools
+            .iter()
+            .filter_map(|td| {
+                let Some(search) = responses_search(td) else {
+                    return Some(td.clone());
+                };
+                if !std::mem::take(&mut is_first) {
+                    lost_setting = true;
+                    return None;
+                }
+                let (tool, is_cut) = claude_tool(search);
+                lost_setting |= is_cut;
+                Some(ToolDef::Other(tool))
+            })
+            .collect();
+        let forced = json!({"type": "tool", "name": TOOL_NAME});
+        let request = ChatRequest {
+            tools: Some(converted),
+            tool_choice: if is_forced {
+                Some(forced)
+            } else {
+                choice.cloned()
+            },
+            ..req.clone()
+        };
+        Some((request, lost_setting))
+    }
+
+    fn responses_search(td: &ToolDef) -> Option<&Map<String, Value>> {
+        let ToolDef::Other(Value::Object(tool)) = td else {
+            return None;
+        };
+        let tool_type = tool.get("type")?.as_str()?;
+        RESPONSES_HOSTED_WEB_SEARCH_TYPES
+            .contains(&tool_type)
+            .then_some(tool)
+    }
+
+    fn holds_the_name(td: &ToolDef) -> bool {
+        let name = match td {
+            ToolDef::Custom(c) => Some(c.name.as_str()),
+            ToolDef::Other(v) => v.get("name").and_then(Value::as_str),
+        };
+        name == Some(TOOL_NAME) && responses_search(td).is_none() && carries_tool(td, None)
+    }
+
+    /// Claude's search tool with the settings `search` shares with it, and
+    /// whether another was left out. An empty domain list restricts nothing.
+    /// Claude has no cached-only search, so `external_web_access` says nothing.
+    fn claude_tool(search: &Map<String, Value>) -> (Value, bool) {
+        let mut tool = Map::from_iter([
+            ("type".to_owned(), json!(TOOL_TYPE)),
+            ("name".to_owned(), json!(TOOL_NAME)),
+        ]);
+        let mut is_lost = false;
+        for (key, value) in search.iter().filter(|(_, value)| !value.is_null()) {
+            match (key.as_str(), value) {
+                ("type" | "name" | "external_web_access", _) => {}
+                ("cache_control", _) => {
+                    tool.insert(key.clone(), value.clone());
+                }
+                ("user_location", Value::Object(location)) => {
+                    let mut location = location.clone();
+                    // Optional for OpenAI and required by Claude; both have
+                    // this one value.
+                    location
+                        .entry("type")
+                        .or_insert_with(|| json!("approximate"));
+                    tool.insert(key.clone(), Value::Object(location));
+                }
+                ("filters", Value::Object(filters)) => {
+                    for (key, list) in filters.iter().filter(|(_, list)| !list.is_null()) {
+                        if !matches!(key.as_str(), "allowed_domains" | "blocked_domains") {
+                            is_lost = true;
+                        } else if *list != json!([]) {
+                            tool.insert(key.clone(), list.clone());
+                        }
+                    }
+                }
+                _ => is_lost = true,
+            }
+        }
+        (Value::Object(tool), is_lost)
+    }
+
+    fn type_of(value: &Value) -> Option<&str> {
+        value.get("type").and_then(Value::as_str)
+    }
+
+    /// The tool name a choice, or an entry of an allowed-tools list, carries.
+    fn name_in(choice: &Value) -> Option<&str> {
+        let at = ["", "/name", "/function/name", "/custom/name", "/tool/name"];
+        at.iter()
+            .find_map(|at| choice.pointer(at).and_then(Value::as_str))
+    }
+
+    /// The name of a tool the client runs itself.
+    fn client_tool_name(td: &ToolDef) -> Option<&str> {
+        match td {
+            ToolDef::Custom(c) => Some(&c.name),
+            ToolDef::Other(v) => freeform_tool_name(v),
+        }
+    }
+
+    /// Whether `choice`, or an entry of an allowed-tools list, names the
+    /// hosted search, by type or by a name no tool of the client's own has.
+    /// The router reads a choice that requires a search the same way.
+    fn names_search(choice: &Value, tools: &[ToolDef]) -> bool {
+        let is_own_name = |td: &ToolDef, name: &str| {
+            responses_search(td)
+                .and_then(|search| search.get("name"))
+                .is_some_and(|own| own == name)
+        };
+        type_of(choice).is_some_and(is_hosted_search_type)
+            || name_in(choice).is_some_and(|name| {
+                !tools.iter().any(|td| client_tool_name(td) == Some(name))
+                    && (is_hosted_search_type(name) || tools.iter().any(|td| is_own_name(td, name)))
+            })
+    }
+
+    /// Whether `choice` is an allowed-tools list that requires a call and
+    /// leaves the model only the search to call.
+    fn list_leaves_only_search(choice: &Value, tools: &[ToolDef]) -> bool {
+        if type_of(choice) != Some("allowed_tools") {
+            return false;
+        }
+        let list = choice.get("allowed_tools").unwrap_or(choice);
+        let entries = list.get("tools").and_then(Value::as_array);
+        let Some(entries) = entries.filter(|_| list.get("mode") == Some(&json!("required"))) else {
+            return false;
+        };
+        let is_allowed = |td: &ToolDef| {
+            entries.iter().any(|entry| match (td, name_in(entry)) {
+                (ToolDef::Custom(c), name) => {
+                    name == Some(c.name.as_str())
+                        && !type_of(entry).is_some_and(is_hosted_search_type)
+                }
+                (ToolDef::Other(v), Some(name)) => v.get("name").is_some_and(|own| own == name),
+                (ToolDef::Other(v), None) => type_of(v).is_some() && type_of(v) == type_of(entry),
+            })
+        };
+        entries.iter().any(|entry| names_search(entry, tools))
+            && !tools.iter().any(|td| {
+                responses_search(td).is_none() && carries_tool(td, None) && is_allowed(td)
+            })
+    }
+
+    /// Whether the search behind `item`, the members of an output item, ran;
+    /// `None` for any item not made here from a Claude reply.
+    pub fn converted_search_ran(item: &Map<String, Value>) -> Option<bool> {
+        let id = item.get("id")?.as_str()?;
+        id.starts_with(OWN_ITEM_ID_PREFIX)
+            .then(|| item.get("status").is_some_and(|status| status == COMPLETED))
+    }
+
+    /// A search whose result has not come.
+    #[derive(Debug)]
+    struct Call {
+        id: String,
+        query: String,
+    }
+
+    /// The search block a stream has open.
+    #[derive(Debug)]
+    enum OpenBlock {
+        Call {
+            id: String,
+            start_input: Value,
+            input: String,
+        },
+        /// Its item, made as it opened: the whole result comes with that event.
+        Result(Option<Value>),
+    }
+
+    /// The searches of one Claude reply, each made one `web_search_call` item
+    /// from its two blocks. Holds a query and addresses, never a result's
+    /// other content.
+    #[derive(Debug, Default)]
+    pub struct ClaudeSearches {
+        waiting: Vec<Call>,
+        open: Option<OpenBlock>,
+        made: usize,
+        bytes: usize,
+        holds_search: bool,
+        unsent: Vec<String>,
+    }
+
+    impl ClaudeSearches {
+        /// Replace the search blocks among `parts` by their items, each where
+        /// its result stands, or its call when none came, and drop every other
+        /// block the canonical form does not model. Leaves a reply with no
+        /// search block as it is.
+        pub fn convert_parts(&mut self, parts: &mut Vec<ContentPart>) {
+            let blocks = parts.iter().filter_map(as_block);
+            let mut searches = blocks.filter(|(kind, block)| is_search(kind, block));
+            if searches.next().is_none() {
+                return;
+            }
+            let answered: HashSet<String> = parts
+                .iter()
+                .filter_map(as_block)
+                .filter(|(kind, _)| *kind == RESULT_BLOCK)
+                .map(|(_, block)| text(block, "tool_use_id").to_owned())
+                .collect();
+            let mut kept = Vec::with_capacity(parts.len());
+            for part in std::mem::take(parts) {
+                let Some((kind, block)) = as_block(&part) else {
+                    kept.push(part);
+                    continue;
+                };
+                if !is_search(kind, block) {
+                    self.leave_out(kind);
+                } else if kind == RESULT_BLOCK {
+                    kept.extend(self.answer(block).map(item_part));
+                } else {
+                    let id = text(block, "id");
+                    self.call(id, block.get("input").unwrap_or(&Value::Null));
+                    if !answered.contains(id) {
+                        kept.extend(self.unanswered().into_iter().map(item_part));
+                    }
+                }
+            }
+            kept.extend(self.unanswered().into_iter().map(item_part));
+            *parts = kept;
+        }
+
+        /// Take in the opening of a streamed block the canonical form does not
+        /// model; `false` when it is no search block.
+        pub fn open_block(&mut self, block: &Value) -> bool {
+            self.open = None;
+            let (kind, Some(block)) = (type_of(block).unwrap_or("unknown"), block.as_object())
+            else {
+                return false;
+            };
+            if !is_search(kind, block) {
+                self.leave_out(kind);
+                return false;
+            }
+            self.open = Some(if kind == RESULT_BLOCK {
+                OpenBlock::Result(self.answer(block))
+            } else {
+                OpenBlock::Call {
+                    id: text(block, "id").to_owned(),
+                    start_input: block.get("input").cloned().unwrap_or_default(),
+                    input: String::new(),
+                }
+            });
+            true
+        }
+
+        /// Whether the open block is one [`Self::open_block`] took.
+        pub const fn is_open(&self) -> bool {
+            self.open.is_some()
+        }
+
+        /// Add streamed input to the open call. One past the limit stays cut,
+        /// so it does not parse and the query reads as unknown.
+        pub fn push_input(&mut self, part: &str) {
+            if let Some(OpenBlock::Call { input, .. }) = &mut self.open {
+                let room = (MAX_OPAQUE_BYTES_PER_BLOCK + 1).saturating_sub(input.len());
+                input.push_str(&part[..part.floor_char_boundary(room)]);
+            }
+        }
+
+        /// Close the open block; the item of a search whose result this was.
+        pub fn close_block(&mut self) -> Option<Value> {
+            match self.open.take()? {
+                OpenBlock::Result(item) => item,
+                OpenBlock::Call {
+                    id,
+                    start_input,
+                    input,
+                } => {
+                    let streamed = serde_json::from_str(&input).unwrap_or_default();
+                    let whole = if input.is_empty() {
+                        start_input
+                    } else {
+                        streamed
+                    };
+                    self.call(&id, &whole);
+                    None
+                }
+            }
+        }
+
+        /// The items of the searches no result came for.
+        pub fn unanswered(&mut self) -> Vec<Value> {
+            let calls = std::mem::take(&mut self.waiting);
+            calls
+                .into_iter()
+                .map(|call| self.item(&call, "incomplete", None))
+                .collect()
+        }
+
+        /// The types of what a reply that searched held and the client was not
+        /// sent; empty for a reply that did not search.
+        pub fn take_unsent(&mut self) -> Vec<String> {
+            if self.holds_search {
+                std::mem::take(&mut self.unsent)
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn call(&mut self, id: &str, input: &Value) {
+            self.holds_search = true;
+            let mut held = 0;
+            if !self.holds(&mut held, id.len().saturating_add(size_of::<Call>())) {
+                self.leave_out(CALL_BLOCK);
+                return;
+            }
+            let query = input.get("query").and_then(Value::as_str);
+            let query = query.unwrap_or_default();
+            let fits = self.holds(&mut held, query.len());
+            if !fits {
+                self.leave_out("search query past the size limit");
+            }
+            self.waiting.push(Call {
+                id: id.to_owned(),
+                query: if fits {
+                    query.to_owned()
+                } else {
+                    String::new()
+                },
+            });
+        }
+
+        /// The item of the search that `result` answers. The addresses that
+        /// fit are its sources; a list none of whose pages can be named has
+        /// none, because only an empty one means that nothing was found.
+        fn answer(&mut self, result: &Map<String, Value>) -> Option<Value> {
+            self.holds_search = true;
+            let id = text(result, "tool_use_id");
+            let Some(at) = self.waiting.iter().position(|call| call.id == id) else {
+                self.leave_out(RESULT_BLOCK);
+                return None;
+            };
+            let call = self.waiting.remove(at);
+            let Some(pages) = result.get("content").and_then(Value::as_array) else {
+                return Some(self.item(&call, "failed", None));
+            };
+            let mut held = 0;
+            let mut sources = Vec::new();
+            for url in pages.iter().filter_map(|page| page.get("url")?.as_str()) {
+                let source = json!({"type": "url", "url": url});
+                if self.holds(&mut held, source.to_string().len()) {
+                    sources.push(source);
+                } else {
+                    self.leave_out("search result addresses past the size limit");
+                }
+            }
+            let sources = (pages.is_empty() || !sources.is_empty()).then_some(sources);
+            Some(self.item(&call, COMPLETED, sources))
+        }
+
+        fn item(&mut self, call: &Call, status: &str, sources: Option<Vec<Value>>) -> Value {
+            self.made += 1;
+            let query = Some(call.query.as_str()).filter(|query| !query.is_empty());
+            let queries: Vec<&str> = query.into_iter().collect();
+            let mut action = json!({"type": "search", "query": call.query, "queries": queries});
+            if let Some(sources) = sources {
+                action["sources"] = Value::Array(sources);
+            }
+            json!({"type": ITEM_TYPE, "id": own_item_id(self.made, &call.id),
+                   "status": status, "action": action})
+        }
+
+        fn leave_out(&mut self, kind: &str) {
+            if self.unsent.len() < MAX_LOSSES_NAMED && !self.unsent.iter().any(|k| k == kind) {
+                self.unsent.push(kind.to_owned());
+            }
+        }
+
+        /// Take `bytes` more into the block that holds `held`, unless that
+        /// passes the limits on a block the parser does not model.
+        const fn holds(&mut self, held: &mut usize, bytes: usize) -> bool {
+            let fits = held.saturating_add(bytes) <= MAX_OPAQUE_BYTES_PER_BLOCK
+                && self.bytes.saturating_add(bytes) <= MAX_TOTAL_OPAQUE_BYTES_PER_STREAM;
+            if fits {
+                *held += bytes;
+                self.bytes += bytes;
+            }
+            fits
+        }
+    }
+
+    fn is_search(kind: &str, block: &Map<String, Value>) -> bool {
+        kind == RESULT_BLOCK || (kind == CALL_BLOCK && text(block, "name") == TOOL_NAME)
+    }
+
+    fn text<'a>(members: &'a Map<String, Value>, key: &str) -> &'a str {
+        members.get(key).and_then(Value::as_str).unwrap_or_default()
+    }
+
+    fn as_block(part: &ContentPart) -> Option<(&str, &Map<String, Value>)> {
+        match part {
+            ContentPart::Other {
+                type_tag, extras, ..
+            } => Some((type_tag, extras)),
+            ContentPart::Known(_) => None,
+        }
+    }
+
+    fn item_part(item: Value) -> ContentPart {
+        let mut extras = match item {
+            Value::Object(members) => members,
+            _ => Map::new(),
+        };
+        extras.remove("type");
+        ContentPart::Other {
+            type_tag: ITEM_TYPE.to_owned(),
+            cache_control: None,
+            extras,
+        }
+    }
+
+    /// The id of a reply's search number `place`: unique in the reply by its
+    /// place, and across replies by Claude's id for the call.
+    fn own_item_id(place: usize, call_id: &str) -> String {
+        let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+        let suffix: String = if call_id.is_empty() {
+            uuid::Uuid::new_v4().simple().to_string()
+        } else {
+            call_id.chars().map(plain).take(MAX_ITEM_ID_CHARS).collect()
+        };
+        let id = format!("{OWN_ITEM_ID_PREFIX}{place}_{suffix}");
+        id.chars().take(MAX_ITEM_ID_CHARS).collect()
+    }
+}
+
+#[cfg(all(test, feature = "anthropic-api"))]
+#[path = "hosted_search_claude_tests.rs"]
+mod claude_tests;
 
 #[cfg(all(test, feature = "openai-responses", feature = "bedrock"))]
 #[path = "hosted_search_tests.rs"]

@@ -107,6 +107,9 @@ impl OpenBlockKind {
     }
 }
 
+/// The tag of an open search block that is converted rather than captured.
+const SEARCH_BLOCK_TAG: &str = "web_search";
+
 /// Decode one raw SSE data line (the JSON string after "data: ").
 pub(crate) fn decode_event(data: &str) -> Result<SseEvent> {
     serde_json::from_str(data).map_err(|e| Error::Streaming(format!("bad sse json: {e}")))
@@ -239,6 +242,9 @@ pub struct SseState {
     /// The open thinking block's `thinking_delta` members, folded until the
     /// block's stop carries them.
     pub(super) thinking_delta_members: ThinkingDeltaMembers,
+    /// The reply's web searches, for a client that gets them as OpenAI's
+    /// output items; `None` for any other client.
+    searches: Option<crate::hosted_search::ClaudeSearches>,
 }
 
 /// Input-side usage captured once from `message_start`, carried forward
@@ -306,6 +312,33 @@ impl SseState {
     pub const fn with_unmodeled_carriage(mut self) -> Self {
         self.carries_unmodeled = true;
         self
+    }
+
+    /// Send each web search as OpenAI's output item for one: the client speaks
+    /// Responses.
+    #[must_use]
+    pub(super) fn with_converted_searches(mut self) -> Self {
+        self.searches = Some(crate::hosted_search::ClaudeSearches::default());
+        self
+    }
+
+    /// The types of what a reply that searched held and the client was not
+    /// sent, known once the reply is over; empty otherwise.
+    pub(super) fn take_unsent_blocks(&mut self) -> Vec<String> {
+        self.searches
+            .as_mut()
+            .map(crate::hosted_search::ClaudeSearches::take_unsent)
+            .unwrap_or_default()
+    }
+
+    /// The chunk that carries the buffered search items, stamped as parsed
+    /// from an Anthropic body: the text after one belongs to a new item, which
+    /// only this parser's client render has to be told.
+    fn search_chunk(&self) -> ChatChunk {
+        ChatChunk {
+            upstream_meta: carried_meta(None),
+            ..self.empty_carrier_chunk()
+        }
     }
 
     const fn opening_input_source(&self) -> UsageInputSource {
@@ -509,6 +542,15 @@ impl SseState {
                         // with the start payload. The matching Anthropic
                         // ingress reconstructs the block from
                         // `chunk.opaque_events`.
+                        if let Some(searches) = &mut self.searches
+                            && searches.open_block(&value)
+                        {
+                            self.open_block = Some(OpenBlockKind::Unknown {
+                                upstream_index: index,
+                                type_tag: SEARCH_BLOCK_TAG.to_owned(),
+                            });
+                            return Ok(None);
+                        }
                         self.open_unknown_block(index, &value, provider_id);
                     }
                 }
@@ -519,11 +561,19 @@ impl SseState {
                 if !self.index_matches(index, "delta", provider_id) {
                     return Ok(None);
                 }
-                if matches!(self.open_block, Some(OpenBlockKind::Unknown { .. })) {
+                use super::types::SseDelta;
+                let is_unmodeled = matches!(self.open_block, Some(OpenBlockKind::Unknown { .. }));
+                let searches = self.searches.as_mut().filter(|s| s.is_open());
+                if let Some(searches) = searches.filter(|_| is_unmodeled) {
+                    if let SseDelta::InputJsonDelta { partial_json } = &delta {
+                        searches.push_input(partial_json);
+                    }
+                    return Ok(None);
+                }
+                if is_unmodeled {
                     self.capture_unknown_delta(&delta, provider_id);
                     return Ok(None);
                 }
-                use super::types::SseDelta;
                 match delta {
                     SseDelta::TextDelta { text } => Ok(Some(self.make_text_chunk(text))),
                     SseDelta::ThinkingDelta { thinking, members } => {
@@ -632,6 +682,16 @@ impl SseState {
                                 upstream_meta: None,
                             })
                         }
+                    }
+                    Some(OpenBlockKind::Unknown { .. })
+                        if self.searches.as_ref().is_some_and(|s| s.is_open()) =>
+                    {
+                        let item = self.searches.as_mut().and_then(|s| s.close_block());
+                        item.map(|item| {
+                            self.pending_opaque
+                                .push(OpaqueSseEvent::OutputItem { item });
+                            self.search_chunk()
+                        })
                     }
                     Some(OpenBlockKind::Unknown { .. }) => {
                         // Append the stop sentinel and emit the per-block
@@ -879,6 +939,16 @@ impl SseState {
                 // stream() caller after the SSE pipeline finishes so the
                 // post-stream cache-write tail can consume it.
                 self.completed_thinking.clear();
+                // Only the end shows that a search got no result.
+                let unanswered = self.searches.as_mut().map(|s| s.unanswered());
+                if let Some(items) = unanswered.filter(|items| !items.is_empty()) {
+                    self.pending_opaque.extend(
+                        items
+                            .into_iter()
+                            .map(|item| OpaqueSseEvent::OutputItem { item }),
+                    );
+                    return Ok(Some(self.search_chunk()));
+                }
                 // Safety-net flush: if `pending_opaque` was never drained
                 // (no canonical chunk emitted between the unknown block
                 // closing and end-of-stream), emit a synthetic empty

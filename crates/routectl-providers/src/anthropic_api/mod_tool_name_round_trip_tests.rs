@@ -239,3 +239,46 @@ async fn a_called_tool_reaches_the_client_under_the_name_it_declared() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// On the Claude login the client's functions are renamed and, alone, sorted.
+/// Beside a converted search they keep the client's order, and the search and
+/// the choice that forces it keep the name Claude requires.
+#[tokio::test]
+async fn a_converted_search_keeps_its_name_and_the_clients_tool_order() {
+    let server = MockServer::start().await;
+    let provider = cloak_lane_provider(&server);
+    let function = |name: &str| json!({"name": name, "input_schema": {"type": "object"}});
+    let search = json!({"type": "web_search"});
+    let rows = [
+        (
+            vec![function("zebra"), function("alpha")],
+            vec!["mcp__alpha", "mcp__zebra"],
+        ),
+        (
+            vec![function("zebra"), function("alpha"), search],
+            vec!["mcp__zebra", "mcp__alpha", "web_search"],
+        ),
+    ];
+    for (tools, expected) in rows {
+        let mut req: ChatRequest = serde_json::from_value(json!({
+            "model": "claude-x", "max_tokens": 64, "tools": tools,
+            "messages": [{"role": "user", "content": "hi"}],
+            "tool_choice": {"type": "web_search"},
+        }))
+        .expect("request parses");
+        req.routectl_internal.provenance = routectl_core::RequestProvenance::ResponsesIngress;
+        let mut body = provider.normalize_request(&req).expect("body assembles");
+
+        provider.cloak_body(&mut body, &req, None).expect("cloaks");
+
+        let sent = body["tools"].as_array().expect("tools").iter();
+        let names: Vec<&str> = sent.filter_map(|tool| tool["name"].as_str()).collect();
+        assert_eq!(names, expected);
+        if expected.len() == 3 {
+            assert_eq!(
+                body["tool_choice"],
+                json!({"type": "tool", "name": "web_search"})
+            );
+        }
+    }
+}

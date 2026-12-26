@@ -223,6 +223,9 @@ struct MessageSource {
     /// The parser's key for the item, under which its parts' carried
     /// members are found.
     key: Option<routectl_core::MessageItemKey>,
+    /// How many converted searches came before the text, for a reply whose
+    /// upstream names no message items.
+    after_searches: usize,
 }
 
 impl MessageSource {

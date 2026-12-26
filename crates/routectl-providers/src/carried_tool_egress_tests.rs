@@ -104,14 +104,21 @@ fn identity_of(td: &ToolDef) -> String {
 }
 
 /// The [`identity`] `td` has on the wire of `egress`. A Messages client's
-/// dated search tool goes to OpenAI as OpenAI's own, which has no name.
+/// dated search tool goes to OpenAI as OpenAI's own, which has no name, and a
+/// Responses client's goes to Claude as Claude's own, always `web_search`.
 fn sent_identity(egress: EgressKind, from: RequestProvenance, td: &ToolDef) -> String {
     let is_converted = egress == EgressKind::OpenaiResponses
         && from == RequestProvenance::AnthropicIngress
         && matches!(td, ToolDef::Other(v) if ["web_search_20250305", "web_search_20260209"]
             .iter()
             .any(|dated| v["type"] == *dated));
-    if is_converted {
+    let is_converted_for_claude = egress == EgressKind::AnthropicApi
+        && from == RequestProvenance::ResponsesIngress
+        && matches!(td, ToolDef::Other(v)
+            if routectl_core::tool_def::RESPONSES_HOSTED_WEB_SEARCH_TYPES
+                .iter()
+                .any(|hosted| v["type"] == *hosted));
+    if is_converted || is_converted_for_claude {
         "web_search".into()
     } else {
         identity_of(td)
@@ -347,7 +354,7 @@ fn a_chat_body_sends_a_named_tool_without_the_custom_object_beside_the_name() {
 }
 
 #[test]
-fn an_optional_hosted_search_reaches_only_the_first_party_responses_body() {
+fn a_responses_clients_search_reaches_only_the_direct_openai_and_claude_bodies() {
     let hosted = &candidates()[0].1;
     let req = request(
         vec![hosted.clone()],
@@ -362,7 +369,7 @@ fn an_optional_hosted_search_reaches_only_the_first_party_responses_body() {
         .map(EgressKind::label)
         .collect();
 
-    assert_eq!(carrying, ["openai-responses"]);
+    assert_eq!(carrying, ["anthropic-api", "openai-responses"]);
 }
 
 #[test]

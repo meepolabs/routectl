@@ -525,6 +525,17 @@ A Responses client can name an uploaded image by `file_id` instead of `image_url
 
 A Chat Completions client's own `image_url` object is forwarded unchanged to an `openai-chat` provider, whatever it holds. The Bedrock Mantle surface is the exception: it refuses an `image_url` object with no https or data URL.
 
+### Web search from a Codex client (`anthropic-messages`)
+
+A Responses client's hosted search is sent as Claude's `web_search_20250305`; see [CONFIGURATION.md](CONFIGURATION.md#a-codex-web-search-on-a-claude-target) for what carries over. What is particular to Claude:
+
+- Later versions of the tool run through code execution by default. The one sent searches directly.
+- Claude always searches the live web. A search Codex limits to cached pages becomes a live one.
+- On a Claude login routectl prefixes a client's function names with `mcp__` and sorts the tools by name. The search tool keeps its name, and beside it the tools are not sorted: they go out in the order Codex sent them. The prompt cache still matches when a client keeps that order between turns, and does not when it changes it.
+- The tool is part of the cached prompt. After an upgrade the first request of a Codex conversation writes its cache again, and so does the first one after Claude refused the tool and routectl left it out.
+
+No provider has been asked yet: this was tested against synthetic replies only.
+
 ### Web search from a Claude client (`openai-responses`)
 
 A Messages client's search tool is sent as OpenAI's `web_search`; see [CONFIGURATION.md](CONFIGURATION.md#a-claude-web-search-on-an-openai-target) for what carries over. What is particular to OpenAI:

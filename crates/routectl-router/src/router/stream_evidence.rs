@@ -198,6 +198,10 @@ impl EvidenceFold {
             {
                 self.search = self.search.max(streamed_search_outcome(raw_data));
             }
+            if let OpaqueSseEvent::OutputItem { item } = event {
+                let outcome = item.as_object().and_then(SearchOutcome::of_converted_item);
+                self.search = self.search.max(outcome.unwrap_or_default());
+            }
         }
         if let Some(delta) = &chunk.usage {
             if let Some(server_tool_use) = &delta.server_tool_use {

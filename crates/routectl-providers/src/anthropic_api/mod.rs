@@ -110,6 +110,34 @@ fn declare_tool_name_restore(tap: Option<&routectl_core::wire_check::WireTap>) {
     );
 }
 
+/// Whether a web search in the reply to `req` becomes OpenAI's output item:
+/// for a Responses client, off the Mantle lane.
+fn converts_search_reply(req: &ChatRequest, is_mantle: bool) -> bool {
+    req.routectl_internal.provenance == routectl_core::RequestProvenance::ResponsesIngress
+        && !is_mantle
+}
+
+/// Count, once per reply that searched, the blocks a Responses client has no
+/// item for and is not sent: another server tool's, a search result with no
+/// search, or what of a search passed the size limit. Logs types alone.
+/// TRANSLATION-DROP: lane=anthropic class=output_item_unrepresentable test=what_a_responses_client_loses_of_a_reply_that_searched_counts_once
+fn count_unsent_blocks(
+    provider_id: &str,
+    types: &[String],
+    observation: Option<&routectl_core::RequestObservation>,
+) {
+    if types.is_empty() {
+        return;
+    }
+    tracing::warn!(
+        provider = provider_id,
+        block_types = %upstream_text_for_log(&types.join(",")),
+        "anthropic-api: dropping reply blocks the client dialect cannot carry"
+    );
+    let _observation = crate::translation_drop_metrics::ObservationScope::enter_slot(observation);
+    crate::translation_drop_metrics::record_translation_drop(LANE, "output_item_unrepresentable");
+}
+
 /// The stream parser state for a response from `base_url`. Only the
 /// first-party endpoint's first event counts as the vendor's own input
 /// measurement; an Anthropic-compatible proxy's is unverified.
@@ -388,6 +416,18 @@ impl Provider for AnthropicApiProvider {
         {
             declare_tool_name_restore(crate::wire_declare::tap(&req));
         }
+        if converts_search_reply(&req, self.is_mantle()) {
+            let mut searches = crate::hosted_search::ClaudeSearches::default();
+            for choice in &mut chat_resp.choices {
+                if let routectl_core::MessageContent::Parts(parts) = &mut choice.message.content {
+                    searches.convert_parts(parts);
+                }
+            }
+            if is_client_traffic(&req) {
+                let slot = req.routectl_internal.observation.as_ref();
+                count_unsent_blocks(&self.cfg.id, &searches.take_unsent(), slot);
+            }
+        }
         chat_resp.routectl_provider = Some(self.cfg.id.clone());
         chat_resp.upstream_meta = match (upstream_meta, chat_resp.upstream_meta.take()) {
             (Some(head), Some(body)) => Some(head.merge(body)),
@@ -596,13 +636,19 @@ impl Provider for AnthropicApiProvider {
         } else {
             base_state
         };
+        let base_state = if converts_search_reply(&req, self.is_mantle()) {
+            base_state.with_converted_searches()
+        } else {
+            base_state
+        };
+        let counts_losses = is_client_traffic(&req);
         let response_tap = crate::wire_declare::response_tap(&req);
         let observation = req.routectl_internal.observation.clone();
         let stream = async_stream::stream! {
             let mut state = base_state;
             state.tool_reverse = tool_reverse;
             let mut completion = StreamCompletion::new(PROVIDER_KIND, sse::is_terminal_event)
-                .with_observation(observation);
+                .with_observation(observation.clone());
 
             futures::pin_mut!(event_stream);
             while let Some(result) = event_stream.next().await {
@@ -695,6 +741,10 @@ impl Provider for AnthropicApiProvider {
                 );
                 yield Err(e);
                 return;
+            }
+            if counts_losses {
+                let unsent = state.take_unsent_blocks();
+                count_unsent_blocks(&provider_id, &unsent, observation.as_ref());
             }
             // Post-stream cache-write tail for context_management emulation.
             // Drains pending_cache_writes accumulated during SSE parsing into

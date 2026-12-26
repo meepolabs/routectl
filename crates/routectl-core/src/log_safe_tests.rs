@@ -924,6 +924,17 @@ fn redact_web_search_call_action_text_keeps_action_type() {
             ],
         ),
         (
+            "responses web_search_call made from a Claude search",
+            json!({"output": [{"type": "web_search_call", "id": "ws_routectl_1_srvtoolu_1",
+                "status": "completed", "action": {"type": "search", "query": s, "queries": [s],
+                    "sources": [{"type": "url", "url": format!("https://example.com/{s}")}]}}]}),
+            vec![
+                ("/output/0/id", json!("ws_routectl_1_srvtoolu_1")),
+                ("/output/0/status", json!("completed")),
+                ("/output/0/action/type", json!("search")),
+            ],
+        ),
+        (
             "responses web_search_call open_page",
             json!({"input": [{"type": "web_search_call", "id": "ws_2", "status": "completed",
                 "action": {"type": "open_page", "url": format!("https://example.com/?q={s}")}}]}),

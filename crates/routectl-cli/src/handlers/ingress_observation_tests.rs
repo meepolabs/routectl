@@ -411,9 +411,9 @@ fn only_loss_row(db_path: &Path) -> LossRow {
 async fn a_fallback_chain_saves_the_kind_each_format_lost_however_the_request_ends() {
     let function = json!({"type": "function", "name": "lookup", "parameters": {"type": "object"}});
     let lossless = json!([function]);
-    let lossy = json!([function, {"type": "web_search"}]);
+    let lossy = json!([function, {"type": "web_search", "search_context_size": "low"}]);
     let kinds = json!({"dropped": [
-        "anthropic/hosted_web_search_unrepresentable",
+        "anthropic/search_setting_unsupported",
         "openai-compat/non_custom_tool_unrepresentable",
     ]});
     let named = json!({"translation_kinds": kinds});

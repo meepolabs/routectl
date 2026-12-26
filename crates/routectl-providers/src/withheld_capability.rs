@@ -48,6 +48,13 @@ pub fn egress_carries_tool(
 ) -> bool {
     match egress {
         #[cfg(feature = "anthropic-api")]
+        EgressKind::AnthropicApi
+            if matches!(td, ToolDef::Other(v) if is_responses_search(v))
+                && crate::hosted_search::sends_claude_search(req) =>
+        {
+            true
+        }
+        #[cfg(feature = "anthropic-api")]
         EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle | EgressKind::BedrockInvoke => {
             crate::anthropic_api::request::carries_tool(td, req.tool_choice.as_ref())
         }
@@ -73,6 +80,14 @@ pub fn egress_carries_tool(
     }
 }
 
+/// Whether the tool `v` is one of the Responses hosted web search tools.
+#[cfg(feature = "anthropic-api")]
+fn is_responses_search(v: &Value) -> bool {
+    v.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| routectl_core::tool_def::RESPONSES_HOSTED_WEB_SEARCH_TYPES.contains(&t))
+}
+
 /// Whether the body `egress` builds for `req` on the wire model `upstream`
 /// leaves out `req.tool_choice` because it names a freeform tool that is not
 /// sent, or demands a call of a body without tools. Each arm asks the rule
@@ -82,9 +97,13 @@ pub fn egress_carries_tool(
 pub fn egress_withholds_choice(egress: EgressKind, upstream: &str, req: &ChatRequest) -> bool {
     match egress {
         #[cfg(feature = "anthropic-api")]
-        EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle => {
+        EgressKind::AnthropicApi => {
+            let converted = crate::hosted_search::convert_for_claude(req);
+            let req = converted.as_ref().map_or(req, |(converted, _)| converted);
             crate::anthropic_api::request::withholds_choice(req)
         }
+        #[cfg(feature = "anthropic-api")]
+        EgressKind::AnthropicApiMantle => crate::anthropic_api::request::withholds_choice(req),
         #[cfg(feature = "bedrock")]
         EgressKind::BedrockInvoke => crate::bedrock::invoke::withholds_choice(req),
         #[cfg(feature = "bedrock")]

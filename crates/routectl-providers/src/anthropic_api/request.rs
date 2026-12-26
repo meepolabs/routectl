@@ -26,6 +26,8 @@
 //!   defer_loading, strict, optional type_tag); ToolDef::Other ->
 //!   AnthropicTool::Builtin (passthrough Value), except the OpenAI
 //!   Responses hosted-MCP and hosted web search tools, which are withheld.
+//!   Off the Mantle lane a Responses client's hosted web search is first
+//!   converted to Claude's own (`hosted_search`), and ships.
 //! - Top-level cache_control and anthropic_beta are set on the body.
 //! - cache_control::validate runs before serialization
 //!   unconditionally (release builds too): it protects direct /
@@ -339,6 +341,23 @@ fn count_own_search_blocks(id: &str, req: &ChatRequest) {
         tracing::debug!(
             provider = id,
             "anthropic-api egress: dropping search blocks converted from another provider's reply",
+        );
+    }
+}
+
+/// Count this request once on the anthropic lane when its hosted search held a
+/// setting Claude's search tool has none for. Takes the request so a
+/// background probe records nothing.
+/// TRANSLATION-DROP: lane=anthropic class=search_setting_unsupported test=a_search_setting_claude_has_none_for_counts_once
+fn count_search_setting(id: &str, req: &ChatRequest) {
+    if super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "search_setting_unsupported",
+        );
+        tracing::debug!(
+            provider = id,
+            "anthropic-api egress: dropping a web search setting Claude's search tool has none for",
         );
     }
 }
@@ -1682,6 +1701,20 @@ pub(crate) fn normalize_for_lane(
     crate::tool_calls::refuse_past_freeform_calls(id, &req.messages)?;
     count_plaintext_reasoning(id, req);
     count_own_search_blocks(id, req);
+    let converted = if mantle_lane {
+        None
+    } else {
+        crate::hosted_search::convert_for_claude(req)
+    };
+    let req = match &converted {
+        Some((converted, lost_setting)) => {
+            if *lost_setting {
+                count_search_setting(id, converted);
+            }
+            converted
+        }
+        None => req,
+    };
     let mut fingerprint = ClientFingerprintStripTally::default();
     let mut hosted = HostedToolWithholdTally::default();
     let mut response_format = ResponseFormatTally::default();

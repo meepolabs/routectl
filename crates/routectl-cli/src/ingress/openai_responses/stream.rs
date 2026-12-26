@@ -142,8 +142,19 @@ pub(super) fn render_chunk_declared(
     }
     ensure_created(state, &mut events);
 
+    let is_from_messages =
+        renders_unknowns(IngressDialect::Anthropic, chunk.upstream_meta.as_ref());
     for opaque in others {
-        emit_opaque_event(opaque, state, &mut events, edits);
+        if is_from_messages && matches!(opaque, OpaqueSseEvent::OutputItem { .. }) {
+            // A search converted from a Claude reply, which names no message
+            // items: the thinking before it goes out first, and the text
+            // after it starts another item.
+            release_claude_items(state, &mut events);
+            emit_opaque_event(opaque, state, &mut events, edits);
+            state.message_source.after_searches += 1;
+        } else {
+            emit_opaque_event(opaque, state, &mut events, edits);
+        }
     }
     let usage = renderable_usage(&chunk);
     if let Some(choice) = chunk.choices.first() {
@@ -222,12 +233,16 @@ fn capture_message_source(meta: &UpstreamMeta, state: &mut ResponsesStreamState)
                 state.message_source = MessageSource {
                     id,
                     key: Some(key.clone()),
+                    after_searches: 0,
                 };
             }
             state.message_part = Some(*index);
         }
         None if id.is_some() => {
-            state.message_source = MessageSource { id, key: None };
+            state.message_source = MessageSource {
+                id,
+                ..MessageSource::default()
+            };
             state.message_part = None;
         }
         None => {}

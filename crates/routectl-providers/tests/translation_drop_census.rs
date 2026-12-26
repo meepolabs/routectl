@@ -2,7 +2,7 @@
 //! request-translation surfaces (`openai_compat/wire_lift/`,
 //! `bedrock/converse/`, `gemini/`, `openai_responses/`), plus the single
 //! files swept on their own (`openai_compat/request.rs`,
-//! `anthropic_api/request.rs`, `bedrock/invoke.rs`).
+//! `anthropic_api/mod.rs`, `anthropic_api/request.rs`, `bedrock/invoke.rs`).
 //!
 //! This file owns the GRAMMAR RULES and the pinned population. The parser
 //! itself lives in `translation_drop_census/marker.rs` as a shared module, so
@@ -89,7 +89,8 @@ use marker::{
 /// surface's total, which is precisely how the test-code cut described above
 /// would have hidden the `gemini/schema.rs` markers.
 const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
-    ("anthropic_api/request.rs", 20),
+    ("anthropic_api/mod.rs", 1),
+    ("anthropic_api/request.rs", 21),
     ("bedrock/converse/extras.rs", 6),
     ("bedrock/converse/messages.rs", 25),
     ("bedrock/converse/request.rs", 4),
@@ -123,7 +124,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 153;
+const EXPECTED_LANE_MARKERS: usize = 155;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 30;
 const EXPECTED_STRUCTURAL_MARKERS: usize = 56;
 

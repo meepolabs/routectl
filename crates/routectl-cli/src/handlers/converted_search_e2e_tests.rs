@@ -728,7 +728,7 @@ async fn the_ledger_counts_an_openai_search_whatever_the_client() {
 }
 
 /// The searches of one reply: whether each found pages.
-type Searches = &'static [bool];
+pub(super) type Searches = &'static [bool];
 
 /// `searches` as an OpenAI reply, with a cache read on its usage.
 fn openai_searches(searches: Searches) -> ResponseTemplate {
@@ -756,7 +756,7 @@ fn openai_searches(searches: Searches) -> ResponseTemplate {
 }
 
 /// `searches` as Claude's own reply, with no count and a cache read.
-fn claude_searches(searches: Searches, streamed: bool) -> ResponseTemplate {
+pub(super) fn claude_searches(searches: Searches, streamed: bool) -> ResponseTemplate {
     let mut blocks: Vec<Value> = searches
         .iter()
         .enumerate()
@@ -795,7 +795,7 @@ fn claude_searches(searches: Searches, streamed: bool) -> ResponseTemplate {
 /// What the daemon learned about web search from the one reply it served. The
 /// reply also reports a cache read, which is settled after the search, so once
 /// that shows the search has been judged.
-async fn learned_about_search(probe: &Case) -> Vec<Verdict> {
+pub(super) async fn learned_about_search(probe: &Case) -> Vec<Verdict> {
     let (router, _, _) = serve_recording(probe).await;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
