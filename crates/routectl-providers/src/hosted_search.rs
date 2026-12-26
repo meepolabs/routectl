@@ -400,7 +400,7 @@ mod responses {
 /// OpenAI Responses to and from Claude's format, for a Responses client.
 #[cfg(feature = "anthropic-api")]
 mod claude {
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
     use routectl_core::tool_def::{
         RESPONSES_HOSTED_WEB_SEARCH_TYPES, freeform_tool_name, is_hosted_search_type,
@@ -618,6 +618,42 @@ mod claude {
         query: String,
     }
 
+    /// The searches whose results have not come, in the order they were called.
+    #[derive(Debug, Default)]
+    struct Waiting {
+        calls: BTreeMap<usize, Call>,
+        /// The numbers of the calls with each id, oldest first.
+        by_id: HashMap<String, VecDeque<usize>>,
+        called: usize,
+    }
+
+    impl Waiting {
+        fn add(&mut self, call: Call) {
+            self.called += 1;
+            let numbers = self.by_id.entry(call.id.clone()).or_default();
+            numbers.push_back(self.called);
+            self.calls.insert(self.called, call);
+        }
+
+        /// The oldest call with `id`: the one a result with that id answers.
+        fn answered(&mut self, id: &str) -> Option<Call> {
+            let number = self.by_id.get_mut(id)?.pop_front()?;
+            self.calls.remove(&number)
+        }
+
+        /// The newest call.
+        fn newest(&mut self) -> Option<Call> {
+            let (_, call) = self.calls.pop_last()?;
+            self.by_id.get_mut(&call.id)?.pop_back();
+            Some(call)
+        }
+
+        fn all(&mut self) -> impl Iterator<Item = Call> + use<> {
+            self.by_id.clear();
+            std::mem::take(&mut self.calls).into_values()
+        }
+    }
+
     /// The search block a stream has open.
     #[derive(Debug)]
     enum OpenBlock {
@@ -644,7 +680,7 @@ mod claude {
     /// addresses and titles, never a result's or a citation's other content.
     #[derive(Debug, Default)]
     pub struct ClaudeSearches {
-        waiting: Vec<Call>,
+        waiting: Waiting,
         open: Option<OpenBlock>,
         made: usize,
         bytes: usize,
@@ -668,18 +704,11 @@ mod claude {
         ) {
             let mut blocks = parts.iter().filter_map(as_block);
             let has_search = blocks.any(|(kind, block)| is_search(kind, block));
-            for (at, part) in thinking.into_iter().rev() {
-                parts.insert(at.min(parts.len()), part);
-            }
+            let merged = in_place(std::mem::take(parts), thinking);
             let mut cites_page = false;
-            let answered: HashSet<String> = parts
-                .iter()
-                .filter_map(as_block)
-                .filter(|(kind, _)| *kind == RESULT_BLOCK)
-                .map(|(_, block)| text(block, "tool_use_id").to_owned())
-                .collect();
-            let mut kept = Vec::with_capacity(parts.len());
-            for mut part in std::mem::take(parts) {
+            let unanswered = calls_without_result(&merged);
+            let mut kept = Vec::with_capacity(merged.len());
+            for (at, mut part) in merged.into_iter().enumerate() {
                 if let ContentPart::Known(KnownContentPart::Text {
                     text, citations, ..
                 }) = &mut part
@@ -699,10 +728,11 @@ mod claude {
                 } else if kind == RESULT_BLOCK {
                     kept.extend(self.answer(block).map(item_part));
                 } else {
-                    let id = text(block, "id");
-                    self.call(id, block.get("input").unwrap_or(&Value::Null));
-                    if !answered.contains(id) {
-                        kept.extend(self.unanswered().into_iter().map(item_part));
+                    let input = block.get("input").unwrap_or(&Value::Null);
+                    let is_kept = self.call(text(block, "id"), input);
+                    if is_kept && unanswered.contains(&at) {
+                        let call = self.waiting.newest();
+                        kept.extend(call.map(|call| item_part(self.incomplete(&call))));
                     }
                 }
             }
@@ -831,11 +861,12 @@ mod claude {
 
         /// The items of the searches no result came for.
         pub fn unanswered(&mut self) -> Vec<Value> {
-            let calls = std::mem::take(&mut self.waiting);
-            calls
-                .into_iter()
-                .map(|call| self.item(&call, "incomplete", None))
-                .collect()
+            let calls = self.waiting.all();
+            calls.map(|call| self.incomplete(&call)).collect()
+        }
+
+        fn incomplete(&mut self, call: &Call) -> Value {
+            self.item(call, "incomplete", None)
         }
 
         /// The types of what a reply that searched held and the client was not
@@ -848,12 +879,13 @@ mod claude {
             }
         }
 
-        fn call(&mut self, id: &str, input: &Value) {
+        /// Wait for the result of a search; `false` when it is past the limits.
+        fn call(&mut self, id: &str, input: &Value) -> bool {
             self.holds_search = true;
             let mut held = 0;
             if !self.holds(&mut held, id.len().saturating_add(size_of::<Call>())) {
                 self.leave_out(CALL_BLOCK);
-                return;
+                return false;
             }
             let query = input.get("query").and_then(Value::as_str);
             let query = query.unwrap_or_default();
@@ -861,7 +893,7 @@ mod claude {
             if !fits {
                 self.leave_out("search query past the size limit");
             }
-            self.waiting.push(Call {
+            self.waiting.add(Call {
                 id: id.to_owned(),
                 query: if fits {
                     query.to_owned()
@@ -869,6 +901,7 @@ mod claude {
                     String::new()
                 },
             });
+            true
         }
 
         /// The item of the search that `result` answers. The addresses that
@@ -877,11 +910,10 @@ mod claude {
         fn answer(&mut self, result: &Map<String, Value>) -> Option<Value> {
             self.holds_search = true;
             let id = text(result, "tool_use_id");
-            let Some(at) = self.waiting.iter().position(|call| call.id == id) else {
+            let Some(call) = self.waiting.answered(id) else {
                 self.leave_out(RESULT_BLOCK);
                 return None;
             };
-            let call = self.waiting.remove(at);
             let Some(pages) = result.get("content").and_then(Value::as_array) else {
                 return Some(self.item(&call, "failed", None));
             };
@@ -928,6 +960,37 @@ mod claude {
             }
             fits
         }
+    }
+
+    /// `parts` with each of `thinking`, in order, before the part it names.
+    fn in_place(parts: Vec<ContentPart>, thinking: Vec<(usize, ContentPart)>) -> Vec<ContentPart> {
+        let mut merged = Vec::with_capacity(parts.len() + thinking.len());
+        let mut thinking = thinking.into_iter().peekable();
+        for (at, part) in parts.into_iter().enumerate() {
+            while let Some((_, thought)) = thinking.next_if(|(place, _)| *place <= at) {
+                merged.push(thought);
+            }
+            merged.push(part);
+        }
+        merged.extend(thinking.map(|(_, thought)| thought));
+        merged
+    }
+
+    /// Where the searches among `parts` stand that no later result answers.
+    /// Calls with one id take its results in turn.
+    fn calls_without_result(parts: &[ContentPart]) -> HashSet<usize> {
+        let mut open: HashMap<&str, VecDeque<usize>> = HashMap::new();
+        for (at, part) in parts.iter().enumerate() {
+            let Some((kind, block)) = as_block(part).filter(|(kind, b)| is_search(kind, b)) else {
+                continue;
+            };
+            if kind == CALL_BLOCK {
+                open.entry(text(block, "id")).or_default().push_back(at);
+            } else if let Some(calls) = open.get_mut(text(block, "tool_use_id")) {
+                calls.pop_front();
+            }
+        }
+        open.into_values().flatten().collect()
     }
 
     const fn is_thinking(part: &ContentPart) -> bool {

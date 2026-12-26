@@ -443,6 +443,105 @@ async fn a_claude_search_reaches_a_responses_client_as_one_item_in_its_place() {
     }
 }
 
+/// The output items a Responses client holds once the reply is over, however
+/// it ended.
+fn output_of(client: &[u8], streamed: bool) -> Vec<Value> {
+    let response = if streamed {
+        event_payloads(client).pop().expect("terminal")["response"].clone()
+    } else {
+        serde_json::from_slice(client).expect("response")
+    };
+    response["output"].as_array().expect("output").clone()
+}
+
+/// A search that got no result is incomplete and takes nothing from another:
+/// every other keeps its own result. A whole reply shows it where it was
+/// called, a stream at the end.
+#[tokio::test]
+async fn a_search_without_a_result_leaves_the_others_theirs() {
+    let (one, two, three) = ("srvtoolu_1", "srvtoolu_2", "srvtoolu_3");
+    let open = |query: &str| search("incomplete", action(query));
+    // (row, searches, items of a whole reply, items of a stream), each
+    // followed by the answer in the reply and in the whole items
+    let rows = [
+        (
+            "the first answered",
+            vec![used(one, "a"), used(two, "b"), found(one, &[PAGE])],
+            vec![open("b"), searched("a", &[PAGE])],
+            (vec![searched("a", &[PAGE])], vec![open("b")]),
+        ),
+        (
+            "the last answered",
+            vec![used(one, "a"), used(two, "b"), found(two, &[PAGE])],
+            vec![open("a"), searched("b", &[PAGE])],
+            (vec![searched("b", &[PAGE])], vec![open("a")]),
+        ),
+        (
+            "the middle of three answered",
+            vec![
+                used(one, "a"),
+                used(two, "b"),
+                used(three, "c"),
+                found(two, &[PAGE]),
+            ],
+            vec![open("a"), open("c"), searched("b", &[PAGE])],
+            (vec![searched("b", &[PAGE])], vec![open("a"), open("c")]),
+        ),
+        (
+            "one id twice, one result",
+            vec![used(one, "a"), used(one, "b"), found(one, &[PAGE])],
+            vec![open("b"), searched("a", &[PAGE])],
+            (vec![searched("a", &[PAGE])], vec![open("b")]),
+        ),
+        (
+            "one id twice, two results",
+            vec![
+                used(one, "a"),
+                used(one, "b"),
+                found(one, &[PAGE]),
+                found(one, &[OTHER_PAGE]),
+            ],
+            vec![searched("a", &[PAGE]), searched("b", &[OTHER_PAGE])],
+            (
+                vec![searched("a", &[PAGE]), searched("b", &[OTHER_PAGE])],
+                vec![],
+            ),
+        ),
+        (
+            "a result before its search",
+            vec![found(one, &[PAGE]), used(one, "a"), text("So:")],
+            vec![open("a"), message("So:Done.")],
+            (vec![message("So:Done.")], vec![open("a")]),
+        ),
+    ];
+    for (row, searches, whole, (before, after)) in rows {
+        for stop in ["end_turn", "pause_turn"] {
+            for streamed in [false, true] {
+                // Arrange
+                let blocks = [&searches[..], &[text("Done.")]].concat();
+                let answered = whole.contains(&message("So:Done."));
+                let answer = (!answered).then(|| message("Done."));
+                let expected: Vec<Value> = if streamed {
+                    let items = before.iter().cloned().chain(answer);
+                    items.chain(after.clone()).collect()
+                } else {
+                    whole.iter().cloned().chain(answer).collect()
+                };
+
+                // Act
+                let probe = searching(streamed, upstream(&blocks, stop, streamed));
+                let mut items = output_of(&received(&probe).await, streamed);
+
+                // Assert
+                for item in &mut items {
+                    item.as_object_mut().expect("item").remove("id");
+                }
+                assert_eq!(items, expected, "{row}, {stop}, streamed={streamed}");
+            }
+        }
+    }
+}
+
 /// The text around a search streams on as it did, and thinking that comes
 /// inside a message still follows it.
 #[tokio::test]
