@@ -688,5 +688,23 @@ fn an_attempt_deadline_is_a_status_zero_upstream_error_that_keeps_its_marker() {
     ));
     assert!(marked.is_attempt_deadline());
     assert!(!plain.is_attempt_deadline());
+    assert_eq!(marked.unreachable_detail(), None);
+    assert_eq!(plain.unreachable_detail(), None);
     assert!(!Error::Streaming("x".into()).is_attempt_deadline());
+}
+
+#[test]
+fn an_unreachable_error_reads_as_a_plain_status_zero_error_and_gives_its_text() {
+    let text = "could not reach https://h.example/v1 (provider: p): timed out";
+    let marked = Error::unreachable("p", text).with_upstream_request_id(None);
+    let plain = Error::upstream("p", 0, text);
+
+    assert_eq!(marked.unreachable_detail(), Some(text));
+    assert_eq!(marked.to_string(), plain.to_string());
+    assert_eq!(format!("{marked:?}"), format!("{plain:?}"));
+    assert!(!marked.is_attempt_deadline());
+    assert_eq!(
+        crate::failure_class::classify(&marked, None).class,
+        crate::failure_class::classify(&plain, None).class
+    );
 }

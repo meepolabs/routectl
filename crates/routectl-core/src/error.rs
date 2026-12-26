@@ -363,13 +363,22 @@ impl fmt::Debug for Error {
 /// Its `Debug` prints the request id only, never the parse or client detail.
 pub struct UpstreamExtras(Option<Box<UpstreamExtrasInner>>);
 
+/// Why an [`Error::Upstream`] was built with no answer from the upstream.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoAnswer {
+    /// The router's own per-attempt deadline expired.
+    AttemptDeadline,
+    /// The request could not be sent.
+    Unreachable,
+}
+
 struct UpstreamExtrasInner {
     request_id: Option<Box<str>>,
     parsed: Option<ParsedErrorBody>,
     reason: Option<UpstreamReason>,
     scope_row: Option<ScopeRow>,
     client_detail: Option<Box<str>>,
-    attempt_deadline: bool,
+    no_answer: Option<NoAnswer>,
 }
 
 type ExtrasParts = (
@@ -378,7 +387,7 @@ type ExtrasParts = (
     Option<UpstreamReason>,
     Option<ScopeRow>,
     Option<Box<str>>,
-    bool,
+    Option<NoAnswer>,
 );
 
 impl UpstreamExtras {
@@ -388,14 +397,14 @@ impl UpstreamExtras {
         reason: Option<UpstreamReason>,
         scope_row: Option<ScopeRow>,
         client_detail: Option<Box<str>>,
-        attempt_deadline: bool,
+        no_answer: Option<NoAnswer>,
     ) -> Self {
         if request_id.is_none()
             && parsed.is_none()
             && reason.is_none()
             && scope_row.is_none()
             && client_detail.is_none()
-            && !attempt_deadline
+            && no_answer.is_none()
         {
             return Self(None);
         }
@@ -405,7 +414,7 @@ impl UpstreamExtras {
             reason,
             scope_row,
             client_detail,
-            attempt_deadline,
+            no_answer,
         })))
     }
 
@@ -417,14 +426,14 @@ impl UpstreamExtras {
                 inner.reason,
                 inner.scope_row,
                 inner.client_detail,
-                inner.attempt_deadline,
+                inner.no_answer,
             ),
-            None => (None, None, None, None, None, false),
+            None => (None, None, None, None, None, None),
         }
     }
 
-    fn is_attempt_deadline(&self) -> bool {
-        self.0.as_ref().is_some_and(|inner| inner.attempt_deadline)
+    fn no_answer(&self) -> Option<NoAnswer> {
+        self.0.as_ref()?.no_answer
     }
 
     /// The upstream correlation id; see [`Error::upstream_request_id`].
@@ -595,7 +604,7 @@ impl Error {
             retry_after,
             upstream_type: upstream_type.map(Into::into),
             upstream_code: upstream_code.map(Into::into),
-            extras: UpstreamExtras::new(None, parsed_body, None, None, None, false),
+            extras: UpstreamExtras::new(None, parsed_body, None, None, None, None),
         }
     }
 
@@ -607,12 +616,48 @@ impl Error {
     /// with status 0 does; the classifier alone reads it as
     /// [`crate::failure_class::FailureClass::Timeout`].
     pub fn attempt_deadline(provider: impl Into<String>, body: impl Into<String>) -> Self {
+        Self::unanswered(provider, body, NoAnswer::AttemptDeadline)
+    }
+
+    /// Construct the status-0 `Upstream` error for a request that could not
+    /// be sent. `body` is the lane's own log text, read back through
+    /// [`Error::unreachable_detail`]. Renders, classifies and maps to a
+    /// client exactly as [`Error::upstream`] with status 0 does.
+    pub fn unreachable(provider: impl Into<String>, body: impl Into<String>) -> Self {
+        Self::unanswered(provider, body, NoAnswer::Unreachable)
+    }
+
+    fn unanswered(
+        provider: impl Into<String>,
+        body: impl Into<String>,
+        no_answer: NoAnswer,
+    ) -> Self {
         let mut err = Self::upstream(provider, 0, body);
         if let Self::Upstream { extras, .. } = &mut err {
             let (request_id, parsed, reason, scope_row, detail, _) = extras.take_parts();
-            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, detail, true);
+            *extras = UpstreamExtras::new(
+                request_id,
+                parsed,
+                reason,
+                scope_row,
+                detail,
+                Some(no_answer),
+            );
         }
         err
+    }
+
+    /// The text given to [`Error::unreachable`]. `None` on every other
+    /// error, status 0 included, whose text an upstream may have written.
+    pub fn unreachable_detail(&self) -> Option<&str> {
+        match self {
+            Self::Upstream { body, extras, .. }
+                if extras.no_answer() == Some(NoAnswer::Unreachable) =>
+            {
+                Some(body)
+            }
+            _ => None,
+        }
     }
 
     /// Whether this error was built by [`Error::attempt_deadline`]. `false`
@@ -620,7 +665,7 @@ impl Error {
     /// its status or text.
     pub(crate) fn is_attempt_deadline(&self) -> bool {
         match self {
-            Self::Upstream { extras, .. } => extras.is_attempt_deadline(),
+            Self::Upstream { extras, .. } => extras.no_answer() == Some(NoAnswer::AttemptDeadline),
             _ => false,
         }
     }

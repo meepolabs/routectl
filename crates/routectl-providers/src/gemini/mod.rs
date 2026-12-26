@@ -449,11 +449,9 @@ impl GeminiProvider {
             .map_err(|e| crate::http_client::local_build_error(&self.cfg.id, e))?;
 
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, Some(&self.cfg.base_url), &e)
+        })?;
 
         let status = resp.status().as_u16();
         crate::header_trace::upstream(PROVIDER_KIND, &self.cfg.id, resp.headers());
@@ -501,11 +499,9 @@ impl GeminiProvider {
             .map_err(|e| crate::http_client::local_build_error(&self.cfg.id, e))?;
 
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, Some(&self.cfg.base_url), &e)
+        })?;
 
         let status = resp.status().as_u16();
         crate::header_trace::upstream(PROVIDER_KIND, &self.cfg.id, resp.headers());
@@ -556,11 +552,9 @@ impl GeminiProvider {
             .map_err(|e| crate::http_client::local_build_error(&self.cfg.id, e))?;
 
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, Some(&self.cfg.base_url), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -599,11 +593,9 @@ impl GeminiProvider {
             .map_err(|e| crate::http_client::local_build_error(&self.cfg.id, e))?;
 
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, Some(&self.cfg.base_url), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {

@@ -265,6 +265,20 @@ impl OpenAiCompatProvider {
         self
     }
 
+    /// The base URL as configured; `None` on the mantle lane, whose address
+    /// routectl derives from the region.
+    fn configured_base(&self) -> Option<&str> {
+        (!self.is_mantle()).then_some(self.cfg.base_url.as_str())
+    }
+
+    /// [`Self::completions_url`] as a log line may show it.
+    fn loggable_completions_url(&self) -> String {
+        reqwest::Url::parse(&self.completions_url()).map_or_else(
+            |_| "invalid URL".to_string(),
+            |url| crate::http_client::loggable_url(&url, self.configured_base()),
+        )
+    }
+
     fn completions_url(&self) -> String {
         format!(
             "{}/chat/completions",
@@ -521,7 +535,7 @@ impl Provider for OpenAiCompatProvider {
         let bearer = self.bearer_token().await?;
         let headers = self.build_headers_with(&req, bearer.as_deref(), &header_extras)?;
         let url = self.completions_url();
-        debug!(provider = %self.cfg.id, url = %url, "POST chat/completions");
+        debug!(provider = %self.cfg.id, url = %self.loggable_completions_url(), "POST chat/completions");
 
         // Trace-level outgoing body for triage. Gated by
         // `tracing::Level::TRACE`; default `info` filter pays
@@ -542,11 +556,9 @@ impl Provider for OpenAiCompatProvider {
         // signer attached it above); capture the full set from the built
         // request. Opt-in via ROUTECTL_TRACE_HEADERS.
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -652,7 +664,7 @@ impl Provider for OpenAiCompatProvider {
         let bearer = self.bearer_token().await?;
         let headers = self.build_headers_with(&req, bearer.as_deref(), &header_extras)?;
         let url = self.completions_url();
-        debug!(provider = %self.cfg.id, url = %url, "POST chat/completions (stream)");
+        debug!(provider = %self.cfg.id, url = %self.loggable_completions_url(), "POST chat/completions (stream)");
 
         trace_outgoing_body(PROVIDER_KIND, &self.cfg.id, &body);
         routectl_core::trace_structural_summary("outgoing", PROVIDER_KIND, &self.cfg.id, &body);
@@ -666,11 +678,9 @@ impl Provider for OpenAiCompatProvider {
         // Dir 2: outgoing request headers (incl. auth) for the stream
         // path. Opt-in via ROUTECTL_TRACE_HEADERS.
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {

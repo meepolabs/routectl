@@ -351,7 +351,7 @@ type RefusalKind = (&'static str, PathClass, StatusCode);
 
 /// `method` as a log line may show it: a client can send any token as its
 /// method, so one outside this set is `other`.
-fn method_name(method: &Method) -> &'static str {
+pub(super) fn method_name(method: &Method) -> &'static str {
     match method.as_str() {
         "GET" => "GET",
         "HEAD" => "HEAD",

@@ -318,6 +318,87 @@ pub async fn capture_lines<F: Future>(fut: F) -> (F::Output, Vec<String>) {
     (out, out_lines)
 }
 
+/// A loopback server that reads each connection's one request whole, records
+/// its head, writes what `reply` returns for that head, and closes. An empty
+/// reply is a server that hangs up without answering; a head announcing more
+/// body than follows it is a reply cut short.
+pub struct ClosingServer {
+    addr: std::net::SocketAddr,
+    heads: Arc<Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ClosingServer {
+    /// Start a server answering every request with `reply` of its head.
+    ///
+    /// # Panics
+    ///
+    /// When the listener cannot bind.
+    pub async fn start(reply: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the closing server");
+        let addr = listener.local_addr().expect("closing server address");
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&heads);
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let Some(head) = read_request_head(&mut stream).await else {
+                    continue;
+                };
+                let answer = reply(&head);
+                recorded.lock().expect("heads mutex poisoned").push(head);
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, &answer).await;
+            }
+        });
+        Self { addr, heads, task }
+    }
+
+    /// `http://127.0.0.1:<port>`.
+    pub fn uri(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// The request line and headers of every request received so far.
+    pub fn heads(&self) -> Vec<String> {
+        self.heads.lock().expect("heads mutex poisoned").clone()
+    }
+}
+
+impl Drop for ClosingServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Read one request to the end of its `content-length` body, so closing the
+/// connection afterwards is a clean close and not a reset.
+async fn read_request_head(stream: &mut tokio::net::TcpStream) -> Option<String> {
+    use tokio::io::AsyncReadExt as _;
+    let mut raw = Vec::new();
+    let head_end = loop {
+        if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        if stream.read_buf(&mut raw).await.ok()? == 0 {
+            return None;
+        }
+    };
+    let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+    let body_len: usize = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse().ok())
+        .unwrap_or(0);
+    while raw.len() < head_end + body_len {
+        if stream.read_buf(&mut raw).await.ok()? == 0 {
+            return None;
+        }
+    }
+    Some(head)
+}
+
 thread_local! {
     static POOL_DEFAULT: RefCell<Option<tracing::dispatcher::DefaultGuard>> =
         const { RefCell::new(None) };

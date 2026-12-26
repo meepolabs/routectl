@@ -38,6 +38,7 @@ fn get_request(raw_path_and_query: &str) -> ForwardRequest {
         raw_path_and_query: raw_path_and_query.to_string(),
         headers: HeaderMap::new(),
         body: reqwest::Body::from(Vec::new()),
+        provider: None,
     }
 }
 

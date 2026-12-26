@@ -692,6 +692,10 @@ pub fn spawn(
 mod vendor_refusal_tests;
 
 #[cfg(test)]
+#[path = "unreachable_vendor_tests.rs"]
+mod unreachable_vendor_tests;
+
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 

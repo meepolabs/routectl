@@ -273,11 +273,9 @@ impl Provider for OpenAiResponsesProvider {
         // Dir 2: outgoing request headers (incl. auth) from the built
         // request. Opt-in via ROUTECTL_TRACE_HEADERS.
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -505,11 +503,9 @@ impl Provider for OpenAiResponsesProvider {
         // Dir 2: outgoing request headers (incl. auth) for the stream
         // path. Opt-in via ROUTECTL_TRACE_HEADERS.
         crate::header_trace::outgoing(PROVIDER_KIND, &self.cfg.id, request.headers());
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {

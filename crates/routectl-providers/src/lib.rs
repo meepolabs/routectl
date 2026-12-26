@@ -105,7 +105,7 @@ pub(crate) mod http_client;
     feature = "gemini",
     feature = "bedrock"
 ))]
-pub use http_client::is_valid_user_agent;
+pub use http_client::{is_valid_user_agent, unreachable_text};
 
 // Shared single-shot reachability probe for the HTTP-based egresses
 // (`Provider::probe`). Gated on the three OpenAI/Anthropic-shape

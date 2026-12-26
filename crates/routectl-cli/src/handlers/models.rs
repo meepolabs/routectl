@@ -54,7 +54,12 @@ pub async fn list_models(State(state): State<Arc<AppState>>, headers: HeaderMap)
 
     if let Some((outbound_headers, base_url)) =
         forwarded_proxy_target(&headers, &router, &state.mitm_seam_nonce)
-        && let Some(resp) = proxy_models_through(&base_url, outbound_headers).await
+        && let Some(resp) = proxy_models_through(
+            &base_url,
+            forwarded_provider_name(&router),
+            outbound_headers,
+        )
+        .await
     {
         return resp;
     }
@@ -212,6 +217,15 @@ fn forwarded_provider_base_url(router: &routectl_router::Router) -> Option<Strin
         .find_map(|entry| entry.forwarded_base_url().map(str::to_owned))
 }
 
+/// The name of the entry [`forwarded_provider_base_url`] reads.
+fn forwarded_provider_name(router: &routectl_router::Router) -> Option<String> {
+    router
+        .config
+        .providers
+        .iter()
+        .find_map(|(name, entry)| entry.forwarded_base_url().map(|_| name.clone()))
+}
+
 /// Proxy `/v1/models` through to `base_url` using
 /// `crate::proxy::forward`'s shared byte-forwarder -- the SAME
 /// machinery both MITM split legs reuse -- rather than building a
@@ -230,7 +244,11 @@ fn forwarded_provider_base_url(router: &routectl_router::Router) -> Option<Strin
 /// non-2xx response returns `None` so the caller degrades to the local
 /// model list rather than surfacing a proxy-side failure as a 5xx that
 /// would block discovery.
-async fn proxy_models_through(base_url: &str, headers: HeaderMap) -> Option<Response> {
+async fn proxy_models_through(
+    base_url: &str,
+    provider: Option<String>,
+    headers: HeaderMap,
+) -> Option<Response> {
     let state = forward_state()?;
     let upstream_base = reqwest::Url::parse(base_url).ok()?;
 
@@ -240,6 +258,7 @@ async fn proxy_models_through(base_url: &str, headers: HeaderMap) -> Option<Resp
         raw_path_and_query: "/v1/models".to_string(),
         headers,
         body: reqwest::Body::from(Vec::new()),
+        provider,
     };
     let response = forward(
         state,
@@ -688,7 +707,7 @@ mod tests {
             HeaderValue::from_static("Bearer sk-ant-oat01-tok"),
         );
 
-        let resp = proxy_models_through(&mock.uri(), headers)
+        let resp = proxy_models_through(&mock.uri(), None, headers)
             .await
             .expect("a successful upstream response must proxy through");
         assert_eq!(resp.status(), 200);
@@ -705,7 +724,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let resp = proxy_models_through(&mock.uri(), HeaderMap::new()).await;
+        let resp = proxy_models_through(&mock.uri(), None, HeaderMap::new()).await;
         assert!(
             resp.is_none(),
             "a non-2xx upstream response must degrade to the local list, never surface directly"
@@ -716,15 +735,19 @@ mod tests {
     async fn proxy_models_through_fails_soft_when_upstream_is_unreachable() {
         // A closed loopback port: `forward` returns a synthetic 502
         // (BAD_GATEWAY), which must also degrade to the local list.
-        let resp = proxy_models_through("http://127.0.0.1:1", HeaderMap::new()).await;
+        let resp = proxy_models_through("http://127.0.0.1:1", None, HeaderMap::new()).await;
         assert!(resp.is_none());
     }
 
     /// The WARN and ERROR lines one relayed list request writes, with whether
     /// it was answered by the upstream's own list.
     async fn relayed(base_url: &str) -> (bool, Vec<routectl_testkit::CapturedEvent>) {
-        let (resp, events) =
-            routectl_testkit::with_capture(proxy_models_through(base_url, HeaderMap::new())).await;
+        let (resp, events) = routectl_testkit::with_capture(proxy_models_through(
+            base_url,
+            Some("claude".into()),
+            HeaderMap::new(),
+        ))
+        .await;
         let loud = events
             .into_iter()
             .filter(|e| e.level <= tracing::Level::WARN)
@@ -779,6 +802,15 @@ mod tests {
         let messages: Vec<&str> = events.iter().map(|e| e.message.as_str()).collect();
         assert_eq!(messages, ["upstream unreachable"]);
         assert_eq!(events[0].field("status"), None);
+        assert_eq!(
+            events[0].field("error"),
+            Some(
+                format!(
+                    "could not reach {base_url}/v1/models (provider: claude): connection refused"
+                )
+                .as_str()
+            )
+        );
     }
 
     #[tokio::test]

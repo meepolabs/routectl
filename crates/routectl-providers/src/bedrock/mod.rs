@@ -374,7 +374,7 @@ impl BedrockProvider {
             .client
             .execute(request)
             .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+            .map_err(|e| crate::http_client::send_error(&self.cfg.id, None, &e))?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -464,7 +464,7 @@ impl BedrockProvider {
             .client
             .execute(request)
             .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+            .map_err(|e| crate::http_client::send_error(&self.cfg.id, None, &e))?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -539,7 +539,7 @@ impl BedrockProvider {
             .client
             .execute(request)
             .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+            .map_err(|e| crate::http_client::send_error(&self.cfg.id, None, &e))?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {

@@ -429,6 +429,12 @@ impl AnthropicApiProvider {
             .expect("reqwest client build failed for the test resolution")
     }
 
+    /// The base URL as configured; `None` on the mantle lane, whose address
+    /// routectl derives from the region.
+    pub(super) fn configured_base(&self) -> Option<&str> {
+        (!self.is_mantle()).then_some(self.cfg.base_url.as_str())
+    }
+
     pub(super) fn messages_url(&self) -> String {
         format!("{}/v1/messages", self.cfg.base_url.trim_end_matches('/'))
     }

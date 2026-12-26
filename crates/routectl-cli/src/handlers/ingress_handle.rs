@@ -1415,6 +1415,11 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
                 provider = %routectl_core::sanitize_for_log(provider),
                 status = *status,
                 upstream_type = ?upstream_type,
+                // Only text routectl wrote: a token count and a request with
+                // fallback off log no other line naming the address.
+                error = e
+                    .unreachable_detail()
+                    .map(|text| tracing::field::display(routectl_core::scrub_upstream_text(text))),
                 "upstream error sanitized in HTTP response"
             );
             sanitize_upstream_for_client(*status, e.parsed_body(), e.client_detail())
@@ -1918,6 +1923,10 @@ mod opening_anchor_e2e_tests;
 #[cfg(test)]
 #[path = "opening_ratio_e2e_tests.rs"]
 mod opening_ratio_e2e_tests;
+
+#[cfg(test)]
+#[path = "unreachable_provider_e2e_tests.rs"]
+mod unreachable_provider_e2e_tests;
 
 #[cfg(test)]
 #[path = "placement_ledger_e2e_tests.rs"]

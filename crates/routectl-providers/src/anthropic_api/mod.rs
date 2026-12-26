@@ -276,11 +276,9 @@ impl Provider for AnthropicApiProvider {
         if let (Some(tap), Some(sent)) = (tap, sent_copy) {
             tap.deposit(sent);
         }
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         // Redirects are disabled on this client (see http_client module
@@ -507,11 +505,9 @@ impl Provider for AnthropicApiProvider {
         if let (Some(tap), Some(sent)) = (tap, sent_copy) {
             tap.deposit(sent);
         }
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
@@ -807,11 +803,9 @@ impl Provider for AnthropicApiProvider {
         if let (Some(tap), Some(sent)) = (tap, sent_copy) {
             tap.deposit(sent);
         }
-        let resp = self
-            .client
-            .execute(request)
-            .await
-            .map_err(|e| Error::upstream(&self.cfg.id, 0, e.to_string()))?;
+        let resp = self.client.execute(request).await.map_err(|e| {
+            crate::http_client::send_error(&self.cfg.id, self.configured_base(), &e)
+        })?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {

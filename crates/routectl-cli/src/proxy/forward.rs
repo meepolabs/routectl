@@ -31,9 +31,10 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::Frame;
 use reqwest::{Client, Url};
+use routectl_providers::unreachable_text;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::metrics::{Leg, PathClass, ProxyMetrics, ResultClass};
+use super::metrics::{Leg, PathClass, ProxyMetrics, ResultClass, method_name};
 
 /// Connect (TCP + TLS handshake) timeout for both forward clients.
 /// Caps only the initial connection, never a per-read gap: the
@@ -187,6 +188,9 @@ pub struct ForwardRequest {
     pub raw_path_and_query: String,
     pub headers: HeaderMap,
     pub body: reqwest::Body,
+    /// The provider entry this request serves, named when the upstream cannot
+    /// be reached; `None` for proxied traffic, which belongs to no entry.
+    pub provider: Option<String>,
 }
 
 /// Error carried by a [`ForwardBody`] frame once the response status
@@ -438,13 +442,13 @@ pub async fn forward(
     leg: Leg,
     path_class: PathClass,
 ) -> Response<ForwardBody> {
-    let method = request.method.clone();
+    let method = method_name(&request.method);
 
     let Some(url) = build_upstream_url(upstream_base, &request.raw_path_and_query) else {
         metrics.incr_request(leg, ResultClass::ClientError, path_class);
         tracing::warn!(
             target: "routectl_cli::proxy::forward",
-            %method,
+            method,
             "rejecting forwarded request: parent-directory segment in path"
         );
         return empty_response(StatusCode::BAD_REQUEST);
@@ -458,7 +462,7 @@ pub async fn forward(
         metrics.incr_request(leg, ResultClass::ServerError, path_class);
         tracing::error!(
             target: "routectl_cli::proxy::forward",
-            %method,
+            method,
             "stream limiter semaphore unexpectedly closed"
         );
         return empty_response(StatusCode::INTERNAL_SERVER_ERROR);
@@ -482,8 +486,8 @@ pub async fn forward(
             metrics.incr_request(leg, ResultClass::Unreachable, path_class);
             tracing::warn!(
                 target: "routectl_cli::proxy::forward",
-                %method,
-                error = %error,
+                method,
+                error = %unreachable_text(request.provider.as_deref(), None, &error),
                 "upstream unreachable"
             );
             return empty_response(StatusCode::BAD_GATEWAY);

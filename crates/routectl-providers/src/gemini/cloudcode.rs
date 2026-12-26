@@ -439,7 +439,7 @@ pub async fn load_code_assist(
         .json(&body)
         .send()
         .await
-        .map_err(|e| Error::upstream(provider_id, 0, e.to_string()))?;
+        .map_err(|e| crate::http_client::send_error(provider_id, Some(base), &e))?;
 
     let status = resp.status().as_u16();
     if (300..400).contains(&status) {
@@ -529,7 +529,7 @@ pub async fn onboard_user(
             .json(&body)
             .send()
             .await
-            .map_err(|e| Error::upstream(provider_id, 0, e.to_string()))?;
+            .map_err(|e| crate::http_client::send_error(provider_id, Some(base), &e))?;
 
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {

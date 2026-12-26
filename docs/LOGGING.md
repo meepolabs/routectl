@@ -492,6 +492,38 @@ capped, so a cap never cuts a credential short of its rule. The error
 values themselves keep the raw text for classification; only their
 renderings are scrubbed.
 
+### The address of a provider that cannot be reached
+
+One rule covers every line about a request routectl could not send, its
+own requests and those the MITM proxy passes on alike:
+
+| Part | In the log |
+|---|---|
+| Provider address (scheme, host, port) and the `[providers]` entry's name, where there is one | shown |
+| Path of the request | shown, control characters filtered, at most 256 characters |
+| The path written in the entry's `base_url`, ordinary ones like `/v1` included | shown as `[redacted]` |
+| User info in an address, and everything after `?` | never |
+| Reason | one of `connection refused`, `timed out`, `name not found`, `TLS handshake failed`, `network unreachable`, `connection closed`, `could not connect`, `request failed` |
+
+```
+could not reach https://api.anthropic.com/v1/messages (provider: anthropic): connection refused
+could not reach https://openrouter.ai/[redacted]/chat/completions (provider: openrouter): name not found
+```
+
+An address routectl derives from a cloud region shows its whole path, so a
+Bedrock line shows the model id (an ARN there shows as `[redacted]`).
+
+The text is in the `error` field of the router's `fallback to next`,
+`chain exhausted` and `retrying same provider` lines, of
+`upstream error sanitized in HTTP response`, and of the proxy's
+`upstream unreachable`. The DEBUG `POST chat/completions` line shows its
+`url` by the same rule. The client never receives it.
+
+The rule covers routectl's own lines. With `ROUTECTL_LOG` set to DEBUG or
+TRACE for every target, the HTTP and TLS libraries (`reqwest`,
+`hyper_util`, `hyper`, `rustls`) also log the host and port they connect
+to.
+
 ### Reasoning-replay degradation WARN
 
 When a request carries reasoning-replay artifacts onto a lane that
@@ -3099,7 +3131,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 
 | Level | Target | Message prefix | Why actionable / operator action |
 |---|---|---|---|
-| WARN | `routectl_cli::handlers::ingress_handle` | `upstream error sanitized in HTTP response` | The upstream refused the request; its verdict was relayed to the client and recorded on the usage row. If one provider or status repeats, check that provider's credential, quota, or reachability. |
+| WARN | `routectl_cli::handlers::ingress_handle` | `upstream error sanitized in HTTP response`; fields `provider`, `status`, `upstream_type`, and `error` only when the provider could not be reached | The upstream refused the request, and its verdict was relayed to the client and recorded on the usage row; or, with `status=0`, it gave no usable answer. `error` then says [which address could not be reached and why](#the-address-of-a-provider-that-cannot-be-reached); for a token count this is the only line at the default level that does. If one provider or status repeats, check that provider's credential, quota, or reachability. |
 | WARN | `routectl_cli::handlers::ingress_handle` | `upstream stream error -- emitting terminal error event` | An upstream stream failed after the response head (overload and the like); the client got a terminal error event. If one provider repeats, check its status and capacity. |
 | ERROR | `routectl_cli::handlers::ingress_handle` | `{auth,config,internal,I/O,JSON} error suppressed in HTTP response` | A routectl-side failure was hidden from the client behind a generic error. Auth: re-login or fix the provider credential. Config: fix config.toml per the error. I/O: check the disk or filesystem. Internal or JSON: file a bug with the `request_id`. |
 | WARN | `routectl_cli::handlers::ingress_handle` | `credential error suppressed in HTTP response` (every request while the condition lasts); fields `error`, `reason` (`credential-expired` / `credential-invalid`), `parked_until_ms` | routectl already knows the credential is unusable and the request failed on that: an OAuth login can no longer refresh, or every account the request could use is parked after a credential rejection. The client gets a fixed message with the `reason` token. Log in again or fix the credential; the `seat credential rejected; parking the seat` WARN names the account. |
@@ -3115,7 +3147,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | WARN | `routectl_cli::ingress::openai_responses::parse` | `store=true ignored (routectl is stateless ...` (once per process) | routectl does not store responses for retrieval by id. Disable `store` in the client if it expects to fetch responses later. |
 | WARN / ERROR | `routectl_cli::ingress::{anthropic,openai_responses}::stream` | upstream stream protocol violations dropped (`dropping chunk ...`, `dropping second finish_reason`, opaque block start/delta/stop without a matching start, `tool_call index exceeds cap`) (WARN); `anthropic ingress: unknown OpaqueSseEvent variant; skipping` (WARN); `failed to serialize SSE event` (ERROR) | Protocol-violation WARN: the upstream broke its stream protocol and content was dropped from the client; report it with the provider if it recurs. Unknown `OpaqueSseEvent` variant: the ingress renderer does not yet handle an event this build can produce, and that event was skipped; file a bug. ERROR: a serializer bug; file it. |
 | WARN / ERROR | `routectl_cli::proxy::ca` | `MITM cert ... regenerating` (WARN); `failed to generate the MITM CA and leaf certificate` (ERROR) | WARN: the CA was regenerated, so every MITM client must re-trust the new CA. ERROR: the MITM proxy cannot start; fix the cert directory permissions or disk. |
-| WARN / ERROR | `routectl_cli::proxy::{forward,listener,mitm,split,metrics}` | forwarding, tunnel, and handshake faults (`upstream unreachable`, `blind-tunnel target unreachable`, `MITM TLS handshake failed`, `rejecting malformed CONNECT request`, ...) (WARN); semaphore invariants and `MITM const inference path returned 404` (ERROR); `repeated MITM TLS handshake failures` (ERROR, every Nth); `unrecognized proxy request path` (WARN, deduped) | Network faults: check DNS and reachability of the target. Handshake failures: install the CA in the client trust store, fix a host mismatch, or find the scanning peer. Semaphore or path-table ERRORs: an internal invariant broke; restart and file a bug. Unknown path: check whether routectl needs to handle it. |
+| WARN / ERROR | `routectl_cli::proxy::{forward,listener,mitm,split,metrics}` | forwarding, tunnel, and handshake faults (`upstream unreachable`, `blind-tunnel target unreachable`, `MITM TLS handshake failed`, `rejecting malformed CONNECT request`, ...) (WARN); semaphore invariants and `MITM const inference path returned 404` (ERROR); `repeated MITM TLS handshake failures` (ERROR, every Nth); `unrecognized proxy request path` (WARN, deduped). `method` is one of the usual HTTP methods, or `other` | Network faults: check DNS and reachability of the target; `upstream unreachable` gives [the address and the reason](#the-address-of-a-provider-that-cannot-be-reached) in `error`. Handshake failures: install the CA in the client trust store, fix a host mismatch, or find the scanning peer. Semaphore or path-table ERRORs: an internal invariant broke; restart and file a bug. Unknown path: check whether routectl needs to handle it. |
 | WARN | `routectl_cli::proxy::metrics` | `the vendor refused a request the proxy passed on (the count includes this one and any since the last line for this method, path class and status)`, at most once per 24 hours for each method, path class and status; fields `method`, `path_class`, `status`, `refused_since_last_line` | The vendor answered 4xx or 5xx to client traffic that routectl does not serve itself (everything but `/v1/messages`, `/v1/messages/count_tokens` and `/v1/models`), and the client got that answer. 401 or 403: log in again in the client. If a 5xx goes on, check the vendor's status. The first refusal for a method, path class and status is logged at once, with `refused_since_last_line=1`. After that, the first refusal that comes 24 hours or more after the last line is logged, and `refused_since_last_line` counts it and every one after that last line. Refusals after the last line are reported only if another one comes once the 24 hours are over: no line is written on a timer, so a refusal that stops leaves the last ones unreported. Different paths of one class share a line and a count. `method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` or `other`; `path_class` is `control_plane` for the paths routectl knows and `unknown` for any other. The path itself, the query, headers and body are never on the line. A 1xx or 3xx is not a refusal, and the proxy passes a WebSocket handshake on as a plain request, so its refusal is logged like any other. The counts are kept in memory and a restart loses them. On Linux, time the machine spends suspended does not count toward the 24 hours. |
 | WARN | `routectl_cli::proxy::metrics` | `the proxy's store of vendor refusals is full: a new combination of method, path class and status is not logged, the stored ones still are` (once per process); field `cap` | The vendor has refused requests in `cap` (1024) different combinations since the start. Those go on being counted and logged as above; a refusal in any other combination is neither logged nor counted until routectl restarts. |
 
