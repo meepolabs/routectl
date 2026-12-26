@@ -33,11 +33,13 @@ Each row below is one harness on one provider route, over every cell the run pla
 - **not-tested**: no planned cell is covered.
 
 "Covered" counts, out of the cells planned, those whose result is PASS or FINDING, whose harness exited
-successfully at the end of the session, in which at least one request was answered, in which no reply was cut off
-or failed to arrive, and in which every wire check that started also finished. A wire check compares what one side
-sent with what the other received; it does not finish when there was no whole reply to compare or when the reply
-was too large. A session that fails one of these is not covered, even when it showed a problem. A successful exit
-does not prove that every reply was complete.
+successfully at the end of the session, in which at least one request was answered, in which no request ended in a
+network error (its reply was cut off or never arrived), and in which every wire check that started also finished. A
+wire check compares what one side sent with what the other received; it does not finish when there was no whole
+reply to compare or when a request or reply was too large to compare. A session that fails one of these is not
+covered, even when it showed a problem. A request that failed in another way, such as a timeout, is a problem that
+the result shows, and by itself does not make the cell uncovered. A successful exit does not prove that every reply
+was complete.
 
 On a provider route whose API format differs from the harness's, routectl translates. The wire check compares only
 part of the request there and never the reply, so neither PASS nor clean proves that the content is right on such a

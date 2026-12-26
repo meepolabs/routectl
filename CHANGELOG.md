@@ -41,6 +41,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **The wire-watch report keeps two results apart, and its files have new schemas.** COMPLETE or INCOMPLETE says
+  whether the run itself worked. A wire check that did not finish is a `FINDING` that names its cause, and where a
+  check ran so is a request that failed at the client, its reply cut off included, or a session with no answered
+  request, on translated and untranslated routes alike. A lane reads `clean` only when every cell is covered and
+  none has a finding of any kind; with findings that are not new it reads `no-new-findings`. The report also shows
+  failed attempts, edited case files and lane configs, and planned cells that have no record, which make the run
+  INCOMPLETE. `cells.jsonl` is schema `routectl-wire-watch-cells/3` and `run.json` is schema
+  `routectl-wire-watch-run/3`; the earlier schemas still load, and the report says what they could not record. See
+  `scripts/wire_watch/README.md`.
 - **A model that refused a setting routectl can remove or change keeps its place.** After a refusal of, for example,
   `temperature`, an output limit, an effort level or a thinking type, later requests that carry the setting still go
   to that model first, without the setting or with the value it accepts, instead of moving to the next model in the
