@@ -7826,6 +7826,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   an anthropic-messages target through the real ingress: the body sent, the
   items and their order, whole and streamed, what the reply proves about the
   target, and the reply sent back as history to each upstream
+- `src/handlers/codex_search_history_e2e_tests.rs` -- the next request of a
+  turn that searched on an anthropic-messages target: which of Claude's thinking
+  goes back, where a turn ends, and a search asked for beside a function call
 - `src/handlers/reply_citations_e2e_tests.rs` -- the text blocks, citations and
   server tool counts of a Messages upstream reply as each client receives them,
   a Responses client's as annotations, and as the next upstream gets them back
@@ -9454,8 +9457,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (top-level `tools` plus `additional_tools` items) -> canonical `ToolDef`s,
   flattening `type:"namespace"` containers into bare-named members, recording
   them on `RoutectlInternal::responses_namespaces`, and counting name
-  collisions (`namespace_tool_name_collision`; `note_collisions_on_observation`
-  puts the class on the request's observation slot)
+  collisions (`namespace_tool_name_collision`; `note_collisions_on_observation`,
+  called by `note_parse_drops_on_observation` in `mod.rs`, puts the class on
+  the request's observation slot)
 - `src/ingress/openai_responses/breakpoints.rs` -- records per-block
   `prompt_cache_breakpoint` values as `ResponsesCacheBreakpoint` entries
   (post-lift text-block ordinal, text digest, value, client pointer) without
@@ -9465,7 +9469,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `anthropic-claude-v1` reasoning envelope as `encrypted_content`) and back
   (`restore`); a reply carrying redacted thinking renders no Claude item;
   `ClaudeStreamHold` holds streamed items until the reply's first text, first
-  Responses-family reasoning, or end
+  Responses-family reasoning, or end; `TurnSearch` finds the thinking after a
+  web search of its turn, which the parse leaves out and counts
+  (`thinking_after_search_unsupported`)
 - `src/ingress/openai_responses/item_members.rs` -- records the unmodeled
   members of `function_call` (by raw `call_id`) and `reasoning` (by `id`)
   input items with their `/input/N`, into

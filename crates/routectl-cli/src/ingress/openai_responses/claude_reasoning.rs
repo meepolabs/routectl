@@ -22,11 +22,80 @@
 
 use serde_json::{Map, Value, json};
 
-use routectl_core::{ReasoningDetail, ReasoningDetailKind, reasoning_envelope};
+use routectl_core::{ChatRequest, ReasoningDetail, ReasoningDetailKind, reasoning_envelope};
+use routectl_providers::translation_drop_metrics::record_translation_drop;
 
 /// The format tag of reasoning produced by an Anthropic-format lane, and the
 /// scheme its envelope names.
 const ANTHROPIC_FORMAT: &str = "anthropic-claude-v1";
+
+/// Drop class for Claude thinking left out of a request because it stood
+/// after a web search of its turn.
+const THINKING_AFTER_SEARCH: &str = "thinking_after_search_unsupported";
+
+const LANE: &str = routectl_core::provider_kind::trace::OPENAI_RESPONSES;
+
+/// Input item kinds that hold the output of a tool the client ran.
+const TOOL_OUTPUT_ITEMS: &[&str] = &[
+    "function_call_output",
+    "custom_tool_call_output",
+    "tool_search_output",
+    "local_shell_call_output",
+    "shell_call_output",
+    "apply_patch_call_output",
+    "computer_call_output",
+];
+
+/// Finds the Claude thinking in a client's `input[]` that stands after a web
+/// search of its turn. Claude checks a thinking block against what stood
+/// before it, and no Claude request carries the search, so such a block is
+/// not sent back.
+///
+/// A turn is what stands between two items of the client's side: a message
+/// that is not the assistant's, or a tool's output. Every other kind, an
+/// unknown one included, leaves the turn open.
+#[derive(Debug, Default)]
+pub(super) struct TurnSearch {
+    searched: bool,
+}
+
+impl TurnSearch {
+    /// Take the next item, and say whether it is thinking to leave out.
+    pub(super) fn leaves_out(&mut self, item: &Value) -> bool {
+        let member = |key: &str| item.get(key).and_then(Value::as_str);
+        let role = member("role");
+        match member("type").unwrap_or("") {
+            "web_search_call" => self.searched = true,
+            "reasoning" => return self.searched && restore(item, None).is_some(),
+            "message" if role != Some("assistant") => self.searched = false,
+            "" if role.is_some_and(|role| role != "assistant") => self.searched = false,
+            kind if TOOL_OUTPUT_ITEMS.contains(&kind) => self.searched = false,
+            _ => {}
+        }
+        false
+    }
+}
+
+/// Count a request that lost thinking [`TurnSearch`] left out. Called once
+/// per request.
+pub(super) fn count_thinking_after_search() {
+    tracing::debug!(
+        event = "claude_thinking_after_search_left_out",
+        "openai-responses ingress: Claude thinking after a web search left out of the request"
+    );
+    record_translation_drop(LANE, THINKING_AFTER_SEARCH);
+}
+
+/// Note that loss on the request's observation slot, so the usage row counts
+/// it. The parse ran before the slot existed.
+pub(super) fn note_thinking_after_search(req: &ChatRequest) {
+    let internal = &req.routectl_internal;
+    if internal.responses_thinking_left_out
+        && let Some(observation) = internal.observation.as_ref()
+    {
+        observation.note_translation_drop(LANE, THINKING_AFTER_SEARCH);
+    }
+}
 
 /// Whether `d` came from an Anthropic-format lane.
 pub(super) fn is_claude(d: &ReasoningDetail) -> bool {

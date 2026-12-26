@@ -2318,6 +2318,17 @@ synthetic replies only: no provider has been asked yet.
   answer it led to. An `openai-responses` target is sent it as Codex wrote
   it. The same holds for the citations: an `openai-responses` target is sent
   them, and every other target the text alone.
+- **Reasoning after a search.** Reasoning Claude wrote after a search is not
+  carried into the next request, to any target. What it wrote before the first
+  search of a turn is, and so are the text and the function calls. By
+  Anthropic's documentation Claude checks its reasoning against what stood
+  before it, and refuses the request when that is gone, as the search is.
+  This follows the documentation and was not checked with a provider. With a
+  fixed thinking budget, a turn left without any reasoning this way can be
+  answered without thinking. The loss is counted.
+- **A search beside a function call.** A search Claude asks for together with
+  a function call is not run, and Claude has to ask again. The item then has
+  the status `incomplete`.
 
 #### A Claude web search on an OpenAI target
 

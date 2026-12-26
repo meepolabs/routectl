@@ -180,7 +180,12 @@ pub(super) fn translate_request(headers: &HeaderMap, body: Value) -> Result<Chat
                 item_members,
                 item_edits: edits,
                 item_order: order,
+                thinking_left_out,
             } = build_messages(input);
+            if thinking_left_out {
+                super::claude_reasoning::count_thinking_after_search();
+            }
+            req.routectl_internal.responses_thinking_left_out = thinking_left_out;
             item_edits = edits;
             item_order = order;
             req.messages = messages.into();
@@ -421,6 +426,8 @@ struct ParsedInput {
     /// by its `input[]` index.
     item_edits: Vec<(usize, DeclaredEdit)>,
     item_order: ItemOrder,
+    /// Whether Claude thinking after a search of its turn was left out.
+    thinking_left_out: bool,
 }
 
 /// Where each canonical message came from in the client's `input[]`. Items
@@ -506,6 +513,7 @@ fn build_messages(input: Value) -> ParsedInput {
             item_members: ResponsesInputItemMembers::default(),
             item_edits: Vec::new(),
             item_order: ItemOrder::default(),
+            thinking_left_out: false,
         },
         Value::Array(items) => build_messages_from_items(items),
         // Any other shape is unusable as conversation input; degrade to
@@ -525,6 +533,7 @@ fn build_messages(input: Value) -> ParsedInput {
                 item_members: ResponsesInputItemMembers::default(),
                 item_edits: Vec::new(),
                 item_order: ItemOrder::default(),
+                thinking_left_out: false,
             }
         }
     }
@@ -543,12 +552,16 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
     let mut item_members = ResponsesInputItemMembers::default();
     let mut item_edits = Vec::new();
     let mut item_order = ItemOrder::default();
+    let mut turn_search = super::claude_reasoning::TurnSearch::default();
+    let mut thinking_left_out = false;
     for (index, item) in items.into_iter().enumerate() {
         item_edits.extend(
             item_normalize_edits(index, &item)
                 .into_iter()
                 .map(|edit| (index, edit)),
         );
+        let leaves_out = turn_search.leaves_out(&item);
+        thinking_left_out |= leaves_out;
         let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
         let is_message = kind == "message" || (kind.is_empty() && item.get("role").is_some());
         if is_message && item.get("role").and_then(Value::as_str) == Some("developer") {
@@ -582,7 +595,9 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
             }
             "reasoning" => {
                 super::item_members::capture_reasoning(&mut item_members, index, &item);
-                attach_reasoning(&mut messages, &item);
+                if !leaves_out {
+                    attach_reasoning(&mut messages, &item);
+                }
                 item_order.reasoning(&messages, index, &item);
                 modeled_prefix += 1;
             }
@@ -624,6 +639,7 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
         item_members,
         item_edits,
         item_order,
+        thinking_left_out,
     }
 }
 

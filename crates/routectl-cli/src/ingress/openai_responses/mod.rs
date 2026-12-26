@@ -59,6 +59,13 @@ pub(crate) mod tools;
 
 use parse::translate_request;
 
+/// Note what the parse left out of `req` on its observation slot, so the
+/// usage row counts it. Call this right after the slot is installed.
+pub(crate) fn note_parse_drops_on_observation(req: &ChatRequest) {
+    tools::note_collisions_on_observation(req);
+    claude_reasoning::note_thinking_after_search(req);
+}
+
 /// OpenAI Responses ingress adapter.
 #[derive(Debug, Default)]
 pub struct ResponsesIngress;

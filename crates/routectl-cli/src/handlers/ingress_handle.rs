@@ -537,7 +537,7 @@ async fn complete_response<A: IngressAdapter>(
         &mut req,
         unread_writes,
     );
-    crate::ingress::openai_responses::tools::note_collisions_on_observation(&req);
+    crate::ingress::openai_responses::note_parse_drops_on_observation(&req);
     // Extract the canonical live session key BEFORE dispatch moves `req`
     // into the router. POST-response calibration recording (below)
     // groups by this same value the usage ledger's `session_id` column was
@@ -646,7 +646,7 @@ async fn stream_response<A: IngressAdapter + 'static>(
         &mut req,
         unread_writes,
     );
-    crate::ingress::openai_responses::tools::note_collisions_on_observation(&req);
+    crate::ingress::openai_responses::note_parse_drops_on_observation(&req);
     // Extract the canonical live session key BEFORE dispatch moves `req`
     // into the router; it rides into the render task for POST-response
     // calibration recording at natural end-of-stream.

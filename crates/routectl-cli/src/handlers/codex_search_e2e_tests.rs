@@ -20,7 +20,7 @@ use super::zero_detection_tests::{
     event_payloads, responses_provider, responses_stream, serve_recording,
 };
 
-const PAGE: &str = "https://example.com/caf\u{e9}";
+pub(super) const PAGE: &str = "https://example.com/caf\u{e9}";
 const OTHER_PAGE: &str = "https://example.org/b";
 const QUERY: &str = "caf\u{e9} \u{6771}\u{4eac} hours";
 const OWN_ID: &str = "ws_routectl_";
@@ -31,11 +31,11 @@ const ENCRYPTED: &str = "ENCRYPTED-COPY";
 // Upstream replies
 // ---------------------------------------------------------------------------
 
-fn text(text: &str) -> Value {
+pub(super) fn text(text: &str) -> Value {
     json!({"type": "text", "text": text})
 }
 
-fn used(id: &str, query: &str) -> Value {
+pub(super) fn used(id: &str, query: &str) -> Value {
     json!({"type": "server_tool_use", "id": id, "name": "web_search", "input": {"query": query}})
 }
 
@@ -43,7 +43,7 @@ fn result(id: &str, content: Value) -> Value {
     json!({"type": "web_search_tool_result", "tool_use_id": id, "content": content})
 }
 
-fn found(id: &str, urls: &[&str]) -> Value {
+pub(super) fn found(id: &str, urls: &[&str]) -> Value {
     let pages = urls.iter().map(|url| {
         json!({"type": "web_search_result", "url": url, "title": "t", "page_age": null,
                "encrypted_content": ENCRYPTED})
@@ -78,16 +78,31 @@ fn frames(blocks: &[Value], stop: &str) -> Vec<Value> {
     out
 }
 
-fn upstream(blocks: &[Value], stop: &str, streamed: bool) -> ResponseTemplate {
-    let count = json!({"web_search_requests": 1});
+pub(super) fn upstream(blocks: &[Value], stop: &str, streamed: bool) -> ResponseTemplate {
+    let usage = json!({"server_tool_use": {"web_search_requests": 1}});
+    upstream_with(blocks, stop, &usage, streamed)
+}
+
+/// As [`upstream`], with the members of `usage` on the reply's usage.
+pub(super) fn upstream_with(
+    blocks: &[Value],
+    stop: &str,
+    usage: &Value,
+    streamed: bool,
+) -> ResponseTemplate {
+    let add_to = |own: &mut Value| {
+        for (key, value) in usage.as_object().expect("usage members") {
+            own[key] = value.clone();
+        }
+    };
     if !streamed {
         let mut body = messages_body(blocks, (stop, Value::Null));
-        body["usage"]["server_tool_use"] = count;
+        add_to(&mut body["usage"]);
         return ResponseTemplate::new(200).set_body_json(body);
     }
     let mut frames = frames(blocks, stop);
     let end = frames.iter_mut().find(|f| f["type"] == "message_delta");
-    end.expect("message_delta")["usage"]["server_tool_use"] = count;
+    add_to(&mut end.expect("message_delta")["usage"]);
     named_sse(&frames)
 }
 
@@ -101,7 +116,7 @@ fn codex_turn(search: Value, streamed: bool) -> Value {
         "tools": [{"type": "function", "name": "shell", "parameters": {"type": "object"}}, search]})
 }
 
-fn searching(streamed: bool, upstream: ResponseTemplate) -> Case {
+pub(super) fn searching(streamed: bool, upstream: ResponseTemplate) -> Case {
     let search = json!({"type": "web_search", "external_web_access": true});
     let body = codex_turn(search, streamed);
     case(
@@ -113,16 +128,16 @@ fn searching(streamed: bool, upstream: ResponseTemplate) -> Case {
     )
 }
 
-fn message(text: &str) -> Value {
+pub(super) fn message(text: &str) -> Value {
     json!({"type": "message", "role": "assistant", "status": "completed",
            "content": [{"type": "output_text", "text": text, "annotations": []}]})
 }
 
-fn action(query: &str) -> Value {
+pub(super) fn action(query: &str) -> Value {
     json!({"type": "search", "query": query, "queries": [query]})
 }
 
-fn search(status: &str, action: Value) -> Value {
+pub(super) fn search(status: &str, action: Value) -> Value {
     json!({"type": "web_search_call", "status": status, "action": action})
 }
 
@@ -445,7 +460,7 @@ async fn a_claude_search_reaches_a_responses_client_as_one_item_in_its_place() {
 
 /// The output items a Responses client holds once the reply is over, however
 /// it ended.
-fn output_of(client: &[u8], streamed: bool) -> Vec<Value> {
+pub(super) fn output_of(client: &[u8], streamed: bool) -> Vec<Value> {
     let response = if streamed {
         event_payloads(client).pop().expect("terminal")["response"].clone()
     } else {

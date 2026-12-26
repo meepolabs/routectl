@@ -475,7 +475,8 @@ pub struct ResponsesCacheBreakpoint {
 /// fields (`claude_code_headers`, `stainless_headers`,
 /// `responses_input_passthrough`, `responses_cache_breakpoints`,
 /// `responses_namespaces`, `responses_developer_turns`,
-/// `responses_item_members`, `responses_item_order`, `inbound_session_key`,
+/// `responses_item_members`, `responses_item_order`,
+/// `responses_thinking_left_out`, `inbound_session_key`,
 /// `inbound_session_key_derived`, `forwarded_bearer`, `provenance`, `anthropic_thinking_display`,
 /// `anthropic_thinking`, `chat_reasoning_keys`, `chat_reasoning_value_conflict`,
 /// `chat_message_indices`), which
@@ -709,6 +710,11 @@ pub struct RoutectlInternal {
     /// matches the messages. Empty for library consumers and for every
     /// non-Responses ingress.
     pub responses_item_order: Vec<ResponsesTurnItems>,
+
+    /// The OpenAI Responses ingress left Claude thinking out of the client's
+    /// history because a web search stood before it in its turn. Read once,
+    /// before dispatch, to count the loss on the request's `observation`.
+    pub responses_thinking_left_out: bool,
 
     /// INBOUND per-conversation key captured by EVERY ingress dialect from
     /// a HEADER candidate first, a BODY candidate second. The Anthropic

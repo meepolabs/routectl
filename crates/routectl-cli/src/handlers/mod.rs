@@ -25,6 +25,9 @@ pub mod usage_capture;
 #[path = "codex_search_e2e_tests.rs"]
 mod codex_search_e2e_tests;
 #[cfg(test)]
+#[path = "codex_search_history_e2e_tests.rs"]
+mod codex_search_history_e2e_tests;
+#[cfg(test)]
 #[path = "converted_search_e2e_tests.rs"]
 mod converted_search_e2e_tests;
 #[cfg(test)]
