@@ -607,6 +607,16 @@ impl RecordedLearnedEntry {
     }
 }
 
+/// One row of [`LearnedCapabilityRegistry::owned_snapshot_with_standing`].
+pub struct StandingRow {
+    pub recorded: RecordedLearnedEntry,
+    /// Whether it is a field verdict that acts, as
+    /// [`LearnedCapabilityRegistry::field_acting_incarnations`] decides it.
+    pub acts: bool,
+    /// Whether a request holds the entry's re-probe slot.
+    pub is_claimed: bool,
+}
+
 /// One cleared seed cell: a `beta:` key on a lane whose shipped seed no longer
 /// withholds the flag. See [`LearnedCapabilityRegistry::seed_clear_snapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -2142,18 +2152,17 @@ impl LearnedCapabilityRegistry {
             .collect()
     }
 
-    /// The rows of [`Self::owned_recorded_snapshot`], each with whether it is a
-    /// field verdict that acts, as [`Self::field_acting_incarnations`] decides
-    /// it, all from one shared acquisition.
+    /// The rows of [`Self::owned_recorded_snapshot`], each with whether it acts
+    /// and whether its re-probe is claimed, all from one shared acquisition.
     ///
     /// `clock` runs once, under the guards, and its answer is returned: with
     /// `Instant::now` every row's `first_seen` and `last_seen` lie at or before
     /// it.
-    pub(crate) fn owned_snapshot_with_acting<'k>(
+    pub(crate) fn owned_snapshot_with_standing<'k>(
         &self,
         clock: impl FnOnce() -> Instant,
         current_kind: impl Fn(&str) -> &'k str,
-    ) -> (Vec<(RecordedLearnedEntry, bool)>, Instant) {
+    ) -> (Vec<StandingRow>, Instant) {
         self.note_snapshot_read();
         let table = self.field_repair_table();
         let entries = self.shared_entries();
@@ -2162,9 +2171,10 @@ impl LearnedCapabilityRegistry {
         let rows = entries
             .iter()
             .filter(|(key, _)| key.is_owned_under(&current_kind))
-            .map(|(key, entry)| {
-                let acts = Self::field_verdict_acts_in(table, &entries, &leases, key, now);
-                (Self::recorded_row(table, key, entry), acts)
+            .map(|(key, entry)| StandingRow {
+                recorded: Self::recorded_row(table, key, entry),
+                acts: Self::field_verdict_acts_in(table, &entries, &leases, key, now),
+                is_claimed: entry.claim.is_some(),
             })
             .collect();
         (rows, now)

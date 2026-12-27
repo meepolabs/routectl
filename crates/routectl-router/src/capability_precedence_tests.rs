@@ -723,3 +723,39 @@ fn cell_context_marks_only_a_beta_key_on_a_refusing_lane_unrepresentable() {
         assert_eq!(ctx.representable, representable, "{name}");
     }
 }
+
+/// A due refusal is named only where the learned tier decides the cell: a
+/// stronger tier shows its own answer, and a refusal another one outranks or
+/// that learning does not read is never called due. The seed is weaker, so a
+/// flag it withholds is still named due.
+///
+/// Mutation checks: name `Due` whatever the answer says in
+/// `RefusalEffect::confirmed` -> red on the held row; answer the learned tier
+/// with learning off -> red on its row.
+#[test]
+#[rustfmt::skip]
+fn a_due_refusal_is_named_only_where_the_learned_tier_decides() {
+    let due = |ctx| DisplayInputs {
+        learned: LAPSED, refusal_answer: Some(RefusalAnswer::Due), ..inputs(ctx)
+    };
+    let rows = [
+        ("a feature", due(FEATURE), Some("due")),
+        ("a droppable feature", due(DROPPABLE), Some("due")),
+        ("a beta flag", due(BETA), Some("due")),
+        ("a pinned feature", DisplayInputs { pinned: true, ..due(FEATURE) }, Some("due")),
+        ("a flag the seed withholds",
+         DisplayInputs { seed: Some(SeedCell::Withhold), ..due(BETA) }, Some("due")),
+        ("held by a request", DisplayInputs { refusal_answer: None, ..due(FEATURE) }, None),
+        ("a pinned flag", DisplayInputs { pinned: true, ..due(BETA) }, None),
+        ("a flag the lane cannot carry", due(BETA_UNREPRESENTABLE), None),
+        ("forced by the operator", DisplayInputs { override_verdict: FORCE, ..due(FEATURE) }, None),
+        ("refused by the operator",
+         DisplayInputs { override_verdict: ROUTE_AWAY, ..due(FEATURE) }, None),
+        ("learning off", due(FEATURE_OFF), None),
+    ];
+    for (name, display_inputs, want) in rows {
+        let effect = resolve_display(display_inputs).refusal_effect();
+
+        assert_eq!(effect.map(RefusalEffect::as_str), want, "{name}");
+    }
+}

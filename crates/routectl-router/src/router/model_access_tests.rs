@@ -1622,3 +1622,63 @@ async fn a_restricted_model_moves_the_account_even_when_its_refused_effort_is_re
         assert_eq!(upstream.take_dials(), [first], "restricted={restricted}");
     }
 }
+
+fn shown(router: &Router) -> (&'static str, Option<&'static str>) {
+    router.shown_refusal_for_tests(LANE_A_X, MODEL_ACCESS)
+}
+
+const DUE: (&str, Option<&str>) = ("reprobe", Some("due"));
+const HELD: (&str, Option<&str>) = ("reprobe", None);
+
+/// A due restriction reads as due until a request re-tests it, and nothing is
+/// said while that request is in flight. Refused again, it acts as before; when
+/// the client leaves, it is due again.
+#[tokio::test]
+async fn a_due_restriction_says_so_except_while_a_request_retests_it() {
+    for mode in MODES {
+        for (leaves, after) in [(false, ("route_away", Some("may_move"))), (true, DUE)] {
+            // Arrange
+            let (upstream, router) = learned_rig(base_config(), mode).await;
+            lapse(&router);
+            let router = Arc::new(router);
+            let before = shown(&router);
+            let during = Arc::new(Mutex::new(None));
+            let (seen, held) = (Arc::clone(&during), Arc::clone(&router));
+            upstream.during_next_dial(move || *seen.lock() = Some(shown(&held)));
+            if leaves {
+                upstream.faults.lock().insert(ENTRY_A, Fault::Hangs);
+            }
+
+            // Act
+            let request = send(&router, "x-only-a", mode);
+            let answer = tokio::time::timeout(Duration::from_millis(200), request).await;
+
+            // Assert
+            assert_eq!(answer.is_err(), leaves, "{mode:?}: premise");
+            assert_eq!(before, DUE, "{mode:?}");
+            assert_eq!(*during.lock(), Some(HELD), "{mode:?}");
+            assert_eq!(shown(&router), after, "{mode:?} leaves={leaves}");
+        }
+    }
+}
+
+/// A config reload while a request re-tests the restriction: the new router
+/// says nothing until the old one's request has let go.
+#[tokio::test]
+async fn a_reload_keeps_a_retest_in_flight_held_until_its_request_ends() {
+    for mode in MODES {
+        // Arrange
+        let (upstream, router) = learned_rig(base_config(), mode).await;
+        lapse(&router);
+
+        // Act
+        let reload = Change::OtherEntryReload;
+        let current = answered_across(reload, &upstream, router, mode, |now| {
+            assert_eq!(shown(now), HELD);
+        })
+        .await;
+
+        // Assert
+        assert_eq!(shown(&current), DUE, "{mode:?}");
+    }
+}

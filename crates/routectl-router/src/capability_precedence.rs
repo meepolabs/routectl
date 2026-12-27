@@ -109,15 +109,18 @@ pub enum Routing {
     Drop,
 }
 
-/// What an acting learned refusal normally does to a request that carries what
-/// was refused, where the router confirms that dispatch does it. Display mode
-/// only.
+/// What a learned refusal says about a request that carries what was refused:
+/// what an acting one normally does to it, where the router confirms that
+/// dispatch does it, or that the refusal is due for a re-test. Display mode only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusalEffect {
     /// The refused setting is edited before sending; the target keeps its place.
     Edited(RequestEdit),
     /// The target is tried after the others in its chain.
     MayMove,
+    /// The refusal is due for a re-test that no request holds. It says nothing
+    /// about what a request meets.
+    Due,
 }
 
 impl RefusalEffect {
@@ -127,6 +130,7 @@ impl RefusalEffect {
             Self::Edited(RequestEdit::Removed) => "removed",
             Self::Edited(RequestEdit::Changed) => "changed",
             Self::MayMove => "may_move",
+            Self::Due => "due",
         }
     }
 
@@ -153,8 +157,11 @@ impl RefusalEffect {
                     _ => None,
                 }
             }
-            (Routing::Keep, Wire::Send)
-            | (Routing::Drop, Wire::Send | Wire::Withhold | Wire::Strip | Wire::Adjust) => None,
+            (Routing::Keep, Wire::Send) => match answer {
+                Some(RefusalAnswer::Due) => Some(Self::Due),
+                _ => None,
+            },
+            (Routing::Drop, Wire::Send | Wire::Withhold | Wire::Strip | Wire::Adjust) => None,
         }
     }
 }
@@ -539,7 +546,9 @@ impl Resolution {
     }
 
     /// What the learned refusal that decided the cell does to a request, or
-    /// `None` when none did or dispatch does not do what the cell resolves to.
+    /// that it is due for a re-test. `None` when no refusal decided it, when
+    /// dispatch does not do what the cell resolves to, or while a request holds
+    /// the re-test.
     /// Filled by the display mode only.
     pub const fn refusal_effect(&self) -> Option<RefusalEffect> {
         self.refusal_effect
@@ -795,9 +804,10 @@ const fn learned_opinion(
         LearnedInput::Acting { .. } => match refusal_answer {
             Some(RefusalAnswer::Adjust(_)) => (Wire::Adjust, Routing::Keep, false),
             Some(RefusalAnswer::SendAsAsked) => (Wire::Send, Routing::Keep, false),
-            Some(RefusalAnswer::MoveTarget | RefusalAnswer::ConfirmsResolved) | None => {
-                (Wire::Send, Routing::Tail, false)
-            }
+            Some(
+                RefusalAnswer::MoveTarget | RefusalAnswer::ConfirmsResolved | RefusalAnswer::Due,
+            )
+            | None => (Wire::Send, Routing::Tail, false),
         },
     };
     let mut decided = Resolution::new(wire, routing, Layer::Learned, Some(supported), cell.pinned);

@@ -117,7 +117,7 @@ pub fn resolved_lanes(
     now: Instant,
 ) -> Vec<ResolvedLane> {
     let overrides = OverrideRegistry::build(config);
-    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(config, entries);
+    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(config, entries, now);
     let sources = CellSources {
         config,
         overrides: &overrides,

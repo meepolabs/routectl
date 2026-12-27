@@ -612,3 +612,49 @@ async fn a_gray_lane_replay_rejection_takes_the_ordinary_path_either_way() {
         assert!(replay_entries(&router).is_empty(), "enabled={enabled}");
     }
 }
+
+/// A replay refusal read back from the ledger after a restart is due once its
+/// window has ended, and no longer while a request carries the artifact. A
+/// served carry clears it; when the client leaves it is due again. With
+/// learning off nothing is said.
+#[tokio::test]
+async fn a_due_replay_refusal_says_so_after_a_restart_except_while_a_request_carries_it() {
+    const DUE: (&str, Option<&str>) = ("reprobe", Some("due"));
+    for leaves in [false, true] {
+        // Arrange
+        let gate = Arc::new(tokio::sync::Barrier::new(2));
+        let upstream = RecordingReplayProvider::gated(ReplayScheme::Mantle, Arc::clone(&gate));
+        let provider = Arc::new(upstream);
+        let router = Arc::new(router_with(&config_toml(ON, Some(0)), provider.clone()));
+        seed_replay_negative(&router);
+        let off = router_with(&config_toml(OFF, Some(0)), provider.clone());
+        seed_replay_negative(&off);
+        let shown = |router: &Router| router.shown_refusal_for_tests(LANE, CODEX_REPLAY_KEY);
+        assert_eq!([shown(&router), shown(&off)], [DUE, ("none", None)]);
+
+        // Act
+        let sender = Arc::clone(&router);
+        let request = tokio::spawn(async move {
+            dispatch(&sender, Surface::Complete, req_carrying_codex()).await
+        });
+        while provider.carried().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let held = shown(&router);
+        if leaves {
+            request.abort();
+        } else {
+            gate.wait().await;
+        }
+        let ended = request.await;
+
+        // Assert
+        assert_eq!(held, ("reprobe", None), "leaves={leaves}");
+        assert_eq!(ended.is_err(), leaves, "premise");
+        if leaves {
+            assert_eq!(shown(&router), DUE);
+        } else {
+            assert!(replay_entries(&router).is_empty(), "served, so cleared");
+        }
+    }
+}

@@ -148,7 +148,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   another model. An output limit that will be applied reads "Higher limits are normally lowered to 8,192".
   On the Models tab a line under a "Refused" row says what happens to a request: "Normally removed before sending",
   "Normally changed before sending" or "May use fallback when requested". It shows only where routectl can tell, and
-  `/status/models` carries it as the new cell field `refusal_effect`.
+  `/status/models` carries it as the new cell field `refusal_effect`. A refusal that has expired and that no request
+  is testing reads "Due for a re-test" instead, an output limit included.
   `routectl doctor` without a running daemon says what a start would do. Schema versions: doctor 34, health 10,
   models 2.
 - **A rate limit that a fallback handled is one INFO line in the log.** When a provider answers 429 and a later

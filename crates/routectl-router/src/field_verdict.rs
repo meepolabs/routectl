@@ -1157,6 +1157,11 @@ impl FieldVerdictRegistry {
         self.learned.snapshot().len()
     }
 
+    /// Every identity whose repair or re-test a request holds now.
+    pub(crate) fn held_keys(&self) -> HashSet<FieldVerdictKey> {
+        self.in_flight.lock().clone()
+    }
+
     fn release_slot(&self, key: &FieldVerdictKey) {
         self.in_flight.lock().remove(key);
     }

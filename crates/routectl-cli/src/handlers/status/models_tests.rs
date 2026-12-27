@@ -443,7 +443,7 @@ fn refusals_are_the_cells_the_shared_resolver_shows_as_learned_unsupported() {
         "an override outranks the learned negative"
     );
     let overrides = OverrideRegistry::build(&config);
-    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, &entries);
+    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, &entries, now);
     let sources = CellSources {
         config: &config,
         overrides: &overrides,
@@ -818,10 +818,10 @@ fn capability_cells_carry_the_ceiling_and_whether_routing_acts_on_it() {
 }
 
 /// Each capability cell says what the learned refusal behind it does to a
-/// request, and carries a null where the router confirms nothing: a capability
-/// the lane is never sent, a refusal no request looks up, one due for a re-test, a suspicion, a cell no learned
-/// entry backs, any cell while learning is off, and a cell whose nicknames
-/// differ.
+/// request, or that it is due for a re-test, and carries a null where the router
+/// confirms nothing: a capability the lane is never sent, a refusal no request
+/// looks up, a suspicion, a cell no learned entry backs, any cell while learning
+/// is off, and a cell whose nicknames differ.
 ///
 /// Mutation checks: fill `refusal_effect` with `None` in `capability_cell` ->
 /// red on the rows with an effect; take the first nickname's effect in
@@ -859,6 +859,10 @@ fn capability_cells_say_what_a_refusal_does_and_null_where_nothing_is_confirmed(
         LearnedRegistryEntry {
             expires_at: now.checked_sub(Duration::from_secs(1)).expect("a lapse"),
             ..entry(glm, &field("top_p"), None)
+        },
+        LearnedRegistryEntry {
+            expires_at: now.checked_sub(Duration::from_secs(1)).expect("a lapse"),
+            ..entry(sonnet, "file_search", None)
         },
         LearnedRegistryEntry {
             signal_tier: SignalTier::Inferred,
@@ -899,7 +903,8 @@ fn capability_cells_say_what_a_refusal_does_and_null_where_nothing_is_confirmed(
         .insert("sonnet-two".into(), split.models["sonnet"].clone());
     split.capability.overrides.insert(
         "anthropic:sonnet-two".into(),
-        toml::from_str("force_supported = [\"web_search\"]").expect("an override entry"),
+        toml::from_str("force_supported = [\"web_search\", \"file_search\"]")
+            .expect("an override entry"),
     );
     let temperature = field("temperature");
     let max_tokens = field("max_tokens");
@@ -985,7 +990,24 @@ fn capability_cells_say_what_a_refusal_does_and_null_where_nothing_is_confirmed(
             "route_away",
             None,
         ),
-        ("a lapsed refusal", &on, glm, &top_p, "reprobe", None),
+        ("a due setting", &on, glm, &top_p, "reprobe", Some("due")),
+        (
+            "a due tool",
+            &on,
+            sonnet,
+            "file_search",
+            "reprobe",
+            Some("due"),
+        ),
+        ("due with learning off", &off, glm, &top_p, "none", None),
+        (
+            "due for one nickname, forced for the other",
+            &split,
+            sonnet,
+            "file_search",
+            "mixed",
+            None,
+        ),
         ("a suspicion", &on, glm, "forced_tool_choice", "none", None),
         (
             "no learned entry",

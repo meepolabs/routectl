@@ -119,7 +119,11 @@ async fn the_shown_action_is_what_dispatch_does_for_every_table_row() {
             // Act: the display first, so the request cannot change what it reads.
             let shown = shown_for(&pair, "m0", row.path);
             let entries = pair.router.learned_capability_snapshot();
-            let at_start = LearnedRefusalAnswers::at_start(&pair.router.config, &entries);
+            let at_start = LearnedRefusalAnswers::at_start(
+                &pair.router.config,
+                &entries,
+                std::time::Instant::now(),
+            );
             let at_start = said_with(&pair, "m0", row.path, &at_start);
             let (did, effect) = seen(&pair, req_carrying(row), row.path).await;
             let repair = match row.transform {
@@ -249,7 +253,8 @@ async fn the_shown_action_is_what_dispatch_does_behind_every_gate() {
 
         // Assert
         assert_eq!((happened, word), (did, shown), "{name}");
-        assert_eq!(effect, sent, "{name}: the effect on what is sent first");
+        let said = if name == "lapsed" { Some("due") } else { sent };
+        assert_eq!(effect, said, "{name}: the effect on what is sent first");
     }
 }
 
@@ -420,4 +425,36 @@ async fn a_key_that_never_orders_a_chain_shows_adjust_only_where_it_is_repaired(
         ((Seen::AsAsked, None), ("none", None)),
         "an unknown key"
     );
+}
+
+/// Every table row once its refusal's window has ended: due, and the field goes
+/// to the first target as asked. The one row a free token count re-checks keeps
+/// acting past that point, and keeps its own effect.
+#[tokio::test]
+async fn a_due_field_refusal_shows_only_that_and_the_field_goes_out_as_asked() {
+    for (entry, row, first) in ordering_rows() {
+        // Arrange
+        let name = format!("{} {entry}", row.path);
+        let pair = Pair::with_first(egress_of(row), accept, &first);
+        pair.refuse(row.path, repair_value(row), 1);
+        let verdict = pair.verdict_key(row.path);
+        assert!(pair.router.learned_registry().expire_keyed(
+            pair.lane,
+            verdict.capability_key(),
+            verdict.provider_kind(),
+            std::time::Instant::now(),
+        ));
+
+        // Act
+        let shown = shown_for(&pair, "m0", row.path);
+        let (did, _) = seen(&pair, req_carrying(row), row.path).await;
+
+        // Assert
+        let want = if row.path == "thinking.enabled.display" {
+            (("adjust", Some("removed")), Seen::Adjusted)
+        } else {
+            (("reprobe", Some("due")), Seen::AsAsked)
+        };
+        assert_eq!((shown, did), want, "{name}");
+    }
 }

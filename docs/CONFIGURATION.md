@@ -7337,11 +7337,13 @@ database read and no doctor gather.
     another value, before sending, and the lane keeps its place. `may_move`:
     the lane is tried after the others in its chain. For web search that is
     a request that requires it or offers nothing else; one that offers other
-    tools too keeps its place and goes out without the search. It is null when no
-    learned refusal acts (learning off, a suspicion, a refusal due for a
-    re-test), when the request goes out as asked or is repaired only after a
-    rejection, when the nicknames on the lane differ, and when requests on
-    the lane do not get what `action` names. Examples of the last: a
+    tools too keeps its place and goes out without the search. `due`: the
+    refusal, of whatever kind, is due for a re-test and no request holds that
+    re-test now. It does not say what the next request does. It is null when no
+    learned refusal acts or is due (learning off, a suspicion), while a request
+    holds the re-test, when the nicknames on the lane differ, and, for an acting
+    refusal, when the request goes out as asked or is repaired only after a
+    rejection and when requests on the lane do not get what `action` names. Examples of the last: a
     capability the lane is never sent, such as web search, an advisor tool or a
     beta flag on an `openai-chat` entry (the lane normally
     keeps its place and serves the request without it); a tool type routectl has no rule for, on an entry that
@@ -7350,8 +7352,8 @@ database read and no doctor gather.
     adds back, and replayed reasoning, which is left out although its `action`
     reads `route_away`. On the dashboard's Models tab the note under a
     `Refused` row reads `Normally removed before sending`, `Normally changed
-    before sending` or `May use fallback when requested`, and null shows no
-    note. An output limit keeps its own note.
+    before sending`, `May use fallback when requested` or `Due for a re-test`,
+    and null shows no note. An output limit keeps its own note until it is due.
   - `transit`: `checked` (responses the wire check compared), `changed`
     (those with at least one changed field) and `top_paths` (`path` and
     `count`: the 16 most changed paths, most first, then one `other` entry

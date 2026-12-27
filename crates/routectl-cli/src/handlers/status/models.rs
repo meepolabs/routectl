@@ -151,9 +151,12 @@ struct CapabilityCell {
     /// request that carries the capability, where the router confirms it:
     /// `removed` or `changed` before sending with the lane keeping its place,
     /// or `may_move` when the lane is tried after the others in its chain.
-    /// `None` when no learned refusal acts, when the request is sent as asked
-    /// or repaired only after a rejection, when dispatch does not carry the
-    /// `action` out on this lane, and when the nicknames differ.
+    /// `due` instead when the refusal is due for a re-test that no request
+    /// holds, which says nothing about what a request meets.
+    /// `None` when no learned refusal acts or is due, while a request holds the
+    /// re-test, when an acting one leaves the request as asked or is repaired
+    /// only after a rejection, when dispatch does not carry the `action` out on
+    /// this lane, and when the nicknames differ.
     refusal_effect: Option<&'static str>,
     /// The output ceiling the resident learned entry names, in tokens;
     /// `None` when its verdict writes no ceiling or no entry backs the cell.

@@ -2999,7 +2999,7 @@ fn built_panel_over(
     use crate::lane_cell::{CellSources, LearnedSnapshot, lane_metas, resolve_lanes};
     let overrides = routectl_router::OverrideRegistry::build(&config);
     let seed = routectl_router::shipped_beta_seed_scope();
-    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, entries);
+    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, entries, now);
     let sources = CellSources {
         config: &config,
         overrides: &overrides,
@@ -3495,6 +3495,7 @@ fn page_browser_models_an_unknown_or_absent_evidence_reads_the_verdict_words() {
 const REMOVED_NOTE: &str = "Normally removed before sending";
 const CHANGED_NOTE: &str = "Normally changed before sending";
 const MAY_MOVE_NOTE: &str = "May use fallback when requested";
+const DUE_NOTE: &str = "Due for a re-test";
 
 /// The learned refusals of every effect: on the glm chat lane a dropped
 /// temperature and a replayed artifact; on the sonnet API-key lane a refused web
@@ -3536,8 +3537,9 @@ fn unseeded_flag_key() -> String {
 /// 1440 px: a dropped setting, a stripped tool and a withheld flag `Normally
 /// removed before sending`, a value written as another `Normally changed
 /// before sending`, and a refused web search `May use fallback when
-/// requested`. The rows with nothing certain to say read `Refused` with no
-/// note: a tool the lane is never sent, a replayed artifact, a refusal due for a re-test, and cells whose
+/// requested`. A refusal whose window has ended reads `Due for a re-test`
+/// instead. The rows with nothing certain to say read `Refused` with no
+/// note: a tool the lane is never sent, a replayed artifact, and cells whose
 /// effect is absent, null or a value this page does not know, or whose action
 /// is `none` or `mixed`; a known effect on a row that is no confirmed refusal
 /// draws none either. No row or note is a tab stop, and each tooltip keeps its
@@ -3606,7 +3608,7 @@ fn page_browser_models_a_refused_row_says_what_happens_to_a_request() {
                 Some(CHANGED_NOTE),
             ),
             (api, unseeded_flag_key(), "withhold", Some(REMOVED_NOTE)),
-            (api, field("temperature"), "reprobe", None),
+            (api, field("temperature"), "reprobe", Some(DUE_NOTE)),
         ] {
             let name = label(&key);
             let (cap, next) = cap_and_next(rows, &name);
@@ -4068,19 +4070,19 @@ fn page_browser_models_output_limits_read_their_tokens_and_notes() {
     }
 }
 
-/// A learned limit whose entry has lapsed is served `reprobe`: the next
-/// request still goes to the lane, so neither a usable nor an unusable limit
-/// draws a note, on rows the real builders made, at 720 and 1440 px.
+/// A learned limit whose entry has lapsed is served `reprobe`: a usable and an
+/// unusable limit alike say only that they are due for a re-test, on rows the
+/// real builders made, at 720 and 1440 px.
 /// The usable one reads `8,192 tokens` and the unusable one `Unusable limit`,
 /// and each tooltip still names `reprobe`. Positive control: in the same
 /// panel a usable limit served `adjust` and an unusable one served
 /// `route_away` each draw their note.
 ///
-/// Mutation check: let any action other than `none` draw the unusable note in
-/// modelsLimitNote -> red (the lapsed unusable row gains a note).
+/// Mutation check: drop the `MODELS_DUE` test in modelsCapNote -> red (the
+/// lapsed rows lose their note).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_models_a_lapsed_limit_draws_no_fallback_note() {
+fn page_browser_models_a_lapsed_limit_says_only_that_it_is_due() {
     let now = std::time::Instant::now();
     let lapsed = |lane: &str, tokens: u32| routectl_router::LearnedRegistryEntry {
         expires_at: now
@@ -4131,17 +4133,17 @@ fn page_browser_models_a_lapsed_limit_draws_no_fallback_note() {
                 "Unusable limit",
                 Some("May use fallback when a request sets a limit"),
             ),
-            ("compat", glm, "8,192 tokens", None),
-            ("bed", bed, "Unusable limit", None),
+            ("compat", glm, "8,192 tokens", Some(DUE_NOTE)),
+            ("bed", bed, "Unusable limit", Some(DUE_NOTE)),
         ] {
             let at = format!("{at} {lane}");
             let (cap, notes) = limit_and_notes(lane_rows(view, lane), &at);
             assert_eq!(cap["value"], words, "{at}: {cap:#}");
             let title = cap["title"].as_str().expect("a tooltip");
-            let action = match (note, lane) {
-                (None, _) => "reprobe",
-                (Some(_), "anthropic") => "adjust",
-                (Some(_), _) => "route_away",
+            let action = match lane {
+                "anthropic" => "adjust",
+                "claude-seat" => "route_away",
+                _ => "reprobe",
             };
             assert!(
                 title.contains(&format!(", {action}")),

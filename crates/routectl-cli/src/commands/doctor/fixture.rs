@@ -46,6 +46,7 @@ pub fn offline_report(inputs: OfflineInputs) -> DoctorReport {
         refusal_answers: routectl_router::LearnedRefusalAnswers::at_start(
             &inputs.config,
             &inputs.learned,
+            now,
         ),
         entries: inputs.learned,
         now,

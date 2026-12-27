@@ -130,7 +130,7 @@ pub(super) fn answered_at_start(
             seed_clears,
             ..
         } => CapabilityMatrixSource::Available {
-            refusal_answers: LearnedRefusalAnswers::at_start(config, &entries),
+            refusal_answers: LearnedRefusalAnswers::at_start(config, &entries, now),
             entries,
             now,
             now_ms,

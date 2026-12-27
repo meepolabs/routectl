@@ -448,10 +448,11 @@ fn replay_matrix_slice(
             seed_clears,
         }
     } else {
+        let now = reader.now();
         CapabilityMatrixSource::Available {
-            refusal_answers: LearnedRefusalAnswers::at_start(config, &entries),
+            refusal_answers: LearnedRefusalAnswers::at_start(config, &entries, now),
             entries,
-            now: reader.now(),
+            now,
             now_ms: reader.now_ms(),
             replay: Some(replay),
             seed_clears,

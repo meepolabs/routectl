@@ -847,8 +847,7 @@
   // What a higher limit meets, by the cell's action. `adjust` keeps the
   // target and lowers the limit before sending. `route_away` demotes the
   // target behind the chain's others without guaranteeing a request leaves
-  // it. A lapsed limit's `reprobe` keeps the target first and sends the limit
-  // as asked, so it gets no note.
+  // it. A limit due for a re-test reads its refusal note instead.
   function modelsLimitNote(limit, action) {
     if (action === MODELS_ADJUST && limit.isUsable) {
       return 'Higher limits are normally lowered to ' + groupedDigits(limit.tokens);
@@ -857,13 +856,15 @@
     return limit.isUsable ? 'May use fallback above ' + groupedDigits(limit.tokens) : MODELS_UNUSABLE_NOTE;
   }
 
-  // What a refusal does to a request that carries the capability, by the
-  // panel's `refusal_effect`. The router confirms the effect; a value not
-  // listed here, or none, says nothing certain and gets no note.
+  // What a refusal does to a request that carries the capability, or that it
+  // is due for a re-test, by the panel's `refusal_effect`. The router confirms
+  // it; a value not listed here, or none, says nothing certain and gets no note.
+  var MODELS_DUE = 'due';
   var MODELS_REFUSAL_NOTES = {
     removed: 'Normally removed before sending',
     changed: 'Normally changed before sending',
-    may_move: 'May use fallback when requested'
+    may_move: 'May use fallback when requested',
+    due: 'Due for a re-test'
   };
 
   function modelsRefusalNote(cell) {
@@ -910,7 +911,8 @@
     if (isLearningOff && cell.layer === MODELS_LEARNED_LAYER) { return MODELS_STORED_NOTE; }
     if (modelsIsSuspicion(cell)) { return MODELS_ROUTING_NOTE; }
     var limit = modelsLimitOf(cell);
-    return limit ? modelsLimitNote(limit, cell.action) : modelsRefusalNote(cell);
+    return limit && cell.refusal_effect !== MODELS_DUE ?
+      modelsLimitNote(limit, cell.action) : modelsRefusalNote(cell);
   }
 
   function modelsHasLabel(cell) {

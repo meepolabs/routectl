@@ -891,7 +891,7 @@ fn status_rows(entries: &[LearnedRegistryEntry]) -> Vec<Value> {
     );
     let overrides = routectl_router::OverrideRegistry::build(&config);
     let now = Instant::now();
-    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, entries);
+    let refusal_answers = routectl_router::LearnedRefusalAnswers::at_start(&config, entries, now);
     crate::lane_cell::resolve_entries(&crate::lane_cell::CellSources {
         config: &config,
         overrides: &overrides,

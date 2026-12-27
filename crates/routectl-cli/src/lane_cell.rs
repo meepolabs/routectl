@@ -202,9 +202,10 @@ impl LaneCell<'_> {
             .map(Layer::as_str)
     }
 
-    /// What the learned refusal behind the cell does to a request; `None` when
-    /// none acts, when the router confirms no effect, or when the nicknames
-    /// disagree.
+    /// What the learned refusal behind the cell does to a request, or that it
+    /// is due for a re-test; `None` when none acts or is due, when the router
+    /// confirms no effect, while a request holds the re-test, or when the
+    /// nicknames disagree.
     pub fn refusal_effect(&self) -> Option<RefusalEffect> {
         self.agreed(Resolution::refusal_effect).flatten()
     }

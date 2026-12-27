@@ -1,6 +1,9 @@
 //! What a learned refusal does to later requests on its lane, for the surfaces
 //! that show one without a request in hand.
 //!
+//! A refusal due for a re-test acts on nothing, so it is answered with that
+//! fact alone, and with nothing while a request holds the re-test ([`is_due`]).
+//!
 //! A `field:` refusal is answered from the gates pre-flight clears, below. Any
 //! other key's action is the precedence resolution's; what is answered here is
 //! whether the lane sends what was refused, so that dispatch does there what
@@ -13,11 +16,10 @@
 //! incarnation, the class gate and the stored edit.
 //!
 //! What only a request decides is not answered here: a replacement value that is
-//! refused too, a limit already within the learned one, a needed feature the
-//! lane also refused, or a retest that sends the field as asked. An answer says
-//! what normally happens.
+//! refused too, a limit already within the learned one, or a needed feature the
+//! lane also refused. An answer says what normally happens.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use routectl_core::capability::{COMPUTER_USE, MODEL_ACCESS, STRUCTURED_OUTPUT};
@@ -27,6 +29,7 @@ use routectl_providers::anthropic_api::is_hosted_search_type;
 use serde_json::json;
 
 use crate::beta_capability::{beta_flag_of, refuses_beta_bag_key};
+use crate::capability_precedence::LearnedInput;
 use crate::capability_strip::ADVISOR;
 use crate::config::Config;
 use crate::factory::egress_ships_withheld_flag;
@@ -36,7 +39,8 @@ use crate::feature_keys::{
 use crate::field_capability::capability_key_is_field_verdict;
 use crate::field_verdict::{FieldVerdictKey, Lifecycle};
 use crate::field_verdict_value::VerdictValue;
-use crate::learned_capability::{LearnedRegistryEntry, RecordedLearnedEntry};
+use crate::learned_capability::{LearnedRegistryEntry, RecordedLearnedEntry, StandingRow};
+use crate::learned_replay::ReplayLearnKey;
 use crate::state_key::StateKey;
 
 use super::Router;
@@ -69,8 +73,8 @@ impl RequestEdit {
     }
 }
 
-/// What an acting learned refusal normally does to a later request that carries
-/// what was refused.
+/// What a learned refusal that acts normally does to a later request that
+/// carries what was refused, or that the refusal is due for a re-test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusalAnswer {
     /// The field is removed or changed and the target keeps its place.
@@ -83,6 +87,8 @@ pub enum RefusalAnswer {
     /// Not a field refusal: dispatch does on this lane what the precedence
     /// resolution decides for the capability.
     ConfirmsResolved,
+    /// The refusal is due for a re-test and no request holds it.
+    Due,
 }
 
 /// The [`RefusalAnswer`] of each resident refusal, by lane and capability key.
@@ -90,15 +96,22 @@ pub enum RefusalAnswer {
 pub struct LearnedRefusalAnswers(BTreeMap<(String, String), RefusalAnswer>);
 
 impl LearnedRefusalAnswers {
-    /// The answers a router started on a ledger holding `entries` would give:
-    /// a start seeds every replayed refusal as confirmed as often as it was
-    /// observed, suspends none, and begins with a healthy writer.
+    /// The answers a router started on a ledger holding `entries` would give at
+    /// `now`: a start seeds every replayed refusal as confirmed as often as it
+    /// was observed, suspends none, holds no re-test, and begins with a healthy
+    /// writer.
     #[must_use]
-    pub fn at_start(config: &Config, entries: &[LearnedRegistryEntry]) -> Self {
+    pub fn at_start(config: &Config, entries: &[LearnedRegistryEntry], now: Instant) -> Self {
+        let standing = |entry: &LearnedRegistryEntry| Standing {
+            is_suspended: false,
+            confirmations: Some(entry.observations),
+            is_held: false,
+        };
         Self::collect(
             config,
-            entries.iter().map(|entry| (entry, ())),
-            |lane, entry, ()| {
+            now,
+            entries.iter().map(|entry| (entry, standing(entry))),
+            |lane, entry, standing| {
                 let gates = FieldGates {
                     config,
                     table: FieldRepairTable::default(),
@@ -106,8 +119,8 @@ impl LearnedRefusalAnswers {
                     capability_key: &entry.feature_key,
                     is_masked: false,
                     writes_durable: true,
-                    is_suspended: false,
-                    confirmations: Some(entry.observations),
+                    is_suspended: standing.is_suspended,
+                    confirmations: standing.confirmations,
                     admits_prefix_impact: super::field_preflight::PREFIX_IMPACT_ADMITTED,
                 };
                 answer(&gates, entry.value)
@@ -116,8 +129,8 @@ impl LearnedRefusalAnswers {
     }
 
     /// The answer for `capability_key` on `lane`; `None` for a key with no
-    /// resident entry, and for one whose resolved action dispatch does not
-    /// carry out there.
+    /// resident entry, for one whose resolved action dispatch does not carry
+    /// out there, and for a due one whose re-test a request holds.
     #[must_use]
     pub fn get(&self, lane: &str, capability_key: &str) -> Option<RefusalAnswer> {
         self.0
@@ -125,17 +138,24 @@ impl LearnedRefusalAnswers {
             .copied()
     }
 
-    /// `answer_of` answers for a field refusal, from what `rows` pairs it with.
-    fn collect<'a, T>(
+    /// `answer_of` answers for a field refusal that is not due at `now`, from
+    /// what `rows` pairs it with.
+    fn collect<'a>(
         config: &Config,
-        rows: impl Iterator<Item = (&'a LearnedRegistryEntry, T)>,
-        answer_of: impl Fn(&StateKey, &LearnedRegistryEntry, T) -> RefusalAnswer,
+        now: Instant,
+        rows: impl Iterator<Item = (&'a LearnedRegistryEntry, Standing)>,
+        answer_of: impl Fn(&StateKey, &LearnedRegistryEntry, Standing) -> RefusalAnswer,
     ) -> Self {
         Self(
-            rows.filter_map(|(entry, facts)| {
+            rows.filter_map(|(entry, standing)| {
                 let lane = StateKey::parse(&entry.state_key)?;
-                let answer = if capability_key_is_field_verdict(&entry.feature_key) {
-                    answer_of(&lane, entry, facts)
+                let answer = if is_due(entry, now) {
+                    if standing.is_held {
+                        return None;
+                    }
+                    RefusalAnswer::Due
+                } else if capability_key_is_field_verdict(&entry.feature_key) {
+                    answer_of(&lane, entry, standing)
                 } else if resolution_holds(config, &lane, &entry.feature_key) {
                     RefusalAnswer::ConfirmsResolved
                 } else {
@@ -165,10 +185,13 @@ impl Router {
     /// Every resident learned entry with the answer of each refusal among them,
     /// against this router's live state.
     ///
-    /// The rows come from one read of the registry, the canary states and the
-    /// stored values from one read each. Both count for a row only at the
-    /// row's own incarnation, and an entry shows the value its answer rests on:
-    /// once a store has moved on to another lifecycle, the row has none.
+    /// The rows come from one read of the registry, the canary states, the
+    /// stored values and the held re-tests from one read each. The re-tests are
+    /// read first: a refusal whose re-test settles meanwhile then shows the
+    /// result, not that it is still due. States and values count for a row only
+    /// at the row's own incarnation, and an entry shows the value its answer
+    /// rests on: once a store has moved on to another lifecycle, the row has
+    /// none.
     ///
     /// `clock` gives the instant the refusals act or have lapsed at. It runs
     /// while the registry is held, so with `Instant::now` every entry's
@@ -184,14 +207,15 @@ impl Router {
         &self,
         clock: impl FnOnce() -> Instant,
     ) -> AnsweredCapabilities {
+        let held = HeldRetests::read(self);
         let (rows, now) = self
             .learned_capabilities
-            .owned_snapshot_with_acting(clock, |state_key| {
+            .owned_snapshot_with_standing(clock, |state_key| {
                 self.provider_kind_for_state_key(state_key)
             });
         let lifecycles: Vec<_> = rows
             .iter()
-            .map(|(recorded, _)| field_lifecycle(recorded))
+            .map(|row| field_lifecycle(&row.recorded))
             .collect();
         self.field_verdicts().pause_before_state_read();
         let states = self.field_verdicts().canaries().snapshots_at(&lifecycles);
@@ -200,8 +224,16 @@ impl Router {
         let table = self.field_repair_table();
         let mut entries = Vec::with_capacity(rows.len());
         let mut standings = Vec::with_capacity(rows.len());
-        for (((recorded, acts), state), value) in rows.into_iter().zip(states).zip(values) {
+        for (((row, lifecycle), state), value) in
+            rows.into_iter().zip(&lifecycles).zip(states).zip(values)
+        {
+            let StandingRow {
+                recorded,
+                acts,
+                is_claimed,
+            } = row;
             standings.push(Standing {
+                is_held: is_claimed || held.contains(&recorded, lifecycle.as_ref()),
                 is_suspended: state.is_some_and(|s| s.preflight_suspended),
                 confirmations: state
                     .filter(|_| acts)
@@ -212,6 +244,7 @@ impl Router {
         let writes_durable = self.capability_writes_durable();
         let answers = LearnedRefusalAnswers::collect(
             &self.config,
+            now,
             entries.iter().zip(standings),
             |lane, entry, standing| {
                 let gates = FieldGates {
@@ -236,10 +269,42 @@ impl Router {
     }
 }
 
-/// What the canary state of a row's own lifecycle says about it.
+/// What stands beside a row: the canary state of its own lifecycle, and whether
+/// a request holds its re-test.
 struct Standing {
     is_suspended: bool,
     confirmations: Option<u32>,
+    is_held: bool,
+}
+
+/// Whether `entry` is a refusal due for a re-test at `now`, by the lapse rule
+/// every display surface reads.
+fn is_due(entry: &LearnedRegistryEntry, now: Instant) -> bool {
+    matches!(
+        LearnedInput::from_entry(entry, now),
+        Some(LearnedInput::Lapsed { .. })
+    )
+}
+
+/// The re-tests held outside the registry's own slots: a field repair and a
+/// reasoning carry each claim theirs in their own lifecycle.
+struct HeldRetests {
+    fields: HashSet<FieldVerdictKey>,
+    replays: HashSet<ReplayLearnKey>,
+}
+
+impl HeldRetests {
+    fn read(router: &Router) -> Self {
+        Self {
+            fields: router.field_verdicts().held_keys(),
+            replays: router.learned_replay.held_keys(),
+        }
+    }
+
+    fn contains(&self, recorded: &RecordedLearnedEntry, lifecycle: Option<&Lifecycle>) -> bool {
+        lifecycle.is_some_and(|(key, _)| self.fields.contains(key))
+            || self.replays.iter().any(|key| key.names(recorded))
+    }
 }
 
 /// The lifecycle `recorded` was read at; `None` for a key outside the field

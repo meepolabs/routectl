@@ -475,8 +475,7 @@ banner, no retry signal -- silently mislabeled data.
   still carries the raw stored `value ceiling:4095`. Let the usable and the
   unusable entries lapse (a re-probe is due): the tooltip names `reprobe`,
   and each keeps `8,192 tokens` or `Unusable
-  limit` with no note under it, since a note follows only an `adjust` or a
-  `route_away` cell. A ceiling seen once on an inferred signal reads `Suspected (1
+  limit` with the note `Due for a re-test` in place of the one it had. A ceiling seen once on an inferred signal reads `Suspected (1
   observation)` with `Does not affect routing`, never a limit. A learned
   temperature drop reads `Temperature` beside `Refused`, with `adjust` in its
   tooltip and the note below; a refused web search keeps `route_away`. A
@@ -494,8 +493,12 @@ banner, no retry signal -- silently mislabeled data.
   reads `Refused` with no note. Seed a beta flag on an API-key Anthropic lane:
   `Normally removed before sending`; the same flag on an entry with
   `credential = "forwarded"`, and `reasoning_replay:codex` on any lane, read
-  `Refused` with no note. Let the temperature refusal lapse: its note goes
-  (`reprobe` in the tooltip). Tab through the page: focus passes from the
+  `Refused` with no note. Let these refusals lapse: each reads `Due for a
+  re-test` (`reprobe` in the tooltip), the ones that had no note included.
+  Send a request with a temperature and hold its answer: the note on that row
+  goes while the request is in flight; when it is served the row goes too, when
+  the client leaves the note is back, and when it is refused again the row reads
+  `Normally removed before sending`. Tab through the page: focus passes from the
   list item past these rows, none of them takes it, and the notes are
   readable without hovering. Check at 720, 1024 and 1440 px, light and dark,
   and at 1440 px with 200% text.
@@ -509,7 +512,7 @@ banner, no retry signal -- silently mislabeled data.
   observation)`, `Possibly ignored`, `Refused`, `Verified`, `8,192 tokens`,
   `Unusable limit`) and has exactly one note under it, `Stored, not in
   use`; no `Does not affect routing`, `May use fallback`, `Normally removed`,
-  `Normally changed` or `Higher limits` text shows anywhere on the pane. The one exception is a learned row on a flag the
+  `Normally changed`, `Due for a re-test` or `Higher limits` text shows anywhere on the pane. The one exception is a learned row on a flag the
   shipped seed withholds, below. The overridden row, a Bedrock lane's
   `Withheld by default` rows and a capability whose nicknames disagree get
   no note. With the model picked and its list item focused, turn learning

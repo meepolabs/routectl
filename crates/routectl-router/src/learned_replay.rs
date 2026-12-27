@@ -54,7 +54,7 @@ use routectl_core::capability::{
     EvidenceSource, FailurePhase, REASONING_REPLAY, SignalTier, normalize_capability_key,
 };
 
-use crate::learned_capability::{LearnedCapabilityRegistry, NegativeState};
+use crate::learned_capability::{LearnedCapabilityRegistry, NegativeState, RecordedLearnedEntry};
 use crate::router::{CapabilityClearedEvent, CapabilityLearnEvent};
 use crate::state_key::StateKey;
 
@@ -154,6 +154,13 @@ impl ReplayLearnKey {
             lane: lane.clone(),
             provider_kind: provider_kind.to_string(),
         }
+    }
+
+    /// Whether this is the pair the learned entry `recorded` is about.
+    pub(crate) fn names(&self, recorded: &RecordedLearnedEntry) -> bool {
+        self.capability_key == recorded.entry.feature_key
+            && self.lane_key() == recorded.entry.state_key
+            && self.provider_kind == recorded.provider_kind
     }
 
     /// The serialized lane this entry is keyed on.
@@ -341,6 +348,11 @@ impl ReplayLearnRegistry {
             &key.provider_kind,
             now,
         )
+    }
+
+    /// Every pair whose carry a request holds now.
+    pub(crate) fn held_keys(&self) -> HashSet<ReplayLearnKey> {
+        self.in_flight.lock().clone()
     }
 
     fn release_slot(&self, key: &ReplayLearnKey) {

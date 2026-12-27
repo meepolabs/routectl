@@ -307,3 +307,57 @@ async fn a_shown_effect_is_what_the_lane_was_sent_and_which_target_served() {
         }
     }
 }
+
+/// Once a refusal is due, the surface says that and nothing else, for every
+/// capability on every lane, whether or not the lane is ever sent it. Nothing
+/// is removed for it and no target is passed over, so what an acting refusal
+/// does is no longer said. While another request holds the re-test nothing is
+/// said. The one exception is a lane that cannot carry a beta flag at all.
+///
+/// Mutation check: leave `is_due` out of `LearnedRefusalAnswers::collect` -> red.
+#[tokio::test]
+async fn a_due_refusal_says_only_that_it_is_due_and_removes_or_moves_nothing() {
+    for refusal in refusals() {
+        for lane in LANES {
+            let lane_key = format!("p0#{}", lane.upstream());
+            let is_flag = refusal.name == "beta flag";
+            let want = if is_flag && lane == Lane::ConverseOther {
+                ("withhold", None)
+            } else {
+                ("reprobe", Some("due"))
+            };
+            for (form, req) in refusal.uses.iter().enumerate() {
+                // Arrange
+                let row = format!("{} on {lane:?}, form {form}", refusal.name);
+                let open = Chain::start(&[(lane, Restriction::None)]).await;
+                let chain = |restriction| {
+                    let lanes = [(lane, restriction), (Lane::Anthropic, Restriction::None)];
+                    let answers = vec![lane.answer(), Lane::Anthropic.answer()];
+                    let key = refusal.key.clone();
+                    async move { Chain::restricting(&key, &lanes, answers).await }
+                };
+                let due = chain(Restriction::Lapsed).await;
+                let held = chain(Restriction::LapsedHeld).await;
+                let shown = |chain: &Chain| {
+                    chain
+                        .router
+                        .shown_refusal_for_tests(&lane_key, &refusal.key)
+                };
+
+                // Act
+                let said = [&due, &held].map(shown);
+                let control = open.complete(req.clone()).await;
+                let out = due.complete(req.clone()).await;
+
+                // Assert
+                assert_eq!(said, [want, (want.0, None)], "{row}");
+                assert!(control.result.is_ok(), "{row}: {:?}", control.result.err());
+                assert!(out.result.is_ok(), "{row}: {:?}", out.result.err());
+                if carried(&open, 0, refusal.mark).await {
+                    assert_eq!(due.hits().await, [1, 0], "{row}: keeps its place");
+                    assert!(carried(&due, 0, refusal.mark).await, "{row}: sent");
+                }
+            }
+        }
+    }
+}

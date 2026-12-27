@@ -6,12 +6,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use parking_lot::Mutex;
+use routectl_core::ReplayScheme;
 use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier};
 
 use crate::field_canary::CanaryOutcome;
 use crate::field_verdict::FieldVerdictKey;
 use crate::field_verdict_value::VerdictValue;
-use crate::learned_capability::{LearnKey, NegativeEvidence, PurgePreparation};
+use crate::learned_capability::{
+    EntryVerdict, ExportedEntry, LearnKey, NegativeEvidence, ProbeOutcome, PurgePreparation,
+    RoutingDecision,
+};
+use crate::learned_replay::ReplayLearnKey;
 use crate::router::{AnsweredCapabilities, RefusalAnswer, RequestEdit, Router};
 
 const KIND: &str = "openai-compat";
@@ -116,6 +121,7 @@ fn only_row(read: &AnsweredCapabilities) -> (Option<VerdictValue>, Option<Refusa
 const CHANGED: Option<RefusalAnswer> = Some(RefusalAnswer::Adjust(Some(RequestEdit::Changed)));
 const REMOVED: Option<RefusalAnswer> = Some(RefusalAnswer::Adjust(Some(RequestEdit::Removed)));
 const MOVED: Option<RefusalAnswer> = Some(RefusalAnswer::MoveTarget);
+const DUE: Option<RefusalAnswer> = Some(RefusalAnswer::Due);
 
 /// A refusal cleared and learned again after the rows were read leaves the
 /// read row without a value and unconfirmed: it takes neither from the later
@@ -271,7 +277,8 @@ fn the_read_carries_the_rows_and_values_of_the_plain_snapshot() {
 }
 
 /// Only a refusal dispatch would act on is answered from its confirmation: a
-/// lapsed one and one a purge has captured move the target.
+/// lapsed one is due for a re-test, and one a purge has captured moves the
+/// target.
 ///
 /// Mutation checks: drop the lease or the acting predicate -> red on that row.
 #[test]
@@ -289,7 +296,7 @@ fn a_lapsed_or_captured_refusal_is_not_answered_as_repaired() {
                     Instant::now(),
                 ));
             },
-            MOVED,
+            DUE,
         ),
         (
             "captured by a purge",
@@ -318,4 +325,155 @@ fn a_lapsed_or_captured_refusal_is_not_answered_as_repaired() {
             "{name}"
         );
     }
+}
+
+/// The store a request holds a re-test in.
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+    Registry,
+    Field,
+    Replay,
+}
+
+impl Slot {
+    /// The refusal whose re-test this store holds.
+    fn key(self) -> String {
+        match self {
+            Self::Registry => "web_search".into(),
+            Self::Field => verdict_key(DROPPED).capability_key().into(),
+            Self::Replay => "reasoning_replay:codex".into(),
+        }
+    }
+
+    /// Run `during` while a request of `router` holds the re-test, then let go
+    /// of it unsettled.
+    fn hold(self, router: &Router, during: &dyn Fn()) {
+        let (registry, now) = (router.learned_registry(), Instant::now());
+        let generation = router.registry_generation();
+        match self {
+            Self::Registry => {
+                let claimed = registry.acting_negative_for(LANE, &self.key(), KIND, now);
+                assert_eq!(claimed, RoutingDecision::ProbeAdmitted);
+                during();
+                let left = ProbeOutcome::OtherError;
+                registry.record_probe_outcome(LANE, &self.key(), KIND, left, now);
+            }
+            Self::Field => {
+                let guard = router
+                    .field_verdicts()
+                    .admit_provisional(&verdict_key(DROPPED), BASE, generation, now)
+                    .admitted()
+                    .expect("the re-test is free");
+                during();
+                drop(guard);
+            }
+            Self::Replay => {
+                let lane = crate::state_key::StateKey::parse(LANE).expect("a lane");
+                let key = ReplayLearnKey::new(&lane, KIND, ReplayScheme::Codex);
+                let guard = router
+                    .learned_replay
+                    .admit_provisional(&key, generation, now)
+                    .admitted()
+                    .expect("the re-test is free");
+                during();
+                drop(guard);
+            }
+        }
+    }
+}
+
+const SLOTS: [Slot; 3] = [Slot::Registry, Slot::Field, Slot::Replay];
+
+/// The refusal behind every slot, all due.
+fn all_due(router: &Router) {
+    let expires_at = Instant::now();
+    for slot in SLOTS {
+        router
+            .learned_registry()
+            .import_entries(vec![ExportedEntry {
+                provider_kind: KIND.into(),
+                state_key: LANE.into(),
+                feature_key: slot.key(),
+                verdict: EntryVerdict::Negative,
+                signal: SignalTier::SelfIdentifying,
+                observations: 1,
+                first_seen: expires_at,
+                last_seen: expires_at,
+                expires_at,
+                evidence_class: None,
+                phase: FailurePhase::F1,
+                source: EvidenceSource::Live,
+                in_flight: false,
+                consecutive_failed_probes: 0,
+            }]);
+    }
+}
+
+/// The slots whose refusal `router` answers as due.
+fn due_slots(router: &Router) -> String {
+    let answers = read(router).answers;
+    let due = SLOTS.map(|slot| (slot, answers.get(LANE, &slot.key())));
+    let due = due.iter().filter(|(_, answer)| *answer == DUE);
+    due.map(|(slot, _)| format!("{slot:?} ")).collect()
+}
+
+/// A due refusal is answered as due until a request holds its re-test, in
+/// whichever store that is held, and again once the request lets go. Only that
+/// one refusal is affected. A router that replaced the holder's on a reload
+/// answers the same, before and after the release.
+///
+/// Mutation checks: answer `is_claimed`, `fields` or `replays` as never held in
+/// `answered_capability_snapshot` -> red on that slot.
+#[test]
+fn a_due_refusal_is_not_answered_as_due_while_a_request_holds_its_retest() {
+    for (slot, others) in [
+        (Slot::Registry, "Field Replay "),
+        (Slot::Field, "Registry Replay "),
+        (Slot::Replay, "Registry Field "),
+    ] {
+        // Arrange
+        const ALL: &str = "Registry Field Replay ";
+        let old = router();
+        all_due(&old);
+        let mut reloaded = router();
+        reloaded.carry_over_learned_from(&old);
+        assert_eq!([&old, &reloaded].map(due_slots), [ALL; 2], "premise");
+
+        // Act
+        let held = std::cell::RefCell::new(Vec::new());
+        slot.hold(&old, &|| {
+            held.borrow_mut().extend([&old, &reloaded].map(due_slots));
+        });
+
+        // Assert
+        assert_eq!(held.into_inner(), [others; 2], "{slot:?}: held");
+        assert_eq!([&old, &reloaded].map(due_slots), [ALL; 2], "{slot:?}: free");
+    }
+}
+
+/// A request that lets go of its re-test while the rows are read still counts
+/// as holding it: what it held is read before them.
+///
+/// Mutation check: read `HeldRetests` after the rows -> red.
+#[test]
+fn a_retest_let_go_during_the_read_still_counts_as_held() {
+    // Arrange
+    let router = router();
+    all_due(&router);
+    let key = verdict_key(DROPPED);
+    let guard = router
+        .field_verdicts()
+        .admit_provisional(&key, BASE, router.registry_generation(), Instant::now())
+        .admitted()
+        .expect("the re-test is free");
+    let guard = std::cell::Cell::new(Some(guard));
+
+    // Act: the clock runs with the registry held.
+    let read = router.answered_capability_snapshot(|| {
+        drop(guard.take());
+        Instant::now()
+    });
+
+    // Assert
+    assert_eq!(read.answers.get(LANE, key.capability_key()), None);
 }

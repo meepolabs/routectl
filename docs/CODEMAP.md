@@ -5357,7 +5357,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the display read (only each lane's current-kind version; a row recorded under
   the empty kind is never returned), `owned_recorded_snapshot` the same rows
   with kind and incarnation so a value can be attached per lifecycle,
-  `owned_snapshot_with_acting` those rows with whether each acts, from one
+  `owned_snapshot_with_standing` those rows with whether each acts and whether a
+  request holds its re-probe, from one
   shared acquisition;
   `recorded_snapshot` / `RecordedLearnedEntry` carry the kind and the entry's
   `incarnation` for the owner sweep and the boundary restatement;
@@ -6129,7 +6130,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `CellContext::{new, for_lane}` build the cell facts (kill switch, beta key,
   droppable, representable), and `dispensable` marks a cell whose request runs
   without the capability; `operator_pins_capability` is the one pin
-  predicate. `RefusalEffect` (`Edited` / `MayMove`, read by
+  predicate. `RefusalEffect` (`Edited` / `MayMove` / `Due`, read by
   `Resolution::refusal_effect`, display mode only) is what a learned refusal
   does to a request where the router's `RefusalAnswer` confirms it. Owns
   `SeedCell` and the `ACTION_*` tokens
