@@ -931,7 +931,8 @@ masked, sanitized RFC 6901 pointer (client keys render as `*`, under the
 same rules as the wire-check `path`). `edit_site` is the declared edit's
 site label (for example `operator_payload_extras`, `cache_placement`,
 `model_rename`), `conflict` when several different declared edits match the
-path, or `undeclared` for a `routectl_added` path no declaration explains
+path (operator payload extras in one map with masked keys are told apart by
+whether the rejected key was added or rewritten), or `undeclared` for a `routectl_added` path no declaration explains
 (that rejection then goes to the learners as usual). The dedup key is the
 path pattern: every array index renders as `*`, so `/messages/0/x` and
 `/messages/7/x` share one warning (the line prints `/messages/0/x`, the

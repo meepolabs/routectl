@@ -31,9 +31,6 @@ const REFUSED_FIELD: &str = "Extra inputs are not permitted";
 const ANTHROPIC: &str = "format = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\ncredential = \"literal:k\"\nauth = \"x-api-key\"\n";
 /// An operator extra under `metadata`, whose keys render masked.
 const OPERATOR_EXTRA: &str = "payload_extras = { metadata = { op_key = \"v\" } }\n";
-/// Two operator extras under `metadata`: `op_key` added, `b` rewritten
-/// over the client's own value. Both declarations render `/metadata/*`.
-const TWO_OPERATOR_EXTRAS: &str = "payload_extras = { metadata = { op_key = \"v\", b = 2 } }\n";
 /// An operator extra at the closed-table test field's path. The faithful
 /// egress then sends the field's own value there, not the operator's, so the
 /// request's slot is never the wire's and no revert holds.
@@ -628,25 +625,6 @@ async fn an_operator_extra_rewriting_a_client_value_is_reverted_to_that_value() 
 async fn a_rejection_the_revert_cannot_answer_is_unrepaired_and_learns_nothing() {
     run_rows(&[
         Row {
-            name: "two declarations match the path: conflict",
-            extras: TWO_OPERATOR_EXTRAS,
-            cache: false,
-            request: || {
-                request_with(
-                    IngressDialect::Anthropic,
-                    &json!({"metadata": {"b": 1}}),
-                    true,
-                )
-            },
-            shape: faithful,
-            answer: refuse_op_key_while_carried,
-            calls: 1,
-            served: false,
-            field_repairs: 0,
-            findings: &[("routectl_added", FieldRepairOutcome::Unrepaired)],
-            warning: Some((ANTHROPIC_LANE, MASKED_OP_KEY, "conflict")),
-        },
-        Row {
             name: "the declared site is not revertible",
             extras: "",
             cache: false,
@@ -738,3 +716,6 @@ mod learn_revert_scope_tests;
 
 #[path = "learn_revert_warning_tests.rs"]
 mod learn_revert_warning_tests;
+
+#[path = "learn_revert_masked_map_tests.rs"]
+mod learn_revert_masked_map_tests;

@@ -3963,7 +3963,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/learn_revert.rs` -- a rejection naming a path a declared
   routectl edit put on the wire: `MatchedEdit` (`None` / `One` / `Conflict`,
   computed at settlement from the attempt's request edits, only for a
-  `routectl_added` / `client_changed` path the egress is not known to lack),
+  `routectl_added` / `client_changed` path the egress is not known to lack;
+  operator extras that read alike are told apart by that provenance),
   the closed `revert` (operator payload extras restored to the client's
   value or removed; placed cache markers removed; every other site declined)
   with its postcondition (the request slot equals what was sent and, undone,
@@ -3983,7 +3984,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the proposers; nothing learned or persisted. Revert behavior on both
   surfaces in `src/router/learn_revert_tests.rs`, its bounds (absent path,
   translation lane, undeclared path, once per target / per request) in
-  `src/router/learn_revert_scope_tests.rs`, the warning and per-request
+  `src/router/learn_revert_scope_tests.rs`, several extras in one map in
+  `src/router/learn_revert_masked_map_tests.rs`, the warning and per-request
   forgetting in `src/router/learn_revert_warning_tests.rs`
 - `src/router/learned_lanes.rs` -- the ONE projection of resolved learned
   lanes for operator surfaces: `LearnedLaneProjection` of

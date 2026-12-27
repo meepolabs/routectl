@@ -252,7 +252,7 @@ fn read_site(
         .filter(|&carried| carried || absence_is_evidence(rejected));
     let matched_edit = match rejected {
         Some(named) if named.may_name_an_edit && attributable(provenance, in_egress) => {
-            MatchedEdit::among(record.edits(Leg::Request), &named.wire)
+            MatchedEdit::among(record.edits(Leg::Request), &named.wire, provenance)
         }
         _ => MatchedEdit::None,
     };

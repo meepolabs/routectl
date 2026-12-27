@@ -7,8 +7,9 @@
 //! value the client's canonical request still holds ([`revert`]). No learner
 //! reads such a rejection, so nothing is learned and nothing is persisted: a
 //! rejected routectl edit is a routectl bug, not a fact about the upstream.
-//! Two matches name no single edit to undo, and every other site is not
-//! undone.
+//! Several matches name no single edit to undo, unless all are operator extras
+//! that what happened at the rejected location tells apart. Every other site
+//! is not undone.
 //!
 //! An undone edit must leave the request's slot holding exactly what the
 //! client sent at the rejected location, or nothing when the client sent
@@ -17,7 +18,9 @@
 //! location the rejection names is left alone.
 
 use routectl_core::warn_dedup::{CappedWarnSet, WarnDecision};
-use routectl_core::wire_check::{DeclaredEdit, EditSite, Lane, RejectionProvenance, WirePath};
+use routectl_core::wire_check::{
+    DeclaredEdit, EditKind, EditSite, Lane, RejectionProvenance, WirePath,
+};
 use routectl_core::{CacheControl, ChatRequest, SystemContent, ToolDef, sanitize_for_log};
 use serde_json::Value;
 
@@ -45,11 +48,27 @@ impl MatchedEdit {
     /// declared twice is one edit. A scalar-only rewrite never matches: it
     /// explains a changed scalar client value to the wire check, and a
     /// rejection carries no evidence that the value it names was one.
-    pub(super) fn among(edits: &[DeclaredEdit], path: &WirePath) -> Self {
-        let matching: Vec<&DeclaredEdit> = edits
+    ///
+    /// Operator extras in a map whose keys are masked read alike, so among
+    /// them the edit is the one whose kind is what `provenance` says happened
+    /// at the rejected location itself.
+    pub(super) fn among(
+        edits: &[DeclaredEdit],
+        path: &WirePath,
+        provenance: RejectionProvenance,
+    ) -> Self {
+        let mut matching: Vec<&DeclaredEdit> = edits
             .iter()
             .filter(|edit| !edit.is_scalar_only() && edit.matches(path))
             .collect();
+        if let Some(kind) = kind_behind(provenance)
+            && matching
+                .iter()
+                .all(|edit| edit.site() == EditSite::OperatorPayloadExtras)
+            && matching.iter().any(|edit| edit.kind() == kind)
+        {
+            matching.retain(|edit| edit.kind() == kind);
+        }
         let Some(first) = matching.first() else {
             return Self::None;
         };
@@ -73,6 +92,15 @@ impl MatchedEdit {
             Self::One(edit) => sites.contains(&edit.site()),
             Self::Conflict(matched) => matched.iter().all(|site| sites.contains(site)),
         }
+    }
+}
+
+/// The kind of edit that leaves a location with `provenance`.
+const fn kind_behind(provenance: RejectionProvenance) -> Option<EditKind> {
+    match provenance {
+        RejectionProvenance::RoutectlAdded => Some(EditKind::Add),
+        RejectionProvenance::ClientChanged => Some(EditKind::Rewrite),
+        _ => None,
     }
 }
 
