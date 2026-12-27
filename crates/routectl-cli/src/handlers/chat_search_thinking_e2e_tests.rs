@@ -20,18 +20,18 @@ use super::zero_detection_tests::{
 };
 use crate::ingress::openai::OpenAiIngress;
 
-const PAGE: &str = "https://example.com/a";
+pub(super) const PAGE: &str = "https://example.com/a";
 const LOST: &str = "anthropic/thinking_after_search_unsupported";
 
-fn thinking(text: &str) -> Value {
+pub(super) fn thinking(text: &str) -> Value {
     json!({"type": "thinking", "thinking": text, "signature": format!("sig-{text}")})
 }
 
-fn redacted(data: &str) -> Value {
+pub(super) fn redacted(data: &str) -> Value {
     json!({"type": "redacted_thinking", "data": data})
 }
 
-fn call(id: &str) -> Value {
+pub(super) fn call(id: &str) -> Value {
     json!({"type": "tool_use", "id": id, "name": "look", "input": {"q": "x"}})
 }
 
@@ -189,7 +189,7 @@ async fn thinking_after_a_search_reaches_a_chat_client_as_text_alone() {
 }
 
 /// The message a Chat client keeps of a reply, with everything it was sent.
-fn kept_message(client: &[u8], streamed: bool) -> Value {
+pub(super) fn kept_message(client: &[u8], streamed: bool) -> Value {
     if !streamed {
         let body: Value = serde_json::from_slice(client).expect("completion");
         return body["choices"][0]["message"].clone();

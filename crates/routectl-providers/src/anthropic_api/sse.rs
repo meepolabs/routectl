@@ -331,6 +331,16 @@ impl SseState {
         self.searches.as_mut().filter(|s| s.unsigns_thinking())
     }
 
+    /// Keep `detail` for the thinking cache, which puts it back into the
+    /// client's next request, unless it stands after a search that request
+    /// will not hold.
+    fn keep_for_cache(&mut self, detail: &ReasoningDetail) {
+        let searches = self.searches.as_ref();
+        if !searches.is_some_and(crate::hosted_search::ClaudeSearches::has_searched) {
+            self.completed_thinking.push(detail.clone());
+        }
+    }
+
     /// Whether the client was not sent thinking of this reply.
     pub(super) fn lost_thinking(&self) -> bool {
         self.searches
@@ -580,7 +590,7 @@ impl SseState {
                         // it. The shared helper above is the structural
                         // enforcement that the streaming detail shape matches
                         // the non-streaming `extract_tool_thinking` output.
-                        self.completed_thinking.push(detail.clone());
+                        self.keep_for_cache(&detail);
                         return Ok(Some(ChatChunk {
                             id: self.id.clone(),
                             model: self.model.clone(),
@@ -748,7 +758,7 @@ impl SseState {
                                 accumulated,
                                 signature.unwrap_or_default(),
                             );
-                            self.completed_thinking.push(detail.clone());
+                            self.keep_for_cache(&detail);
                             Some(ChatChunk {
                                 id: self.id.clone(),
                                 model: self.model.clone(),

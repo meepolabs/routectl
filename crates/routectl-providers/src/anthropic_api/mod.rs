@@ -476,8 +476,6 @@ impl Provider for AnthropicApiProvider {
         // Trace upstream success body pre-normalize.
         trace_upstream_success_body(PROVIDER_KIND, &self.cfg.id, &raw_body);
         let mut searches = searches_for(&req, self.is_mantle());
-        // Before the clone below: thinking taken off here must not come back
-        // from the cache either.
         let unsigned_thinking = searches
             .as_mut()
             .map(|searches| searches.take_unsigned_thinking(&mut raw_body))
@@ -490,7 +488,13 @@ impl Provider for AnthropicApiProvider {
         // clone is the cache write below, which a probe must not perform -- so
         // the probe also pays no allocation for a body nothing will read.
         let raw_for_cache = if self.cfg.context_management && is_client_traffic(&req) {
-            Some(raw_body.clone())
+            let mut raw = raw_body.clone();
+            // The next request of a client whose searches are converted holds
+            // none, so the cache may not put back thinking that followed one.
+            if searches.is_some() {
+                crate::hosted_search::take_thinking_after_search(&mut raw);
+            }
+            Some(raw)
         } else {
             None
         };

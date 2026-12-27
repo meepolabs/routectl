@@ -2348,14 +2348,24 @@ synthetic replies only: no provider has been asked yet.
   them, and every other target the text alone.
 - **Reasoning after a search.** Reasoning Claude wrote after a search is not
   carried into the next request, whatever the target: a Chat target that keeps
-  reasoning in its history does not get it either. What Claude wrote before
-  the first search of a turn is carried, and so are the text and the function
-  calls. By
-  Anthropic's documentation Claude checks its reasoning against what stood
-  before it, and refuses the request when that is gone, as the search is.
+  reasoning in its history does not get it either, and the
+  [thinking cache](#thinking-cache-bounds) does not put it back. What Claude
+  wrote before the first search of a turn is carried, and so are the text and
+  the function calls. By Anthropic's documentation Claude checks its reasoning
+  against what stood before it, and refuses the request when that is gone, as
+  the search is.
   This follows the documentation and was not checked with a provider. With a
   fixed thinking budget, a turn left without any reasoning this way can be
-  answered without thinking. The loss is counted.
+  answered without thinking. The loss is counted. Two limits:
+  - A redacted block anywhere in a reply keeps all of the reply's reasoning
+    from the client, so its history carries none, not even from before the
+    search. Only a stream that had already sent some when the block came
+    leaves out the block alone. It sends none before the reply's first text or
+    the first search result.
+  - In a stream, reasoning written after a search that got no result is still
+    carried, because the client is told of that search only at the end. This
+    has not been seen from a provider. If Claude then refuses the conversation
+    on every turn, an OpenAI model or a new session goes on.
 - **A search beside a function call.** A search Claude asks for together with
   a function call is not run, and Claude has to ask again. The item then has
   the status `incomplete`.

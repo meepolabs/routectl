@@ -22,7 +22,7 @@ pub use responses::{
 #[cfg(feature = "anthropic-api")]
 pub use claude::{
     ClaudeSearches, convert_for_claude, converted_search_ran, sends_claude_search, take_citations,
-    thinking_places,
+    take_thinking_after_search, thinking_places,
 };
 
 /// How the id of every Claude-format search block made here starts. Claude
@@ -926,12 +926,17 @@ mod claude {
             self.is_for_chat
         }
 
+        /// Whether thinking that starts now stands after a search. The client's
+        /// next request holds no search, and by Anthropic's documentation
+        /// Claude checks signed thinking against what stood before it, so none
+        /// from after a search may come back signed.
+        pub const fn has_searched(&self) -> bool {
+            self.holds_search
+        }
+
         /// Whether thinking that starts now goes to the client as text alone.
-        /// A Chat client's next request holds no search, and by Anthropic's
-        /// documentation Claude checks signed thinking against what stood
-        /// before it, so none from after a search may come back signed.
         pub const fn unsigns_thinking(&self) -> bool {
-            self.is_for_chat && self.holds_search
+            self.is_for_chat && self.has_searched()
         }
 
         /// Note a thinking block with no text to send in its place.
@@ -948,24 +953,16 @@ mod claude {
         /// whole reply `body`; its text.
         pub fn take_unsigned_thinking(&mut self, body: &mut Value) -> String {
             let mut taken = String::new();
-            let blocks = body.get_mut("content").and_then(Value::as_array_mut);
-            let Some(blocks) = blocks.filter(|_| self.is_for_chat) else {
+            if !self.is_for_chat {
                 return taken;
-            };
-            let mut has_searched = false;
-            blocks.retain(|block| {
-                let kind = type_of(block).unwrap_or_default();
-                has_searched |= block.as_object().is_some_and(|b| is_search(kind, b));
-                if !has_searched || !matches!(kind, "thinking" | "redacted_thinking") {
-                    return true;
-                }
+            }
+            for block in take_thinking_after_search(body) {
                 let member = |key: &str| block.get(key).and_then(Value::as_str);
                 let text = member("thinking").unwrap_or_default();
-                let is_blank = kind == "thinking" && member("signature").is_none();
+                let is_blank = type_of(&block) == Some("thinking") && member("signature").is_none();
                 self.lost_thinking |= text.is_empty() && !is_blank;
                 taken.push_str(text);
-                false
-            });
+            }
             taken
         }
 
@@ -1296,6 +1293,21 @@ mod claude {
                 KnownContentPart::Thinking { .. } | KnownContentPart::RedactedThinking { .. }
             )
         )
+    }
+
+    /// Take the thinking blocks that stand after the first search off `body`, a
+    /// whole Claude reply.
+    pub fn take_thinking_after_search(body: &mut Value) -> Vec<Value> {
+        let Some(blocks) = body.get_mut("content").and_then(Value::as_array_mut) else {
+            return Vec::new();
+        };
+        let mut has_searched = false;
+        let is_late = |block: &mut Value| {
+            let kind = type_of(block).unwrap_or_default();
+            has_searched |= block.as_object().is_some_and(|b| is_search(kind, b));
+            has_searched && matches!(kind, "thinking" | "redacted_thinking")
+        };
+        blocks.extract_if(.., is_late).collect()
     }
 
     /// The thinking blocks of `body`, a whole Claude reply, each with how many

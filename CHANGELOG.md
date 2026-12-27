@@ -21,8 +21,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   Claude has none for are left out and counted, the limit to indexed pages among them. The pages Claude cites arrive as
   `url_citation` annotations on the text they support; a whole reply with such text beside a function call now has one
   text part, as in a stream, not one per block. Reasoning Claude wrote after a search is not carried into the next
-  request, since by Anthropic's documentation it would be refused without the search. Tested offline only: no provider
-  has been asked yet. See "A Codex web search on a Claude target" in `docs/CONFIGURATION.md`.
+  request, since by Anthropic's documentation it would be refused without the search. The guide lists the limits. Tested
+  offline only: no provider has been asked yet. See "A Codex web search on a Claude target" in `docs/CONFIGURATION.md`.
 - **A turn Claude paused reaches a Responses client as unfinished.** When Claude stops with `pause_turn`, the reply has
   the status `incomplete` with the reason `pause_turn`, and a stream ends with `response.incomplete`, from every Claude
   provider. It used to read as a completed answer. By its source code, Codex shows the text so far and then stops the
