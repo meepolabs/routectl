@@ -486,9 +486,6 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
-- **A `tool_choice` for a tool of your own MCP server called `web_search` no longer starts a hosted web search.** When
-  the client also offered the hosted search, routectl took the name for it, and a Claude model was made to search the
-  web.
 - **Prompt redaction covers the pages of a web search and a web fetch.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, body
   traces redact the address of every page that a search found or a fetch opened, whichever provider ran it, whole and
   streamed. The same applies to the citations in stream events. Block types and positions stay visible, and so do ids;
