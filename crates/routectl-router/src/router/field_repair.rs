@@ -113,8 +113,8 @@ pub(super) fn repair_action_is_lossy(action: &str) -> bool {
     )
 }
 
-/// The `field_path` of a repair record for a carried client member the
-/// generic arm removed: no closed-table row names it, so the record's
+/// The `field_path` of a repair record for a client's carried member or a
+/// `payload_extras` setting the generic arm removed: no closed-table row names it, so the record's
 /// member path carries the path. Closed set.
 pub(super) const FIELD_PATH_CARRIED_MEMBER: &str = "carried_member";
 
@@ -2497,13 +2497,14 @@ impl Router {
         plan.stamp_latest(handle);
     }
 
-    /// Record the generic arm's removal of a carried client member, the
-    /// latest member step of `plan`, and stamp its handle on that step.
+    /// Record the generic arm's removal of a client's carried member or a
+    /// `payload_extras` setting, the latest member step of `plan`, and stamp its
+    /// handle on that step.
     ///
     /// The record's `field_path` is the closed token
     /// [`FIELD_PATH_CARRIED_MEMBER`]; the member's index-free path rides in
-    /// `member_path`, sanitized, since its segments are names the client
-    /// chose.
+    /// `member_path`, sanitized, since its segments are names the client or the
+    /// config chose.
     pub(super) fn note_member_repair(
         &self,
         meta: &mut DispatchMeta,

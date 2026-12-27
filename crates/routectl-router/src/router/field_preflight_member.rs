@@ -1,9 +1,10 @@
-// Learned drops of carried client members: a `field:` verdict no closed-table
-// row names, minted by the reactive generic arm, applied before dispatch on the
+// Learned drops of `payload_extras` settings, on any lane, and of a client's
+// carried members, on a fidelity lane: a `field:` verdict no closed-table row
+// names, minted by the reactive generic arm, applied before dispatch on the
 // lane that learned it. `include!`d into field_preflight.rs; the types and
 // imports it uses live there, so do not add `use` lines here.
 
-/// One carried member the request sends whose verdict acts on the target's
+/// One such member the request sends whose verdict acts on the target's
 /// lane: its index-free dotted path and the identity that verdict is keyed on.
 struct MemberVerdict {
     path: String,

@@ -1552,8 +1552,8 @@ pub struct FieldPreflight {
     /// read would attribute permission to a decision that had none. Populated
     /// from the EXACT snapshot the gates were decided against, never re-read.
     pub authorization: Option<FieldPreflightAuthorizationRecord>,
-    /// The sanitized index-free path of the carried client member a learned
-    /// drop considered, when `field_path` is the carried-member token; `None`
+    /// The sanitized index-free path of the client's carried member or the
+    /// `payload_extras` setting a learned drop considered, when `field_path` is the carried-member token; `None`
     /// for a closed-table decision.
     pub member_path: Option<String>,
     /// The config setting the change was made to, if it was one.
@@ -1638,8 +1638,8 @@ pub struct FieldRepair {
     /// Which way a ranked rewrite moved the level (`lower` or `higher`);
     /// `None` for every other repair.
     pub direction: Option<&'static str>,
-    /// The sanitized index-free path of the client member the generic arm
-    /// removed, when `field_path` is the carried-member token; `None` for a
+    /// The sanitized index-free path of the client's member or the
+    /// `payload_extras` setting the generic arm removed, when `field_path` is the carried-member token; `None` for a
     /// closed-table repair.
     pub member_path: Option<String>,
     /// The config setting the change was made to, if it was one.

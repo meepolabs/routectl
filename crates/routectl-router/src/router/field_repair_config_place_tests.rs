@@ -644,3 +644,470 @@ async fn a_clients_level_on_responses_is_repaired_beside_the_same_config_level()
     assert_eq!(done.learned(), [key("output_config.effort.max")]);
     assert_eq!(done.lines(), []);
 }
+
+/// A list of the config replaces the client's whole, so a refused entry of it
+/// takes back the whole list on each request, whatever the refusal says of the
+/// entry, and nothing is remembered. What stands beside the list stays.
+#[tokio::test]
+async fn a_refused_entry_takes_back_the_whole_list_and_teaches_nothing() {
+    // (setting, config, its list, refused name, the client's own list there)
+    let rows = [
+        (
+            "zz_list",
+            "zz_list = [\"bad\", \"b\"]",
+            json!(["bad", "b"]),
+            "zz_list.0",
+            json!(["good"]),
+        ),
+        (
+            "zz_list",
+            "zz_list = [{ a = 1 }]",
+            json!([{"a": 1}]),
+            "zz_list.0.a",
+            json!([{"b": 2}]),
+        ),
+        (
+            "zz_list",
+            "zz_list = [{ a = 1 }]",
+            json!([{"a": 1}]),
+            "zz_list.0.variant.missing",
+            json!([{"b": 2}]),
+        ),
+        (
+            "zz_list",
+            "zz_list = [{ l = [1] }]",
+            json!([{"l": [1]}]),
+            "zz_list.0.l.0",
+            json!(["good"]),
+        ),
+        (
+            "zz_map.l",
+            "zz_map = { l = [\"bad\"], b = 2 }",
+            json!(["bad"]),
+            "zz_map.l.0",
+            json!(["good"]),
+        ),
+    ];
+    for format in [CHAT, MESSAGES, INVOKE, RESPONSES] {
+        for client in CLIENTS {
+            if format.egress_is_responses() && client != format.client {
+                continue;
+            }
+            for (setting, config, list, refused, own_list) in rows.clone() {
+                for value_alone in [true, false] {
+                    for has_own in [false, true] {
+                        let name = format!(
+                            "{} {client:?} {refused} {config} value {value_alone} own {has_own}",
+                            format.name
+                        );
+                        let bad = list.clone();
+                        let seat = Refusing::new(format, move |body| {
+                            (at(body, setting)? == &bad).then(|| {
+                                if value_alone {
+                                    value_refused(format.egress, refused)
+                                } else {
+                                    field_refused(format.egress, refused)
+                                }
+                            })
+                        });
+                        let router = router_of(format, config, &seat);
+                        let own = match (has_own, setting) {
+                            (false, _) => json!({}),
+                            (true, "zz_list") => json!({"zz_list": own_list}),
+                            (true, _) => json!({"zz_map": {"l": own_list}}),
+                        };
+
+                        let first = turn(&router, request(client, &own), false).await;
+                        let second = turn(&router, request(client, &own), true).await;
+
+                        assert!(first.served && second.served, "{name}");
+                        let back = (has_own && client == format.client).then_some(own_list.clone());
+                        assert_eq!(
+                            seat.sent_at(setting),
+                            [Some(list.clone()), back.clone(), Some(list.clone()), back],
+                            "{name}"
+                        );
+                        if setting == "zz_map.l" {
+                            assert_eq!(seat.sent_at("zz_map.b"), vec![Some(json!(2)); 4], "{name}");
+                        }
+                        assert!(
+                            first.learned().is_empty() && second.learned().is_empty(),
+                            "{name}"
+                        );
+                        assert_eq!(
+                            first.lines(),
+                            line(setting, "undone_not_remembered", false),
+                            "{name}"
+                        );
+                        assert_eq!(second.lines(), [], "{name}: once");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `include` of the config on Responses, refused by an entry: the client's own
+/// comes back for a client of any format, else what routectl asks for itself.
+#[tokio::test]
+async fn a_refused_include_entry_gives_the_clients_include_back() {
+    let config = json!(["zz.bad"]);
+    let default = json!(["reasoning.encrypted_content"]);
+    let clients_own = json!(["message.output_text.logprobs"]);
+    for client in CLIENTS {
+        for own in [None, Some(&clients_own)] {
+            let seat = Refusing::new(RESPONSES, |body| {
+                (body["include"][0] == "zz.bad").then(|| {
+                    openai_error("Invalid value: 'zz.bad'.", "include[0]", "invalid_value")
+                })
+            });
+            let router = router_of(RESPONSES, "include = [\"zz.bad\"]", &seat);
+            let extras = own.map_or(json!({}), |own| json!({"include": own}));
+
+            let first = turn(&router, request(client, &extras), false).await;
+            let second = turn(&router, request(client, &extras), true).await;
+
+            let name = format!("{client:?} {own:?}");
+            assert!(first.served && second.served, "{name}");
+            let back = Some(own.unwrap_or(&default).clone());
+            let bad = Some(config.clone());
+            assert_eq!(
+                seat.sent_at("include"),
+                [bad.clone(), back.clone(), bad, back],
+                "{name}"
+            );
+            assert!(first.learned().is_empty(), "{name}");
+            assert_eq!(
+                first.lines(),
+                line("include", "undone_not_remembered", false),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// The refusal of a client's own entry stays its error after one call, beside no
+/// config value or one elsewhere; so does a name that fits an entry of the config's
+/// list and another place. A refusal of the list itself is a field's.
+#[tokio::test]
+async fn only_an_entry_of_the_configs_own_list_is_taken_back() {
+    for format in [CHAT, MESSAGES, RESPONSES] {
+        for (config, own) in [
+            ("", json!({"zz_list": ["bad"]})),
+            ("zz_top = 1", json!({"zz_list": ["bad"]})),
+            ("zz_map = { l = [\"bad\"] }", json!({"zz_list": ["bad"]})),
+            ("zz_list = [\"bad\"]", json!({"zz_list.0": 1})),
+        ] {
+            for value_alone in [true, false] {
+                let name = format!("{} {config} {own} {value_alone}", format.name);
+                let seat = Refusing::new(format, move |_| {
+                    Some(if value_alone {
+                        value_refused(format.egress, "zz_list.0")
+                    } else {
+                        field_refused(format.egress, "zz_list.0")
+                    })
+                });
+                let router = router_of(format, config, &seat);
+
+                let done = turn(&router, request(format.client, &own), false).await;
+
+                assert!(!done.served, "{name}");
+                assert_eq!(seat.calls(), 1, "{name}");
+                assert!(
+                    done.learned().is_empty() && done.lines().is_empty(),
+                    "{name}"
+                );
+            }
+        }
+        let seat = refusing_field(format, "zz_list");
+        let router = router_of(format, "zz_list = [\"bad\"]", &seat);
+
+        let done = turn(&router, request(format.client, &json!({})), false).await;
+
+        assert_eq!(done.learned(), [key("zz_list")], "{}", format.name);
+    }
+}
+
+/// A list the client and the config both set is the client's too: taking the
+/// config's back changes nothing, so the refusal is the client's error.
+#[tokio::test]
+async fn a_list_the_client_set_alike_is_not_taken_back() {
+    for format in [CHAT, MESSAGES, RESPONSES] {
+        for value_alone in [true, false] {
+            let name = format!("{} {value_alone}", format.name);
+            let seat = Refusing::new(format, move |_| {
+                Some(if value_alone {
+                    value_refused(format.egress, "zz_list.0")
+                } else {
+                    field_refused(format.egress, "zz_list.0")
+                })
+            });
+            let router = router_of(format, "zz_list = [\"bad\"]", &seat);
+            let own = json!({"zz_list": ["bad"]});
+
+            let done = turn(&router, request(format.client, &own), false).await;
+
+            assert!(!done.served, "{name}");
+            assert_eq!(seat.calls(), 1, "{name}");
+            assert!(
+                done.learned().is_empty() && done.lines().is_empty(),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// An effort the config set as a list is that list: a refused entry reads as the
+/// effort field, and yet no level is replaced or remembered.
+#[tokio::test]
+async fn a_refused_entry_of_an_effort_list_is_no_effort_level() {
+    for format in [MESSAGES, INVOKE] {
+        let seat = Refusing::new(format, |body| {
+            at(body, "output_config.effort")?.is_array().then(|| {
+                anthropic_rejection(
+                    "output_config.effort.0: Input should be 'low', 'medium' or 'high'",
+                )
+            })
+        });
+        let router = router_of(format, "output_config = { effort = [\"xhigh\"] }", &seat);
+        let own = json!({"output_config": {"effort": "xhigh"}});
+
+        let done = turn(&router, request(format.client, &own), false).await;
+
+        assert!(done.served, "{}", format.name);
+        assert_eq!(
+            seat.sent_at("output_config.effort"),
+            [Some(json!(["xhigh"])), Some(json!("xhigh"))],
+            "{}",
+            format.name
+        );
+        assert!(done.learned().is_empty(), "{}", format.name);
+        assert_eq!(
+            done.lines(),
+            line("output_config.effort", "undone_not_remembered", false),
+            "{}",
+            format.name
+        );
+    }
+}
+
+/// A provider may name a member through its object's `type`. The member is taken
+/// back at its own place on each request and nothing is remembered, not even where
+/// the `type` reads as an index and the name as the member's own.
+#[tokio::test]
+async fn a_member_named_through_its_objects_type_is_undone_at_its_place() {
+    // (config, refused name, setting, its value)
+    let rows = [
+        (
+            "zz_map = { type = \"enabled\", a = 1 }",
+            "zz_map.enabled.a",
+            "zz_map.a",
+            json!(1),
+        ),
+        (
+            "zz_map = { type = \"0\", a = 1 }",
+            "zz_map.0.a",
+            "zz_map.a",
+            json!(1),
+        ),
+        (
+            "zz_map = { type = \"enabled\", l = [1] }",
+            "zz_map.enabled.l.0",
+            "zz_map.l",
+            json!([1]),
+        ),
+        (
+            "zz_map = { type = \"enabled\", a = 1 }",
+            "zz_map.enabled",
+            "zz_map",
+            json!({"type": "enabled", "a": 1}),
+        ),
+        (
+            "zz_map = { in = { type = \"enabled\", a = 1 } }",
+            "zz_map.in.enabled.a",
+            "zz_map.in.a",
+            json!(1),
+        ),
+    ];
+    for format in [CHAT, MESSAGES, INVOKE, RESPONSES] {
+        for client in CLIENTS {
+            if format.egress_is_responses() && client != format.client {
+                continue;
+            }
+            for (config, refused, setting, value) in rows.clone() {
+                for value_alone in [true, false] {
+                    let name = format!("{} {client:?} {refused} {value_alone}", format.name);
+                    let seat = Refusing::new(format, move |body| {
+                        at(body, setting).map(|_| {
+                            if value_alone {
+                                value_refused(format.egress, refused)
+                            } else {
+                                field_refused(format.egress, refused)
+                            }
+                        })
+                    });
+                    let router = router_of(format, config, &seat);
+
+                    let first = turn(&router, request(client, &json!({})), false).await;
+                    let second = turn(&router, request(client, &json!({})), true).await;
+
+                    assert!(first.served && second.served, "{name}");
+                    assert_eq!(
+                        seat.sent_at(setting),
+                        [Some(value.clone()), None, Some(value.clone()), None],
+                        "{name}"
+                    );
+                    assert!(
+                        first.learned().is_empty() && second.learned().is_empty(),
+                        "{name}"
+                    );
+                    assert_eq!(
+                        first.lines(),
+                        line(setting, "undone_not_remembered", false),
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Where the `type` names nothing of the config's: a client's own object, an object
+/// holding the name as a key as well, and the body itself, which is no variant.
+/// By its own name the member is still a field, removed and remembered.
+#[tokio::test]
+async fn a_type_that_names_no_setting_changes_nothing() {
+    for format in [CHAT, MESSAGES] {
+        for (config, own, refused) in [
+            (
+                "zz_top = 1",
+                json!({"zz_map": {"type": "enabled", "a": 1}}),
+                "zz_map.enabled.a",
+            ),
+            (
+                "zz_map = { type = \"enabled\", a = 1, enabled = { a = 2 } }",
+                json!({}),
+                "zz_map.enabled.a",
+            ),
+            ("type = \"zz\", zz_a = 1", json!({}), "zz.zz_a"),
+        ] {
+            let name = format!("{} {config}", format.name);
+            let seat = Refusing::new(format, move |_| Some(field_refused(format.egress, refused)));
+            let router = router_of(format, config, &seat);
+
+            let done = turn(&router, request(format.client, &own), false).await;
+
+            assert!(!done.served, "{name}");
+            assert_eq!(seat.calls(), 1, "{name}");
+            assert!(
+                done.learned().is_empty() && done.lines().is_empty(),
+                "{name}"
+            );
+        }
+        let seat = refusing_field(format, "zz_map.a");
+        let router = router_of(format, "zz_map = { type = \"enabled\", a = 1 }", &seat);
+
+        let done = turn(&router, request(format.client, &json!({})), false).await;
+
+        assert_eq!(done.learned(), [key("zz_map.a")], "{}", format.name);
+    }
+}
+
+/// A place a client's list does not hold is no second place for a config key
+/// whose own name reads the same.
+#[tokio::test]
+async fn a_missing_place_in_a_clients_list_leaves_the_name_to_the_config() {
+    let seat = Refusing::new(CHAT, |body| {
+        body.get("messages.0.zz_note")
+            .map(|_| field_refused(CHAT.egress, "messages.0.zz_note"))
+    });
+    let router = router_of(CHAT, "\"messages.0.zz_note\" = 1", &seat);
+
+    let done = turn(&router, request(CHAT.client, &json!({})), false).await;
+
+    assert!(done.served);
+    assert_eq!(seat.calls(), 2);
+    assert!(done.learned().is_empty());
+}
+
+/// Messages never takes `thinking` from the config, so the client's is repaired as
+/// its own though the config holds the same values.
+#[tokio::test]
+async fn a_clients_thinking_is_repaired_beside_the_same_config_thinking() {
+    let thinking = json!({"type": "enabled", "budget_tokens": 1024});
+    for format in [MESSAGES, INVOKE] {
+        for config in [
+            "",
+            "thinking = { type = \"enabled\", budget_tokens = 1024 }",
+        ] {
+            let seat = Refusing::new(format, |body| {
+                (at(body, "thinking.budget_tokens")?.as_u64()? < 2048).then(|| {
+                    anthropic_rejection(
+                        "thinking.enabled.budget_tokens: Input should be greater than or equal to 2048",
+                    )
+                })
+            });
+            let router = router_of(format, config, &seat);
+            let mut req = request(format.client, &json!({}));
+            req.max_tokens = Some(8192);
+            req.reasoning = Some(ReasoningConfig {
+                max_tokens: Some(1024),
+                enabled: Some(true),
+                ..Default::default()
+            });
+            req.routectl_internal.anthropic_thinking = native_thinking(thinking.clone());
+
+            let done = turn(&router, req, false).await;
+
+            let name = format!("{} {config}", format.name);
+            assert!(done.served, "{name}");
+            assert_eq!(
+                seat.sent_at("thinking.budget_tokens"),
+                [Some(json!(1024)), Some(json!(2048))],
+                "{name}"
+            );
+            assert_eq!(done.lines(), [], "{name}");
+        }
+    }
+}
+
+/// A learner that leaves out the index reads an entry of a list as the list. That
+/// reading is the setting only when the refusal names the list itself.
+#[test]
+fn an_entry_of_a_list_never_reads_as_the_list() {
+    use crate::router::learn_engine::{RejectionSite, SentEffort, ThinkingShape};
+    use crate::router::learn_revert::{MatchedEdit, SentSlot};
+    use crate::router::rejection_parser::FieldIdentity;
+
+    let sent = json!({"zz_list": [{"a": 1}]});
+    let mut req = request(From::OpenaiIngress, &sent);
+    req.routectl_internal.operator_payload_extras = Some(Arc::new(sent.clone()));
+    for (named, is_the_list) in [
+        (&["zz_list"][..], true),
+        (&["zz_list", "0"], false),
+        (&["zz_list", "0", "a"], false),
+    ] {
+        let named: Vec<String> = named.iter().map(ToString::to_string).collect();
+        let site = RejectionSite {
+            is_second_limit: false,
+            search_added_include: false,
+            provenance: routectl_core::wire_check::RejectionProvenance::RoutectlAdded,
+            in_egress: Some(true),
+            matched_edit: MatchedEdit::None,
+            locator: None,
+            config: crate::router::config_value::refused_setting(&req, &sent, &named),
+            sent: SentSlot::default(),
+            pending: 0,
+            sent_effort: SentEffort::Unknown,
+            thinking: ThinkingShape::Unknown,
+        };
+
+        let setting: Vec<_> = site.setting().expect("a setting").segments().collect();
+        assert_eq!(setting, ["zz_list"], "{named:?}");
+        assert_eq!(
+            RejectionSite::names_as_setting(Some(&site), &FieldIdentity::folded(["zz_list"])),
+            is_the_list,
+            "{named:?}"
+        );
+    }
+}

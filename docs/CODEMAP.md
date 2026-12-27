@@ -3807,8 +3807,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/config_value.rs` -- the one reading of "the operator's
   `payload_extras` put this there", for every client format and every egress
   format but `bedrock-converse` (unknown fields) and `gemini`:
-  `refused_setting` (the one place a rejection names in the finished body, or
-  that it names several), `sets` / `dotted_paths` (what a request still holds),
+  `refused_setting` (the one place a rejection names in the finished body, by
+  its keys, by an entry of its list or through an object's `type`, or that it
+  names several), `sets` / `dotted_paths` (what a request still holds),
   `is_setting_of` (whether a stored name is configured for every model of a
   provider entry and upstream), `asks_one_call` / `is_one_call_the_clients`;
   and `ConfigSetting` with `warn_config_settings`, the capped line naming a
@@ -3968,7 +3969,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   read from the egress body), one after its repaired retry re-confirms it
 - `src/router/learn_rejection.rs` -- child module of `learn_engine.rs`:
   `AttemptLearning::on_rejection`, the per-rejection entry point, which also
-  reports a refusal in new words that leaving out a search answers;
+  reports a refusal in new words that leaving out a search answers; a refused
+  `payload_extras` setting goes to the field learners first and is undone last;
   `answer_declared` and `REPLACEABLE_VALUE_SITES`, the edit sites whose value a
   refusal naming another may replace
 - `src/router/learn_beta_repair.rs` -- child module of `learn_engine.rs`:
@@ -4619,11 +4621,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `field_preflight_tests.rs`: the pre-flight adopted-row action counter and
   the one-WARN-per-request contract
 - `src/router/field_preflight_member.rs` -- `include!`d fragment of
-  `field_preflight.rs`: learned drops of carried client members. A `field:` key
-  no closed row names resolves to a carried-member Envelope drop; on a fidelity
-  lane whose verdict acts, `plan_one_member` clears the envelope gates and removes
+  `field_preflight.rs`: learned drops of `payload_extras` settings, on any
+  lane, and of a client's carried members, on a fidelity lane. A `field:` key
+  no closed row names resolves to a carried-member Envelope drop; where its
+  verdict acts, `plan_one_member` clears the envelope gates and removes
   the member at that exact position through the repair arm's own removal,
-  declares the Remove, and records `member_path`. Never canaried.
+  declares the Remove on a fidelity lane, and records `member_path`. Never
+  canaried.
 - `src/router/field_preflight_provenance_tests.rs` -- `include!`d fragment of
   `field_preflight_tests.rs`: the authorization-provenance record. Plants a
   verdict whose provenance is DISTINGUISHABLE on every axis the record reports
@@ -4687,7 +4691,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/field_repair_responses_param_tests.rs` -- `include!`d fragment
   of `field_repair_tests.rs`: parameter refusals on openai-responses (a
   `temperature` refusal names no row; a refusal naming an operator payload
-  extra does not revert it)
+  extra removes it and learns the field)
 - `src/probe_scheduler/queue_status_tests.rs` -- `include!`d fragment of
   `queue_tests.rs`: the aggregate last-settlement and next-retry-in fields
 - `tests/preflight_behavior.rs` -- REAL-DISPATCH proofs that the pre-flight

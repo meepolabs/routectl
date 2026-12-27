@@ -106,12 +106,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   every client format. Before, it was taken back on every request at the cost of an extra call. **On
   `openai-responses`, and for a client of another format on each of these formats, the client got the provider's error
   before; such a request is now served without the setting.** Several refused settings in one request are each
-  handled. A refused value of a known field is still taken back per request and not remembered, now on
-  `openai-responses` too; a refused effort level is replaced and remembered. One warning names the setting, never its
-  value. `force_supported` still sends it every time and `routectl capability purge` lifts the memory. **On
-  `openai-chat`, `parallel_tool_calls` from `payload_extras` now follows the same rule**; when it had replaced a
-  client's request for one call at a time, leaving it out no longer raises the count of lossy repairs. For Rust users,
-  in `routectl_providers::openai_compat` `chat_carries_client_choice` and `take_client_choice` are now
+  handled. A refused value of a known field, or a list with a refused entry, is taken back per request and not
+  remembered, now on `openai-responses` too; a refused effort level is replaced and remembered. One warning names the
+  setting, never its value. `force_supported` still sends it every time and `routectl capability purge` lifts the
+  memory. **On `openai-chat`, `parallel_tool_calls` from `payload_extras` now follows the same rule**; when it had
+  replaced a client's request for one call at a time, leaving it out no longer raises the count of lossy repairs. For
+  Rust users, in `routectl_providers::openai_compat` `chat_carries_client_choice` and `take_client_choice` are now
   `chat_carries_parallel_choice` and `take_parallel_choice`. See "payload_extras merge" in `docs/CONFIGURATION.md`.
 - **A web search offered beside other tools no longer moves a request.** Codex offers search on every request. When a
   provider refuses the search in words routectl knows, routectl now asks the same provider again without it. The

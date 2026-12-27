@@ -198,17 +198,22 @@ impl RejectionSite {
     /// Whether `read`, the refused name as a learner reads it, spells the config
     /// setting the rejection is laid to key for key: a learner leaves out what
     /// looks like an index and splits a key at its dots, so it can mean another
-    /// place. The names of the output limit are one name here, as in the table.
-    /// True where no setting is refused.
+    /// place. A setting named by something else is never spelled, whatever the
+    /// name reads as. The names of the output limit are one name here, as in the
+    /// table. True where no setting is refused.
     pub(super) fn names_as_setting(site: Option<&Self>, read: &FieldIdentity) -> bool {
-        site.and_then(Self::setting)
-            .is_none_or(|setting| FieldIdentity::folded(setting.segments()) == *read)
+        match site.and_then(|site| site.config.as_ref()) {
+            Some(ConfigRefusal::Setting(keys)) => FieldIdentity::folded(keys.segments()) == *read,
+            Some(ConfigRefusal::Indirect(_)) => false,
+            Some(ConfigRefusal::Ambiguous) | None => true,
+        }
     }
 
-    /// The one config setting the rejection names.
+    /// The one config setting the rejection names, by its keys or by something
+    /// else.
     pub(super) const fn setting(&self) -> Option<&RawPath> {
         match &self.config {
-            Some(ConfigRefusal::Setting(path)) => Some(path),
+            Some(ConfigRefusal::Setting(path) | ConfigRefusal::Indirect(path)) => Some(path),
             _ => None,
         }
     }
@@ -780,8 +785,9 @@ impl<'a> AttemptLearning<'a> {
         true
     }
 
-    /// The generic carried-member repair: remove the client member `path`
-    /// names from every carrier at exactly that position on `attempt_req`.
+    /// The generic member repair: remove the member `path` names from
+    /// `attempt_req`, a config setting at exactly that place or a client's from
+    /// every carrier at exactly that position.
     /// Charges and settles like a closed-table step; `false` means nothing
     /// was mutated or charged.
     #[expect(clippy::too_many_arguments)]

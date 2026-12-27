@@ -345,8 +345,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   is not a forwarded-credential one, it counts once as unlocalized
   (`observe_transcript_rejection`). The one exception,
   on complete and stream only: when the rejection names one declared
-  routectl edit (an operator payload extra or an auto-placed cache marker),
-  routectl undoes it and retries the same target once. The anthropic-api
+  routectl edit, routectl undoes it and retries the same target: once for an
+  auto-placed cache marker, and once for each operator payload extra, within
+  the request's repair budget. The anthropic-api
   egress, and bedrock-invoke through the same normalizer, still refuse a
   `Role::Tool` result turn with an empty or absent id, wherever it sits and
   whichever ingress it came from (`tool-call-id-missing`,

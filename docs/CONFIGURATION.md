@@ -839,10 +839,11 @@ targets returns the error the exhausted-chain ranking chooses (see
 [Same-target retry counts](#same-target-retry-counts-retryclasses)), which
 may be an earlier one. It is not field-repaired and teaches no
 learned capability. The one exception, on completions and streams only:
-when the rejection names one change routectl itself made to the request (an
-operator payload extra or an auto-placed cache marker), routectl undoes
-that change and retries the same target once. routectl does not repair a malformed transcript by
-synthesizing or dropping turns.
+when the rejection names a change routectl itself made to the request,
+routectl undoes that change and retries the same target: once for an
+auto-placed cache marker, and once for each `payload_extras` setting, as far as
+the request's limit on repairs allows. routectl does not repair a malformed
+transcript by synthesizing or dropping turns.
 
 `GET /v1/models` lists every exact `[aliases]` key and every `[models]`
 nickname, each once. It leaves out the `default` key and every key that
@@ -1100,10 +1101,15 @@ format but `bedrock-converse` and `gemini`:
   Messages and Chat formats of Bedrock Mantle and on `openai-chat` a refused
   effort level is handled like any other value. `openai-responses` takes no
   effort level from `payload_extras`.
+- **The refusal names an entry of a list, or a member through its object's
+  `type`** (`zz_map.enabled.a` for `zz_map = { type = "enabled", a = 1 }`). The
+  whole list, or that member, is taken back in the same way on each request,
+  and nothing is remembered.
 - **How long it is remembered.** An unknown field is tried again after
   [`decay_hours`](#learned-capability-tempo-capability), not at a restart. The
-  settings routectl knows by name, `parallel_tool_calls` on `openai-chat`
-  among them, are also tested again after a restart, see
+  settings routectl knows by name are also tested again after a restart. For
+  `parallel_tool_calls` on `openai-chat` only a request for one tool call at a
+  time tests it, so `true` stays left out. See
   [which refusals change the order](#which-learned-refusals-change-the-order-of-a-chain).
 - **To have it sent again sooner**, run
   `routectl capability purge '<provider>#<upstream>' 'field:zz_map.a'` with the

@@ -8,6 +8,7 @@
 //! lane that translates, its paths are not the egress's.
 
 use routectl_core::warn_dedup::{CappedWarnSet, WarnDecision};
+use routectl_core::wire_check::IngressDialect;
 use routectl_core::{ChatRequest, is_canonical_request_key, sanitize_for_log};
 use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
 use serde_json::Value;
@@ -15,6 +16,7 @@ use serde_json::Value;
 use super::field_repair::{FIELD_ACTION_DROP_REPAIR, FIELD_ACTION_LOSSY_DROP_REPAIR};
 use super::overlays::operator_payload_extras;
 use super::rejection_parser::RawPath;
+use super::wire_rejection::is_tag_of;
 use super::{DispatchMeta, DispatchTarget, Router};
 use crate::config::Config;
 use crate::state_key::StateKey;
@@ -24,6 +26,10 @@ use crate::state_key::StateKey;
 pub(super) enum ConfigRefusal {
     /// The setting with exactly these keys, and no other place.
     Setting(RawPath),
+    /// The setting with exactly these keys, named by something else: by an entry of
+    /// the list it is, or through the `type` of an object on the way. It is undone
+    /// and nothing is learned, since a learned name could not say so.
+    Indirect(RawPath),
     /// A setting, and another place of the body too.
     Ambiguous,
 }
@@ -32,26 +38,30 @@ pub(super) enum ConfigRefusal {
 /// `sent`, the body that went out for `req`: a key may itself contain a dot or
 /// look like an index, so one name can fit several places. A place is the
 /// config's when `sent` held its value there and `req` still does: an egress may
-/// write the same value itself once it is gone. `None` when no place is.
+/// write the same value itself once it is gone. `None` when no place is the
+/// config's.
 pub(super) fn refused_setting(
     req: &ChatRequest,
     sent: &Value,
     named: &[String],
 ) -> Option<ConfigRefusal> {
     let operator = operator_extras(req)?;
-    let places = places_named(sent, named);
-    places
-        .iter()
-        .find(|path| sets(req, path) && is_held(operator, sent, path))
-        .map(|path| match places.len() {
-            1 => ConfigRefusal::Setting(RawPath::new(path.iter().map(String::as_str))),
-            _ => ConfigRefusal::Ambiguous,
-        })
+    let is_configs = |path: &[String]| sets(req, path) && is_held(operator, sent, path);
+    let mut places = Vec::new();
+    find_places(sent, named, &Place::default(), &is_configs, &mut places);
+    let place = places.iter().find(|place| is_configs(&place.keys))?;
+    let keys = RawPath::new(place.keys.iter().map(String::as_str));
+    Some(match places.len() {
+        1 if place.is_indirect => ConfigRefusal::Indirect(keys),
+        1 => ConfigRefusal::Setting(keys),
+        _ => ConfigRefusal::Ambiguous,
+    })
 }
 
 /// Whether the config sets `path` and `req` still holds its value there.
 pub(super) fn sets<S: AsRef<str>>(req: &ChatRequest, path: &[S]) -> bool {
     is_setting(path)
+        && !is_left_out(req, path)
         && operator_extras(req)
             .zip(req.provider_extras.as_ref())
             .is_some_and(|(operator, carried)| is_held(operator, carried, path))
@@ -251,6 +261,14 @@ fn is_setting<S: AsRef<str>>(path: &[S]) -> bool {
         .is_some_and(|root| !is_canonical_request_key(root.as_ref()))
 }
 
+/// Whether the body for `req` never takes `path` from the extras: a Messages body
+/// builds its `thinking` from the client's request alone.
+fn is_left_out<S: AsRef<str>>(req: &ChatRequest, path: &[S]) -> bool {
+    let egress = req.routectl_internal.egress;
+    path.first().is_some_and(|root| root.as_ref() == "thinking")
+        && egress.is_some_and(|egress| egress.wire_dialect() == Some(IngressDialect::Anthropic))
+}
+
 fn value_at<'v, S: AsRef<str>>(root: &'v Value, path: &[S]) -> Option<&'v Value> {
     path.iter()
         .try_fold(root, |node, key| node.as_object()?.get(key.as_ref()))
@@ -273,26 +291,56 @@ fn holds_part_of(set: &Value, held: &Value) -> bool {
     }
 }
 
-/// Every place in `node` the dotted `segments` name: a segment may be a key, a
-/// part of a key that contains dots, or a position in a list.
-fn places_named(node: &Value, segments: &[String]) -> Vec<Vec<String>> {
+/// A place a name fits: the keys that lead there, and whether the name spells
+/// something else on the way.
+#[derive(Clone, Default)]
+struct Place {
+    keys: Vec<String>,
+    is_indirect: bool,
+}
+
+/// Add to `found` every place the dotted `segments` name from `node`, which sits
+/// at `at`. A segment may be a key, a part of a key that contains dots, a position
+/// in a list, or the `type` of the object it is in ([`is_tag_of`]), which leads
+/// nowhere further. A list of the config replaces the client's whole, so the name
+/// of an entry it holds, and of anything below, is the list.
+fn find_places(
+    node: &Value,
+    segments: &[String],
+    at: &Place,
+    is_configs: &impl Fn(&[String]) -> bool,
+    found: &mut Vec<Place>,
+) {
     if segments.is_empty() {
-        return vec![Vec::new()];
+        found.push(at.clone());
+        return;
     }
-    (1..=segments.len())
-        .filter_map(|taken| {
-            let name = segments[..taken].join(".");
-            let child = match node {
-                Value::Object(map) => map.get(&name),
-                Value::Array(list) => name.parse::<usize>().ok().and_then(|at| list.get(at)),
-                _ => None,
-            }?;
-            Some((name, places_named(child, &segments[taken..])))
-        })
-        .flat_map(|(name, rests)| {
-            rests
-                .into_iter()
-                .map(move |rest| std::iter::once(name.clone()).chain(rest).collect())
-        })
-        .collect()
+    for taken in 1..=segments.len() {
+        let (name, rest) = (segments[..taken].join("."), &segments[taken..]);
+        let child = match node {
+            Value::Object(map) => {
+                if !at.keys.is_empty() && is_tag_of(map, &name) {
+                    let through = Place {
+                        is_indirect: true,
+                        ..at.clone()
+                    };
+                    find_places(node, rest, &through, is_configs, found);
+                }
+                map.get(&name)
+            }
+            Value::Array(list) => name.parse::<usize>().ok().and_then(|at| list.get(at)),
+            _ => None,
+        };
+        let Some(child) = child else { continue };
+        if node.is_array() && is_configs(&at.keys) {
+            found.push(Place {
+                is_indirect: true,
+                ..at.clone()
+            });
+            continue;
+        }
+        let mut next = at.clone();
+        next.keys.push(name);
+        find_places(child, rest, &next, is_configs, found);
+    }
 }

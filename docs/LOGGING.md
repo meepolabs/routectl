@@ -619,8 +619,9 @@ value a learned repair wrote before sending, when the refusal names a
 value that target was not sent yet in this request; a value already
 sent, a limit no lower than the one sent, or a removed field stops the
 chain. Each such request
-emits ONE WARN PER REPAIR at resolution -- `"envelope_field_repaired"`
--- and none when no repair fired. It fires on all three dispatch walks
+emits ONE LINE PER REPAIR at resolution -- `"envelope_field_repaired"`, at
+WARN, or at DEBUG for a value the config alone set -- and none when no repair
+fired. It fires on all three dispatch walks
 (`complete`, `stream` pre-content, and `count_tokens`), at request
 resolution rather than per attempt. A request whose walk never repairs
 twice (the common case) emits exactly one line, unchanged in shape. A
@@ -665,7 +666,7 @@ value:
 | `refused_level` | Effort rewrites only: the refused effort level, a member of the effort rank (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`) |
 | `chosen_level` | Effort rewrites only: the level written in its place, a member of the same rank |
 | `direction` | Effort rewrites only: `lower` or `higher`, where the chosen level sits relative to the refused one |
-| `member_path` | Member repairs only: the path of the member the client carried and the repair removed, with array indexes left out, sanitized because its segments are names the client chose. It is a key name, never a value. On such a line `field_path` is the fixed token `carried_member` and `action` is `field_drop_repair`, or `field_lossy_drop_repair` when the member was a client's `parallel_tool_calls: false`, as described under `action`. The member repair runs with `[capability] enabled = false` too, so the field can appear on that line with learning off (`learned=false`) |
+| `member_path` | Member repairs only: the path of the member the repair removed, one the client carried or a `payload_extras` setting, with array indexes left out, sanitized because its segments are names the client or the config chose. It is a key name, never a value. On such a line `field_path` is the fixed token `carried_member` and `action` is `field_drop_repair`, or `field_lossy_drop_repair` when the member was a client's `parallel_tool_calls: false`, as described under `action`. The member repair runs with `[capability] enabled = false` too, so the field can appear on that line with learning off (`learned=false`) |
 
 A repair on a server on this machine (a loopback `base_url`) reads the same
 except that `learned` is always `false`, whatever the `action`: the refusal
@@ -1014,7 +1015,7 @@ stored level is one the request already emitted).
 | `confirmations` | Acknowledged confirmation cycles backing the verdict at authorization time. `0` for a decision no authorization permitted -- honest rather than a sentinel, since zero confirmations is exactly what authorized it |
 | `canary` | Where that identity's re-verification stood when the decision was authorized (`counting` / `due` / `in_flight`), or `none` |
 | `canary_last_outcome` | The last settled canary outcome for that incarnation (`confirmed` / `regressed` / `inconclusive`), or `none` when none has settled |
-| `member_path` | Both tiers: on a decision about a member the client carried, the sanitized path of that member (its segments are names the client chose; `field_path` is then the fixed token `carried_member`). `none` on every other decision |
+| `member_path` | Both tiers: on a decision about a member the client carried or a `payload_extras` setting, the sanitized path of that member (its segments are names the client or the config chose; `field_path` is then the fixed token `carried_member`). `none` on every other decision |
 | `decisions_acted` | WARN only: how many decisions rewrote something |
 | `decisions_planned` | WARN only: how many decisions were recorded for the request, including the refusal that ended each effort chain, so it can exceed the number of rows the request carried |
 

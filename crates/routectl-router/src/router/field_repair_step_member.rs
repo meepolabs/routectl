@@ -1,12 +1,14 @@
 //! The generic arm of the reactive field repair: a member the client sent in
 //! a node carrier (message, content part, custom tool, system block) or as a
-//! top-level `provider_extras` key, refused by name.
+//! top-level `provider_extras` key, or a setting of the operator's
+//! `payload_extras` at any depth, refused by name.
 //!
-//! The closed table cannot name such a member: its name is the client's. So
-//! this arm acts only on a path that is EXACTLY the position of a member a
-//! carrier holds, segment for segment, and removes that key from every
-//! carrier at that position and nothing else. A parent, a child, or a typed
-//! field at the same position names no carried member, so it removes
+//! The closed table cannot name such a member: its name is the client's or the
+//! config's. A setting is removed at exactly the place the refusal was laid to.
+//! For a client's member this arm acts only on a path that is EXACTLY the
+//! position of a member a carrier holds, segment for segment, and removes that
+//! key from every carrier at that position and nothing else. A parent, a child,
+//! or a typed field at the same position names no carried member, so it removes
 //! nothing; typed fields never sit in a carrier, so no typed field is
 //! reachable. Verbatim nodes (`ContentPart::Other`, `ToolDef::Other`) and
 //! sidecars are not carriers.

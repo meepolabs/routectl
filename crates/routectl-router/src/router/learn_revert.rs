@@ -11,6 +11,9 @@
 //! that what happened at the rejected location tells apart. Every other site
 //! is not undone.
 //!
+//! A setting of the operator's `payload_extras` is the exception: the field
+//! learners read its refusal first, and [`undo_setting`] answers what they leave.
+//!
 //! An undone edit must leave the request's slot holding exactly what the
 //! client sent at the rejected location, or nothing when the client sent
 //! nothing. The revert checks that against the client's wire body before it

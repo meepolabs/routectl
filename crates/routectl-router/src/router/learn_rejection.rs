@@ -1,6 +1,7 @@
 //! Child module of `learn_engine.rs`: how [`AttemptLearning`] answers one
 //! rejection. The declared-edit undo runs first, then the moved-on settlement
-//! of pending field steps, then the arbitration over the proposers; the whole
+//! of pending field steps, then the arbitration over the proposers; for a refused
+//! setting of the operator's `payload_extras` the undo runs last. The whole
 //! decision is wrapped so a repair the request's allowance refused is counted
 //! once per rejection.
 
@@ -77,8 +78,8 @@ impl AttemptLearning<'_> {
     ///
     /// `rejection.site` is what the attempt's settlement read off the wire;
     /// `None` arbitrates exactly as a rejection with no wire record. A site
-    /// naming a path one or more declared routectl edits put on the wire is
-    /// answered by undoing that edit, or not at all, and no proposer reads
+    /// naming a path one or more declared routectl edits put on the wire, other
+    /// than a config setting, is answered by undoing that edit, or not at all, and no proposer reads
     /// it: such a rejection says nothing about what the upstream accepts.
     /// The exceptions are edits, not undone, whose value a learned repair
     /// may replace (see [`Self::answer_declared`]): one required field

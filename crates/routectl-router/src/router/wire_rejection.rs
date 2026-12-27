@@ -27,7 +27,7 @@ use routectl_core::wire_check::{
     WireTap,
 };
 use routectl_core::{ChatRequest, Error, sanitize_for_log};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::class_observe::upstream_facts;
 use super::config_value::refused_setting;
@@ -560,8 +560,7 @@ fn walk<'v>(body: &'v Value, path: &[String], both: TagOrKey) -> Walk<'v> {
     for (at, key) in path.iter().enumerate() {
         node = match node {
             Value::Object(map) => {
-                let tagged =
-                    at > 0 && map.get(UNION_TAG).and_then(Value::as_str) == Some(key.as_str());
+                let tagged = at > 0 && is_tag_of(map, key);
                 match (map.get(key), tagged, both) {
                     (Some(_), true, TagOrKey::Unresolved) => return Walk::Ambiguous,
                     (Some(child), _, _) => child,
@@ -586,6 +585,11 @@ fn walk<'v>(body: &'v Value, path: &[String], both: TagOrKey) -> Walk<'v> {
 
 /// The member a tagged union names its variant by.
 const UNION_TAG: &str = "type";
+
+/// Whether `name` is the variant `map` says it is.
+pub(super) fn is_tag_of(map: &Map<String, Value>, name: &str) -> bool {
+    map.get(UNION_TAG).and_then(Value::as_str) == Some(name)
+}
 
 /// What field repair made of `pending`: the first repair on the same target
 /// for the same field recorded at or after the rejection, compared by field
