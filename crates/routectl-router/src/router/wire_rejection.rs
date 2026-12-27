@@ -109,13 +109,13 @@ impl Router {
             status,
             err.parsed_body(),
         );
-        let config_place = config_place(target, err, rejected.as_ref());
         let pending = meta.wire_rejections.len();
         let site = lend_request_record(attempt_req, tap, |record| {
             let record = record?.with_rejection(err);
             let sent = parsed_egress(&record);
             compare_parsed_request(&self.wire_check, lane, &record, sent.as_ref());
             let rejected = rejected.map(|named| named.spelled_in(lane.egress(), sent.as_ref()));
+            let config_place = config_place(target, err, rejected.as_ref());
             let site = read_site(
                 lane,
                 &record,
@@ -184,13 +184,13 @@ impl Router {
             status,
             err.parsed_body(),
         );
-        let config_place = config_place(target, err, rejected.as_ref());
         // A count body is a projection that omits the effort, so its absence
         // there says nothing about the request.
         let site = lend_request_record(attempt_req, tap, |record| {
             let record = record?;
             let sent = parsed_egress(&record);
             let rejected = rejected.map(|named| named.spelled_in(lane.egress(), sent.as_ref()));
+            let config_place = config_place(target, err, rejected.as_ref());
             let site = RejectionSite {
                 sent_effort: SentEffort::Unknown,
                 ..read_site(
@@ -243,7 +243,8 @@ impl Router {
     }
 }
 
-/// The place a config value may be read at: the location `rejected` names, else
+/// The place a config value may be read at: the location `rejected` names, as the
+/// body that went out spells it ([`RejectedWirePath::spelled_in`]), else
 /// `error.param`, which a value refusal can carry in words no template covers.
 /// Only the undo of a config value acts on the latter.
 fn config_place(

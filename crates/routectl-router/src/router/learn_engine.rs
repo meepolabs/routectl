@@ -47,7 +47,7 @@ use super::learn_proposers::{
 };
 use super::learn_revert::{MatchedEdit, SentSlot, TargetRevert};
 use super::rejection_parser::{
-    EchoedLimit, NamedRejection, RawPath, RejectionKind, RejectionValue,
+    EchoedLimit, FieldIdentity, NamedRejection, RawPath, RejectionKind, RejectionValue,
 };
 use super::repair_budget::RepairBudget;
 use super::replay_repair::{REPLAY_ACTION_STRIP_REPAIR, REPLAY_REASON_UPSTREAM_REJECTION};
@@ -180,15 +180,29 @@ impl RejectionSite {
     /// Whether `named` may be answered given what the body that went out is
     /// known to carry. A value is raised, or a temperature moved into a range,
     /// only where that body carries the refused field; an unread body, or one
-    /// whose shape does not say, is not enough. A refusal of a second output limit names no row: the row is
-    /// the limit routectl wrote.
+    /// whose shape does not say, is not enough. A refusal of a second output
+    /// limit names no row: the row is the limit routectl wrote. One laid to a
+    /// config setting names a row only at that setting
+    /// ([`Self::names_as_setting`]).
     pub(super) fn admits(site: Option<&Self>, named: &NamedRejection) -> bool {
         let needs_carried = matches!(
             named.value,
             Some(RejectionValue::Minimum(_) | RejectionValue::Temperature(_))
         );
         let is_carried = site.and_then(|site| site.in_egress) == Some(true);
-        (!needs_carried || is_carried) && !site.is_some_and(|site| site.is_second_limit)
+        (!needs_carried || is_carried)
+            && !site.is_some_and(|site| site.is_second_limit)
+            && Self::names_as_setting(site, &FieldIdentity::of_row(named.row))
+    }
+
+    /// Whether `read`, the refused name as a learner reads it, spells the config
+    /// setting the rejection is laid to key for key: a learner leaves out what
+    /// looks like an index and splits a key at its dots, so it can mean another
+    /// place. The names of the output limit are one name here, as in the table.
+    /// True where no setting is refused.
+    pub(super) fn names_as_setting(site: Option<&Self>, read: &FieldIdentity) -> bool {
+        site.and_then(Self::setting)
+            .is_none_or(|setting| FieldIdentity::folded(setting.segments()) == *read)
     }
 
     /// The one config setting the rejection names.

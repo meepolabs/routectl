@@ -468,3 +468,179 @@ fn a_level_the_config_does_not_hold_leaves_its_layer_shared() {
         "high"
     );
 }
+
+/// A name whose index-like key only the config sets is not the effort level the
+/// table knows: the config's is undone at its place, the client's or the config's
+/// accepted level stays, and nothing is remembered. A client's own pair is
+/// answered as one without any config value always was.
+#[tokio::test]
+async fn an_index_like_key_beside_an_effort_level_leaves_the_level() {
+    const NAME: &str = "output_config.0.effort";
+    let nested = "\"0\" = { effort = \"xhigh\" }";
+    let both = format!("output_config = {{ effort = \"xhigh\", {nested} }}");
+    let one = format!("output_config = {{ {nested} }}");
+    for format in [MESSAGES, INVOKE] {
+        for (case, config, own_level, own_pair) in [
+            ("config's pair", both.as_str(), false, false),
+            ("client's level", one.as_str(), true, false),
+            ("client's pair", "", true, true),
+        ] {
+            let name = format!("{} {case}", format.name);
+            let seat = Refusing::new(format, |body| {
+                at(body, NAME).map(|_| {
+                    anthropic_rejection(&format!(
+                        "{NAME}: Input should be 'low', 'medium' or 'high'"
+                    ))
+                })
+            });
+            let router = router_of(format, config, &seat);
+            let mut own = json!({"thinking": {"type": "adaptive"}});
+            if own_level {
+                own["output_config"] = json!({"effort": "xhigh"});
+            }
+            if own_pair {
+                own["output_config"]["0"] = json!({"effort": "xhigh"});
+            }
+
+            for request_no in 1..=2 {
+                let mut req = request(format.client, &own);
+                let extras = req.provider_extras.as_mut().and_then(Value::as_object_mut);
+                extras.expect("extras").remove("thinking");
+                req.routectl_internal.anthropic_thinking = native_thinking(own["thinking"].clone());
+                let done = turn(&router, req, false).await;
+
+                assert_eq!(done.served, !own_pair, "{name} {request_no}");
+                assert_eq!(seat.calls(), request_no * 2, "{name} {request_no}");
+                assert!(done.learned().is_empty(), "{name} {request_no}");
+                if !own_pair && request_no == 1 {
+                    assert_eq!(
+                        done.lines(),
+                        line(NAME, "undone_not_remembered", false),
+                        "{name}"
+                    );
+                }
+            }
+            let retried = if own_pair { "high" } else { "xhigh" };
+            let levels = ["xhigh", retried, "xhigh", retried].map(|level| Some(json!(level)));
+            assert_eq!(seat.sent_at("output_config.effort"), levels, "{name}");
+        }
+    }
+}
+
+/// Responses takes its level from `reasoning.effort` alone, so the refusal of an
+/// `output_config.effort` the config set there leaves the client's level.
+#[tokio::test]
+async fn a_refused_config_level_responses_does_not_read_leaves_the_clients() {
+    let seat = Refusing::new(RESPONSES, |body| {
+        at(body, "output_config.effort").map(|_| {
+            let message = "Unsupported value: 'max' is not supported with the 'gpt-5.6-terra' \
+                           model. Supported values are: 'low', 'medium', and 'high'.";
+            openai_error(message, "output_config.effort", "unsupported_value")
+        })
+    });
+    let router = router_of(RESPONSES, "output_config = { effort = \"max\" }", &seat);
+    let mut req = request(RESPONSES.client, &json!({"reasoning": {"effort": "max"}}));
+    req.reasoning = Some(ReasoningConfig {
+        effort: Some("max".into()),
+        ..Default::default()
+    });
+
+    let done = turn(&router, req, false).await;
+
+    assert!(done.served);
+    assert_eq!(
+        seat.sent_at("reasoning.effort"),
+        vec![Some(json!("max")); 2]
+    );
+    assert_eq!(
+        seat.sent_at("output_config.effort"),
+        [Some(json!("max")), None]
+    );
+    assert!(done.learned().is_empty());
+}
+
+/// A refusal that uses the name of a second output limit the config set, but
+/// repeats the number of the client's limit, is about the client's: that one is
+/// raised and no line lays the refusal to the config.
+#[tokio::test]
+async fn a_refusal_of_the_real_output_limit_is_not_laid_to_the_configs_second_one() {
+    let seat = Refusing::new(CHAT, |body| {
+        (body["max_tokens"].as_u64()? < 16).then(|| {
+            let message = "Invalid 'max_output_tokens': integer below minimum value. Expected a \
+                           value >= 16, but got 1 instead.";
+            openai_error(message, "max_output_tokens", "integer_below_min_value")
+        })
+    });
+    let router = router_of(CHAT, "max_output_tokens = 4096", &seat);
+    let mut req = request(CHAT.client, &json!({}));
+    req.max_tokens = Some(1);
+
+    let done = turn(&router, req, false).await;
+
+    assert!(done.served);
+    assert_eq!(
+        seat.sent_at("max_tokens"),
+        [Some(json!(1)), Some(json!(16))]
+    );
+    assert_eq!(
+        seat.sent_at("max_output_tokens"),
+        vec![Some(json!(4096)); 2]
+    );
+    assert_eq!(done.lines(), []);
+}
+
+/// Responses sends only the client's output limit, so its refusal is answered as
+/// the client's though the config names the same number under the same name.
+#[tokio::test]
+async fn a_low_limit_on_responses_is_raised_beside_the_same_config_limit() {
+    for client in CLIENTS {
+        for config in ["", "max_output_tokens = 1", "max_output_tokens = 4096"] {
+            let seat = Refusing::new(RESPONSES, |body| {
+                (body["max_output_tokens"].as_u64()? < 16).then(|| {
+                    let message = "Invalid 'max_output_tokens': integer below minimum value. \
+                                   Expected a value >= 16, but got 1 instead.";
+                    openai_error(message, "max_output_tokens", "integer_below_min_value")
+                })
+            });
+            let router = router_of(RESPONSES, config, &seat);
+            let mut req = request(client, &json!({}));
+            req.max_tokens = Some(1);
+
+            let done = turn(&router, req, false).await;
+
+            assert!(done.served, "{client:?} {config}");
+            assert_eq!(
+                seat.sent_at("max_output_tokens"),
+                [Some(json!(1)), Some(json!(16))],
+                "{client:?} {config}"
+            );
+        }
+    }
+}
+
+/// A level the client sent on Responses is replaced and remembered though the
+/// config names the same one, which that format does not take from the config.
+#[tokio::test]
+async fn a_clients_level_on_responses_is_repaired_beside_the_same_config_level() {
+    let seat = Refusing::new(RESPONSES, |body| {
+        (at(body, "reasoning.effort")? == "max").then(|| {
+            let message = "Unsupported value: 'max' is not supported with the 'gpt-5.6-terra' \
+                           model. Supported values are: 'low', 'medium', and 'high'.";
+            openai_error(message, "reasoning.effort", "unsupported_value")
+        })
+    });
+    let router = router_of(RESPONSES, "reasoning = { effort = \"max\" }", &seat);
+    let mut req = request(RESPONSES.client, &json!({"reasoning": {"effort": "max"}}));
+    req.reasoning = Some(ReasoningConfig {
+        effort: Some("max".into()),
+        ..Default::default()
+    });
+
+    let done = turn(&router, req, false).await;
+
+    assert!(done.served);
+    let sent = ["max", "high"].map(|level| Some(json!(level)));
+    assert_eq!(seat.sent_at("reasoning.effort"), sent);
+    assert_eq!(done.learned(), [key("output_config.effort.max")]);
+    assert_eq!(done.lines(), []);
+}

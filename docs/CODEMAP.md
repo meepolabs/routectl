@@ -3805,12 +3805,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `chain_error.rs`: where a dialed login whose refresh token was refused
   ranks among pre-dial refusals, gate refusals and other dialed errors
 - `src/router/config_value.rs` -- the one reading of "the operator's
-  `payload_extras` put this there", for every egress and client format:
-  `refused_setting` (the one place a rejection names in the finished body, or that
-  it names several), `sets` / `dotted_paths` (what a
-  request still holds), `is_setting_of` (whether every model of a lane still
-  sends a stored name), `asks_one_call` / `is_one_call_the_clients`; and `ConfigSetting` with
-  `warn_config_settings`, the capped line naming a refused setting
+  `payload_extras` put this there", for every client format and every egress
+  format but `bedrock-converse` (unknown fields) and `gemini`:
+  `refused_setting` (the one place a rejection names in the finished body, or
+  that it names several), `sets` / `dotted_paths` (what a request still holds),
+  `is_setting_of` (whether a stored name is configured for every model of a
+  provider entry and upstream), `asks_one_call` / `is_one_call_the_clients`;
+  and `ConfigSetting` with `warn_config_settings`, the capped line naming a
+  refused setting
 - `src/router/class_observe.rs` -- pure classification/observability leaf
   shared across the dispatch surfaces: `DispatchSurface` (+ `as_str` and the
   `const fn` per-surface rows the walk branches on, e.g. `health_error_walks`,
@@ -3995,13 +3997,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `routectl_added` / `client_changed` path the egress is not known to lack;
   operator extras that read alike are told apart by that provenance),
   the closed `revert` (placed cache markers removed; every other site
-  declined) and `undo_setting` (a config value the learners left, restored to
-  the client's value or removed)
-  with its postcondition (the request slot equals what was sent and, undone,
-  equals the client's wire value), `TargetRevert` (one edit and each config
-  setting once per target, draws the request's `RepairBudget` last, and un-declares exactly one occurrence of
-  the undone edit, since sibling leaves under a masked container share its
-  pattern), the content-free `WireRevert` state on
+  declined) with its postcondition (the request slot equals what was sent and,
+  undone, equals the client's wire value), `undo_setting` (a config value the
+  learners left, restored to the client's value or removed; compared with the
+  client's wire value only for a client of the same format), `TargetRevert`
+  (one edit and each config setting once per target, draws the request's
+  `RepairBudget` last, and un-declares exactly one occurrence of the undone
+  edit, since sibling leaves under a masked container share its pattern), the
+  content-free `WireRevert` state on
   `DispatchMeta` that `emit_wire_rejections` reads for the outcome
   (`revert_outcome`: `Repaired` when the reverted attempt succeeded,
   `Unrepaired` when it did not, `None` for a declined revert so the

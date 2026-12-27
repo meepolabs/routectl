@@ -1083,7 +1083,8 @@ once at `serve` startup and once per accepted config reload;
 `routectl config check` shows the same line.
 
 **When the provider refuses a value from `payload_extras`**, routectl handles
-it like a client's own setting, for every client format:
+it like a client's own setting, for every client format. This holds on every
+format but `bedrock-converse` and `gemini`:
 
 - **The field is refused.** routectl leaves the whole field out, a client's
   value under it included, and sends the request again once. When that
@@ -1095,8 +1096,10 @@ it like a client's own setting, for every client format:
   is remembered, so every request costs one extra call until you change the
   value. An effort level in `output_config` on `anthropic-messages` and
   `bedrock-invoke` is the exception: it is replaced by the nearest one the
-  provider lists, and that is remembered as for a client's own level. On Bedrock Mantle and on
-  `openai-chat` a refused effort level is handled like any other value.
+  provider lists, and that is remembered as for a client's own level. On the
+  Messages and Chat formats of Bedrock Mantle and on `openai-chat` a refused
+  effort level is handled like any other value. `openai-responses` takes no
+  effort level from `payload_extras`.
 - **How long it is remembered.** An unknown field is tried again after
   [`decay_hours`](#learned-capability-tempo-capability), not at a restart. The
   settings routectl knows by name, `parallel_tool_calls` on `openai-chat`
@@ -1117,19 +1120,22 @@ retention or on where a request may be routed: when the provider refuses it, it
 is left out and the request is served without it. `force_supported` does not
 prevent that.
 
-A remembered refusal shows on the Models tab ("Refused", "Normally removed
-before sending"), in `routectl doctor` and in the log. A refused value shows
-only in the log.
+A remembered refusal shows on the Models tab, in `routectl doctor` and in the
+log. On the Models tab a removed field reads "Refused" and "Normally removed
+before sending", as long as the setting is configured for every model of that
+provider entry and upstream; a replaced effort level reads "Refused" and
+"Normally changed before sending". A refused value shows only in the log.
 
 A refusal on a token count also counts, for client and config settings alike,
 and `routectl capability purge` lifts it. A server on this machine is repaired
 the same way and nothing is remembered. A setting whose own name contains a dot,
 or that sits under a key made of digits, is taken back on each request and not
 remembered. When the refused name fits a setting and another field of the
-request, the provider's error is returned. On `bedrock-converse` a
-refused unknown field is returned as the provider's error. `openai-responses`
-always sends `parallel_tool_calls`, `true` when nothing else is set, so a
-provider that refuses the field itself still refuses the request.
+request, the provider's error is returned. On `bedrock-converse` a refused
+unknown field is returned as the provider's error, and on `gemini` every refused
+setting is. `openai-responses` always sends `parallel_tool_calls`, `true` when
+nothing else is set, so a provider that refuses the field itself still refuses
+the request.
 
 The log names each such setting once, never its value: see
 [Refused `payload_extras` setting](LOGGING.md#refused-payload_extras-setting-warn).

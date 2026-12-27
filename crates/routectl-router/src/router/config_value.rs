@@ -1,5 +1,6 @@
-//! The one reading of "the operator's config put this there", for every
-//! egress format and every client format, and the log line that names a
+//! The one reading of "the operator's config put this there", for every client
+//! format and every egress format whose refusals are read (not Converse's of an
+//! unknown field, and none of Gemini's), and the log line that names a
 //! `payload_extras` setting routectl left out or replaced.
 //!
 //! A place is the config's when `payload_extras` sets it and the value there
@@ -84,9 +85,10 @@ pub(super) fn dotted_paths(req: &ChatRequest) -> Vec<String> {
     paths
 }
 
-/// Whether every model of `lane` sends what a stored `path` names from `config`,
-/// its extras laid over the provider entry's as for a request. A lane no model
-/// uses sends the entry's own.
+/// Whether `config` sets what a stored `path` names for every model of `lane`,
+/// the model's extras laid over the provider entry's as for a request. For a
+/// lane no model uses, the entry's own decide. What the egress then leaves out
+/// is not read.
 pub(super) fn is_setting_of(config: &Config, lane: &StateKey, path: &str) -> bool {
     let keys: Vec<&str> = path.split('.').collect();
     let name = lane.provider_entry();

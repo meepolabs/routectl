@@ -18,7 +18,7 @@ use super::learn_engine::{
     Proposal, Proposer, Reading, RejectionInput, RejectionSite, RemovedTools,
 };
 use super::rejection_parser::{
-    LocalizedField, REJECTION_STATUSES, RawPath, localized_field, refused_member,
+    FieldIdentity, LocalizedField, REJECTION_STATUSES, RawPath, localized_field, refused_member,
     rejected_beta_flags,
 };
 use super::replay_repair::replay_rejection_body_free;
@@ -165,8 +165,7 @@ impl Proposer for CarriedMemberProposer {
 
 /// The member of the client's or of the config the rejection refuses, unless a
 /// closed-table row is proposed for it. A config setting is one only where the
-/// refused member spells its keys one for one: a learned name leaves out what
-/// looks like an index and splits a key at its dots.
+/// refused member spells it ([`RejectionSite::names_as_setting`]).
 fn refused_client_member(input: &RejectionInput<'_>) -> Option<(RawPath, MemberOwner)> {
     let site = input.site.as_ref()?;
     let is_clients =
@@ -185,7 +184,9 @@ fn refused_client_member(input: &RejectionInput<'_>) -> Option<(RawPath, MemberO
         upstream_facts(input.err).status?,
         input.err.parsed_body(),
     )
-    .filter(|refused| setting.is_none_or(|setting| setting == refused))
+    .filter(|refused| {
+        RejectionSite::names_as_setting(Some(site), &FieldIdentity::folded(refused.segments()))
+    })
     .map(|refused| {
         let owner = setting.map_or(MemberOwner::Client, |_| MemberOwner::Config);
         (refused, owner)
