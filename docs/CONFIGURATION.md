@@ -7368,6 +7368,9 @@ itself got wrong since it started, and what the provider formats have no place
 for. It is not part of the `/status` aggregate. It is read from memory only:
 a config reload keeps it, a restart starts over.
 
+The dashboard's Doctor tab shows this list and can fill in a bug report from a
+row; see [Report a problem routectl listed itself](TROUBLESHOOTING.md#report-a-problem-routectl-listed-itself).
+
 - `version`, `os`, `arch` and `started_ms`: the routectl version, the system it
   runs on and when the daemon started.
 - `problems`, newest first. `kind` is one of:

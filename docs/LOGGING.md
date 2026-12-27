@@ -871,10 +871,15 @@ not ready to use). The same rows, with a last-seen time, are
 listed under `wire_check.local_refusals` in `/status/health`.
 
 `path` is a sanitized RFC 6901 pointer, never a body value. An object
-key renders verbatim only when it is a short ASCII identifier outside a
-client-keyed object; any other key, and every key below `metadata`, a
-tool or output schema, tool-call arguments, header maps or prompt
-variables, renders as `*`. Pointers are capped in depth and length, so a
+key renders verbatim only when it is a short ASCII identifier outside an
+object whose keys a client, its user or a tool chooses. Any other key
+renders as `*`, and so does everything below it. Masked in this way are the
+keys below `metadata`, `client_metadata`, `tags` and `labels`; a tool call's
+arguments and a tool's `input_examples`; an object where a list of blocks or
+items belongs, as in a tool's own output; header maps, prompt `variables`,
+`env`, `attributes`, `configs`, `logit_bias`, `chat_template_kwargs` and
+`provider_extras`. In a tool's or an answer's schema only the words of JSON
+Schema render. Pointers are capped in depth and length, so a
 long one names an ancestor of the location. Losses and rejections keep
 separate dedup sets, so a stream of distinct rejection paths cannot
 silence a loss WARN. Loss findings and unrepaired rejections inside the
