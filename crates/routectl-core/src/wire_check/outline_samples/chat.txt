@@ -1,0 +1,27 @@
+request outline v1
+format: chat
+body: 1K-4K
+settings
+- array: stop[string]
+- boolean: stream
+- number: max_completion_tokens temperature
+- object: function_call{} logit_bias{+1} metadata{+1}
+- object: response_format:json_schema{json_schema{schema}}
+- object: stream_options{include_usage} tool_choice:function{function{}}
+- string: model user
+tools: 2
+- kinds: function,custom
+- tool-1 function description~1-255 schema~1-255 {strict}
+- tool-2 custom description~1-255 {format:grammar{grammar{syntax,definition}}}
+functions: 1
+- kinds: untyped
+- function-1 untyped description~1-255 schema~1-255
+messages: 6
+- 1 system(string)~1-255
+- 2 user[text,image_url{image_url{detail}},input_audio{input_audio{format}},file{file{file_data,filename}}]{name}~256-1K
+- 3 assistant(null){tool_calls[function,custom],reasoning_content}~256-1K
+- 4 tool(string)~1-255
+- 5 assistant(string){function_call{},refusal}~1-255
+- 6 function(string){name}~1-255
+order
+1 2 3 4 5 6

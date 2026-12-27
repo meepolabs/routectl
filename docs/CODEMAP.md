@@ -138,6 +138,17 @@ license.
   and Relocate pairing, TRANSLATION top-level unconsumed
   extras (a key carried in the Converse field bag, `CONVERSE_FIELD_BAG`,
   counts as consumed); depth 64 / 200k-node budget sets `DiffOutcome.truncated`
+- `src/wire_check/outline.rs` -- `outline`: a client body and its
+  `IngressDialect` to an opaque `RequestOutline` (versioned text of at most
+  4 KB) or a closed `OutlineError`; size, depth and node limits checked before
+  the parse. The text holds listed words, counts, size ranges and top-level
+  setting names that pass the `path.rs` key rule; no caller yet
+- `src/wire_check/outline/words.rs` -- the fixed word lists (roles, kinds,
+  members) an outline may show; any other word is `other` or counted
+- `src/wire_check/outline/shape.rs` -- one message, tool or setting as kinds,
+  known members and size ranges, with `KeyScope` deciding which keys are open
+- `src/wire_check/outline/layout.rs` -- sections, numbered shapes and their
+  compressed order; cuts whole lines to the limit (order, tools, the rest)
 - `src/wire_check/carriage.rs` -- `IngressWire`, clone-shared per-attempt
   `WireTap` with per-direction slots (request `deposit` / `declare` drained by
   `take_request`; response `deposit_response` / `push_response_frame` /

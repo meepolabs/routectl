@@ -1,0 +1,26 @@
+request outline v1
+format: anthropic
+body: 1K-4K
+settings
+- array: mcp_servers[url{+2}]
+- boolean: stream
+- number: max_tokens
+- object: context_management{edits[clear_tool_uses_20250919{trigger:input_tokens{+1}}]}
+- object: headers{+1} house_rule{+1} metadata{+2}
+- object: output_config{effort,format:json_schema{schema}}
+- object: thinking:enabled{budget_tokens,display} tool_choice:tool
+- string: model
+system: 2
+- text~1-255
+- text{cache_control:ephemeral{ttl}}~1-255
+tools: 3
+- kinds: untyped,custom,web_search_20250305
+- tool-1 untyped description~1-255 schema~1-255 {cache_control:ephemeral,input_examples[object]}
+- tool-2 custom description~1-255 schema~1-255 {strict,+1}
+- tool-3 web_search_20250305 {max_uses,allowed_domains[string],user_location:approximate{+1}}
+messages: 3
+- 1 user(string)~1-255
+- 2 assistant[thinking{signature},redacted_thinking,text{citations[char_location{+1}]},tool_use,server_tool_use,web_search_tool_result[web_search_result{title,encrypted_content}]]~256-1K
+- 3 user[tool_result[text,image{source:base64{media_type}}]{is_error},tool_result(string),document{cache_control:ephemeral,source:url,title,context},text{+1}]~256-1K
+order
+1 2 3

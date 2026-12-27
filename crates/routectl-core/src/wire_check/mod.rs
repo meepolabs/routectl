@@ -4,7 +4,8 @@
 //! Everything here is content-free by construction: a [`WirePath`] carries
 //! only sanitized key names and indices, the closed enums label findings,
 //! and the carriage types that do hold body bytes never render them through
-//! `Debug`. Nothing in this module performs I/O.
+//! `Debug`. A [`RequestOutline`] describes the form of one request without its
+//! content. Nothing in this module performs I/O.
 
 #![deny(
     clippy::indexing_slicing,
@@ -18,6 +19,7 @@ mod carriage;
 mod diff;
 mod edits;
 mod lane;
+mod outline;
 mod path;
 
 pub use assemble::{Assembled, IncompleteReason, SseFrame, StreamAssembler, StreamExit};
@@ -28,5 +30,9 @@ pub use edits::{
 };
 pub use lane::{
     EgressKind, IngressDialect, Lane, LaneClass, Leg, captures_stream_unknowns, forwards_unknowns,
+};
+pub use outline::{
+    MAX_OUTLINE_BODY_LEN, MAX_OUTLINE_DEPTH, MAX_OUTLINE_LEN, MAX_OUTLINE_NODES, OutlineError,
+    RequestOutline, outline,
 };
 pub use path::{MAX_WIRE_PATH_DEPTH, MAX_WIRE_PATH_LEN, WILDCARD_SEGMENT, WirePath};

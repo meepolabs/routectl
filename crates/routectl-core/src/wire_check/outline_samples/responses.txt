@@ -1,0 +1,31 @@
+request outline v1
+format: responses
+body: 1K-4K
+settings
+- array: include[string]
+- boolean: store stream
+- object: client_metadata{+1} prompt{variables{+1},+1}
+- object: reasoning{effort,summary}
+- object: text{verbosity,format:json_schema{schema}}
+- string: instructions model prompt_cache_key tool_choice
+tools: 5
+- kinds: function,custom,namespace,web_search,mcp
+- tool-1 function description~1-255 schema~1-255 {strict}
+- tool-2 custom description~1-255 {format:grammar{syntax,definition}}
+- tool-3 namespace {tools[function]}
+- tool-4 web_search {external_web_access}
+- tool-5 mcp {server_label,server_url,require_approval,headers{+1}}
+input: 11
+- 1 message:developer[input_text]~1-255
+- 2 user(string)~1-255
+- 3 message:user[input_text,input_image{image_url,detail},input_file{file_data,filename}]~1-255
+- 4 reasoning{summary[summary_text],encrypted_content}~1-255
+- 5 message:assistant[output_text{annotations[url_citation]}]{phase,status}~1-255
+- 6 function_call{namespace}~1-255
+- 7 function_call_output{output}~1-255
+- 8 custom_tool_call~1-255
+- 9 custom_tool_call_output{output[input_text]}~1-255
+- 10 web_search_call{status,action:search{+1}}~1-255
+- 11 additional_tools{tools[function]}~1-255
+order
+1 2 3 4 5 6 7 8 9 10 11
