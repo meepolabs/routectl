@@ -900,7 +900,7 @@ the outer transport.
 
 ## Limiting a turn to some tools
 
-OpenAI's formats let a client limit a turn to some of the tools it declares: a `tool_choice` of type `allowed_tools`, with a mode (`auto` or `required`) and a list. routectl never shortens the `tools` array to imitate such a list, so the prompt cache is not affected by it. What a target gets:
+OpenAI's formats let a client limit a turn to some of the tools it declares: a `tool_choice` of type `allowed_tools`, with a mode (`auto` or `required`) and a list. routectl never shortens the `tools` array to imitate such a list, so cached tools stay valid. By Anthropic's documentation any change of `tool_choice` between requests, this one included, still costs a Claude target its cached messages. What a target gets:
 
 | Target format | A `required` list | An `auto` list |
 |---|---|---|
@@ -912,10 +912,11 @@ OpenAI's formats let a client limit a turn to some of the tools it declares: a `
 - **An `openai-chat` target never gets the list.** Of the Chat APIs looked at, only OpenAI's own documents it, and a host that refuses it would fail every such request. This holds for OpenAI's own Chat API too: use an `openai-responses` target when the limit matters.
 - **An `openai-responses` target gets a Responses client's list as written,** and a Chat client's in the Responses form. No provider has been asked whether it takes one, the ChatGPT login included. On a host that refuses it such a request fails, or moves to the next target of its chain, on every turn; routectl does not send it again without the list.
 - **A tool the target is not sent** does not count as allowed. When no allowed tool is sent, tool calls are forbidden (`none`) and the tools stay. Converse has no way to say that: there the choice is left out, and the model may call another tool.
-- **A `required` list behaves like a plain `required`,** or like a choice of its one tool: it counts as `forced_tool_choice`, and on a Claude model thinking is left out. A host that refuses a forced call refuses it here too. DeepSeek documents that for its thinking mode, and Anthropic for some models.
+- **A `required` list behaves like a plain `required`,** or like a choice of its one tool: it counts as `forced_tool_choice`, and on a Claude model thinking is left out. A host that refuses a forced call refuses it here too. DeepSeek documents that for its thinking mode, and Anthropic for some models. When every target of the route has `forced_tool_choice` as `unsupported`, the client gets HTTP 501 before a provider is called.
 - **A list with no mode, an unknown one or no entries** goes to an `openai-responses` target as a Responses client wrote it, and is left out and counted everywhere else.
+- **A Messages client's `required` list of its web search alone** goes to an `openai-responses` target as a forced search, not as a list.
 
-A Responses client's other choices of its own format, such as `{"type": "mcp", "server_label": "docs"}` or `{"type": "web_search"}`, go to an `openai-responses` target as written, except on Bedrock Mantle, which is sent function tools alone. A forced `{"type": "web_search"}` was accepted with the ChatGPT login; the others have not been tried with a provider. A choice whose tool routectl left out is left out with it and counted.
+A Responses client's other choices of its own format, such as `{"type": "mcp", "server_label": "docs"}` or `{"type": "web_search"}`, go to an `openai-responses` target as written, except on Bedrock Mantle, which is sent function tools alone. A forced `{"type": "web_search"}` was accepted with the ChatGPT login; the others have not been tried with a provider. A host that refuses one fails the request, or the next target of the chain gets it, on every turn. A choice whose tool routectl left out is left out with it and counted.
 
 ## One tool call at a time
 

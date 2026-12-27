@@ -494,10 +494,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   and Bedrock Invoke targets were sent OpenAI's object as it was, and every other target dropped the list, a `required`
   one included. An `openai-responses` target now gets the list and `gemini` the names of a `required` one. Every other
   target gets the one allowed tool, forced, or a demand to call some tool; an `auto` list is left out there. The lost
-  limit is counted. `openai-chat` targets do not get the list, because only OpenAI documents it there. **Two kinds of
-  request that were answered can now fail:** a `required` list on a host that refuses a forced call, as DeepSeek
-  documents for its thinking mode, and a list on an `openai-responses` host that does not take one. No provider has
-  been asked about either. See "Limiting a turn to some tools" in `docs/PROVIDER-QUIRKS.md`.
+  limit is counted. `openai-chat` targets do not get the list, because only OpenAI documents it there. See
+  "Limiting a turn to some tools" in `docs/PROVIDER-QUIRKS.md`.
+- **Some requests with such a choice were answered and can now fail,** because the choice used to be dropped: a list, or
+  a Responses client's own choice of an MCP or hosted tool, on an `openai-responses` host that refuses it; a `required`
+  list on a host that refuses a forced call, as DeepSeek documents for its thinking mode; and a `required` list when
+  every target of the route has `forced_tool_choice` as `unsupported`, which gets HTTP 501 before a provider is called.
+  Of these, only a forced `{"type": "web_search"}` has been tried with a provider: the ChatGPT login accepted it.
 - **A Messages client that forbids tool calls is obeyed on Gemini.** `{"type": "none"}` was sent as mode `AUTO`, so the
   model could still call a tool. It is now sent as `NONE`.
 - **Prompt redaction covers the pages of a web search and a web fetch.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, body

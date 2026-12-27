@@ -1896,10 +1896,10 @@ Responses lane removes. From any other client it withholds the carried
 members (see
 [Client extras follow the client's dialect](#client-extras-follow-the-clients-dialect))
 and a Chat freeform tool (`{"type": "custom", "custom": {...}}`). A
-Responses client's `{"type": "custom", "name": ...}` `tool_choice` is
-sent as written; with another `type` it goes out as a function choice,
-and a bare tool name is not sent. Wherever a freeform tool is withheld,
-so is a `tool_choice` naming it.
+Responses client's `tool_choice` of type `function` or `tool` goes out as
+a function choice, one of any other type as written, and a bare tool name
+is not sent. Wherever a freeform tool is withheld, so is a `tool_choice`
+naming it.
 
 A client's `client_metadata` object (Codex sends its installation id
 there) is withheld on this lane. Only the operator's own `client_metadata`
@@ -2196,8 +2196,9 @@ features: <keys>`.
 An OpenAI Responses client's freeform tool (`type: "custom"`) keys as
 `custom`, unless it is declared directly in an `additional_tools` input
 item, which gives it no key. A forced `tool_choice` keys as
-`forced_tool_choice`, except one typed `custom`: to move such a request,
-restrict `custom`. A target whose format has no form for the freeform
+`forced_tool_choice`, except one typed `custom`, `mcp` or like a hosted
+tool: to move a request that forces a freeform tool, restrict `custom`.
+A target whose format has no form for the freeform
 tool is sent neither the tool nor a choice that needs it. If another
 target in the chain would send it and is not itself restricted on that
 key, a restriction on the first target applies as usual, and the request
