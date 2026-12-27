@@ -535,7 +535,7 @@ A Responses client's hosted search is sent as Claude's `web_search_20250305`; se
 - Claude can end a turn that searches with `pause_turn` and expects to be called again to go on. A Responses client sees the reply as `incomplete`; routectl does not call again. By its source code, Codex then shows the text so far and stops the turn with an error; this has not been seen with a provider.
 - The tool is part of the cached prompt. After an upgrade the first request of a Codex conversation writes its cache again, and so does the first one after Claude refused the tool and routectl left it out.
 
-No provider has been asked yet: this was tested against synthetic replies only.
+Checked once with a Claude login, one model and streamed replies: the search ran, its source link arrived, and the next turn was accepted. A whole reply, an API key and domain filters were tested against synthetic replies only.
 
 ### Web search from a Claude client (`openai-responses`)
 
@@ -546,7 +546,7 @@ A Messages client's search tool is sent as OpenAI's `web_search`; see [CONFIGURA
 - `max_tool_calls` limits all built-in tools together, so it stands for `max_uses` only when search is the one built-in tool. It is not sent on the ChatGPT login: whether that login takes it is not known, and a refusal would fail every search.
 - One item can also mean that a page was opened (`open_page`) or searched within (`find_in_page`). Those are not searches: they are neither shown nor counted.
 
-No provider has been asked yet: this was tested against synthetic replies only.
+Checked with the ChatGPT login, one model and streamed replies: an offered and a forced search ran and their pages arrived. Whether a blocked domain is left out was not looked at. A whole reply and an API key were tested against synthetic replies only.
 
 ### chatgpt-oauth (`openai-responses` provider, `chatgpt.com/backend-api/codex` surface)
 

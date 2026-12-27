@@ -2311,8 +2311,12 @@ that name, and when the request forbids tool calls. A target that refuses the
 search in words routectl recognizes, or answers a 400 or 422 it does not
 recognize at all, is
 [asked again without it](#per-provider-capability-filter), on every turn in the
-second case. Bedrock and Bedrock Mantle are still not sent it. This was tested
-against synthetic replies only: no provider has been asked yet.
+second case. Bedrock and Bedrock Mantle are still not sent it.
+
+Checked once with a Claude login, one model and streamed replies: Claude ran
+the search, its source link arrived, and the next turn was accepted by Claude
+and, with the ChatGPT login, by OpenAI. A whole reply, an API key and domain
+filters were tested against synthetic replies only.
 
 - **A cached-only search becomes a live one.** By its source code, Codex
   searches only cached pages (`external_web_access: false`) unless it is set
@@ -2371,9 +2375,12 @@ against synthetic replies only: no provider has been asked yet.
   the function calls. By Anthropic's documentation Claude checks its reasoning
   against what stood before it, and refuses the request when that is gone, as
   the search is.
-  This follows the documentation and was not checked with a provider. With a
-  fixed thinking budget, a turn left without any reasoning this way can be
-  answered without thinking. The loss is counted. Two limits:
+  In the one request that checked this, one Claude model accepted such
+  reasoning all the same; whether it used it is not known, and reasoning both
+  before and after the search was not tried. routectl keeps to the
+  documentation. With a fixed thinking budget, a turn left without any
+  reasoning this way can be answered without thinking. The loss is counted.
+  Two limits:
   - A redacted block anywhere in a reply keeps all of the reply's reasoning
     from the client, so its history carries none, not even from before the
     search. Only a stream that had already sent some when the block came
@@ -2393,8 +2400,12 @@ A Messages client's web search tool (`web_search_<date>`, as Claude Code
 sends) goes to an `openai-responses` target, with an API key or the ChatGPT
 login, as OpenAI's own `web_search`, and the reply comes back as Claude's
 search blocks, whole and streamed. Bedrock Mantle is still not sent the
-tool. This was tested against synthetic replies only: no provider has been
-asked yet.
+tool.
+
+Checked with the ChatGPT login, one model and streamed replies: an offered and
+a forced search ran and their pages arrived, and a Claude model accepted the
+next turn. Whether a blocked domain is left out was not looked at. A whole
+reply and an API key were tested against synthetic replies only.
 
 - **Settings.** `allowed_domains`, `blocked_domains` and `user_location`
   carry over. A `tool_choice` that names the search forces it, unless the
