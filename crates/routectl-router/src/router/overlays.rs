@@ -48,6 +48,8 @@ pub(super) fn apply_layered_overlays(
         req.provider_extras.as_ref(),
         operator_payload.as_deref(),
     );
+    let overlaid_client =
+        client_values_under(operator_payload.as_deref(), req.provider_extras.as_ref());
     merge_payload_extras(
         &target.provider_name,
         provider_payload,
@@ -227,8 +229,22 @@ pub(super) fn apply_layered_overlays(
     internal.operator_betas =
         crate::beta_capability::operator_betas(provider_headers, &target.model.header_extras);
     internal.operator_payload_extras = operator_payload;
+    internal.overlaid_client_extras = overlaid_client;
     internal.declared_edits.extend(operator_edits);
     req.routectl_internal = internal;
+}
+
+/// The `client` extras under the top-level keys `operator` sets.
+fn client_values_under(
+    operator: Option<&Value>,
+    client: Option<&Value>,
+) -> Option<std::sync::Arc<Value>> {
+    let (operator, client) = (operator?.as_object()?, client?.as_object()?);
+    let overlaid: serde_json::Map<String, Value> = operator
+        .keys()
+        .filter_map(|key| Some((key.clone(), client.get(key)?.clone())))
+        .collect();
+    (!overlaid.is_empty()).then(|| std::sync::Arc::new(Value::Object(overlaid)))
 }
 
 /// The operator's own payload extras: provider then model `payload_extras`,

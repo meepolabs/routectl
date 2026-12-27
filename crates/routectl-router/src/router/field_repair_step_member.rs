@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use routectl_core::capability::SignalTier;
-use routectl_core::wire_check::{EditKind, EditSite};
+use routectl_core::wire_check::{EditKind, EditSite, WirePath};
 use routectl_core::{ChatRequest, ContentPart, MessageContent, SystemContent, ToolDef};
 use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
 use serde_json::{Map, Value};
@@ -27,6 +27,7 @@ use serde_json::{Map, Value};
 use crate::field_verdict::{FieldAdmission, FieldRepairGuard, FieldVerdictKey};
 
 use super::super::super::DispatchMeta;
+use super::super::super::config_value;
 use super::super::super::edit_declare::declare;
 use super::super::super::rejection_parser::{FieldIdentity, RawPath};
 use super::super::super::repair_budget::RepairBudget;
@@ -235,6 +236,41 @@ fn remove_member(req: &mut ChatRequest, kind: Carrier, path: &[&str]) -> usize {
     removed
 }
 
+/// Where a member the generic arm may remove sits.
+#[derive(Clone, Copy)]
+enum MemberPlace {
+    /// A setting of the operator's `payload_extras`, at any depth, with
+    /// whatever the client set under it.
+    Config,
+    Carried(Carrier),
+}
+
+impl MemberPlace {
+    /// Take the member `path` names off `req`, returning the wire pointer
+    /// pattern the removal is declared under, or `None` when nothing was there.
+    fn take(self, req: &mut ChatRequest, path: &[&str]) -> Option<String> {
+        match self {
+            Self::Config => {
+                let (key, parents) = path.split_last()?;
+                let taken = if path == [PARALLEL_TOOL_CALLS_KEY] {
+                    routectl_providers::openai_compat::take_parallel_choice(req)
+                } else {
+                    parents
+                        .iter()
+                        .try_fold(req.provider_extras.as_mut()?, |node, key| node.get_mut(key))?
+                        .as_object_mut()?
+                        .remove(*key)
+                        .is_some()
+                };
+                taken.then(|| WirePath::from_segments(path.iter().copied()).pattern())
+            }
+            Self::Carried(kind) => {
+                (remove_member(req, kind, path) > 0).then(|| kind.pointer(path[path.len() - 1]))
+            }
+        }
+    }
+}
+
 /// The carrier kind whose members sit at exactly `segments`: a carrier
 /// position plus one client member key that the capability strip does not
 /// own. A structural answer, so it holds for a persisted path whatever a
@@ -278,29 +314,30 @@ pub(in crate::router) fn carried_member_paths(req: &ChatRequest) -> Vec<String> 
     paths.into_iter().collect()
 }
 
-/// A clone of `req` without the member `path` names in any carrier at that
-/// exact position, with the wire pointer pattern the removal is declared
-/// under. `None` when no carrier held it, or it is still carried after.
+/// A clone of `req` without the member `path` names, a config setting or a
+/// member of any carrier at that exact position, with the wire pointer pattern
+/// the removal is declared under. `None` when no carrier held it, or it is still carried after.
 pub(in crate::router) fn without_carried_member(
     req: &ChatRequest,
     path: &str,
 ) -> Option<(ChatRequest, String)> {
     let segments: Vec<&str> = path.split('.').collect();
-    let kind = member_carrier(&segments)?;
+    let place = if config_value::sets(req, &segments) {
+        MemberPlace::Config
+    } else {
+        MemberPlace::Carried(member_carrier(&segments)?)
+    };
     let mut scratch = req.clone();
-    if remove_member(&mut scratch, kind, &segments) == 0
-        || carried_member(&scratch, &segments).is_some()
-    {
-        return None;
-    }
-    Some((scratch, kind.pointer(segments.last()?)))
+    let pointer = place.take(&mut scratch, &segments)?;
+    carried_member(&scratch, &segments)
+        .is_none()
+        .then_some((scratch, pointer))
 }
 
 /// Whether the body `req` becomes states the client's request for one tool
-/// call per reply, with a tool to call. A value the operator's `payload_extras`
-/// put there is not the client's.
+/// call per reply, with a tool to call.
 pub(in crate::router) fn states_client_choice(req: &ChatRequest) -> bool {
-    !carries_operator_choice(req) && states_one_call(req)
+    states_one_call(req) && config_value::is_one_call_the_clients(req)
 }
 
 /// Whether the member drop that made `after` loses the client's request for
@@ -314,28 +351,6 @@ fn states_one_call(req: &ChatRequest) -> bool {
     req.routectl_internal
         .egress
         .is_some_and(|egress| routectl_providers::egress_states_one_call(egress, req))
-}
-
-/// Whether the `parallel_tool_calls` of `req` is the operator's `payload_extras`
-/// value, laid over a client that sent none or another one. An equal value from
-/// both is the client's too, and an undone one no longer stands.
-fn carries_operator_choice(req: &ChatRequest) -> bool {
-    let pointer = Carrier::TopLevel.pointer(PARALLEL_TOOL_CALLS_KEY);
-    let internal = &req.routectl_internal;
-    let operator = internal
-        .operator_payload_extras
-        .as_deref()
-        .and_then(|extras| extras.get(PARALLEL_TOOL_CALLS_KEY));
-    let carried = req
-        .provider_extras
-        .as_ref()
-        .and_then(|extras| extras.get(PARALLEL_TOOL_CALLS_KEY));
-    operator.is_some()
-        && operator == carried
-        && internal
-            .declared_edits
-            .iter()
-            .any(|edit| edit.site() == EditSite::OperatorPayloadExtras && edit.path() == pointer)
 }
 
 /// Whether `req` carries any member the generic arm could be asked to
@@ -394,14 +409,15 @@ enum MemberClaim<'a> {
 }
 
 impl<'a> FieldRepairPlan<'a> {
-    /// Remove the client member `path` names from every carrier at exactly
-    /// that position on `attempt_req`, for a rejection already attributed to
-    /// a member the client sent unchanged on a fidelity lane.
+    /// Remove the member `path` names from `attempt_req`, for a rejection
+    /// already attributed to it: a config setting, on any lane, or a member the
+    /// client sent unchanged on a fidelity lane, from every carrier at exactly
+    /// that position.
     ///
     /// `Some(status)`: the member was removed, one repair was charged, the
     /// removal was declared, and a step awaits settlement. `None`: nothing
-    /// changed and nothing was charged -- the plan is not on a fidelity lane,
-    /// no carrier holds exactly that member, this target already repaired
+    /// changed and nothing was charged -- neither the config nor, on a fidelity
+    /// lane, a carrier holds exactly that member, this target already repaired
     /// it, the allowance is spent, or the verdict cannot be keyed or acts.
     pub(in crate::router) fn apply_member(
         &mut self,
@@ -412,30 +428,34 @@ impl<'a> FieldRepairPlan<'a> {
         budget: &mut RepairBudget,
         reject_status: u16,
     ) -> Option<u16> {
-        self.wire?;
         let segments: Vec<&str> = path.segments().collect();
         let identity = FieldIdentity::of_member(segments.iter().copied());
         if self.past_values(&identity).next().is_some() {
             return None;
         }
-        let kind = carried_member(attempt_req, &segments)?;
-        let key = *segments.last()?;
+        let place = if config_value::sets(attempt_req, &segments) {
+            MemberPlace::Config
+        } else {
+            self.wire?;
+            MemberPlace::Carried(carried_member(attempt_req, &segments)?)
+        };
         let dotted = segments.join(".");
         if !budget.check_or_mark_refusal() {
             return None;
         }
         let claim = self.claim_member(&dotted)?;
         let was_stated = states_client_choice(attempt_req);
-        let removed = remove_member(attempt_req, kind, &segments);
-        debug_assert!(removed > 0, "a carried member is removed from its carrier");
+        let pointer = place.take(attempt_req, &segments)?;
         let charged = budget.draw();
         debug_assert!(charged, "check_or_mark_refusal held before the mutation");
-        declare(
-            attempt_req,
-            EditSite::FieldRepair,
-            kind.pointer(key),
-            EditKind::Remove,
-        );
+        if self.wire.is_some() {
+            declare(
+                attempt_req,
+                EditSite::FieldRepair,
+                pointer,
+                EditKind::Remove,
+            );
+        }
         for candidate in &mut self.candidates {
             drop(candidate.guard.take());
         }

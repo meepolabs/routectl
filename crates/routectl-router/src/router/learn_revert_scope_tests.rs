@@ -201,16 +201,17 @@ async fn a_rejection_naming_a_path_the_body_lacks_is_ignored_without_a_warning()
 
 /// Router edits are declared on fidelity lanes only, and on a translation
 /// lane the client's pointers are not the egress's: even an edit the egress
-/// declares at the rejected path is not reverted, and nothing warns.
+/// declares at the rejected path of a client's value is not reverted, and
+/// nothing warns.
 #[tokio::test]
 async fn a_translation_lane_neither_reverts_nor_warns() {
     for surface in SURFACES {
         let edit = DeclaredEdit::new(EditSite::DialectFieldStrip, MASKED_OP_KEY, EditKind::Add)
             .expect("a matchable pattern");
         let provider = ScriptedProvider::declaring(faithful, refuse_op_key_while_carried, edit);
-        let block = format!("{ANTHROPIC}{OPERATOR_EXTRA}");
-        let router = router(&block, false, &[Arc::clone(&provider)]);
-        let req = request_with(IngressDialect::Chat, &json!({"metadata": {}}), true);
+        let router = router(ANTHROPIC, false, &[Arc::clone(&provider)]);
+        let client = json!({"metadata": {"op_key": "client"}});
+        let req = request_with(IngressDialect::Chat, &client, true);
 
         let outcome = dispatch(&router, surface, req).await;
 
@@ -346,7 +347,7 @@ fn carries_metadata_leaf(req: &ChatRequest, leaf: &str) -> bool {
 fn refuse_op_b_then_op_a(req: &ChatRequest) -> Result<()> {
     for leaf in ["op_b", "op_a"] {
         if carries_metadata_leaf(req, leaf) {
-            return Err(rejection(&format!("metadata.{leaf}")));
+            return Err(value_rejection(&format!("metadata.{leaf}")));
         }
     }
     Ok(())

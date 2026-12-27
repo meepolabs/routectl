@@ -814,8 +814,9 @@ license.
   egress (the anthropic-api egress keeps its own inline parse);
   `refuse_past_freeform_calls` refuses, for every egress but openai-compat, a
   request whose history holds a freeform call
-- `src/operator_extras.rs` -- `operator_value` / `retained_operator_value`
-  (the operator's own `payload_extras` value of a top-level key, cut to what
+- `src/operator_extras.rs` -- `operator_value`
+  (the operator's own `payload_extras` value of a top-level key, cut by
+  `managed_keys::retained_operator_value` to what
   the merged extras still carry), `client_value_differs` and
   `declare_client_value_strip`: the client-identity withhold the Bedrock
   `metadata` seams and the Bedrock Mantle Responses `client_metadata`
@@ -828,9 +829,9 @@ license.
   declares the choice removed and reports the loss Bedrock Converse and gemini
   count as `one_tool_call_not_carried`. For the direct Chat body, one rule the
   egress writes by and the router repairs by: `chat_states_one_call`,
-  `chat_carries_client_choice` (never the operator's `payload_extras` value) and
-  `take_client_choice` (clears both forms), re-exported from `openai_compat`
-  with `PARALLEL_TOOL_CALLS_KEY`
+  `chat_carries_parallel_choice` (the operator's `payload_extras` value
+  included) and `take_parallel_choice` (clears both forms), re-exported from
+  `openai_compat` with `PARALLEL_TOOL_CALLS_KEY`
 - `src/plaintext_reasoning.rs` -- `strip_plaintext_reasoning`: declares the
   plain-text prior-turn reasoning (`Message.reasoning`) removed at each client
   key and index, and reports the loss that anthropic-api, Bedrock Invoke,
@@ -3441,7 +3442,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   choice before a repair's mutation), `install_step` (step installation after it)
   and `release_unteaching` (frees the guards on a field that would commit nothing)
 - `src/router/field_repair_step_member.rs` -- the generic carried-member arm:
-  `FieldRepairPlan::apply_member` removes a refused client member from every
+  `FieldRepairPlan::apply_member` removes a refused `payload_extras` setting
+  at any depth, or a refused client member from every
   node carrier (or client top-level extras) at exactly the named index-free
   path, declares the Remove, and holds a `MemberStep` that commits
   `field:<path>` on a repaired success or once a different carried field is
@@ -3802,6 +3804,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/chain_error_login_tests.rs` -- `#[path]` sidecar of
   `chain_error.rs`: where a dialed login whose refresh token was refused
   ranks among pre-dial refusals, gate refusals and other dialed errors
+- `src/router/config_value.rs` -- the one reading of "the operator's
+  `payload_extras` put this there", for every egress and client format:
+  `refused_setting` (what a rejection names), `sets` / `dotted_paths` (what a
+  request still holds), `is_setting_of` (whether a stored name is still
+  configured), `is_one_call_the_clients`; and `ConfigSetting` with
+  `warn_config_settings`, the capped line naming a refused setting
 - `src/router/class_observe.rs` -- pure classification/observability leaf
   shared across the dispatch surfaces: `DispatchSurface` (+ `as_str` and the
   `const fn` per-surface rows the walk branches on, e.g. `health_error_walks`,
@@ -3985,8 +3993,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   computed at settlement from the attempt's request edits, only for a
   `routectl_added` / `client_changed` path the egress is not known to lack;
   operator extras that read alike are told apart by that provenance),
-  the closed `revert` (operator payload extras restored to the client's
-  value or removed; placed cache markers removed; every other site declined)
+  the closed `revert` (placed cache markers removed; every other site
+  declined) and `undo_setting` (a config value the learners left, restored to
+  the client's value or removed)
   with its postcondition (the request slot equals what was sent and, undone,
   equals the client's wire value), `TargetRevert` (once per target, draws the
   request's `RepairBudget` last, and un-declares exactly one occurrence of

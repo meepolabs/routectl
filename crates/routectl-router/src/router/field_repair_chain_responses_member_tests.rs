@@ -2,7 +2,7 @@
 // real Mantle Responses egress: the `Unsupported parameter` refusal of a
 // prompt-cache member the client sent is retried without that member alone,
 // learned only once the retry succeeds, and dropped before dispatch on the
-// next request. A member routectl put on the wire learns nothing, and two
+// next request. A member the config put there is handled the same way, and two
 // declared edits at the member's path do not keep the client's refusal from
 // the learners.
 // An `include!`d FRAGMENT of `field_repair_chain_tests.rs`, inside its
@@ -205,14 +205,10 @@ async fn a_mantle_cache_member_drop_whose_retry_fails_learns_nothing() {
     assert_eq!(router.field_verdicts().snapshot_len(), 0);
 }
 
-/// Who put the refused member on the wire decides: the client's member is
-/// learned, a member an operator payload extra put there is neither learned,
-/// nor reverted, nor warned about, and the refusal reaches the client.
-///
-/// Mutation check: drop the `ClientUnchanged` check in
-/// `CarriedMemberProposer::propose` -> red on "operator extra".
+/// A refused member is dropped and learned whoever put it there, the client or
+/// an operator payload extra, with no edit-rejected warning.
 #[tokio::test]
-async fn only_a_member_the_client_sent_is_learned_on_mantle_responses() {
+async fn a_refused_member_is_learned_whoever_set_it_on_mantle_responses() {
     let rows: [(&str, Respond, &str, usize, Vec<String>); 2] = [
         (
             "client member",
@@ -225,8 +221,8 @@ async fn only_a_member_the_client_sent_is_learned_on_mantle_responses() {
             "operator extra",
             refuse_service_tier,
             "payload_extras = { service_tier = \"priority\" }\n",
-            1,
-            Vec::new(),
+            2,
+            vec![key(SERVICE_TIER)],
         ),
     ];
     for (name, respond, extra, calls, expected) in rows {

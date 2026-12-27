@@ -822,6 +822,8 @@ mod one_call {
         (counters.repair_lossy, counters.preflight_lossy_drops)
     }
 
+    include!("preflight_daemon_config_value_tests.rs");
+
     include!("preflight_daemon_local_server_tests.rs");
 
     include!("preflight_daemon_low_limit_tests.rs");

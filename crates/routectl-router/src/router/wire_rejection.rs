@@ -21,6 +21,7 @@
 //! Reads only. Nothing here changes the request, the error, or the learned
 //! state the repair settles.
 
+use routectl_core::failure_class::classify;
 use routectl_core::wire_check::{
     AttemptRecord, EditSite, EgressKind, Lane, LaneClass, Leg, RejectionProvenance, WirePath,
     WireTap,
@@ -29,14 +30,15 @@ use routectl_core::{ChatRequest, Error, sanitize_for_log};
 use serde_json::Value;
 
 use super::class_observe::upstream_facts;
-use super::field_repair::repair_action_is_lossy;
+use super::config_value::refused_setting;
+use super::field_repair::{class_can_name_a_field, repair_action_is_lossy};
 use super::learn_engine::{EffortRank, RejectionSite, SentEffort, ThinkingShape};
 use super::learn_revert::{
     EditAttribution, MatchedEdit, SentSlot, WireRevert, attributable, revert_outcome,
 };
 use super::rejection_parser::{
     CONVERSE_FIELD_BAG, FieldIdentity, REJECTION_STATUSES, RawPath, RejectedWirePath,
-    rejected_wire_path,
+    error_param_path, rejected_wire_path,
 };
 use super::wire_check::{
     SampleCharge, attempt_lane, compare_parsed_request, lend_request_record, parsed_egress,
@@ -107,13 +109,21 @@ impl Router {
             status,
             err.parsed_body(),
         );
+        let config_place = config_place(target, err, rejected.as_ref());
         let pending = meta.wire_rejections.len();
         let site = lend_request_record(attempt_req, tap, |record| {
             let record = record?.with_rejection(err);
             let sent = parsed_egress(&record);
             compare_parsed_request(&self.wire_check, lane, &record, sent.as_ref());
             let rejected = rejected.map(|named| named.spelled_in(lane.egress(), sent.as_ref()));
-            let site = read_site(lane, &record, sent.as_ref(), rejected.as_ref(), pending);
+            let site = read_site(
+                lane,
+                &record,
+                sent.as_ref(),
+                rejected.as_ref(),
+                config_place.as_ref(),
+                pending,
+            );
             Some((site, rejected))
         });
         let Some((site, rejected)) = site else {
@@ -129,7 +139,7 @@ impl Router {
         {
             self.warn_edit_rejected(lane, &path, attribution);
         }
-        if site.matched_edit != MatchedEdit::None {
+        if site.matched_edit != MatchedEdit::None || site.config.is_some() {
             meta.wire_reverts.push(WireRevert::declined(pending));
         }
         meta.wire_rejections.push(PendingWireRejection {
@@ -174,6 +184,7 @@ impl Router {
             status,
             err.parsed_body(),
         );
+        let config_place = config_place(target, err, rejected.as_ref());
         // A count body is a projection that omits the effort, so its absence
         // there says nothing about the request.
         let site = lend_request_record(attempt_req, tap, |record| {
@@ -182,7 +193,14 @@ impl Router {
             let rejected = rejected.map(|named| named.spelled_in(lane.egress(), sent.as_ref()));
             let site = RejectionSite {
                 sent_effort: SentEffort::Unknown,
-                ..read_site(lane, &record, sent.as_ref(), rejected.as_ref(), 0)
+                ..read_site(
+                    lane,
+                    &record,
+                    sent.as_ref(),
+                    rejected.as_ref(),
+                    config_place.as_ref(),
+                    0,
+                )
             };
             Some((site, rejected))
         });
@@ -225,6 +243,24 @@ impl Router {
     }
 }
 
+/// The place a config value may be read at: the location `rejected` names, else
+/// `error.param`, which a value refusal can carry in words no template covers.
+/// Only the undo of a config value acts on the latter.
+fn config_place(
+    target: &DispatchTarget,
+    err: &Error,
+    rejected: Option<&RejectedWirePath>,
+) -> Option<RawPath> {
+    if let Some(named) = rejected {
+        return (!named.wire.is_coarsened()).then(|| named.locator.clone());
+    }
+    let kind = target.provider_kind?;
+    if !class_can_name_a_field(&classify(err, Some(kind)).class, kind) {
+        return None;
+    }
+    error_param_path(kind, err.parsed_body()?)
+}
+
 /// What the attempt's record says about the location `rejected` names:
 /// where it came from, whether the body that went out carries it, and the
 /// declared edits that put it there. `body` is the record's egress body,
@@ -236,6 +272,7 @@ fn read_site(
     record: &AttemptRecord<'_>,
     body: Option<&Value>,
     rejected: Option<&RejectedWirePath>,
+    config_place: Option<&RawPath>,
     pending: usize,
 ) -> RejectionSite {
     let path = exact_locator(rejected);
@@ -267,6 +304,10 @@ fn read_site(
             .zip(sent)
             .map(|(path, sent)| SentSlot::at(sent, path))
             .unwrap_or_default(),
+        config: config_place
+            .zip(body)
+            .and_then(|(place, sent)| refused_setting(record.canonical(), sent, place.as_slice()))
+            .map(|keys| RawPath::new(keys.iter().map(String::as_str))),
         pending,
         sent_effort,
         thinking,

@@ -12,6 +12,7 @@ use routectl_core::wire_check::EditSite;
 use super::super::DispatchMeta;
 use super::super::capability_learn::LearnDedupeKey;
 use super::super::capability_observe::UntranslatedCapabilities;
+use super::super::config_value::ConfigSetting;
 use super::super::field_repair::{FieldSurface, SamplingParam, is_ranked, rejected_field};
 use super::super::learn_revert::answer_declared_edit;
 use super::super::rejection_parser::{NamedRejection, RejectionKind};
@@ -44,6 +45,16 @@ const REPLACEABLE_VALUE_SITES: [EditSite; 5] = [
     EditSite::MaxTokensRename,
     EditSite::LegacyFieldFold,
 ];
+
+/// The config setting `rejection` refuses, as `attempt_req` holds it.
+fn config_setting(rejection: &Rejection<'_>, attempt_req: &ChatRequest) -> Option<ConfigSetting> {
+    let path = rejection.site.as_ref()?.config.as_ref()?;
+    Some(ConfigSetting::at(
+        rejection.target,
+        attempt_req,
+        path.as_slice(),
+    ))
+}
 
 impl AttemptLearning<'_> {
     /// Arbitrate a rejection that already passed auth recovery: every
@@ -84,6 +95,11 @@ impl AttemptLearning<'_> {
     /// reasoning blob a replay rejection may echo; the field, canary and beta
     /// repairs keep the raw rejection.
     ///
+    /// A refused value of the operator's `payload_extras`
+    /// ([`RejectionSite::config`]) is read by the field learners first, on every
+    /// lane, and by no other. The undo answers what they leave: a refused value
+    /// of a known field, or a key no learned entry can be named after.
+    ///
     /// A rejection laid to the request's defective transcript (see
     /// [`Rejection::transcript_rejection`]) proceeds without consulting any
     /// proposer, after the declared-edit undo, and is held for
@@ -122,14 +138,28 @@ impl AttemptLearning<'_> {
     ) -> FailureDecision {
         self.pending_capability = None;
         self.transcript_rejection = rejection.transcript_rejection;
-        if let Some(decision) = self.answer_declared(&rejection, attempt_req, meta, budget) {
+        let is_config = rejection
+            .site
+            .as_ref()
+            .is_some_and(|site| site.config.is_some());
+        if !is_config
+            && let Some(decision) = self.answer_declared(&rejection, attempt_req, meta, budget)
+        {
             return decision;
         }
-        if self.transcript_rejection {
-            return FailureDecision::Proceed;
+        if !self.transcript_rejection {
+            self.settle_field_moved_on(&rejection, attempt_req, meta);
+            let decision = self.arbitrate_proposers(&rejection, attempt_req, meta, budget, dedupe);
+            if !is_config || matches!(decision, FailureDecision::Retry { .. }) {
+                return decision;
+            }
         }
-        self.settle_field_moved_on(&rejection, attempt_req, meta);
-        self.arbitrate_proposers(rejection, attempt_req, meta, budget, dedupe)
+        if is_config {
+            self.answer_declared(&rejection, attempt_req, meta, budget)
+        } else {
+            None
+        }
+        .unwrap_or(FailureDecision::Proceed)
     }
 
     /// The decision for a rejection laid to declared routectl edits: a retry
@@ -149,6 +179,7 @@ impl AttemptLearning<'_> {
         let sent = self
             .named_row(rejection)
             .and_then(|named| Some((named.row, named.row.sent_value(attempt_req)?)));
+        let setting = config_setting(rejection, attempt_req);
         let reverted = answer_declared_edit(
             &mut self.revert,
             rejection.site.as_ref(),
@@ -170,6 +201,7 @@ impl AttemptLearning<'_> {
         if let (Some(plan), Some((row, value))) = (self.field_plan.as_mut(), sent) {
             plan.note_undone(row, value);
         }
+        meta.config_undone.extend(setting);
         self.skip_replay_backoff = true;
         Some(FailureDecision::Retry {
             last_err_body_free: None,
@@ -255,12 +287,13 @@ impl AttemptLearning<'_> {
     /// walk's decision, holding a `Proceed`'s capability proposal.
     fn arbitrate_proposers(
         &mut self,
-        rejection: Rejection<'_>,
+        rejection: &Rejection<'_>,
         attempt_req: &mut ChatRequest,
         meta: &mut DispatchMeta,
         budget: &mut RepairBudget,
         dedupe: &mut HashSet<LearnDedupeKey>,
     ) -> FailureDecision {
+        let setting = config_setting(rejection, attempt_req);
         let (err, class, target) = (rejection.err, rejection.class, rejection.target);
         let client_req = rejection.client_req;
         let withheld_betas = std::sync::Arc::clone(&attempt_req.routectl_internal.withheld_betas);
@@ -279,7 +312,7 @@ impl AttemptLearning<'_> {
             target,
             replay_carried: self.replay_plan.is_some(),
             table: self.router.field_repair_table(),
-            site: rejection.site,
+            site: rejection.site.clone(),
             client_betas: &client_req.anthropic_beta,
             withheld_betas: &withheld_betas,
             beta_assembly: rejection.beta_assembly,
@@ -301,6 +334,11 @@ impl AttemptLearning<'_> {
             thinking,
         };
         let decided = arbitrate(&input, &mut sink);
+        if matches!(decided, Arbitration::FieldRepair | Arbitration::CanaryRetry)
+            && let Some(record) = meta.field_repairs.last_mut()
+        {
+            record.config = setting;
+        }
         if decided == Arbitration::ToolRemoval && !self.removed_what_was_named() {
             let untranslated = UntranslatedCapabilities::default();
             self.observe_generic(err, class, target, client_req, &untranslated, dedupe, meta);

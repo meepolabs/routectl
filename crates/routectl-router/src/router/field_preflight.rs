@@ -110,11 +110,13 @@ use crate::field_verdict::{FieldVerdictKey, PreflightAuthorization};
 use crate::field_verdict_value::VerdictValue;
 
 use super::class_observe::DispatchSurface;
+use super::config_value::{self, ConfigSetting};
 use super::edit_declare::{declare_field_edit, fidelity_dialect};
 use super::field_repair::{
     AttributableLane, ClassRefusal, FIELD_ACTION_DROP_REPAIR, FIELD_ACTION_LOSSY_DROP_REPAIR,
     FieldRepairRow, FieldRepairTable, FieldSurface, FieldTransform, TransformClass,
-    field_repair_admits_kind, is_ranked, learned_ceiling_is_usable, present_rows, ranked_pick,
+    field_repair_admits_kind, is_config_alone, is_ranked, learned_ceiling_is_usable, present_rows,
+    ranked_pick,
 };
 use super::rejection_parser::{NamedRejection, RejectionKind, RejectionValue};
 use super::repair_budget::RepairBudget;
@@ -823,6 +825,10 @@ impl Router {
         let fill_clamped =
             matches!(edit, PreflightEdit::Ceiling(_)) && row.surface.clamp_writes_fill(planned);
         let loses_choice = edit == PreflightEdit::Drop && row.surface.drop_loses_choice(planned);
+        let config = row
+            .surface
+            .config_path(planned)
+            .map(|path| ConfigSetting::at(target, planned, path));
         let adopted = apply_transform(planned, row.surface, edit)
             .ok_or(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION)?;
         // The request is now counted against this identity's wrong-repair
@@ -884,6 +890,7 @@ impl Router {
                 // authorized under.
                 authorization: Some(authorization_record(authorization)),
                 member_path: None,
+                config,
             },
             canary: None,
             accounting: Some(accounting),
@@ -1347,6 +1354,7 @@ fn unchanged_record(
         direction: None,
         authorization: None,
         member_path: None,
+        config: None,
     }
 }
 
@@ -1436,6 +1444,7 @@ pub(super) fn plan_transform_for_tests(
                 // gates that authorize one.
                 authorization: None,
                 member_path: None,
+                config: None,
             },
         ),
         None => (
@@ -1450,6 +1459,7 @@ pub(super) fn plan_transform_for_tests(
                 direction: None,
                 authorization: None,
                 member_path: None,
+                config: None,
             },
         ),
     }
@@ -1559,11 +1569,13 @@ pub(super) fn emit_field_preflight(meta: &super::DispatchMeta) {
     }
     let acted: Vec<&super::FieldPreflight> =
         meta.field_preflight.iter().filter(|r| r.acted).collect();
-    if acted.is_empty() {
-        // Nothing acted: this request rewrote nothing, so it earns no
-        // request-level WARN at all.
-        return;
-    }
+    // A value the config alone set is left out of every request, so it earns no
+    // line per request: `Router::warn_config_settings` names it once.
+    let reported: Vec<&super::FieldPreflight> = acted
+        .iter()
+        .copied()
+        .filter(|record| !is_config_alone(record.config.as_ref()))
+        .collect();
     // The line names the HIGHEST-IMPACT acting decision, not the first one
     // planned. One WARN has to stand for the whole request, and what an operator
     // needs from it is the worst thing that happened: a request that rewrote a
@@ -1573,7 +1585,9 @@ pub(super) fn emit_field_preflight(meta: &super::DispatchMeta) {
     // lane, while a wrong envelope verdict costs one field. The AGGREGATE counts
     // below still describe every decision, so nothing is hidden by the choice of
     // which one to name.
-    let headline = warn_headline(&acted).expect("the non-empty check above guarantees one");
+    let Some(headline) = warn_headline(&reported) else {
+        return;
+    };
     // The HEADLINE's own provenance, carried through from the authorization that
     // permitted the rewrite this line names. Read off the selected headline
     // rather than aggregated across the acting set: the four values describe ONE

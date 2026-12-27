@@ -466,7 +466,7 @@ fn same_number(a: &serde_json::Number, b: &serde_json::Number) -> bool {
 pub(super) struct RawPath(Vec<String>);
 
 impl RawPath {
-    fn new<'s>(segments: impl IntoIterator<Item = &'s str>) -> Self {
+    pub(super) fn new<'s>(segments: impl IntoIterator<Item = &'s str>) -> Self {
         Self(segments.into_iter().map(str::to_owned).collect())
     }
 
@@ -519,6 +519,15 @@ pub(super) fn rejected_wire_path(
         field: RawPath::new(localized.segments.iter().copied()),
         presupposes_presence: localized.presupposes_presence,
     })
+}
+
+/// The path `error.param` names, as strictly read as any other, whatever the
+/// message says about it: enough to find a config value there, never to say what
+/// was refused.
+pub(super) fn error_param_path(provider_kind: &str, parsed: &ParsedErrorBody) -> Option<RawPath> {
+    let param = parsed.error_param()?;
+    canonical_segments(Dialect::of_kind(provider_kind)?, param)?;
+    Some(RawPath::new(param.split('.').flat_map(split_brackets)))
 }
 
 /// The field a rejection or a closed-table row names, with a value segment

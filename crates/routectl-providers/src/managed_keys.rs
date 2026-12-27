@@ -232,11 +232,11 @@ pub fn client_extras_for<'a>(
             handled_by_egress,
             (key.as_str(), value),
         );
-        if kept_value != Some(value) {
+        if kept_value.as_deref() != Some(value) {
             foreign_keys.push(key.as_str());
         }
         if let Some(v) = kept_value {
-            kept.insert(key.clone(), v.clone());
+            kept.insert(key.clone(), v.into_owned());
         }
     }
     foreign_keys.sort_unstable();
@@ -247,9 +247,31 @@ pub fn client_extras_for<'a>(
     }
 }
 
+/// `operator` restricted to what `merged` still carries. An operator object
+/// whose every member is gone yields nothing; an operator that configured
+/// an empty object keeps it.
+pub fn retained_operator_value(operator: &Value, merged: &Value) -> Option<Value> {
+    match (operator, merged) {
+        (Value::Object(operator), Value::Object(_)) if operator.is_empty() => {
+            Some(Value::Object(serde_json::Map::new()))
+        }
+        (Value::Object(operator), Value::Object(merged)) => {
+            let kept: serde_json::Map<String, Value> = operator
+                .iter()
+                .filter_map(|(key, value)| {
+                    retained_operator_value(value, merged.get(key)?).map(|v| (key.clone(), v))
+                })
+                .collect();
+            (!kept.is_empty()).then_some(Value::Object(kept))
+        }
+        _ => (operator == merged).then(|| operator.clone()),
+    }
+}
+
 /// The value [`client_extras_for`] keeps for one entry of a request that does
 /// not speak the egress's dialect: the entry's own under a key the egress
-/// handles itself, otherwise the operator's, if any.
+/// handles itself, otherwise the operator's as far as the entry still holds it,
+/// so a config value taken off the request is not sent either.
 #[cfg(any(
     feature = "anthropic-api",
     feature = "openai-compat",
@@ -261,7 +283,7 @@ fn kept_across_dialects<'a>(
     matching: MatchingIngress,
     handled_by_egress: &[&str],
     (key, value): (&str, &'a Value),
-) -> Option<&'a Value> {
+) -> Option<Cow<'a, Value>> {
     let refused_as_managed = match matching {
         #[cfg(any(feature = "anthropic-api", feature = "openai-compat"))]
         MatchingIngress::SameDialect(_) => is_managed_key(egress, key),
@@ -270,9 +292,9 @@ fn kept_across_dialects<'a>(
         MatchingIngress::LibraryOnly => false,
     };
     if refused_as_managed || handled_by_egress.contains(&key) {
-        return Some(value);
+        return Some(Cow::Borrowed(value));
     }
-    operator_payload_extras(req)?.get(key)
+    retained_operator_value(operator_payload_extras(req)?.get(key)?, value).map(Cow::Owned)
 }
 
 /// The `key` entry of what [`client_extras_for`] forwards for an egress that
@@ -283,10 +305,10 @@ pub fn forwardable_extra<'a>(
     egress: Dialect,
     matching: MatchingIngress,
     key: &str,
-) -> Option<&'a Value> {
+) -> Option<Cow<'a, Value>> {
     let value = req.provider_extras.as_ref()?.get(key)?;
     if speaks_egress_dialect(req.routectl_internal.provenance, matching) {
-        return Some(value);
+        return Some(Cow::Borrowed(value));
     }
     kept_across_dialects(req, egress, matching, &[], (key, value))
 }

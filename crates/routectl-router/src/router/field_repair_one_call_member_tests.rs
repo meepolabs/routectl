@@ -309,10 +309,10 @@ mod own_member {
         }
     }
 
-    /// An undone operator value leaves the client's own on the wire, and the
-    /// drop of that one is the client's loss.
+    /// The operator had already replaced the client's request for one call, so
+    /// removing the refused field in one step is no loss of the client's.
     #[tokio::test]
-    async fn a_clients_value_restored_by_an_undo_is_the_clients_loss() {
+    async fn a_field_the_operator_had_replaced_goes_in_one_step_and_is_no_loss() {
         let lane = &LANES[0];
         let seat = ChainSeat::new(lane.egress, refuse_field);
         let router = router_of(
@@ -329,10 +329,7 @@ mod own_member {
             .iter()
             .map(|b| b.get(FIELD).cloned())
             .collect();
-        assert_eq!(sent, [Some(json!(true)), Some(json!(false)), None]);
-        assert_eq!(
-            repairs(&done.meta),
-            [("field_lossy_drop_repair", Some(FIELD))]
-        );
+        assert_eq!(sent, [Some(json!(true)), None]);
+        assert_eq!(repairs(&done.meta), [("field_drop_repair", Some(FIELD))]);
     }
 }

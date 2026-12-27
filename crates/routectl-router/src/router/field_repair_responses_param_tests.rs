@@ -1,7 +1,7 @@
 // Parameter refusals on openai-responses, whose lane view has no row but the
 // effort ones: a refusal naming `temperature` names no row and repairs
 // nothing, and a refusal naming a parameter an operator payload extra put on
-// the wire does not revert that extra. On Bedrock Mantle a refusal naming a
+// the wire removes that extra. On Bedrock Mantle a refusal naming a
 // prompt-cache member the client sent drops and learns that member.
 // An `include!`d FRAGMENT of `field_repair_tests.rs`.
 
@@ -231,32 +231,21 @@ mod responses_param_refusals {
         }
     }
 
-    /// A Responses refusal naming a parameter an operator payload extra put
-    /// on the wire is not read as a refusal of that extra: the operator's
-    /// edit is not undone, the request is not re-sent, and no edit-rejected
-    /// warning is logged. On this kind only the effort field may be laid to
-    /// a routectl edit.
-    ///
-    /// Mutation check: set `may_name_an_edit` to `true` for every kind in
-    /// `rejected_wire_path` -> red (the extra is reverted and the request
-    /// re-sent, with the warning).
+    /// A Responses refusal naming a parameter an operator payload extra put on
+    /// the wire removes and learns it, with no edit-rejected warning.
     #[tokio::test]
-    async fn a_responses_refusal_of_an_operator_extra_does_not_revert_it() {
+    async fn a_responses_refusal_of_an_operator_extra_removes_and_learns_it() {
         for code in ["unsupported_parameter", "invalid_value"] {
             let seat = ResponsesSeat::new(SERVICE_TIER, code);
             let router = responses_router(&seat, SERVICE_TIER_EXTRA);
 
             let (dispatched, events) = Box::pin(dispatch(&router, responses_req(None))).await;
 
-            assert_eq!(seat.calls(), 1, "{code}: sent once, no retry");
-            assert!(dispatched.result.is_err(), "{code}: the refusal stands");
-            assert_eq!(
-                edit_rejected_warnings(&events),
-                0,
-                "{code}: no edit-rejected warning",
-            );
-            assert!(dispatched.meta.field_repairs.is_empty(), "{code}");
-            assert!(dispatched.meta.learned_capabilities.is_empty(), "{code}");
+            assert_eq!(seat.calls(), 2, "{code}: refused, then sent without it");
+            assert!(dispatched.result.is_ok(), "{code}");
+            assert_eq!(edit_rejected_warnings(&events), 0, "{code}");
+            assert_eq!(dispatched.meta.field_repairs.len(), 1, "{code}");
+            assert_eq!(dispatched.meta.learned_capabilities.len(), 1, "{code}");
         }
     }
 

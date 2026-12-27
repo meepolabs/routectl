@@ -686,10 +686,10 @@ fn a_library_caller_forwards_its_extras_to_the_openai_compat_wire_unchanged() {
 
 #[test]
 fn a_foreign_client_key_is_dropped_while_an_operator_payload_extra_forwards_on_openai_compat() {
-    // Arrange -- the router merged the operator's `top_k` and a Responses
-    // client's `top_k` and `store` into one bag; the client won `top_k`.
+    // Arrange -- the router merged the operator's `top_k` over a Responses
+    // client's extras, `store` among them.
     let mut req = simple_req("m");
-    req.provider_extras = Some(json!({"top_k": 99, "store": true, "seed_note": "op"}));
+    req.provider_extras = Some(json!({"top_k": 40, "store": true, "seed_note": "op"}));
     req.routectl_internal.operator_payload_extras =
         Some(std::sync::Arc::new(json!({"top_k": 40, "seed_note": "op"})));
     let req = with_provenance(req, RequestProvenance::ResponsesIngress);

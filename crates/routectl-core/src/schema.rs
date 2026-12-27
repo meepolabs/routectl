@@ -590,6 +590,11 @@ pub struct RoutectlInternal {
     /// `Arc` so the once-per-attempt clone is a refcount bump.
     pub operator_payload_extras: Option<std::sync::Arc<serde_json::Value>>,
 
+    /// The client's own values under the top-level keys
+    /// [`Self::operator_payload_extras`] sets, as they were before the
+    /// operator's were merged over them. `None` when the client set none.
+    pub overlaid_client_extras: Option<std::sync::Arc<serde_json::Value>>,
+
     /// Whether the ORIGINATING request presented a genuine Claude Code
     /// session capture, as a single bit.
     ///

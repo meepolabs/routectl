@@ -48,7 +48,7 @@ use super::feature_filter::LaneWire;
 use super::fidelity_status::PreflightBlockedReason;
 use super::field_preflight::{PreflightEdit, stored_edit};
 use super::field_repair::{
-    AttributableLane, ClassRefusal, FieldRepairTable, attributable_field_lane,
+    AttributableLane, ClassRefusal, FieldRepairTable, TransformClass, attributable_field_lane,
     carried_member_path_of_capability_key, repairable_field_lane,
     transform_class_of_capability_key,
 };
@@ -550,7 +550,7 @@ pub(super) fn blocked_reason(gates: &FieldGates<'_>) -> Option<PreflightBlockedR
     if !gates.config.capability.enabled {
         return Some(PreflightBlockedReason::CapabilityDisabled);
     }
-    let class = transform_class_of_capability_key(gates.table, gates.capability_key);
+    let class = stored_class(gates.config, gates.table, gates.lane, gates.capability_key);
     if !lane_supports_preflight(gates, class.is_some()) {
         return Some(PreflightBlockedReason::UnsupportedLane);
     }
@@ -633,7 +633,28 @@ fn forwards_credential(gates: &FieldGates<'_>) -> bool {
 fn lane_view_carries(gates: &FieldGates<'_>, lane: &AttributableLane<'_>) -> bool {
     let view = gates.table.for_lane(lane.provider_kind, Some(lane.egress));
     view.names_row(gates.capability_key).is_some()
-        || carried_member_path_of_capability_key(view, gates.capability_key).is_some()
+        || removable_member(gates.config, view, gates.lane, gates.capability_key)
+}
+
+/// The class of the edit a stored `key` stands for on `lane`: its row's, or a
+/// removal's for a member the generic arm removes there.
+pub(super) fn stored_class(
+    config: &Config,
+    table: FieldRepairTable,
+    lane: &StateKey,
+    key: &str,
+) -> Option<TransformClass> {
+    transform_class_of_capability_key(table, key)
+        .or_else(|| removable_member(config, table, lane, key).then_some(TransformClass::Envelope))
+}
+
+/// Whether `key` names, on `lane`, a member the generic arm removes: one a client
+/// carries, or a setting `config` still holds.
+fn removable_member(config: &Config, table: FieldRepairTable, lane: &StateKey, key: &str) -> bool {
+    carried_member_path_of_capability_key(table, key).is_some()
+        || (table.names_row(key).is_none()
+            && crate::field_capability::field_capability_path(key)
+                .is_some_and(|path| super::config_value::is_setting_of(config, lane, path)))
 }
 
 /// The answer for the verdict `gates` describes, with `value` stored for the

@@ -43,7 +43,7 @@ use crate::field_verdict::FieldVerdictKey;
 use crate::learned_capability::LearnedRegistryEntry;
 
 use super::Router;
-use super::field_answer::{FieldGates, blocked_reason};
+use super::field_answer::{FieldGates, blocked_reason, stored_class};
 use super::field_repair::TransformClass;
 use super::{ActingFieldVerdict, FieldRepairCounters, LaneBudgetExhaustions, LaneLossyRepairs};
 
@@ -407,13 +407,15 @@ impl Router {
         // check that admitted it -- and would silently drop a row whose key a
         // stricter grammar no longer accepts, hiding exactly the verdict an
         // operator is looking for.
+        let class = stored_class(
+            &self.config,
+            self.field_repair_table(),
+            &lane,
+            &entry.feature_key,
+        );
         let key =
             FieldVerdictKey::from_capability_key(lane, entry.feature_key.clone(), provider_kind);
         let snapshot = self.field_verdicts().canaries().snapshot(&key);
-        let class = crate::router::field_repair::transform_class_of_capability_key(
-            self.field_repair_table(),
-            &entry.feature_key,
-        );
         let confirmations = snapshot.map_or(0, |s| s.confirmations);
         FieldVerdictStatus {
             state_key: sanitize_for_log(&entry.state_key),

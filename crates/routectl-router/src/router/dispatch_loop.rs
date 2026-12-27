@@ -291,6 +291,7 @@ impl Router {
         emit_field_repair(meta);
         self.emit_wire_rejections(meta);
         emit_field_preflight(meta);
+        self.warn_config_settings(meta);
     }
 
     /// Walk the resolved chain for `req` on `adapter`'s surface. Mutates

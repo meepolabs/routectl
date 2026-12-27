@@ -56,6 +56,7 @@ fn site(in_egress: bool) -> RejectionSite {
         in_egress: Some(in_egress),
         matched_edit: MatchedEdit::None,
         locator: None,
+        config: None,
         sent: SentSlot::default(),
         pending: 0,
         sent_effort: SentEffort::Rank(EffortRank::of_token("high").expect("a rank member")),

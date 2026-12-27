@@ -13,10 +13,11 @@
 //! not support the level it sent.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use routectl_core::ChatRequest;
 use routectl_core::provider_kind::config as kind;
-use routectl_core::wire_check::EgressKind;
+use routectl_core::wire_check::{EgressKind, IngressDialect};
 use routectl_providers::anthropic_api::anthropic_effort_level;
 use routectl_providers::effort::{VALID_EFFORT_TOKENS, egress_effort};
 
@@ -41,6 +42,18 @@ pub(super) fn emitted_effort(req: &ChatRequest) -> Option<Cow<'_, str>> {
     .map(Cow::Borrowed)
 }
 
+/// The effort level the operator's `payload_extras` put on the wire, where the
+/// target's body takes one there.
+pub(super) fn config_effort(req: &ChatRequest) -> Option<&str> {
+    let is_sent = req
+        .routectl_internal
+        .egress
+        .is_some_and(|egress| egress.wire_dialect() == Some(IngressDialect::Anthropic));
+    let extras = req.routectl_internal.operator_payload_extras.as_deref()?;
+    let level = extras.get("output_config")?.get("effort")?;
+    level.as_str().filter(|_| is_sent)
+}
+
 fn canonical_effort(req: &ChatRequest) -> Option<&str> {
     req.reasoning.as_ref().and_then(|r| r.effort.as_deref())
 }
@@ -51,21 +64,26 @@ pub(super) fn effort_present(req: &ChatRequest, level: &str) -> bool {
 }
 
 /// Write `value` into each effort carrier of `req`, which emits `refused`,
-/// that holds it: the client's `output_config.effort` as sent, and the
-/// canonical `reasoning.effort` as it stands or in Anthropic's range (a
+/// that holds it: `output_config.effort` as the client or the config set it, and
+/// the canonical `reasoning.effort` as it stands or in Anthropic's range (a
 /// canonical `minimal` holds a refused `low`). A carrier holding anything
 /// else, or absent, is left as it is; no `reasoning` or `output_config` is
 /// created.
+///
+/// The request's copy of the config's own layer is written too: for a client of
+/// another format an egress sends a config value only while both hold it. The
+/// copy is this request's alone, so the next one starts from the config again.
 pub(super) fn write_effort(req: &mut ChatRequest, refused: &str, value: &str) {
     let canonical_holds_refused = canonical_effort(req)
         .is_some_and(|effort| [effort, anthropic_effort_level(effort)].contains(&refused));
-    if let Some(sent) = req
-        .provider_extras
-        .as_mut()
-        .and_then(|extras| extras.get_mut("output_config"))
-        .and_then(|config| config.get_mut("effort"))
-        .filter(|sent| sent.as_str() == Some(refused))
-    {
+    let operator = req.routectl_internal.operator_payload_extras.as_mut();
+    let layers = [req.provider_extras.as_mut(), operator.map(Arc::make_mut)];
+    for sent in layers.into_iter().flatten().filter_map(|extras| {
+        extras
+            .get_mut("output_config")?
+            .get_mut("effort")
+            .filter(|sent| sent.as_str() == Some(refused))
+    }) {
         *sent = value.into();
     }
     if canonical_holds_refused

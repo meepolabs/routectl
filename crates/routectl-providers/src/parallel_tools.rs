@@ -133,33 +133,28 @@ fn chat_offers_callable_tools(req: &ChatRequest) -> bool {
         && !routectl_core::tool_def::choice_forbids_calls(req.tool_choice.as_ref())
 }
 
-/// Whether the Chat body for `req` carries `parallel_tool_calls` on the
-/// client's account: its own field forwarded as sent, or the one-call choice
-/// this egress writes for it. Where the operator's `payload_extras` set the
-/// key, the value there is the client's only once the operator's no longer
-/// stands.
+/// Whether the Chat body for `req` carries `parallel_tool_calls`: the value of
+/// the operator's `payload_extras`, the client's own field forwarded as sent, or
+/// the one-call choice this egress writes for the client.
 ///
 /// Reads a request whose operator extras are already merged in; a separate
 /// `payload_extras` argument to the body writer is not seen.
 #[cfg(feature = "openai-compat")]
 #[must_use]
-pub fn chat_carries_client_choice(req: &ChatRequest) -> bool {
-    if operator_value(req).is_some() {
-        return false;
-    }
+pub fn chat_carries_parallel_choice(req: &ChatRequest) -> bool {
     let forwarded = carried_value(req.provider_extras.as_ref()).is_some()
         && crate::openai_compat::forwards_client_extras(req);
-    forwarded || chat_states_one_call(req)
+    forwarded || operator_value(req).is_some() || chat_states_one_call(req)
 }
 
-/// Remove the client's choice from both forms a request holds it in, leaving
-/// the tools and every other `tool_choice` member. Returns whether any was
-/// there.
+/// Remove the choice, the client's and the operator's, from both forms a
+/// request holds it in, leaving the tools and every other `tool_choice`
+/// member. Returns whether any was there.
 ///
 /// Edits a request whose operator extras are already merged in; a separate
 /// `payload_extras` argument to the body writer still reaches the body.
 #[cfg(feature = "openai-compat")]
-pub fn take_client_choice(req: &mut ChatRequest) -> bool {
+pub fn take_parallel_choice(req: &mut ChatRequest) -> bool {
     let in_extras = take_member(req.provider_extras.as_mut(), PARALLEL_TOOL_CALLS_KEY);
     let in_tool_choice = take_member(req.tool_choice.as_mut(), "disable_parallel_tool_use");
     in_extras || in_tool_choice

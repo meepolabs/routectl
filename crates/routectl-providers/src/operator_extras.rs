@@ -15,6 +15,8 @@ use serde_json::Value;
 use routectl_core::ChatRequest;
 use routectl_core::wire_check::{EditKind, EditSite, WILDCARD_SEGMENT};
 
+use crate::managed_keys::retained_operator_value;
+
 /// The operator's own value of the top-level `key`: the `payload_extras`
 /// value the dispatch layer recorded, cut down to what the attempt's merged
 /// `provider_extras` still carries. An object keeps only the operator
@@ -29,27 +31,6 @@ pub fn operator_value(req: &ChatRequest, key: &str) -> Option<Value> {
         .as_deref()?
         .get(key)?;
     retained_operator_value(operator, merged_value(req, key)?)
-}
-
-/// `operator` restricted to what `merged` still carries. An operator object
-/// whose every member is gone yields nothing; an operator that configured
-/// an empty object keeps it.
-pub fn retained_operator_value(operator: &Value, merged: &Value) -> Option<Value> {
-    match (operator, merged) {
-        (Value::Object(operator), Value::Object(_)) if operator.is_empty() => {
-            Some(Value::Object(serde_json::Map::new()))
-        }
-        (Value::Object(operator), Value::Object(merged)) => {
-            let kept: serde_json::Map<String, Value> = operator
-                .iter()
-                .filter_map(|(key, value)| {
-                    retained_operator_value(value, merged.get(key)?).map(|v| (key.clone(), v))
-                })
-                .collect();
-            (!kept.is_empty()).then_some(Value::Object(kept))
-        }
-        _ => (operator == merged).then(|| operator.clone()),
-    }
 }
 
 /// Whether withholding the request's `key` in favour of `operator` removes

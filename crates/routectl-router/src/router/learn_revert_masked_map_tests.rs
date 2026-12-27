@@ -35,11 +35,11 @@ fn carried_map(req: &ChatRequest) -> (&'static str, &Value) {
         .expect("one of the maps")
 }
 
-/// Refuse `key` while the map holds `value` there.
+/// Refuse the value of `key` while the map holds `value` there.
 fn refuse_while(req: &ChatRequest, key: &str, value: &Value) -> Result<()> {
     let (map, members) = carried_map(req);
     if members.get(key) == Some(value) {
-        return Err(rejection(&format!("{map}.{key}")));
+        return Err(value_rejection(&format!("{map}.{key}")));
     }
     Ok(())
 }
@@ -58,7 +58,7 @@ fn refuse_added_then_rewritten(req: &ChatRequest) -> Result<()> {
 }
 
 fn refuse_own(req: &ChatRequest) -> Result<()> {
-    refuse_while(req, "own", &json!("c"))
+    refuse_key(req, "own")
 }
 
 fn refuse_key(req: &ChatRequest, key: &str) -> Result<()> {
@@ -269,8 +269,10 @@ async fn a_refused_key_the_operator_did_not_write_undoes_nothing() {
     }
 }
 
+/// The config's value is read off the request, not off the declarations, so one
+/// more declared edit at its place does not keep it from being undone.
 #[tokio::test]
-async fn an_operator_extra_beside_an_edit_of_another_site_stays_a_conflict() {
+async fn an_operator_extra_is_undone_whatever_else_is_declared_at_its_place() {
     for surface in SURFACES {
         for map in MAPS {
             for extras in [ADDED, ADDED_AND_REWRITTEN] {
@@ -290,8 +292,8 @@ async fn an_operator_extra_beside_an_edit_of_another_site_stays_a_conflict() {
 
                 let outcome = dispatch(&router, surface, client_map_request(map)).await;
 
-                assert_eq!(provider.calls(), 1, "{name}: not re-sent");
-                assert!(!outcome.served, "{name}");
+                assert_eq!(provider.calls(), 2, "{name}: re-sent once");
+                assert!(outcome.served, "{name}");
                 assert_eq!(
                     warned(&outcome.events),
                     [warning(map, OP_KEY, "conflict")],

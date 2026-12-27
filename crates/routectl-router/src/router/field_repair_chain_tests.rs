@@ -25,6 +25,7 @@ mod repair_chain {
     include!("field_repair_learning_off_tests.rs");
     include!("field_repair_chain_later_attempt_tests.rs");
     include!("field_repair_one_call_tests.rs");
+    include!("field_repair_config_value_tests.rs");
     include!("field_repair_local_tests.rs");
     include!("field_repair_retest_tests.rs");
     include!("field_repair_again_tests.rs");
@@ -297,13 +298,13 @@ mod repair_chain {
         Some(unlocalized_rejection())
     }
 
-    /// The refusal of the operator's extra is answered by undoing that edit,
-    /// so it says nothing about the pending field.
+    /// The refusal of the operator's extra shows the upstream read past the
+    /// pending field, which commits though the request then ends refused.
     ///
-    /// Mutation check: move the moved-on check above `answer_declared` in
-    /// `on_rejection` -> red.
+    /// Mutation check: answer a config value before `settle_field_moved_on` in
+    /// `decide_rejection` -> red.
     #[tokio::test]
-    async fn a_refusal_a_declared_edit_answers_commits_nothing() {
+    async fn a_refused_operator_extra_commits_the_repair_before_it() {
         let seat = ChainSeat::new(Egress::Anthropic, disabled_then_extra);
         let router = chain_router(
             &[(&format!("{ANTHROPIC_API_TOML}{OPERATOR_EXTRA}"), &seat)],
@@ -325,15 +326,22 @@ mod repair_chain {
         assert_eq!(
             bodies.len(),
             3,
-            "refused, extra refused, undone and refused"
+            "refused, extra refused, removed and refused"
         );
         assert_eq!(bodies[1]["metadata"]["op_key"], json!("v"), "premise");
         assert!(
             bodies[2]["metadata"].get("op_key").is_none(),
-            "premise: the undo answered the refusal: {}",
+            "premise: the extra was removed: {}",
             bodies[2],
         );
-        assert_nothing_committed(&router, &dispatched, &unlocalized_rejection(), "declared");
+        assert!(dispatched.result.is_err());
+        assert_eq!(
+            verdicts(&dispatched.meta),
+            vec![(
+                thinking_disabled_key(),
+                Some(VerdictValue::Shape("thinking.type.adaptive")),
+            )],
+        );
     }
 
     // -----------------------------------------------------------------------

@@ -1076,14 +1076,48 @@ wins over both.
 
 `parallel_tool_calls` takes `true` or `false`. Any other value loads: on an
 `openai-chat` or `openai-responses` entry it is sent as written, and a client's
-request for one tool call at a time does not replace it. On `openai-responses`
-and on Bedrock Mantle, a refusal of the setting that routectl remembers from a
-client takes the operator's value off later requests too, as it does with `true`
-or `false`. The
+request for one tool call at a time does not replace it. The
 `payload_extras warning` advisory names the provider or model entry and the
 kind of value (a string, a number, a list, an object), never the value itself,
 once at `serve` startup and once per accepted config reload;
 `routectl config check` shows the same line.
+
+**When the provider refuses a value from `payload_extras`**, routectl handles
+it like a client's own setting, for every client format:
+
+- **The field is refused.** routectl leaves the whole field out, a client's
+  value under it included, and sends the request again once. When that
+  succeeds it remembers the refusal for this provider entry and upstream
+  model, and later requests go out without the field. Of a nested setting such
+  as `zz_map.a` only that member goes; its neighbours stay.
+- **A value of a field the provider knows is refused.** routectl sends the
+  request again with what the client set there, or without the field. Nothing
+  is remembered, so every request costs one extra call until you change the
+  value. An effort level is the exception: it is replaced by the nearest one
+  the provider lists, and that is remembered.
+- **How long it is remembered.** An unknown field is tried again after
+  [`decay_hours`](#learned-capability-tempo-capability), not at a restart. The
+  settings routectl knows by name, `parallel_tool_calls` on `openai-chat`
+  among them, are also tested again after a restart, see
+  [which refusals change the order](#which-learned-refusals-change-the-order-of-a-chain).
+- **To have it sent again sooner**, run
+  `routectl capability purge '<provider>#<upstream>' 'field:zz_map.a'` with the
+  setting's name after `field:`. A provider that still refuses it teaches it
+  again.
+- **To have it always sent**, list `field:zz_map.a` under `force_supported` in
+  [`[capability.overrides]`](#learned-capability-tempo-capability). Each
+  refusal is then repaired and costs one extra call.
+
+A refusal on a token count also counts, for client and config settings alike,
+and `routectl capability purge` lifts it. A server on this machine is repaired
+the same way and nothing is remembered. A setting whose own name contains a dot
+is taken back on each request and not remembered. On `bedrock-converse` a
+refused unknown field is returned as the provider's error. `openai-responses`
+always sends `parallel_tool_calls`, `true` when nothing else is set, so a
+provider that refuses the field itself still refuses the request.
+
+The log names each such setting once, never its value: see
+[Refused `payload_extras` setting](LOGGING.md#refused-payload_extras-setting-warn).
 
 `store` has no effect on an `openai-responses` entry: every request goes
 upstream with `store: false`, whatever the client, the provider's
@@ -1989,11 +2023,11 @@ wording has no reader). The Responses lane rewrites a refused
 lists, and learns it. A Responses lane refusal in the exact form
 `Unsupported parameter: '<name>' is not supported with this model.`, whose
 `error.param` names the same member, is read as a refusal of that member:
-when the client sent the member unchanged, routectl retries once without it
-and, once that is [proven](#learned-capability-tempo-capability), learns to
-drop that member on that lane. A member routectl or the operator's
-`payload_extras` put on the wire is never
-dropped or reverted this way, and its refusal reaches the client. The
+when the client sent the member unchanged, or the operator's `payload_extras`
+set it, routectl retries once without it and, once that is
+[proven](#learned-capability-tempo-capability), learns to drop that member on
+that lane. A member routectl itself put on the wire is never dropped this way,
+and its refusal reaches the client. The
 sampling parameters the Responses egress never sends draw no such refusal. Learned field-repair history
 lasts as long as the entry's address: a `region` change starts fresh, exactly
 like a `base_url` repoint, while switching an entry between `cloud` and the
@@ -4799,7 +4833,7 @@ it does to a chain depends on what was refused:
 
 | Refused | Later requests that carry it |
 |---|---|
-| A setting routectl removes: `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `thinking.display`, `parallel_tool_calls` | stay on the target and go out without it |
+| A setting routectl removes: `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `thinking.display`, `parallel_tool_calls`, or a field from [`payload_extras`](#payload_extras-merge) | stay on the target and go out without it |
 | A setting routectl changes: an output limit above the learned limit, an effort level, a thinking type | stay on the target and go out with the learned value |
 | A web search offered beside other tools, unless `web_search` is listed in `essential` | stay on the target and go out without it |
 | Something the request depends on: a web search it requires or offers alone, computer use, structured output, a forced tool choice, or a capability listed in `essential` | try the target after the others |

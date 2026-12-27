@@ -230,6 +230,7 @@ fn the_field_row_proposer_reads_the_sent_effort_off_the_site() {
         in_egress: Some(true),
         matched_edit: super::MatchedEdit::None,
         locator: None,
+        config: None,
         sent: super::SentSlot::default(),
         pending: 0,
         sent_effort,

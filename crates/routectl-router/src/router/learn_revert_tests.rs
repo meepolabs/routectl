@@ -187,6 +187,16 @@ fn rejection(path: &str) -> Error {
     Error::upstream("scripted", 400, body.to_string())
 }
 
+/// An anthropic-api 400 refusing the VALUE at `path`, which no learner answers.
+fn value_rejection(path: &str) -> Error {
+    let message = format!("{path}: Input should be 'auto'");
+    let body = json!({
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": message},
+    });
+    Error::upstream("scripted", 400, body.to_string())
+}
+
 fn carries_op_key(req: &ChatRequest) -> bool {
     req.provider_extras
         .as_ref()
@@ -197,7 +207,7 @@ fn carries_op_key(req: &ChatRequest) -> bool {
 
 fn refuse_op_key_while_carried(req: &ChatRequest) -> Result<()> {
     if carries_op_key(req) {
-        return Err(rejection(OP_KEY_PATH));
+        return Err(value_rejection(OP_KEY_PATH));
     }
     Ok(())
 }
@@ -589,7 +599,7 @@ async fn an_operator_extra_rewriting_a_client_value_is_reverted_to_that_value() 
                 .and_then(|extras| extras.get("tier"))
                 != Some(&json!("client"));
             if rewritten {
-                return Err(rejection("tier"));
+                return Err(value_rejection("tier"));
             }
             Ok(())
         });

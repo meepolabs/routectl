@@ -457,7 +457,7 @@ pub fn emitted_effort(req: &ChatRequest) -> Option<String> {
         MESSAGES_INGRESS,
         "output_config",
     ) {
-        body.insert("output_config".into(), effort_member(config));
+        body.insert("output_config".into(), effort_member(&config));
     }
     let mut body = Value::Object(body);
     reconcile_output_config_effort(req, &mut body);

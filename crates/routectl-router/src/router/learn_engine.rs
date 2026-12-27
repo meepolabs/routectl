@@ -79,6 +79,9 @@ pub(super) struct RejectionSite {
     pub(super) locator: Option<RawPath>,
     /// What the body that went out held at `locator`.
     pub(super) sent: SentSlot,
+    /// The setting of the operator's `payload_extras` that put the refused
+    /// value on the wire, on any lane.
+    pub(super) config: Option<RawPath>,
     /// The rejection's position among the request's pending rejections.
     pub(super) pending: usize,
     /// The effort level the body that went out sent.
@@ -420,13 +423,23 @@ pub(super) enum Arbitration {
 /// generic capability slot still runs, behind its own request-membership
 /// gate, since a capability name is not a body path.
 ///
+/// Only the path-keyed slots read the refusal of a config value: it says
+/// nothing about a capability or a tool the client asked for.
+///
 /// A slot that knew the rejection, whether it had no repair, was skipped or
 /// proposed one that did not take, closes the slots that need an unrecognized
 /// one.
 pub(super) fn arbitrate(input: &RejectionInput<'_>, sink: &mut impl RepairSink) -> Arbitration {
     let skip_path_keyed = RejectionSite::names_absent_path(input.site.as_ref());
+    let is_config = input
+        .site
+        .as_ref()
+        .is_some_and(|site| site.config.is_some());
     let mut is_recognized = false;
     for slot in ARBITRATION_ORDER {
+        if is_config && !slot.is_path_keyed() {
+            continue;
+        }
         if is_recognized && slot.needs_unrecognized() {
             continue;
         }

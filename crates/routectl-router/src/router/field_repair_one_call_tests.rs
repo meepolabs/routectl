@@ -495,103 +495,54 @@ mod one_call {
         );
     }
 
-    /// What a refused operator value does, per client. `calls` are the values
-    /// each upstream body carried, in order.
+    /// A refused field is removed whole and learned, whoever set it; an error that
+    /// only points at it undoes the operator's value and teaches nothing. `calls`
+    /// are the values each upstream body carried, in order.
     #[tokio::test]
-    async fn a_refused_operator_value_teaches_nothing_about_the_client() {
-        type Values = Vec<Option<bool>>;
-        type Case = (
-            &'static str,
-            Respond,
-            From,
-            Option<bool>,
-            bool,
-            Values,
-            usize,
-        );
-        let chat = From::OpenaiIngress;
-        let cases: Vec<Case> = vec![
+    async fn a_refused_operator_value_is_removed_and_learned_like_a_clients() {
+        type Case = (Respond, From, Option<bool>, bool, Vec<Option<bool>>, usize);
+        let refused = || vec![Some(true), None];
+        let mut cases: Vec<Case> = vec![
             (
-                "messages client",
-                refuse_field,
-                From::AnthropicIngress,
-                Some(false),
-                false,
-                vec![Some(true)],
-                0,
-            ),
-            (
-                "responses client",
-                refuse_field,
-                From::ResponsesIngress,
-                Some(false),
-                false,
-                vec![Some(true)],
-                0,
-            ),
-            (
-                "chat client, same value",
-                refuse_field,
-                chat,
-                Some(true),
-                false,
-                vec![Some(true)],
-                0,
-            ),
-            (
-                "chat client, silent",
-                refuse_field,
-                chat,
-                None,
-                true,
-                vec![Some(true), None],
-                0,
-            ),
-            (
-                "chat client, other value accepted",
                 refuse_true,
-                chat,
+                From::OpenaiIngress,
                 Some(false),
                 true,
-                vec![Some(true), Some(false)],
-                0,
-            ),
-            (
-                "chat client, other value refused too",
-                refuse_field,
-                chat,
-                Some(false),
-                true,
-                vec![Some(true), Some(false), None],
+                refused(),
                 1,
             ),
             (
-                "chat client, silent, the error only points at the field",
                 point_at_field,
-                chat,
+                From::OpenaiIngress,
                 None,
                 true,
-                vec![Some(true), None],
+                refused(),
                 0,
             ),
             (
-                "chat client, other value, the error only points at the field",
                 point_at_field,
-                chat,
+                From::OpenaiIngress,
                 Some(false),
                 false,
                 vec![Some(true), Some(false)],
                 0,
             ),
         ];
-        for (name, respond, from, client, served, calls, learned) in cases {
+        for from in CLIENTS {
+            for client in [None, Some(true), Some(false)] {
+                cases.push((refuse_field, from, client, true, refused(), 1));
+            }
+        }
+        for (idx, (respond, from, client, served, calls, learned)) in cases.into_iter().enumerate()
+        {
+            let name = format!("{idx}: {from:?} {client:?}");
             let seat = chat_seat(respond);
             let router = chat_router(&seat, "payload_extras = { parallel_tool_calls = true }\n");
 
             let done = send(&router, request(from, client)).await;
 
             assert_eq!(done.result.is_ok(), served, "{name}");
-            let sent: Values = seat
+            let sent: Vec<Option<bool>> = seat
                 .bodies()
                 .iter()
                 .map(|body| body.get(FIELD).map(|v| v.as_bool().expect("a boolean")))
@@ -603,70 +554,42 @@ mod one_call {
         }
     }
 
-    /// A learned refusal is about the client's setting, so an operator's value
-    /// is still sent.
+    /// A learned refusal is of the field, so an operator's value goes with it,
+    /// merged with a client's object or not, on an ordinary request and on one a
+    /// retest is due on: no such value states one call.
     #[tokio::test]
-    async fn a_learned_refusal_leaves_an_operator_value_on_the_wire() {
-        for from in CLIENTS {
-            let seat = chat_seat(accept);
-            let router = chat_router(&seat, "payload_extras = { parallel_tool_calls = true }\n");
-            plant(&router, false);
-
-            let done = send(&router, request(from, Some(false))).await;
-
-            assert!(done.result.is_ok(), "{from:?}");
-            assert_eq!(seat.bodies()[0][FIELD], json!(true), "{from:?}");
-            assert_eq!(router.field_verdicts().snapshot_len(), 1, "{from:?}");
-        }
-    }
-
-    /// Two objects under the key merge into one that is part the operator's, so
-    /// a learned refusal neither drops it nor is settled by its success, on an
-    /// ordinary request or one a retest is due on.
-    #[tokio::test]
-    async fn a_value_merged_from_client_and_operator_objects_is_not_the_clients() {
-        for respond in [accept as Respond, refuse_field] {
+    async fn a_learned_refusal_takes_an_operator_value_off_the_wire() {
+        for (literal, client) in [
+            ("true", json!(false)),
+            ("{ operator = true }", json!({"client": true})),
+        ] {
             for due in [false, true] {
-                let name = format!("due {due}");
-                let seat = chat_seat(respond);
-                let router = chat_router(
-                    &seat,
-                    "payload_extras = { parallel_tool_calls = { operator = true } }\n",
-                );
+                let name = format!("{literal} due {due}");
+                let seat = chat_seat(refuse_field);
+                let extras = format!("payload_extras = {{ {FIELD} = {literal} }}\n");
+                let router = chat_router(&seat, &extras);
                 plant(&router, false);
                 if due {
                     crate::make_field_canary_due_for_tests(&router, LANE, FIELD);
                 }
                 let mut req = request(From::OpenaiIngress, None);
-                req.provider_extras = Some(json!({ FIELD: {"client": true} }));
+                req.provider_extras = Some(json!({ FIELD: client }));
 
                 let done = send(&router, req).await;
 
-                let merged = json!({"client": true, "operator": true});
-                let sent: Vec<_> = seat
-                    .bodies()
-                    .iter()
-                    .map(|b| b.get(FIELD).cloned())
-                    .collect();
-                assert_eq!(sent, [Some(merged)], "{name}");
+                assert!(done.result.is_ok(), "{name}");
+                assert_eq!(seat.calls(), 1, "{name}");
+                assert_eq!(seat.bodies()[0].get(FIELD), None, "{name}");
                 assert!(done.meta.cleared_capabilities.is_empty(), "{name}");
-                assert!(verdicts(&done.meta).is_empty(), "{name}");
                 assert_eq!(router.field_verdicts().snapshot_len(), 1, "{name}: kept");
             }
         }
     }
 
-    /// An operator's value that is not a boolean is refused like any other of
-    /// the operator's: a client of another format gets the error, a Chat client
-    /// is retried once with its own request, a refusal learned from a client
-    /// neither removes the value nor is settled by it. Whole and streamed.
+    /// An operator's value that is not a boolean is refused, removed and learned
+    /// as any other, for every client, whole and streamed.
     #[tokio::test]
-    async fn a_refused_non_boolean_operator_value_is_the_operators() {
-        fn refuse_non_boolean(body: &serde_json::Value, _: usize) -> Option<Error> {
-            body.get(FIELD)
-                .filter(|v| !v.is_boolean())
-                .map(|_| refusal())
-        }
+    async fn a_refused_non_boolean_operator_value_is_removed_and_learned() {
         for (literal, value) in [
             ("\"no\"", json!("no")),
             ("0", json!(0)),
@@ -678,7 +601,7 @@ mod one_call {
                     for stream in [false, true] {
                         // Arrange
                         let name = format!("{literal}, {from:?}, {learned}, {stream}");
-                        let seat = chat_seat(refuse_non_boolean);
+                        let seat = chat_seat(refuse_field);
                         let extras = format!("payload_extras = {{ {FIELD} = {literal} }}\n");
                         let router = chat_router(&seat, &extras);
                         if learned {
@@ -701,17 +624,15 @@ mod one_call {
                             .iter()
                             .map(|b| b.get(FIELD).cloned())
                             .collect();
-                        let own = from == From::OpenaiIngress;
-                        let mut expected = vec![Some(value.clone())];
-                        expected.extend(own.then_some(Some(json!(false))));
-                        assert_eq!((served, sent), (own, expected), "{name}");
-                        assert!(verdicts(&meta).is_empty(), "{name}");
+                        let expected = if learned {
+                            vec![None]
+                        } else {
+                            vec![Some(value.clone()), None]
+                        };
+                        assert_eq!((served, sent), (true, expected), "{name}");
+                        assert_eq!(verdicts(&meta).len(), usize::from(!learned), "{name}");
                         assert!(meta.cleared_capabilities.is_empty(), "{name}");
-                        assert_eq!(
-                            router.field_verdicts().snapshot_len(),
-                            usize::from(learned),
-                            "{name}"
-                        );
+                        assert_eq!(router.field_verdicts().snapshot_len(), 1, "{name}");
                     }
                 }
             }

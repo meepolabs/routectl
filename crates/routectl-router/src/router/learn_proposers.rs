@@ -131,9 +131,10 @@ fn localized(input: &RejectionInput<'_>) -> Option<LocalizedField> {
 
 /// Proposes removing a client member no closed-table row names, when the
 /// rejection refuses that member by a grounded template, self-identifyingly,
-/// and the attempt's settlement attributes it to the client: the member sits
-/// at the named path in the body that went out, unchanged from what the
-/// client sent, on a fidelity lane. A member the capability strip owns stays
+/// and the attempt's settlement attributes it to the client or to the config:
+/// the member sits at the named path in the body that went out, unchanged from
+/// what the client sent, on a fidelity lane, or as the operator's
+/// `payload_extras` set it, on any lane. A member the capability strip owns stays
 /// the strip's.
 ///
 /// Every refusal here leaves the rejection to the slots after it, so a
@@ -161,13 +162,15 @@ impl Proposer for CarriedMemberProposer {
     }
 }
 
-/// The member of the client's the rejection refuses, unless a closed-table row
-/// is proposed for it.
+/// The member of the client's or of the config the rejection refuses, unless a
+/// closed-table row is proposed for it.
 fn refused_client_member(input: &RejectionInput<'_>) -> Option<RawPath> {
     let site = input.site.as_ref()?;
-    let attributed =
+    let is_clients =
         site.provenance == RejectionProvenance::ClientUnchanged && site.in_egress == Some(true);
-    if !attributed || FieldRowProposer.propose(input).proposal().is_some() {
+    if !(is_clients || site.config.is_some())
+        || FieldRowProposer.propose(input).proposal().is_some()
+    {
         return None;
     }
     let provider_kind = input.target.provider_kind?;

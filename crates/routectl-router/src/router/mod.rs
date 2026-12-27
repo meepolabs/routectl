@@ -41,6 +41,7 @@ mod capability_purge;
 mod chain;
 mod chain_error;
 mod class_observe;
+mod config_value;
 mod count_tokens;
 mod credential_park;
 mod dispatch;
@@ -456,6 +457,9 @@ pub struct Router {
     /// Warn-once dedup for `routectl_edit_rejected`, keyed by lane, path
     /// pattern and attribution. Reset on a Router rebuild, which re-warns once.
     edit_rejected_warned: learn_revert::EditRejectedWarned,
+    /// Warn-once dedup for a refused `payload_extras` setting. Reset on a
+    /// Router rebuild, which re-warns once.
+    config_setting_warned: config_value::SettingWarned,
     /// Test-only: an RFC 6901 pointer every installed wire tap removes from
     /// the request body the egress deposits, simulating an egress that lost
     /// that member. `None` everywhere but the synthetic-loss tests.
@@ -1478,6 +1482,8 @@ pub struct DispatchMeta {
     /// edit explains, each with what its revert came to. Content-free;
     /// nothing in it outlives the request.
     pub(crate) wire_reverts: Vec<learn_revert::WireRevert>,
+    /// The config settings whose refused value was undone, one per undo.
+    pub(crate) config_undone: Vec<config_value::ConfigSetting>,
     /// The response-direction wire check of the attempt that answered,
     /// when the sampler admitted it on a FIDELITY lane, or a trace-only
     /// one for a TRANSLATION-lane stream folded while the body trace was
@@ -1550,6 +1556,8 @@ pub struct FieldPreflight {
     /// drop considered, when `field_path` is the carried-member token; `None`
     /// for a closed-table decision.
     pub member_path: Option<String>,
+    /// The config setting the change was made to, if it was one.
+    pub(crate) config: Option<config_value::ConfigSetting>,
 }
 
 /// The closed-set authorization provenance one pre-flight action rested on.
@@ -1634,6 +1642,8 @@ pub struct FieldRepair {
     /// removed, when `field_path` is the carried-member token; `None` for a
     /// closed-table repair.
     pub member_path: Option<String>,
+    /// The config setting the change was made to, if it was one.
+    pub(crate) config: Option<config_value::ConfigSetting>,
 }
 
 /// Closed-set facts about one reasoning-replay strip-repair that fired
@@ -1709,6 +1719,7 @@ impl DispatchMeta {
             field_preflight: Vec::new(),
             wire_rejections: Vec::new(),
             wire_reverts: Vec::new(),
+            config_undone: Vec::new(),
             response_check: None,
             stream_evidence: None,
             placement: None,
@@ -2058,6 +2069,7 @@ impl Router {
             wire_check: Arc::default(),
             wire_check_params: crate::wire_check_state::WireCheckParams::default(),
             edit_rejected_warned: learn_revert::edit_rejected_warned(),
+            config_setting_warned: config_value::setting_warned(),
             #[cfg(any(test, feature = "test-utils"))]
             wire_tap_drop: None,
             #[cfg(test)]

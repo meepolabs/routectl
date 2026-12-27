@@ -473,7 +473,7 @@ fn operator_member(req: &ChatRequest, key: &str, value: &Value) -> Option<Value>
         .as_deref()?
         .get(key)?;
     let merged = req.provider_extras.as_ref()?.get(key)?;
-    crate::operator_extras::retained_operator_value(operator, merged)
+    crate::managed_keys::retained_operator_value(operator, merged)
 }
 
 fn declare_bag_member(tap: Option<&routectl_core::wire_check::WireTap>, key: &str, kind: EditKind) {

@@ -1035,7 +1035,7 @@ fn chat_requests() -> Vec<(String, ChatRequest)> {
 }
 
 #[test]
-fn the_client_choice_reads_as_carried_exactly_when_the_chat_body_holds_the_field() {
+fn the_choice_reads_as_carried_exactly_when_the_chat_body_holds_the_field() {
     let mut carried = 0;
     let rows = chat_requests();
     for (name, req) in &rows {
@@ -1045,7 +1045,7 @@ fn the_client_choice_reads_as_carried_exactly_when_the_chat_body_holds_the_field
         // Assert
         let in_body = body.get("parallel_tool_calls").is_some();
         assert_eq!(
-            super::chat_carries_client_choice(req),
+            super::chat_carries_parallel_choice(req),
             in_body,
             "{name}: {body}"
         );
@@ -1055,7 +1055,7 @@ fn the_client_choice_reads_as_carried_exactly_when_the_chat_body_holds_the_field
 }
 
 #[test]
-fn taking_the_client_choice_leaves_the_body_of_the_same_request_without_it() {
+fn taking_the_choice_leaves_the_body_of_the_same_request_without_it() {
     for (name, req) in chat_requests() {
         // Arrange
         let mut want = send(Lane::Chat, &req).body;
@@ -1065,16 +1065,16 @@ fn taking_the_client_choice_leaves_the_body_of_the_same_request_without_it() {
 
         // Act
         let mut taken = req.clone();
-        super::take_client_choice(&mut taken);
+        super::take_parallel_choice(&mut taken);
 
         // Assert
         assert_eq!(send(Lane::Chat, &taken).body, want, "{name}");
-        assert!(!super::chat_carries_client_choice(&taken), "{name}");
+        assert!(!super::chat_carries_parallel_choice(&taken), "{name}");
     }
 }
 
 #[test]
-fn an_operator_value_on_the_request_does_not_read_as_the_clients() {
+fn an_operator_value_on_the_request_reads_as_carried() {
     for from in CLIENTS {
         for (name, client, operator) in [
             ("client silent", None, false),
@@ -1091,14 +1091,17 @@ fn an_operator_value_on_the_request_does_not_read_as_the_clients() {
             // Assert
             let body = send(Lane::Chat, &req).body;
             assert_eq!(body["parallel_tool_calls"], operator, "{from:?}, {name}");
-            assert!(!super::chat_carries_client_choice(&req), "{from:?}, {name}");
+            assert!(
+                super::chat_carries_parallel_choice(&req),
+                "{from:?}, {name}"
+            );
         }
     }
 }
 
 /// An operator's value of any other kind goes out as written on both formats,
-/// whatever the client asked for in either form, and reads as no choice of the
-/// client's. A `null` is a value like any other.
+/// whatever the client asked for in either form, and reads as carried but as no
+/// choice of the client's. A `null` is a value like any other.
 ///
 /// Mutation check: read the operator's value as a boolean in `operator_value`
 /// -> red.
@@ -1130,7 +1133,7 @@ fn an_operators_non_boolean_value_goes_out_as_written_and_is_no_client_choice() 
                     let name = format!("{lane:?}, {from:?}, {value}");
                     assert_eq!(sent.body.get("parallel_tool_calls"), Some(value), "{name}");
                     assert_eq!(parallel_calls_allowed(&req), None, "{name}");
-                    assert!(!super::chat_carries_client_choice(&req), "{name}");
+                    assert!(super::chat_carries_parallel_choice(&req), "{name}");
                     assert_eq!(sent.edits, [], "{name}: the egress edits nothing");
                 }
             }
@@ -1152,7 +1155,7 @@ fn an_undone_operator_value_leaves_the_clients_own() {
         req.provider_extras = Some(json!({ "parallel_tool_calls": client }));
 
         // Act / Assert
-        assert!(super::chat_carries_client_choice(&req), "{client}");
+        assert!(super::chat_carries_parallel_choice(&req), "{client}");
         assert_eq!(super::chat_states_one_call(&req), one_call, "{client}");
         assert_eq!(send(Lane::Chat, &req).body["parallel_tool_calls"], client);
     }

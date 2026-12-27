@@ -17,16 +17,17 @@ struct MemberEdit {
     adopted: ChatRequest,
     pointer: String,
     loses_choice: bool,
+    config: Option<ConfigSetting>,
     authorization: PreflightAuthorization,
 }
 
 impl Router {
-    /// The carried members `req` sends whose learned drop acts on `target`'s
-    /// lane, in path order.
+    /// The members `req` sends whose learned drop acts on `target`'s lane, in
+    /// path order: the config's settings, and the client's carried members.
     ///
-    /// Only on a fidelity lane: a carried member reaches the wire only where the
-    /// client's dialect is the egress's, which is the only lane its verdict
-    /// can have been learned on. A member whose verdict is absent or not acting
+    /// The client's only on a fidelity lane: a carried member reaches the wire
+    /// only where the client's dialect is the egress's, which is the only lane
+    /// its verdict can have been learned on. A member whose verdict is absent or not acting
     /// produces no decision, so a request's other unknowns add no records.
     fn acting_member_verdicts(
         &self,
@@ -34,10 +35,9 @@ impl Router {
         target: &DispatchTarget,
         lane: Option<&AttributableLane<'_>>,
     ) -> Vec<MemberVerdict> {
-        let (Some(provider_kind), Some(lane), Some(_), Some(learned_lane)) = (
+        let (Some(provider_kind), Some(lane), Some(learned_lane)) = (
             self.preflight_lane_admits(target),
             lane,
-            fidelity_dialect(target, req),
             target.learned_lane.as_ref(),
         ) else {
             return Vec::new();
@@ -47,14 +47,18 @@ impl Router {
             .for_lane(lane.provider_kind, Some(lane.egress));
         let generation = self.registry_generation();
         let now = Instant::now();
-        super::field_repair::carried_member_paths(req)
+        let mut paths: std::collections::BTreeSet<String> =
+            config_value::dotted_paths(req).into_iter().collect();
+        if fidelity_dialect(target, req).is_some() {
+            paths.extend(super::field_repair::carried_member_paths(req));
+        }
+        paths
             .into_iter()
             .filter_map(|path| {
                 let key = FieldVerdictKey::new(learned_lane, &path, provider_kind)?;
-                super::field_repair::carried_member_path_of_capability_key(
-                    table,
-                    key.capability_key(),
-                )?;
+                if table.names_row(key.capability_key()).is_some() {
+                    return None;
+                }
                 self.field_verdicts()
                     .is_negative_acting_in_generation(&key, generation, now)
                     .then_some(MemberVerdict { path, key })
@@ -83,7 +87,10 @@ impl Router {
         })?;
         let (adopted, pointer) = super::field_repair::without_carried_member(planned, &member.path)
             .ok_or(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION)?;
+        let keys: Vec<&str> = member.path.split('.').collect();
         Ok(MemberEdit {
+            config: config_value::sets(planned, &keys)
+                .then(|| ConfigSetting::at(target, planned, &keys)),
             loses_choice: super::field_repair::member_drop_loses_choice(
                 super::field_repair::states_client_choice(planned),
                 &adopted,
@@ -125,6 +132,7 @@ impl Router {
             adopted,
             pointer,
             loses_choice,
+            config,
             authorization,
         } = match self.decide_member(planned, target, &member) {
             Ok(decision) => decision,
@@ -138,7 +146,9 @@ impl Router {
             return refuse(FIELD_PREFLIGHT_NOT_ELIGIBLE);
         };
         *planned = adopted;
-        super::edit_declare::declare(planned, EditSite::Preflight, pointer, EditKind::Remove);
+        if fidelity_dialect(target, planned).is_some() {
+            super::edit_declare::declare(planned, EditSite::Preflight, pointer, EditKind::Remove);
+        }
         self.metrics.incr_field_preflight_action();
         if loses_choice {
             self.metrics.incr_field_preflight_lossy_drop();
@@ -154,6 +164,7 @@ impl Router {
             },
         );
         record.acted = true;
+        record.config = config;
         record.authorization = Some(authorization_record(authorization));
         record.member_path = Some(member_path);
         RowDecision {

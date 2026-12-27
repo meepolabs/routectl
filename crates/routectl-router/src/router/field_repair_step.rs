@@ -467,7 +467,7 @@ impl<'a> FieldRepairPlan<'a> {
         // WHICH row: the one the upstream named. Refusing here is
         // pre-mutation, so an unnamed rejection leaves the request and every
         // guard exactly as the caller handed them over.
-        let idx = self.candidate_for(named.row, attempt_req)?;
+        let idx = self.candidate_for(named.row)?;
         let row = self.candidates[idx].row;
         let edit = self.next_edit(&named, attempt_req)?;
         let repair = Repair {
@@ -545,13 +545,12 @@ impl<'a> FieldRepairPlan<'a> {
         level_the_model_refuses(provider_kind, status, rejection.parsed_body())
     }
 
-    /// The candidate whose SURFACE `row` names. A ranked row with none, one on
-    /// a field an earlier step rewrote, or one whose field the operator set, so
-    /// that the client's own value may have surfaced since admission, is
-    /// admitted now, claimed only when a step repairs it; a settling plan that
-    /// cannot key it admits nothing, so no step settles without a key. A row
-    /// that is only raised holds no verdict, so it is admitted without one.
-    fn candidate_for(&mut self, row: &FieldRepairRow, req: &ChatRequest) -> Option<usize> {
+    /// The candidate whose SURFACE `row` names. A ranked row with none, or one on
+    /// a field an earlier step rewrote, is admitted now, claimed only when a step
+    /// repairs it; a settling plan that cannot key it admits nothing, so no step
+    /// settles without a key. A row that is only raised holds no verdict, so it
+    /// is admitted without one.
+    fn candidate_for(&mut self, row: &FieldRepairRow) -> Option<usize> {
         if let Some(idx) = self
             .candidates
             .iter()
@@ -564,7 +563,6 @@ impl<'a> FieldRepairPlan<'a> {
             return Some(self.candidates.len() - 1);
         }
         let written_since_admission = super::effort::is_ranked(row)
-            || row.surface.is_operator_set(req)
             || self
                 .past_values(&FieldIdentity::of_row(row))
                 .next()

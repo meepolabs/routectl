@@ -849,6 +849,7 @@ fn repair_of(field_path: &'static str, succeeded: bool) -> FieldRepair {
         chosen_level: None,
         direction: None,
         member_path: None,
+        config: None,
     }
 }
 
@@ -1310,7 +1311,14 @@ mod sent_effort_and_thinking {
         lend_request_record(req, &tap, |record| {
             let record = record.expect("premise: the request carries its client bytes");
             let sent = parsed_egress(&record);
-            read_site(Lane::of(dialect, egress), &record, sent.as_ref(), None, 0)
+            read_site(
+                Lane::of(dialect, egress),
+                &record,
+                sent.as_ref(),
+                None,
+                None,
+                0,
+            )
         })
     }
 

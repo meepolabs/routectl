@@ -295,7 +295,7 @@ fn count_allowed_list(provider_id: &str, listed: &ListConversion) {
 /// a Chat client's own field is already there; a value from `config_extras`,
 /// the operator's, stands. Several calls allowed is this wire's default and adds
 /// nothing. The router reads the same rule
-/// ([`parallel_tools::chat_carries_client_choice`]).
+/// ([`parallel_tools::chat_carries_parallel_choice`]).
 fn write_parallel_choice(
     req: &ChatRequest,
     obj: &mut serde_json::Map<String, Value>,

@@ -265,6 +265,7 @@ fn propose_on_anthropic(
         in_egress,
         matched_edit: crate::router::learn_revert::MatchedEdit::None,
         locator: None,
+        config: None,
         sent: crate::router::learn_revert::SentSlot::default(),
         pending: 0,
         sent_effort: SentEffort::Unknown,

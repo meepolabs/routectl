@@ -189,16 +189,15 @@ pub(super) enum FieldSurface {
     /// the held level; see [`effort`]. A rewrite replaces the level only in
     /// the carriers holding it and creates none. Never dropped.
     Effort(&'static str),
-    /// The client's choice about parallel tool calls on a direct Chat body,
-    /// PRESENT when that body carries `parallel_tool_calls` on the client's
-    /// account (`routectl_providers::openai_compat::chat_carries_client_choice`,
-    /// the rule the egress writes by).
+    /// The choice about parallel tool calls on a direct Chat body, PRESENT when
+    /// that body carries `parallel_tool_calls`
+    /// (`routectl_providers::openai_compat::chat_carries_parallel_choice`, the
+    /// rule the egress writes by).
     ///
     /// TWO canonical carriers produce it and both must go: the top-level
     /// extras key, and the `disable_parallel_tool_use` member of a Messages
     /// client's `tool_choice`, from which the egress would write the field
-    /// back. An operator's `payload_extras` value is never the client's
-    /// choice, so it is neither present nor dropped here.
+    /// back. A value of the operator's `payload_extras` sits in the first.
     ParallelToolCalls,
     /// The `budget_tokens` of a forwarded `enabled` thinking object, PRESENT
     /// when it is a whole number. A budget translated from canonical reasoning
@@ -334,7 +333,7 @@ impl FieldSurface {
             Self::MaxTokens => emitted_max_tokens(req).is_some(),
             Self::Effort(level) => effort::effort_present(req, level),
             Self::ParallelToolCalls => {
-                routectl_providers::openai_compat::chat_carries_client_choice(req)
+                routectl_providers::openai_compat::chat_carries_parallel_choice(req)
             }
             Self::ThinkingBudget => sent_thinking_budget(req).is_some(),
             #[cfg(all(test, not(debug_assertions)))]
@@ -380,6 +379,7 @@ impl FieldSurface {
         matches!(self, Self::ParallelToolCalls)
             && self.present_in(req)
             && routectl_providers::openai_compat::chat_states_one_call(req)
+            && super::config_value::is_one_call_the_clients(req)
     }
 
     /// Whether the answer to `req`, which carries this surface, tests a learned
@@ -398,16 +398,16 @@ impl FieldSurface {
         !matches!(self, Self::ParallelToolCalls) || kind == RejectionKind::UnsupportedField
     }
 
-    /// Whether the operator's `payload_extras` set this surface's field on
-    /// `req`. Undoing that edit can put the client's own value on the wire
-    /// after the repair was planned.
-    pub(super) fn is_operator_set(&self, req: &ChatRequest) -> bool {
-        matches!(self, Self::ParallelToolCalls)
-            && req
-                .routectl_internal
-                .operator_payload_extras
-                .as_deref()
-                .is_some_and(|extras| extras.get(PARALLEL_TOOL_CALLS_KEY).is_some())
+    /// The keys of the config setting this surface would change on `req`.
+    pub(super) fn config_path(&self, req: &ChatRequest) -> Option<&'static [&'static str]> {
+        let path: &[&str] = match self {
+            Self::ParallelToolCalls => &[PARALLEL_TOOL_CALLS_KEY],
+            Self::Effort(level) if effort::config_effort(req) == Some(*level) => {
+                &["output_config", "effort"]
+            }
+            _ => return None,
+        };
+        super::config_value::sets(req, path).then_some(path)
     }
 
     /// The string value of `chat_template_kwargs[kwarg]`, for the test-only
@@ -607,7 +607,7 @@ impl FieldSurface {
             Self::AnthropicThinkingType(_) => false,
             Self::SamplingParam(param) => param.take(req),
             Self::MaxTokens | Self::Effort(_) | Self::ThinkingBudget => false,
-            Self::ParallelToolCalls => routectl_providers::openai_compat::take_client_choice(req),
+            Self::ParallelToolCalls => routectl_providers::openai_compat::take_parallel_choice(req),
             #[cfg(all(test, not(debug_assertions)))]
             Self::DivergentForTests => false,
             #[cfg(test)]
@@ -2574,6 +2574,7 @@ impl Router {
             chosen_level: pick.map(|pick| pick.chosen),
             direction: pick.map(|pick| pick.direction.token()),
             member_path: None,
+            config: None,
         });
         self.metrics.incr_field_repair_attempted();
         if repair_action_is_lossy(action) {
@@ -2633,24 +2634,41 @@ pub(super) struct FieldRepairHandle(usize);
 /// session key. The ranked-pick fields are rank tokens, and a repair with no
 /// pick records none of them, so its line keeps only the fields above. The
 /// request span already supplies `request_id` correlation across the hops.
+///
+/// A change to a value the config alone set is on every request, so its line is
+/// DEBUG; [`Router::warn_config_settings`] names the setting once.
 pub(super) fn emit_field_repair(meta: &DispatchMeta) {
     for record in &meta.field_repairs {
-        tracing::warn!(
-            action = record.action,
-            state_key = %sanitize_for_log(&record.state_key),
-            lane = %sanitize_for_log(&record.lane),
-            field_path = record.field_path,
-            reason = record.reason,
-            repair_attempted = record.repair_attempted,
-            repair_succeeded = record.repair_succeeded,
-            learned = record.learned,
-            refused_level = record.refused_level,
-            chosen_level = record.chosen_level,
-            direction = record.direction,
-            member_path = record.member_path.as_deref(),
-            "{FIELD_REPAIR_EVENT}",
-        );
+        macro_rules! emit {
+            ($level:ident) => {
+                tracing::$level!(
+                    action = record.action,
+                    state_key = %sanitize_for_log(&record.state_key),
+                    lane = %sanitize_for_log(&record.lane),
+                    field_path = record.field_path,
+                    reason = record.reason,
+                    repair_attempted = record.repair_attempted,
+                    repair_succeeded = record.repair_succeeded,
+                    learned = record.learned,
+                    refused_level = record.refused_level,
+                    chosen_level = record.chosen_level,
+                    direction = record.direction,
+                    member_path = record.member_path.as_deref(),
+                    "{FIELD_REPAIR_EVENT}",
+                )
+            };
+        }
+        if is_config_alone(record.config.as_ref()) {
+            emit!(debug);
+        } else {
+            emit!(warn);
+        }
     }
+}
+
+/// Whether a change was made to a value of the config the client did not set.
+pub(super) fn is_config_alone(config: Option<&super::config_value::ConfigSetting>) -> bool {
+    config.is_some_and(|setting| !setting.is_clients_too)
 }
 
 /// Message/event name of the field-repair WARN. Stable, greppable,

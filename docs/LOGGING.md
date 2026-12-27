@@ -916,10 +916,11 @@ no terminal event ends with that error, so it is not counted either.
 
 When an upstream rejection names a path routectl itself put on the wire --
 a declared edit, or a `routectl_added` path no declaration explains -- the
-router WARNs. A single declared operator payload extra or placed cache
-marker is then undone and the attempt re-sent once, when the undo restores
-exactly what the client sent and the repair budget allows, and nothing is
-learned from it. Another declared match reaches the field repair, which can
+router WARNs. A refused operator payload extra is handled like a client's own
+field (see [Refused `payload_extras` setting](#refused-payload_extras-setting-warn)).
+A placed cache marker is undone and the attempt re-sent once, when the undo
+restores exactly what the client sent and the repair budget allows, and nothing
+is learned from it. Another declared match reaches the field repair, which can
 learn from it, only in these cases: the edit filled a required field; it
 carried a value (a renamed or folded field, a learned value, or an earlier
 repair) and the rejection names a new value to send instead; or the
@@ -945,6 +946,31 @@ first one seen) while `/tools/0/x` warns again. The dedup set holds at most
 1024 (lane, path pattern, attribution) entries per Router and starts empty
 again when a config reload rebuilds the Router.
 
+### Refused `payload_extras` setting WARN (`routectl_router::router::config_value`)
+
+One line when routectl leaves out or replaces a value from the config because
+the provider refused it. Written once per provider entry, model, setting and
+`learned`, so at most twice per setting, and again after a restart or an
+accepted config reload. It never carries the value, at any level.
+
+| Message | Fields |
+|---|---|
+| `payload_extras setting refused by the provider` | `provider`, `model`, `setting`, `action`, `learned` |
+| `payload_extras setting dedup is full; new settings are no longer warned` | `cap` (1024); written once |
+
+`setting` is the name as the config writes it, `zz_map.a` for a nested one.
+`action` is `removed`, `replaced` (an effort level), or
+`undone_not_remembered`: the provider refused only the value, so the client's
+own value or none was sent instead, and the next request pays one more call.
+`learned` says whether a learned refusal is behind this change: `true` when this
+request taught it or an earlier one had; `false` when this request taught
+nothing, because its retry failed, another request was teaching the same thing,
+the setting is forced, or the server is on this machine.
+
+For a value the config alone set, `envelope_field_repaired` and the per-request
+`envelope_field_preflight` line are DEBUG instead of WARN. When the client set
+the same field too they stay WARN, on every request.
+
 ### Envelope-field pre-flight decision DEBUG + WARN
 
 The PROACTIVE counterpart of the repair WARN above. When a resident learned
@@ -958,8 +984,9 @@ information:
   requests on most targets have no eligible verdict -- so a WARN per decision
   would make an ordinary request look faulty and bury the reportable one.
 - **WARN, exactly ONE per REQUEST**, and only when at least one decision
-  actually acted. A request that rewrote a client's request before dispatch is
-  the reportable event; one that changed nothing is not.
+  actually acted on something the client set. A request that rewrote a client's
+  request before dispatch is the reportable event; one that changed nothing is
+  not.
 
 A decision is per CLOSED-TABLE ROW per target, not per target: one request can
 carry rows of two transform classes at once and each clears its own gates, so a
@@ -3314,6 +3341,7 @@ not ready to use.
 | WARN | `routectl_router::router` | `rejecting invalid alias glob pattern; entry ignored`, `refusing resolved model: its runtime state key is ambiguous` (boot / reload) | Fix the `[aliases]` glob, or rename the model or pool member so its state key is unique. |
 | WARN | `routectl_router::router::count_tokens` | `alias chain has no count_tokens-capable provider` | Add a token-count-capable provider to the alias, or expect 501s. |
 | WARN | `routectl_router::router::{field_preflight,field_repair}` | `envelope_field_preflight` (acted), `envelope_field_repaired` (once per repair) | A learned verdict rewrote a client request, or an upstream rejected a field that was then dropped: review `field_path`, `lane` and provenance, and purge the verdict if it is wrong. |
+| WARN | `routectl_router::router::config_value` | `payload_extras setting refused by the provider` (once per provider entry, model, setting and `learned`) | The provider refuses `setting` from your `payload_extras`. Remove or change it; `undone_not_remembered` costs one extra call on every request. See [Refused `payload_extras` setting](#refused-payload_extras-setting-warn). |
 | WARN | `routectl_router::wire_check` | `wire check found an unexplained difference` (once per `lane`, `path` and `path_class`), `upstream rejected a request field and it was not repaired` (once per `lane` and `path`), `wire check warning dedup is full; new paths are counted but no longer warned` (once per kind, at 1024 entries) | Unexplained difference: routectl changed a body in a way none of its transforms declared; file a bug with `lane`, `leg`, `path` and `path_class`. Not repaired: the upstream rejected the field at `path`, and the client normally received that error unless a later attempt or another target answered. `provenance` says where the field came from: on `client_unchanged` fix the client or route the alias to a provider that accepts the field; on `client_changed` or `routectl_added` the rejected field is one routectl wrote, so file a bug. Dedup full: later findings of that `kind` are still listed under `wire_check` in `/status/health`. See [Live wire-check WARNs](#live-wire-check-warns-routectl_routerwire_check). |
 | WARN | `routectl_router::router::{probe_lifecycle,probe_payload_capture}` | `probe_activation_refused`, `probe_payload_retention_refused` (once per router incarnation) | The probe queue is full (check `queued` / `in_flight` / `backing_off` for a stuck upstream), or a client's beta context breached retention bounds (review `payload_refusals_total`). |
 | WARN | `routectl_router::router::window_gate` | `window_gate_skip` (throttled); fields `state_key`, `model`, `estimated_tokens`, `corrected_tokens`, `reserve_tokens`, `window_tokens`, `skips_total` | Requests exceed the target model's context window: add a larger-window target or reduce request size. |
