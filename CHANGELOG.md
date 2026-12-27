@@ -38,10 +38,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `openai-responses` or `anthropic-messages` target as that provider's own web search. Until now only an
   `openai-chat` target got it, as it still does, unchanged; everywhere else it was dropped. The model decides
   whether to search, while OpenAI's Chat search models always do. The sources come back as `annotations`, whole and
-  streamed. A target without a search answers without it, and one that refuses the request is asked again without
-  the search. What Claude thinks after a search reaches the client as plain `reasoning` text and is not sent back to
-  Claude. Tested offline only: no provider has been asked yet. See "A Chat client's `web_search_options`" in
-  `docs/CONFIGURATION.md`.
+  streamed. A target without a search answers without it, and one that refuses the search, or answers a 400 or 422
+  that routectl does not recognize, is asked again without it. What Claude thinks after a search reaches the client
+  as plain `reasoning` text and is not sent back to Claude. Tested offline only: no provider has been asked yet. See
+  "A Chat client's `web_search_options`" in `docs/CONFIGURATION.md`.
 - **Searches on OpenAI targets appear in the usage counts, Codex's included.** Each finished search of an
   `openai-responses` reply counts under `server_tool_use`, in the usage database and the dashboard, for every client. A
   Messages or Chat client also reads the count in its `usage`; a Responses client's reply is unchanged. Search also
@@ -83,16 +83,16 @@ standalone release tags; their changes are folded into the 0.4.0 and
 ### Changed
 
 - **A web search offered beside other tools no longer moves a request.** Codex offers search on every request. When a
-  provider refuses such a request, routectl now asks the same provider again without the search. If the refusal names
-  the search in words routectl knows, it is remembered once that succeeds, and the search is left out for that model
-  from then on. Before, the request went to the next model, and so did every later one. **After any other 400 or 422
-  that routectl does not recognize nothing is remembered**, because it may be about something else: a provider without a
-  search then refuses one request on every turn, and an unrelated error, such as Claude's for a prompt that is too long,
-  costs one more request. To save the refused request, list `web_search` as `unsupported` for the provider.
-  **`unsupported = ["web_search"]` changes meaning for these requests**: the search is left out and the provider keeps
-  its place. It still skips the provider for a request that requires search or whose only tool is search. `essential =
-  ["web_search"]` keeps the old behavior after a refusal. See "Per-provider capability filter" in
-  `docs/CONFIGURATION.md`.
+  provider refuses the search in words routectl knows, routectl now asks the same provider again without it. The
+  refusal is remembered once that succeeds, and the search is left out for that model from then on. Before, the
+  request went to the next model, and so did every later one. **The same provider is also asked again after a 400 or
+  422 that routectl does not recognize at all**, but then nothing is remembered, because it may be about something
+  else: a provider without a search then refuses one request on every turn, and an unrelated error, such as Claude's
+  for a prompt that is too long, costs one more request. To save the refused request, list `web_search`, or the name
+  the client gives the tool, as `unsupported` for the provider. **`unsupported = ["web_search"]` changes meaning for
+  these requests**: the search is left out and the provider keeps its place. It still skips the provider for a request
+  that requires search or whose only tool is search. `essential = ["web_search"]` keeps the old behavior after a
+  refusal. See "Per-provider capability filter" in `docs/CONFIGURATION.md`.
 - **A request whose only tool is web search prefers providers that are sent it.** Current Claude Code versions are
   reported to ask for a search this way. A provider whose format has no search tool is now tried after those that
   have one. When none has, the request is served without a search, as before.

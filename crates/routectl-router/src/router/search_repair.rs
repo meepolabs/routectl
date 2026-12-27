@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use super::edit_declare::{declare, fidelity_dialect};
 use super::{DispatchTarget, Router};
 use crate::capability_strip::tool_choice_is_mandatory;
-use crate::feature_keys::{SearchNeed, hosted_search_keys, is_hosted_search, names_search};
+use crate::feature_keys::{
+    SearchDelivery, SearchNeed, hosted_search_keys, is_hosted_search, names_search,
+};
 
 /// Whether `key` is the capability key of a hosted web search tool.
 pub(super) fn names_a_search_key(key: &str) -> bool {
@@ -27,6 +29,16 @@ pub(super) fn names_a_search_key(key: &str) -> bool {
 /// can leave a choice only search can answer, on a request that did not.
 pub(super) fn requires_search(target: &DispatchTarget, req: &ChatRequest) -> bool {
     target.wire().search_need(req) == Some(SearchNeed::Required)
+}
+
+/// The keys of the hosted web search tools of the client's `req` that `target`
+/// is sent.
+pub(super) fn sent_search_keys(target: &DispatchTarget, req: &ChatRequest) -> Vec<String> {
+    hosted_search_keys(req)
+        .into_iter()
+        .filter(|key| target.search_delivery(req, key) == Some(SearchDelivery::Sent))
+        .map(str::to_string)
+        .collect()
 }
 
 impl Router {

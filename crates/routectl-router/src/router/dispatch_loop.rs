@@ -898,8 +898,14 @@ impl Router {
                             transcript_rejection,
                             beta_assembly: assembly.as_ref(),
                         };
-                        if let FailureDecision::Retry { last_err_body_free } =
-                            learning.on_rejection(rejection, &mut attempt_req, meta, repair_budget)
+                        if let FailureDecision::Retry { last_err_body_free } = learning
+                            .on_rejection(
+                                rejection,
+                                &mut attempt_req,
+                                meta,
+                                repair_budget,
+                                &mut learn_dedupe,
+                            )
                         {
                             probe_guard.release();
                             // Hold the genuine rejection across the re-gate of

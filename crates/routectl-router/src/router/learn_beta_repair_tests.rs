@@ -199,7 +199,13 @@ impl Fixture {
             transcript_rejection: false,
             beta_assembly: row.assembly.as_ref(),
         };
-        let decision = learning.on_rejection(rejection, &mut attempt_req, meta, &mut budget);
+        let decision = learning.on_rejection(
+            rejection,
+            &mut attempt_req,
+            meta,
+            &mut budget,
+            &mut HashSet::new(),
+        );
         Outcome {
             retried: matches!(decision, FailureDecision::Retry { .. }),
             withheld: attempt_req.routectl_internal.withheld_betas.to_vec(),

@@ -151,6 +151,7 @@ fn a_rejection_a_proposer_knows_never_costs_the_search() {
             withheld_betas: &[],
             beta_assembly: None,
             carries_tool_changes: false,
+            sent_search: &[],
             optional_search: &search,
             account_refused_model: row.account_refused_model,
         };
@@ -204,6 +205,7 @@ fn a_rejection_no_proposer_knows_leaves_the_optional_search_out() {
             withheld_betas: &[],
             beta_assembly: None,
             carries_tool_changes: false,
+            sent_search: &[],
             optional_search,
             account_refused_model: false,
         };

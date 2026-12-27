@@ -177,6 +177,7 @@ fn reject_and_observe(
         &mut attempt_req,
         meta,
         &mut RepairBudget::per_request(),
+        &mut HashSet::new(),
     );
     assert!(
         matches!(decision, FailureDecision::Proceed),
@@ -400,6 +401,7 @@ fn count_tokens_engine_drops_a_repaired_replay_carry() {
             &mut attempt_req,
             &mut meta,
             &mut RepairBudget::per_request(),
+            &mut HashSet::new(),
         );
         assert!(
             matches!(decision, FailureDecision::Retry { .. }),
@@ -672,6 +674,7 @@ fn a_replay_strip_beside_a_local_field_repair_commits_nothing() {
                 &mut attempt_req,
                 &mut meta,
                 &mut budget,
+                &mut HashSet::new(),
             );
             assert!(
                 matches!(decision, FailureDecision::Retry { .. }),

@@ -3907,7 +3907,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   success disproves the verdict when the routed request still held the field (not
   read from the egress body), one after its repaired retry re-confirms it
 - `src/router/learn_rejection.rs` -- child module of `learn_engine.rs`:
-  `AttemptLearning::on_rejection`, the per-rejection entry point;
+  `AttemptLearning::on_rejection`, the per-rejection entry point, which also
+  reports a refusal in new words that leaving out a search answers;
   `answer_declared` and `REPLACEABLE_VALUE_SITES`, the edit sites whose value a
   refusal naming another may replace
 - `src/router/learn_beta_repair.rs` -- child module of `learn_engine.rs`:
@@ -3923,7 +3924,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   arbitrates: `ReplayProposer`, `FieldRowProposer`, `CarriedMemberProposer`,
   `BetaProposer`, `ToolChangeProposer` (`is_tool_changes_rejection` on an
   attempt carrying the blocks, or a refusal the generic resolver lays to a
-  search the turn runs without), `CapabilityProposer` and
+  search the turn runs without), `CapabilityProposer` (`clients_search_key`
+  names a refused search as the client named it) and
   `UnrecognizedSearchProposer`. Each returns a `Reading` (`NotMine`,
   `Recognized` or `Proposes`); the last one is consulted only when every other
   said `NotMine`, and its removal (`RemovedTools::Search` with `is_named` false)
@@ -5059,8 +5061,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/search_repair.rs` -- leaving a hosted web search out of a turn
   that runs without it: `leave_out_search` (every search tool wherever the
   client declared it, and allowed-tools entries naming one),
-  `leave_out_and_declare`, `requires_search`, and `removable_search_keys`,
-  which the `ToolChangeProposer` reads. The strip hook uses it before
+  `leave_out_and_declare`, `requires_search`, and `sent_search_keys` and
+  `removable_search_keys`, which the proposers read. The strip hook uses it before
   sending, `try_tool_removal` after a refusal
 - `src/router/search_repair_tests.rs` -- `#[path]` sidecar: what is removed
   and where the removals are declared

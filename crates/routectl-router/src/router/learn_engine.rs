@@ -225,6 +225,9 @@ pub(super) struct RejectionInput<'r> {
     pub(super) beta_assembly: Option<&'r BetaAssembly>,
     /// Whether the attempt carried tool-change blocks in a system turn.
     pub(super) carries_tool_changes: bool,
+    /// The keys of the client's hosted web search tools the target is sent, in
+    /// the client's order.
+    pub(super) sent_search: &'r [String],
     /// The keys of the client's hosted web search tools the turn runs without
     /// on this target.
     pub(super) optional_search: &'r [String],

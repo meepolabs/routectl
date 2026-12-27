@@ -283,6 +283,7 @@ fn propose_on_anthropic(
         withheld_betas: &[],
         beta_assembly: None,
         carries_tool_changes: false,
+        sent_search: &[],
         optional_search: &[],
         account_refused_model: false,
     };

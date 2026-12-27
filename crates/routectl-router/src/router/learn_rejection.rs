@@ -4,19 +4,24 @@
 //! decision is wrapped so a repair the request's allowance refused is counted
 //! once per rejection.
 
+use std::collections::HashSet;
+
 use routectl_core::ChatRequest;
 use routectl_core::wire_check::EditSite;
 
 use super::super::DispatchMeta;
+use super::super::capability_learn::LearnDedupeKey;
+use super::super::capability_observe::UntranslatedCapabilities;
 use super::super::field_repair::{FieldSurface, SamplingParam, is_ranked, rejected_field};
 use super::super::learn_revert::answer_declared_edit;
 use super::super::rejection_parser::{NamedRejection, RejectionKind};
 use super::super::repair_budget::RepairBudget;
 use super::super::replay_repair::replay_rejection_body_free;
+use super::super::search_repair::sent_search_keys;
 use super::learn_beta_repair::EngineSink;
 use super::{
     Arbitration, AttemptLearning, FailureDecision, Rejection, RejectionInput, RejectionSite,
-    arbitrate,
+    RemovedTools, arbitrate,
 };
 
 /// The sites whose declared edit of an effort level a rejection refusing
@@ -54,8 +59,10 @@ impl AttemptLearning<'_> {
     /// refused for a different field commits the field steps it proves.
     ///
     /// On `Proceed` the generic capability proposal is held for
-    /// [`Self::observe_generic`]; a `Retry` never reaches it, because the walk
-    /// re-dispatches first.
+    /// [`Self::observe_generic`]; the walk re-dispatches a `Retry` before it
+    /// gets there. A rejection nothing recognizes is observed here instead when
+    /// it is answered by leaving out a search: its wording is new whatever the
+    /// retry gets, and `dedupe` keeps the walk from counting it again.
     ///
     /// `rejection.site` is what the attempt's settlement read off the wire;
     /// `None` arbitrates exactly as a rejection with no wire record. A site
@@ -90,10 +97,11 @@ impl AttemptLearning<'_> {
         attempt_req: &mut ChatRequest,
         meta: &mut DispatchMeta,
         budget: &mut RepairBudget,
+        dedupe: &mut HashSet<LearnDedupeKey>,
     ) -> FailureDecision {
         let target = rejection.target;
         budget.take_refusal();
-        let decision = self.decide_rejection(rejection, attempt_req, meta, budget);
+        let decision = self.decide_rejection(rejection, attempt_req, meta, budget, dedupe);
         if budget.take_refusal() {
             self.router
                 .metrics
@@ -110,6 +118,7 @@ impl AttemptLearning<'_> {
         attempt_req: &mut ChatRequest,
         meta: &mut DispatchMeta,
         budget: &mut RepairBudget,
+        dedupe: &mut HashSet<LearnDedupeKey>,
     ) -> FailureDecision {
         self.pending_capability = None;
         self.transcript_rejection = rejection.transcript_rejection;
@@ -120,7 +129,7 @@ impl AttemptLearning<'_> {
             return FailureDecision::Proceed;
         }
         self.settle_field_moved_on(&rejection, attempt_req, meta);
-        self.arbitrate_proposers(rejection, attempt_req, meta, budget)
+        self.arbitrate_proposers(rejection, attempt_req, meta, budget, dedupe)
     }
 
     /// The decision for a rejection laid to declared routectl edits: a retry
@@ -235,6 +244,13 @@ impl AttemptLearning<'_> {
         .filter(|named| RejectionSite::admits(rejection.site.as_ref(), named))
     }
 
+    /// Whether the rejection answered by the last tool removal named the tools.
+    fn removed_what_was_named(&self) -> bool {
+        self.tools_removed
+            .last()
+            .is_none_or(RemovedTools::is_proven)
+    }
+
     /// Run [`arbitrate`] over the proposers and turn its verdict into the
     /// walk's decision, holding a `Proceed`'s capability proposal.
     fn arbitrate_proposers(
@@ -243,8 +259,10 @@ impl AttemptLearning<'_> {
         attempt_req: &mut ChatRequest,
         meta: &mut DispatchMeta,
         budget: &mut RepairBudget,
+        dedupe: &mut HashSet<LearnDedupeKey>,
     ) -> FailureDecision {
         let (err, class, target) = (rejection.err, rejection.class, rejection.target);
+        let client_req = rejection.client_req;
         let withheld_betas = std::sync::Arc::clone(&attempt_req.routectl_internal.withheld_betas);
         let pending_rejection = rejection
             .site
@@ -252,9 +270,8 @@ impl AttemptLearning<'_> {
             .filter(|_| !self.count_surface)
             .map(|site| site.pending);
         let thinking = RejectionSite::thinking_of(rejection.site.as_ref());
-        let optional_search = self
-            .router
-            .removable_search_keys(target, rejection.client_req);
+        let sent_search = sent_search_keys(target, client_req);
+        let optional_search = self.router.removable_search_keys(target, client_req);
         let input = RejectionInput {
             err,
             class,
@@ -263,12 +280,13 @@ impl AttemptLearning<'_> {
             replay_carried: self.replay_plan.is_some(),
             table: self.router.field_repair_table(),
             site: rejection.site,
-            client_betas: &rejection.client_req.anthropic_beta,
+            client_betas: &client_req.anthropic_beta,
             withheld_betas: &withheld_betas,
             beta_assembly: rejection.beta_assembly,
             carries_tool_changes: super::super::tool_change_repair::carries_tool_changes(
                 attempt_req,
             ),
+            sent_search: &sent_search,
             optional_search: &optional_search,
             account_refused_model: self.router.is_model_refusal(target, err),
         };
@@ -282,7 +300,12 @@ impl AttemptLearning<'_> {
             pending_rejection,
             thinking,
         };
-        match arbitrate(&input, &mut sink) {
+        let decided = arbitrate(&input, &mut sink);
+        if decided == Arbitration::ToolRemoval && !self.removed_what_was_named() {
+            let untranslated = UntranslatedCapabilities::default();
+            self.observe_generic(err, class, target, client_req, &untranslated, dedupe, meta);
+        }
+        match decided {
             Arbitration::ReplayStrip => FailureDecision::Retry {
                 last_err_body_free: replay_rejection_body_free(
                     err,

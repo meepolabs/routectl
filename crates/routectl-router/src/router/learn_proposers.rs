@@ -22,6 +22,7 @@ use super::rejection_parser::{
     rejected_beta_flags,
 };
 use super::replay_repair::replay_rejection_body_free;
+use super::search_repair::names_a_search_key;
 use super::tool_change_repair::is_tool_changes_rejection;
 
 /// Proposes the reasoning-replay strip when the attempt carried replay
@@ -285,7 +286,8 @@ impl Proposer for ToolChangeProposer {
 ///
 /// Resolves against the error the generic learner is handed: a replay
 /// rejection's body-free rebuild, so a body the walk has already discarded
-/// cannot attribute a capability. The refusal of the model itself for one
+/// cannot attribute a capability. A refused web search is named as the client
+/// named it ([`clients_search_key`]). The refusal of the model itself for one
 /// account is recognized here and learned by the walk
 /// ([`super::model_access`]).
 #[derive(Clone, Copy, Debug)]
@@ -301,11 +303,27 @@ impl Proposer for CapabilityProposer {
             .provider_kind
             .and_then(|kind| resolve_requested_capability(kind, err, input.class));
         match resolved {
-            Some(resolved) => Reading::Proposes(Proposal::Capability(resolved)),
+            Some((key, tier, phase)) => {
+                let key = clients_search_key(key, input.sent_search);
+                Reading::Proposes(Proposal::Capability((key, tier, phase)))
+            }
             None if input.account_refused_model => Reading::Recognized,
             None => Reading::NotMine,
         }
     }
+}
+
+/// The key the client's request yields for the capability a refusal calls
+/// `key`. A target of another format is sent the client's search as its own
+/// tool and refuses it under that name, which no lookup for this client would
+/// read. The client's own key is kept when it is the one named; otherwise the
+/// first search tool sent stands for all of them, since they are refused and
+/// left out together.
+fn clients_search_key(key: String, sent_search: &[String]) -> String {
+    if !names_a_search_key(&key) || sent_search.contains(&key) {
+        return key;
+    }
+    sent_search.first().cloned().unwrap_or(key)
 }
 
 /// Proposes re-sending the attempt without its hosted web search, when the

@@ -2,6 +2,8 @@
 //! nothing recognizes: the same target is asked once more without the search,
 //! and neither answer teaches anything about it.
 
+use routectl_core::tool_def::RESPONSES_HOSTED_WEB_SEARCH_TYPES;
+
 use super::*;
 
 const UNKNOWN: &str = "Web search is not enabled for this organization.";
@@ -57,6 +59,24 @@ fn defective_turn() -> ChatRequest {
     req
 }
 
+/// A Responses client's turn with one search tool of each type in `kinds`.
+fn codex_searching_as(kinds: &[&str]) -> ChatRequest {
+    let mut tools = vec![function_tool("shell")];
+    tools.extend(
+        kinds
+            .iter()
+            .map(|kind| ToolDef::Other(json!({ "type": kind }))),
+    );
+    request(RequestProvenance::ResponsesIngress, tools)
+}
+
+/// A turn small enough to count as an availability probe.
+fn probe() -> ChatRequest {
+    let mut req = claude_code();
+    req.max_tokens = Some(1);
+    req
+}
+
 fn repairs_of(chain: &Chain) -> Vec<u64> {
     chain.router.repairs_per_request()
 }
@@ -65,10 +85,11 @@ fn repairs_of(chain: &Chain) -> Vec<u64> {
 async fn an_unknown_refusal_is_asked_again_without_the_search_on_every_turn() {
     let remote_find: RequestFn = || remote_tool_turn("find");
     let remote_search: RequestFn = || remote_tool_turn("web_search");
-    let clients: [(Lane, &str, RequestFn); 12] = [
+    let clients: [(Lane, &str, RequestFn); 13] = [
         (Lane::Anthropic, "codex", codex),
         (Lane::Anthropic, "claude code", claude_code),
         (Lane::Anthropic, "chat option", chat_option),
+        (Lane::Anthropic, "availability probe", probe),
         (Lane::Responses, "codex", codex),
         (Lane::Responses, "claude code", claude_code),
         (Lane::Responses, "chat option", chat_option),
@@ -120,6 +141,204 @@ async fn an_unknown_refusal_is_asked_again_without_the_search_on_every_turn() {
             assert!(persisted_rows(&meta).is_empty(), "{row}: a restart");
             assert!(chain.search_entry().is_none(), "{row}");
         }
+    }
+}
+
+/// A refusal of the search in the words Claude uses, which routectl knows from
+/// a Claude target and from no OpenAI one.
+fn named_refusal(lane: Lane) -> ResponseTemplate {
+    match lane {
+        Lane::Responses => refused_with(
+            lane,
+            400,
+            &format!("'{WIRE}' does not support tool types: web_search_20250305."),
+        ),
+        _ => search_refusal(lane),
+    }
+}
+
+/// A Claude target is sent every one of these types as its own search tool, so
+/// its refusal names that tool and never the client's.
+#[tokio::test]
+async fn a_search_is_left_out_whichever_type_the_client_gave_it() {
+    let every_turn = &[true, false, true, false][..];
+    let rows = [
+        (Lane::Anthropic, "unknown words", OPEN, every_turn),
+        (Lane::Anthropic, "known words", OPEN, &[true, false, false]),
+        (
+            Lane::Anthropic,
+            "unsupported",
+            Restriction::Configured,
+            &[false, false],
+        ),
+        (Lane::Responses, "unknown words", OPEN, every_turn),
+        (Lane::Responses, "Claude's words", OPEN, every_turn),
+        (
+            Lane::Responses,
+            "unsupported",
+            Restriction::Configured,
+            &[false, false],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for kind in RESPONSES_HOSTED_WEB_SEARCH_TYPES {
+        for (lane, said, restriction, want) in rows {
+            for (stream, is_alone) in [(false, true), (true, true), (false, false), (true, false)] {
+                // Arrange
+                let mut lanes = vec![(lane, restriction)];
+                if !is_alone {
+                    lanes.push((Lane::Invoke, OPEN));
+                }
+                let answers = lanes.iter().map(|(lane, _)| success(*lane, stream));
+                let chain = Chain::restricting(kind, &lanes, answers.collect()).await;
+                let refused = if said == "unknown words" {
+                    refused_with(lane, 400, UNKNOWN)
+                } else {
+                    named_refusal(lane)
+                };
+                answer_by_search(&chain, 0, refused, success(lane, stream)).await;
+
+                // Act
+                let (first, _) = send(&chain, codex_searching_as(&[kind]), stream).await;
+                let (second, _) = send(&chain, codex_searching_as(&[kind]), stream).await;
+
+                // Assert
+                let sent = searches_sent(&chain, 0).await;
+                let moved: usize = chain.hits().await[1..].iter().sum();
+                if first.is_err() || second.is_err() || sent != want || moved != 0 {
+                    wrong.push(format!(
+                        "{lane:?}, {kind}, {said}, stream={stream}, alone={is_alone}: \
+                         sent {sent:?}, moved {moved}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The refusal is kept under a key the client's own request looks up: the one
+/// it names, else that of the first search tool.
+#[tokio::test]
+async fn a_refused_search_is_remembered_under_a_type_the_client_sent() {
+    let rows: [(&[&str], &str); 3] = [
+        (&["web_search_preview"], "web_search_preview"),
+        (
+            &["web_search_preview", "web_search_2025_08_26"],
+            "web_search_preview",
+        ),
+        (&["web_search_preview", "web_search"], "web_search"),
+    ];
+    for (kinds, kept) in rows {
+        // Arrange
+        let lanes = [(Lane::Anthropic, OPEN)];
+        let chain = start(&lanes, false).await;
+        refuse_search(&chain, 0, Lane::Anthropic, false).await;
+
+        // Act
+        let (first, meta) = send(&chain, codex_searching_as(kinds), false).await;
+        let (second, _) = send(&chain, codex_searching_as(kinds), false).await;
+        let sent = searches_sent(&chain, 0).await;
+        let chain = restarted(&lanes, false, &meta).await;
+        let (third, _) = send(&chain, codex_searching_as(kinds), false).await;
+
+        // Assert
+        assert!(
+            first.is_ok() && second.is_ok() && third.is_ok(),
+            "{kinds:?}"
+        );
+        assert_eq!(learned_keys(&meta), [kept], "{kinds:?}");
+        assert_eq!(sent, [true, false, false], "{kinds:?}");
+        assert_eq!(
+            searches_sent(&chain, 0).await,
+            [false],
+            "{kinds:?}: restarted"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_recheck_settles_whichever_type_the_client_gave_the_search() {
+    for kind in RESPONSES_HOSTED_WEB_SEARCH_TYPES {
+        // Arrange
+        let lanes = [(Lane::Anthropic, Restriction::Lapsed)];
+        let chain = Chain::restricting(kind, &lanes, vec![Lane::Anthropic.answer()]).await;
+        refuse_search(&chain, 0, Lane::Anthropic, false).await;
+
+        // Act
+        let (served, meta) = send(&chain, codex_searching_as(&[kind]), false).await;
+
+        // Assert
+        assert!(served.is_ok(), "{kind}: {served:?}");
+        assert_eq!(searches_sent(&chain, 0).await, [true, false], "{kind}");
+        assert_eq!(meta.learned_capabilities.len(), 1, "{kind}");
+        assert_eq!(
+            meta.learned_capabilities[0].evidence_class,
+            Some(RECHECK_REFUSED),
+            "{kind}"
+        );
+        let entry = chain.entry(kind).expect("the refusal stays");
+        assert_eq!(
+            (entry.in_flight, entry.consecutive_failed_probes),
+            (false, 1),
+            "{kind}"
+        );
+    }
+}
+
+/// The refusal is remembered, so the next such turn starts at the next target.
+#[tokio::test]
+async fn a_turn_that_needs_its_search_moves_whichever_type_the_client_gave_it() {
+    for kind in RESPONSES_HOSTED_WEB_SEARCH_TYPES {
+        let required = choosing(codex_searching_as(&[kind]), json!({ "type": kind }));
+        let mut only = codex_searching_as(&[kind]);
+        only.tools.as_mut().expect("tools").remove(0);
+        for (name, turn) in [("required", required), ("search alone", only)] {
+            // Arrange
+            let chain = start(&[(Lane::Anthropic, OPEN), (Lane::Anthropic, OPEN)], false).await;
+            refuse_search(&chain, 0, Lane::Anthropic, false).await;
+
+            // Act
+            let (first, meta) = send(&chain, turn.clone(), false).await;
+            let (second, _) = send(&chain, turn, false).await;
+
+            // Assert
+            assert!(first.is_ok() && second.is_ok(), "{name}, {kind}");
+            assert_eq!(learned_keys(&meta), [*kind], "{name}, {kind}");
+            assert_eq!(searches_sent(&chain, 0).await, [true], "{name}, {kind}");
+            assert_eq!(
+                searches_sent(&chain, 1).await,
+                [true, true],
+                "{name}, {kind}"
+            );
+        }
+    }
+}
+
+/// Only a refusal of the search is the search's, whatever else the turn has.
+#[tokio::test]
+async fn a_refusal_of_another_capability_stays_that_capabilitys() {
+    for kind in RESPONSES_HOSTED_WEB_SEARCH_TYPES {
+        // Arrange
+        let chain = start(&[(Lane::Anthropic, OPEN)], false).await;
+        let refused = refused_with(
+            Lane::Anthropic,
+            400,
+            crate::capability_matcher::FORCED_TOOL_CHOICE_REJECTION,
+        );
+        answer_by_search(&chain, 0, refused.clone(), refused).await;
+        let choice = json!({"type": "function", "function": {"name": "shell"}});
+        let turn = choosing(codex_searching_as(&[kind]), choice);
+
+        // Act
+        let (served, _) = send(&chain, turn, false).await;
+
+        // Assert
+        assert!(served.is_err(), "{kind}");
+        assert_eq!(searches_sent(&chain, 0).await, [true], "{kind}");
+        let forced = routectl_core::capability::FORCED_TOOL_CHOICE;
+        assert!(chain.entry(forced).is_some(), "{kind}");
+        assert!(chain.entry(kind).is_none(), "{kind}");
     }
 }
 
@@ -728,6 +947,59 @@ async fn the_retry_logs_whether_the_refusal_named_the_search() {
     }
 }
 
+/// The words were new to routectl, so the refusal is reported as one, though the
+/// client got its answer. One that names the search is not.
+#[tokio::test]
+async fn a_refusal_in_new_words_is_reported_once_whatever_the_retry_gets() {
+    for (lane, bedrock, naming) in [(Lane::Invoke, 1, 0), (Lane::Anthropic, 0, 1)] {
+        for (name, refused, retry_is_served, is_new) in [
+            ("answered", refused_with(lane, 400, UNKNOWN), true, true),
+            (
+                "refused again",
+                refused_with(lane, 400, UNKNOWN),
+                false,
+                true,
+            ),
+            ("named", search_refusal(lane), true, false),
+        ] {
+            for stream in [false, true] {
+                // Arrange
+                let row = format!("{name} on {lane:?}, stream={stream}");
+                let chain = start(&[(lane, OPEN)], stream).await;
+                let retried = if retry_is_served {
+                    success(lane, stream)
+                } else {
+                    refused.clone()
+                };
+                answer_by_search(&chain, 0, refused.clone(), retried).await;
+
+                // Act
+                let turn = send(&chain, claude_code(), stream);
+                let ((served, _), events) = routectl_testkit::with_capture(turn).await;
+
+                // Assert
+                assert_eq!(served.is_ok(), retry_is_served, "{row}: {served:?}");
+                assert_eq!(searches_sent(&chain, 0).await, [true, false], "{row}");
+                let text = "bedrock validation rejection matched no capability template";
+                let warned = events.iter().filter(|e| e.message == text).count();
+                let metrics = &chain.router.metrics;
+                let counted = [
+                    warned as u64,
+                    metrics.bedrock_validation_unmatched_total(),
+                    metrics.feature_naming_unmatched_total(),
+                    metrics.parser_unlocalized_total(),
+                ];
+                let want = if is_new {
+                    [bedrock, bedrock, naming, 1]
+                } else {
+                    [0; 4]
+                };
+                assert_eq!(counted, want, "{row}");
+            }
+        }
+    }
+}
+
 /// A Chat target is sent the option itself and no search tool, so there is
 /// none to leave out.
 #[tokio::test]
@@ -766,8 +1038,8 @@ async fn a_refused_parameter_leaves_the_other_models_of_the_endpoint() {
     }
 }
 
-/// A ledger can hold refusals kept under the code itself. No request carries
-/// such a key, so they move none.
+/// A ledger can hold refusals kept under the code itself. No known client sends
+/// a tool of that type, so they move no request.
 #[tokio::test]
 async fn a_refusal_remembered_under_its_error_code_moves_no_request() {
     use crate::capability_rebuild::{CapabilityEventRow, FROZEN_CATALOG_VERSION};

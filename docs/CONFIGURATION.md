@@ -2211,7 +2211,10 @@ sent another tool typed `custom` (one with an `input_schema`), and one on
 
 A hosted web search tool counts per target. An OpenAI Responses client's
 hosted tool (`web_search`, as Codex sends on every request) and
-Anthropic's dated one (`web_search_20250305`) both key as `web_search`. An
+Anthropic's dated one (`web_search_20250305`) both key as `web_search`, and so
+does a Chat client's `web_search_options`. OpenAI's three other names for the
+tool are keys of their own
+([see below](#search-tool-names-in-a-setting)). An
 `openai-chat` or Bedrock target is never sent the OpenAI tool, and an
 `openai-chat` or `gemini` target is sent neither (see
 [WIRE-GOTCHAS.md](WIRE-GOTCHAS.md#anthropic-api-surface)). An
@@ -2244,9 +2247,9 @@ Being sent the search is not always being made to search. On an
 and counted. The tool is still sent, but the model may answer without
 searching.
 
-A search from the last row never moves a request by itself. When a target
-refuses such a request, routectl asks the same target again at once without
-the search, before anything reaches the client:
+A search from the last row never moves a request by itself. After two kinds of
+refusal routectl asks the same target again at once without the search, before
+anything reaches the client:
 
 - **The refusal names the search tool in words routectl recognizes.** It is
   remembered once a later attempt on that target succeeds without the search
@@ -2260,14 +2263,16 @@ The second case has a cost. A target without a web search that says so in words
 routectl does not know refuses one request on every turn. To avoid that, list
 `web_search` as `unsupported` for the target: a request from the last row then
 goes out without the search at once, and one that requires search or offers
-nothing else skips the target. Any other unrecognized 400 or 422 costs one more
-request too, for example Claude's answer that a prompt is too long.
+nothing else skips the target. The setting has to
+[name the type the client sends](#search-tool-names-in-a-setting). Any other
+unrecognized 400 or 422 costs one more request too, for example Claude's answer that a prompt is too long.
 
 Not asked again: a refusal routectl recognizes as being about something else,
 such as a named request field, a context window or a content policy reported by
 its error code, or another capability. A field among the tools, in
 `tool_choice`, or an `include` entry routectl added for the search does count as
-the search's, and so does an "unsupported" error code that names no field.
+the search's, and so does OpenAI's `unsupported_parameter` or
+`unsupported_value` when no field is named.
 
 The second attempt is one of the request's five repairs, and its own answer
 counts: it can be repaired, move the request on, or reach the client. When the
@@ -2282,6 +2287,17 @@ in [`essential`](#global-essential-capabilities-essential), or in
 refusal always moves it. A token count is never refused for a missing
 search, and its target order does not depend on one.
 
+#### Search tool names in a setting
+
+OpenAI has four names for its search tool,
+and each is a capability key of its own: `web_search`,
+`web_search_2025_08_26`, `web_search_preview` and
+`web_search_preview_2025_03_11`. `unsupported` and `force_supported` cover only
+the names they list, whatever the target itself calls its search tool, so list
+the type the client sends, or all four. Codex sends `web_search`. That name
+also covers Claude Code's dated tool and a Chat client's
+`web_search_options`. A learned refusal is kept under the client's name too.
+
 #### A Codex web search on a Claude target
 
 A Responses client's hosted web search goes to an `anthropic-messages`
@@ -2291,12 +2307,12 @@ target, with an API key or a Claude login, as Claude's own
 every request, so most Codex requests to such a target now carry the tool. It
 is left out when routectl remembers that the target refused it, when
 `web_search` is `unsupported` for the target, when the client has a function of
-that name, and when the request forbids tool calls. A target that refuses a
-request with it is
-[asked again without it](#per-provider-capability-filter), on every turn when
-routectl does not recognize the refusal. Bedrock and Bedrock Mantle are still
-not sent it. This was tested against
-synthetic replies only: no provider has been asked yet.
+that name, and when the request forbids tool calls. A target that refuses the
+search in words routectl recognizes, or answers a 400 or 422 it does not
+recognize at all, is
+[asked again without it](#per-provider-capability-filter), on every turn in the
+second case. Bedrock and Bedrock Mantle are still not sent it. This was tested
+against synthetic replies only: no provider has been asked yet.
 
 - **A cached-only search becomes a live one.** By its source code, Codex
   searches only cached pages (`external_web_access: false`) unless it is set
@@ -2306,7 +2322,8 @@ synthetic replies only: no provider has been asked yet.
   the index (`indexed_web_access`), loses that limit too; this one is counted
   like any other setting without a match. To send no search to a Claude
   target, turn web search off in Codex, or list `web_search` as
-  `unsupported` for the target.
+  `unsupported` for the target. Another client may
+  [send another name](#search-tool-names-in-a-setting) for the tool.
 - **Settings.** `filters.allowed_domains`, `filters.blocked_domains` and
   `user_location` carry over; an empty domain list is left out.
   `search_context_size`, `return_token_budget` and any other setting have no
@@ -2383,9 +2400,10 @@ asked yet.
   carry over. A `tool_choice` that names the search forces it, unless the
   client has a function of the same name: the name then means the function.
 - **A refusal.** When Claude Code offers the search beside its other tools and
-  the target refuses the request, the target is
-  [asked again without it](#per-provider-capability-filter), on every turn. A
-  request that only searches goes to the next target instead.
+  the target answers a 400 or 422 that routectl does not recognize, the target
+  is [asked again without it](#per-provider-capability-filter), on every turn.
+  routectl recognizes no refusal of the search from an `openai-responses`
+  target. A request that only searches goes to the next target instead.
 - **The limit on searches.** `max_uses` is sent as `max_tool_calls` with an
   API key, when search is the only built-in tool. It is not sent on the
   ChatGPT login, or beside another built-in tool, because `max_tool_calls`
@@ -2420,11 +2438,12 @@ provider has been asked yet.
   place in the chain, also when the option is all the request asks for. With
   `web_search` in `essential`, or in `force_supported` for the target, a refusal
   moves the request instead.
-- **If the target refuses the request,** it is
+- **If the target refuses the search** in words routectl recognizes, or answers
+  a 400 or 422 it does not recognize at all, it is
   [asked again without the search](#per-provider-capability-filter). routectl
   recognizes no refusal of the search from an `openai-responses` target, so
   there this repeats on every request. To save the refused attempt, list
-  `web_search` as `unsupported` for the target.
+  `web_search` as `unsupported` for the target: that name covers this option.
 - **A Chat target** is sent the option as the client wrote it, and no search
   tool. What it does with it is up to that provider.
 - **A target that cannot search answers without it.** That is every Bedrock and
