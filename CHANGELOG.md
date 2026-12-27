@@ -123,11 +123,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   as `[redacted]`, and what follows a `?` is left out. Token counts now say it too. Lines about a proxied tunnel show
   the target's host name alone. Replies are unchanged. For Rust users, `routectl_core::Error` gains `unreachable` and
   `unreachable_detail`.
-- **Paths in the wire check's warnings show more keys as `*`.** Keys that you, your users or a tool choose now
-  show as `*` in more places: below `tags`, `labels`, `env`, `attributes` or `logit_bias`, for example, in a tool's
-  own output, and below any key that is masked itself. In a tool's or an answer's schema only the words of JSON Schema
-  show. A plain name below a setting routectl does not know still shows. The same paths appear in `routectl_edit_rejected` warnings and on `/status/health`. If you search the
-  log for such a path, adapt the search. See `docs/LOGGING.md` for the list.
+- **Paths in the wire check's warnings show more keys as `*`.** Keys that you, your users or a tool choose now show as
+  `*` in more places: below `tags`, `labels`, `env`, `attributes` or `logit_bias`, for example, in a tool's own output,
+  and below any key that is masked itself. In a tool's or an answer's schema only the words of JSON Schema show. A plain
+  name below a setting routectl does not know still shows. The same paths appear in `routectl_edit_rejected` warnings
+  and on `/status/health`. If you search the log for such a path, adapt the search. See `docs/LOGGING.md` for the list.
 - **Breaking for Rust users: the effort marker on a request is replaced by the target's egress.**
   `routectl_providers::anthropic_api::egress_composes_anthropic_effort` is removed, and
   `routectl_core::RoutectlInternal.composes_anthropic_effort` is now `egress`, an `Option<EgressKind>`. Ask

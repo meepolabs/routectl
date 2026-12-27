@@ -80,8 +80,10 @@ license.
   finished body went out without
 - `src/request_observation.rs` -- `RequestObservation`, the content-free
   per-request observation slot shared across fallback hops: `begin_attempt`
-  (the last provider call's wire surface; forgets the `ReplyReadFailure` of the
-  call before it), `note_wire_changes`, `ServedIdentity`,
+  (called by the dispatch walk before each provider call: keeps that call's wire
+  surface, adds its model to `TriedModel`, forgets the `ReplyReadFailure` of the
+  call before it), `TriedModel` (none, one or several models were called; a
+  skipped target does not count), `note_wire_changes`, `ServedIdentity`,
   `SkipCounts` (`add_skip`), `WalkCounts` (`set_walk_counts`), the lost content
   kinds, `note_odd_event` (an upstream event that contradicted its stream with
   no loss to show), `snapshot`
@@ -145,7 +147,11 @@ license.
   `IngressDialect` to an opaque `RequestOutline` (versioned text of at most
   4 KB) or a closed `OutlineError`; size, depth and node limits checked before
   the parse, depth and nodes again on the parsed value. The text holds listed words, counts, size ranges and top-level
-  setting names that pass the `path.rs` key rule; no caller yet
+  setting names that pass the `path.rs` key rule. Called by the cli's
+  `handlers/problem_report.rs`. `outline_bodies_tests.rs`,
+  `outline_planting_tests.rs` and `outline_reader_tests.rs` are the helpers
+  (sample bodies, planted markers, a request written from an outline) other
+  crates' tests share under `test-utils`
 - `src/wire_check/outline/words.rs` -- the fixed word lists (roles, kinds,
   members) an outline may show; any other word is `other` or counted
 - `src/wire_check/outline/shape.rs` -- one message, tool or setting as kinds,
@@ -909,7 +915,9 @@ license.
   builds that error, also used directly by the openai-compat stream
 - `src/reply_read.rs` -- notes on the request's observation slot why a reply
   could not be read to its end (`ReplyReadFailure`: an event that does not
-  parse, or bytes that stopped arriving); called where each lane reads
+  parse, or bytes that stopped arriving); called where each lane reads, by the
+  Bedrock lanes through `StreamCompletion::note_read_failure`. Tests:
+  `reply_read_failure_tests.rs`
 - `src/stream_terminal_metrics.rs` -- process-wide missing-stream-terminal
   total (`missing_terminal_total`, read by the router metrics snapshot as
   `rc_missing_terminal_total`) and the crate-internal
@@ -1924,7 +1932,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   Bedrock egresses; owns the byte loop, the 12-byte prelude/length/CRC
   invariants, the `MAX_FRAME_BYTES` 8 MB DoS cap, fail-closed decode errors,
   the WARN/TRACE log-hygiene split (prelude-only at WARN, full payload hex at
-  TRACE) and the fallible `FrameHandler::on_eof`; both the InvokeModel-stream
+  TRACE), the fallible `FrameHandler::on_eof` and `on_read_failure` (the framing
+  could not be read to its end); both the InvokeModel-stream
   and ConverseStream decoders delegate to `decode_frames`, which drives a
   `FrameBuffer` (buffered bytes + staged-prelude tracking, one `DecodeStep`
   per attempt) and `end_of_input_items` for the close. Also owns `frame_type` (protocol frame classification from
@@ -3500,14 +3509,16 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/field_repair_one_call_member_tests.rs` -- a dropped one-call
   choice counts as a loss on openai-responses and Bedrock Mantle
 - `src/router/field_answer.rs` -- what a learned refusal normally does
-  to later requests, for the read-only surfaces: `RefusalAnswer`,
+  to later requests, or that it is due for a re-test no request holds, for the
+  read-only surfaces: `RefusalAnswer` (`Due` among them),
   `RequestEdit`, `LearnedRefusalAnswers::at_start` (a ledger replay),
   `Router::answered_capability_snapshot` (the live entries and their answers
-  from one read of the registry, the canary states and the stored values), and
+  from one read each of the held re-tests, the registry, the canary states and
+  the stored values), and
   `blocked_reason`, the lane-level pre-flight gates the fidelity status shares
 - `src/router/field_answer_read_tests.rs` -- `#[path]` sidecar of
-  `field_answer.rs`: what that one read locks, and that a row never takes a
-  value or canary state of another lifecycle
+  `field_answer.rs`: what that one read locks, that a row never takes a
+  value or canary state of another lifecycle, and when a refusal reads as due
 - `src/router/field_answer_catalog_tests.rs` -- `#[path]` sidecar of
   `field_answer.rs`: `feature_keys::request_can_yield` against the keys a
   request that uses each capability really derives
@@ -6155,7 +6166,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   without the capability; `operator_pins_capability` is the one pin
   predicate. `RefusalEffect` (`Edited` / `MayMove` / `Due`, read by
   `Resolution::refusal_effect`, display mode only) is what a learned refusal
-  does to a request where the router's `RefusalAnswer` confirms it. Owns
+  does to a request where the router's `RefusalAnswer` confirms it, or that it
+  is due for a re-test. Owns
   `SeedCell` and the `ACTION_*` tokens
 - `src/capability_precedence/display.rs` -- the display mode of the seam:
   `resolve_display(DisplayInputs) -> Resolution` walks `PRECEDENCE` once,
@@ -7088,7 +7100,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   compiled-pin drift guard, and the daemon-owned `context_anchors`
   `ContextAnchorStore`, kept across hot reload and cold on restart, and the
   `prices` `Arc<PriceBook>` over `<config_dir>/prices.json` that the status
-  surface's pricer reads per query, outside the Router, and the
+  surface's pricer reads per query, outside the Router, the `problems`
+  `ProblemStore`, and the
   `conversation_key_salt` loaded once at startup), the
   `check_bind_safety` loopback guard, the per-concern submodule declarations,
   and the `server::` re-exports callers use. Unit tests are paired
@@ -7224,7 +7237,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   ingress, auth surface and config layer; declared from `server/mod.rs`
 - `src/server/malformed_success_reply_daemon_tests.rs` -- assembled-daemon 502
   without fallback for a success status with an unusable body, from Chat,
-  Anthropic and Bedrock upstreams; declared from `server/mod.rs`
+  Anthropic and Bedrock upstreams, and which of them the problem list holds;
+  declared from `server/mod.rs`
 - `src/server/capability_boundary.rs` -- `boundary_batch`, the rows that move
   the capability replay boundary (fresh tombstone, seed-clear rows, survivor
   restatements), used by the boot restatement in `capability_rebuild.rs`; plus
@@ -7281,7 +7295,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   it outlives a config reload. Takes only a `Sighting` (fixed words, numbers,
   masked paths, a `RequestOutline`). Tests: `problems_tests.rs` (which row goes
   and what it shows), `problems_daemon_tests.rs` (what a real request is listed
-  as), `problems_order_tests.rs` (the outline comes after the client's whole
+  as), `problems_model_tests.rs` (which model a row names after skipped and
+  tried targets), `problems_order_tests.rs` (the outline comes after the client's whole
   answer), `problems_secrets_tests.rs` and
   `problems_reply_secrets_tests.rs` (planted markers), over
   `problems_rig_tests.rs`
@@ -7856,7 +7871,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Upstream-authored text (extracted message / param, `Error::Streaming`)
   reaches a client envelope only through `client_upstream_detail` (core
   `scrub_upstream_text`, control-char filter, length bound); upstream type,
-  code and request id pass `is_client_safe_token` or are dropped
+  code and request id pass `is_client_safe_token` or are dropped.
+  `end_stream_then_report` ends a stream and times its problem report, waiting
+  at most `REPORT_WAIT_LIMIT` (30 seconds) for the client to take the end
 - `src/handlers/refusal_reason_matrix_tests.rs` -- one request per reachable
   `RefusalReason` through the real ingress, a built router and its egress
   against a mock upstream: each row asserts a 400, zero upstream calls and
@@ -7964,16 +7981,20 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   a `ResponseCheck` and hand them to `compare_traced_stream` at drop;
   `CheckedBody`, `response_edits_for` and `abandon_unrendered` serve the
   complete path; `PendingRow` holds the rendered response's usage row (and
-  live calibration sample) inside `CheckedBody` until the body is sent or dropped
+  live calibration sample) inside `CheckedBody` until the body is sent or dropped,
+  and `CheckedBody` puts a listed request's report on its frame (`AfterSent`).
+  `response_wire_problem_tests.rs`: a reply routectl cannot write, and one it
+  changes on the way, as the problem list holds them
 - `src/handlers/problem_report.rs` -- `ReportSeed` holds the client's body (up
   to 2 MiB, by reference count) until the usage row is written;
-  `found_in` decides from the final error and the observation slot what is
-  listed; dropping the `ProblemReport` outlines the body and hands the sighting
-  to `server::problems`. `AfterSent` / `report_after` keep a report on a
+  `FinalFailure::of_class` reads the row's error class, and `found_in` decides
+  from that and the observation slot what is listed; dropping the
+  `ProblemReport` outlines the body and hands the sighting to
+  `server::problems`. `AfterSent` / `report_after` keep a report on a
   response's bytes until the connection has written them; a stream's task drops
-  its own after the last event, or 30 seconds later when the client stops
-  reading (`end_stream_then_report` in `ingress_handle.rs`; tests in
-  `stream_report_wait_tests.rs`)
+  its own once the connection has let go of the stream, or 30 seconds after it
+  began to end it when the client stops reading (`end_stream_then_report` in
+  `ingress_handle.rs`; tests in `stream_report_wait_tests.rs`)
 - `src/handlers/credential_message.rs` -- the fixed client message for a
   local `Error::Credential`: the reason token and, when a wait is carried,
   the remaining seconds; never the provider id or OAuth detail
@@ -8110,7 +8131,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `mark_stream_stage`, which stamps `extra.stream_stage`
   (`pre_content_dispatch`, `mid_stream` or `render`) so the ledger keeps a
   warm-hold pre-content dispatch failure, a mid-stream cut and a reply routectl
-  could not render apart (all are `UpstreamError`), and stamps `extra.placement` from
+  could not render apart (all are `UpstreamError`), holds the
+  `ReportSeed` of an inference request until `finalize`, which makes the
+  `ProblemReport` of one that is listed (`take_report`; `observe_render_failure`
+  marks a reply routectl could not write), and stamps `extra.placement` from
   `DispatchMeta::placement` (the pace-rule record of a won birth, move or
   keyless placement), and `extra.conversation_key_source` on a row whose
   session key was derived at arrival. Also owns the `http_status` transport-status contract (the
@@ -8175,7 +8199,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `FidelityGate` and the boot `WarmReport` (`with_warm_report` at serve,
   `warm_report()` read by the doctor panel; `not_run` otherwise) and the old
   config folders read once at start (`with_legacy_config_dirs` at serve,
-  `legacy_config_dirs()` read by the doctor panel; empty otherwise), so a status
+  `legacy_config_dirs()` read by the doctor panel; empty otherwise) and the
+  read-only `ProblemsView` of the problem list, so a status
   handler is structurally incapable of mutation, of reaching a raw
   `Router`/`.config`/dispatch, or of touching the forwarding seam;
   `PanelObservability`/`PanelCounters` are the per-panel last-availability +
@@ -8185,7 +8210,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `status_query_series`) so a healthy aggregate poll cannot mask a consistently
   failing series poll.
   `status_router() -> Router<Arc<StatusState>>` registers GET-only panel routes
-  (`/status`, `/status/{usage,health,config,doctor,accounts,attention,models}`; non-GET gets 405) plus the
+  (`/status`, `/status/{usage,health,config,doctor,accounts,attention,models,problems}`; non-GET gets 405) plus the
   ONE method carve-out `/status/query`, registered with `any()` because axum's
   `MethodFilter` cannot express `QUERY` -- the carve-out is route-scoped, so
   `QUERY` against any sibling path is still a 405.
@@ -8366,6 +8391,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the attention item key that names its problem, learned refusals and
   capability cells resolved through `lane_cell` (each cell adds its
   `capability_label` `label`, learned `evidence` grade, `refusal_effect` token
+  (`removed`, `changed`, `may_move`, or `due` for a re-test no request holds)
   and `ceiling` / `ceiling_usable` via `LearnedCeiling`), and changed-in-transit
   counts, plus the panel-level `learning_enabled` (the served
   `[capability] enabled`). Memory reads off one pinned router snapshot; no
@@ -8680,7 +8706,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   counts only
 - `src/handlers/status/problems.rs` -- `/status/problems` (schema_version 1), not
   in the aggregate: `ProblemsView`, the read-only side of
-  `server::problems::ProblemStore`, and its rows
+  `server::problems::ProblemStore`, and its rows. `problems_fixture_tests.rs`
+  is its `cfg(test)` `fixture` module (`populated_panel()`, `empty_panel()`),
+  made by the real store and panel for the page's tests
 - `src/handlers/status/usage_health.rs` -- `UsageHealthView`, a counters-only
   facade over the usage writer's shared `Arc<UsageCounters>`, with three reads:
   `writer_degraded()` (latching, derived from the monotonic write-error count --
@@ -8804,7 +8832,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   asserting the set of `method:` values the script sets is a subset of
   `{"query"}` (fails closed on a verb nobody deny-listed); (2) the
   `EXPECTED` schema-version map pinned to the panel `SCHEMA_VERSION` consts
-  (`pub` on health/config/accounts/attention/models, `DOCTOR_SCHEMA_VERSION` on doctor,
+  (`pub` on health/config/accounts/attention/models/problems, `DOCTOR_SCHEMA_VERSION` on doctor,
   `query::SCHEMA_VERSION`) so client render-target and server wire versions
   cannot drift; (3) `QUERY_METRICS` + `QUERY_TOKENS` field names asserted to be
   fields of a serde-serialized `QueryMetrics` (derived, not a second hardcoded
@@ -8835,7 +8863,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   superseded `db_busy` answer to `retrySupersededBusy` before
   `applyQueryOutcome`, on a bounded `SUPERSEDED_BUSY_RETRY_MS` schedule that
   ends before the first backoff step and never names the backoff ladder.
-  Three more `include!`d test modules read the sources: `page::tests::style`
+  Four more `include!`d test modules read the sources: `page::tests::style`
   (`page_style_tests.rs`: every color token has a light value and no rule
   paints a raw color, no size / space / radius literal and no literal
   duration outside the tokens, the four-step type scale, monospace only on
@@ -8845,7 +8873,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   every marked action has a handler, table ids unique literals, row and
   list-item ids from their own key, no locale clock call, only the pick
   writes `#pick-announce`, Models drawn as a `listPane` with the pick kept
-  out of the address), and `page::tests::name_lists`
+  out of the address), `page::tests::problems_words`
+  (`page_problems_tests.rs`: the report's fields are those of the bug form,
+  every class of lost content has words, the script names one outside address),
+  and `page::tests::name_lists`
   (`page_name_lists_tests.rs`: the page's attention-kind and doctor-name
   lists welded to `AttentionKind` and the doctor's finding producers)
 - `src/handlers/status/dashboard.html` -- dashboard MARKUP only: the sticky
@@ -8861,8 +8892,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the `#pick-announce` live region a list pick writes, the banner (the
   stopped-polling state only), and one identical pane shell per view
   (`status-<view>` + `body-<view>`, the status line reporting only a
-  NOT-current source). Never served alone; carries no `<link>`/`<script src>`
-- `src/handlers/status/dash_base.css` -- dashboard STYLE part 1 of 4: the
+  NOT-current source), and outside the views the `#report` dialog
+  `dash_85_report.js` fills. Never served alone; carries no `<link>`/`<script src>`
+- `src/handlers/status/dash_base.css` -- dashboard STYLE part 1 of 5: the
   design system and page chrome. One token set (dark primary, light re-valued
   under `prefers-color-scheme`): colors, the four-step type scale
   (`--fs-small` / `--fs-base` / `--fs-section` / `--fs-title`), spacing
@@ -8879,7 +8911,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   popover and its windowless dimming, the poll label that shortens first,
   the tab strip's faded overflow edges), and `.cfg-name`, the monospace for
   a config name inside sans text
-- `src/handlers/status/dash_components.css` -- dashboard STYLE part 2 of 4: the
+- `src/handlers/status/dash_components.css` -- dashboard STYLE part 2 of 5: the
   shared component vocabulary. Tables that scroll inside their card
   (`.tablewrap`) so the page never scrolls sideways from 720px up, sortable
   headers (`.sort-btn` reserves `--sort-mark-room` for its mark inside its own
@@ -8892,22 +8924,25 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   figures, notes, the usage meter Now and Accounts share (`.meters` /
   `.meter`, one grid on `--meter-cols`), and the Now view's needs-attention
   list and accounts-at-a-glance grid
-- `src/handlers/status/dash_list_pane.css` -- dashboard STYLE part 3 of 4:
+- `src/handlers/status/dash_list_pane.css` -- dashboard STYLE part 3 of 5:
   the list beside one detail pane (`.lp`, drawn by `dash_52_list_pane.js`):
   the list in a `--col-list` column and the picked item's pane beside it,
   held under the top bar on a wide window; below 56em (so at large text too)
   the pane stacks under the list, and a held pane (`.lp-detail--held`) is
   not displayed. The picked item is marked by its surface and a start bar
-- `src/handlers/status/dash_tabs.css` -- dashboard STYLE part 4 of 4: the
+- `src/handlers/status/dash_tabs.css` -- dashboard STYLE part 4 of 5: the
   per-tab layouts, the Models list items and lane blocks, and the Accounts
   view's per-pool tables (one column template every table shares) and driver
   cards last. Cascade order is load-bearing and is the `STYLE_PARTS`
-  declaration order, so these rules land last and may lean on the component
+  declaration order, so these rules may lean on the component
   vocabulary above
-- `src/handlers/status/dash_00_state.js` -- dashboard SCRIPT part 1 of 18: the
-  client's shared state. `EXPECTED` (per-source wire versions), the ten DATA
+- `src/handlers/status/dash_problems.css` -- dashboard STYLE part 5 of 5: the
+  Doctor view's problem list and known limits, and the report dialog
+- `src/handlers/status/dash_00_state.js` -- dashboard SCRIPT part 1 of 20: the
+  client's shared state. `EXPECTED` (per-source wire versions), the eleven DATA
   SOURCES -- `health`/`config`/`doctor`/`attention`/`accounts`/`models` off the
-  GET `/status` aggregate (`GET_SOURCES`), plus the four QUERY reads registered
+  GET `/status` aggregate (`GET_SOURCES`), `problems` off a GET of its own
+  (`PROBLEMS_SOURCE`), plus the four QUERY reads registered
   once in `QUERY_SOURCE_DEFS` (`query`, Traffic's series-less read at the
   group-by grain; `query_series`, Now's bucketed read; `query_seats`, the
   Accounts view's per-seat read; `query_models`, the Models view's seven-day
@@ -8925,14 +8960,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   read and written through `getPicked` / `setPicked` in `dash_40_render.js`,
   never in the address), `SOURCES`,
   `RENDER_FAULTS`, `setSource`, and `effectiveState`
-- `src/handlers/status/dash_05_idiomorph.js` -- dashboard SCRIPT part 2 of 18:
+- `src/handlers/status/dash_05_idiomorph.js` -- dashboard SCRIPT part 2 of 20:
   the vendored idiomorph v0.8.0 `dist/idiomorph.js` (0BSD), byte-for-byte
   upstream, sha256
   `4cda2ad0d39c630100957eeb5ec3115f84d57351c6c313579d2441cf48e9880d` (pinned
   by `page::tests::morph`). Declares one name, `Idiomorph`; page code reaches
   it only through `morphPanel` in `dash_40_render.js`, which takes a DOM node
   and never markup, and updates every pane body in place
-- `src/handlers/status/dash_10_format.js` -- dashboard SCRIPT part 3 of 18:
+- `src/handlers/status/dash_10_format.js` -- dashboard SCRIPT part 3 of 20:
   number and time humanizers matched to the CLI's usage formatters
   (`humanCount` mirrors `human_count`, percent / timestamp / relative-age /
   duration text, `cacheHitText` mirroring `cache_hit_text`) plus
@@ -8949,7 +8984,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `labelFor`/`labelCell`, so a wire token renders as plain-language text in
   exactly one place
 - `src/handlers/status/dash_20_query_vocab.js` -- dashboard SCRIPT part 4 of
-  18: the payload field vocabulary. `QUERY_METRICS` / `QUERY_NULLABLE_METRICS`
+  20: the payload field vocabulary. `QUERY_METRICS` / `QUERY_NULLABLE_METRICS`
   / `QUERY_TOKENS` name the `/status/query` metrics the page takes (the nullable
   list equals the DTO's `Option` members among them; `QUERY_TOKENS` carries
   `cost_status` and `equivalent_status` verbatim), with
@@ -8960,8 +8995,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `GROUP_BYS` is the one `[token, picker label]` grouping list the URL codec,
   transport and Traffic picker read, and `UNATTRIBUTED_LABEL` the server's
   no-value label. `AGGREGATE_FIELDS` / `HEALTH_FIELDS` / `CONFIG_FIELDS` /
-  `DOCTOR_FIELDS` / `ATTENTION_FIELDS` / `ACCOUNTS_FIELDS` / `MODELS_FIELDS`
-  declare every key the page reads from the aggregate envelope and each GET
+  `DOCTOR_FIELDS` / `ATTENTION_FIELDS` / `ACCOUNTS_FIELDS` / `MODELS_FIELDS` /
+  `PROBLEMS_FIELDS` declare every key the page reads from the aggregate envelope and each GET
   panel;
   `page::tests::payload_keys` pins each list to the keys the real
   DTOs serialize and every member read in the script to the declared union.
@@ -8972,11 +9007,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `QUERY_SHAPES` is the COMPLETE request vocabulary -- every selectable window
   x every group_by (seat included) x each series mode -- as strict JSON the
   Rust guard feeds to the server's own parser
-- `src/handlers/status/dash_30_transport.js` -- dashboard SCRIPT part 5 of 18:
+- `src/handlers/status/dash_30_transport.js` -- dashboard SCRIPT part 5 of 20:
   every fetch on the page. `safeRequest` is the SOLE fetch call site and the
   shared outcome classifier (`ok`/`overloaded`/`forbidden`/`rejected`/
-  `timeout`/`network`). Every independently fetched source (the aggregate GET
-  and each QUERY read, `FETCH_SOURCES`) takes a source-local ticket
+  `timeout`/`network`). Every independently fetched source (the aggregate GET,
+  the problem list and each QUERY read, `FETCH_SOURCES`) takes a source-local ticket
   (`issueFetchTicket`: an epoch plus the normalized request key) and applies an
   answer only while
   `fetchTicketIsCurrent`; `invalidateEveryFetch` aborts every controller on
@@ -8994,9 +9029,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   for the series-less seat shape. `shapeFor` / `isScopedSource` resolve a read
   through its `QUERY_SOURCE_DEFS` entry; a scoped read's body carries the
   `provider` and `model` scope, an unscoped one neither.
-  Also the aggregate round (`runRound`/`tick`/`scheduleNext`) and the manual
-  refresh (`kickRefresh`)
-- `src/handlers/status/dash_40_render.js` -- dashboard SCRIPT part 6 of 18: the
+  Also the aggregate round (`runRound`/`tick`/`scheduleNext`), the manual
+  refresh (`kickRefresh`), and `problemsRound`: `/status/problems`, read after
+  an aggregate round and when its view opens, only while the open view lists
+  it, on a backoff of its own
+- `src/handlers/status/dash_40_render.js` -- dashboard SCRIPT part 6 of 20: the
   render host. `renderPanel` validates `schema_version` and the envelope
   invariant per source (`renderPanelGuarded` isolates each); a transport
   failure keeps a rendered source's data marked `stale` and marks a
@@ -9035,7 +9072,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   model-problems line also reads; the attention badge counts
   broken plus degraded from `attentionTally`, which throws on a missing or
   non-count tally so the payload lands as `invalid_payload`)
-- `src/handlers/status/dash_50_dom.js` -- dashboard SCRIPT part 7 of 18: the
+- `src/handlers/status/dash_50_dom.js` -- dashboard SCRIPT part 7 of 20: the
   DOM construction vocabulary, `textContent` only and never `innerHTML`. Stable
   ids (`idKey`, the id scheme comment) and delegated actions (`setAction`
   writes `data-action`/`data-arg`; no builder attaches a listener), the shared
@@ -9068,7 +9105,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   sparkline family (`sparkSvg` + `drawSegments`, which draws a sparse series as
   breaks). Data-age figures use the as_of of their own record (`panelNowMs`)
 - `src/handlers/status/dash_52_list_pane.js` -- dashboard SCRIPT part 8 of
-  18: `listPane(spec)`, a list of native buttons beside ONE detail pane for
+  20: `listPane(spec)`, a list of native buttons beside ONE detail pane for
   the picked item (ids `<id>`, `<id>-item-<key>`, `<id>-detail`,
   `<id>-detail-title`; keys unique and stable, an absent picked key showing
   the first item). Only the picked button is a tab stop with `aria-current`;
@@ -9082,7 +9119,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `listPaneDetail` then draws the pane `aria-busy` with the picked item's
   heading over the loading form (`appendSkeleton`)
 - `src/handlers/status/dash_55_attention.js` -- dashboard SCRIPT part 9 of
-  18: the shared needs-attention renderer. `attentionSection(rec, idPrefix)`
+  20: the shared needs-attention renderer. `attentionSection(rec, idPrefix)`
   (source `attention`) draws the daemon's list as sent: `attentionHead`, the
   one head Now and Doctor share (the title, then the active tally as a figure
   and state word per state), a clear line when nothing is active, then each
@@ -9094,14 +9131,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   link to its target view, the fix as a focusable `copyableCode` or a
   remediation in words), a recovered one a single line (`recoveredLine`).
   Now and Doctor each pass their own prefix, so two views never share an id
-- `src/handlers/status/dash_56_cost.js` -- dashboard SCRIPT part 10 of 18: the
+- `src/handlers/status/dash_56_cost.js` -- dashboard SCRIPT part 10 of 20: the
   one estimated cost figure every view draws (`estimatedCost`, the sum of the
   `credential_sources` amounts; `estimatedCostFigure`, `dollarFigure`; the
   `API_PRICE_STAR` / `API_PRICE_NOTE` mark, for dollars from any source but a
   configured credential; `leftOutText`, `unpricedModels`, `hasApiPriceStar`) and
   `UNKNOWN_LIFETIME_DIMENSION`
 - `src/handlers/status/dash_60_tab_overview.js` -- dashboard SCRIPT part 11 of
-  18: the Now view's sections. `nowAttentionSection` is the shared
+  20: the Now view's sections. `nowAttentionSection` is the shared
   `attentionSection` under the `now` prefix. `TTFT_POPULATION` and
   `CACHE_HIT_METHOD` live here (Traffic holds `LATENCY_POPULATION` and
   `ERROR_RATE_METHOD`), with
@@ -9136,7 +9173,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   because the script parts share one function scope with Config's provider
   TABLE builder
 - `src/handlers/status/dash_61_view_traffic.js` -- dashboard SCRIPT part 12 of
-  18: the Traffic view (`buildTraffic`), single-source (`query`; `config`
+  20: the Traffic view (`buildTraffic`), single-source (`query`; `config`
   only repaints the scope strip). Renders the scope strip and the group-by
   picker outside the section boundary, then one sortable expandable table
   (`traffic-groups`) with a row per group with requests in the range:
@@ -9161,7 +9198,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   off-chain and not-dispatched remainders. A section waiting on a new selection keeps the height it last
   drew at
 - `src/handlers/status/dash_62_view_accounts.js` -- dashboard SCRIPT part 13
-  of 18: the Accounts view sections, MULTI-SOURCE (`accounts`, plus `health`
+  of 20: the Accounts view sections, MULTI-SOURCE (`accounts`, plus `health`
   for each pool header's usable count, guarded in `acctPoolCounts` so a dark
   health source costs the counts alone, and `query_seats` for each row's
   traffic over the selected range, guarded the same way in
@@ -9195,7 +9232,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   rows read "no usage windows" (`acctNoWindowText`). `accountsDriverSection`
   ("Background jobs") shows the refresh and poll drivers, stopped reading amber
 - `src/handlers/status/dash_63_view_models.js` -- dashboard SCRIPT part 14 of
-  18: the Models view (`buildModels`), one section on `models` that also
+  20: the Models view (`buildModels`), one section on `models` that also
   reads `attention` (cause words, recovered ages) and `query_models` (the
   seven-day per-model read, never scoped), each guarded so its loss costs
   only its own facts; while that read is pending the list draws only the
@@ -9228,7 +9265,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (`modelsCapNote` / `modelsAddNote`: a suspicion's "does not affect
   routing", a limit's `route_away` fallback note or its `adjust` note that
   higher limits are normally lowered, any other refusal's effect by the served
-  `refusal_effect`, `MODELS_REFUSAL_NOTES`, or, while the panel's
+  `refusal_effect`, `MODELS_REFUSAL_NOTES`, whose `due` note "Due for a re-test"
+  a limit takes too, or, while the panel's
   `learning_enabled` is false, a learned cell's "Stored, not in use"; a
   default-withhold row's note names its learned fact instead), the
   raw tokens leading the tooltip; an empty list and an unmeasured transit draw
@@ -9238,7 +9276,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Transit reads "N of M" (changed of checked responses) or "unmeasured"; each nickname
   links to Traffic scoped to the lane's entry and that model
 - `src/handlers/status/dash_72_tab_config.js` -- dashboard SCRIPT part 15 of
-  18: the Config tab, single-source (`config`) and FAILS CLOSED for the WHOLE
+  20: the Config tab, single-source (`config`) and FAILS CLOSED for the WHOLE
   tab -- the payload is validated in one place before any section is built, so
   a version mismatch or a malformed panel never partially renders config
   vocabulary. Renders a source strip (the config path on a row of its own,
@@ -9265,7 +9303,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and the retry-class policy whose columns are exactly retry cap / fallback /
   breaker debit (the wire's `debits_breaker`) / source
 - `src/handlers/status/dash_73_tab_doctor.js` -- dashboard SCRIPT part 16 of
-  18: the Doctor view's sections, on three sources. `doctorAttentionSection`
+  20: the Doctor view's sections, on three sources. `doctorAttentionSection`
   (source `attention`) is the shared `attentionSectionWith` under the `doctor`
   prefix, headed by `doctorAttentionHead`: the shared `attentionHead` with
   the daemon's active tally (the number the tab badge shows), the head alone
@@ -9273,7 +9311,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `doctorModelProblemsSection`
   (source `models`) counts the Models view's cause groups (`modelsCauseGroups`)
   with the problem lanes from `modelProblemLanes` beside it and a link to that
-  view. `buildDoctor` (source `doctor`) FAILS CLOSED as a whole --
+  view, drawn by `doctorCountLine`, the count-and-link line
+  `dash_74_problems.js` shares. `buildDoctor` (source `doctor`) FAILS CLOSED as a whole --
   `validatedReport` checks every finding severity against the fixed
   `Pass|Warn|Fail` triad and every reachability verdict against
   `reachable|degraded|unknown` before any part is built, so an unknown token
@@ -9304,15 +9343,22 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   claiming health. Below the checks: a capability-writes card (the three
   counters, never summed). The other structured panel (the capability
   matrix) rides the payload for the CLI and draws nothing here; what each lane has learned is the Models view's subject
-- `src/handlers/status/dash_80_views.js` -- dashboard SCRIPT part 17 of 18:
+- `src/handlers/status/dash_74_problems.js` -- dashboard SCRIPT part 17 of 20:
+  the Doctor view's problem list (source `problems`): `problemsSection` draws the
+  problems and, in a closed expander, the known limits, each row with a Report
+  button; `problemsPointer` is the line under `Needs attention` that counts the
+  problems and leads to the list. Holds the words for every kind
+  (`PROBLEM_WORDS`, `CHANGE_WORDS`, `LOSS_WORDS`)
+- `src/handlers/status/dash_80_views.js` -- dashboard SCRIPT part 18 of 20:
   `VIEWS`, the one view registry (`{id, label, sources, badge?, span, build}`,
   array order = tab order): Now (needs attention, then the Overview provider
   and KPI sections, then accounts at a glance), Accounts (accounts by pool and
   the background jobs, with a scope strip when an inherited provider scope
   narrows its seat QUERY), Traffic and Models (their builders live in
   their own view parts), Config, and Doctor (sources `attention`, `doctor`,
-  `models`: the needs-attention, model-problems and report sections, badged
-  from `attention`). Each
+  `models`, `problems`: the needs-attention section, the model-problems line and
+  beside it the line that points to the problem list, the doctor report, and the
+  problem list last; badged from `attention`). Each
   composition wraps every section in `viewSection` bound to that section's
   source, and keeps view controls (the scope reset, the group-by strip)
   outside the section boundary. Models, Config and Doctor carry the
@@ -9323,7 +9369,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `badge` names another), and the first QUERY source a view lists is the one
   it issues (`viewQuerySource`). `page::tests::views` pins the markup ids to
   the VIEWS ids in order
-- `src/handlers/status/dash_90_chrome.js` -- dashboard SCRIPT part 18 of 18:
+- `src/handlers/status/dash_85_report.js` -- dashboard SCRIPT part 19 of 20:
+  the report of one problem, in the `#report` dialog: `factsOf` takes the row's
+  facts once when it opens, and `reportFields` makes from them the one set of
+  texts that the dialog shows and the prefilled bug-form link (`reportLink`)
+  carries. An outline too long for the link is left out whole and offered to
+  copy (`copyReportSteps`)
+- `src/handlers/status/dash_90_chrome.js` -- dashboard SCRIPT part 20 of 20:
   the page chrome and the load-time wiring. The view-state codec, the only
   code that reads or writes the address:
   `#<view>?range=&scope=&model=&group=&sort=`, each key omitted at its default
@@ -9336,8 +9388,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and `selectedSort`; a user change
   pushes one history entry through `commitViewState`, cleanup replaces it).
   The `ACTIONS` map (`open-view` among them, focusing the opened view's tab
-  when the strip drops the link that was followed, and `pick`, a list pick
-  through `onListPick`) with one delegated click
+  when the strip drops the link that was followed, `pick`, a list pick
+  through `onListPick`, `report-problem` and `see-problems`) with one delegated click
   listener per pane root and on the verdict strip, and one keydown and keyup
   listener per pane root (`selectFocusedCode`: Ctrl+A on a focused copyable
   code selects its text alone; `onListKey` for list keys), the favicons (`faviconState` follows the shown
@@ -9366,7 +9418,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   assembled `PAGE` from a loopback test server with the test-only
   `page_browser_driver.js` injected (never part of the released page; its
   `accessibleName` reads Chrome's own computed name, which the harness
-  enables with `--enable-features=ComputedAccessibilityInfo`) and answers `/status` and `QUERY /status/query` from the
+  enables with `--enable-features=ComputedAccessibilityInfo`) and answers `/status`,
+  `/status/problems` and `QUERY /status/query` from the
   populated panel fixtures, `run_case_scenario` from one `ui_case_fixtures`
   review case, and `serve_review_case` serves a case for a reviewer to browse.
   Chrome runs in `BROWSER_TIME_ZONE`, a half-hour-offset zone, so a local-time
@@ -9375,7 +9428,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   pair attached as `page::tests::browser_<topic>` (`views`, `url`, `sort`,
   `epoch`, `locks`, `states`, `verdict`, `motion`, `host`, `layout`, `tiles`,
   `sources`, `now`, `accounts`, `models`, `traffic`, `cases`, `doctor`,
-  `config`); among them
+  `problems`, `config`); among them
   `now` covers needs attention and accounts at a glance, `accounts` the
   Accounts view's per-pool tables, `layout` the page at each width and text size (among it the
   tabs row's spacing growing with the width), `models` the Models view's list
@@ -9385,13 +9438,15 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the KPI tiles' gaps, cost figure and empty ledger, `sources` the attention and
   accounts records applied and refused one at a time, `doctor` the Doctor
   view's attention head, grouped passed checks, prices line and cache-marker
-  counts, `config` the Config tab's price-table note, and `cases` each review
+  counts, `problems` the problem list and its report (the shown text against the
+  link, which no test opens), `config` the Config tab's price-table note, and `cases` each review
   case's signature read back from the drawn page
 - `src/ingress/mod.rs` -- `IngressAdapter` trait (incl. `early_frame`:
   warm-hold first-body-byte SSE events, default no-op; Anthropic emits the
   synthesized `message_start`, OpenAI / Responses emit nothing; and
   `reports_opening_usage`, default `false`, `true` only for Anthropic, which
-  gates all opening/anchor work), `SseEvent`,
+  gates all opening/anchor work), `SseEvent` (`end_of_stream` ends a client's
+  stream in place of a closed channel and is never written),
   `StreamRequestContext` (request-derived seed for `new_stream_state`:
   opening input-token count + resolved model + `render` + `early_opening`,
   the `ShownOpening` read at the grace mark), `RenderContext`

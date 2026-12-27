@@ -1217,18 +1217,21 @@ the signal that a field verdict is live.
   kind of problem or known limit seen since the start, the daemon keeps a
   count, times and an outline of the last request it could outline: the
   settings, tools and message shapes, in fixed words and size ranges, and
-  the names of top-level settings. For a change the wire check cannot explain
-  it also keeps up to eight places. No prompt, reply, value, tool name or error
-  text is kept. Two things can be as a client or a provider wrote them: the
-  name of a top-level setting, and the name of a member in such a place, when
-  it is a short plain name and not below a member whose keys a client or a tool
-  chooses (those show as `*`). Read both before you post them. It lives in memory only, for at most 64 kinds, across a config
-  reload and until the daemon stops, and is served on `/status/problems` (see
+  the names of top-level settings. For a change the wire check cannot
+  explain it also keeps up to eight places. No prompt, reply, value, tool
+  name or error text is kept. Two things can be as a client or a provider
+  wrote them: the name of a top-level setting, and the name of a member in
+  such a place, when it is a short plain name and not below a member whose
+  keys a client or a tool chooses (those show as `*`). Read both before you
+  post them. It lives in memory only, for at most 64 kinds, across a config
+  reload and until the daemon stops, and is served on `/status/problems`
+  (see
   [CONFIGURATION.md](CONFIGURATION.md#problems-and-known-limits-on-statusproblems)).
-  To make the outline, routectl holds the client's body until the request has
-  ended, bodies over 2 MiB excepted; it is then outlined if the request is to
-  be listed, and dropped either way. The outline waits until the client has
-  the whole answer, after the end of a stream for at most 30 seconds.
+  To make the outline, routectl holds the client's body until the request
+  has ended, bodies over 2 MiB excepted; it is then outlined if the request
+  is to be listed, and dropped either way. The outline waits until the
+  client has the whole answer, after the end of a stream for at most 30
+  seconds.
 - The inbound per-conversation session key, which is client-supplied and
   may be user-identifying. When the harness sends none, the session key is
   the one routectl derives from the conversation's opening (see
