@@ -383,7 +383,8 @@ banner, no retry signal -- silently mislabeled data.
   `openai-compat/non_custom_tool_unrepresentable`. Left open, it stays open
   across refreshes, and no line at the top of the tab counts it. At 720 px the
   table scrolls inside its card and the Report buttons stay at its right edge,
-  behind a vertical line; at 1024 px it fits. Tab to the table: its blue
+  behind a vertical line; at 1024 px it fits while model names are short, and
+  scrolls for a dated one. Tab to the table: its blue
   outline is whole. Stop the daemon: the last list stays, dimmed, under
   `Last read at` and its time, which is not dimmed.
 - With a problem in the list, `<n> errors of routectl's own - See the list`
