@@ -1006,7 +1006,9 @@ license.
   `url_citation` entries of an OpenAI reply in the Chat form, placed in the one
   text of that format; `ClaudeSearches::for_chat` does it for Claude, and
   `take_unsigned_thinking` / `unsigns_thinking` take the signature off its thinking
-  after a search. The other way,
+  after a search. `take_thinking_after_search` (whole) and `has_searched`
+  (stream) say which thinking that is, also for what the thinking cache is not
+  given for a converted client. The other way,
   for a Responses client on Claude's own API: `convert_for_claude` /
   `sends_claude_search`: its hosted search and the choice that forces it, in
   Claude's form. `ClaudeSearches`: the two blocks of each search of a reply as
@@ -7861,6 +7863,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/chat_search_thinking_e2e_tests.rs` -- Claude's thinking around a
   search for such a client: what it gets, and what the next two requests carry
   to every Claude lane and to the other targets
+- `src/handlers/cached_thinking_after_search_e2e_tests.rs` -- the thinking cache
+  after a converted search: the next two requests of a Responses and a Chat
+  client get back no thinking from after it, a Messages client all of it
 - `src/handlers/chat_bytes_tests.rs` -- recorded bytes no search conversion may
   change: a Chat target's body for a request with `web_search_options`, and the
   replies of a Chat client that did not send it
