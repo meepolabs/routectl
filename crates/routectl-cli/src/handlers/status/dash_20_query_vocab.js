@@ -235,6 +235,15 @@
     'checked', 'changed', 'top_paths', 'path', 'count'
   ];
 
+  var PROBLEMS_FIELDS = [
+    'schema_version', 'unavailable', 'as_of', 'data',
+    'version', 'os', 'arch', 'started_ms',
+    'problems', 'known_limits', 'kinds_dropped', 'outline_failures',
+    'id', 'kind', 'provider_format', 'client_format', 'streamed',
+    'count', 'first_seen_ms', 'last_seen_ms', 'model', 'fell_back',
+    'harness', 'harness_version', 'paths', 'outline', 'text', 'seen_ms', 'no_outline'
+  ];
+
   // The COMPLETE set of request bodies this page can issue: every selectable
   // window crossed with every group-by the views use, in both the series read
   // path (Overview) and the non-series one (Usage and the per-seat read), each

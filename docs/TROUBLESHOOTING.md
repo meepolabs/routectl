@@ -298,6 +298,33 @@ secret values, but it shows the names you gave your providers, pools and account
 configured, and it can show a file path. A Bedrock profile ARN used as a model id can contain your AWS
 account id. Do not paste your config file or unreviewed logs.
 
+### Report a problem routectl listed itself
+
+The Doctor tab of the dashboard lists, under "Problems since routectl started", the requests that failed
+because of routectl itself, the replies it could not read or pass on, and changes to a request or a reply that
+it cannot explain. "Known limits" below it holds what a provider's format has no place for, which routectl
+therefore leaves out. The lists are kept in memory and start again when routectl does. A provider's outages,
+rate limits and refused logins are not in them.
+
+1. Choose **Report** beside a row. A window shows the text of the report. Nothing has been sent yet.
+2. Read the text. It holds the routectl version, your harness and its version when known, your operating
+   system, the kind of problem, the formats, the count and the times, and the model id when routectl's price
+   table lists it. For a change it also names the fields that differed. **Include reproduction details** adds
+   an outline of a request that showed the problem: its settings, its tools, and the shape and size of its
+   messages. The outline holds no text of your messages. The report can contain names of settings or fields
+   that your client or provider made up. To leave the outline out, clear the option.
+3. Choose **Continue to GitHub**. This opens the bug form in a new tab with those fields filled in. **Opening
+   it already sends the text to GitHub**, before you submit anything. The issue is public once you submit it.
+4. Fill in the rest: the setup, what you expected, and the `routectl doctor` report, which you read first as
+   described above. Then submit the form.
+
+When the outline is too long for a link, the report leaves it out and the window offers a **Copy** button.
+Paste it into "Steps to reproduce" on the form.
+
+routectl never sends a report by itself.
+
+### Security problems
+
 A security problem does not go in a public issue. Report it by email as described in
 [SECURITY.md](../SECURITY.md).
 

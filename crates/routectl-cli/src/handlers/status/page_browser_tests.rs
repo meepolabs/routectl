@@ -6,7 +6,7 @@
 // binary FAILS it rather than skipping. `run_scenario` serves the assembled
 // `PAGE` from a loopback test server, with the test-only driver
 // (page_browser_driver.js) and any scenario snippets injected before
-// `</body>`, answers /status and QUERY /status/query (every
+// `</body>`, answers /status, /status/problems and QUERY /status/query (every
 // grouping the page asks for, seat included) from the populated panel
 // fixtures with figures that change every round, or from one review case
 // (`run_case_scenario`) as its builders make it, loads the page in Chrome
@@ -198,6 +198,10 @@ async fn serve_aggregate(State(h): State<Arc<Harness>>) -> axum::response::Respo
     }
 }
 
+async fn serve_problems() -> axum::response::Response {
+    json_response(crate::handlers::status::problems::fixture::populated_panel())
+}
+
 async fn serve_query(
     State(h): State<Arc<Harness>>,
     method: Method,
@@ -244,6 +248,7 @@ fn harness_router(harness: Arc<Harness>) -> axum::Router {
     axum::Router::new()
         .route("/", axum::routing::get(serve_test_page))
         .route("/status", axum::routing::get(serve_aggregate))
+        .route("/status/problems", axum::routing::get(serve_problems))
         .route("/status/query", axum::routing::any(serve_query))
         .with_state(harness)
 }

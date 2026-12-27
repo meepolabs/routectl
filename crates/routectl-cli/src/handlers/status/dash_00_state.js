@@ -6,12 +6,15 @@
   // containment for a cached page / mixed assets / a bad build, not version
   // negotiation. `query` sits alongside the GET panels because the QUERY
   // aggregate is a source of its own (see SOURCES below).
-  var EXPECTED = { health: 10, config: 6, doctor: 34, query: 7, accounts: 1, attention: 1, models: 2 };
+  var EXPECTED = { health: 10, config: 6, doctor: 34, query: 7, accounts: 1, attention: 1, models: 2, problems: 1 };
 
   // The panels of the aggregate round, each with its own envelope +
   // freshness. NOT the same list as the views (VIEWS in dash_80_views.js): a
   // view is what a tab shows, a source is a fetch.
   var GET_SOURCES = ['health', 'config', 'doctor', 'attention', 'accounts', 'models'];
+  // The problem list, a GET of its own outside the aggregate round: read only
+  // while a view that lists it is open, and failing alone (problemsRound).
+  var PROBLEMS_SOURCE = 'problems';
   // The QUERY reads, each its OWN source. All speak `/status/query`, but
   // Traffic asks for a series-less roll-up and Now for a bucketed one, and the
   // payloads are not interchangeable: Now cannot draw a sparkline from a
@@ -51,7 +54,7 @@
     }
   ];
   var QUERY_SOURCES = QUERY_SOURCE_DEFS.map(function (def) { return def.name; });
-  var ALL_SOURCES = GET_SOURCES.concat(QUERY_SOURCES);
+  var ALL_SOURCES = GET_SOURCES.concat(PROBLEMS_SOURCE, QUERY_SOURCES);
 
   // The panel a source's envelope belongs to, where the two differ: every
   // QUERY read is the query PANEL at some request shape, so it validates

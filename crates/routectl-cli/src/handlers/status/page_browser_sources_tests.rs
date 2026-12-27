@@ -128,7 +128,7 @@ fn request_paths(requests: &[Value]) -> Vec<String> {
 }
 
 /// A full cycle through every view in the tab bar reads only the `/status`
-/// aggregate and `/status/query`: no request goes to `/status/usage`, at any
+/// aggregate, `/status/query` and, on Doctor, `/status/problems`: no request goes to `/status/usage`, at any
 /// window. Positive control: the same log holds the aggregate rounds and the
 /// QUERY reads, so a request to another route would have been seen.
 ///
@@ -165,7 +165,9 @@ fn page_browser_a_full_cycle_through_every_view_never_reads_status_usage() {
         .collect();
     assert!(usage.is_empty(), "the page read /status/usage: {usage:?}");
     assert!(
-        paths.iter().all(|p| p == "/status" || p == "/status/query"),
+        paths
+            .iter()
+            .all(|p| ["/status", "/status/query", "/status/problems"].contains(&p.as_str())),
         "{paths:?}"
     );
 }

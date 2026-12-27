@@ -164,5 +164,8 @@ pub(super) async fn handler(State(state): State<Arc<StatusState>>) -> Json<Panel
 }
 
 #[cfg(test)]
+#[path = "problems_fixture_tests.rs"]
+pub(super) mod fixture;
+#[cfg(test)]
 #[path = "problems_tests.rs"]
 mod tests;

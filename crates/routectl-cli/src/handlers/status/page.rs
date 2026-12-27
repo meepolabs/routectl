@@ -45,6 +45,7 @@ const STYLE_PARTS: &[&str] = &[
     include_str!("dash_components.css"),
     include_str!("dash_list_pane.css"),
     include_str!("dash_tabs.css"),
+    include_str!("dash_problems.css"),
 ];
 const SCRIPT_PARTS: &[&str] = &[
     include_str!("dash_00_state.js"),
@@ -63,7 +64,9 @@ const SCRIPT_PARTS: &[&str] = &[
     include_str!("dash_63_view_models.js"),
     include_str!("dash_72_tab_config.js"),
     include_str!("dash_73_tab_doctor.js"),
+    include_str!("dash_74_problems.js"),
     include_str!("dash_80_views.js"),
+    include_str!("dash_85_report.js"),
     include_str!("dash_90_chrome.js"),
 ];
 
@@ -581,6 +584,10 @@ mod tests {
             (
                 "models".to_string(),
                 crate::handlers::status::models::SCHEMA_VERSION,
+            ),
+            (
+                "problems".to_string(),
+                crate::handlers::status::problems::SCHEMA_VERSION,
             ),
         ]
         .into_iter()
@@ -1489,11 +1496,11 @@ mod tests {
             ),
             (
                 "FETCH_SOURCES",
-                "varfetch_sources=[aggregate_fetch].concat(query_sources);",
+                "varfetch_sources=[aggregate_fetch,problems_source].concat(query_sources);",
             ),
             (
                 "ALL_SOURCES",
-                "varall_sources=get_sources.concat(query_sources);",
+                "varall_sources=get_sources.concat(problems_source,query_sources);",
             ),
         ] {
             assert!(
@@ -2012,6 +2019,10 @@ mod tests {
             "page_browser_config_tests.rs",
             include_str!("page_browser_config_tests.rs"),
         ),
+        (
+            "page_browser_problems_tests.rs",
+            include_str!("page_browser_problems_tests.rs"),
+        ),
     ];
 
     /// The script points at the manual checklist, and the checklist points
@@ -2154,6 +2165,10 @@ mod tests {
         );
     }
 
+    /// The one `URL(` call of the script, which parses the bug form's address
+    /// and fetches nothing. Case-folded it reads like a CSS `url(`.
+    const REPORT_ADDRESS_PARSER: &str = "newurl(report_form_url)";
+
     /// Self-containment guard on the ASSEMBLED page (what the handler serves,
     /// not the three authoring sources). The single-file, renders-offline
     /// constraint is what the compile-time assembly must preserve: no
@@ -2222,7 +2237,7 @@ mod tests {
         let code = [
             compact(&strip_html_comments(MARKUP)),
             compact(&strip_css_comments(&style)),
-            compact(&strip_js_comments(&script)),
+            compact(&strip_js_comments(&script)).replacen(REPORT_ADDRESS_PARSER, "", 1),
         ];
         for source in &code {
             assert!(
@@ -2583,6 +2598,16 @@ mod tests {
     mod browser_doctor {
         use super::*;
         include!("page_browser_doctor_tests.rs");
+    }
+
+    mod browser_problems {
+        use super::*;
+        include!("page_browser_problems_tests.rs");
+    }
+
+    mod problems_words {
+        use super::*;
+        include!("page_problems_tests.rs");
     }
 
     mod browser_config {

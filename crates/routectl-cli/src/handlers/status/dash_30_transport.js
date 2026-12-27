@@ -49,7 +49,7 @@
   // superseded request is only an optimization: an answer already on its way,
   // or a fetch that never honours the signal, is stopped here.
   var AGGREGATE_FETCH = 'aggregate';
-  var FETCH_SOURCES = [AGGREGATE_FETCH].concat(QUERY_SOURCES);
+  var FETCH_SOURCES = [AGGREGATE_FETCH, PROBLEMS_SOURCE].concat(QUERY_SOURCES);
   var FETCH_EPOCHS = {};
   FETCH_SOURCES.forEach(function (name) { FETCH_EPOCHS[name] = 0; });
 
@@ -66,8 +66,9 @@
   // The state key the page wants `source` answered for right now. A QUERY
   // source is wanted only while the active view issues it, and then for the
   // body it would send; a GET source asks for one fixed URL, so its key is
-  // its own name.
+  // its own name, and the problem list is wanted only while a view shows it.
   function wantedFetchKey(source) {
+    if (source === PROBLEMS_SOURCE) { return wantsProblems() ? source : null; }
     if (QUERY_SOURCES.indexOf(source) < 0) { return source; }
     var body = queryBodyFor(activeTab);
     return (body && querySourceFor(activeTab) === source) ? queryBodyKey(body) : null;
@@ -77,12 +78,13 @@
   // them is worth waiting for.
   function invalidateEveryFetch() {
     FETCH_SOURCES.forEach(function (name) { FETCH_EPOCHS[name] += 1; });
-    [aggregateCtrl, queryCtrl].forEach(function (ctrl) {
+    [aggregateCtrl, queryCtrl, problemsCtrl].forEach(function (ctrl) {
       if (ctrl) { ctrl.abort(); }
     });
     aggregateCtrl = null;
     queryCtrl = null;
     queryCtrlSource = null;
+    problemsCtrl = null;
   }
 
   // ---- QUERY transport -------------------------------------------------
@@ -457,12 +459,14 @@
       if (res && res.terminal) { updateFavicon(); return; }
       scheduleNext(!!(res && res.ok));
       updateFavicon();
+      problemsRound();
     }).catch(function () {
       // A bug in rendering must not wedge the loop; treat as a failed
       // round and keep polling with backoff.
       running = false;
       scheduleNext(false);
       updateFavicon();
+      problemsRound();
     });
   }
 
@@ -527,4 +531,61 @@
       if (queryBackoffIndex < 0 && !queryInFlight() && queryNudgeDue()) { queryRound(); }
       return { ok: true };
     });
+  }
+
+  // ---- the problem list ------------------------------------------------
+
+  // `/status/problems` rides the poll loop: every finished aggregate round
+  // asks for it, whatever that round's outcome, and so does opening its view.
+  // On load it waits for the first round, so that it never lands before the
+  // sections drawn above it.
+  // Its failures mark its own source alone and space out its own reads on the
+  // shared ladder; no other source and no other schedule hears of them.
+  var problemsCtrl = null;         // in-flight controller, for single-flight
+  var problemsBackoffIndex = -1;
+  var problemsDueAtMs = 0;         // no read before this instant
+  // The server's code for a list it could not read names a database, and none
+  // is read for this one, so the page shows a code of its own.
+  var PROBLEMS_UNAVAILABLE = 'problems_unavailable';
+
+  function wantsProblems() {
+    return viewFor(activeTab).sources.indexOf(PROBLEMS_SOURCE) >= 0;
+  }
+
+  function problemsRound() {
+    if (terminal || problemsCtrl || !wantsProblems() || Date.now() < problemsDueAtMs) { return; }
+    var ctrl = new AbortController();
+    problemsCtrl = ctrl;
+    var ticket = issueFetchTicket(PROBLEMS_SOURCE, PROBLEMS_SOURCE);
+    fetchStatus('/status/problems', ctrl).then(function (out) {
+      if (problemsCtrl === ctrl) { problemsCtrl = null; }
+      if (!fetchTicketIsCurrent(ticket)) { return; }
+      if (out.kind === 'forbidden') { enterTerminal(); return; }
+      noteProblemsRound(applyProblemsOutcome(out));
+    });
+  }
+
+  // Returns whether the list was served, live or not readable by this page.
+  function applyProblemsOutcome(out) {
+    if (out.kind !== 'ok') {
+      markSourceTransport(PROBLEMS_SOURCE);
+      return false;
+    }
+    renderPanelGuarded(PROBLEMS_SOURCE, problemsEnvelope(out.json));
+    return SOURCES[PROBLEMS_SOURCE].state !== 'unavailable';
+  }
+
+  function problemsEnvelope(env) {
+    if (!env || !env.unavailable) { return env; }
+    return {
+      schema_version: env.schema_version,
+      as_of: env.as_of,
+      data: env.data,
+      unavailable: PROBLEMS_UNAVAILABLE
+    };
+  }
+
+  function noteProblemsRound(ok) {
+    problemsBackoffIndex = ok ? -1 : Math.min(problemsBackoffIndex + 1, BACKOFF_STEPS_MS.length - 1);
+    problemsDueAtMs = ok ? 0 : Date.now() + BACKOFF_STEPS_MS[problemsBackoffIndex];
   }

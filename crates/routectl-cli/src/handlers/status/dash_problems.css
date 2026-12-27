@@ -1,0 +1,196 @@
+/* ---- doctor: problems and known limits ----
+
+   One table per group, one thing per cell. The words of a row wrap; every
+   other cell keeps one line, so in a narrow window the table scrolls inside
+   its card and the Report column stays at its right edge. */
+.problems-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.problems-note, .problems-lead {
+  margin: 0;
+  max-width: 46rem;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+.problems-limits {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding-top: var(--sp-1);
+}
+.problem-words {
+  min-width: 14rem;
+  font-size: var(--fs-base);
+  color: var(--fg);
+}
+.problem-kind {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.problem-note { color: var(--faint); }
+/* Opaque, since the other cells pass under it, with the row's hover tint
+   drawn over the surface. */
+.problems-table th:last-child, .problems-table td:last-child {
+  position: sticky;
+  right: calc(-1 * var(--sp-5));
+  background: var(--surface);
+}
+.problems-table tbody tr:hover td:last-child {
+  background: linear-gradient(var(--hover), var(--hover)), var(--surface);
+}
+
+.report-btn {
+  font: inherit;
+  font-size: var(--fs-small);
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.75rem;
+  padding: var(--sp-1) var(--sp-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--fg);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background var(--dur) var(--ease);
+}
+.report-btn:hover { background: var(--surface-2); }
+.report-btn:active { border-color: var(--accent); }
+.report-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
+.report-btn--go {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+/* ---- the report of one problem ----
+
+   Its title and its foot stay in view and the text scrolls between them, so
+   what opening the link does is on screen whenever the link is. */
+.report {
+  width: min(52rem, calc(100vw - 2 * var(--sp-5)));
+  max-width: none;
+  max-height: calc(100vh - 2 * var(--sp-5));
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  color: var(--fg);
+}
+.report[open] {
+  display: flex;
+  flex-direction: column;
+}
+.report::backdrop { background: var(--backdrop); }
+.report > .card-title {
+  flex: none;
+  padding: var(--sp-4) var(--sp-5) var(--sp-3);
+}
+.report-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-3) var(--sp-5) var(--sp-5);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.report-body:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
+.report-body > * { flex: none; }
+.report p { margin: 0; }
+.report-option {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: var(--sp-2);
+  align-items: center;
+}
+.report-option[hidden] { display: none; }
+.report-option > input {
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.report-option > input:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
+.report-option > .report-hint { grid-column: 2; }
+.report-hint {
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+.report-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  margin: 0;
+}
+.report-field { min-width: 0; }
+.report-field--line {
+  display: grid;
+  grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
+  column-gap: var(--sp-3);
+  align-items: baseline;
+}
+.report-field > dt {
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+.report-field > dd { margin: 0; }
+.report-line { overflow-wrap: anywhere; }
+.report-text, .report-copy-code {
+  font-size: var(--fs-small);
+  color: var(--fg);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: var(--sp-2) var(--sp-3);
+  overflow-wrap: anywhere;
+}
+.report-text {
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+}
+.report-copy-code {
+  font-family: var(--font-mono);
+  display: block;
+  margin-top: var(--sp-2);
+  white-space: pre-wrap;
+}
+.report-copy-code:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
+.report-long > p { margin-bottom: var(--sp-2); }
+#report-copied {
+  margin-left: var(--sp-2);
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+.report-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-5) var(--sp-4);
+}
+.report-warning { font-weight: 600; }
+.report-names { font-size: var(--fs-small); }
+.report-left {
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+.report-left > ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  column-gap: var(--sp-5);
+  margin: 0;
+  padding-left: var(--sp-5);
+}
+.report-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-3);
+}

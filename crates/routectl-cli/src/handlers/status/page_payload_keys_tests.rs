@@ -11,7 +11,7 @@
 const VENDORED_PART: &str = "dash_05_idiomorph.js";
 
 /// Each GET panel's declared field list, by the `/status` aggregate key that
-/// carries the panel.
+/// carries the panel, or by its own route's name.
 const PANEL_FIELD_LISTS: &[(&str, &str)] = &[
     ("health", "HEALTH_FIELDS"),
     ("config", "CONFIG_FIELDS"),
@@ -19,7 +19,11 @@ const PANEL_FIELD_LISTS: &[(&str, &str)] = &[
     ("attention", "ATTENTION_FIELDS"),
     ("accounts", "ACCOUNTS_FIELDS"),
     ("models", "MODELS_FIELDS"),
+    (PROBLEMS_PANEL, "PROBLEMS_FIELDS"),
 ];
+
+/// The one GET panel the page reads from a route of its own.
+const PROBLEMS_PANEL: &str = "problems";
 
 /// The `/status` aggregate's own top-level keys the page reads, apart from
 /// any one panel's.
@@ -106,6 +110,10 @@ const BUILT_IN_MEMBERS: &[&str] = &[
     "matches",
     "click",
     "repeat",
+    "match",
+    "clipboard",
+    "close",
+    "href",
 ];
 
 /// The vendored library's public API, the one non-built-in the page calls on
@@ -266,14 +274,16 @@ fn other_variants(panel: &str) -> Vec<serde_json::Value> {
 }
 
 /// Every key the real DTOs serialize for one GET panel, read off the
-/// populated `/status` aggregate.
+/// populated `/status` aggregate or the panel's own populated answer.
 fn panel_keys(panel: &str) -> std::collections::BTreeSet<String> {
     let aggregate = crate::handlers::status::panel_fixtures::aggregate_json();
-    let envelope = &aggregate["panels"][panel];
-    assert!(
-        envelope.is_object(),
-        "the aggregate carries the {panel} panel"
-    );
+    let own = crate::handlers::status::problems::fixture::populated_panel();
+    let envelope = if panel == PROBLEMS_PANEL {
+        &own
+    } else {
+        &aggregate["panels"][panel]
+    };
+    assert!(envelope.is_object(), "the {panel} panel is served");
     let mut keys = std::collections::BTreeSet::new();
     keys_at_all_depths(envelope, &mut keys);
     for variant in other_variants(panel) {

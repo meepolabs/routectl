@@ -79,6 +79,18 @@ has not verified the failure that matters most.
   capability-write lines shown only when they matter, quoted fix commands
   drawn as bare focusable code, and the passed checks grouped by kind with
   a shared sentence shown once).
+- **The problem list and its report** (`dash_74_problems.js`,
+  `dash_85_report.js`): `page_browser_problems_tests.rs` (both groups with
+  words for every kind, read from the sources, and an unknown kind shown by
+  its token; the list read only while Doctor is open, with every state of a
+  source and none of them touching the rest of the view; the shown report
+  equal to its link field by field with the reproduction details on, off and
+  too long; an outline that cannot end its code block; the text frozen while
+  the row changes or goes; focus in and back, Escape, copying without the
+  clipboard; the fit at 720, 1024 and 1440 px and at 200% text, light and
+  dark; and planted secrets from a request through to the page and the link).
+  `page_problems_tests.rs` holds the fields against
+  `.github/ISSUE_TEMPLATE/bug_report.yml`. No test opens the link.
 - **The Config Models price note** (`dash_72_tab_config.js`):
   `page_browser_config_tests.rs` (one note above the table names the price
   table most prices come from with the payload's date, the refresh command
@@ -360,6 +372,22 @@ banner, no retry signal -- silently mislabeled data.
   (where the prices are rows); a failing price check still shows as its own
   finding. Two kinds left
   open stay open across several refreshes.
+- Under the report, `Problems since routectl started` says when that was. On
+  a fresh daemon it reads `No problems seen.` and `Known limits 0`. Send a
+  Messages request with a web search tool to an `openai-chat` target: within
+  one refresh `Known limits` counts 1, stays closed, and opened shows `A
+  built-in tool was left out` over
+  `openai-compat/non_custom_tool_unrepresentable`. Left open, it stays open
+  across refreshes. At 720 px the table scrolls inside its card and the Report
+  buttons stay at its right edge. Stop the daemon: the last list stays,
+  dimmed, with `Last read at` and its time.
+- Report opens a window over the page with the focus on its title. Its title,
+  the notice about GitHub and both buttons stay in view while the text
+  scrolls, also at 200% text. Hovering `Continue to GitHub` shows the address
+  the browser would open. Do NOT click it for this check: opening it already
+  sends the text. Clear `Include reproduction details`: `Steps to reproduce`
+  leaves the text and joins the list of fields to fill in. Close with Escape
+  and with Close: the focus is back on the row's button each time.
 - `Lanes since start` heads three rows, `Reachable`, `Degraded` and `Not
   used yet`, each with its count in a right-aligned figure column (a zero
   faint); hovering the block (or a screen reader) gives `from real traffic;

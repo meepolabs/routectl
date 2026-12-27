@@ -415,6 +415,7 @@
     renderActiveTab();
     renderVerdict();
     if (refetch && viewMoved && !inputsMoved) { queryInputChanged(); }
+    if (refetch && viewMoved) { problemsRound(); }
   }
 
   // The one path for a user's change to the view state: apply it and push ONE
@@ -607,7 +608,8 @@
     'traffic-link': function (arg, node, e) {
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) { return; }
       followedLink = node.getAttribute('href');
-    }
+    },
+    'report-problem': function (arg, node) { if (arg) { onReportProblem(arg, node); } }
   };
 
   // Dispatch a click to the action of the NEAREST marked ancestor of its
@@ -632,6 +634,10 @@
     var node = e.target;
     if (!node || node.nodeType !== 1 || !node.hasAttribute(COPY_ATTR) || !root.contains(node)) { return; }
     e.preventDefault();
+    selectNodeText(node);
+  }
+
+  function selectNodeText(node) {
     var range = document.createRange();
     range.selectNodeContents(node);
     var sel = window.getSelection();
@@ -770,6 +776,7 @@
   document.addEventListener('DOMContentLoaded', function () {
     initWindowSel();
     initActions();
+    initReport();
     initTabs();
     initRefresh();
     // Restore view state from the address BEFORE the first tick so the
