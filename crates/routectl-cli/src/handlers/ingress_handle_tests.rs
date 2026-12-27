@@ -2009,6 +2009,11 @@ async fn render_checked_stream_task_anthropic_render_chunk_failure_emits_termina
     assert_eq!(rows.len(), 1, "exactly one row on render-failure exit");
     assert_eq!(rows[0].outcome, "upstream_error");
     assert_eq!(rows[0].request_id, "req-render-fail");
+    assert_eq!(
+        rows[0].stream_stage.as_deref(),
+        Some("render"),
+        "the reply was good and routectl could not send it on"
+    );
 }
 
 // ============ UsageCapture: per-outcome matrix (the core contract) ====
@@ -2183,6 +2188,7 @@ async fn a_render_failure_leaves_no_live_calibration_evidence() {
         ErrorEnvelopeShape::OpenAi,
         rig.handle.clone().expect("rig handle present"),
         Arc::default(),
+        Arc::default(),
         std::sync::Arc::new(crate::server::confirmation_advance::ConfirmationTracker::new()),
         draft,
     )
@@ -2225,6 +2231,7 @@ async fn a_clean_completion_records_live_calibration_evidence() {
         OpenAiIngress,
         ErrorEnvelopeShape::OpenAi,
         rig.handle.clone().expect("rig handle present"),
+        Arc::default(),
         Arc::default(),
         std::sync::Arc::new(crate::server::confirmation_advance::ConfirmationTracker::new()),
         draft,
@@ -2729,6 +2736,7 @@ async fn a_small_request_persists_its_estimate_and_records_one_calibration_sampl
         OpenAiIngress,
         ErrorEnvelopeShape::OpenAi,
         rig.handle.clone().expect("rig handle present"),
+        Arc::default(),
         Arc::default(),
         Arc::new(crate::server::confirmation_advance::ConfirmationTracker::new()),
         draft,

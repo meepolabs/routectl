@@ -171,9 +171,18 @@ fn check_members(request: &Map<String, Value>) -> Result<(), OutlineError> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 #[path = "outline_bodies_tests.rs"]
-mod bodies;
+pub mod bodies;
+
+#[cfg(any(test, feature = "test-utils"))]
+#[path = "outline_planting_tests.rs"]
+pub mod planting;
+
+#[cfg(any(test, feature = "test-utils"))]
+#[allow(clippy::panic, clippy::expect_used)]
+#[path = "outline_reader_tests.rs"]
+pub mod reader;
 
 #[cfg(test)]
 #[allow(clippy::panic, clippy::expect_used)]

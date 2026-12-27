@@ -184,6 +184,8 @@ pub(crate) struct DaemonTestSeams {
     /// config home anywhere: setting that variable from a running test is visible
     /// to every other thread, and a lapse would open the real store.
     pub(crate) credentials_path: Option<PathBuf>,
+    /// The problem list the daemon fills, in place of one of its own.
+    pub(crate) problems: Option<Arc<super::problems::ProblemStore>>,
 }
 
 /// `serve_on_listener_with_secrets` with the built ROUTER injectable.
@@ -276,6 +278,7 @@ async fn serve_inner(
         status_hooks,
         shutdown,
         credentials_path,
+        problems,
     } = seams;
 
     // Composite resolver: oauth:// refs flow through OAuthStore (the
@@ -580,6 +583,10 @@ async fn serve_inner(
         mitm_seam_nonce: mitm_seam_nonce.clone(),
         cc_pin_drift: crate::server::cc_pin_drift::CcPinDriftGuard::new(),
         unread_cache_writes: Arc::default(),
+        #[cfg(test)]
+        problems: problems.unwrap_or_default(),
+        #[cfg(not(test))]
+        problems: Arc::default(),
         purge_settlements: Arc::clone(&purge_settlements),
         confirmation_advances: Arc::clone(&confirmation_advances),
         context_anchors: Arc::default(),
@@ -1231,6 +1238,7 @@ pub(super) const AUTH_GATED_ROUTES: &[&str] = &[
     "/status/accounts",
     "/status/attention",
     "/status/models",
+    "/status/problems",
     "/status/query",
 ];
 
@@ -1273,6 +1281,7 @@ pub(super) const NON_MITM_INFERENCE_ROUTES: &[&str] = &[
     "/status/accounts",
     "/status/attention",
     "/status/models",
+    "/status/problems",
     "/status/query",
 ];
 
@@ -1329,6 +1338,7 @@ pub(super) const NON_OBSERVING_ROUTES: &[&str] = &[
     "/status/accounts",
     "/status/attention",
     "/status/models",
+    "/status/problems",
     "/status/query",
 ];
 

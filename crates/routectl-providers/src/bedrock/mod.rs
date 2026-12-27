@@ -55,8 +55,8 @@ use serde_json::Value;
 
 use routectl_core::wire_check::{EgressKind, captures_stream_unknowns};
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, Error, Provider, Result, TokenCount, UpstreamBody,
-    sanitize_for_log,
+    ChatChunk, ChatRequest, ChatResponse, Error, Provider, ReplyReadFailure, Result, TokenCount,
+    UpstreamBody, sanitize_for_log,
 };
 
 use crate::anthropic_family::{AnthropicFamily, anthropic_family};
@@ -398,7 +398,11 @@ impl BedrockProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
+                .map_err(|e| {
+                    let slot = req.routectl_internal.observation.as_ref();
+                    crate::reply_read::note(slot, ReplyReadFailure::Interrupted);
+                    Error::normalize_response(&self.cfg.id, e.to_string())
+                })?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,

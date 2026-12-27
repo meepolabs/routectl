@@ -1,7 +1,11 @@
 use std::collections::BTreeSet;
 
-use super::{ObservationSnapshot, RequestObservation, ServedIdentity, SkipCounts, WalkCounts};
+use super::{
+    ObservationSnapshot, ReplyReadFailure, RequestObservation, ServedIdentity, SkipCounts,
+    WalkCounts,
+};
 use crate::EligibilityReason;
+use crate::wire_check::{EgressKind, Finding, IngressDialect, Lane, Leg, PathClass, WirePath};
 
 fn identity(model: &str) -> ServedIdentity {
     ServedIdentity {
@@ -35,8 +39,10 @@ fn clones_share_one_state() {
     riding.set_probe(true);
     riding.set_last_target(identity("m1"));
     riding.add_skip(EligibilityReason::BreakerOpen);
+    riding.begin_attempt(Some(EgressKind::Gemini));
 
     let snap = kept.snapshot();
+    assert_eq!(snap.last_egress, Some(EgressKind::Gemini));
     assert_eq!(snap.wire_losses, 2);
     assert_eq!(snap.local_refusals, 1);
     assert_eq!(snap.missing_terminals, 1);
@@ -219,6 +225,144 @@ fn add_wire_losses_accumulates() {
 }
 
 #[test]
+fn the_last_read_failure_wins_and_the_next_attempt_forgets_only_that() {
+    let slot = RequestObservation::new();
+    slot.add_wire_losses(1);
+    slot.note_translation_drop("lane-a", "class-a");
+    slot.note_wire_changes(
+        Lane::of(IngressDialect::Chat, EgressKind::OpenaiCompat),
+        Leg::Request,
+        &[finding(&["top_p"], PathClass::Missing)],
+    );
+
+    slot.note_reply_read_failure(ReplyReadFailure::Unreadable);
+    slot.note_reply_read_failure(ReplyReadFailure::Interrupted);
+    let failed = slot.snapshot();
+    slot.begin_attempt(None);
+    let cleared = slot.snapshot();
+
+    assert_eq!(
+        failed.reply_read_failure,
+        Some(ReplyReadFailure::Interrupted)
+    );
+    assert_eq!(
+        cleared,
+        ObservationSnapshot {
+            reply_read_failure: None,
+            ..failed
+        }
+    );
+    assert_eq!(cleared.wire_changes.len(), 1);
+}
+
+fn finding(keys: &[&str], class: PathClass) -> Finding {
+    Finding {
+        path: WirePath::from_segments(keys.iter().copied()),
+        class,
+    }
+}
+
+#[test]
+fn wire_changes_group_by_lane_leg_and_class_and_name_masked_patterns_once() {
+    let chat = Lane::of(IngressDialect::Chat, EgressKind::OpenaiCompat);
+    let mantle = Lane::of(IngressDialect::Chat, EgressKind::OpenaiCompatMantle);
+    let slot = RequestObservation::new();
+    let message = |index| Finding {
+        path: WirePath::root()
+            .child("messages")
+            .index(index)
+            .child("name"),
+        class: PathClass::Missing,
+    };
+
+    slot.note_wire_changes(
+        chat,
+        Leg::Request,
+        &[
+            message(0),
+            message(7),
+            finding(&["metadata", "account_id"], PathClass::Missing),
+            finding(&["top_p"], PathClass::Changed),
+        ],
+    );
+    slot.note_wire_changes(
+        chat,
+        Leg::Request,
+        &[finding(&["seed"], PathClass::Missing)],
+    );
+    slot.note_wire_changes(chat, Leg::Response, &[finding(&["id"], PathClass::Missing)]);
+    slot.note_wire_changes(
+        mantle,
+        Leg::Request,
+        &[finding(&["seed"], PathClass::Missing)],
+    );
+
+    let read: Vec<_> = slot
+        .snapshot()
+        .wire_changes
+        .iter()
+        .map(|change| {
+            let patterns: Vec<String> = change
+                .patterns()
+                .iter()
+                .map(|pattern| pattern.as_str().to_owned())
+                .collect();
+            (change.lane(), change.leg(), change.class(), patterns)
+        })
+        .collect();
+    let row = |lane, leg, class, patterns: &[&str]| {
+        let patterns: Vec<String> = patterns.iter().map(ToString::to_string).collect();
+        (lane, leg, class, patterns)
+    };
+    assert_eq!(
+        read,
+        [
+            row(
+                chat,
+                Leg::Request,
+                PathClass::Missing,
+                &["/messages/*/name", "/metadata/*", "/seed"]
+            ),
+            row(chat, Leg::Request, PathClass::Changed, &["/top_p"]),
+            row(chat, Leg::Response, PathClass::Missing, &["/id"]),
+            row(mantle, Leg::Request, PathClass::Missing, &["/seed"]),
+        ]
+    );
+}
+
+#[test]
+fn a_wire_change_names_at_most_eight_patterns() {
+    let lane = Lane::of(IngressDialect::Chat, EgressKind::OpenaiCompat);
+    for (found, named) in [(8, 8), (9, 8)] {
+        let slot = RequestObservation::new();
+        let findings: Vec<Finding> = (0..found)
+            .map(|n| finding(&[format!("key_{n}").as_str()], PathClass::Missing))
+            .collect();
+
+        slot.note_wire_changes(lane, Leg::Request, &findings);
+
+        let changes = slot.snapshot().wire_changes;
+        assert_eq!(changes.len(), 1, "{found}");
+        assert_eq!(changes[0].patterns().len(), named, "{found}");
+        assert_eq!(changes[0].patterns()[7].as_str(), "/key_7", "{found}");
+    }
+}
+
+#[test]
+fn findings_past_the_first_4096_of_a_comparison_are_not_read() {
+    let lane = Lane::of(IngressDialect::Chat, EgressKind::OpenaiCompat);
+    for (before, classes) in [(4095, 2), (4096, 1)] {
+        let slot = RequestObservation::new();
+        let mut findings = vec![finding(&["same"], PathClass::Missing); before];
+        findings.push(finding(&["other"], PathClass::Changed));
+
+        slot.note_wire_changes(lane, Leg::Request, &findings);
+
+        assert_eq!(slot.snapshot().wire_changes.len(), classes, "{before}");
+    }
+}
+
+#[test]
 fn set_field_repairs_replaces_the_earlier_value() {
     let slot = RequestObservation::new();
 
@@ -233,9 +377,13 @@ fn set_last_target_keeps_the_last_identity() {
     let slot = RequestObservation::new();
 
     slot.set_last_target(identity("m1"));
+    let first = slot.snapshot();
     slot.set_last_target(identity("m2"));
+    let second = slot.snapshot();
 
-    assert_eq!(slot.snapshot().last_target, Some(identity("m2")));
+    assert_eq!(first.last_target, Some(identity("m1")));
+    assert_eq!(second.last_target, Some(identity("m2")));
+    assert_eq!((first.fell_back, second.fell_back), (false, true));
 }
 
 #[test]

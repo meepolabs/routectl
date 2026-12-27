@@ -49,9 +49,9 @@ use tracing::debug;
 
 use routectl_core::wire_check::{EgressKind, captures_stream_unknowns};
 use routectl_core::{
-    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, Provider, Result, StaticToken,
-    TokenSource, UpstreamBody, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
-    trace_upstream_success_body, upstream_message_or_excerpt,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, Provider, ReplyReadFailure, Result,
+    StaticToken, TokenSource, UpstreamBody, debug_upstream_error_body, sanitize_for_log,
+    trace_outgoing_body, trace_upstream_success_body, upstream_message_or_excerpt,
 };
 
 use sse::ThinkTagAccumulator;
@@ -586,7 +586,11 @@ impl Provider for OpenAiCompatProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
+                .map_err(|e| {
+                    let slot = req.routectl_internal.observation.as_ref();
+                    crate::reply_read::note(slot, ReplyReadFailure::Interrupted);
+                    Error::normalize_response(&self.cfg.id, e.to_string())
+                })?;
         if hit_cap {
             // An unreadable 2xx body is an invalid upstream response: a
             // 502-class upstream error (ServerError) so it debits the
@@ -759,6 +763,7 @@ impl Provider for OpenAiCompatProvider {
                         if let Some(flushed) = take_think_flush(dialect, &mut think_acc) {
                             yield Ok(flushed);
                         }
+                        crate::reply_read::note_event_error(observation.as_ref(), &e);
                         yield Err(Error::Streaming(format!(
                             "provider `{provider_id}`: SSE error: {e}"
                         )));
@@ -886,6 +891,13 @@ impl Provider for OpenAiCompatProvider {
                         yield Ok(chunk);
                     }
                     Err(e) => {
+                        // An `Upstream` error here is one the provider sent.
+                        if !matches!(e, Error::Upstream { .. }) {
+                            crate::reply_read::note(
+                                observation.as_ref(),
+                                ReplyReadFailure::Unreadable,
+                            );
+                        }
                         if let Some(flushed) = take_think_flush(dialect, &mut think_acc) {
                             yield Ok(flushed);
                         }

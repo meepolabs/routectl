@@ -11,6 +11,7 @@ pub mod messages_count_tokens;
 pub mod models;
 pub mod opening_diagnostics;
 pub(crate) mod opening_meter;
+mod problem_report;
 pub mod pure_proxy_admission;
 pub mod pure_proxy_metrics;
 mod reason_detail;

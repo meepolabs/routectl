@@ -32,6 +32,7 @@ mod models;
 mod page;
 #[cfg(test)]
 mod panel_fixtures;
+mod problems;
 #[cfg(test)]
 pub(crate) mod production_source;
 mod query;
@@ -193,6 +194,9 @@ pub struct StatusState {
     /// shared `Arc` the writer holds and exposes only reads, which is what lets the
     /// health reads exist without weakening the contract above.
     pub usage_health: usage_health::UsageHealthView,
+    /// Read-only view of the problem list; the store behind it, which can add
+    /// to the list, is unreachable from a panel.
+    pub problems: problems::ProblemsView,
     /// The needs-attention list's per-daemon memory (first-seen ages and
     /// recovered items), reconciled on every attention read.
     attention: Arc<attention::AttentionState>,
@@ -232,6 +236,7 @@ impl StatusState {
             builder_capacity: BuilderCapacity::default(),
             ledger_read: query::LedgerReadGate::default(),
             usage_health,
+            problems: problems::ProblemsView::new(Arc::clone(&app.problems)),
             attention: Arc::new(attention::AttentionState::new()),
             fidelity_gate: Arc::default(),
             warm_report: WarmReport::not_run(),
@@ -302,6 +307,7 @@ pub struct PanelObservability {
     pub accounts: PanelCounters,
     pub attention: PanelCounters,
     pub models: PanelCounters,
+    pub problems: PanelCounters,
     /// The `/status/query` series mode. Tracked apart from `query` because a
     /// series read fails on its own terms (a wider GROUP BY over a larger temp
     /// b-tree), and one shared detector would let a healthy aggregate poll mask
@@ -320,6 +326,7 @@ impl Default for PanelObservability {
             accounts: PanelCounters::new("accounts"),
             attention: PanelCounters::new("attention"),
             models: PanelCounters::new("models"),
+            problems: PanelCounters::new("problems"),
             query_series: PanelCounters::new("status_query_series"),
         }
     }
@@ -551,6 +558,7 @@ pub fn status_router() -> AxumRouter<Arc<StatusState>> {
         .route("/status/accounts", get(accounts::handler))
         .route("/status/attention", get(attention::handler))
         .route("/status/models", get(models::handler))
+        .route("/status/problems", get(problems::handler))
         .route("/status/query", any(query::handler))
 }
 
@@ -658,6 +666,7 @@ mod tests {
         "/status/accounts",
         "/status/attention",
         "/status/models",
+        "/status/problems",
     ];
 
     #[tokio::test]
@@ -733,6 +742,10 @@ mod tests {
             format!("{}{}", ".complete", "("),
             format!("{}{}", ".stream", "("),
             format!("{}{}", ".dis", "patch"),
+            // What adds to the problem list, and what it is added from.
+            format!("{}{}", "note_", "ended"),
+            format!("{}{}", "Sight", "ing"),
+            format!("{}{}", "Problem", "Report"),
         ];
 
         // Panels additionally must never touch the raw `router.config` field;
@@ -740,6 +753,10 @@ mod tests {
         // panel-only.
         let mut panel_forbidden = common.clone();
         panel_forbidden.push(format!("{}{}", "router", ".config"));
+
+        // Only the read-only view may name the store it reads.
+        let view_forbidden = panel_forbidden.clone();
+        panel_forbidden.push(format!("{}{}", "Problem", "Store"));
 
         // The facade is additionally guarded against widening its read surface
         // with a raw-router / arc-router return or a config accessor -- adding
@@ -771,6 +788,7 @@ mod tests {
                 &panel_forbidden,
             ),
             ("models.rs", include_str!("models.rs"), &panel_forbidden),
+            ("problems.rs", include_str!("problems.rs"), &view_forbidden),
             (
                 "attention_memory.rs",
                 include_str!("attention_memory.rs"),

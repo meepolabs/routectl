@@ -56,6 +56,12 @@ impl<E: ?Sized> StreamCompletion<E> {
         self
     }
 
+    /// Note on the request's slot why its reply could not be read.
+    #[cfg(feature = "bedrock")]
+    pub fn note_read_failure(&self, failure: routectl_core::ReplyReadFailure) {
+        crate::reply_read::note(self.observation.as_ref(), failure);
+    }
+
     /// Record one decoded wire event. Sticky: once a terminal event is seen
     /// the stream stays terminated.
     pub fn observe(&mut self, event: &E) {

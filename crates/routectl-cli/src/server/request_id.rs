@@ -82,6 +82,7 @@ const POLLING_PATHS: &[&str] = &[
     "/status/accounts",
     "/status/attention",
     "/status/models",
+    "/status/problems",
     "/status/query",
 ];
 

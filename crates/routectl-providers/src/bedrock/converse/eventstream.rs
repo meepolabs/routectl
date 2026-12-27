@@ -33,8 +33,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use routectl_core::{
-    ChatChunk, Error, ReasoningDetail, ReasoningDetailKind, RequestObservation, Result, Role,
-    UpstreamMeta, UsageInputSource,
+    ChatChunk, Error, ReasoningDetail, ReasoningDetailKind, ReplyReadFailure, RequestObservation,
+    Result, Role, UpstreamMeta, UsageInputSource,
     schema::{ChunkChoice, ChunkDelta, UsageDelta},
 };
 
@@ -139,7 +139,14 @@ impl FrameHandler for ConverseFrameHandler {
         if let frame::FrameType::Event(name) = frame::frame_type(&message) {
             self.completion.observe(name);
         }
-        let chunks = handle_converse_frame(provider_id, message, &mut self.state)?;
+        let chunks = handle_converse_frame(provider_id, message, &mut self.state)
+            // A payload that does not parse; any other error is the provider's.
+            .inspect_err(|e| {
+                if matches!(e, Error::Streaming(_)) {
+                    self.completion
+                        .note_read_failure(ReplyReadFailure::Unreadable);
+                }
+            })?;
         self.had_output |= !chunks.is_empty();
         Ok(chunks)
     }
@@ -170,6 +177,10 @@ impl FrameHandler for ConverseFrameHandler {
         } else {
             Ok(Vec::new())
         }
+    }
+
+    fn on_read_failure(&mut self, failure: ReplyReadFailure) {
+        self.completion.note_read_failure(failure);
     }
 }
 

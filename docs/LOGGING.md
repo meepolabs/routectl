@@ -1208,6 +1208,17 @@ the signal that a field verdict is live.
   fallback line renders as `error=`. Full body
   inspection is available at trace level -- see the Triage recipes
   section above.
+- Anything the problem list holds. It adds no line at any level. For each
+  kind of problem or known limit seen since the start, the daemon keeps a
+  count, times and an outline of the last request it could outline: the
+  settings, tools and message shapes, in fixed words and size ranges, and
+  the names of top-level settings. No prompt, reply, tool name, key or error
+  text is kept. It lives in memory only, for at most 64 kinds, across a config
+  reload and until the daemon stops, and is served on `/status/problems` (see
+  [CONFIGURATION.md](CONFIGURATION.md#problems-and-known-limits-on-statusproblems)).
+  To make the outline, routectl holds the client's body until the request has
+  ended, bodies over 2 MiB excepted; it is then outlined if the request is to
+  be listed, and dropped either way.
 - The inbound per-conversation session key, which is client-supplied and
   may be user-identifying. When the harness sends none, the session key is
   the one routectl derives from the conversation's opening (see
@@ -1568,6 +1579,12 @@ client received: 200 for a delivered non-streaming body and once the SSE
 head commits, while a mid-stream provider failure keeps 200 and is carried
 by `outcome` / `error_class` / `stream_stage` instead (streaming rows
 written before this rule was in force are NULL and are not back-migrated).
+`extra.stream_stage` says where such a stream failed: `pre_content_dispatch`
+(no target answered after the stream had been opened to the client),
+`mid_stream` (the provider's stream broke off, or routectl could not read an
+event of it) or `render` (the provider's stream was good and routectl could not
+write a part of it in the client's format; rows written before this word existed
+have no `stream_stage` for that case). Treat any other word as unknown.
 
 A row whose terminal error carried a typed credential reason records it as
 `extra.upstream_reason` (`credential-expired` or `credential-invalid`; no

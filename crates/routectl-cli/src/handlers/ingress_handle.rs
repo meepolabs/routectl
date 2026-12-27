@@ -31,6 +31,7 @@ use tracing::Instrument;
 
 use crate::handlers::ingress_wire::{capture_ingress_wire, classify_harness};
 use crate::handlers::opening_meter::{OpeningMeter, StreamTurn};
+use crate::handlers::problem_report::{ProblemReport, report_after};
 use crate::handlers::pure_proxy_admission::enforce_pure_proxy_admission;
 use crate::handlers::response_wire::{
     CheckedBody, ClientSink, PendingRow, abandon_unrendered, response_edits_for,
@@ -46,6 +47,7 @@ use crate::ingress::{
 };
 use crate::server::AppState;
 use crate::server::confirmation_advance::ConfirmationTracker;
+use crate::server::problems::ProblemStore;
 use crate::server::request_id::RequestId;
 use crate::server::unread_cache_writes::UnreadCacheWrites;
 
@@ -188,6 +190,7 @@ pub async fn ingress_handle<A: IngressAdapter + 'static>(
             adapter,
             state.usage.clone(),
             Arc::clone(&state.unread_cache_writes),
+            Arc::clone(&state.problems),
             confirmations,
             draft,
             meter,
@@ -203,6 +206,7 @@ pub async fn ingress_handle<A: IngressAdapter + 'static>(
             envelope,
             state.usage.clone(),
             Arc::clone(&state.unread_cache_writes),
+            Arc::clone(&state.problems),
             confirmations,
             draft,
         )
@@ -515,8 +519,8 @@ fn ok_json_response(body: impl Into<Body>) -> Response {
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a distinct owned input or sink this walk needs for its \
-              whole life -- the adapter, the envelope shape, and the three daemon-owned \
-              sinks (usage, unread writes, confirmations) are read at unrelated points, so \
+              whole life -- the adapter, the envelope shape, and the four daemon-owned \
+              sinks (usage, unread writes, problems, confirmations) are read at unrelated points, so \
               bundling them would make one struct nobody reads as a unit"
 )]
 async fn complete_response<A: IngressAdapter>(
@@ -527,6 +531,7 @@ async fn complete_response<A: IngressAdapter>(
     envelope: ErrorEnvelopeShape,
     usage: UsageHandle,
     unread_writes: Arc<UnreadCacheWrites>,
+    problems: Arc<ProblemStore>,
     confirmations: Arc<ConfirmationTracker>,
     draft: UsageRecord,
 ) -> Response {
@@ -536,6 +541,7 @@ async fn complete_response<A: IngressAdapter>(
         adapter.id().to_string(),
         &mut req,
         unread_writes,
+        problems,
     );
     crate::ingress::openai_responses::note_parse_drops_on_observation(&req);
     // Extract the canonical live session key BEFORE dispatch moves `req`
@@ -607,16 +613,16 @@ async fn complete_response<A: IngressAdapter>(
                     // serialize it to wire bytes -> the client receives an
                     // error, so the row must not say `ok`.
                     abandon_unrendered(response_check);
-                    capture.observe_error(&e);
+                    capture.observe_render_failure(&e);
                     capture.finalize(Outcome::UpstreamError);
-                    map_error(envelope, e)
+                    report_after(map_error(envelope, e), capture.take_report())
                 }
             }
         }
         Err(e) => {
             capture.observe_error(&e);
             capture.finalize(outcome_for_dispatch_err(&dispatched.meta));
-            map_error(envelope, e)
+            report_after(map_error(envelope, e), capture.take_report())
         }
     }
 }
@@ -634,6 +640,7 @@ async fn stream_response<A: IngressAdapter + 'static>(
     adapter: A,
     usage: UsageHandle,
     unread_writes: Arc<UnreadCacheWrites>,
+    problems: Arc<ProblemStore>,
     confirmations: Arc<ConfirmationTracker>,
     draft: UsageRecord,
     meter: Option<OpeningMeter>,
@@ -645,6 +652,7 @@ async fn stream_response<A: IngressAdapter + 'static>(
         adapter.id().to_string(),
         &mut req,
         unread_writes,
+        problems,
     );
     crate::ingress::openai_responses::note_parse_drops_on_observation(&req);
     // Extract the canonical live session key BEFORE dispatch moves `req`
@@ -784,7 +792,7 @@ async fn stream_dispatch_gated<A: IngressAdapter + 'static>(
                     // committed -- this is NOT an in-stream frame.
                     capture.observe_error(&e);
                     capture.finalize(outcome_for_dispatch_err(&dispatched.meta));
-                    map_error(envelope, e)
+                    report_after(map_error(envelope, e), capture.take_report())
                 }
             }
         }
@@ -811,8 +819,9 @@ async fn stream_dispatch_gated<A: IngressAdapter + 'static>(
 /// on the `ReceiverStream`; `KeepAlive` emits the comment heartbeat that
 /// keeps a warm-hold connection alive while the upstream prefill runs.
 fn build_sse_response(rx: tokio::sync::mpsc::Receiver<SseEvent>, egress_id: &str) -> Response {
-    let receiver_stream =
-        ReceiverStream::new(rx).map(|ev| Ok::<Event, std::convert::Infallible>(sse_to_axum(ev)));
+    let receiver_stream = ReceiverStream::new(rx)
+        .take_while(|ev| std::future::ready(!ev.is_end_of_stream()))
+        .map(|ev| Ok::<Event, std::convert::Infallible>(sse_to_axum(ev)));
     let resp = Sse::new(receiver_stream)
         .keep_alive(axum::response::sse::KeepAlive::default())
         .into_response();
@@ -964,6 +973,7 @@ async fn warm_render_task<A: IngressAdapter>(
                     return;
                 }
             }
+            end_stream_then_report(tx, capture.take_report()).await;
         }
     }
 }
@@ -1133,12 +1143,14 @@ async fn drive_stream<A: IngressAdapter>(
                         let safe_msg = sanitize_stream_error_for_client(&render_err);
                         let class = crate::ingress::StreamErrorClass::from_error(&render_err);
                         client_check.finish(StreamExit::RenderFailure);
-                        capture.observe_error(&render_err);
+                        capture.observe_render_failure(&render_err);
+                        capture.mark_stream_stage(StreamStage::Render);
                         capture.finalize(Outcome::UpstreamError);
                         evidence.end(StreamExit::RenderFailure);
                         for ev in adapter.render_error_eos(state.as_mut(), &safe_msg, &class) {
                             let _ = tx.send(ev).await;
                         }
+                        end_stream_then_report(tx, capture.take_report()).await;
                         return;
                     }
                 }
@@ -1177,6 +1189,7 @@ async fn drive_stream<A: IngressAdapter>(
                         return;
                     }
                 }
+                end_stream_then_report(tx, capture.take_report()).await;
                 return;
             }
         }
@@ -1210,6 +1223,25 @@ async fn drive_stream<A: IngressAdapter>(
     }
     capture.finalize(Outcome::Ok);
     evidence.settle(&capture);
+    end_stream_then_report(tx, capture.take_report()).await;
+}
+
+/// End a stream whose row is written and whose last event is sent. For a
+/// request that is listed, wait until the connection has let go of the stream:
+/// it does so in the same step that writes the end, so the report, which
+/// outlines the body on this task, cannot hold that end back.
+async fn end_stream_then_report(
+    tx: tokio::sync::mpsc::Sender<SseEvent>,
+    report: Option<Box<ProblemReport>>,
+) {
+    let Some(report) = report else {
+        return;
+    };
+    // An error means the client left, so there is nothing to wait for.
+    if tx.send(SseEvent::end_of_stream()).await.is_ok() {
+        tx.closed().await;
+    }
+    drop(report);
 }
 
 /// Merge a metered stream's opening diagnostics into its usage row; a no-op

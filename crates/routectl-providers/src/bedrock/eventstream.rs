@@ -32,7 +32,9 @@ use futures::stream::{BoxStream, Stream};
 use serde_json::Value;
 
 use routectl_core::wire_check::{SseFrame, WireTap};
-use routectl_core::{ChatChunk, Error, OpeningUsageOrigin, RequestObservation, Result};
+use routectl_core::{
+    ChatChunk, Error, OpeningUsageOrigin, ReplyReadFailure, RequestObservation, Result,
+};
 
 use super::BedrockApiShape;
 use super::frame::{self, FrameHandler, FrameLabel};
@@ -49,6 +51,9 @@ struct InvokeFrameHandler {
     sse_state: SseState,
     completion: StreamCompletion<SseEvent>,
     had_output: bool,
+    /// Whether the last frame was skipped because its payload did not parse,
+    /// so an end without `message_stop` may be the loss of that very event.
+    last_frame_unparsed: bool,
     response_tap: Option<WireTap>,
 }
 
@@ -57,11 +62,13 @@ impl FrameHandler for InvokeFrameHandler {
         if let Some(tap) = self.response_tap.as_ref() {
             fold_invoke_frame(tap, &message);
         }
+        self.last_frame_unparsed = false;
         let chunk = handle_invoke_frame(
             provider_id,
             message,
             &mut self.sse_state,
             &mut self.completion,
+            &mut self.last_frame_unparsed,
         )?;
         self.had_output |= chunk.is_some();
         Ok(chunk.into_iter().collect())
@@ -75,9 +82,16 @@ impl FrameHandler for InvokeFrameHandler {
                 had_output = self.had_output,
                 "bedrock invoke stream: upstream closed before message_stop"
             );
+            if self.last_frame_unparsed {
+                self.on_read_failure(ReplyReadFailure::Unreadable);
+            }
             return Err(e);
         }
         Ok(Vec::new())
+    }
+
+    fn on_read_failure(&mut self, failure: ReplyReadFailure) {
+        self.completion.note_read_failure(failure);
     }
 }
 
@@ -149,6 +163,7 @@ where
         completion: StreamCompletion::new(PROVIDER_KIND, sse::is_terminal_event)
             .with_observation(observation),
         had_output: false,
+        last_frame_unparsed: false,
         response_tap,
     };
     frame::decode_frames(provider_id, byte_stream, handler, FrameLabel::Invoke)
@@ -211,12 +226,14 @@ where
 /// Map a single decoded eventstream frame into an optional ChatChunk.
 /// Returns `Ok(None)` for non-content frames (no-op) and `Err` for
 /// upstream exception frames. Every decoded inner Anthropic event is
-/// shown to `completion` before it is applied.
+/// shown to `completion` before it is applied. `skipped` is set when the
+/// payload did not parse and the frame was passed over.
 fn handle_invoke_frame(
     provider_id: &str,
     message: Message,
     sse_state: &mut SseState,
     completion: &mut StreamCompletion<SseEvent>,
+    skipped: &mut bool,
 ) -> Result<Option<ChatChunk>> {
     let payload_bytes = message.payload();
     let event_type = match frame::frame_type(&message) {
@@ -255,6 +272,7 @@ fn handle_invoke_frame(
                         raw_len = payload_bytes.len(),
                         "bedrock chunk payload not JSON; skipping"
                     );
+                    *skipped = true;
                     return Ok(None);
                 }
             };
@@ -270,9 +288,11 @@ fn handle_invoke_frame(
                     provider = %provider_id,
                     "bedrock chunk payload missing `bytes` field; skipping"
                 );
+                *skipped = true;
                 return Ok(None);
             };
             let decoded = B64_STANDARD.decode(b64).map_err(|e| {
+                completion.note_read_failure(ReplyReadFailure::Unreadable);
                 Error::Streaming(format!("bedrock chunk bytes not valid base64: {e}"))
             })?;
             // Use `from_utf8_lossy` rather than strict `from_utf8`.
@@ -315,7 +335,10 @@ fn handle_invoke_frame(
                     format!("{err_type}: {err_msg}"),
                 ));
             }
-            sse::decode_event(inner).and_then(|ev| {
+            let decoded = sse::decode_event(inner).inspect_err(|_| {
+                completion.note_read_failure(ReplyReadFailure::Unreadable);
+            });
+            decoded.and_then(|ev| {
                 completion.observe(&ev);
                 sse_state.apply_event(provider_id, ev)
             })
@@ -402,6 +425,7 @@ mod tests {
             make_frame(event_type, payload),
             &mut sse_state,
             &mut invoke_completion(),
+            &mut false,
         )
     }
 
@@ -507,6 +531,7 @@ mod tests {
             make_exception_frame("throttlingException", r#"{"message":"slow down"}"#),
             &mut sse_state,
             &mut invoke_completion(),
+            &mut false,
         )
         .unwrap_err();
         match err {
@@ -529,6 +554,7 @@ mod tests {
             make_exception_frame("someFutureAwsException", r#"{"message":"nope"}"#),
             &mut sse_state,
             &mut invoke_completion(),
+            &mut false,
         )
         .unwrap_err();
         match err {
@@ -548,6 +574,7 @@ mod tests {
             bare,
             &mut sse_state,
             &mut invoke_completion(),
+            &mut false,
         );
         assert!(matches!(res, Ok(None)), "got {res:?}");
     }
@@ -892,6 +919,7 @@ mod tests {
             make_frame("chunk", "not even close to json"),
             &mut sse_state,
             &mut invoke_completion(),
+            &mut false,
         );
         match res {
             Ok(None) => {} // expected

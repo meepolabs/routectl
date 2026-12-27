@@ -106,6 +106,15 @@ pub(super) struct Daemon {
 impl Daemon {
     /// Serve `router` with `config`, whose `usage.db_path` is already set.
     pub(super) async fn spawn(config: Config, router: Router) -> Self {
+        Self::spawn_listing(config, router, Arc::default()).await
+    }
+
+    /// [`Self::spawn`] with the problem list the daemon fills.
+    pub(super) async fn spawn_listing(
+        config: Config,
+        router: Router,
+        problems: Arc<super::problems::ProblemStore>,
+    ) -> Self {
         let usage_db = config.usage.db_path.clone();
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -122,6 +131,7 @@ impl Daemon {
                 super::serve::DaemonTestSeams {
                     injected_router: Some(router),
                     router_observer: Some(observer_tx),
+                    problems: Some(problems),
                     ..Default::default()
                 },
             )

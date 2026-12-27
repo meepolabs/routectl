@@ -777,6 +777,7 @@ async fn captured(router: &Router, usage: &UsageHandle, id: &str, model: &str) -
         "ingress".to_string(),
         &mut req,
         Arc::default(),
+        Arc::default(),
     );
     let (served, meta) = send_on(router, req, Mode::Whole).await;
     capture.observe_meta(&meta, router.catalog_version(), router.overlay_revision());

@@ -222,6 +222,7 @@ async fn dispatch_through_capture(
         "ingress".to_string(),
         &mut req,
         Arc::default(),
+        Arc::default(),
     );
     let dispatched = router
         .complete_with_options(req, RouterOptions::default())

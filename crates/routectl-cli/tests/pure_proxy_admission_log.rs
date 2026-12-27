@@ -58,6 +58,7 @@ fn forwarded_app_state() -> (Arc<AppState>, tempfile::TempDir) {
         mitm_seam_nonce: Arc::new(MitmSeamNonce::generate()),
         cc_pin_drift: routectl_cli::server::cc_pin_drift::CcPinDriftGuard::new(),
         unread_cache_writes: std::sync::Arc::default(),
+        problems: std::sync::Arc::default(),
         purge_settlements: std::sync::Arc::new(
             routectl_cli::server::purge_settlement::SettlementTracker::new().0,
         ),

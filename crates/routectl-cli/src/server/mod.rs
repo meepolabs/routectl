@@ -28,6 +28,7 @@ pub mod ledger_reader;
 mod metrics_driver;
 mod probe_clear_ack;
 mod probe_driver;
+pub mod problems;
 pub mod purge_settlement;
 mod reload;
 pub mod reload_failure;
@@ -103,6 +104,10 @@ pub struct AppState {
     /// upstream model. A SIBLING of `router`, like `cc_pin_drift`, so a config
     /// reload neither loses a count nor warns again.
     pub unread_cache_writes: Arc<unread_cache_writes::UnreadCacheWrites>,
+    /// The problems and known limits seen since the daemon started, for
+    /// `/status/problems`. A SIBLING of `router`, so a config reload keeps
+    /// the list. In memory only: a restart starts over.
+    pub problems: Arc<problems::ProblemStore>,
     /// Tracks in-flight capability-purge settlements.
     ///
     /// A SIBLING of `router`, like `activation`: the settlement is the daemon's
@@ -188,6 +193,7 @@ impl AppState {
             mitm_seam_nonce: Arc::new(crate::ingress::MitmSeamNonce::generate()),
             cc_pin_drift: cc_pin_drift::CcPinDriftGuard::new(),
             unread_cache_writes: Arc::default(),
+            problems: Arc::default(),
             purge_settlements: Arc::new(purge_settlement::SettlementTracker::new().0),
             confirmation_advances: Arc::new(confirmation_advance::ConfirmationTracker::new()),
             context_anchors: Arc::default(),
@@ -319,6 +325,22 @@ mod essential_routeaway_daemon_tests;
 #[cfg(test)]
 #[path = "observation_reconcile_daemon_tests.rs"]
 mod observation_reconcile_daemon_tests;
+
+#[cfg(test)]
+#[path = "problems_rig_tests.rs"]
+mod problems_rig_tests;
+
+#[cfg(test)]
+#[path = "problems_daemon_tests.rs"]
+mod problems_daemon_tests;
+
+#[cfg(test)]
+#[path = "problems_secrets_tests.rs"]
+mod problems_secrets_tests;
+
+#[cfg(test)]
+#[path = "problems_order_tests.rs"]
+pub(crate) mod problems_order_tests;
 
 #[cfg(test)]
 #[path = "placeholder_seat_daemon_tests.rs"]

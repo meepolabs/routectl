@@ -58,6 +58,17 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `translation_drops` is above 0 now names them in its `extra` JSON under `translation_kinds.dropped`, as
   routectl's own fixed names and never as content. Older rows are unchanged. `docs/LOGGING.md` has the shape
   and an example query. For Rust users, `ObservationSnapshot` gains `translation_drop_kinds` and `odd_event_kinds`.
+- **routectl lists what it got wrong itself.** `GET /status/problems` shows, since the daemon started, the requests that
+  ended in an error of routectl's own, the replies it could not read or could not write in the client's format, the
+  changes its wire check cannot explain, and what a provider's format has no place for. Each row has a count, times,
+  the formats, the model if the shipped price table lists it, and an outline of a request that showed it: its settings,
+  tools and message shapes without any of its content. A provider's outages, refusals and cut streams are not listed.
+  The list is kept in memory, is gone after a restart and writes no log line. See "Problems and known limits on
+  `/status/problems`" in `docs/CONFIGURATION.md`.
+- **The usage database tells a reply routectl could not write from a stream the provider broke off.** Such a row now
+  has `render` as `extra.stream_stage`; until now it had none. For Rust users, `ObservationSnapshot` gains
+  `wire_changes`, `last_egress` and `reply_read_failure`, and `routectl_core::wire_check` gains `WireChange` and
+  `WirePattern`.
 - **A warning when a Responses provider streams something routectl cannot place.** A tool call or text that arrives only
   at the end of a stream, text that belongs to no open message, and a finished call that names a different call
   each log one warning per reply and are named on the usage row. Replies are unchanged. See "Responses stream

@@ -689,6 +689,9 @@ impl Router {
                 let beta_assembly = install_beta_assembly(&mut attempt_req);
                 let (wire_tap, sample_charge) =
                     adapter.install_wire(self, target, &mut attempt_req);
+                if let Some(observation) = attempt_req.routectl_internal.observation.as_ref() {
+                    observation.begin_attempt(target.egress_kind);
+                }
                 let invoked = adapter.invoke(target, provider.clone(), attempt_req.clone());
                 let (result, deadline_fired) = match adapter.deadline(&tuning) {
                     Some(deadline) => match tokio::time::timeout(deadline.after(), invoked).await {

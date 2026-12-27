@@ -235,6 +235,16 @@ pub(crate) mod upstream_log;
 ))]
 pub(crate) mod stream_completion;
 
+// Why a reply could not be read to its end, on the request's slot.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "bedrock",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+pub(crate) mod reply_read;
+
 // Shared parser for the standard HTTP `Retry-After` response header.
 // Gated on the provider features that bring in `reqwest` + `time`
 // (every provider does). The module stays crate-internal; only the parser
@@ -576,6 +586,18 @@ mod translation_drop_observation_tests;
     feature = "gemini"
 ))]
 mod stream_terminal_observation_tests;
+
+// Every lane notes on the request's slot when it could not read what the
+// provider sent, and nothing for a cut, a stop of its own or a provider error.
+#[cfg(all(
+    test,
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "openai-responses",
+    feature = "bedrock",
+    feature = "gemini"
+))]
+mod reply_read_failure_tests;
 
 // Every lane carrying its own excerpt of an upstream error body renders the
 // error with each credential redacted before the excerpt cut.

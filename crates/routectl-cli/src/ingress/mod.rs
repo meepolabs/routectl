@@ -880,6 +880,20 @@ impl SseEvent {
         }
     }
 
+    /// Ends the client's stream in place of a closed channel, and is never
+    /// written: its sender can then see the connection let go of the stream.
+    pub const fn end_of_stream() -> Self {
+        Self {
+            event: Some(String::new()),
+            data: String::new(),
+        }
+    }
+
+    /// Whether this is [`Self::end_of_stream`]; no format has an empty name.
+    pub fn is_end_of_stream(&self) -> bool {
+        self.event.as_deref() == Some("")
+    }
+
     pub fn named(event: impl Into<String>, data: impl Into<String>) -> Self {
         Self {
             event: Some(event.into()),

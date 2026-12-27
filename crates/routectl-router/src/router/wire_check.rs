@@ -290,6 +290,8 @@ pub(super) fn compare_parsed_request(
     );
     count_wire_losses(
         record.canonical().routectl_internal.observation.as_ref(),
+        lane,
+        Leg::Request,
         &outcome,
     );
 }
@@ -321,11 +323,18 @@ fn moves_chat_limit_away(edit: &DeclaredEdit, edits: &[DeclaredEdit]) -> bool {
         })
 }
 
-/// Add `outcome`'s findings to a request's observation slot, one per
-/// finding, as [`WireCheckState::record_compared`] adds them to the loss
-/// counters.
-pub(super) fn count_wire_losses(observation: Option<&RequestObservation>, outcome: &DiffOutcome) {
+/// Add `outcome`'s findings, made on `leg` of `lane`, to a request's
+/// observation slot: their number, one per finding, as
+/// [`WireCheckState::record_compared`] adds them to the loss counters, and
+/// what they are.
+pub(super) fn count_wire_losses(
+    observation: Option<&RequestObservation>,
+    lane: Lane,
+    leg: Leg,
+    outcome: &DiffOutcome,
+) {
     if let Some(observation) = observation {
+        observation.note_wire_changes(lane, leg, &outcome.findings);
         observation.add_wire_losses(u64::try_from(outcome.findings.len()).unwrap_or(u64::MAX));
     }
 }

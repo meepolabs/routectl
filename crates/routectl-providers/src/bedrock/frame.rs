@@ -22,7 +22,7 @@ use aws_smithy_types::event_stream::Message;
 use bytes::{Bytes, BytesMut};
 use futures::stream::{BoxStream, Stream, StreamExt};
 
-use routectl_core::{ChatChunk, Error, Result, sanitize_for_log};
+use routectl_core::{ChatChunk, Error, ReplyReadFailure, Result, sanitize_for_log};
 
 /// Cap on a single eventstream frame's advertised total length. AWS
 /// eventstream's wire `total_length` is a raw `u32` (~4 GB cap by spec)
@@ -131,6 +131,11 @@ pub trait FrameHandler {
     fn on_eof(&mut self, _provider_id: &str) -> Result<Vec<ChatChunk>> {
         Ok(Vec::new())
     }
+
+    /// Called when the framing itself could not be read to its end, before
+    /// the error is yielded. Not called for a frame over the size cap, which
+    /// routectl refuses to read. Default: nothing.
+    fn on_read_failure(&mut self, _failure: ReplyReadFailure) {}
 }
 
 /// Look up a string-valued eventstream header by name.
@@ -239,6 +244,8 @@ enum DecodeStep {
     NeedMore,
     /// Stream-fatal: the stream yields this error and ends.
     Fatal(Error),
+    /// [`Self::Fatal`] because the bytes are not a valid frame.
+    Unreadable(Error),
 }
 
 /// Bytes received but not yet decoded, plus the decoder's own staged
@@ -355,7 +362,7 @@ impl FrameBuffer {
                     self.smithy_has_prelude_buffered,
                     &e,
                 );
-                DecodeStep::Fatal(Error::Streaming(label.decode_failed(&e)))
+                DecodeStep::Unreadable(Error::Streaming(label.decode_failed(&e)))
             }
         }
     }
@@ -454,9 +461,11 @@ fn end_of_input_items<H: FrameHandler>(
     label: FrameLabel,
 ) -> Vec<Result<ChatChunk>> {
     if let Some(e) = read_error {
+        handler.on_read_failure(ReplyReadFailure::Interrupted);
         return vec![Err(Error::Streaming(label.upstream_read(e)))];
     }
     if let Some(truncated) = frames.eof_error(label) {
+        handler.on_read_failure(ReplyReadFailure::Interrupted);
         return vec![Err(truncated)];
     }
     match handler.on_eof(provider_id) {
@@ -505,6 +514,11 @@ where
                     },
                     DecodeStep::NeedMore => break,
                     DecodeStep::Fatal(e) => {
+                        yield Err(e);
+                        return;
+                    }
+                    DecodeStep::Unreadable(e) => {
+                        handler.on_read_failure(ReplyReadFailure::Unreadable);
                         yield Err(e);
                         return;
                     }

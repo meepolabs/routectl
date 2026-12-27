@@ -132,7 +132,7 @@ pub use book::PriceBook;
 pub use effective::{PriceSource, PriceSources, PriceSubject, effective_pricing};
 pub use format::TableDate;
 pub use models_dev::from_models_dev;
-pub use shipped::shipped_table;
+pub use shipped::{shipped_model_id, shipped_table};
 pub use validate::{MAX_INPUT_BYTES, parse_and_validate};
 
 /// A validated price table. Built only by [`parse_and_validate`] or

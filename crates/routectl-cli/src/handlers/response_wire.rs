@@ -17,6 +17,7 @@ use routectl_core::wire_check::{
 use routectl_router::{LiveSampleSink, ResponseCheck};
 use routectl_usage::Outcome;
 
+use crate::handlers::problem_report::{AfterSent, ProblemReport};
 use crate::handlers::usage_capture::UsageCapture;
 use crate::ingress::{ResponseEdits, SseEvent};
 
@@ -71,17 +72,20 @@ impl PendingRow {
     /// The sample shares the row's `ok` boundary: the startup replay admits
     /// `ok` rows only, so a sample recorded for any other outcome would make
     /// the in-memory store route one way now and another after a restart.
-    fn deliver(mut self) {
+    /// The report of a request that is listed is the caller's to time.
+    fn deliver(mut self) -> Option<Box<ProblemReport>> {
         let session_key = self.session_key.as_deref();
         self.capture
             .record_calibration_sample(&self.samples, session_key);
         self.capture.finalize(Outcome::Ok);
+        self.capture.take_report()
     }
 
     /// Write the row as `client_disconnect`, with no sample: the body was
     /// dropped before hyper took it, so the client left.
-    fn abandon(mut self) {
+    fn abandon(mut self) -> Option<Box<ProblemReport>> {
         self.capture.finalize(Outcome::ClientDisconnect);
+        self.capture.take_report()
     }
 }
 
@@ -95,6 +99,10 @@ pub(super) struct CheckedBody {
     body: Option<Bytes>,
     check: Option<(ResponseCheck, Bytes, ResponseEdits)>,
     row: Option<PendingRow>,
+    /// Where the request's report waits until the frame is written. Present
+    /// only when there may be one: something was lost already, or the compare
+    /// may still find a change.
+    after: Option<AfterSent>,
 }
 
 impl CheckedBody {
@@ -107,10 +115,12 @@ impl CheckedBody {
         edits: ResponseEdits,
         row: PendingRow,
     ) -> Self {
+        let may_report = check.is_some() || row.capture.may_report();
         Self {
             check: check.map(|check| (check, body.clone(), edits)),
             body: Some(body),
             row: Some(row),
+            after: may_report.then(AfterSent::default),
         }
     }
 
@@ -132,13 +142,16 @@ impl Body for CheckedBody {
         self: Pin<&mut Self>,
         _cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        Poll::Ready(
-            self.get_mut()
-                .body
-                .take()
-                .filter(|body| !body.is_empty())
-                .map(|body| Ok(Frame::data(body))),
-        )
+        let this = self.get_mut();
+        let body = this.body.take().filter(|body| !body.is_empty());
+        let after = this.after.as_ref();
+        Poll::Ready(body.map(|body| {
+            let body = match after {
+                Some(after) => after.carried_by(body),
+                None => body,
+            };
+            Ok(Frame::data(body))
+        }))
     }
 
     fn is_end_stream(&self) -> bool {
@@ -172,10 +185,13 @@ impl Drop for CheckedBody {
             }));
         }
         if let Some(row) = self.row.take() {
-            if handed_off {
-                row.deliver();
+            let report = if handed_off {
+                row.deliver()
             } else {
-                row.abandon();
+                row.abandon()
+            };
+            if let Some(after) = &self.after {
+                after.hold(report);
             }
         }
     }
@@ -323,6 +339,10 @@ mod translation_trace_tests;
 #[cfg(test)]
 #[path = "response_wire_row_tests.rs"]
 mod row_tests;
+
+#[cfg(test)]
+#[path = "response_wire_problem_tests.rs"]
+mod problem_tests;
 
 #[cfg(test)]
 #[path = "response_wire_cancel_tests.rs"]

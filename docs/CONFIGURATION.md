@@ -7361,6 +7361,59 @@ database read and no doctor gather.
     a slot from a rarer one counts only the changes since, which `other`
     carries the rest of. `checked` 0 means unmeasured.
 
+#### Problems and known limits on `/status/problems`
+
+The running daemon's `/status/problems` panel (schema 1) lists what routectl
+itself got wrong since it started, and what the provider formats have no place
+for. It is not part of the `/status` aggregate. It is read from memory only:
+a config reload keeps it, a restart starts over.
+
+- `version`, `os`, `arch` and `started_ms`: the routectl version, the system it
+  runs on and when the daemon started.
+- `problems`, newest first. `kind` is one of:
+  - `internal_error`: the request ended in an error of routectl's own;
+  - `reply_unreadable`: the request ended because routectl could not read the
+    provider's reply, whole or streamed. A connection that broke off does not
+    count;
+  - `reply_not_rendered`: the reply was good and routectl could not write it in
+    the client's format;
+  - `unexplained_change/<request or response>/<class>`: the wire check found a
+    difference no edit accounts for. `paths` holds up to eight of its places,
+    with every key a client chooses masked as `*`. The wire check compares a
+    sample of the requests, so this one is a sample too.
+- `known_limits`, newest first. `kind` is `<format>/<class>`, the same words as
+  the usage row's `extra.translation_kinds.dropped`.
+- `kinds_dropped`: rows given up since the start because 64 were kept already.
+  The known limit seen longest ago goes first, a problem only when no known
+  limit is left.
+- `outline_failures`: requests since the start whose body could not be
+  outlined, because it was nested too deep, held too many values or did not
+  parse.
+
+A provider's outages, refusals, rate limits and cut streams are not listed, and
+neither are refused requests, token counts, probes or clients that leave. An
+attempt that failed before another target answered is not listed as an error;
+what it lost or changed is.
+
+Each row counts one kind for one `provider_format`, `client_format` and
+`streamed`. `id` names the row for as long as it exists. The rest describes the
+last request of the row:
+
+- `count`, `first_seen_ms`, `last_seen_ms`;
+- `model`: its upstream id when the price table shipped with routectl lists
+  exactly that id, else `custom model`; null when more than one target was tried
+  (`fell_back` is then true) or none was reached;
+- `harness`, and for Claude Code and Codex `harness_version`, from the client's
+  own header: digits and dots, at most 20 characters, else null;
+- `outline`: `text`, a description of a request by its form alone, and `seen_ms`,
+  when that request ended. It names no content: only fixed words, counts, size
+  ranges and the names of top-level settings;
+- `no_outline`: null when the last request has an outline. `body_too_large` (over
+  2 MiB) or `not_outlined` otherwise; `outline` is then that of an earlier
+  request, or null.
+
+A new kind or field does not bump `schema_version`.
+
 ### Credential pools (multiple accounts per provider)
 
 A single OAuth provider can hold more than one credential ("seat") in

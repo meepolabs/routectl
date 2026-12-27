@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::wire_check::lane::IngressDialect;
 
+/// The model every body names.
 pub const MODEL: &str = "arn:aws:bedrock:us-east-1:918273645546:application-inference-profile/x1";
 
 /// The body for `dialect`.
@@ -28,6 +29,7 @@ fn schema() -> Value {
     })
 }
 
+/// A Messages request.
 pub fn anthropic() -> Value {
     json!({
         "model": MODEL,
@@ -90,6 +92,7 @@ pub fn anthropic() -> Value {
     })
 }
 
+/// A Chat Completions request.
 pub fn chat() -> Value {
     json!({
         "model": MODEL,
@@ -133,6 +136,7 @@ pub fn chat() -> Value {
     })
 }
 
+/// A Responses request.
 pub fn responses() -> Value {
     json!({
         "model": MODEL,

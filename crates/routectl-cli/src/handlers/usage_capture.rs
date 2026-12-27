@@ -30,7 +30,9 @@ use routectl_usage::{CapabilityEvent, Harness, Operation, Outcome, UsageHandle, 
 use serde_json::Value;
 
 use crate::handlers::opening_diagnostics::OpeningDiagnostics;
+use crate::handlers::problem_report::{FinalFailure, ProblemReport, ReportSeed};
 use crate::handlers::request_finished_log::emit_request_finished;
+use crate::server::problems::ProblemStore;
 use crate::server::unread_cache_writes::UnreadCacheWrites;
 
 /// Seed a `UsageRecord` draft from the request shape + identity, before
@@ -356,7 +358,8 @@ pub(crate) const fn error_class_of(e: &Error) -> &'static str {
 /// warm-hold pre-content dispatch failure (the early-flush grace expired,
 /// the SSE head was committed, THEN the dispatch resolved `Err` before any
 /// content flowed) from a genuine mid-stream cut (content was delivered,
-/// then the upstream died). Both finalize as `Outcome::UpstreamError`, so
+/// then the upstream died) and from a reply routectl itself could not render.
+/// All finalize as `Outcome::UpstreamError`, so
 /// without this marker they would collapse into one ledger bucket. It does
 /// NOT apply to a fast pre-stream dispatch `Err` -- that returns a real HTTP
 /// status via `map_error` and never becomes an in-stream failure.
@@ -367,6 +370,9 @@ pub(crate) enum StreamStage {
     PreContentDispatch,
     /// Content was delivered, then the upstream stream errored mid-flight.
     MidStream,
+    /// The upstream's stream was good and routectl could not put a chunk of
+    /// it in the client's format.
+    Render,
 }
 
 impl StreamStage {
@@ -375,6 +381,7 @@ impl StreamStage {
         match self {
             Self::PreContentDispatch => "pre_content_dispatch",
             Self::MidStream => "mid_stream",
+            Self::Render => "render",
         }
     }
 }
@@ -444,6 +451,15 @@ pub(crate) struct UsageCapture {
     /// Whether `observe_meta` stamped the served identity. When it never
     /// ran, the slot's last target is the only identity there is.
     meta_observed: bool,
+    /// What the problem list needs of an inference request, the client's
+    /// body included, until the row is written.
+    report_seed: Option<ReportSeed>,
+    /// How the request failed, as far as the problem list cares.
+    failure: Option<FinalFailure>,
+    /// Set by `finalize` for a request that is listed. It outlines the body
+    /// when it drops: with the capture, unless `take_report` moved it to a
+    /// later point.
+    report: Option<Box<ProblemReport>>,
 }
 
 impl UsageCapture {
@@ -472,6 +488,9 @@ impl UsageCapture {
             served_forwarded_credential: false,
             cache_strategy: None,
             unread_writes: Arc::default(),
+            report_seed: None,
+            failure: None,
+            report: None,
         }
     }
 
@@ -479,16 +498,25 @@ impl UsageCapture {
     /// before it is dispatched and keeps the other clone, so whatever the
     /// router counts against this request reaches its row. Called on the
     /// request's own task, whose failure line the row's own line replaces.
+    /// What an inference request ends with is listed in `problems`.
     pub(crate) fn for_request(
         record: UsageRecord,
         usage: UsageHandle,
         ingress_id: String,
         req: &mut routectl_core::ChatRequest,
         unread_writes: Arc<UnreadCacheWrites>,
+        problems: Arc<ProblemStore>,
     ) -> Self {
         let observation = RequestObservation::new();
         req.routectl_internal.observation = Some(observation.clone());
+        let report_seed = req
+            .routectl_internal
+            .ingress_wire
+            .as_ref()
+            .filter(|_| record.operation == Operation::Inference)
+            .map(|wire| ReportSeed::new(problems, wire, record.harness));
         let mut capture = Self::new(record, usage, ingress_id, observation);
+        capture.report_seed = report_seed;
         capture.unread_writes = unread_writes;
         crate::server::request_id::mark_recorded();
         capture
@@ -1166,6 +1194,7 @@ impl UsageCapture {
             self.record.http_status = Some(*status);
         }
         self.record.error_class = Some(error_class_of(e).to_string());
+        self.failure = FinalFailure::of(e);
         if let Some(reason) = e.upstream_reason() {
             self.stamp_extra("upstream_reason", reason.as_str());
         }
@@ -1178,6 +1207,24 @@ impl UsageCapture {
                 .class_token()
                 .map(str::to_string);
         }
+    }
+
+    /// [`Self::observe_error`] for a good reply routectl could not write in
+    /// the client's format, whatever the variant of `e`.
+    pub(crate) fn observe_render_failure(&mut self, e: &Error) {
+        self.observe_error(e);
+        self.failure = Some(FinalFailure::NotRendered);
+    }
+
+    /// Whether a request that ends well now may be listed.
+    pub(super) fn may_report(&self) -> bool {
+        self.report_seed.is_some() && self.observation.has_losses()
+    }
+
+    /// The report of a finished request that is listed, for a caller that
+    /// knows when the client has the whole answer.
+    pub(super) const fn take_report(&mut self) -> Option<Box<ProblemReport>> {
+        self.report.take()
     }
 
     /// Stamp `http_status = 200` for a non-streaming success whose body the
@@ -1318,7 +1365,8 @@ impl UsageCapture {
             outcome,
         ));
         self.record.outcome = outcome;
-        self.stamp_observation(self.observation.snapshot());
+        let snapshot = self.observation.snapshot();
+        self.stamp_observation(&snapshot);
         self.admit_evidence_pair(outcome);
         self.record.ts_end = epoch_ms_now();
         self.record.latency_ms = i64::try_from(self.start.elapsed().as_millis()).unwrap_or(0);
@@ -1329,6 +1377,10 @@ impl UsageCapture {
         self.emit_cache_outcome();
         self.emit_cache_summary();
         emit_request_finished(&self.record);
+        self.report = self
+            .report_seed
+            .take()
+            .and_then(|seed| seed.into_report(&self.record, &snapshot, self.failure));
         // Move the owned record into the channel rather than cloning a
         // wide ~40-column struct (some columns carry JSON Value trees).
         // `finalized` is already set above, so the only later access --
@@ -1341,7 +1393,7 @@ impl UsageCapture {
     /// of lost content and odd events only when there are any; the served
     /// identity only when `observe_meta` never ran (a dispatch dropped
     /// mid-flight), so a row still names the last target tried.
-    fn stamp_observation(&mut self, snapshot: ObservationSnapshot) {
+    fn stamp_observation(&mut self, snapshot: &ObservationSnapshot) {
         self.record.wire_losses = snapshot.wire_losses;
         self.record.translation_drops = snapshot.translation_drops;
         self.stamp_translation_kinds(&snapshot.translation_drop_kinds, &snapshot.odd_event_kinds);
@@ -1361,9 +1413,9 @@ impl UsageCapture {
         self.record.excluded_probe_run = snapshot.walk.excluded_probe_run;
         self.record.probe = snapshot.probe;
         if !self.meta_observed
-            && let Some(target) = snapshot.last_target
+            && let Some(target) = &snapshot.last_target
         {
-            self.stamp_served_identity(target);
+            self.stamp_served_identity(target.clone());
         }
     }
 

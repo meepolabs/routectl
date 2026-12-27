@@ -43,8 +43,8 @@ use serde_json::Value;
 
 use routectl_core::{
     AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider,
-    ReplayScheme, Result, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
-    trace_upstream_success_body,
+    ReplayScheme, ReplyReadFailure, Result, debug_upstream_error_body, sanitize_for_log,
+    trace_outgoing_body, trace_upstream_success_body,
 };
 
 use crate::hosted_search::ChatSources;
@@ -329,6 +329,7 @@ impl Provider for OpenAiResponsesProvider {
         let event_stream = byte_stream.eventsource();
         futures::pin_mut!(event_stream);
         let response_tap = crate::wire_declare::response_tap(&req);
+        let observation = req.routectl_internal.observation.as_ref();
         let mut completed_body: Option<Value> = None;
         let mut terminal_kind: Option<String> = None;
         let mut completion = StreamCompletion::new(PROVIDER_KIND, sse::is_terminal_event)
@@ -337,13 +338,20 @@ impl Provider for OpenAiResponsesProvider {
         let mut open_searches = OpenSearches::for_request(&req, self.cfg.auth_kind);
         let mut held_error = sse::HeldErrorEvent::default();
         while let Some(result) = event_stream.next().await {
-            let event = result
-                .map_err(|e| held_error.take_or(&self.cfg.id, Error::Streaming(e.to_string())))?;
+            let event = result.map_err(|e| {
+                if !held_error.is_held() {
+                    crate::reply_read::note_event_error(observation, &e);
+                }
+                held_error.take_or(&self.cfg.id, Error::Streaming(e.to_string()))
+            })?;
             crate::wire_declare::push_frame(response_tap.as_ref(), &event.event, &event.data);
             if event.data.is_empty() {
                 continue;
             }
             let parsed: Value = serde_json::from_str(&event.data).map_err(|e| {
+                if !held_error.is_held() {
+                    crate::reply_read::note(observation, ReplyReadFailure::Unreadable);
+                }
                 held_error.take_or(
                     &self.cfg.id,
                     Error::upstream(&self.cfg.id, 0, e.to_string()),
@@ -391,6 +399,7 @@ impl Provider for OpenAiResponsesProvider {
         // The terminal event fired but carried no `response` field: a
         // malformed payload, reported as such rather than as a cut stream.
         let mut raw_body = completed_body.ok_or_else(|| {
+            crate::reply_read::note(observation, ReplyReadFailure::Unreadable);
             Error::upstream(
                 &self.cfg.id,
                 0,
@@ -579,13 +588,16 @@ impl Provider for OpenAiResponsesProvider {
         let stream = async_stream::stream! {
             let mut pending_upstream_meta = upstream_meta;
             let mut completion = StreamCompletion::new(PROVIDER_KIND, sse::is_terminal_event)
-                .with_observation(observation);
+                .with_observation(observation.clone());
             let mut held_error = sse::HeldErrorEvent::default();
             futures::pin_mut!(event_stream);
             while let Some(result) = event_stream.next().await {
                 match result {
                     Err(e) => {
                         state.report_stream_end(&provider_id);
+                        if !held_error.is_held() {
+                            crate::reply_read::note_event_error(observation.as_ref(), &e);
+                        }
                         yield Err(held_error.take_or(&provider_id, Error::Streaming(e.to_string())));
                         return;
                     }
@@ -605,6 +617,12 @@ impl Provider for OpenAiResponsesProvider {
                             Ok(p) => p,
                             Err(e) => {
                                 state.report_stream_end(&provider_id);
+                                if !held_error.is_held() {
+                                    crate::reply_read::note(
+                                        observation.as_ref(),
+                                        ReplyReadFailure::Unreadable,
+                                    );
+                                }
                                 yield Err(held_error.take_or(&provider_id, e));
                                 return;
                             }

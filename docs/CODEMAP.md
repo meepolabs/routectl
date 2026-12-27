@@ -79,7 +79,9 @@ license.
   `TranslationKey::from_capability_key`) carries the request controls a
   finished body went out without
 - `src/request_observation.rs` -- `RequestObservation`, the content-free
-  per-request observation slot shared across fallback hops: `ServedIdentity`,
+  per-request observation slot shared across fallback hops: `begin_attempt`
+  (the last provider call's wire surface; forgets the `ReplyReadFailure` of the
+  call before it), `note_wire_changes`, `ServedIdentity`,
   `SkipCounts` (`add_skip`), `WalkCounts` (`set_walk_counts`), the lost content
   kinds, `note_odd_event` (an upstream event that contradicted its stream with
   no loss to show), `snapshot`
@@ -150,6 +152,9 @@ license.
   known members and size ranges, with `KeyScope` deciding which keys are open
 - `src/wire_check/outline/layout.rs` -- sections, numbered shapes and their
   compressed order; cuts whole lines to the limit (order, tools, the rest)
+- `src/wire_check/change.rs` -- `WireChange`: the undeclared differences of one
+  lane, leg and class, with up to eight masked `WirePattern`s, kept per request
+  beside the wire-loss count
 - `src/wire_check/carriage.rs` -- `IngressWire`, clone-shared per-attempt
   `WireTap` with per-direction slots (request `deposit` / `declare` drained by
   `take_request`; response `deposit_response` / `push_response_frame` /
@@ -902,6 +907,9 @@ license.
   lane injects its own predicate, and a stream that ends before it yields a
   status-0 `Upstream` error instead of a clean close; `missing_terminal`
   builds that error, also used directly by the openai-compat stream
+- `src/reply_read.rs` -- notes on the request's observation slot why a reply
+  could not be read to its end (`ReplyReadFailure`: an event that does not
+  parse, or bytes that stopped arriving); called where each lane reads
 - `src/stream_terminal_metrics.rs` -- process-wide missing-stream-terminal
   total (`missing_terminal_total`, read by the router metrics snapshot as
   `rc_missing_terminal_total`) and the crate-internal
@@ -2667,7 +2675,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   every format); the first-party fallback by kind, plus `FIRST_PARTY_HOSTS`
   (openai-compat on exactly `https://api.openai.com` -> `openai`)
 - `src/prices/shipped.rs` -- `shipped_table()`: the release table embedded with
-  `include_str!`, parsed once. Tests in `shipped_tests.rs`
+  `include_str!`, parsed once; `shipped_model_id()`: the table's own copy of an
+  exactly listed model id, found without a parse. Tests in `shipped_tests.rs`
 - `src/prices_shipped.json` -- the shipped price table, output of
   `routectl prices refresh` at release time (docs/DEVELOPMENT.md
   "Releasing"); its models.dev MIT notice is `src/prices_shipped.NOTICE`
@@ -7267,6 +7276,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `unread_cache_writes_tests.rs` (the counting rule, its time order under
   parallel writes) and `unread_cache_writes_handler_tests.rs` (the real
   request handler across a reload)
+- `src/server/problems.rs` -- `ProblemStore`: the problems and known limits seen
+  since the start, up to 64 rows, for `/status/problems`. `AppState`-owned, so
+  it outlives a config reload. Takes only a `Sighting` (fixed words, numbers,
+  masked paths, a `RequestOutline`). Tests: `problems_tests.rs` (which row goes
+  and what it shows), `problems_daemon_tests.rs` (what a real request is listed
+  as), `problems_order_tests.rs` (the outline comes after the client's whole
+  answer), `problems_secrets_tests.rs` (planted markers), over
+  `problems_rig_tests.rs`
 - `src/server/ledger_reader.rs` -- shared read-only bridge from the usage
   capability-event ledger to the `routectl-router` replay seam, constructed by
   BOTH the serve warm (`capability_rebuild.rs`) and the offline doctor gather
@@ -7947,6 +7964,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `CheckedBody`, `response_edits_for` and `abandon_unrendered` serve the
   complete path; `PendingRow` holds the rendered response's usage row (and
   live calibration sample) inside `CheckedBody` until the body is sent or dropped
+- `src/handlers/problem_report.rs` -- `ReportSeed` holds the client's body (up
+  to 2 MiB, by reference count) until the usage row is written;
+  `found_in` decides from the final error and the observation slot what is
+  listed; dropping the `ProblemReport` outlines the body and hands the sighting
+  to `server::problems`. `AfterSent` / `report_after` keep a report on a
+  response's bytes until the connection has written them; a stream's task drops
+  its own after the last event (`end_stream_then_report` in `ingress_handle.rs`)
 - `src/handlers/credential_message.rs` -- the fixed client message for a
   local `Error::Credential`: the reason token and, when a wait is carried,
   the remaining seconds; never the provider id or OAuth detail
@@ -8081,9 +8105,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   unread writes are due one, silent when no read was reported).
   Also owns `StreamStage` +
   `mark_stream_stage`, which stamps `extra.stream_stage`
-  (`pre_content_dispatch` vs `mid_stream`) so the ledger keeps a warm-hold
-  pre-content dispatch failure distinct from a mid-stream cut (both are
-  `UpstreamError`), and stamps `extra.placement` from
+  (`pre_content_dispatch`, `mid_stream` or `render`) so the ledger keeps a
+  warm-hold pre-content dispatch failure, a mid-stream cut and a reply routectl
+  could not render apart (all are `UpstreamError`), and stamps `extra.placement` from
   `DispatchMeta::placement` (the pace-rule record of a won birth, move or
   keyless placement), and `extra.conversation_key_source` on a row whose
   session key was derived at arrival. Also owns the `http_status` transport-status contract (the
@@ -8651,6 +8675,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (lane, leg, path, field_repair_outcome, provenance, ts) from the findings ring, and
   local-refusal rows per (lane, reason). Closed labels, sanitized paths and
   counts only
+- `src/handlers/status/problems.rs` -- `/status/problems` (schema_version 1), not
+  in the aggregate: `ProblemsView`, the read-only side of
+  `server::problems::ProblemStore`, and its rows
 - `src/handlers/status/usage_health.rs` -- `UsageHealthView`, a counters-only
   facade over the usage writer's shared `Arc<UsageCounters>`, with three reads:
   `writer_degraded()` (latching, derived from the monotonic write-error count --

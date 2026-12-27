@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use super::problems::{ProblemKind, ProblemStore};
 use super::test_support::isolate_usage_db;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -206,6 +207,10 @@ impl Reply {
         }
     }
 
+    const fn is_whole(&self) -> bool {
+        self.declared == self.body.len()
+    }
+
     fn wire(&self) -> Vec<u8> {
         format!(
             "HTTP/1.1 {} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
@@ -280,7 +285,7 @@ async fn read_request(socket: &mut TcpStream) {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Client {
     Messages,
     Chat,
@@ -343,6 +348,7 @@ struct Rig {
     base_url: String,
     usage_db: std::path::PathBuf,
     router: Arc<ArcSwap<Router>>,
+    problems: Arc<ProblemStore>,
     stop: tokio::sync::oneshot::Sender<()>,
     handle: tokio::task::JoinHandle<()>,
     _usage_dir: tempfile::TempDir,
@@ -367,13 +373,15 @@ impl Rig {
             resolved(SECOND, Lane::Anthropic.provider(SECOND, &second.url).await),
         ]));
         let usage_db = config.usage.db_path.clone();
-        let (base_url, router, stop, handle) = serve(config, router).await;
+        let problems = Arc::<ProblemStore>::default();
+        let (base_url, router, stop, handle) = serve(config, router, Arc::clone(&problems)).await;
         let rig = Self {
             first,
             second,
             base_url,
             usage_db,
             router,
+            problems,
             stop,
             handle,
             _usage_dir: usage_dir,
@@ -497,6 +505,7 @@ fn resolved(name: &str, provider: Arc<dyn Provider>) -> (String, Arc<ResolvedMod
 async fn serve(
     config: Config,
     router: Router,
+    problems: Arc<ProblemStore>,
 ) -> (
     String,
     Arc<ArcSwap<Router>>,
@@ -520,6 +529,7 @@ async fn serve(
                 injected_router: Some(router),
                 router_observer: Some(observer_tx),
                 shutdown: Some(stopped),
+                problems: Some(problems),
                 ..Default::default()
             },
         )
@@ -534,7 +544,8 @@ async fn serve(
 }
 
 /// `lane` answers `reply` to each of `clients`: each reads a 502 naming no
-/// reply content, the request is neither retried nor sent to the second
+/// reply content, the problem list holds a reply that came whole and none that
+/// was cut or answers a token count, the request is neither retried nor sent to the second
 /// target, the first target's breaker records nothing, and the ledger files
 /// it as a reply that could not be used.
 async fn assert_502_without_fallback(lane: Lane, reply: Reply, clients: &[Client]) {
@@ -554,6 +565,7 @@ async fn assert_502_without_fallback(lane: Lane, reply: Reply, clients: &[Client
         );
     }
     assert_eq!(rig.first_seat_outcome(), None, "{lane:?}: no breaker debit");
+    let problems = Arc::clone(&rig.problems);
     for (client, row) in clients.iter().zip(rig.stop_and_read(clients).await) {
         assert_eq!(
             row,
@@ -567,6 +579,14 @@ async fn assert_502_without_fallback(lane: Lane, reply: Reply, clients: &[Client
             },
             "{lane:?} to {client:?}: ledger row"
         );
+    }
+    // The daemon has stopped, so nothing is on its way to the list.
+    let rows = problems.snapshot().rows;
+    let is_listed = reply.is_whole() && *clients != [Client::CountTokens];
+    let expected = if is_listed { clients.len() } else { 0 };
+    assert_eq!(rows.len(), expected, "{lane:?} {reply:?}: {rows:?}");
+    for row in rows {
+        assert_eq!(row.key.kind, ProblemKind::ReplyUnreadable, "{lane:?}");
     }
 }
 
