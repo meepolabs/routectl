@@ -14,8 +14,9 @@
 //! flat instead.
 //!
 //! tool_choice mapping:
-//!   - a Responses client's `{"type":"custom","name":"X"}` -> as written,
-//!     except on Bedrock Mantle, which is not sent the tool
+//!   - a Responses client's object of any other `type` than a mode,
+//!     `function` or `tool` -> as written; left out where the tool it selects
+//!     is, which on Bedrock Mantle is every tool but a function
 //!   - `"auto"` / `"required"` / `"none"` -> bare-string passthrough
 //!   - named function (OpenAI object shape, Anthropic-shape, or any
 //!     `{"name"}`-bearing object) -> flat Responses shape
@@ -29,8 +30,9 @@ use serde_json::{Value, json};
 
 use routectl_core::schema::ResponsesNamespaces;
 use routectl_core::tool_def::{
-    choice_forbids_calls, choice_names_left_out_freeform, declares_tools,
-    demands_a_call_without_tools, holds_freeform, is_chat_freeform_tool,
+    RESPONSES_HOSTED_WEB_SEARCH_TYPES, choice_forbids_calls, choice_names_left_out_freeform,
+    declared_outside_tools, declares_tools, demands_a_call_without_tools, holds_freeform,
+    is_chat_freeform_tool,
 };
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
 use routectl_core::{ChatRequest, CustomTool, RequestProvenance, ToolDef, sanitize_for_log};
@@ -250,8 +252,9 @@ fn is_native(req: &ChatRequest, mantle: bool) -> bool {
     !mantle && req.routectl_internal.provenance == RequestProvenance::ResponsesIngress
 }
 
-/// The `tool_choice` of the Responses body. One a Responses client typed
-/// `custom` is sent as written where its freeform tools are; one
+/// The `tool_choice` of the Responses body. One only the Responses format has
+/// ([`is_own_format_choice`]) is sent as its client wrote it where the client's
+/// tools are, and left out where the tool it selects is not; one
 /// [`withholds_choice`] names is left out, recorded on `withheld`. `auto` and
 /// `none` stay without a tool: neither demands one.
 /// TRANSLATION-DROP: lane=openai-responses class=unknown_member_withheld test=a_responses_lane_withholds_and_counts_a_choice_with_its_freeform_tool
@@ -271,36 +274,131 @@ pub(super) fn body_tool_choice(
             );
         }
         if let Some(tap) = tap {
-            let site = if mantle {
-                EditSite::AuthSurfaceGate
-            } else {
-                EditSite::DialectFieldStrip
-            };
-            declare(tap, site, "/tool_choice", EditKind::Remove);
+            declare(
+                tap,
+                choice_edit_site(mantle),
+                "/tool_choice",
+                EditKind::Remove,
+            );
         }
         return None;
     }
-    let choice = req.tool_choice.as_ref();
-    let is_freeform = |choice: &&Value| {
-        let name = choice.get("name").and_then(Value::as_str);
-        choice.get("type").and_then(Value::as_str) == Some("custom")
-            && name.is_some_and(|name| !name.is_empty())
+    let choice = req.tool_choice.as_ref()?;
+    let is_own_client = req.routectl_internal.provenance == RequestProvenance::ResponsesIngress;
+    let is_own_format = is_own_client && is_own_format_choice(choice);
+    let sent = if !is_own_format {
+        translate_tool_choice(Some(choice))
+    } else if mantle && selects_another_kind_of_tool(choice)
+        || !mantle && lost_its_tool(req, choice)
+    {
+        withhold_choice_of_unsent_tool()
+    } else if mantle {
+        translate_tool_choice(Some(choice))
+    } else {
+        Some(choice.clone())
     };
-    match choice.filter(is_freeform) {
-        Some(native) if is_native(req, mantle) => Some(native.clone()),
-        _ => translate_tool_choice(choice),
+    if let Some(tap) = tap
+        && is_own_client
+        && sent.is_none()
+        && choice.is_object()
+    {
+        declare(
+            tap,
+            choice_edit_site(mantle),
+            "/tool_choice",
+            EditKind::Remove,
+        );
+    }
+    sent
+}
+
+const fn choice_edit_site(mantle: bool) -> EditSite {
+    if mantle {
+        EditSite::AuthSurfaceGate
+    } else {
+        EditSite::DialectFieldStrip
     }
 }
 
+/// Whether `choice` is an object only the Responses format has: one of any
+/// `type` but the modes and the two that name a function, whatever else it
+/// holds. A `custom` one without a name selects nothing.
+fn is_own_format_choice(choice: &Value) -> bool {
+    match choice.get("type").and_then(Value::as_str) {
+        None | Some("auto" | "any" | "required" | "none" | "function" | "tool") => false,
+        Some("custom") => {
+            let name = choice.get("name").and_then(Value::as_str);
+            name.is_some_and(|name| !name.is_empty())
+        }
+        Some(_) => true,
+    }
+}
+
+/// Whether `choice`, one of [`is_own_format_choice`], selects a tool that is
+/// neither a function nor a freeform tool. A list of allowed tools can hold
+/// functions, so it is not one.
+fn selects_another_kind_of_tool(choice: &Value) -> bool {
+    !matches!(
+        choice.get("type").and_then(Value::as_str),
+        Some("custom" | "allowed_tools")
+    )
+}
+
+/// Whether the client declared a tool of the type `choice` selects and `req`
+/// has none left: it was taken off the request before this body. A choice of a
+/// tool the client never declared has lost nothing.
+fn lost_its_tool(req: &ChatRequest, choice: &Value) -> bool {
+    let kind = choice.get("type");
+    let is_chosen = |tool: &Value| tool.get("type") == kind;
+    let is_sent = req
+        .tools
+        .iter()
+        .flatten()
+        .any(|td| matches!(td, ToolDef::Other(v) if is_chosen(v)))
+        || declared_outside_tools(req).any(|declared| holds_tool(declared, &is_chosen));
+    if is_sent {
+        return false;
+    }
+    let client = req.routectl_internal.ingress_wire.as_ref();
+    client
+        .and_then(|wire| serde_json::from_slice::<Value>(&wire.bytes).ok())
+        .and_then(|body| Some(body.get("tools")?.as_array()?.iter().any(is_chosen)))
+        .unwrap_or(false)
+}
+
+/// Whether `declared`, a tool or a namespace container, is or holds a tool
+/// `matches` accepts.
+fn holds_tool(declared: &Value, matches: &impl Fn(&Value) -> bool) -> bool {
+    let members = declared.get("tools").and_then(Value::as_array);
+    matches(declared)
+        || members
+            .into_iter()
+            .flatten()
+            .any(|member| holds_tool(member, matches))
+}
+
+/// Leave out the choice of a tool the body does not carry. A name in it is
+/// that tool's, never a function's.
+/// TRANSLATION-DROP: lane=openai-responses class=tool_choice_shape_unrepresentable test=mantle_leaves_out_and_counts_a_choice_of_a_tool_it_is_not_sent
+fn withhold_choice_of_unsent_tool() -> Option<Value> {
+    let mut tally = ToolChoiceDropTally::default();
+    tally.record_shape_unrepresentable();
+    tally.flush();
+    tracing::warn!(
+        "openai-responses egress: dropping a tool_choice of a tool this lane is not sent"
+    );
+    None
+}
+
 /// Whether the wire `tool_choice` `choice` forces a call: `"required"`, or an
-/// object typed `function`, `custom`, `web_search`, `mcp`, or `allowed_tools`
-/// with `mode: "required"`. The body carries only the first four today; the
-/// fourth is a converted search choice.
+/// object typed `function`, `custom`, `mcp`, a Responses hosted search, or
+/// `allowed_tools` with `mode: "required"`. Any other type is not known to
+/// force one.
 pub fn is_forcing(choice: &Value) -> bool {
     match choice.get("type").and_then(Value::as_str) {
-        Some("function" | "custom" | "mcp" | "web_search") => true,
+        Some("function" | "custom" | "mcp") => true,
         Some("allowed_tools") => choice.get("mode").is_some_and(|mode| mode == "required"),
-        Some(_) => false,
+        Some(kind) => RESPONSES_HOSTED_WEB_SEARCH_TYPES.contains(&kind),
         None => choice == "required",
     }
 }
@@ -673,6 +771,10 @@ fn extract_tool_name(map: &serde_json::Map<String, Value>) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "own_tool_choice_tests.rs"]
+mod own_tool_choice_tests;
 
 #[cfg(test)]
 mod tool_choice_drop_tests {

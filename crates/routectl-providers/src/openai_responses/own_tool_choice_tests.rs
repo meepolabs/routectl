@@ -1,0 +1,433 @@
+//! A Responses client's own `tool_choice` on the body each Responses lane
+//! sends: as written where the lane takes the client's format in full, left
+//! out where the tool it selects is not sent.
+
+use std::sync::Arc;
+
+use futures::StreamExt;
+use routectl_core::wire_check::{EditKind, EditSite, IngressDialect, IngressWire, Leg, WireTap};
+use routectl_core::{
+    ChatRequest, CustomTool, Message, MessageContent, Provider, RequestProvenance, Role,
+    StaticToken, ToolDef,
+};
+use serde_json::{Map, Value, json};
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
+use crate::openai_responses::{AuthKind, LANE, OpenAiResponsesConfig};
+use crate::translation_drop_metrics::translation_drop_snapshot;
+
+const FULL_FORMAT_LANES: [AuthKind; 2] = [AuthKind::ApiKey, AuthKind::ChatgptOauth];
+const SHAPE_DROP: &str = "tool_choice_shape_unrepresentable";
+const LABEL: &str = "private-server-label";
+
+fn function(name: &str) -> ToolDef {
+    ToolDef::Custom(CustomTool {
+        name: name.into(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        cache_control: None,
+        defer_loading: None,
+        strict: None,
+        type_tag: None,
+        extras: Map::new(),
+        chat_function: None,
+    })
+}
+
+fn request(provenance: RequestProvenance, tools: &[Value], choice: Value) -> ChatRequest {
+    let message = Message {
+        refusal: None,
+        role: Role::User,
+        content: MessageContent::Text("go".into()),
+        reasoning: None,
+        reasoning_details: Vec::new(),
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        extras: Map::new(),
+    };
+    let declared = tools.iter().cloned().map(ToolDef::Other);
+    let mut req = ChatRequest {
+        model: "gpt-5".into(),
+        messages: vec![message].into(),
+        tools: Some(std::iter::once(function("look")).chain(declared).collect()),
+        tool_choice: Some(choice),
+        ..Default::default()
+    };
+    req.routectl_internal.provenance = provenance;
+    req
+}
+
+/// What one send left behind.
+struct Sent {
+    body: Value,
+    /// Every declared edit at or under `/tool_choice`.
+    choice_edits: Vec<(EditSite, String, EditKind)>,
+    shape_drops: u64,
+    logs: String,
+}
+
+fn shape_drops() -> u64 {
+    translation_drop_snapshot()
+        .into_iter()
+        .find(|e| e.lane == LANE && e.drop_class == SHAPE_DROP)
+        .map_or(0, |e| e.drop_count)
+}
+
+fn completed_sse() -> String {
+    let reply = json!({
+        "id": "resp_1", "object": "response", "status": "completed", "model": "gpt-5",
+        "output": [{"type": "message", "id": "m1", "role": "assistant",
+                    "content": [{"type": "output_text", "text": "ok"}]}],
+        "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+    });
+    let event = json!({"type": "response.completed", "response": reply});
+    format!("data: {event}\n\n")
+}
+
+/// Send `req` on the `auth_kind` lane and read the body the upstream received.
+async fn send(auth_kind: AuthKind, stream: bool, req: &ChatRequest) -> Sent {
+    let server = MockServer::start().await;
+    let reply = ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .set_body_string(completed_sse());
+    Mock::given(method("POST"))
+        .respond_with(reply)
+        .mount(&server)
+        .await;
+    let mut cfg = OpenAiResponsesConfig::new("own-choice", "k");
+    cfg.auth = Arc::new(StaticToken::new("test-token"));
+    cfg.account_id = Some("acct".into());
+    cfg.base_url = server.uri();
+    cfg.auth_kind = auth_kind;
+    let provider = provider_with_scratch_jar(cfg);
+    let tap = WireTap::default();
+    let mut tapped = req.clone();
+    tapped.routectl_internal.wire_tap = Some(tap.clone());
+
+    let before = shape_drops();
+    if stream {
+        let mut chunks = provider.stream(tapped).await.expect("stream opens");
+        while chunks.next().await.is_some() {}
+    } else {
+        provider.complete(tapped).await.expect("completes");
+    }
+    let shape_drops = shape_drops() - before;
+
+    let received = server.received_requests().await.expect("recording");
+    let choice_edits = tap
+        .take_request()
+        .edits(Leg::Request)
+        .iter()
+        .filter(|e| e.path().starts_with("/tool_choice"))
+        .map(|e| (e.site(), e.path().to_string(), e.kind()))
+        .collect();
+    let events = routectl_testkit::capture_events(|| {
+        provider.normalize_request(req).expect("body assembles");
+    });
+    Sent {
+        body: serde_json::from_slice(&received[0].body).expect("JSON body"),
+        choice_edits,
+        shape_drops,
+        logs: format!("{events:?}"),
+    }
+}
+
+/// The tools a request declares beside its function, and the choice of one.
+type Row = (&'static str, Vec<Value>, Value);
+
+/// Choices that select a tool other than a function the client runs.
+fn choices_of_other_tools() -> Vec<Row> {
+    let mcp = || {
+        vec![json!({"type": "mcp", "server_label": LABEL,
+                         "server_url": "https://mcp.example.com"})]
+    };
+    let mut rows = vec![
+        (
+            "mcp with a name",
+            mcp(),
+            json!({"type": "mcp", "server_label": LABEL, "name": "find"}),
+        ),
+        (
+            "mcp named like the function",
+            mcp(),
+            json!({"type": "mcp", "server_label": LABEL, "name": "look"}),
+        ),
+        (
+            "mcp without a name",
+            mcp(),
+            json!({"type": "mcp", "server_label": LABEL}),
+        ),
+        (
+            "unknown type with a name",
+            vec![json!({"type": "future_tool", "name": "x"})],
+            json!({"type": "future_tool", "name": "x", "mode": {"deep": [1]}}),
+        ),
+        (
+            "undeclared tool",
+            vec![],
+            json!({"type": "future_tool", "name": "x"}),
+        ),
+    ];
+    for kind in [
+        "web_search",
+        "web_search_2025_08_26",
+        "web_search_preview",
+        "web_search_preview_2025_03_11",
+        "file_search",
+        "future_tool",
+    ] {
+        rows.push((kind, vec![json!({"type": kind})], json!({"type": kind})));
+    }
+    rows
+}
+
+fn allowed_tools_lists() -> Vec<Row> {
+    let entries = json!([
+        {"type": "function", "name": "look"},
+        {"type": "mcp", "server_label": LABEL},
+        {"type": "web_search"}
+    ]);
+    let list = |name, choice| (name, vec![json!({"type": "web_search"})], choice);
+    vec![
+        list(
+            "required list",
+            json!({"type": "allowed_tools", "mode": "required", "tools": entries}),
+        ),
+        list(
+            "auto list",
+            json!({"type": "allowed_tools", "mode": "auto", "tools": entries}),
+        ),
+        list(
+            "list without a mode",
+            json!({"type": "allowed_tools", "tools": entries}),
+        ),
+        list(
+            "list with an unknown mode",
+            json!({"type": "allowed_tools", "mode": "later", "tools": entries}),
+        ),
+        list(
+            "list without tools",
+            json!({"type": "allowed_tools", "mode": "required"}),
+        ),
+        list(
+            "empty list",
+            json!({"type": "allowed_tools", "mode": "required", "tools": []}),
+        ),
+        list(
+            "list in the Chat form",
+            json!({"type": "allowed_tools",
+                   "allowed_tools": {"mode": "required", "tools": entries}}),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_responses_clients_own_choice_is_sent_as_written_on_a_lane_of_its_format() {
+    for (name, tools, choice) in choices_of_other_tools()
+        .into_iter()
+        .chain(allowed_tools_lists())
+    {
+        for auth_kind in FULL_FORMAT_LANES {
+            for stream in [false, true] {
+                let row = format!("{name}, {auth_kind:?}, stream={stream}");
+                let req = request(RequestProvenance::ResponsesIngress, &tools, choice.clone());
+
+                let sent = send(auth_kind, stream, &req).await;
+
+                assert_eq!(sent.body["tool_choice"], choice, "{row}");
+                let sent_tools = sent.body["tools"].as_array().expect("tools");
+                assert_eq!(sent_tools[1..], tools[..], "{row}");
+                assert_eq!(sent.choice_edits, [], "{row}");
+                assert_eq!(sent.shape_drops, 0, "{row}");
+                assert!(!sent.logs.contains(LABEL), "{row}: {}", sent.logs);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn mantle_leaves_out_and_counts_a_choice_of_a_tool_it_is_not_sent() {
+    for (name, tools, choice) in choices_of_other_tools() {
+        for stream in [false, true] {
+            let row = format!("{name}, stream={stream}");
+            let req = request(RequestProvenance::ResponsesIngress, &tools, choice.clone());
+
+            let sent = send(AuthKind::BedrockMantle, stream, &req).await;
+
+            assert_eq!(sent.body.get("tool_choice"), None, "{row}");
+            let sent_tools = sent.body["tools"].as_array().expect("tools");
+            assert_eq!(sent_tools.len(), 1, "{row}: the function alone");
+            assert_eq!(
+                sent.choice_edits,
+                [(
+                    EditSite::AuthSurfaceGate,
+                    "/tool_choice".to_string(),
+                    EditKind::Remove
+                )],
+                "{row}"
+            );
+            assert_eq!(sent.shape_drops, 1, "{row}");
+            assert!(sent.logs.contains("tool_choice"), "{row}: {}", sent.logs);
+            assert!(!sent.logs.contains(LABEL), "{row}: {}", sent.logs);
+        }
+    }
+}
+
+#[tokio::test]
+async fn modes_and_functions_of_a_responses_client_keep_their_translation() {
+    let named = json!({"type": "function", "name": "look"});
+    for auth_kind in [
+        AuthKind::ApiKey,
+        AuthKind::ChatgptOauth,
+        AuthKind::BedrockMantle,
+    ] {
+        for (choice, want) in [
+            (json!({"type": "auto"}), json!("auto")),
+            (json!({"type": "any"}), json!("required")),
+            (json!({"type": "required"}), json!("required")),
+            (json!({"type": "none"}), json!("none")),
+            (json!({"type": "tool", "name": "look"}), named.clone()),
+            (
+                json!({"type": "function", "function": {"name": "look"}}),
+                named.clone(),
+            ),
+        ] {
+            let req = request(RequestProvenance::ResponsesIngress, &[], choice.clone());
+
+            let sent = send(auth_kind, false, &req).await;
+
+            assert_eq!(sent.body["tool_choice"], want, "{auth_kind:?} {choice}");
+            assert_eq!(sent.choice_edits, [], "{auth_kind:?} {choice}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_custom_choice_without_a_name_is_left_out_and_declared() {
+    for auth_kind in FULL_FORMAT_LANES {
+        let req = request(
+            RequestProvenance::ResponsesIngress,
+            &[],
+            json!({"type": "custom"}),
+        );
+
+        let sent = send(auth_kind, false, &req).await;
+
+        assert_eq!(sent.body.get("tool_choice"), None, "{auth_kind:?}");
+        assert_eq!(sent.shape_drops, 1, "{auth_kind:?}");
+        assert_eq!(
+            sent.choice_edits,
+            [(
+                EditSite::DialectFieldStrip,
+                "/tool_choice".to_string(),
+                EditKind::Remove
+            )],
+            "{auth_kind:?}"
+        );
+    }
+}
+
+/// The same values from a client of another format are not in the lane's own.
+#[tokio::test]
+async fn another_formats_client_keeps_the_translation_of_its_choice() {
+    let named = json!({"type": "mcp", "server_label": LABEL, "name": "look"});
+    let nameless = json!({"type": "future_tool"});
+    for provenance in [
+        RequestProvenance::OpenaiIngress,
+        RequestProvenance::AnthropicIngress,
+    ] {
+        for auth_kind in [
+            AuthKind::ApiKey,
+            AuthKind::ChatgptOauth,
+            AuthKind::BedrockMantle,
+        ] {
+            let row = format!("{provenance:?} {auth_kind:?}");
+
+            let of_named = send(auth_kind, false, &request(provenance, &[], named.clone())).await;
+            let of_nameless = send(
+                auth_kind,
+                false,
+                &request(provenance, &[], nameless.clone()),
+            )
+            .await;
+
+            let function = json!({"type": "function", "name": "look"});
+            assert_eq!(of_named.body["tool_choice"], function, "{row}");
+            assert_eq!(of_nameless.body.get("tool_choice"), None, "{row}");
+            assert_eq!(of_nameless.shape_drops, 1, "{row}");
+        }
+    }
+}
+
+/// `req` as it reaches the egress after routectl took the tools typed
+/// `removed` off it: the client's own body still declares them.
+fn without_tools_typed(mut req: ChatRequest, client_tools: &[Value], removed: &str) -> ChatRequest {
+    let client = json!({"tools": client_tools, "tool_choice": req.tool_choice});
+    req.routectl_internal.ingress_wire = Some(IngressWire {
+        dialect: IngressDialect::Responses,
+        client_version: None,
+        bytes: serde_json::to_vec(&client).expect("client body").into(),
+    });
+    let tools = req.tools.as_mut().expect("tools");
+    tools.retain(|td| !matches!(td, ToolDef::Other(v) if v["type"] == removed));
+    req
+}
+
+#[tokio::test]
+async fn a_choice_is_left_out_with_a_tool_taken_off_before_the_body_is_built() {
+    let tool = json!({"type": "future_tool"});
+    let other = json!({"type": "other_tool"});
+    let left_out = |choice: &Value, removed: &str| {
+        let tools = [tool.clone(), other.clone()];
+        let req = request(RequestProvenance::ResponsesIngress, &tools, choice.clone());
+        without_tools_typed(req, &tools, removed)
+    };
+    for auth_kind in FULL_FORMAT_LANES {
+        for stream in [false, true] {
+            for (name, choice, removed, is_sent) in [
+                ("its tool was removed", &tool, "future_tool", false),
+                ("another tool was removed", &tool, "other_tool", true),
+                (
+                    "its tool was never declared",
+                    &json!({"type": "undeclared_tool"}),
+                    "other_tool",
+                    true,
+                ),
+            ] {
+                let row = format!("{name}, {auth_kind:?}, stream={stream}");
+
+                let sent = send(auth_kind, stream, &left_out(choice, removed)).await;
+
+                let want = is_sent.then_some(choice);
+                assert_eq!(sent.body.get("tool_choice"), want, "{row}");
+                assert_eq!(sent.shape_drops, u64::from(!is_sent), "{row}");
+                assert_eq!(sent.choice_edits.len(), usize::from(!is_sent), "{row}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_choice_is_sent_while_a_container_still_declares_its_tool() {
+    let tool = json!({"type": "future_tool"});
+    let container = json!({"type": "namespace", "name": "ns", "tools": [tool]});
+    let tools = [tool.clone(), container.clone()];
+    let req = request(
+        RequestProvenance::ResponsesIngress,
+        &tools[..1],
+        tool.clone(),
+    );
+    let mut req = without_tools_typed(req, &tools, "future_tool");
+    req.routectl_internal.responses_namespaces.containers =
+        vec![routectl_core::schema::ResponsesNamespaceContainer {
+            index: 1,
+            raw: container,
+        }];
+
+    let sent = send(AuthKind::ApiKey, false, &req).await;
+
+    assert_eq!(sent.body["tool_choice"], tool);
+}

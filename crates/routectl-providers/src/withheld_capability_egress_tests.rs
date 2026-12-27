@@ -480,6 +480,7 @@ fn a_body_that_forces_no_call_reports_the_forced_choice_withheld() {
     };
     let left_out = |choice: Value| (choice, Value::Null, false);
     let as_written = |choice: Value| (choice.clone(), choice, false);
+    let sent_forcing = |choice: Value| (choice.clone(), choice, true);
     let any = || json!({"type": "any"});
     let named = || json!({"type": "function", "function": {"name": "lookup"}});
     let tool = || json!({"type": "tool", "name": "lookup"});
@@ -573,11 +574,20 @@ fn a_body_that_forces_no_call_reports_the_forced_choice_withheld() {
             "openai-responses, own client",
             &native_responses,
             "/tool_choice",
-            vec![(
-                json!({"type": "custom", "name": "lookup"}),
-                json!({"type": "custom", "name": "lookup"}),
-                true,
-            )],
+            vec![
+                sent_forcing(json!({"type": "custom", "name": "lookup"})),
+                sent_forcing(json!({"type": "mcp", "server_label": "s", "name": "find"})),
+                sent_forcing(json!({"type": "mcp", "server_label": "s"})),
+                sent_forcing(json!({"type": "web_search"})),
+                sent_forcing(json!({"type": "web_search_2025_08_26"})),
+                sent_forcing(json!({"type": "web_search_preview"})),
+                sent_forcing(json!({"type": "web_search_preview_2025_03_11"})),
+                sent_forcing(allowed("required")),
+                as_written(allowed("auto")),
+                as_written(chat_allowed("required")),
+                as_written(json!({"type": "web_search_20250305"})),
+                as_written(unknown()),
+            ],
         ),
         (
             "gemini",

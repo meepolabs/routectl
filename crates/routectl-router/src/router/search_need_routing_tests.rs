@@ -43,10 +43,10 @@ async fn start(lanes: &[(Lane, Restriction)], stream: bool) -> Chain {
 }
 
 /// Whether the body `sent` carries the search in any form. A choice of a
-/// function is none, whatever the function is called.
+/// function or of a remote server's tool is none, whatever the tool is called.
 fn carries_search(sent: &wiremock::Request) -> bool {
     let mut body: Value = serde_json::from_slice(&sent.body).expect("JSON body");
-    if body["tool_choice"]["type"] == "function" {
+    if ["function", "mcp"].contains(&body["tool_choice"]["type"].as_str().unwrap_or_default()) {
         body["tool_choice"].take();
     }
     body.to_string().contains("web_search")
@@ -348,6 +348,50 @@ async fn a_strip_that_leaves_only_search_to_call_does_not_leave_it_out_too() {
         assert!(served.is_ok(), "{name}: {served:?}");
         assert_eq!(searches_sent(&chain, 0).await, sent, "{name}");
         assert_eq!(searches_sent(&chain, 1).await, [true], "{name}");
+    }
+}
+
+/// A Responses client's choice of the tool a learned refusal removes goes with
+/// it; its choice of another tool stays as written.
+#[tokio::test]
+async fn a_responses_clients_choice_is_left_out_with_the_tool_a_learned_refusal_removes() {
+    let advisor = json!({"type": "advisor"});
+    let other = json!({"type": "future_tool"});
+    for stream in [false, true] {
+        for (restriction, choice, is_sent) in [
+            (Restriction::Learned, &advisor, false),
+            (Restriction::Learned, &other, true),
+            (OPEN, &advisor, true),
+        ] {
+            // Arrange
+            let row = format!("{restriction:?} {choice} stream={stream}");
+            let lanes = [(Lane::Responses, restriction)];
+            let answers = vec![success(Lane::Responses, stream)];
+            let chain = Chain::restricting("advisor", &lanes, answers).await;
+            let tools = [advisor.clone(), other.clone()];
+            let mut req = request(
+                RequestProvenance::ResponsesIngress,
+                std::iter::once(function_tool("shell"))
+                    .chain(tools.iter().cloned().map(ToolDef::Other))
+                    .collect(),
+            );
+            let client = json!({"tools": tools, "tool_choice": choice});
+            req.routectl_internal.ingress_wire = Some(routectl_core::wire_check::IngressWire {
+                dialect: routectl_core::wire_check::IngressDialect::Responses,
+                client_version: None,
+                bytes: serde_json::to_vec(&client).expect("client body").into(),
+            });
+
+            // Act
+            let (served, _) = send(&chain, choosing(req, choice.clone()), stream).await;
+
+            // Assert
+            assert!(served.is_ok(), "{row}: {served:?}");
+            let received = chain.servers[0].received_requests().await;
+            let sent: Value =
+                serde_json::from_slice(&received.expect("recording")[0].body).expect("JSON body");
+            assert_eq!(sent.get("tool_choice"), is_sent.then_some(choice), "{row}");
+        }
     }
 }
 

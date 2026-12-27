@@ -593,6 +593,11 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "withhold_chat_freeform_tools",
         1,
     ),
+    (
+        "openai_responses/tools.rs",
+        "withhold_choice_of_unsent_tool",
+        1,
+    ),
 ];
 
 /// Loss-declaring markers whose symbol declares that loss NOWHERE the

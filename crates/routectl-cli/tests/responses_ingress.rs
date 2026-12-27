@@ -792,14 +792,16 @@ async fn post_to_responses_upstream(upstream: &MockServer, base: &str, body: &Va
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 200);
+    let status = resp.status();
+    let reply = resp.text().await.unwrap();
+    assert_eq!(status, 200, "{reply}");
     let received = upstream.received_requests().await.expect("requests");
     assert_eq!(received.len(), 1);
     serde_json::from_slice(&received[0].body).unwrap()
 }
 
-/// A single terminal Responses SSE event; the egress drains `complete` as
-/// a stream.
+/// A Responses SSE reply of one message and the terminal event; the egress
+/// drains `complete` as a stream.
 fn responses_completed_sse() -> String {
     let completed = json!({
         "id": "resp_01",
@@ -814,7 +816,15 @@ fn responses_completed_sse() -> String {
         }],
         "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
     });
-    format!("data: {{\"type\":\"response.completed\",\"response\":{completed}}}\n\n")
+    let added = json!({"type": "response.output_item.added", "output_index": 0,
+                       "item": {"type": "message", "id": "msg_1", "role": "assistant",
+                                "status": "in_progress", "content": []}});
+    let delta = json!({"type": "response.output_text.delta", "item_id": "msg_1",
+                       "output_index": 0, "content_index": 0, "delta": "ok"});
+    format!(
+        "data: {added}\n\ndata: {delta}\n\n\
+         data: {{\"type\":\"response.completed\",\"response\":{completed}}}\n\n"
+    )
 }
 
 fn single_alias_config(
@@ -1085,6 +1095,60 @@ fn same_dialect_sends_top_level_namespaces_back_in_their_original_order() {
             );
         },
     );
+}
+
+/// Choices only the Responses format has, each beside the tool it selects.
+fn own_format_choices() -> Vec<(Value, Value)> {
+    let mcp = json!({"type": "mcp", "server_label": "docs",
+                     "server_url": "https://mcp.example.com"});
+    let search = json!({"type": "web_search"});
+    let list = json!({"type": "allowed_tools", "mode": "required", "tools": [
+        {"type": "function", "name": "look"},
+        {"type": "mcp", "server_label": "docs", "name": "find"},
+        {"type": "web_search"}
+    ]});
+    vec![
+        (
+            mcp.clone(),
+            json!({"type": "mcp", "server_label": "docs", "name": "find"}),
+        ),
+        (mcp, json!({"type": "mcp", "server_label": "docs"})),
+        (search.clone(), search.clone()),
+        (search, list),
+        (
+            json!({"type": "future_tool"}),
+            json!({"type": "future_tool"}),
+        ),
+    ]
+}
+
+fn body_choosing(tool: &Value, choice: &Value) -> Value {
+    json!({
+        "model": "tool-chain",
+        "input": [user_input_item()],
+        "store": false,
+        "tools": [ns_function("look"), tool],
+        "tool_choice": choice
+    })
+}
+
+#[tokio::test]
+async fn a_choice_only_the_responses_format_has_reaches_a_responses_upstream_as_written() {
+    for (tool, choice) in own_format_choices() {
+        for stream in [false, true] {
+            // Arrange
+            let (upstream, base) = spawn_responses_upstream().await;
+            let mut body = body_choosing(&tool, &choice);
+            body["stream"] = json!(stream);
+
+            // Act
+            let sent = post_to_responses_upstream(&upstream, &base, &body).await;
+
+            // Assert
+            assert_eq!(sent["tool_choice"], choice, "stream={stream}");
+            assert_eq!(sent["tools"], body["tools"], "stream={stream}: {choice}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1439,6 +1503,35 @@ mod item_normalization {
 
                 // Assert
                 assert_eq!(found, want, "{name} on {lane:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_choice_only_the_responses_format_has_leaves_no_undeclared_difference() {
+        for (tool, choice) in super::own_format_choices() {
+            // Mantle is not sent a list.
+            let is_list = choice["type"] == "allowed_tools";
+            for lane in LANES {
+                if is_list && lane == AuthKind::BedrockMantle {
+                    continue;
+                }
+                // Arrange
+                let mut client = super::body_choosing(&tool, &choice);
+                client["stream"] = json!(false);
+
+                // Act
+                let found = findings(&client, lane, |_| {});
+                let tampered = findings(&client, lane, |sent| {
+                    sent["tool_choice"] = json!("auto");
+                });
+
+                // Assert
+                assert_eq!(found, Vec::<String>::new(), "{choice} on {lane:?}");
+                assert!(
+                    lane == AuthKind::BedrockMantle || !tampered.is_empty(),
+                    "{choice} on {lane:?}: a changed choice is reported"
+                );
             }
         }
     }
