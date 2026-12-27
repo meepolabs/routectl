@@ -207,8 +207,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
   - A `tool_choice` naming a left-out tool, in any spelling, is not sent either. `anthropic-api` and
     `bedrock-invoke` send `auto` instead, `gemini` lets the model choose, and the others send none. When no tool is
     left, no choice is sent. `anthropic-api` and `bedrock-invoke` send `auto` for every choice typed `custom`, also
-    one that names a function. An `allowed_tools` choice that names such a tool is unchanged. `openai-compat` still
-    sends no choice in the freeform form.
+    one that names a function. `openai-compat` still sends no choice in the freeform form.
   - A Responses client's past `custom_tool_call` and its `custom_tool_call_output` are left out together, as before,
     and now counted.
   - A `tool_choice` that demands some tool call (`required`, `any`) is not sent when no tool is left to call, now on
@@ -487,6 +486,20 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **A Responses client's own `tool_choice` reaches an `openai-responses` target as written.** A choice of an MCP tool
+  was sent as a function the request does not declare, or dropped, and a choice of a hosted tool such as
+  `{"type": "web_search"}` was dropped, so a call the client demanded became optional. A choice whose tool is left out
+  is left out with it and counted; Bedrock Mantle, which is sent function tools alone, gets none of these.
+- **A `tool_choice` that limits a turn to some tools (`allowed_tools`) is sent in each provider's own terms.** Claude
+  and Bedrock Invoke targets were sent OpenAI's object as it was, and every other target dropped the list, a `required`
+  one included. An `openai-responses` target now gets the list and `gemini` the names of a `required` one. Every other
+  target gets the one allowed tool, forced, or a demand to call some tool; an `auto` list is left out there. The lost
+  limit is counted. `openai-chat` targets do not get the list, because only OpenAI documents it there. **Two kinds of
+  request that were answered can now fail:** a `required` list on a host that refuses a forced call, as DeepSeek
+  documents for its thinking mode, and a list on an `openai-responses` host that does not take one. No provider has
+  been asked about either. See "Limiting a turn to some tools" in `docs/PROVIDER-QUIRKS.md`.
+- **A Messages client that forbids tool calls is obeyed on Gemini.** `{"type": "none"}` was sent as mode `AUTO`, so the
+  model could still call a tool. It is now sent as `NONE`.
 - **Prompt redaction covers the pages of a web search and a web fetch.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, body
   traces redact the address of every page that a search found or a fetch opened, whichever provider ran it, whole and
   streamed. The same applies to the citations in stream events. Block types and positions stay visible, and so do ids;
@@ -500,9 +513,7 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **A request that requires a web search no longer goes to a provider that is not sent the search tool.** A provider
   that cannot be sent the search tool used to answer such a request from memory. It is now left out, and the next
   provider in the chain that can be sent the search gets the request. When there is none, the client gets HTTP 400
-  naming `web_search` before any provider is called. Token counts are not affected. One case remains: when a Responses
-  client forces the search with a `tool_choice` that names it or an allowed-tools list, an `openai-responses` target
-  gets the search tool but not the choice, so the model may still answer without searching.
+  naming `web_search` before any provider is called. Token counts are not affected.
 - **Gemini is no longer sent Claude's web search as a function.** Claude's `web_search_<date>` tool carries a name, so
   a Gemini model was offered a function called `web_search` that nothing could answer. It is left out and
   counted as `gemini/hosted_web_search_unrepresentable`. A client's own function of that name still goes out.

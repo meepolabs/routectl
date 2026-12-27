@@ -898,13 +898,32 @@ mapping, and the `usageMetadata` cached-content + thoughts token
 accounting all behave identically -- the cloud-code mode only changes
 the outer transport.
 
+## Limiting a turn to some tools
+
+OpenAI's formats let a client limit a turn to some of the tools it declares: a `tool_choice` of type `allowed_tools`, with a mode (`auto` or `required`) and a list. routectl never shortens the `tools` array to imitate such a list, so the prompt cache is not affected by it. What a target gets:
+
+| Target format | A `required` list | An `auto` list |
+|---|---|---|
+| `openai-responses` | the list | the list |
+| `gemini`, `gemini-cloud-code` | mode `ANY` with the names of the allowed tools | mode `AUTO`; the limit is lost |
+| `openai-chat`, `anthropic-messages`, `bedrock-invoke`, `bedrock-converse`, and `openai-responses` on Bedrock Mantle | the one allowed tool, forced, when only one is sent; otherwise a demand to call some tool, and the limit is lost | no choice; the limit is lost |
+
+- **A lost limit is counted** as `tool_choice_shape_unrepresentable`. The model can then call a tool the client had not listed.
+- **An `openai-chat` target never gets the list.** Of the Chat APIs looked at, only OpenAI's own documents it, and a host that refuses it would fail every such request. This holds for OpenAI's own Chat API too: use an `openai-responses` target when the limit matters.
+- **An `openai-responses` target gets a Responses client's list as written,** and a Chat client's in the Responses form. No provider has been asked whether it takes one, the ChatGPT login included. On a host that refuses it such a request fails, or moves to the next target of its chain, on every turn; routectl does not send it again without the list.
+- **A tool the target is not sent** does not count as allowed. When no allowed tool is sent, tool calls are forbidden (`none`) and the tools stay. Converse has no way to say that: there the choice is left out, and the model may call another tool.
+- **A `required` list behaves like a plain `required`,** or like a choice of its one tool: it counts as `forced_tool_choice`, and on a Claude model thinking is left out. A host that refuses a forced call refuses it here too. DeepSeek documents that for its thinking mode, and Anthropic for some models.
+- **A list with no mode, an unknown one or no entries** goes to an `openai-responses` target as a Responses client wrote it, and is left out and counted everywhere else.
+
+A Responses client's other choices of its own format, such as `{"type": "mcp", "server_label": "docs"}` or `{"type": "web_search"}`, go to an `openai-responses` target as written, except on Bedrock Mantle, which is sent function tools alone. A forced `{"type": "web_search"}` was accepted with the ChatGPT login; the others have not been tried with a provider. A choice whose tool routectl left out is left out with it and counted.
+
 ## One tool call at a time
 
 A client that can handle only one tool call per reply says so in its own format: `"disable_parallel_tool_use": true` inside `tool_choice` (Messages), or `"parallel_tool_calls": false` (Chat Completions, Responses). routectl reads either form from any client:
 
 | Provider | What it receives |
 |---|---|
-| `anthropic-messages` (Bedrock Mantle included), Bedrock Invoke | `tool_choice.disable_parallel_tool_use: true` on the `tool_choice` that is sent; with tools and no choice, routectl adds `auto` to carry it. When routectl leaves out every tool of the request, it sends neither |
+| `anthropic-messages` (Bedrock Mantle included), Bedrock Invoke | `tool_choice.disable_parallel_tool_use: true` on the `tool_choice` that is sent; with tools and no choice, routectl adds `auto` to carry it. Not beside `none`, which allows no call. When routectl leaves out every tool of the request, it sends neither |
 | `openai-responses` on every sign-in type | the client's choice in `parallel_tool_calls`, `true` as well as `false`; `true` when the client made none |
 | `openai-chat` (Bedrock Mantle included) | `parallel_tool_calls: false`, only when the request offers tools and `tool_choice` is not `none`. A Chat client's own field is forwarded as sent |
 | Bedrock Converse, Gemini (under development, not ready to use) | nothing: routectl does not carry the setting there. The request still goes out, and the reply may hold several calls. Counted once per request as `one_tool_call_not_carried` |

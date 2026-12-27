@@ -2241,12 +2241,6 @@ When no target can be sent a search the request requires, the client gets
 400 `invalid_request_error` naming `web_search` before any provider is
 called. A request that only offers search is then served without one.
 
-Being sent the search is not always being made to search. On an
-`openai-responses` target, a Responses client's `tool_choice` of
-`{"type": "web_search"}`, or an allowed-tools list, is left out of the request
-and counted. The tool is still sent, but the model may answer without
-searching.
-
 A search from the last row never moves a request by itself. After two kinds of
 refusal routectl asks the same target again at once without the search, before
 anything reaches the client:
@@ -2334,8 +2328,10 @@ filters were tested against synthetic replies only.
   match and are left out and counted.
 - **A forced search.** A `tool_choice` that names the search forces Claude's.
   An allowed-tools list that requires a call and allows only the search does
-  too; any other list is sent as before. Claude does not think in a request
-  that forces a tool, so thinking is left out of one.
+  too. For any other list see
+  [Limiting a turn to some tools](PROVIDER-QUIRKS.md#limiting-a-turn-to-some-tools).
+  Claude does not think in a request that forces a tool, so thinking is left
+  out of one.
 - **A function called `web_search`.** Claude tells tools apart by name, so
   beside a function of that name the hosted search is not sent. A request
   that requires the search then goes to the next target.
@@ -5027,12 +5023,13 @@ force_supported = [
 
 Besides the tool-type and well-known keys, the request side derives
 `forced_tool_choice` whenever `tool_choice` forces a tool call (Anthropic
-`any` / a named `tool`, OpenAI `required` / a named `function`, Converse
-`any` / a named `tool`; never `auto` or `none`, nor a choice typed
-`custom`). Listing it under `unsupported` routes forced requests away from
-that target before dispatch while leaving every other request on it. The
-key routes away and is never stripped: routectl does not remove a forced
-`tool_choice` to make a target accept the request. One exception is a
+`any` / a named `tool`, OpenAI `required` / a named `function` / an
+allowed-tools list in `required` mode, Converse `any` / a named `tool`; never
+`auto` or `none`, nor a choice typed `custom`, `mcp` or like a hosted tool).
+Listing it under `unsupported` routes forced requests away from that target
+before dispatch while leaving every other request on it. The key routes away
+and is never stripped: routectl does not remove a forced `tool_choice` to
+make a target accept the request. One exception is a
 target that leaves out a freeform tool its format has no form for. It
 still serves the request, without the choice, when the choice names that
 tool, or demands some call (`required`, `{"type": "any"}`) and no tool is
