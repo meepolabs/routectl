@@ -2,13 +2,13 @@
 //! list: what each client sends, what an upstream answers, and the panel read
 //! back.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
 use routectl_auth::{MemoryStore, SecretStore};
+use routectl_core::wire_check::outline_planting::MARKERS;
 use routectl_router::wire_check_state::WireCheckParams;
 use routectl_router::{AliasValue, Config, ModelEntry, ProviderEntry, Router};
 use serde_json::{Value, json};
@@ -106,6 +106,10 @@ impl Client {
 pub(super) enum Wire {
     Chat,
     Messages,
+    Responses,
+    /// Messages events in the frames of a Bedrock stream. Only the first
+    /// target of a rig can speak it, and only with [`Answer::Shared`].
+    Invoke,
 }
 
 impl Wire {
@@ -114,6 +118,12 @@ impl Wire {
         let mut provider = match self {
             Self::Chat => ProviderEntry::openai_compat(base, file_ref("k")),
             Self::Messages => ProviderEntry::anthropic_api(file_ref("k")).with_base_url(base),
+            Self::Responses => ProviderEntry::openai_responses(file_ref("k"))
+                .with_openai_responses_auth_kind(
+                    routectl_providers::openai_responses::AuthKind::ApiKey,
+                )
+                .with_openai_responses_base_url(base),
+            Self::Invoke => unreachable!("has a config of its own"),
         };
         provider.runtime.circuit_failures = Some(0);
         provider
@@ -123,6 +133,8 @@ impl Wire {
         match self {
             Self::Chat => "openai-compat",
             Self::Messages => "anthropic-api",
+            Self::Responses => "openai-responses",
+            Self::Invoke => "bedrock-invoke",
         }
     }
 
@@ -133,7 +145,8 @@ impl Wire {
                 "model": "u", "choices": [{"index": 0, "finish_reason": "stop",
                     "message": {"role": "assistant", "content": "ok"}}],
                 "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}),
-            Self::Messages => json!({
+            Self::Responses => return events(&[self.opening(), self.ending()].concat()),
+            Self::Messages | Self::Invoke => json!({
                 "id": "msg_1", "type": "message", "role": "assistant", "model": "u",
                 "content": [{"type": "text", "text": "ok"}],
                 "stop_reason": "end_turn", "stop_sequence": null,
@@ -149,7 +162,18 @@ impl Wire {
                 &json!({"role": "assistant", "content": "ok"}),
                 None,
             )],
-            Self::Messages => vec![
+            Self::Responses => vec![
+                json!({"type": "response.created", "response": responses_reply("in_progress", &json!([]))}),
+                json!({"type": "response.output_item.added", "output_index": 0,
+                    "item": {"type": "message", "id": "m1", "role": "assistant",
+                        "status": "in_progress", "content": []}}),
+                json!({"type": "response.content_part.added", "output_index": 0, "item_id": "m1",
+                    "content_index": 0,
+                    "part": {"type": "output_text", "text": "", "annotations": []}}),
+                json!({"type": "response.output_text.delta", "output_index": 0, "item_id": "m1",
+                    "content_index": 0, "delta": "ok"}),
+            ],
+            Self::Messages | Self::Invoke => vec![
                 json!({"type": "message_start", "message": {"id": "msg_1", "type": "message",
                     "role": "assistant", "model": "u", "content": [], "stop_reason": null,
                     "stop_sequence": null, "usage": {"input_tokens": 3, "output_tokens": 0}}}),
@@ -164,7 +188,17 @@ impl Wire {
     pub(super) fn ending(self) -> Vec<Value> {
         match self {
             Self::Chat => vec![chat_chunk(&json!({}), Some("stop"))],
-            Self::Messages => vec![
+            Self::Responses => {
+                let item = json!({"type": "message", "id": "m1", "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "ok", "annotations": []}]});
+                vec![
+                    json!({"type": "response.output_item.done", "output_index": 0, "item": item}),
+                    json!({"type": "response.completed",
+                        "response": responses_reply("completed", &json!([item]))}),
+                ]
+            }
+            Self::Messages | Self::Invoke => vec![
                 json!({"type": "content_block_stop", "index": 0}),
                 json!({"type": "message_delta", "delta": {"stop_reason": "end_turn",
                     "stop_sequence": null}, "usage": {"output_tokens": 1}}),
@@ -177,6 +211,12 @@ impl Wire {
 pub(super) fn chat_chunk(delta: &Value, finish: Option<&str>) -> Value {
     json!({"id": "c1", "object": "chat.completion.chunk", "created": 1_700_000_000_i64,
            "model": "u", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+}
+
+pub(super) fn responses_reply(status: &str, output: &Value) -> Value {
+    json!({"id": "resp_1", "object": "response", "created_at": 1_700_000_000_i64,
+        "status": status, "model": "u", "output": output,
+        "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}})
 }
 
 /// What an upstream does with one request.
@@ -198,7 +238,7 @@ pub(super) enum Answer {
     /// A tool call with an index no client format can hold.
     Unrenderable,
     /// Exactly these bytes, which a test replaces between two requests.
-    Shared(Arc<Mutex<String>>),
+    Shared(Arc<Mutex<Vec<u8>>>),
     /// This status after longer than a stream waits to open.
     Late(u16),
     /// Some of the reply, and then nothing until the client leaves.
@@ -235,7 +275,7 @@ pub(super) fn chunked(text: &str) -> String {
 }
 
 impl Answer {
-    fn wire(&self, wire: Wire, streamed: bool) -> String {
+    fn wire(&self, wire: Wire, streamed: bool) -> Vec<u8> {
         const SSE: &str = "text/event-stream";
         const JSON: &str = "application/json";
         let whole = |body: &str, declared| head(200, JSON, Some(declared)) + body;
@@ -243,9 +283,9 @@ impl Answer {
             head(200, SSE, None) + &chunked(body) + if closed { "0\r\n\r\n" } else { "" }
         };
         let opening = events(&wire.opening());
-        match self {
+        let text = match self {
+            Self::Shared(wire) => return wire.lock().clone(),
             Self::ResetFirst => String::new(),
-            Self::Shared(wire) => wire.lock().clone(),
             Self::Late(status) => head(*status, JSON, Some(2)) + "{}",
             Self::Status(status, body) => head(*status, JSON, Some(body.len())) + body,
             Self::Healthy if streamed => stream(&(opening + &events(&wire.ending())), true),
@@ -261,7 +301,8 @@ impl Answer {
                     "type": "function", "function": {"name": "f", "arguments": "{}"}}]});
                 stream(&(opening + &events(&[chat_chunk(&call, None)])), true)
             }
-        }
+        };
+        text.into_bytes()
     }
 }
 
@@ -291,9 +332,7 @@ impl Upstream {
                     if matches!(answer, Answer::Late(_)) {
                         tokio::time::sleep(Duration::from_secs(3)).await;
                     }
-                    let _ = socket
-                        .write_all(answer.wire(wire, streamed).as_bytes())
-                        .await;
+                    let _ = socket.write_all(&answer.wire(wire, streamed)).await;
                     if matches!(answer, Answer::Hangs) {
                         let _ = socket.read(&mut [0; 1]).await;
                     }
@@ -373,6 +412,14 @@ impl Rig {
         let mut upstreams = Vec::new();
         for (n, target) in targets.iter().enumerate() {
             let upstream = Upstream::start(target.wire, target.answer.clone()).await;
+            if target.wire == Wire::Invoke {
+                config = super::wire_loss_daemon_tests::bedrock_config();
+                for provider in config.providers.values_mut() {
+                    provider.runtime.circuit_failures = Some(0);
+                }
+                upstreams.push(upstream);
+                break;
+            }
             config
                 .providers
                 .insert(format!("p{n}"), target.wire.provider(&upstream.base));
@@ -382,14 +429,24 @@ impl Rig {
             );
             upstreams.push(upstream);
         }
-        let chain = (0..targets.len()).map(|n| format!("m{n}")).collect();
-        config.aliases = BTreeMap::from([(ALIAS.to_owned(), AliasValue::Chain(chain))]);
+        let is_invoke = targets.iter().any(|target| target.wire == Wire::Invoke);
+        if !is_invoke {
+            let chain = (0..targets.len()).map(|n| format!("m{n}")).collect();
+            // A client can name a model by any of the markers too.
+            let chain = AliasValue::Chain(chain);
+            let names = MARKERS.into_iter().chain([ALIAS]);
+            config.aliases = names.map(|name| (name.to_owned(), chain.clone())).collect();
+        }
         let (usage, db_path) = usage_dir();
         config.usage.db_path = db_path;
         // Every answered call is compared, not only the first few.
-        let mut router = build(&config)
-            .await
-            .with_wire_check_params(WireCheckParams::sampling_for_tests(u32::MAX, 1));
+        let mut router = if is_invoke {
+            let origin = &upstreams[0].base;
+            super::wire_loss_daemon_tests::bedrock_router(Arc::new(config.clone()), origin).await
+        } else {
+            build(&config).await
+        };
+        router = router.with_wire_check_params(WireCheckParams::sampling_for_tests(u32::MAX, 1));
         if let Some(pointer) = lost {
             router = router.with_wire_tap_drop_for_tests(pointer);
         }
@@ -451,7 +508,10 @@ impl Rig {
 
 pub(super) async fn build(config: &Config) -> Router {
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
-    super::build_router_from_config(Arc::new(config.clone()), secrets)
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    let jar = cookies.path().join("chatgpt.json");
+    let config = Arc::new(config.clone());
+    super::build_router_from_config_with_cookie_path_for_tests(config, secrets, jar, false)
         .await
         .expect("a router")
 }

@@ -968,12 +968,8 @@ async fn warm_render_task<A: IngressAdapter>(
             capture.finalize(outcome_for_dispatch_err(&dispatched.meta));
             let safe_msg = sanitize_stream_error_for_client(&e);
             let class = crate::ingress::StreamErrorClass::from_error(&e);
-            for ev in adapter.render_error_eos(state.as_mut(), &safe_msg, &class) {
-                if tx.send(ev).await.is_err() {
-                    return;
-                }
-            }
-            end_stream_then_report(tx, capture.take_report()).await;
+            let last = adapter.render_error_eos(state.as_mut(), &safe_msg, &class);
+            end_stream_then_report(tx, last, capture.take_report()).await;
         }
     }
 }
@@ -1134,10 +1130,8 @@ async fn drive_stream<A: IngressAdapter>(
                         // observed for the row detail) so the row is
                         // visible to `routectl usage` as a non-ok
                         // outcome instead of being mislabeled as a
-                        // bare client disconnect. The send-failure
-                        // result is intentionally discarded: if the
-                        // client already disconnected, the row is
-                        // already finalized.
+                        // bare client disconnect. If the client already
+                        // disconnected, the row is already finalized.
                         tracing::error!(error = ?e, "ingress chunk render failed");
                         let render_err = routectl_core::Error::Streaming(e.to_string());
                         let safe_msg = sanitize_stream_error_for_client(&render_err);
@@ -1147,10 +1141,8 @@ async fn drive_stream<A: IngressAdapter>(
                         capture.mark_stream_stage(StreamStage::Render);
                         capture.finalize(Outcome::UpstreamError);
                         evidence.end(StreamExit::RenderFailure);
-                        for ev in adapter.render_error_eos(state.as_mut(), &safe_msg, &class) {
-                            let _ = tx.send(ev).await;
-                        }
-                        end_stream_then_report(tx, capture.take_report()).await;
+                        let last = adapter.render_error_eos(state.as_mut(), &safe_msg, &class);
+                        end_stream_then_report(tx, last, capture.take_report()).await;
                         return;
                     }
                 }
@@ -1181,15 +1173,10 @@ async fn drive_stream<A: IngressAdapter>(
                 capture.mark_stream_stage(StreamStage::MidStream);
                 capture.finalize(Outcome::UpstreamError);
                 evidence.end(StreamExit::UpstreamError);
-                for ev in adapter.render_error_eos(state.as_mut(), &safe_msg, &class) {
-                    if tx.send(ev).await.is_err() {
-                        // Client disconnected before we could deliver the
-                        // terminal error event. The row is already
-                        // finalized; Drop is a no-op.
-                        return;
-                    }
-                }
-                end_stream_then_report(tx, capture.take_report()).await;
+                // A client that leaves before the terminal error event
+                // changes nothing: the row is already finalized.
+                let last = adapter.render_error_eos(state.as_mut(), &safe_msg, &class);
+                end_stream_then_report(tx, last, capture.take_report()).await;
                 return;
             }
         }
@@ -1223,23 +1210,57 @@ async fn drive_stream<A: IngressAdapter>(
     }
     capture.finalize(Outcome::Ok);
     evidence.settle(&capture);
-    end_stream_then_report(tx, capture.take_report()).await;
+    end_stream_then_report(tx, Vec::new(), capture.take_report()).await;
 }
 
-/// End a stream whose row is written and whose last event is sent. For a
+/// Longest the report of a listed stream waits for the client to take the end
+/// of it. Until then the report holds the client's body.
+const REPORT_WAIT_LIMIT: Duration = Duration::from_secs(30);
+
+/// Send the `last` events of a stream whose row is written, and end it. For a
 /// request that is listed, wait until the connection has let go of the stream:
 /// it does so in the same step that writes the end, so the report, which
 /// outlines the body on this task, cannot hold that end back.
+///
+/// Past [`REPORT_WAIT_LIMIT`] the report goes first. The stream is not cut by
+/// that: `last` is still sent, and dropping `tx` without the end marker ends
+/// the stream behind the events the client has yet to read.
 async fn end_stream_then_report(
     tx: tokio::sync::mpsc::Sender<SseEvent>,
+    last: Vec<SseEvent>,
     report: Option<Box<ProblemReport>>,
 ) {
-    let Some(report) = report else {
-        return;
-    };
+    let mut report = report;
+    let limit = tokio::time::sleep(REPORT_WAIT_LIMIT);
+    tokio::pin!(limit);
     // An error means the client left, so there is nothing to wait for.
-    if tx.send(SseEvent::end_of_stream()).await.is_ok() {
-        tx.closed().await;
+    let sending = async {
+        for ev in last {
+            tx.send(ev).await?;
+        }
+        Ok::<(), tokio::sync::mpsc::error::SendError<SseEvent>>(())
+    };
+    tokio::pin!(sending);
+    let sent = tokio::select! {
+        biased;
+        sent = &mut sending => sent,
+        () = &mut limit, if report.is_some() => {
+            drop(report.take());
+            sending.await
+        }
+    };
+    if sent.is_err() || report.is_none() {
+        return;
+    }
+    let taken = async {
+        if tx.send(SseEvent::end_of_stream()).await.is_ok() {
+            tx.closed().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = taken => {}
+        () = &mut limit => {}
     }
     drop(report);
 }
@@ -2055,6 +2076,10 @@ mod stream_error_event_e2e_tests;
 #[cfg(test)]
 #[path = "refusal_clients_tests.rs"]
 mod refusal_clients_tests;
+
+#[cfg(test)]
+#[path = "stream_report_wait_tests.rs"]
+mod stream_report_wait_tests;
 
 #[cfg(test)]
 #[path = "refusal_next_turn_tests.rs"]

@@ -7378,9 +7378,9 @@ a config reload keeps it, a restart starts over.
   - `reply_not_rendered`: the reply was good and routectl could not write it in
     the client's format;
   - `unexplained_change/<request or response>/<class>`: the wire check found a
-    difference no edit accounts for. `paths` holds up to eight of its places,
-    with every key a client chooses masked as `*`. The wire check compares a
-    sample of the requests, so this one is a sample too.
+    difference no edit accounts for. `paths` holds up to eight of its places
+    (see below). The wire check compares a sample of the requests, so this one
+    is a sample too.
 - `known_limits`, newest first. `kind` is `<format>/<class>`, the same words as
   the usage row's `extra.translation_kinds.dropped`.
 - `kinds_dropped`: rows given up since the start because 64 were kept already.
@@ -7404,13 +7404,25 @@ last request of the row:
   exactly that id, else `custom model`; null when more than one target was tried
   (`fell_back` is then true) or none was reached;
 - `harness`, and for Claude Code and Codex `harness_version`, from the client's
-  own header: digits and dots, at most 20 characters, else null;
+  own header: two to four groups of digits with dots between them, such as
+  `2.1.341`. Any other form, a pre-release included, is null;
 - `outline`: `text`, a description of a request by its form alone, and `seen_ms`,
   when that request ended. It names no content: only fixed words, counts, size
   ranges and the names of top-level settings;
 - `no_outline`: null when the last request has an outline. `body_too_large` (over
   2 MiB) or `not_outlined` otherwise; `outline` is then that of an earlier
   request, or null.
+
+`paths` names places, never values. A key shows as `*` when it is no plain name
+(letters, digits, `_` and `-`, at most 32 characters, not starting with a digit
+or `-`), and always below `metadata`, tags and labels, a tool call's arguments,
+a tool's output, header maps, prompt variables and other members whose keys a
+client, its user or a tool chooses; in a tool's or an answer's schema only the
+words of JSON Schema show. Everywhere else a plain name shows as it was sent, a
+member routectl does not know included, whether it came from the client or from
+the provider: that name is often what explains the change. Outlines show the
+plain names of top-level settings in the same way. So read the paths and the
+outline before you post them anywhere.
 
 A new kind or field does not bump `schema_version`.
 

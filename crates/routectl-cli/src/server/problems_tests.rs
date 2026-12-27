@@ -8,6 +8,13 @@ use routectl_core::wire_check::outline;
 
 use super::*;
 
+impl ProblemStore {
+    /// Forget every row and count, so that the next request is seen alone.
+    pub fn clear(&self) {
+        *self.state.lock() = State::default();
+    }
+}
+
 fn sighting(base: Instant, secs: u64, kinds: &[ProblemKind]) -> Sighting {
     Sighting {
         ended: Ended {
@@ -273,12 +280,13 @@ fn threads_that_note_at_once_lose_no_count() {
 }
 
 #[test]
-fn a_version_is_digits_and_dots_of_at_most_twenty_characters() {
+fn a_version_is_two_to_four_short_groups_of_digits() {
     let accepted = [
         ("2.1.341", "2.1.341"),
         ("codex_cli_rs/0.52.0", "0.52.0"),
-        ("7", "7"),
-        ("12345678901234567.89", "12345678901234567.89"),
+        ("1.2", "1.2"),
+        ("1.2.3.4", "1.2.3.4"),
+        ("12345678.12345678.12", "12345678.12345678.12"),
     ];
     for (token, version) in accepted {
         assert_eq!(
@@ -293,13 +301,23 @@ fn a_version_is_digits_and_dots_of_at_most_twenty_characters() {
         "",
         "codex_cli_rs/",
         "2.1.341-beta",
+        "0.5.0-alpha.3",
+        "2.1.246+build",
+        "7",
+        "918273645546",
+        "1.2.3.4.5",
+        "123456789.1",
+        "2..1",
+        "2.1.",
+        "15551234567....",
+        "codex_cli_rs/a/2.1",
         "2.1 341",
         ".1",
         "v2",
         "sk_live_1",
         "0.1/acme",
         "1\u{0662}",
-        "123456789012345678.901",
+        "12345678.12345678.123",
     ];
     for token in refused {
         assert_eq!(HarnessVersion::parse(token), None, "{token}");

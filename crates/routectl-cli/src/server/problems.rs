@@ -93,7 +93,10 @@ pub enum ModelNote {
 /// Longest [`HarnessVersion`], in bytes.
 const MAX_VERSION_LEN: usize = 20;
 
-/// A client version: digits and dots, starting with a digit.
+/// Longest group of digits in a [`HarnessVersion`].
+const MAX_VERSION_GROUP_LEN: usize = 8;
+
+/// A client version: two to four groups of digits with a dot between them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HarnessVersion {
     bytes: [u8; MAX_VERSION_LEN],
@@ -104,9 +107,12 @@ impl HarnessVersion {
     /// The version in `token`, a version or a `product/version` pair; none
     /// for any other form.
     pub fn parse(token: &str) -> Option<Self> {
-        let version = token.rsplit_once('/').map_or(token, |(_, version)| version);
-        let is_plain = version.starts_with(|c: char| c.is_ascii_digit())
-            && version.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        let version = token.split_once('/').map_or(token, |(_, version)| version);
+        let is_plain = (2..=4).contains(&version.split('.').count())
+            && version.split('.').all(|group| {
+                (1..=MAX_VERSION_GROUP_LEN).contains(&group.len())
+                    && group.bytes().all(|b| b.is_ascii_digit())
+            });
         let mut bytes = [0; MAX_VERSION_LEN];
         bytes
             .get_mut(..version.len())

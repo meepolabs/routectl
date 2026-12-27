@@ -169,7 +169,7 @@ impl Daemon {
         }
     }
 
-    fn live_router(&self) -> Arc<Router> {
+    pub(super) fn live_router(&self) -> Arc<Router> {
         self.router.load_full()
     }
 

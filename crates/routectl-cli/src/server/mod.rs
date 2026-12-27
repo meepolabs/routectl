@@ -339,6 +339,10 @@ mod problems_daemon_tests;
 mod problems_secrets_tests;
 
 #[cfg(test)]
+#[path = "problems_reply_secrets_tests.rs"]
+mod problems_reply_secrets_tests;
+
+#[cfg(test)]
 #[path = "problems_order_tests.rs"]
 pub(crate) mod problems_order_tests;
 

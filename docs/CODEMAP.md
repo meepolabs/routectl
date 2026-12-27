@@ -7282,7 +7282,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   masked paths, a `RequestOutline`). Tests: `problems_tests.rs` (which row goes
   and what it shows), `problems_daemon_tests.rs` (what a real request is listed
   as), `problems_order_tests.rs` (the outline comes after the client's whole
-  answer), `problems_secrets_tests.rs` (planted markers), over
+  answer), `problems_secrets_tests.rs` and
+  `problems_reply_secrets_tests.rs` (planted markers), over
   `problems_rig_tests.rs`
 - `src/server/ledger_reader.rs` -- shared read-only bridge from the usage
   capability-event ledger to the `routectl-router` replay seam, constructed by
@@ -7970,7 +7971,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   listed; dropping the `ProblemReport` outlines the body and hands the sighting
   to `server::problems`. `AfterSent` / `report_after` keep a report on a
   response's bytes until the connection has written them; a stream's task drops
-  its own after the last event (`end_stream_then_report` in `ingress_handle.rs`)
+  its own after the last event, or 30 seconds later when the client stops
+  reading (`end_stream_then_report` in `ingress_handle.rs`; tests in
+  `stream_report_wait_tests.rs`)
 - `src/handlers/credential_message.rs` -- the fixed client message for a
   local `Error::Credential`: the reason token and, when a wait is carried,
   the remaining seconds; never the provider id or OAuth detail

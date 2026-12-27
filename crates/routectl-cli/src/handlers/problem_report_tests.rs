@@ -1,9 +1,11 @@
 //! Which endings are listed, and what a request that is not costs.
 
-use routectl_core::RequestObservation;
+use routectl_core::{ChatRequest, RequestObservation};
+use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageWriter};
 
 use super::*;
 use crate::alloc_probe::count_allocs;
+use crate::handlers::usage_capture::UsageCapture;
 
 fn wire(len: usize) -> IngressWire {
     let bytes = Bytes::from(vec![b' '; len]);
@@ -59,22 +61,48 @@ fn a_final_error_is_listed_only_when_routectl_failed_or_could_not_read_the_reply
     }
 }
 
-#[test]
-fn a_request_with_nothing_to_list_allocates_nothing_and_lets_go_of_the_body() {
-    let store = Arc::<ProblemStore>::default();
-    let wire = wire(1024);
-    let row = UsageRecord::default();
-    let snapshot = RequestObservation::new().snapshot();
-
-    let (report, allocations) = count_allocs(|| {
-        let seed = ReportSeed::new(Arc::clone(&store), &wire, Harness::ClaudeCode);
-        assert!(!wire.bytes.is_unique(), "the seed holds the body");
-        seed.into_report(&row, &snapshot, None)
+/// What one capture allocates from `for_request` to `finalize`, for a request
+/// that carries `body` when it can be listed at all, and loses something when
+/// `loses`.
+fn capture_allocations(body: Option<&IngressWire>, loses: bool) -> u64 {
+    let dir = crate::test_usage_dir::usage_dir();
+    let (usage, _writer) = UsageWriter::start(dir.join("usage.db"), CHANNEL_CAPACITY, 0);
+    let mut req = ChatRequest::default();
+    req.routectl_internal.ingress_wire = body.cloned();
+    let record = UsageRecord {
+        harness: Harness::ClaudeCode,
+        ..UsageRecord::default()
+    };
+    let (unread, problems) = (Arc::default(), Arc::default());
+    let (mut capture, started) = count_allocs(|| {
+        UsageCapture::for_request(record, usage, String::new(), &mut req, unread, problems)
     });
+    if loses {
+        let slot = req.routectl_internal.observation.as_ref().expect("a slot");
+        slot.note_translation_drop("lane", "class");
+    }
+    let ((), ended) = count_allocs(|| {
+        capture.finalize(Outcome::Ok);
+        drop(capture.take_report());
+    });
+    started + ended
+}
 
-    assert!(report.is_none());
-    assert_eq!(allocations, 0);
+#[test]
+fn a_request_with_nothing_to_list_costs_no_allocation_and_lets_go_of_the_body() {
+    let wire = wire(1024);
+    // Whatever the process sets up once is set up here.
+    capture_allocations(Some(&wire), false);
+
+    let unlisted = capture_allocations(Some(&wire), false);
+
+    assert_eq!(unlisted, capture_allocations(None, false));
     assert!(wire.bytes.is_unique(), "nothing holds the body any more");
+    let listed = capture_allocations(Some(&wire), true);
+    assert!(
+        listed > capture_allocations(None, true),
+        "the count sees a listed one"
+    );
 }
 
 #[test]
