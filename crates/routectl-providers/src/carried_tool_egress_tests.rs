@@ -80,6 +80,20 @@ pub fn providers_of(egress: EgressKind, model_id: &str) -> Vec<Box<dyn Provider>
     }]
 }
 
+/// The Claude or Chat provider of `egress` on Bedrock's managed endpoint, with
+/// `origin` in that endpoint's place.
+pub fn mantle_provider_at(egress: EgressKind, origin: &str) -> Box<dyn Provider> {
+    if egress == EgressKind::AnthropicApiMantle {
+        let mut cfg = AnthropicApiConfig::new("anthropic:test", "k");
+        cfg.base_url = origin.into();
+        cfg.mantle = Some(mantle());
+        return Box::new(AnthropicApiProvider::new(cfg));
+    }
+    let mut cfg = OpenAiCompatConfig::new("compat:test", origin, "k");
+    cfg.mantle = Some(mantle());
+    Box::new(OpenAiCompatProvider::new(cfg))
+}
+
 /// What tells a tool apart on any wire that carries it: its name, else its
 /// type.
 fn identity(tool: &Value) -> String {

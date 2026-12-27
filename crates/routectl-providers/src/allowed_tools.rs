@@ -7,6 +7,7 @@
 //! list.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use routectl_core::tool_def::{
     AllowedTools, RESPONSES_HOSTED_WEB_SEARCH_TYPES, holds_freeform_tool, is_hosted_search_tool,
@@ -72,7 +73,7 @@ pub fn convert_list(
         let none = egress_can_forbid_calls(egress).then(|| json!({"type": "none"}));
         (none, true)
     } else if is_flat {
-        (Some(flat_list(list.is_required(), &callable, req)), false)
+        (Some(flat_list(&list, &callable, req)), false)
     } else if let Some(forced) = forced() {
         (Some(forced), false)
     } else {
@@ -128,28 +129,54 @@ fn is_openai_search(tool: &Value) -> bool {
     kind.is_some_and(|kind| RESPONSES_HOSTED_WEB_SEARCH_TYPES.contains(&kind))
 }
 
-/// OpenAI's own form of a list of `callable`.
-fn flat_list(is_required: bool, callable: &[&ToolDef], req: &ChatRequest) -> Value {
+/// What an entry of OpenAI's list says of `tool`, which is a declared tool or
+/// a client's own entry.
+fn entry_of(tool: &Value) -> Value {
+    let members = ["type", "name", "server_label"].into_iter();
+    let held = members.filter_map(|key| Some((key.to_owned(), tool.get(key)?.clone())));
+    Value::Object(held.collect::<Map<_, _>>())
+}
+
+fn is_mcp(tool: &Value) -> bool {
+    tool.get("type").is_some_and(|kind| kind == "mcp")
+}
+
+/// Whether `entry` allows one tool of an MCP server, not the whole server.
+fn names_server_tool(entry: &Value) -> bool {
+    is_mcp(entry) && entry.get("name").is_some_and(|name| !name.is_null())
+}
+
+/// OpenAI's own form of `list`, which allows `callable`.
+fn flat_list(list: &AllowedTools<'_>, callable: &[&ToolDef], req: &ChatRequest) -> Value {
     let is_search_converted =
         req.routectl_internal.provenance == RequestProvenance::AnthropicIngress;
+    let mut written: HashSet<Value> = HashSet::new();
     let mut entries: Vec<Value> = Vec::new();
-    for td in callable {
-        let entry = match td {
-            ToolDef::Custom(c) => json!({"type": "function", "name": c.name}),
-            ToolDef::Other(v) if is_hosted_search_tool(v) && is_search_converted => {
-                json!({"type": "web_search"})
-            }
-            ToolDef::Other(v) => {
-                let members = ["type", "name", "server_label"].into_iter();
-                let held = members.filter_map(|key| Some((key.to_owned(), v.get(key)?.clone())));
-                Value::Object(held.collect::<Map<_, _>>())
-            }
-        };
-        if !entries.contains(&entry) {
+    let mut push = |entry: Value| {
+        if written.insert(entry.clone()) {
             entries.push(entry);
         }
+    };
+    for td in callable {
+        match td {
+            ToolDef::Custom(c) => push(json!({"type": "function", "name": c.name})),
+            ToolDef::Other(v) if is_hosted_search_tool(v) && is_search_converted => {
+                push(json!({"type": "web_search"}));
+            }
+            ToolDef::Other(v) if is_mcp(v) => {
+                for entry in list.entries_for(td) {
+                    let is_one_tool = names_server_tool(entry);
+                    push(entry_of(if is_one_tool { entry } else { v }));
+                }
+            }
+            ToolDef::Other(v) => push(entry_of(v)),
+        }
     }
-    let mode = if is_required { "required" } else { "auto" };
+    let mode = if list.is_required() {
+        "required"
+    } else {
+        "auto"
+    };
     json!({"type": "allowed_tools", "mode": mode, "tools": entries})
 }
 

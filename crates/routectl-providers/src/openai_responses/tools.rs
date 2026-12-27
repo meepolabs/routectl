@@ -26,15 +26,16 @@
 //!     nested chat-completions shape is rejected with
 //!     "Unknown parameter: 'tool_choice.function'").
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
 use routectl_core::schema::ResponsesNamespaces;
 use routectl_core::tool_def::{
-    RESPONSES_HOSTED_WEB_SEARCH_TYPES, choice_forbids_calls, choice_names_left_out_freeform,
-    choice_without_entries, declared_outside_tools, declares_tools, demands_a_call_without_tools,
-    holds_freeform, is_chat_freeform_tool,
+    AllowedTools, RESPONSES_HOSTED_WEB_SEARCH_TYPES, choice_forbids_calls,
+    choice_names_left_out_freeform, choice_selects, choice_without_entries, declared_outside_tools,
+    declares_tools, demands_a_call_without_tools, holds_freeform, is_chat_freeform_tool,
 };
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
 use routectl_core::{ChatRequest, CustomTool, RequestProvenance, ToolDef, sanitize_for_log};
@@ -288,16 +289,19 @@ pub(super) fn body_tool_choice(
     let choice = req.tool_choice.as_ref()?;
     let is_own_client = req.routectl_internal.provenance == RequestProvenance::ResponsesIngress;
     let is_own_format = is_own_client && is_own_format_choice(choice);
+    let declared_by_client = OnceCell::new();
+    let is_lost = |choice: &Value| lost_its_tool(req, choice, &declared_by_client);
+    let is_list = AllowedTools::of(choice).is_some();
     let sent = if !is_own_format {
         translate_tool_choice(Some(choice))
     } else if mantle && selects_another_kind_of_tool(choice)
-        || !mantle && lost_its_tool(req, choice)
+        || !mantle && !is_list && is_lost(choice)
     {
         withhold_choice_of_unsent_tool()
     } else if mantle {
         translate_tool_choice(Some(choice))
     } else {
-        Some(without_lost_entries(req, choice, tap))
+        Some(without_lost_entries(choice, is_lost, tap))
     };
     if let Some(tap) = tap
         && is_own_client
@@ -346,35 +350,64 @@ fn selects_another_kind_of_tool(choice: &Value) -> bool {
     )
 }
 
-/// Whether the client declared a tool of the type `choice` selects and `req`
-/// has none left: it was taken off the request before this body. A choice of a
-/// tool the client never declared has lost nothing.
-fn lost_its_tool(req: &ChatRequest, choice: &Value) -> bool {
-    let kind = choice.get("type");
-    let is_chosen = |tool: &Value| tool.get("type") == kind;
+#[cfg(test)]
+thread_local! {
+    static CLIENT_BODY_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How often this thread parsed a client's body for its declared tools.
+#[cfg(test)]
+pub(super) fn client_body_parses() -> usize {
+    CLIENT_BODY_PARSES.get()
+}
+
+/// Whether the client declared the tool `choice` selects and `req` has it no
+/// more: it was taken off the request before this body. A choice of a tool the
+/// client never declared has lost nothing. `declared_by_client` keeps what
+/// [`client_tools`] read, so one body is parsed once for a whole list.
+fn lost_its_tool(
+    req: &ChatRequest,
+    choice: &Value,
+    declared_by_client: &OnceCell<Vec<Value>>,
+) -> bool {
+    let is_chosen = |tool: &Value| choice_selects(choice, tool);
     let is_sent = req
         .tools
         .iter()
         .flatten()
         .any(|td| matches!(td, ToolDef::Other(v) if is_chosen(v)))
         || declared_outside_tools(req).any(|declared| holds_tool(declared, &is_chosen));
-    if is_sent {
-        return false;
-    }
+    !is_sent
+        && declared_by_client
+            .get_or_init(|| client_tools(req))
+            .iter()
+            .any(is_chosen)
+}
+
+/// The top-level tools of the client's own body, which still has those taken
+/// off `req`.
+fn client_tools(req: &ChatRequest) -> Vec<Value> {
+    #[cfg(test)]
+    CLIENT_BODY_PARSES.with(|parses| parses.set(parses.get() + 1));
     let client = req.routectl_internal.ingress_wire.as_ref();
-    client
-        .and_then(|wire| serde_json::from_slice::<Value>(&wire.bytes).ok())
-        .and_then(|body| Some(body.get("tools")?.as_array()?.iter().any(is_chosen)))
-        .unwrap_or(false)
+    let body = client.and_then(|wire| serde_json::from_slice::<Value>(&wire.bytes).ok());
+    match body.and_then(|mut body| body.get_mut("tools").map(Value::take)) {
+        Some(Value::Array(tools)) => tools,
+        _ => Vec::new(),
+    }
 }
 
 /// `choice` as written, save the entries of an allowed-tools list whose tool
 /// was taken off the request ([`lost_its_tool`]). A list that allowed nothing
 /// else forbids calls, which is counted.
 /// TRANSLATION-DROP: lane=openai-responses class=tool_choice_shape_unrepresentable test=a_list_loses_only_the_entry_of_a_tool_taken_off_before_the_body_is_built
-fn without_lost_entries(req: &ChatRequest, choice: &Value, tap: Option<&WireTap>) -> Value {
+fn without_lost_entries(
+    choice: &Value,
+    is_lost: impl Fn(&Value) -> bool,
+    tap: Option<&WireTap>,
+) -> Value {
     let kept = choice_without_entries(choice, |entry| {
-        is_own_format_choice(entry) && lost_its_tool(req, entry)
+        is_own_format_choice(entry) && is_lost(entry)
     });
     if kept.as_ref() != Some(choice)
         && let Some(tap) = tap

@@ -15,6 +15,7 @@ use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
+use crate::openai_responses::tools::client_body_parses;
 use crate::openai_responses::{AuthKind, LANE, OpenAiResponsesConfig};
 use crate::translation_drop_metrics::translation_drop_snapshot;
 
@@ -362,9 +363,13 @@ async fn another_formats_client_keeps_the_translation_of_its_choice() {
     }
 }
 
-/// `req` as it reaches the egress after routectl took the tools typed
-/// `removed` off it: the client's own body still declares them.
-fn without_tools_typed(mut req: ChatRequest, client_tools: &[Value], removed: &str) -> ChatRequest {
+/// `req` as it reaches the egress after routectl took the tools `is_removed`
+/// accepts off it: the client's own body still declares them.
+fn without_tools(
+    mut req: ChatRequest,
+    client_tools: &[Value],
+    is_removed: impl Fn(&Value) -> bool,
+) -> ChatRequest {
     let client = json!({"tools": client_tools, "tool_choice": req.tool_choice});
     req.routectl_internal.ingress_wire = Some(IngressWire {
         dialect: IngressDialect::Responses,
@@ -372,8 +377,12 @@ fn without_tools_typed(mut req: ChatRequest, client_tools: &[Value], removed: &s
         bytes: serde_json::to_vec(&client).expect("client body").into(),
     });
     let tools = req.tools.as_mut().expect("tools");
-    tools.retain(|td| !matches!(td, ToolDef::Other(v) if v["type"] == removed));
+    tools.retain(|td| !matches!(td, ToolDef::Other(v) if is_removed(v)));
     req
+}
+
+fn without_tools_typed(req: ChatRequest, client_tools: &[Value], removed: &str) -> ChatRequest {
+    without_tools(req, client_tools, |tool| tool["type"] == removed)
 }
 
 #[tokio::test]
@@ -405,6 +414,137 @@ async fn a_choice_is_left_out_with_a_tool_taken_off_before_the_body_is_built() {
                 assert_eq!(sent.body.get("tool_choice"), want, "{row}");
                 assert_eq!(sent.shape_drops, u64::from(!is_sent), "{row}");
                 assert_eq!(sent.choice_edits.len(), usize::from(!is_sent), "{row}");
+            }
+        }
+    }
+}
+
+/// Another tool of the same type does not stand in for the one the choice
+/// selects, alone or as an entry of a list.
+#[tokio::test]
+async fn a_choice_goes_with_its_own_tool_and_not_with_another_of_its_type() {
+    let server = |label: &str| json!({"type": "mcp", "server_label": label});
+    let future = |name: &str| json!({"type": "future_tool", "name": name});
+    let look = json!({"type": "function", "name": "look"});
+    let servers = [server("chosen"), server("other")];
+    let futures = [future("chosen"), future("other")];
+    let namesake = [future("look"), future("other")];
+    let nameless = [json!({"type": "future_tool"}), future("other")];
+    let find = json!({"type": "mcp", "server_label": "chosen", "name": "find"});
+    let any_server = json!({"type": "mcp"});
+    // The tools declared, which of them is taken off, the choice, and whether
+    // it is still sent.
+    let rows = [
+        ("its server", &servers, 0, server("chosen"), false),
+        ("a tool of its server", &servers, 0, find.clone(), false),
+        ("another server", &servers, 1, server("chosen"), true),
+        ("another server's tool", &servers, 1, find, true),
+        ("one of any servers", &servers, 0, any_server, true),
+        ("its named tool", &futures, 0, future("chosen"), false),
+        ("another named tool", &futures, 1, future("chosen"), true),
+        (
+            "its nameless tool",
+            &nameless,
+            0,
+            json!({"type": "future_tool", "name": "x"}),
+            false,
+        ),
+        ("a function's namesake", &namesake, 0, future("look"), false),
+    ];
+    for (name, tools, removed, choice, is_sent) in rows {
+        let list =
+            |entries: Value| json!({"type": "allowed_tools", "mode": "auto", "tools": entries});
+        let kept = if is_sent {
+            json!([look, choice])
+        } else {
+            json!([look])
+        };
+        let sends = [
+            (choice.clone(), is_sent.then(|| choice.clone())),
+            (list(json!([look, choice])), Some(list(kept))),
+        ];
+        for (choice, want) in sends {
+            for auth_kind in FULL_FORMAT_LANES {
+                for stream in [false, true] {
+                    let row = format!("{name}: {choice}, {auth_kind:?}, stream={stream}");
+                    let req = request(RequestProvenance::ResponsesIngress, tools, choice.clone());
+                    let req = without_tools(req, tools, |tool| *tool == tools[removed]);
+
+                    let sent = send(auth_kind, stream, &req).await;
+
+                    assert_eq!(sent.body.get("tool_choice"), want.as_ref(), "{row}");
+                }
+            }
+        }
+    }
+}
+
+/// The client's body can be long, so it is read again only to tell a tool that
+/// was taken off from one never declared, and once for a whole list.
+#[test]
+fn the_clients_body_is_parsed_only_for_a_missing_tool_and_once() {
+    let tools = [
+        json!({"type": "future_tool"}),
+        json!({"type": "other_tool"}),
+    ];
+    let gone = json!({"type": "future_tool"});
+    let here = json!({"type": "other_tool"});
+    let undeclared = json!({"type": "undeclared_tool"});
+    let list = |entries: Value| json!({"type": "allowed_tools", "mode": "auto", "tools": entries});
+    let rows = [
+        ("tool there", here.clone(), 0),
+        ("tool gone", gone.clone(), 1),
+        ("list, all there", list(json!([here, here])), 0),
+        (
+            "list, three missing",
+            list(json!([gone, here, undeclared, gone])),
+            1,
+        ),
+        ("a mode", json!("auto"), 0),
+    ];
+    for (name, choice, want) in rows {
+        let req = request(RequestProvenance::ResponsesIngress, &tools, choice);
+        let req = without_tools_typed(req, &tools, "future_tool");
+        let provider = provider_with_scratch_jar(OpenAiResponsesConfig::new("own-choice", "k"));
+        let before = client_body_parses();
+
+        provider.normalize_request(&req).expect("body assembles");
+
+        assert_eq!(client_body_parses() - before, want, "{name}");
+    }
+}
+
+/// A list only OpenAI's format has reaches both of its lanes in that format,
+/// whatever shape a Chat client wrote it in.
+#[tokio::test]
+async fn a_chat_clients_list_is_sent_in_openais_flat_form() {
+    let tools = [
+        json!({"type": "mcp", "server_label": LABEL, "server_url": "https://mcp.example.com"}),
+        json!({"type": "web_search"}),
+    ];
+    let nested = json!([
+        {"type": "function", "function": {"name": "look"}},
+        {"type": "mcp", "server_label": LABEL, "name": "find"}
+    ]);
+    let flat = json!([
+        {"type": "function", "name": "look"},
+        {"type": "mcp", "server_label": LABEL, "name": "find"}
+    ]);
+    for auth_kind in FULL_FORMAT_LANES {
+        for mode in ["required", "auto"] {
+            for stream in [false, true] {
+                let row = format!("{auth_kind:?} {mode} stream={stream}");
+                let written = json!({"type": "allowed_tools",
+                                     "allowed_tools": {"mode": mode, "tools": nested}});
+                let of = |choice| request(RequestProvenance::OpenaiIngress, &tools, choice);
+                let mut want = send(auth_kind, stream, &of(json!("required"))).await.body;
+                want["tool_choice"] = json!({"type": "allowed_tools", "mode": mode, "tools": flat});
+
+                let sent = send(auth_kind, stream, &of(written)).await;
+
+                assert_eq!(sent.body, want, "{row}");
+                assert_eq!(sent.shape_drops, 0, "{row}");
+                assert!(!sent.logs.contains(LABEL), "{row}: {}", sent.logs);
             }
         }
     }

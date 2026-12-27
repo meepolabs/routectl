@@ -1,14 +1,17 @@
 //! The body each egress builds for a choice that limits a turn to some of its
 //! tools, read off the real provider, with what is counted and reported of it.
 
+use futures::StreamExt;
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, Leg, WireTap};
 use routectl_core::{
     ChatRequest, CustomTool, Message, MessageContent, ReasoningConfig, RequestObservation,
     RequestProvenance as From, Role, ToolDef, TranslationReport,
 };
 use serde_json::{Value, json};
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::carried_tool_egress_tests::providers_of;
+use crate::carried_tool_egress_tests::{mantle_provider_at, providers_of};
 use crate::effort::egress_effort;
 use crate::egress_withholds_choice;
 use crate::translation_drop_metrics::translation_drop_snapshot;
@@ -417,6 +420,90 @@ fn a_client_of_another_format_gets_openais_flat_list_on_openai_responses() {
     }
 }
 
+/// An `mcp` entry with a name allows one tool of its server, so without the
+/// name the list would allow them all.
+#[test]
+fn an_mcp_entry_goes_to_openai_with_the_tool_name_its_client_gave() {
+    let server = |label: &str| {
+        ToolDef::Other(
+            json!({"type": "mcp", "server_label": label, "server_url": "u",
+                              "authorization": "secret", "allowed_tools": ["read", "list"]}),
+        )
+    };
+    let tools = || {
+        let titled = json!({"type": "mcp", "name": "srv", "server_label": "u"});
+        vec![tool("a"), server("s"), server("t"), ToolDef::Other(titled)]
+    };
+    let whole = |label: &str| json!({"type": "mcp", "server_label": label});
+    let named =
+        |label: &str, name: &str| json!({"type": "mcp", "server_label": label, "name": name});
+    let mut noted = named("s", "read");
+    noted["note"] = json!("private");
+    noted["server_url"] = json!("private");
+    let rows = [
+        (
+            "one",
+            json!([named("s", "read")]),
+            json!([named("s", "read")]),
+        ),
+        (
+            "two of one server",
+            json!([named("s", "read"), named("s", "list")]),
+            json!([named("s", "read"), named("s", "list")]),
+        ),
+        (
+            "one written twice",
+            json!([named("s", "read"), named("s", "read")]),
+            json!([named("s", "read")]),
+        ),
+        (
+            "of two servers, beside a function",
+            json!([named("t", "read"), entry("a"), whole("s")]),
+            json!([entry("a"), whole("s"), named("t", "read")]),
+        ),
+        (
+            "beside its whole server",
+            json!([named("s", "read"), whole("s")]),
+            json!([named("s", "read"), whole("s")]),
+        ),
+        (
+            "a name that is null",
+            json!([{"type": "mcp", "server_label": "s", "name": null}]),
+            json!([whole("s")]),
+        ),
+        ("other members", json!([noted]), json!([named("s", "read")])),
+        (
+            "a server not declared",
+            json!([named("gone", "read"), named("s", "read")]),
+            json!([named("s", "read")]),
+        ),
+        (
+            "a function named like a server's declaration",
+            json!([entry("srv")]),
+            json!([{"type": "mcp", "name": "srv", "server_label": "u"}]),
+        ),
+        (
+            "no server",
+            json!([{"type": "mcp", "name": "read"}]),
+            json!([{"type": "mcp", "name": "read"}]),
+        ),
+    ];
+    for (name, entries, want) in rows {
+        for from in [From::OpenaiIngress, From::AnthropicIngress] {
+            for mode in ["required", "auto"] {
+                for list in shapes(mode, &entries) {
+                    let req = request(from, tools(), list);
+                    let (sent, counted) = send(EgressKind::OpenaiResponses, &req);
+
+                    let want = json!({"type": "allowed_tools", "mode": mode, "tools": want});
+                    assert_eq!(sent.body["tool_choice"], want, "{name} {from:?}");
+                    assert_eq!(counted, 0, "{name} {from:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn gemini_gets_the_names_a_required_list_allows() {
     let gone = json!([entry("gone")]);
@@ -580,6 +667,73 @@ fn what_becomes_of_a_list_is_declared() {
                 .map(|edit| (edit.site(), edit.kind()))
                 .collect();
             assert_eq!(found, [(site, kind)], "{egress:?}");
+        }
+    }
+}
+
+/// The body a stub receives from a provider on Bedrock's managed endpoint.
+async fn received_on_mantle(egress: EgressKind, req: ChatRequest, stream: bool) -> Value {
+    let is_claude = egress == EgressKind::AnthropicApiMantle;
+    let server = MockServer::start().await;
+    let ok = ResponseTemplate::new(200);
+    let answer = match (stream, is_claude) {
+        (true, _) => ok.set_body_raw("", "text/event-stream"),
+        (false, true) => ok.set_body_json(json!({
+            "id": "m", "type": "message", "role": "assistant", "model": CLAUDE,
+            "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}})),
+        (false, false) => ok.set_body_json(json!({
+            "id": "c", "object": "chat.completion", "created": 1, "model": CLAUDE,
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": "ok"}}]})),
+    };
+    Mock::given(method("POST"))
+        .respond_with(answer)
+        .mount(&server)
+        .await;
+    let provider = mantle_provider_at(egress, &server.uri());
+    if stream {
+        let mut chunks = provider.stream(req).await.expect("stream opens");
+        while chunks.next().await.is_some() {}
+    } else {
+        provider.complete(req).await.expect("completes");
+    }
+    let received = server.received_requests().await.expect("recording");
+    assert_eq!(received.len(), 1, "{egress:?}: one request");
+    serde_json::from_slice(&received[0].body).expect("JSON body")
+}
+
+#[tokio::test]
+async fn whole_and_streamed_a_list_is_sent_as_the_plain_choice_on_mantle() {
+    let of_two = json!([entry("a"), entry("b")]);
+    let of_one = json!([entry("b")]);
+    // The list, and the choice it stands for.
+    let rows = [
+        ("required", &of_two, Some(json!("required"))),
+        ("required", &of_one, Some(named("b"))),
+        ("auto", &of_two, None),
+        ("auto", &of_one, None),
+    ];
+    for egress in [
+        EgressKind::AnthropicApiMantle,
+        EgressKind::OpenaiCompatMantle,
+    ] {
+        for (mode, entries, plain) in &rows {
+            for list in shapes(mode, entries) {
+                for stream in [false, true] {
+                    let row = format!("{egress:?} {list} stream={stream}");
+                    let listed = request(From::OpenaiIngress, three(), list.clone());
+                    let mut plainly = listed.clone();
+                    plainly.tool_choice.clone_from(plain);
+
+                    let want = received_on_mantle(egress, plainly, stream).await;
+                    let sent = received_on_mantle(egress, listed, stream).await;
+
+                    assert_eq!(sent, want, "{row}");
+                    assert_eq!(sent.get("tool_choice").is_some(), plain.is_some(), "{row}");
+                    assert!(holds_tools(&sent), "{row}");
+                }
+            }
         }
     }
 }

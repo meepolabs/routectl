@@ -37,6 +37,8 @@
 //! top-level `name`) is lifted into `Custom` rather than failing on the
 //! missing `name`.
 
+use std::cell::LazyCell;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -578,15 +580,25 @@ impl<'c> AllowedTools<'c> {
     /// The tools among `tools` that an entry allows, each once.
     pub fn allowed<'t>(&self, tools: &'t [ToolDef]) -> impl Iterator<Item = &'t ToolDef> {
         let is_search = |td: &ToolDef| matches!(td, ToolDef::Other(v) if is_hosted_search_tool(v));
+        let entries = self.entries;
+        // One answer for every search tool: each entry is compared with all of
+        // `tools` to get it.
+        let names_search = LazyCell::new(move || {
+            let mut entries = entries.iter();
+            entries.any(|entry| choice_names_search(entry, tools, is_search))
+        });
         tools.iter().filter(move |td| {
-            self.entries.iter().any(|entry| {
-                if is_search(td) {
-                    choice_names_search(entry, tools, is_search)
-                } else {
-                    entry_allows(entry, td)
-                }
-            })
+            if is_search(td) {
+                *names_search
+            } else {
+                entries.iter().any(|entry| entry_allows(entry, td))
+            }
         })
+    }
+
+    /// The entries that allow `td`, a tool other than the hosted web search.
+    pub fn entries_for(&self, td: &ToolDef) -> impl Iterator<Item = &'c Value> {
+        self.entries.iter().filter(|entry| entry_allows(entry, td))
     }
 }
 
@@ -626,13 +638,26 @@ fn entry_allows(entry: &Value, td: &ToolDef) -> bool {
     match (td, named) {
         (ToolDef::Custom(_), _) => false,
         (ToolDef::Other(v), Some(name)) => v.get("name").is_some_and(|own| own == name),
-        (ToolDef::Other(v), None) => {
-            v.get("type").is_some_and(|t| entry.get("type") == Some(t))
-                && entry
-                    .get("server_label")
-                    .is_none_or(|label| v.get("server_label") == Some(label))
-        }
+        (ToolDef::Other(v), None) => choice_selects(entry, v),
     }
+}
+
+/// Whether `choice`, or an entry of an allowed-tools list, selects `declared`,
+/// a tool as its client wrote it, in that client's own format: by type, by the
+/// server it labels, and by name where both have one and the choice's can name
+/// a tool of the request.
+pub fn choice_selects(choice: &Value, declared: &Value) -> bool {
+    let named = chosen_name(choice).filter(|_| !name_is_no_tool_of_the_request(choice));
+    let own_name = declared.get("name").and_then(Value::as_str);
+    declared
+        .get("type")
+        .is_some_and(|t| choice.get("type") == Some(t))
+        && choice
+            .get("server_label")
+            .is_none_or(|label| declared.get("server_label") == Some(label))
+        && named
+            .zip(own_name)
+            .is_none_or(|(chosen, own)| chosen == own)
 }
 
 /// The tool name a choice, or an entry of an allowed-tools list, carries.

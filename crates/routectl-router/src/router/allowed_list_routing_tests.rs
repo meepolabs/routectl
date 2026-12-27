@@ -265,39 +265,63 @@ async fn a_required_list_of_nothing_that_is_sent_leaves_a_refused_forced_choice_
     }
 }
 
-/// Gemini is left out for the list of two: it is sent the names as well.
+/// The body `lane` receives for a Chat client's `choice` among three tools.
+async fn body_for(lane: Lane, choice: Option<&Value>, stream: bool) -> Value {
+    let chain = start(&[(lane, OPEN)], stream).await;
+    let tools = ["shell", "look", "other"].map(function_tool).to_vec();
+    let mut req = request(RequestProvenance::OpenaiIngress, tools);
+    req.tool_choice = choice.cloned();
+    let (served, _) = send(&chain, req, stream).await;
+    assert!(served.is_ok(), "{lane:?} {choice:?}: {served:?}");
+    let received = chain.servers[0].received_requests().await;
+    serde_json::from_slice(&received.expect("recording")[0].body).expect("JSON body")
+}
+
+/// The rest of the body is that of the plain choice too. OpenAI's own format is
+/// sent the list, and Gemini the names of one that demands a call.
 #[tokio::test]
-async fn whole_and_streamed_a_required_list_is_sent_as_the_plain_choice() {
-    let named = json!({"type": "function", "function": {"name": "shell"}});
-    let look = json!({"type": "function", "name": "look"});
-    let of_two = list("required", json!([shell_entry(), look]));
-    let of_one = list("required", json!([shell_entry()]));
+async fn whole_and_streamed_a_list_is_sent_as_the_plain_choice_or_in_the_formats_own_form() {
+    let named = |name: &str| json!({"type": "function", "function": {"name": name}});
+    let rows = [
+        ("required", vec!["shell", "look"], Some(json!("required"))),
+        ("required", vec!["shell"], Some(named("shell"))),
+        ("auto", vec!["shell", "look"], None),
+        ("auto", vec!["shell"], None),
+    ];
     for lane in [
         Lane::Anthropic,
         Lane::Invoke,
         Lane::Converse,
+        Lane::ConverseOther,
         Lane::Chat,
         Lane::Gemini,
         Lane::ResponsesMantle,
+        Lane::Responses,
     ] {
-        for (plain, listed) in [(json!("required"), &of_two), (named.clone(), &of_one)] {
-            if lane == Lane::Gemini && plain == "required" {
-                continue;
-            }
+        for (mode, names, plain) in &rows {
+            let entries: Vec<Value> = names.iter().map(|name| named(name)).collect();
+            let listed = json!({"type": "allowed_tools",
+                                "allowed_tools": {"mode": mode, "tools": entries}});
             for stream in [false, true] {
-                let mut bodies: Vec<Value> = Vec::new();
-                for choice in [&plain, listed] {
-                    let chain = start(&[(lane, OPEN)], stream).await;
-                    let tools = ["shell", "look", "other"].map(function_tool).to_vec();
-                    let req = request(RequestProvenance::OpenaiIngress, tools);
-                    let (served, _) = send(&chain, choosing(req, choice.clone()), stream).await;
-                    assert!(served.is_ok(), "{lane:?} {choice}: {served:?}");
-                    let received = chain.servers[0].received_requests().await;
-                    let received = received.expect("recording");
-                    bodies.push(serde_json::from_slice(&received[0].body).expect("JSON body"));
+                let mut want = body_for(lane, plain.as_ref(), stream).await;
+                match lane {
+                    Lane::Responses => {
+                        let flat = names.iter().map(|n| json!({"type": "function", "name": n}));
+                        want["tool_choice"] = list(mode, flat.collect());
+                    }
+                    Lane::Gemini if *mode == "auto" => {
+                        want["toolConfig"] = json!({"functionCallingConfig": {"mode": "AUTO"}});
+                    }
+                    Lane::Gemini => {
+                        want["toolConfig"] = json!({"functionCallingConfig":
+                            {"mode": "ANY", "allowedFunctionNames": names}});
+                    }
+                    _ => {}
                 }
 
-                assert_eq!(bodies[1], bodies[0], "{lane:?} {listed} stream={stream}");
+                let sent = body_for(lane, Some(&listed), stream).await;
+
+                assert_eq!(sent, want, "{lane:?} {listed} stream={stream}");
             }
         }
     }
