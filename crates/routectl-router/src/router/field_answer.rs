@@ -649,7 +649,7 @@ pub(super) fn stored_class(
 }
 
 /// Whether `key` names, on `lane`, a member the generic arm removes: one a client
-/// carries, or a setting `config` still holds.
+/// carries, or a setting every model of the lane still sends.
 fn removable_member(config: &Config, table: FieldRepairTable, lane: &StateKey, key: &str) -> bool {
     carried_member_path_of_capability_key(table, key).is_some()
         || (table.names_row(key).is_none()

@@ -374,12 +374,14 @@ impl FieldSurface {
     /// Whether dropping this surface from `req` loses a choice the client made
     /// that the body states nowhere else: one tool call per reply. Read before
     /// the drop. Several calls allowed is the Chat default, and with no tool
-    /// to call there is nothing to limit, so neither loses anything.
-    pub(super) fn drop_loses_choice(&self, req: &ChatRequest) -> bool {
+    /// to call there is nothing to limit, so neither loses anything. `asked` is
+    /// [`asks_one_call`](super::config_value::asks_one_call) of the client's
+    /// request.
+    pub(super) fn drop_loses_choice(&self, req: &ChatRequest, asked: bool) -> bool {
         matches!(self, Self::ParallelToolCalls)
             && self.present_in(req)
             && routectl_providers::openai_compat::chat_states_one_call(req)
-            && super::config_value::is_one_call_the_clients(req)
+            && super::config_value::is_one_call_the_clients(req, asked)
     }
 
     /// Whether the answer to `req`, which carries this surface, tests a learned
@@ -402,9 +404,7 @@ impl FieldSurface {
     pub(super) fn config_path(&self, req: &ChatRequest) -> Option<&'static [&'static str]> {
         let path: &[&str] = match self {
             Self::ParallelToolCalls => &[PARALLEL_TOOL_CALLS_KEY],
-            Self::Effort(level) if effort::config_effort(req) == Some(*level) => {
-                &["output_config", "effort"]
-            }
+            Self::Effort(_) if effort::takes_config_effort(req) => &["output_config", "effort"],
             _ => return None,
         };
         super::config_value::sets(req, path).then_some(path)
@@ -2177,7 +2177,8 @@ use field_repair_step::FieldEdit;
 pub(super) use field_repair_step::FieldRepairPlan;
 use field_repair_step::{FieldRepairCandidate, GuardAdmission};
 pub(super) use field_repair_step::{
-    carried_member_paths, member_drop_loses_choice, states_client_choice, without_carried_member,
+    MemberOwner, carried_member_paths, member_drop_loses_choice, states_client_choice,
+    without_carried_member,
 };
 
 impl Router {

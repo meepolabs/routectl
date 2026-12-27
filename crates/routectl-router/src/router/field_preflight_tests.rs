@@ -485,7 +485,7 @@ fn plan_all(
 ) -> (ChatRequest, Vec<FieldPreflight>) {
     let target = target_for(router, state_key, "p0");
     let (planned, records, _plan) =
-        router.plan_field_preflight(req, &target, DispatchSurface::Complete);
+        router.plan_field_preflight(req, req, &target, DispatchSurface::Complete);
     (planned, records)
 }
 
@@ -1852,8 +1852,12 @@ fn the_state_key_is_sanitized_on_every_record() {
          escape, so a missing sanitizer would be observable: {:?}",
         target.state_key,
     );
-    let (_planned, records, _plan) =
-        router.plan_field_preflight(&req_on(ALIAS), &target, DispatchSurface::Complete);
+    let (_planned, records, _plan) = router.plan_field_preflight(
+        &req_on(ALIAS),
+        &req_on(ALIAS),
+        &target,
+        DispatchSurface::Complete,
+    );
     let decision = only_decision(&records, "one row, one decision");
 
     // This record is a NON-acting one (no verdict planted), which is the tier
@@ -1883,8 +1887,12 @@ fn the_state_key_is_sanitized_on_every_record() {
     // drift this pins. The hostile nickname dispatches `p0`'s `wire-0`, which is
     // `m0`'s lane, so the verdict planted for `m0` is the one it acts on.
     plant_eligible(&router, "m0");
-    let (_planned, acting_records, _acting_plan) =
-        router.plan_field_preflight(&req_on(ALIAS), &target, DispatchSurface::Complete);
+    let (_planned, acting_records, _acting_plan) = router.plan_field_preflight(
+        &req_on(ALIAS),
+        &req_on(ALIAS),
+        &target,
+        DispatchSurface::Complete,
+    );
     let acting = only_decision(&acting_records, "one row, one decision");
     assert!(acting.acted, "premise: the acting site is now reached");
     assert!(!acting.state_key.contains('\n'));
@@ -2450,6 +2458,7 @@ fn prefix_reasons_on_every_seat(
             let nickname = format!("m{idx}");
             let target = target_for(router, &nickname, &format!("p{idx}"));
             let (_planned, records, _plan) = router.plan_field_preflight(
+                &req_prefix_only(ALIAS),
                 &req_prefix_only(ALIAS),
                 &target,
                 DispatchSurface::Complete,
@@ -3746,8 +3755,12 @@ fn canary_restorations_over(router: &Router, state_key: &str, count: u32) -> (Ve
     let mut envelope_on = Vec::new();
     let mut prefix_on = Vec::new();
     for request in 1..=count {
-        let (_planned, records, plan) =
-            router.plan_field_preflight(&req_both_rows(ALIAS), &target, DispatchSurface::Complete);
+        let (_planned, records, plan) = router.plan_field_preflight(
+            &req_both_rows(ALIAS),
+            &req_both_rows(ALIAS),
+            &target,
+            DispatchSurface::Complete,
+        );
         for record in &records {
             if record.reason != FIELD_PREFLIGHT_CANARY_RESTORED {
                 continue;
@@ -3864,8 +3877,12 @@ fn a_denied_row_stays_due_in_the_registry_until_it_claims() {
     // Drive exactly to the interval boundary, holding no plan across requests.
     let mut restored_path = None;
     for _ in 1..=CANARY_INTERVAL {
-        let (_planned, records, plan) =
-            router.plan_field_preflight(&req_both_rows(ALIAS), &target, DispatchSurface::Complete);
+        let (_planned, records, plan) = router.plan_field_preflight(
+            &req_both_rows(ALIAS),
+            &req_both_rows(ALIAS),
+            &target,
+            DispatchSurface::Complete,
+        );
         for record in &records {
             if record.reason == FIELD_PREFLIGHT_CANARY_RESTORED {
                 restored_path = record.field_path;
@@ -3952,6 +3969,7 @@ fn one_canary_per_request_holds_under_hostile_concurrency() {
                 let target = target_for(&router, "m0", "p0");
                 let (_planned, records, plan) = router.plan_field_preflight(
                     &req_both_rows(ALIAS),
+                    &req_both_rows(ALIAS),
                     &target,
                     DispatchSurface::Complete,
                 );
@@ -4003,8 +4021,12 @@ fn every_acting_rows_accounting_guard_is_held_for_the_request() {
     let target = target_for(&router, "m0", "p0");
     let keys = [verdict_key("m0"), prefix_verdict_key("m0")];
 
-    let (planned, records, plan) =
-        router.plan_field_preflight(&req_both_rows(ALIAS), &target, DispatchSurface::Complete);
+    let (planned, records, plan) = router.plan_field_preflight(
+        &req_both_rows(ALIAS),
+        &req_both_rows(ALIAS),
+        &target,
+        DispatchSurface::Complete,
+    );
 
     assert!(
         records.iter().all(|r| r.acted),
@@ -4066,10 +4088,18 @@ fn two_concurrent_both_rows_requests_each_count_against_both_identities() {
     plant_prefix_verdict(&router, "m0", crate::config::PREFIX_QUORUM);
     let target = target_for(&router, "m0", "p0");
 
-    let (_first_req, first_records, first) =
-        router.plan_field_preflight(&req_both_rows(ALIAS), &target, DispatchSurface::Complete);
-    let (_second_req, second_records, second) =
-        router.plan_field_preflight(&req_both_rows(ALIAS), &target, DispatchSurface::Complete);
+    let (_first_req, first_records, first) = router.plan_field_preflight(
+        &req_both_rows(ALIAS),
+        &req_both_rows(ALIAS),
+        &target,
+        DispatchSurface::Complete,
+    );
+    let (_second_req, second_records, second) = router.plan_field_preflight(
+        &req_both_rows(ALIAS),
+        &req_both_rows(ALIAS),
+        &target,
+        DispatchSurface::Complete,
+    );
     assert!(
         first_records.iter().all(|r| r.acted) && second_records.iter().all(|r| r.acted),
         "premise: both rows acted on both requests",

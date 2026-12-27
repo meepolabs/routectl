@@ -22,6 +22,12 @@ fn carry_test_row(req: &mut ChatRequest) {
     req.user = Some(TEST_UNSUPPORTED_SENTINEL.to_string());
 }
 
+/// Refuse the placed cache marker, then the closed-table test field, then serve.
+fn refuse_cache_marker_then_test_row(req: &ChatRequest) -> Result<()> {
+    refuse_cache_marker_while_carried(req)?;
+    refuse_test_row_while_carried(req)
+}
+
 /// Refuse the operator extra, then the closed-table test field, then serve.
 fn refuse_op_key_then_test_row(req: &ChatRequest) -> Result<()> {
     refuse_op_key_while_carried(req)?;
@@ -89,6 +95,8 @@ impl Provider for ExpiresOnce {
 /// One reverted dispatch whose outcome may arrive across an auth refresh.
 struct SettleRow {
     name: &'static str,
+    /// The operator extra on the entry; empty places a cache marker instead.
+    extras: &'static str,
     answer: Answer,
     /// The call answered with an expired-token 401, if any.
     expired_on: Option<usize>,
@@ -96,15 +104,17 @@ struct SettleRow {
     findings: &'static [(&'static str, FieldRepairOutcome)],
 }
 
-/// A revert awaits the outcome of the body it re-sent. An auth refresh
+/// An edit's revert awaits the outcome of the body it re-sent. An auth refresh
 /// re-sends that same body, so the revert is credited when the refreshed
 /// retry succeeds; a definitive failure settles it unrepaired, even when a
-/// later repair then serves the request.
+/// later repair then serves the request. An undone config setting stays off the
+/// target, so it is credited whenever the target serves.
 #[tokio::test]
 async fn a_revert_is_settled_by_a_definitive_outcome_not_by_an_auth_refresh() {
     let rows = [
         SettleRow {
             name: "revert, 401, refresh, served",
+            extras: OPERATOR_EXTRA,
             answer: refuse_op_key_while_carried,
             expired_on: Some(2),
             calls: 3,
@@ -112,17 +122,24 @@ async fn a_revert_is_settled_by_a_definitive_outcome_not_by_an_auth_refresh() {
         },
         SettleRow {
             name: "revert, 401, refresh, rejected again, field repair serves",
+            extras: OPERATOR_EXTRA,
             answer: refuse_op_key_then_test_row,
             expired_on: Some(2),
             calls: 4,
-            findings: &[
-                ("routectl_added", FieldRepairOutcome::Unrepaired),
-                ("routectl_added", FieldRepairOutcome::Repaired),
-            ],
+            findings: &[("routectl_added", FieldRepairOutcome::Repaired); 2],
         },
         SettleRow {
             name: "revert, rejected again, field repair serves",
+            extras: OPERATOR_EXTRA,
             answer: refuse_op_key_then_test_row,
+            expired_on: None,
+            calls: 3,
+            findings: &[("routectl_added", FieldRepairOutcome::Repaired); 2],
+        },
+        SettleRow {
+            name: "marker reverted, rejected again, field repair serves",
+            extras: "",
+            answer: refuse_cache_marker_then_test_row,
             expired_on: None,
             calls: 3,
             findings: &[
@@ -130,13 +147,25 @@ async fn a_revert_is_settled_by_a_definitive_outcome_not_by_an_auth_refresh() {
                 ("routectl_added", FieldRepairOutcome::Repaired),
             ],
         },
+        SettleRow {
+            name: "marker reverted, 401, refresh, served",
+            extras: "",
+            answer: refuse_cache_marker_while_carried,
+            expired_on: Some(2),
+            calls: 3,
+            findings: &[("routectl_added", FieldRepairOutcome::Repaired)],
+        },
     ];
     for surface in SURFACES {
         for row in &rows {
             let name = format!("{surface:?} {}", row.name);
             let provider = ExpiresOnce::new(row.answer, row.expired_on);
-            let block = format!("{ANTHROPIC}{OPERATOR_EXTRA}");
-            let router = router_over(&block, false, &[Arc::clone(&provider) as Arc<dyn Provider>]);
+            let block = format!("{ANTHROPIC}{}", row.extras);
+            let router = router_over(
+                &block,
+                row.extras.is_empty(),
+                &[Arc::clone(&provider) as Arc<dyn Provider>],
+            );
             let mut req = anthropic_request();
             carry_test_row(&mut req);
 
@@ -265,10 +294,45 @@ fn refuse_op_key_then_cache_marker(req: &ChatRequest) -> Result<()> {
     refuse_cache_marker_while_carried(req)
 }
 
-/// A target reverts at most once: a second declared edit rejected on the
-/// same target is not reverted, though budget remains.
+/// Refuse the top-level cache marker, then the system block's, while carried.
+fn refuse_both_cache_markers(req: &ChatRequest) -> Result<()> {
+    refuse_cache_marker_while_carried(req)?;
+    refuse_system_marker_while_carried(req)
+}
+
+/// A target reverts one edit of routectl's own at most: a second one rejected on
+/// the same target is not reverted, though budget remains.
 #[tokio::test]
-async fn a_target_reverts_at_most_once() {
+async fn a_target_reverts_at_most_one_edit() {
+    for surface in SURFACES {
+        let provider = ScriptedProvider::new(Some(faithful), refuse_both_cache_markers);
+        let router = router(ANTHROPIC, true, &[Arc::clone(&provider)]);
+
+        let outcome = dispatch(&router, surface, system_block_request()).await;
+
+        assert_eq!(provider.calls(), 2, "{surface:?}");
+        assert!(!outcome.served, "{surface:?}");
+        assert_eq!(
+            rejections(&router.wire_check_snapshot()),
+            [("routectl_added", FieldRepairOutcome::Unrepaired); 2],
+            "{surface:?}"
+        );
+        let paths: Vec<String> = warned(&outcome.events)
+            .into_iter()
+            .map(|(_, path, _)| path)
+            .collect();
+        assert_eq!(
+            paths,
+            ["/cache_control", "/system/0/cache_control"],
+            "{surface:?}: each rejected edit warns"
+        );
+    }
+}
+
+/// The undo of a config setting leaves the target its one revert: both rejected
+/// edits are undone and the request is served.
+#[tokio::test]
+async fn an_undone_setting_leaves_the_revert_of_an_edit() {
     for surface in SURFACES {
         let provider = ScriptedProvider::new(Some(faithful), refuse_op_key_then_cache_marker);
         let block = format!("{ANTHROPIC}{OPERATOR_EXTRA}");
@@ -276,15 +340,11 @@ async fn a_target_reverts_at_most_once() {
 
         let outcome = dispatch(&router, surface, anthropic_request()).await;
 
-        assert_eq!(
-            provider.calls(),
-            2,
-            "{surface:?}: the second edit is not undone"
-        );
-        assert!(!outcome.served, "{surface:?}");
+        assert_eq!(provider.calls(), 3, "{surface:?}: both edits are undone");
+        assert!(outcome.served, "{surface:?}");
         assert_eq!(
             rejections(&router.wire_check_snapshot()),
-            [("routectl_added", FieldRepairOutcome::Unrepaired); 2],
+            [("routectl_added", FieldRepairOutcome::Repaired); 2],
             "{surface:?}"
         );
         let sites: Vec<String> = warned(&outcome.events)
@@ -354,9 +414,8 @@ fn refuse_op_b_then_op_a(req: &ChatRequest) -> Result<()> {
 }
 
 /// Reverting one operator leaf leaves the other leaf, still on the retry,
-/// declared: a second rejection naming it is laid to the operator's edit
-/// (and, the target's one revert spent, declined), never to an undeclared
-/// routectl addition the learners would read.
+/// declared: a second rejection naming it is laid to the operator's edit and
+/// undone too, never to an undeclared routectl addition the learners would read.
 #[tokio::test]
 async fn reverting_one_masked_leaf_keeps_its_sibling_declared() {
     run_rows(&[Row {
@@ -366,10 +425,10 @@ async fn reverting_one_masked_leaf_keeps_its_sibling_declared() {
         request: anthropic_request,
         shape: faithful,
         answer: refuse_op_b_then_op_a,
-        calls: 2,
-        served: false,
+        calls: 3,
+        served: true,
         field_repairs: 0,
-        findings: &[("routectl_added", FieldRepairOutcome::Unrepaired); 2],
+        findings: &[("routectl_added", FieldRepairOutcome::Repaired); 2],
         warning: Some((ANTHROPIC_LANE, MASKED_OP_KEY, "operator_payload_extras")),
     }])
     .await;
@@ -406,10 +465,10 @@ async fn a_leaf_under_an_operator_added_container_reverts_alone() {
             request: no_container_request,
             shape: faithful,
             answer: refuse_op_b_then_op_a,
-            calls: 2,
-            served: false,
+            calls: 3,
+            served: true,
             field_repairs: 0,
-            findings: &[("routectl_added", FieldRepairOutcome::Unrepaired); 2],
+            findings: &[("routectl_added", FieldRepairOutcome::Repaired); 2],
             warning: Some((ANTHROPIC_LANE, MASKED_OP_KEY, "operator_payload_extras")),
         },
     ])

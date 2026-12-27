@@ -298,7 +298,7 @@ fn reactive_admits(shape: &Shape, req: &ChatRequest) -> bool {
 fn preflight_admits(shape: &Shape, req: &ChatRequest) -> bool {
     let (router, target) = fixture(shape);
     let (_planned, records, _plan) =
-        router.plan_field_preflight(req, &target, DispatchSurface::Complete);
+        router.plan_field_preflight(req, req, &target, DispatchSurface::Complete);
     assert!(
         !records.is_empty(),
         "{}: the planner must record a decision",
@@ -512,7 +512,7 @@ fn the_mantle_sub_lane_is_attributable_and_reads_its_own_allowlist() {
     assert!(reactive_admits(shape, &req), "the reactive arm plans");
     let (router, target) = fixture(shape);
     let (_planned, records, _plan) =
-        router.plan_field_preflight(&req, &target, DispatchSurface::Complete);
+        router.plan_field_preflight(&req, &req, &target, DispatchSurface::Complete);
     let paths: Vec<Option<&str>> = records.iter().map(|record| record.field_path).collect();
     assert_eq!(paths, vec![Some("max_tokens")]);
 }

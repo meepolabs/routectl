@@ -42,16 +42,12 @@ pub(super) fn emitted_effort(req: &ChatRequest) -> Option<Cow<'_, str>> {
     .map(Cow::Borrowed)
 }
 
-/// The effort level the operator's `payload_extras` put on the wire, where the
-/// target's body takes one there.
-pub(super) fn config_effort(req: &ChatRequest) -> Option<&str> {
-    let is_sent = req
-        .routectl_internal
+/// Whether the body for `req` takes its effort from `output_config` as the
+/// config set it.
+pub(super) fn takes_config_effort(req: &ChatRequest) -> bool {
+    req.routectl_internal
         .egress
-        .is_some_and(|egress| egress.wire_dialect() == Some(IngressDialect::Anthropic));
-    let extras = req.routectl_internal.operator_payload_extras.as_deref()?;
-    let level = extras.get("output_config")?.get("effort")?;
-    level.as_str().filter(|_| is_sent)
+        .is_some_and(|egress| egress.wire_dialect() == Some(IngressDialect::Anthropic))
 }
 
 fn canonical_effort(req: &ChatRequest) -> Option<&str> {
@@ -76,8 +72,13 @@ pub(super) fn effort_present(req: &ChatRequest, level: &str) -> bool {
 pub(super) fn write_effort(req: &mut ChatRequest, refused: &str, value: &str) {
     let canonical_holds_refused = canonical_effort(req)
         .is_some_and(|effort| [effort, anthropic_effort_level(effort)].contains(&refused));
-    let operator = req.routectl_internal.operator_payload_extras.as_mut();
-    let layers = [req.provider_extras.as_mut(), operator.map(Arc::make_mut)];
+    let operator = req
+        .routectl_internal
+        .operator_payload_extras
+        .as_mut()
+        .filter(|extras| extras["output_config"]["effort"] == refused)
+        .map(Arc::make_mut);
+    let layers = [req.provider_extras.as_mut(), operator];
     for sent in layers.into_iter().flatten().filter_map(|extras| {
         extras
             .get_mut("output_config")?

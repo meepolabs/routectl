@@ -68,6 +68,7 @@ fn planner_verdict_for(
         .expect("one target for the fixture model");
     let (_planned, records, _plan) = router.plan_field_preflight(
         req,
+        req,
         &target,
         crate::router::class_observe::DispatchSurface::Complete,
     );

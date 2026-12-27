@@ -326,13 +326,7 @@ impl Router {
             if model.upstream != upstream || self.resolved_models.contains_key(nickname) {
                 continue;
             }
-            let on_lane = model.provider == entry
-                || self
-                    .config
-                    .pools
-                    .get(&model.provider)
-                    .is_some_and(|pool| pool.members.iter().any(|member| member == entry));
-            if on_lane {
+            if self.config.target_includes(&model.provider, entry) {
                 out.push((entry.to_string(), nickname.clone()));
             }
         }

@@ -26,6 +26,14 @@ use routectl_core::wire_check::EditKind;
 #[cfg(any(feature = "openai-compat", feature = "gemini", feature = "bedrock"))]
 use routectl_core::wire_check::EditSite;
 
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini",
+    feature = "bedrock"
+))]
+use crate::managed_keys::retained_operator_value;
+
 /// The top-level key of the Chat and Responses formats.
 pub const PARALLEL_TOOL_CALLS_KEY: &str = "parallel_tool_calls";
 
@@ -56,7 +64,8 @@ fn tool_choice_choice(req: &ChatRequest) -> Option<bool> {
 
 /// The operator's `payload_extras` value still standing on `req`, as it goes
 /// out: whatever kind of value it is, no client choice replaces it. An object
-/// is merged with a client's object, as every extras key is.
+/// is merged with a client's object, as every extras key is, and stands while
+/// anything of it is left.
 #[cfg(any(
     feature = "openai-compat",
     feature = "openai-responses",
@@ -65,26 +74,8 @@ fn tool_choice_choice(req: &ChatRequest) -> Option<bool> {
 ))]
 pub fn operator_value(req: &ChatRequest) -> Option<&Value> {
     let operator = carried_value(req.routectl_internal.operator_payload_extras.as_deref())?;
-    carried_value(req.provider_extras.as_ref()).filter(|carried| still_holds(carried, operator))
-}
-
-/// Whether `carried` still holds `operator`, each member of an object counted
-/// on its own.
-#[cfg(any(
-    feature = "openai-compat",
-    feature = "openai-responses",
-    feature = "gemini",
-    feature = "bedrock"
-))]
-fn still_holds(carried: &Value, operator: &Value) -> bool {
-    match (carried, operator) {
-        (Value::Object(carried), Value::Object(operator)) => operator.iter().all(|(key, value)| {
-            carried
-                .get(key)
-                .is_some_and(|held| still_holds(held, value))
-        }),
-        _ => carried == operator,
-    }
+    carried_value(req.provider_extras.as_ref())
+        .filter(|carried| retained_operator_value(operator, carried).is_some())
 }
 
 /// Whether `req` allows several tool calls in one reply.

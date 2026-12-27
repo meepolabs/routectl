@@ -438,19 +438,23 @@ fn set_state(meta: &mut DispatchMeta, rejection: usize, state: RevertState) {
     }
 }
 
-/// One chain target's revert: whether it spent its one revert, and which
-/// rejection the attempt in flight re-sends after it.
+/// One chain target's reverts: whether it spent the one of a declared edit,
+/// which rejection the attempt in flight re-sends after that, and the rejections
+/// answered by undoing a config setting. An undone setting stays off the target,
+/// so its rejection is repaired whenever the target serves the request.
 #[derive(Debug, Default)]
 pub(super) struct TargetRevert {
     attempted: bool,
     awaiting: Option<usize>,
+    settings_undone: Vec<usize>,
 }
 
 impl TargetRevert {
     /// Undo the config setting `site` names, else `edit`, on `attempt_req`,
     /// drawing one repair from `budget` last. `false` when this target already
-    /// reverted, the revert does not hold, or the budget is spent; nothing is
-    /// changed or charged then.
+    /// reverted an edit, the revert does not hold, or the budget is spent; nothing
+    /// is changed or charged then. Each setting is undone on its own, and at most
+    /// once: the request then holds the client's value, not the config's.
     pub(super) fn try_apply(
         &mut self,
         edit: Option<&DeclaredEdit>,
@@ -460,13 +464,11 @@ impl TargetRevert {
         meta: &mut DispatchMeta,
         budget: &mut RepairBudget,
     ) -> bool {
-        if self.attempted {
-            return false;
-        }
         let rejection = site.pending;
-        let undone = match (&site.config, edit, &site.locator) {
+        let setting = site.setting();
+        let undone = match (setting, edit, &site.locator) {
             (Some(path), _, _) => undo_setting(path.as_slice(), client_req, attempt_req),
-            (None, Some(edit), Some(locator)) => revert(
+            (None, Some(edit), Some(locator)) if !self.attempted => revert(
                 edit,
                 locator.as_slice(),
                 &site.sent,
@@ -488,20 +490,31 @@ impl TargetRevert {
             declared.remove(position);
         }
         *attempt_req = reverted;
-        self.attempted = true;
-        self.awaiting = Some(rejection);
+        if setting.is_some() {
+            self.settings_undone.push(rejection);
+        } else {
+            self.attempted = true;
+            self.awaiting = Some(rejection);
+        }
         set_state(meta, rejection, RevertState::Reverted);
         true
     }
 
-    /// The attempt in flight failed, so a revert it re-sent did not succeed.
+    /// The attempt in flight failed, so an edit's revert it re-sent did not
+    /// succeed.
     pub(super) const fn on_failure(&mut self) {
         self.awaiting = None;
     }
 
-    /// The attempt in flight succeeded, and with it a revert it re-sent.
+    /// The attempt in flight succeeded, and with it a revert it re-sent and every
+    /// undone setting.
     pub(super) fn on_success(&mut self, meta: &mut DispatchMeta) {
-        if let Some(rejection) = self.awaiting.take() {
+        for rejection in self
+            .awaiting
+            .take()
+            .into_iter()
+            .chain(self.settings_undone.drain(..))
+        {
             set_state(meta, rejection, RevertState::Succeeded);
         }
     }

@@ -13,6 +13,7 @@ use routectl_core::{ChatRequest, Error, sanitize_for_log};
 use routectl_core::capability::SignalTier;
 use routectl_core::wire_check::EditSite;
 
+use super::super::field_repair::MemberOwner;
 use super::super::rejection_parser::{NamedRejection, RawPath};
 use super::super::repair_budget::RepairBudget;
 use super::super::{DispatchMeta, DispatchTarget};
@@ -69,9 +70,9 @@ impl RepairSink for EngineSink<'_, '_> {
         )
     }
 
-    fn remove_member(&mut self, path: &RawPath, tier: SignalTier) -> bool {
+    fn remove_member(&mut self, path: &RawPath, owner: MemberOwner, tier: SignalTier) -> bool {
         self.learning.try_member_repair(
-            path,
+            (path, owner),
             tier,
             self.err,
             self.target,

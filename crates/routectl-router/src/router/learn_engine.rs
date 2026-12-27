@@ -35,9 +35,11 @@ use routectl_providers::effort::VALID_EFFORT_TOKENS;
 use super::capability_learn::LearnDedupeKey;
 use super::capability_observe::{EvidenceScope, UntranslatedCapabilities};
 use super::class_observe::{DispatchSurface, upstream_facts};
+use super::config_value::ConfigRefusal;
 use super::field_preflight::{FieldPreflightPlan, PreflightedRow};
 use super::field_repair::{
     FieldRepairHandle, FieldRepairPlan, FieldRepairRow, FieldRepairTable, FieldSettlementMode,
+    MemberOwner,
 };
 use super::learn_proposers::{
     BetaProposer, CapabilityProposer, CarriedMemberProposer, FieldRowProposer, ReplayProposer,
@@ -80,8 +82,9 @@ pub(super) struct RejectionSite {
     /// What the body that went out held at `locator`.
     pub(super) sent: SentSlot,
     /// The setting of the operator's `payload_extras` that put the refused
-    /// value on the wire, on any lane.
-    pub(super) config: Option<RawPath>,
+    /// value on the wire, on any lane. The repair, the undo and the log line all
+    /// take its path from here.
+    pub(super) config: Option<ConfigRefusal>,
     /// The rejection's position among the request's pending rejections.
     pub(super) pending: usize,
     /// The effort level the body that went out sent.
@@ -188,6 +191,14 @@ impl RejectionSite {
         (!needs_carried || is_carried) && !site.is_some_and(|site| site.is_second_limit)
     }
 
+    /// The one config setting the rejection names.
+    pub(super) const fn setting(&self) -> Option<&RawPath> {
+        match &self.config {
+            Some(ConfigRefusal::Setting(path)) => Some(path),
+            _ => None,
+        }
+    }
+
     /// Whether a declared edit that could not be undone still leaves the
     /// rejection to the proposers: only one routectl-written required field
     /// does, since the upstream may refuse routectl's value and a learned
@@ -254,10 +265,15 @@ pub(super) enum Proposal {
         value: Option<RejectionValue>,
         echoed_limit: Option<EchoedLimit>,
     },
-    /// Remove the client member the rejection named, at exactly that path,
-    /// from every node carrier (or the client's top-level extras) holding it.
+    /// Remove the member the rejection named, at exactly that path: a config
+    /// setting, or a client's from every node carrier (or the client's top-level
+    /// extras) holding it.
     /// Only for a member no closed-table row names.
-    CarriedMember { path: RawPath, tier: SignalTier },
+    CarriedMember {
+        path: RawPath,
+        owner: MemberOwner,
+        tier: SignalTier,
+    },
     /// Re-send the attempt withholding the named client `anthropic-beta`
     /// flags; a success then learns a `beta:<flag>` negative for each.
     Beta { flags: Vec<String> },
@@ -395,7 +411,7 @@ pub(super) trait RepairSink {
     fn strip_replay(&mut self) -> bool;
     fn repair_field(&mut self, named: NamedRejection) -> bool;
     fn canary_retry(&mut self, named: NamedRejection) -> bool;
-    fn remove_member(&mut self, path: &RawPath, tier: SignalTier) -> bool;
+    fn remove_member(&mut self, path: &RawPath, owner: MemberOwner, tier: SignalTier) -> bool;
     fn withhold_betas(&mut self, flags: Vec<String>) -> bool;
     fn remove_tools(&mut self, removed: RemovedTools) -> bool;
 }
@@ -482,8 +498,8 @@ fn take_proposal(proposal: Proposal, sink: &mut impl RepairSink) -> Option<Arbit
                 sink.canary_retry(named).then_some(Arbitration::CanaryRetry)
             }
         }
-        Proposal::CarriedMember { path, tier } => sink
-            .remove_member(&path, tier)
+        Proposal::CarriedMember { path, owner, tier } => sink
+            .remove_member(&path, owner, tier)
             .then_some(Arbitration::FieldRepair),
         Proposal::Beta { flags } => sink
             .withhold_betas(flags)
@@ -633,9 +649,10 @@ impl<'a> AttemptLearning<'a> {
             .router
             .plan_replay_carry(target, attempt_req, meta, now);
         let preflighted: Vec<PreflightedRow> = self.preflight.handled_rows().collect();
-        self.field_plan =
-            self.router
-                .plan_field_carry(target, attempt_req, mode, now, &preflighted);
+        self.field_plan = self
+            .router
+            .plan_field_carry(target, attempt_req, mode, now, &preflighted)
+            .map(|plan| plan.for_client(self.preflight.asked_one_call));
     }
 
     /// Whether the previous attempt ended in a repair, which re-dispatches
@@ -756,7 +773,7 @@ impl<'a> AttemptLearning<'a> {
     #[expect(clippy::too_many_arguments)]
     fn try_member_repair(
         &mut self,
-        path: &RawPath,
+        (path, owner): (&RawPath, MemberOwner),
         tier: SignalTier,
         err: &Error,
         target: &DispatchTarget,
@@ -769,7 +786,7 @@ impl<'a> AttemptLearning<'a> {
         };
         let status = upstream_facts(err).status.unwrap_or(0);
         if plan
-            .apply_member(path, tier, attempt_req, meta, budget, status)
+            .apply_member((path, owner), tier, attempt_req, meta, budget, status)
             .is_none()
         {
             return false;

@@ -46,12 +46,12 @@ const REPLACEABLE_VALUE_SITES: [EditSite; 5] = [
     EditSite::LegacyFieldFold,
 ];
 
-/// The config setting `rejection` refuses, as `attempt_req` holds it.
-fn config_setting(rejection: &Rejection<'_>, attempt_req: &ChatRequest) -> Option<ConfigSetting> {
-    let path = rejection.site.as_ref()?.config.as_ref()?;
+/// The config setting `rejection` refuses.
+fn config_setting(rejection: &Rejection<'_>) -> Option<ConfigSetting> {
+    let path = rejection.site.as_ref()?.setting()?;
     Some(ConfigSetting::at(
         rejection.target,
-        attempt_req,
+        rejection.client_req,
         path.as_slice(),
     ))
 }
@@ -98,7 +98,9 @@ impl AttemptLearning<'_> {
     /// A refused value of the operator's `payload_extras`
     /// ([`RejectionSite::config`]) is read by the field learners first, on every
     /// lane, and by no other. The undo answers what they leave: a refused value
-    /// of a known field, or a key no learned entry can be named after.
+    /// of a known field, or a key no learned entry can be named after. A name
+    /// that fits a setting and another place of the body says nothing about
+    /// either, so nothing answers it.
     ///
     /// A rejection laid to the request's defective transcript (see
     /// [`Rejection::transcript_rejection`]) proceeds without consulting any
@@ -149,6 +151,15 @@ impl AttemptLearning<'_> {
         }
         if !self.transcript_rejection {
             self.settle_field_moved_on(&rejection, attempt_req, meta);
+            if is_config
+                && rejection
+                    .site
+                    .as_ref()
+                    .and_then(RejectionSite::setting)
+                    .is_none()
+            {
+                return FailureDecision::Proceed;
+            }
             let decision = self.arbitrate_proposers(&rejection, attempt_req, meta, budget, dedupe);
             if !is_config || matches!(decision, FailureDecision::Retry { .. }) {
                 return decision;
@@ -179,7 +190,7 @@ impl AttemptLearning<'_> {
         let sent = self
             .named_row(rejection)
             .and_then(|named| Some((named.row, named.row.sent_value(attempt_req)?)));
-        let setting = config_setting(rejection, attempt_req);
+        let setting = config_setting(rejection);
         let reverted = answer_declared_edit(
             &mut self.revert,
             rejection.site.as_ref(),
@@ -293,7 +304,7 @@ impl AttemptLearning<'_> {
         budget: &mut RepairBudget,
         dedupe: &mut HashSet<LearnDedupeKey>,
     ) -> FailureDecision {
-        let setting = config_setting(rejection, attempt_req);
+        let setting = config_setting(rejection);
         let (err, class, target) = (rejection.err, rejection.class, rejection.target);
         let client_req = rejection.client_req;
         let withheld_betas = std::sync::Arc::clone(&attempt_req.routectl_internal.withheld_betas);

@@ -13,7 +13,7 @@ use crate::capability_strip::strippable_keys;
 
 use super::Router;
 use super::class_observe::upstream_facts;
-use super::field_repair::{class_can_name_a_field, rejected_field};
+use super::field_repair::{MemberOwner, class_can_name_a_field, rejected_field};
 use super::learn_engine::{
     Proposal, Proposer, Reading, RejectionInput, RejectionSite, RemovedTools,
 };
@@ -145,7 +145,7 @@ pub(super) struct CarriedMemberProposer;
 
 impl Proposer for CarriedMemberProposer {
     fn propose(&self, input: &RejectionInput<'_>) -> Reading {
-        let Some(path) = refused_client_member(input) else {
+        let Some((path, owner)) = refused_client_member(input) else {
             return Reading::NotMine;
         };
         if path
@@ -157,20 +157,22 @@ impl Proposer for CarriedMemberProposer {
         }
         Reading::Proposes(Proposal::CarriedMember {
             path,
+            owner,
             tier: SignalTier::SelfIdentifying,
         })
     }
 }
 
 /// The member of the client's or of the config the rejection refuses, unless a
-/// closed-table row is proposed for it.
-fn refused_client_member(input: &RejectionInput<'_>) -> Option<RawPath> {
+/// closed-table row is proposed for it. A config setting is one only where the
+/// refused member spells its keys one for one: a learned name leaves out what
+/// looks like an index and splits a key at its dots.
+fn refused_client_member(input: &RejectionInput<'_>) -> Option<(RawPath, MemberOwner)> {
     let site = input.site.as_ref()?;
     let is_clients =
         site.provenance == RejectionProvenance::ClientUnchanged && site.in_egress == Some(true);
-    if !(is_clients || site.config.is_some())
-        || FieldRowProposer.propose(input).proposal().is_some()
-    {
+    let setting = site.setting();
+    if !(is_clients || setting.is_some()) || FieldRowProposer.propose(input).proposal().is_some() {
         return None;
     }
     let provider_kind = input.target.provider_kind?;
@@ -183,6 +185,11 @@ fn refused_client_member(input: &RejectionInput<'_>) -> Option<RawPath> {
         upstream_facts(input.err).status?,
         input.err.parsed_body(),
     )
+    .filter(|refused| setting.is_none_or(|setting| setting == refused))
+    .map(|refused| {
+        let owner = setting.map_or(MemberOwner::Client, |_| MemberOwner::Config);
+        (refused, owner)
+    })
 }
 
 /// Proposes withholding the `anthropic-beta` flags a beta rejection names,

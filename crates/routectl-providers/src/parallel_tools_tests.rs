@@ -1141,6 +1141,22 @@ fn an_operators_non_boolean_value_goes_out_as_written_and_is_no_client_choice() 
     }
 }
 
+/// An operator's object that lost a member still stands: what is left goes out,
+/// and no client choice replaces it.
+#[test]
+fn what_is_left_of_an_operators_object_still_stands() {
+    let plain = request(From::AnthropicIngress, vec![function_tool("lookup")], None);
+    let asked = with_setting(&plain, &json!(true));
+    let mut req = with_operator_value(asked, json!({"a": 1, "b": 2}));
+    req.provider_extras = Some(json!({"parallel_tool_calls": {"b": 2}}));
+
+    assert_eq!(parallel_calls_allowed(&req), None);
+    assert_eq!(
+        send(Lane::Chat, &req).body["parallel_tool_calls"],
+        json!({"b": 2})
+    );
+}
+
 /// Once the operator's value is taken back, the client's own is read again.
 #[test]
 fn an_undone_operator_value_leaves_the_clients_own() {

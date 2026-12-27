@@ -3806,9 +3806,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   ranks among pre-dial refusals, gate refusals and other dialed errors
 - `src/router/config_value.rs` -- the one reading of "the operator's
   `payload_extras` put this there", for every egress and client format:
-  `refused_setting` (what a rejection names), `sets` / `dotted_paths` (what a
-  request still holds), `is_setting_of` (whether a stored name is still
-  configured), `is_one_call_the_clients`; and `ConfigSetting` with
+  `refused_setting` (the one place a rejection names in the finished body, or that
+  it names several), `sets` / `dotted_paths` (what a
+  request still holds), `is_setting_of` (whether every model of a lane still
+  sends a stored name), `asks_one_call` / `is_one_call_the_clients`; and `ConfigSetting` with
   `warn_config_settings`, the capped line naming a refused setting
 - `src/router/class_observe.rs` -- pure classification/observability leaf
   shared across the dispatch surfaces: `DispatchSurface` (+ `as_str` and the
@@ -3997,8 +3998,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   declined) and `undo_setting` (a config value the learners left, restored to
   the client's value or removed)
   with its postcondition (the request slot equals what was sent and, undone,
-  equals the client's wire value), `TargetRevert` (once per target, draws the
-  request's `RepairBudget` last, and un-declares exactly one occurrence of
+  equals the client's wire value), `TargetRevert` (one edit and each config
+  setting once per target, draws the request's `RepairBudget` last, and un-declares exactly one occurrence of
   the undone edit, since sibling leaves under a masked container share its
   pattern), the content-free `WireRevert` state on
   `DispatchMeta` that `emit_wire_rejections` reads for the outcome

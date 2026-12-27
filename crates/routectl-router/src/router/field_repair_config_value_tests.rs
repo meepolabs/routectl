@@ -1476,19 +1476,6 @@ mod config_value {
         assert_eq!(seat.sent_at("service_tier")[1], None);
     }
 
-    /// A name that fits two settings is laid to neither.
-    #[tokio::test]
-    async fn a_refusal_that_fits_two_settings_changes_neither() {
-        let seat = Refusing::new(CHAT, |_| Some(field_refused(CHAT.egress, "zz.a")));
-        let router = router_of(CHAT, "\"zz.a\" = 1, zz = { a = 2 }", &seat);
-
-        let done = turn(&router, request(CHAT.client, &json!({})), false).await;
-
-        assert!(!done.served);
-        assert_eq!(seat.calls(), 1);
-        assert!(done.lines().is_empty());
-    }
-
     /// An error that is not about the request's fields undoes nothing, whatever
     /// `error.param` says.
     #[tokio::test]
@@ -1671,4 +1658,6 @@ mod config_value {
         assert_eq!(seat.calls(), 1);
         assert!(done.learned().is_empty() && done.lines().is_empty());
     }
+
+    include!("field_repair_config_place_tests.rs");
 }

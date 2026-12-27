@@ -1093,8 +1093,10 @@ it like a client's own setting, for every client format:
 - **A value of a field the provider knows is refused.** routectl sends the
   request again with what the client set there, or without the field. Nothing
   is remembered, so every request costs one extra call until you change the
-  value. An effort level is the exception: it is replaced by the nearest one
-  the provider lists, and that is remembered.
+  value. An effort level in `output_config` on `anthropic-messages` and
+  `bedrock-invoke` is the exception: it is replaced by the nearest one the
+  provider lists, and that is remembered as for a client's own level. On Bedrock Mantle and on
+  `openai-chat` a refused effort level is handled like any other value.
 - **How long it is remembered.** An unknown field is tried again after
   [`decay_hours`](#learned-capability-tempo-capability), not at a restart. The
   settings routectl knows by name, `parallel_tool_calls` on `openai-chat`
@@ -1107,11 +1109,24 @@ it like a client's own setting, for every client format:
 - **To have it always sent**, list `field:zz_map.a` under `force_supported` in
   [`[capability.overrides]`](#learned-capability-tempo-capability). Each
   refusal is then repaired and costs one extra call.
+- **Several refused settings** in one request are each handled this way, as far
+  as the request's limit on repairs allows.
+
+This also holds for a setting you use as a restriction, such as a limit on data
+retention or on where a request may be routed: when the provider refuses it, it
+is left out and the request is served without it. `force_supported` does not
+prevent that.
+
+A remembered refusal shows on the Models tab ("Refused", "Normally removed
+before sending"), in `routectl doctor` and in the log. A refused value shows
+only in the log.
 
 A refusal on a token count also counts, for client and config settings alike,
 and `routectl capability purge` lifts it. A server on this machine is repaired
-the same way and nothing is remembered. A setting whose own name contains a dot
-is taken back on each request and not remembered. On `bedrock-converse` a
+the same way and nothing is remembered. A setting whose own name contains a dot,
+or that sits under a key made of digits, is taken back on each request and not
+remembered. When the refused name fits a setting and another field of the
+request, the provider's error is returned. On `bedrock-converse` a
 refused unknown field is returned as the provider's error. `openai-responses`
 always sends `parallel_tool_calls`, `true` when nothing else is set, so a
 provider that refuses the field itself still refuses the request.

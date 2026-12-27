@@ -734,7 +734,7 @@ fn a_retest_success_clears_the_verdict_only_when_the_field_was_sent() {
         req.temperature = Some(0.5);
         let target = target(&router, &req);
         let (mut sent, _, plan) =
-            router.plan_field_preflight(&req, &target, DispatchSurface::Complete);
+            router.plan_field_preflight(&req, &req, &target, DispatchSurface::Complete);
         assert!(plan.canary_surface().is_some(), "premise: a retest");
         let mut learning = AttemptLearning::new(
             &router,

@@ -318,6 +318,8 @@ pub(super) struct FieldPreflightPlan<'a> {
     /// The wire dialect the attempt shares with its client, for declaring a
     /// canary's repaired retry; `None` on a translation lane.
     wire: Option<IngressDialect>,
+    /// Whether the client's own top-level field asks for one tool call.
+    pub(super) asked_one_call: bool,
 }
 
 /// A row pre-flight handled before dispatch, by its verdict's identity.
@@ -497,7 +499,8 @@ impl Router {
     /// Plan the per-target request for `target`, starting from
     /// `original_req` -- the canonical request as the client sent it,
     /// upstream of any per-attempt overlay or strip this walk has already
-    /// applied for a PRIOR target in the same chain.
+    /// applied for a PRIOR target in the same chain. `client` is the request with
+    /// no overlay at all, for telling the client's settings from the config's.
     ///
     /// Returns a fresh clone, one immutable decision record PER CONSIDERED
     /// closed-table row, and the plan whose settlement the caller owes (see
@@ -535,16 +538,22 @@ impl Router {
     pub(super) fn plan_field_preflight<'a>(
         &'a self,
         original_req: &ChatRequest,
+        client: &ChatRequest,
         target: &DispatchTarget,
         surface: DispatchSurface,
     ) -> (ChatRequest, Vec<FieldPreflight>, FieldPreflightPlan<'a>) {
+        let mut plan = FieldPreflightPlan {
+            wire: fidelity_dialect(target, original_req),
+            asked_one_call: config_value::asks_one_call(client),
+            ..FieldPreflightPlan::default()
+        };
         let PreflightLane { lane, table } = match self.preflight_lane(target) {
             Ok(view) => view,
             Err(reason) => {
                 return (
                     original_req.clone(),
                     vec![unchanged_record(target, None, None, reason)],
-                    FieldPreflightPlan::default(),
+                    plan,
                 );
             }
         };
@@ -558,7 +567,7 @@ impl Router {
                     None,
                     FIELD_PREFLIGHT_NO_GROUNDED_FIELD,
                 )],
-                FieldPreflightPlan::default(),
+                plan,
             );
         }
         // Accumulates the adopted rewrites. Starts as a clone of the ORIGINAL,
@@ -567,10 +576,6 @@ impl Router {
         // adopted rather than reverting it.
         let mut planned = original_req.clone();
         let mut records = Vec::new();
-        let mut plan = FieldPreflightPlan {
-            wire: fidelity_dialect(target, original_req),
-            ..FieldPreflightPlan::default()
-        };
         walk_rows(original_req, &mut planned, table, |planned, row, sent| {
             // The canary slot is offered to a row only while it is still free:
             // the arm settles one plan, so a second claim could never be
@@ -580,7 +585,7 @@ impl Router {
             let can_claim_canary = plan.canary.is_none();
             let decided = self.plan_one_row(
                 planned,
-                (target, lane.as_ref()),
+                (target, lane.as_ref(), client),
                 row,
                 surface,
                 can_claim_canary,
@@ -591,7 +596,7 @@ impl Router {
             acted
         });
         for member in members {
-            let decided = self.plan_one_member(&mut planned, target, member);
+            let decided = self.plan_one_member(&mut planned, client, target, member);
             plan.absorb(&mut records, decided);
         }
         (planned, records, plan)
@@ -669,7 +674,7 @@ impl Router {
     fn plan_one_row<'a>(
         &'a self,
         planned: &mut ChatRequest,
-        (target, lane): PreflightTarget<'_>,
+        (target, lane, client): (&DispatchTarget, Option<&AttributableLane<'_>>, &ChatRequest),
         row: FieldRepairRow,
         surface: DispatchSurface,
         can_claim_canary: bool,
@@ -725,7 +730,7 @@ impl Router {
         } else {
             key
         };
-        match self.adopt_row(planned, target, row, edit, &key, authorization) {
+        match self.adopt_row(planned, (target, client), row, edit, &key, authorization) {
             Ok(decision) => decision,
             Err(reason) => refuse(reason),
         }
@@ -813,7 +818,7 @@ impl Router {
     fn adopt_row<'a>(
         &'a self,
         planned: &mut ChatRequest,
-        target: &DispatchTarget,
+        (target, client): (&DispatchTarget, &ChatRequest),
         row: FieldRepairRow,
         edit: PreflightEdit,
         key: &FieldVerdictKey,
@@ -824,11 +829,14 @@ impl Router {
         // implementation rather than a copy per caller.
         let fill_clamped =
             matches!(edit, PreflightEdit::Ceiling(_)) && row.surface.clamp_writes_fill(planned);
-        let loses_choice = edit == PreflightEdit::Drop && row.surface.drop_loses_choice(planned);
+        let loses_choice = edit == PreflightEdit::Drop
+            && row
+                .surface
+                .drop_loses_choice(planned, config_value::asks_one_call(client));
         let config = row
             .surface
             .config_path(planned)
-            .map(|path| ConfigSetting::at(target, planned, path));
+            .map(|path| ConfigSetting::at(target, client, path));
         let adopted = apply_transform(planned, row.surface, edit)
             .ok_or(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION)?;
         // The request is now counted against this identity's wrong-repair
@@ -1163,11 +1171,12 @@ impl Router {
             return None;
         }
         let is_value_refused = named.kind == RejectionKind::InvalidValue;
-        let action = if is_value_refused || surface.drop_loses_choice(attempt_req) {
-            FIELD_ACTION_LOSSY_DROP_REPAIR
-        } else {
-            FIELD_ACTION_DROP_REPAIR
-        };
+        let action =
+            if is_value_refused || surface.drop_loses_choice(attempt_req, plan.asked_one_call) {
+                FIELD_ACTION_LOSSY_DROP_REPAIR
+            } else {
+                FIELD_ACTION_DROP_REPAIR
+            };
         if is_value_refused && let Some(canary) = plan.canary.take() {
             canary.settle_inconclusive();
         }

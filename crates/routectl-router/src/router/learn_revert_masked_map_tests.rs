@@ -176,7 +176,7 @@ async fn a_refused_operator_extra_is_undone_alone_beside_another_in_the_same_map
 }
 
 /// The extra still on the retry stays declared: its refusal is laid to the
-/// operator, and with the target's one revert spent the request fails.
+/// operator and undone as well, and the request is served.
 #[tokio::test]
 async fn the_extra_left_on_the_retry_stays_laid_to_the_operator() {
     for surface in SURFACES {
@@ -191,13 +191,13 @@ async fn the_extra_left_on_the_retry_stays_laid_to_the_operator() {
 
             let outcome = dispatch(&router, surface, client_map_request(map)).await;
 
-            assert_eq!(provider.calls(), 2, "{name}: re-sent once");
-            assert!(!outcome.served, "{name}");
+            assert_eq!(provider.calls(), 3, "{name}: re-sent twice");
+            assert!(outcome.served, "{name}");
             assert_eq!(
                 rejections(&router.wire_check_snapshot()),
                 [
-                    ("routectl_added", FieldRepairOutcome::Unrepaired),
-                    ("client_changed", FieldRepairOutcome::Unrepaired),
+                    ("routectl_added", FieldRepairOutcome::Repaired),
+                    ("client_changed", FieldRepairOutcome::Repaired),
                 ],
                 "{name}"
             );

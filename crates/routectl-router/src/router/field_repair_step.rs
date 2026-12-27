@@ -122,6 +122,8 @@ pub(in crate::router) struct FieldRepairPlan<'a> {
     applied: bool,
     /// Whether the target's base URL names a local destination.
     local: bool,
+    /// Whether the client's own top-level field asks for one tool call.
+    asked_one_call: bool,
     /// The wire dialect the attempt shares with its client, for declaring the
     /// repair's edit; `None` on a translation lane.
     wire: Option<IngressDialect>,
@@ -276,6 +278,7 @@ impl<'a> FieldRepairPlan<'a> {
             history: Vec::new(),
             applied: false,
             local: false,
+            asked_one_call: false,
             wire,
             exits: match &reclaim {
                 Some(admission) => Some(admission.exits),
@@ -331,6 +334,13 @@ impl<'a> FieldRepairPlan<'a> {
     /// This plan, on a target whose base URL is local when `local`.
     pub(super) const fn on_local_target(mut self, local: bool) -> Self {
         self.local = local;
+        self
+    }
+
+    /// This plan, for a client that `asked` for one tool call per reply in its
+    /// own top-level field.
+    pub(in crate::router) const fn for_client(mut self, asked: bool) -> Self {
+        self.asked_one_call = asked;
         self
     }
 
@@ -669,7 +679,8 @@ impl<'a> FieldRepairPlan<'a> {
         };
         let fill_clamped =
             matches!(edit, FieldEdit::Ceiling(_)) && surface.clamp_writes_fill(attempt_req);
-        let loses_choice = edit == FieldEdit::Drop && surface.drop_loses_choice(attempt_req);
+        let loses_choice =
+            edit == FieldEdit::Drop && surface.drop_loses_choice(attempt_req, self.asked_one_call);
         if !edit.apply_to(surface, attempt_req) {
             // FAIL CLOSED. A rewrite or a ceiling may refuse by design; a drop
             // cannot (`present_in` held above), so one here is a divergence the
@@ -804,7 +815,7 @@ use apply::MutatedCandidate;
 #[path = "field_repair_step_member.rs"]
 mod member;
 pub(in crate::router) use member::{
-    carried_member_paths, carries_unmodeled_members, is_carried_member_path,
+    MemberOwner, carried_member_paths, carries_unmodeled_members, is_carried_member_path,
     member_drop_loses_choice, states_client_choice, without_carried_member,
 };
 

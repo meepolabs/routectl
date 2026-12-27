@@ -11,13 +11,10 @@ struct MemberVerdict {
 }
 
 /// The request without one member, the wire pointer the removal is declared
-/// under, whether the removal loses a choice of the client's, and what the
-/// authorization rests on.
+/// under, and what the authorization rests on.
 struct MemberEdit {
     adopted: ChatRequest,
     pointer: String,
-    loses_choice: bool,
-    config: Option<ConfigSetting>,
     authorization: PreflightAuthorization,
 }
 
@@ -87,14 +84,7 @@ impl Router {
         })?;
         let (adopted, pointer) = super::field_repair::without_carried_member(planned, &member.path)
             .ok_or(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION)?;
-        let keys: Vec<&str> = member.path.split('.').collect();
         Ok(MemberEdit {
-            config: config_value::sets(planned, &keys)
-                .then(|| ConfigSetting::at(target, planned, &keys)),
-            loses_choice: super::field_repair::member_drop_loses_choice(
-                super::field_repair::states_client_choice(planned),
-                &adopted,
-            ),
             adopted,
             pointer,
             authorization,
@@ -110,6 +100,7 @@ impl Router {
     fn plan_one_member<'a>(
         &'a self,
         planned: &mut ChatRequest,
+        client: &ChatRequest,
         target: &DispatchTarget,
         member: MemberVerdict,
     ) -> RowDecision<'a> {
@@ -131,8 +122,6 @@ impl Router {
         let MemberEdit {
             adopted,
             pointer,
-            loses_choice,
-            config,
             authorization,
         } = match self.decide_member(planned, target, &member) {
             Ok(decision) => decision,
@@ -145,6 +134,13 @@ impl Router {
         else {
             return refuse(FIELD_PREFLIGHT_NOT_ELIGIBLE);
         };
+        let keys: Vec<&str> = member.path.split('.').collect();
+        let config =
+            config_value::sets(planned, &keys).then(|| ConfigSetting::at(target, client, &keys));
+        let loses_choice = super::field_repair::member_drop_loses_choice(
+            super::field_repair::states_client_choice(planned, config_value::asks_one_call(client)),
+            &adopted,
+        );
         *planned = adopted;
         if fidelity_dialect(target, planned).is_some() {
             super::edit_declare::declare(planned, EditSite::Preflight, pointer, EditKind::Remove);

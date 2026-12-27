@@ -236,6 +236,15 @@ fn remove_member(req: &mut ChatRequest, kind: Carrier, path: &[&str]) -> usize {
     removed
 }
 
+/// Whose member a refusal was attributed to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::router) enum MemberOwner {
+    /// A setting of the operator's `payload_extras`, at exactly the refused
+    /// path.
+    Config,
+    Client,
+}
+
 /// Where a member the generic arm may remove sits.
 #[derive(Clone, Copy)]
 enum MemberPlace {
@@ -335,9 +344,10 @@ pub(in crate::router) fn without_carried_member(
 }
 
 /// Whether the body `req` becomes states the client's request for one tool
-/// call per reply, with a tool to call.
-pub(in crate::router) fn states_client_choice(req: &ChatRequest) -> bool {
-    states_one_call(req) && config_value::is_one_call_the_clients(req)
+/// call per reply, with a tool to call. `asked` is
+/// [`asks_one_call`](config_value::asks_one_call) of the client's request.
+pub(in crate::router) fn states_client_choice(req: &ChatRequest, asked: bool) -> bool {
+    states_one_call(req) && config_value::is_one_call_the_clients(req, asked)
 }
 
 /// Whether the member drop that made `after` loses the client's request for
@@ -410,18 +420,18 @@ enum MemberClaim<'a> {
 
 impl<'a> FieldRepairPlan<'a> {
     /// Remove the member `path` names from `attempt_req`, for a rejection
-    /// already attributed to it: a config setting, on any lane, or a member the
-    /// client sent unchanged on a fidelity lane, from every carrier at exactly
-    /// that position.
+    /// already attributed to its `owner`: a config setting, on any lane, or a
+    /// member the client sent unchanged on a fidelity lane, from every carrier at
+    /// exactly that position. A client's rejection never removes a setting.
     ///
     /// `Some(status)`: the member was removed, one repair was charged, the
     /// removal was declared, and a step awaits settlement. `None`: nothing
-    /// changed and nothing was charged -- neither the config nor, on a fidelity
-    /// lane, a carrier holds exactly that member, this target already repaired
-    /// it, the allowance is spent, or the verdict cannot be keyed or acts.
+    /// changed and nothing was charged -- the owner holds no such member, this
+    /// target already repaired it, the allowance is spent, or the verdict cannot
+    /// be keyed or acts.
     pub(in crate::router) fn apply_member(
         &mut self,
-        path: &RawPath,
+        (path, owner): (&RawPath, MemberOwner),
         tier: SignalTier,
         attempt_req: &mut ChatRequest,
         meta: &mut DispatchMeta,
@@ -433,18 +443,19 @@ impl<'a> FieldRepairPlan<'a> {
         if self.past_values(&identity).next().is_some() {
             return None;
         }
-        let place = if config_value::sets(attempt_req, &segments) {
-            MemberPlace::Config
-        } else {
-            self.wire?;
-            MemberPlace::Carried(carried_member(attempt_req, &segments)?)
+        let place = match owner {
+            MemberOwner::Config => MemberPlace::Config,
+            MemberOwner::Client => {
+                self.wire?;
+                MemberPlace::Carried(carried_member(attempt_req, &segments)?)
+            }
         };
         let dotted = segments.join(".");
         if !budget.check_or_mark_refusal() {
             return None;
         }
         let claim = self.claim_member(&dotted)?;
-        let was_stated = states_client_choice(attempt_req);
+        let was_stated = states_client_choice(attempt_req, self.asked_one_call);
         let pointer = place.take(attempt_req, &segments)?;
         let charged = budget.draw();
         debug_assert!(charged, "check_or_mark_refusal held before the mutation");

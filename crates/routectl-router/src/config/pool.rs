@@ -185,6 +185,16 @@ impl Config {
             .map_or_else(SeatSelection::default, |pool| pool.seat_selection)
     }
 
+    /// Whether `[models.X] provider = name` can dispatch to the provider entry
+    /// `entry`: it names the entry, or a pool the entry is a member of.
+    pub(crate) fn target_includes(&self, name: &str, entry: &str) -> bool {
+        name == entry
+            || self
+                .pools
+                .get(name)
+                .is_some_and(|pool| pool.members.iter().any(|member| member == entry))
+    }
+
     /// The `[providers]` entry a `[models.X] provider` value resolves to, with
     /// its key: the entry itself, or for a pool the first member naming an
     /// entry. `None` when the value names neither.

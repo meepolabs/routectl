@@ -402,6 +402,7 @@ fn a_target_of_an_old_kind_on_a_re_kinded_entry_plans_nothing() {
     );
     let (_planned, records, _plan) = router.plan_field_preflight(
         &req,
+        &req,
         &stale_target,
         super::super::class_observe::DispatchSurface::Complete,
     );
@@ -522,6 +523,7 @@ fn a_target_on_a_repointed_entry_plans_nothing(
     );
     let (_planned, records, _plan) = router.plan_field_preflight(
         &req,
+        &req,
         &stale_target,
         super::super::class_observe::DispatchSurface::Complete,
     );
@@ -585,6 +587,7 @@ fn a_mantle_entry_in_a_region_that_names_no_endpoint_plans_nothing() {
 
     let (_planned, records, _plan) = router.plan_field_preflight(
         &grounded_request(),
+        &grounded_request(),
         &target,
         super::super::class_observe::DispatchSurface::Complete,
     );
@@ -642,6 +645,7 @@ fn a_target_with_a_kind_and_no_egress_plans_nothing() {
     // Act
     let reactive = plan(&target);
     let (_planned, records, _plan) = router.plan_field_preflight(
+        &req,
         &req,
         &target,
         super::super::class_observe::DispatchSurface::Complete,

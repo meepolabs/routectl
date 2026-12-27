@@ -530,7 +530,7 @@ impl Router {
             // about.
             let probe_fields = ProbeFieldCapture::of(self.field_repair_table(), &attempt_req);
             let (preflighted_req, preflight_records, field_canary) =
-                self.plan_field_preflight(&attempt_req, target, A::SURFACE);
+                self.plan_field_preflight(&attempt_req, &req, target, A::SURFACE);
             attempt_req = preflighted_req;
             meta.field_preflight.extend(preflight_records);
             // The canary plan and the modified-request accounting guard live

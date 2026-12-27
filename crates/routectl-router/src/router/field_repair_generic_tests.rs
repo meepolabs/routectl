@@ -726,7 +726,7 @@ fn only_the_exact_member_path_removes_a_carried_member() {
         let path = RawPath::for_tests(segments);
 
         let applied = plan.apply_member(
-            &path,
+            (&path, super::MemberOwner::Client),
             SignalTier::SelfIdentifying,
             &mut req,
             &mut meta,
@@ -763,7 +763,10 @@ fn a_translation_lane_plan_removes_no_member() {
     let mut budget = super::super::repair_budget::RepairBudget::per_request();
 
     let applied = plan.apply_member(
-        &RawPath::for_tests(&["messages", "content", "caller"]),
+        (
+            &RawPath::for_tests(&["messages", "content", "caller"]),
+            super::MemberOwner::Client,
+        ),
         SignalTier::SelfIdentifying,
         &mut req,
         &mut meta,
@@ -799,7 +802,10 @@ fn a_spent_repair_allowance_removes_no_member_and_charges_nothing() {
     assert_eq!(budget.spent(), REPAIRS_PER_REQUEST, "premise: spent");
 
     let applied = plan.apply_member(
-        &RawPath::for_tests(&["messages", "content", "caller"]),
+        (
+            &RawPath::for_tests(&["messages", "content", "caller"]),
+            super::MemberOwner::Client,
+        ),
         SignalTier::SelfIdentifying,
         &mut req,
         &mut meta,

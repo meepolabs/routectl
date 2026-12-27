@@ -306,8 +306,7 @@ fn read_site(
             .unwrap_or_default(),
         config: config_place
             .zip(body)
-            .and_then(|(place, sent)| refused_setting(record.canonical(), sent, place.as_slice()))
-            .map(|keys| RawPath::new(keys.iter().map(String::as_str))),
+            .and_then(|(place, sent)| refused_setting(record.canonical(), sent, place.as_slice())),
         pending,
         sent_effort,
         thinking,
