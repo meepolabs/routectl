@@ -248,6 +248,44 @@ fn a_listed_word_the_client_chose_as_a_key_is_counted() {
 }
 
 #[test]
+fn a_tool_choice_shows_its_form_and_names_no_tool() {
+    let entries = json!([
+        {"type": "function", "name": "zq7x_one"},
+        {"type": "function", "function": {"name": "zq7x_two"}},
+        {"type": "custom", "custom": {"name": "zq7x_three"}},
+        {"type": "mcp", "server_label": "zq7x_server", "name": "zq7x_four"},
+        {"type": "web_search"}
+    ]);
+    let list =
+        "mode,tools[function,function{function{}},custom{custom{}},mcp{server_label},web_search]";
+    let allowed = json!({"mode": "auto", "tools": entries});
+    let rows = [
+        (
+            "flat list",
+            json!({"type": "allowed_tools", "mode": "auto", "tools": entries}),
+            format!(":allowed_tools{{{list}}}"),
+        ),
+        (
+            "nested list",
+            json!({"type": "allowed_tools", "allowed_tools": allowed}),
+            format!(":allowed_tools{{allowed_tools{{{list}}}}}"),
+        ),
+        (
+            "a server's tools",
+            json!({"type": "mcp", "server_label": "zq7x_server", "name": "zq7x_four"}),
+            ":mcp{server_label}".to_owned(),
+        ),
+    ];
+    for (name, choice, expected) in rows {
+        let text = text_of(&json!({"tool_choice": choice}), Chat);
+
+        let line = format!("- object: tool_choice{expected}");
+        assert!(text.lines().any(|l| l == line), "row {name}: {text}");
+        assert!(!text.contains("zq7x"), "row {name}: {text}");
+    }
+}
+
+#[test]
 fn a_large_setting_shows_a_size_range() {
     let text = text_of(&json!({"zz_big": "a".repeat(5000), "zz_small": "a"}), Chat);
 

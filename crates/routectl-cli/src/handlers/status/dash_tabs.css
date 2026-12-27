@@ -411,6 +411,17 @@
   color: var(--faint);
   overflow-wrap: anywhere;
 }
+/* The counts that point elsewhere share a row: the one read on its own lands
+   last, and beside the other it moves nothing below. A card drawn in place of
+   either takes the row's width. */
+.docnotes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-6);
+  min-width: 0;
+}
+.docnotes > .view-section:not(:has(> .docverdict-sub)) { flex: 1 0 100%; }
+.docnotes > .view-section:empty { display: none; }
 .docreach, .docchecks, .doccapwrites {
   margin: 0;
   font-family: var(--font-ui);

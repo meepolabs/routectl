@@ -304,9 +304,11 @@ The Doctor tab of the dashboard lists, under "Problems since routectl started", 
 because of routectl itself, the replies it could not read or pass on, and changes to a request or a reply that
 it cannot explain. "Known limits" below it holds what a provider's format has no place for, which routectl
 therefore leaves out. The lists are kept in memory and start again when routectl does. A provider's outages,
-rate limits and refused logins are not in them.
+rate limits and refused logins are not in them. While there are such problems, a line near the top of the tab
+says how many, and its link goes to the list.
 
-1. Choose **Report** beside a row. A window shows the text of the report. Nothing has been sent yet.
+1. Choose **Report** beside a row. A window names the problem at its top and shows the text of the report
+   below. Nothing has been sent yet.
 2. Read the text. It holds the routectl version, your harness and its version when known, your operating
    system, the kind of problem, the formats, the count and the times, and the model id when routectl's price
    table lists it. For a change it also names the fields that differed. **Include reproduction details** adds
@@ -315,11 +317,12 @@ rate limits and refused logins are not in them.
    that your client or provider made up. To leave the outline out, clear the option.
 3. Choose **Continue to GitHub**. This opens the bug form in a new tab with those fields filled in. **Opening
    it already sends the text to GitHub**, before you submit anything. The issue is public once you submit it.
-4. Fill in the rest: the setup, what you expected, and the `routectl doctor` report, which you read first as
-   described above. Then submit the form.
+4. Fill in the rest, which the window lists under "Still to fill in on GitHub": the setup, what you expected,
+   and the `routectl doctor` report, which you read first as described above. Tick the box under "Before you
+   submit", then submit the form.
 
-When the outline is too long for a link, the report leaves it out and the window offers a **Copy** button.
-Paste it into "Steps to reproduce" on the form.
+When the outline is too long for a link, the report leaves it out, and the window says so under the option,
+with a **Copy** button. Copy it before you continue, then paste it into "Steps to reproduce" on the form.
 
 routectl never sends a report by itself.
 

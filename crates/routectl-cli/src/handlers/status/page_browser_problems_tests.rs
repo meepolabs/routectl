@@ -82,6 +82,7 @@ fn page_browser_problems_lists_both_groups() {
         json!(["Problems since routectl started"]),
         "{out:#}"
     );
+    assert_eq!(out["scope"], SCOPE, "{out:#}");
     assert!(text(&out, "hint").starts_with("Started "), "{out:#}");
     let problems = rows(&out, "problems");
     let words: Vec<&str> = problems.iter().map(|r| text(r, "words")).collect();
@@ -138,19 +139,52 @@ fn page_browser_problems_lists_both_groups() {
         .collect();
     let said = |needle: &str| notes.iter().filter(|n| n.contains(needle)).count();
     assert_eq!(said("a sample of the requests"), 1, "{notes:?}");
-    assert_eq!(said("3 kinds were dropped"), 1, "{notes:?}");
-    assert_eq!(said("1 request could not be described"), 1, "{notes:?}");
+    let removed = "3 older entries were removed to make room.";
+    assert_eq!(said(removed), 1, "{notes:?}");
+    let undescribed = "For 1 request, no reproduction details could be made.";
+    assert_eq!(said(undescribed), 1, "{notes:?}");
+}
+
+/// What the section holds, said under its title.
+const SCOPE: &str = "Errors of routectl's own. Provider outages, rate limits and refused logins \
+                     are not listed here.";
+
+/// Large counts read short in the table and the notes, as on the other views,
+/// and exact in the report.
+///
+/// Mutation checks: put the bare count in the cell or in either note, or the
+/// short one in the report -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_problems_large_counts_are_short_in_the_list_and_exact_in_the_report() {
+    let mut panel = populated_panel();
+    panel["data"]["problems"][0]["count"] = json!(12_345_678);
+    panel["data"]["kinds_dropped"] = json!(12_400);
+    panel["data"]["outline_failures"] = json!(20_500);
+
+    let out = problems_scenario("problems-reports", "doctor", &panel);
+
+    assert_eq!(rows(&out["list"], "problems")[0]["Count"], "12.3M");
+    let notes = out["list"]["notes"].to_string();
+    for said in ["12.4K older entries were removed", "For 20.5K requests, no"] {
+        assert!(notes.contains(said), "{said}: {notes}");
+    }
+    let shown = fields(&rows(&out, "rows")[0]["on"], "shown");
+    assert!(shown["actual"].contains("count: 12345678 since"));
 }
 
 /// A daemon that has seen nothing says so in one calm line, and says nothing
-/// of the counters at zero or of the sample.
+/// of the counters at zero or of the sample. What the section covers stands
+/// first, as it does over a list.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_problems_empty_list_is_one_line() {
     let out = problems_scenario("problems-list", "doctor", &empty_panel());
 
     assert_eq!(out["problems"], Value::Null, "{out:#}");
-    assert_eq!(out["notes"], json!(["No problems seen."]), "{out:#}");
+    let calm = "routectl has seen no errors of its own.";
+    assert_eq!(out["notes"], json!([calm]), "{out:#}");
+    assert_eq!(out["scope"], SCOPE, "{out:#}");
     assert_eq!(out["limits_summary"], "Known limits 0");
     assert!(!text(&out, "text").contains("dropped"), "{out:#}");
 }
@@ -261,15 +295,19 @@ fn assert_link_is_the_text(case: &str, report: &Value) {
 /// is the link. The option is there and on only when the row has an outline;
 /// off, the outline is in neither and the steps are left to the user, who is
 /// told so. The report names the formats, times, model and masked places, and
-/// says beside the button that opening the link already sends the text.
+/// says beside the button that opening the link already sends the text. The
+/// row's own words, or the token of a kind without any, stand under the title
+/// and outside the text that is sent.
 ///
 /// Mutation checks: build the link from another object than the fields
 /// (always with the outline) -> red; drop `actual` from the link -> red;
-/// leave the outline in with the option off -> red.
+/// leave the outline in with the option off -> red; keep the first subject ->
+/// red; drop the link's description -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_problems_the_report_shown_is_the_link() {
-    let panel = populated_panel();
+    let mut panel = populated_panel();
+    panel["data"]["problems"][1]["kind"] = json!("brand_new");
     let out = problems_scenario("problems-reports", "doctor", &panel);
 
     let groups = ["problems", "known_limits"];
@@ -279,10 +317,22 @@ fn page_browser_problems_the_report_shown_is_the_link() {
         .collect();
     let reports = rows(&out, "rows");
     assert_eq!(reports.len(), served.len());
+    let listed = &out["list"];
+    let words: Vec<&Value> = rows(listed, "problems")
+        .iter()
+        .chain(rows(listed, "limits"))
+        .map(|row| &row["words"])
+        .collect();
+    assert_eq!(words[1], "brand_new");
     let mut with_outline = 0;
-    for (row, report) in served.iter().zip(reports) {
+    for ((row, report), words) in served.iter().zip(reports).zip(words) {
         let case = text(row, "id");
         let (on, off) = (&report["on"], &report["off"]);
+        assert_eq!(&on["subject"], words, "{case}");
+        assert_eq!(on["subject_in_text"], false, "{case}");
+        let described = json!(["report-warning", "report-names"]);
+        assert_eq!(on["described"], described, "{case}");
+        assert!(text(on, "warning").contains("in a new tab"), "{case}");
         assert_link_is_the_text(case, on);
         let shown = fields(on, "shown");
         assert_eq!(shown["error"], text(row, "kind"), "{case}");
@@ -297,8 +347,18 @@ fn page_browser_problems_the_report_shown_is_the_link() {
             "{case}"
         );
         assert_eq!(on["warning_seen"], true, "{case}");
-        for label in ["Setup", "What you expected", "routectl doctor output"] {
-            assert!(text(on, "left").contains(label), "{case}: {label}");
+        let left = text(on, "left");
+        assert!(left.starts_with("Still to fill in on GitHub:"), "{case}");
+        for item in [
+            "Setup",
+            "What you expected",
+            "The output of routectl doctor",
+            "The checkbox under Before you submit",
+        ] {
+            assert!(
+                rows(on, "left_items").contains(&json!(item)),
+                "{case}: {left}"
+            );
         }
         let Some(outline) = row["outline"]["text"].as_str() else {
             assert_eq!(on["option_shown"], false, "{case}");
@@ -387,10 +447,13 @@ fn fenced(text: &str) -> (String, String) {
 /// address reaches the form byte for byte, inside a fence none of its lines
 /// closes, and is text on the page. So does a kind, which stands in the same
 /// kind of fence; in the error field, where the form adds the fence, it keeps
-/// only the characters a kind is made of.
+/// only the characters a kind is made of. So does every other word of the
+/// server that stands outside a fence: the version, the system, the client's
+/// version and why the last request has no outline.
 ///
 /// Mutation checks: open every fence with three backticks -> red; write the
-/// kind into the error field as it came -> red.
+/// kind into the error field, or any of those words into its own, as it came
+/// -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_problems_no_line_closes_the_fence() {
@@ -399,6 +462,17 @@ fn page_browser_problems_no_line_closes_the_fence() {
                    | a | *b* _c_ \\ $d$ :e:\n# h\n- [ ] x\n\"'<>";
     let mut panel = with_outline(outline);
     panel["data"]["problems"][0]["kind"] = json!("odd\n````\n**kind**");
+    let odd = |word: &str| format!("{word}\n```\n# @who #1 [a](https://x.y) <b>~&");
+    let plain = |word: &str| {
+        let kept = |c: char| c.is_ascii_alphanumeric() || "_./-".contains(c);
+        let odd = odd(word);
+        odd.replace(|c| !kept(c), "?")
+    };
+    panel["data"]["version"] = json!(odd("v"));
+    panel["data"]["os"] = json!(odd("os"));
+    panel["data"]["arch"] = json!(odd("arch"));
+    panel["data"]["problems"][0]["harness_version"] = json!(odd("client"));
+    panel["data"]["problems"][0]["no_outline"] = json!(odd("why"));
     let out = problems_scenario("problems-reports", "doctor", &panel);
 
     let report = &rows(&out, "rows")[0]["on"];
@@ -412,6 +486,16 @@ fn page_browser_problems_no_line_closes_the_fence() {
     assert!(facts.contains("last seen: "), "the whole block: {facts}");
     assert_eq!(after, "");
     assert!(!shown["error"].contains(['`', '~', '\n']), "{shown:#?}");
+    assert_eq!(shown["version"], format!("routectl {}", plain("v")));
+    assert_eq!(
+        shown["system"],
+        format!("{}, {}", plain("os"), plain("arch"))
+    );
+    let harness = format!("Claude Code {}", plain("client"));
+    assert_eq!(shown["harness"], harness);
+    let lead = shown["steps"].split("\n\n").next().expect("a lead");
+    let why = format!("the last one has none ({}).", plain("why"));
+    assert!(lead.ends_with(&why), "{lead}");
     assert_eq!(
         out["list"]["code_elements"], 0,
         "text nodes only: {:#}",
@@ -438,10 +522,14 @@ fn page_browser_problems_a_link_too_long_offers_the_outline_to_copy() {
     assert!(!steps.contains("text~1-255"), "{steps}");
     let copied = text(report, "copy");
     assert_eq!(fenced(copied).0, long.trim_end());
+    let paste = json!("Steps to reproduce: paste the copied details");
+    assert_eq!(rows(report, "left_items")[0], paste);
 
     let off = &rows(&out, "rows")[0]["off"];
     assert_link_is_the_text("too long, off", off);
     assert_eq!(off["copy"], Value::Null);
+    assert!(!rows(off, "left_items").contains(&paste));
+    assert!(rows(off, "left_items").contains(&json!("Steps to reproduce")));
     let base = off["length"].as_u64().expect("a length");
     let room = usize::try_from(LINK_LIMIT - base).expect("fits") - 700;
     let fits = "a".repeat(room);
@@ -485,6 +573,86 @@ fn page_browser_problems_copy_works_without_the_clipboard() {
     assert_eq!(trimmed(&out["absent"]["selection"]), copied.trim_end());
     assert_eq!(out["select_all"]["prevented"], true);
     assert_eq!(trimmed(&out["select_all"]["selection"]), copied.trim_end());
+}
+
+/// A copy answers only for the text it took: one that settles after the
+/// window closed, opened again or drew its text anew says nothing and selects
+/// nothing, whether the clipboard took the text or refused it. Control: one
+/// that settles while the text still stands says "Copied.", by the older
+/// command after a refusal.
+///
+/// Mutation checks: drop the test of the node -> red (`other_row`,
+/// `same_row`, `option`); drop the test of the window -> red (`closed`).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_problems_a_late_copy_leaves_another_report_alone() {
+    let long = "- text~1-255\n".repeat(600);
+    let mut panel = with_outline(&long);
+    panel["data"]["problems"][2]["outline"]["text"] = json!(long);
+
+    let out = problems_scenario("problems-late-copy", "doctor", &panel);
+
+    let cases = rows(&out, "cases");
+    assert_eq!(cases.len(), 10, "{out:#}");
+    for case in cases {
+        let is_kept = case["name"] == "kept";
+        let is_refused = case["how"] == "refused";
+        assert_eq!(case["long"], true, "{case:#}");
+        assert_eq!(
+            case["said"],
+            if is_kept { "Copied." } else { "" },
+            "{case:#}"
+        );
+        assert_eq!(
+            case["commands"],
+            u8::from(is_kept && is_refused),
+            "{case:#}"
+        );
+        assert_eq!(case["selected"], is_kept && is_refused, "{case:#}");
+    }
+}
+
+/// While the list has rows, a line beside the model problems says how many and
+/// links there: the link leaves the address and the history alone, puts focus
+/// on the list's heading clear of the top bar, and a refresh leaves it there.
+/// Known limits alone, or a list that is not on the page, draw no line; a list
+/// that stopped answering dims it with itself. Nothing else on the page
+/// follows the list: the badges, the counts, the banner and Now stay.
+///
+/// Mutation checks: count the known limits too -> red; draw the line at zero
+/// -> red; badge Doctor from this list -> red; leave the focus call out -> red;
+/// let the browser follow the link to an address of its own -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_problems_a_line_at_the_top_leads_to_the_list() {
+    let out = problems_scenario("problems-pointer", "doctor", &populated_panel());
+
+    let full = &out["full"];
+    let four = "4 errors of routectl's own - See the list";
+    assert_eq!(full["line"], four, "{out:#}");
+    assert_eq!(full["source"], "problems");
+    assert_eq!(full["stale"], false);
+    assert_eq!(out["after_models"], true, "{out:#}");
+    assert_eq!(out["link_focused"], true);
+    let landed = &out["landed"];
+    assert_eq!(landed["text"], "Problems since routectl started", "{out:#}");
+    assert_eq!(landed["hash"], out["hash_before"]);
+    assert_eq!(landed["history"], out["history_before"]);
+    assert!(px(landed, "top") >= px(landed, "bar"), "{landed:#}");
+    assert_eq!(out["kept_focus"], landed["id"]);
+
+    let one = "1 error of routectl's own - See the list";
+    assert_eq!(out["one"]["line"], one);
+    for state in ["limits_only", "unavailable", "malformed"] {
+        assert_eq!(out[state]["line"], Value::Null, "{state}: {out:#}");
+    }
+    assert_eq!(out["stale"]["line"], four);
+    assert_eq!(out["stale"]["stale"], true);
+    assert!(!rows(&out["now_full"], "subjects").is_empty(), "{out:#}");
+    assert_eq!(out["now_limits_only"], out["now_full"]);
+    for state in ["one", "limits_only", "stale", "unavailable", "malformed"] {
+        assert_eq!(out[state]["elsewhere"], full["elsewhere"], "{state}");
+    }
 }
 
 /// The open report does not change while its row does, with the option
@@ -582,6 +750,12 @@ fn page_browser_problems_its_states_leave_the_rest_alone() {
     }
     assert_eq!(out["stale"]["stale"], true);
     assert_eq!(out["live"]["stale"], false);
+    let notice = &out["stale"]["notice"];
+    assert_eq!(notice["opacity"], 1, "the notice is not dimmed: {notice:#}");
+    assert!(px(notice, "contrast") >= 4.5, "{notice:#}");
+    assert_eq!(out["stale"]["table_opacity"], 0.45, "the list is dimmed");
+    assert_eq!(out["live"]["table_opacity"], 1);
+    assert_eq!(out["stale"]["sibling_opacity"], 1);
 }
 
 /// The list is read only while Doctor is open: never on another view, at once
@@ -613,13 +787,23 @@ fn px(b: &Value, key: &str) -> f64 {
 /// At 720, 1024 and 1440 px and at 1440 px with 200% text, light and dark:
 /// the page does not scroll sideways, every Report button is on screen and at
 /// least 24 px high, and the open report fits the window, scrolls inside, and
-/// keeps its warning and both buttons in view.
+/// keeps its warning and both buttons in view. From 1024 px at default text
+/// the tables need no scrollbar, and their fixed column has an edge. The
+/// list's heading lands clear of the top bar; the window title and the table
+/// show the page's focus outline, the table's outside its box, where no cell
+/// covers it. With an outline too long for the link, the notice and Copy
+/// stand between the option and the text, in view without scrolling.
 ///
 /// Mutation checks: drop the pinned last column -> red at 720 px; drop the
-/// body's `overflow-y` -> red.
+/// body's `overflow-y` -> red; widen the words to 14rem -> red at 1024 px;
+/// put the notice back under the text -> red; drop `scroll-padding-top` ->
+/// red; draw the table's outline inside -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_problems_fit_every_window_and_text_size() {
+    let mut panel = populated_panel();
+    let long = "- text~1-255\n".repeat(600);
+    panel["data"]["problems"][2]["outline"]["text"] = json!(long);
     for (width, font_px) in [(720, 16), (1024, 16), (1440, 16), (1440, 32)] {
         for (theme, dark) in THEMES {
             let at = format!("{width} px, {font_px} px text, dark: {dark}");
@@ -627,7 +811,7 @@ fn page_browser_problems_fit_every_window_and_text_size() {
             let out = problems_scenario_in(
                 "problems-layout",
                 "doctor",
-                &populated_panel(),
+                &panel,
                 &[&window, theme],
                 font_px,
             );
@@ -647,6 +831,28 @@ fn page_browser_problems_fit_every_window_and_text_size() {
                     "{at}: {words:#}"
                 );
             }
+            for table in rows(&out, "tables") {
+                let must_fit = width >= 1024 && font_px == 16;
+                assert!(!must_fit || table["scrolls"] == false, "{at}: {table:#}");
+                assert_ne!(table["edge"], "none", "{at}");
+            }
+            for outline in [&out["title_focus"], &out["table_focus"]] {
+                let drawn = json!([
+                    outline["focused"],
+                    outline["width"],
+                    outline["style"],
+                    outline["is_accent"]
+                ]);
+                assert_eq!(drawn, json!([true, "2px", "solid", true]), "{at}");
+            }
+            assert!(px(&out["table_focus"], "offset") >= 0.0, "{at}");
+            let heading = &out["heading"];
+            assert!(
+                px(heading, "top") >= px(heading, "bar"),
+                "{at}: {heading:#}"
+            );
+            assert!(px(heading, "bottom") <= px(&out["inner"], "height"), "{at}");
+            assert_long_notice_in_view(&at, &out["long"]);
             let (dialog, height) = (&out["dialog"], px(&out["inner"], "height"));
             assert!(px(dialog, "left") >= 0.0 && px(dialog, "right") <= right);
             assert!(px(dialog, "top") >= 0.0 && px(dialog, "bottom") <= height);
@@ -663,6 +869,31 @@ fn page_browser_problems_fit_every_window_and_text_size() {
             }
         }
     }
+}
+
+/// The notice and Copy stand under the option, above the text, inside the
+/// part of the window that shows before any scrolling.
+fn assert_long_notice_in_view(at: &str, long: &Value) {
+    assert_eq!(long["open"], true, "{at}");
+    assert_eq!(long["scrolled"], 0, "{at}");
+    assert_eq!(long["sideways"], false, "{at}");
+    let (notice, copy) = (&long["notice"], &long["copy"]);
+    assert!(
+        px(notice, "top") >= px(&long["option"], "bottom"),
+        "{at}: {long:#}"
+    );
+    assert!(
+        px(copy, "top") >= px(&long["option"], "bottom"),
+        "{at}: {long:#}"
+    );
+    assert!(
+        px(&long["fields"], "top") >= px(copy, "bottom"),
+        "{at}: {long:#}"
+    );
+    assert!(
+        px(copy, "bottom") <= px(&long["body"], "bottom"),
+        "{at}: {long:#}"
+    );
 }
 
 /// One client's request through the real handler, over an upstream that

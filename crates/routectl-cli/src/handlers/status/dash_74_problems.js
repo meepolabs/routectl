@@ -5,6 +5,9 @@
   // source, which is read on its own (problemsRound). A row's Report button
   // opens the report (dash_85_report.js).
   var PROBLEMS_TITLE = 'Problems since routectl started';
+  var PROBLEMS_TITLE_ID = 'doctor-problems-title';
+  var PROBLEMS_SCOPE = 'Errors of routectl\'s own. Provider outages, rate limits and refused logins ' +
+    'are not listed here.';
 
   var PROBLEM_WORDS = {
     internal_error: 'routectl failed with an error of its own',
@@ -20,12 +23,12 @@
     'request/moved': 'Part of the request moved, and routectl does not know why',
     'request/changed': 'Part of the request changed, and routectl does not know why',
     'request/added': 'Something was added to the request, and routectl does not know why',
-    'request/translation_unconsumed': 'Part of the request was not translated, and nothing says so',
+    'request/translation_unconsumed': 'Part of the request was not translated, and routectl did not record it',
     'response/missing': 'Part of the reply went missing, and routectl does not know why',
     'response/moved': 'Part of the reply moved, and routectl does not know why',
     'response/changed': 'Part of the reply changed, and routectl does not know why',
     'response/added': 'Something was added to the reply, and routectl does not know why',
-    'response/translation_unconsumed': 'Part of the reply was not translated, and nothing says so'
+    'response/translation_unconsumed': 'Part of the reply was not translated, and routectl did not record it'
   };
 
   // The class part of a known limit's kind, `<lane>/<class>`, in words that
@@ -126,8 +129,10 @@
     return ownWords(PROBLEM_WORDS, kind);
   }
 
+  // Goes into the report outside its code blocks, so a word this build does
+  // not know is written as a plain one.
   function noOutlineWords(token) {
-    return ownWords(NO_OUTLINE_WORDS, token) || 'has none (' + String(token) + ')';
+    return ownWords(NO_OUTLINE_WORDS, token) || 'has none (' + plainWord(token) + ')';
   }
 
   // No model is named for a request that tried several or reached none.
@@ -140,34 +145,68 @@
     return row.provider_format ? String(row.provider_format) : 'None was called';
   }
 
+  function hasProblemLists(data) {
+    return isPlainObject(data) && Array.isArray(data.problems) && Array.isArray(data.known_limits);
+  }
+
+  // Whether the source holds a list with a row in it. In every other state the
+  // list's own section says all there is to say.
+  function listsProblems() {
+    var rec = SOURCES[PROBLEMS_SOURCE];
+    return !stateCard(rec) && hasProblemLists(rec.data) && rec.data.problems.length > 0;
+  }
+
+  // How many problems the list further down holds, and the way there. Its
+  // address is the view's own: one of the list alone would be read as another
+  // view.
+  function problemsPointer(rec) {
+    var count = rec.data.problems.length;
+    var link = viewLink(viewFor('doctor'));
+    link.textContent = 'See the list';
+    setAction(link, 'see-problems');
+    return doctorCountLine('docproblems', count,
+      phrase(count, ' error', ' errors') + ' of routectl\'s own', link);
+  }
+
+  function onSeeProblems() {
+    var title = el(PROBLEMS_TITLE_ID);
+    if (!title) { return; }
+    title.closest('.card').scrollIntoView({ block: 'start' });
+    title.focus({ preventScroll: true });
+  }
+
   function problemsSection(rec) {
     var data = rec.data;
     var nowMs = panelNowMs(rec);
-    if (!Array.isArray(data.problems) || !Array.isArray(data.known_limits)) {
+    if (!hasProblemLists(data)) {
       throw new Error('problems payload carries no lists');
     }
     var body = document.createElement('div');
     body.className = 'problems-body';
+    body.appendChild(problemsText('problems-lead problems-scope', PROBLEMS_SCOPE));
     if (rec.state === 'stale') {
-      body.appendChild(problemsNote('Last read at ' + clockText(rec.liveAt.getTime(), Date.now()) +
-        '. The list is not answering; retrying.'));
+      body.appendChild(problemsText('problems-note problems-stale', 'Last read at ' +
+        clockText(rec.liveAt.getTime(), Date.now()) + '. The list is not answering; retrying.'));
     }
     if (data.problems.length) {
       body.appendChild(problemsTable(mkTable('doctor-problems', PROBLEMS_TITLE, problemColumns(),
         { rowKey: problemKey }), data.problems, false, nowMs));
     } else {
-      body.appendChild(problemsNote('No problems seen.'));
+      body.appendChild(problemsText('problems-note', 'routectl has seen no errors of its own.'));
     }
-    problemNotes(data).forEach(function (text) { body.appendChild(problemsNote(text)); });
+    problemNotes(data).forEach(function (text) { body.appendChild(problemsText('problems-note', text)); });
     body.appendChild(knownLimits(data.known_limits, nowMs));
     var shell = card(PROBLEMS_TITLE, 'Started ' + clockText(data.started_ms, nowMs), body);
     shell.classList.add('problems-card');
+    var title = shell.querySelector('.card-title');
+    title.id = PROBLEMS_TITLE_ID;
+    title.tabIndex = -1;
     return shell;
   }
 
-  function problemsNote(text) {
+  function problemsText(cls, text) {
     var p = document.createElement('p');
-    p.className = 'problems-note';
+    p.className = cls;
     p.textContent = text;
     return p;
   }
@@ -181,13 +220,13 @@
     }
     var dropped = num0(data.kinds_dropped);
     if (dropped > 0) {
-      notes.push(countText(dropped, ' kind was', ' kinds were') +
-        ' dropped from these lists to make room for others.');
+      notes.push(humanCount(dropped) + phrase(dropped, ' older entry was', ' older entries were') +
+        ' removed to make room.');
     }
     var failed = num0(data.outline_failures);
     if (failed > 0) {
-      notes.push(countText(failed, ' request', ' requests') +
-        ' could not be described for a report.');
+      notes.push('For ' + humanCount(failed) + phrase(failed, ' request', ' requests') +
+        ', no reproduction details could be made.');
     }
     return notes;
   }
@@ -195,13 +234,10 @@
   function knownLimits(rows, nowMs) {
     var inside = document.createElement('div');
     inside.className = 'problems-limits';
-    var lead = document.createElement('p');
-    lead.className = 'problems-lead';
-    lead.textContent = rows.length
+    inside.appendChild(problemsText('problems-lead', rows.length
       ? 'What a provider\'s format has no place for, so routectl leaves it out. ' +
         'Report one that is wrong or out of date.'
-      : 'None seen.';
-    inside.appendChild(lead);
+      : 'None seen.'));
     if (rows.length) {
       inside.appendChild(problemsTable(mkTable('doctor-known-limits', 'Known limits', problemColumns(),
         { rowKey: problemKey }), rows, true, nowMs));
@@ -226,7 +262,7 @@
       var rid = rowDomId(tbl.id, key);
       trow(tbl, [
         problemCell(row, isLimit, nowMs),
-        row.count,
+        humanCount(row.count),
         clockText(row.last_seen_ms, nowMs),
         clockText(row.first_seen_ms, nowMs),
         problemModel(row),
@@ -289,4 +325,3 @@
     return btn;
   }
   // ---- end doctor: problems and known limits ----------------------------
-

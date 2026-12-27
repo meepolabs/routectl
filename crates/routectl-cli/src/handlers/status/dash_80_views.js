@@ -123,12 +123,17 @@
   }
 
   // What needs attention, from the daemon's list (the same items Now shows),
-  // how many model problems the Models view lists, then the doctor report's
-  // own checks and counters, then what routectl itself got wrong.
+  // how many model problems the Models view lists and how many errors of
+  // routectl's own the list at the end holds, then the doctor report's own
+  // checks and counters, then that list.
   function buildDoctorView() {
     var stack = tabStack();
     stack.appendChild(viewSection('attention', doctorAttentionSection, 'Needs attention'));
-    stack.appendChild(viewSection('models', doctorModelProblemsSection, 'Model problems'));
+    var notes = document.createElement('div');
+    notes.className = 'docnotes';
+    notes.appendChild(viewSection('models', doctorModelProblemsSection, 'Model problems'));
+    if (listsProblems()) { notes.appendChild(viewSection(PROBLEMS_SOURCE, problemsPointer)); }
+    stack.appendChild(notes);
     stack.appendChild(viewSection('doctor', buildDoctor, DOCTOR_REPORT_TITLE));
     stack.appendChild(viewSection(PROBLEMS_SOURCE, problemsSection, PROBLEMS_TITLE,
       'The problem list did not answer'));

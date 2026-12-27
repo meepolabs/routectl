@@ -29,6 +29,11 @@
     ['doctor', 'routectl doctor output'],
     ['reviewed', 'Before you submit']
   ];
+  // What to do for a field left to the user, where its label alone does not say.
+  var REPORT_LEFT_WORDS = {
+    doctor: 'The output of `routectl doctor`',
+    reviewed: 'The checkbox under Before you submit'
+  };
   var REPORT_LINE_FIELDS = ['version', 'harness', 'system'];
 
   var HARNESS_NAMES = { claude_code: 'Claude Code', codex_cli: 'Codex' };
@@ -99,6 +104,7 @@
   // Everything the report can say, as text, taken once from the row.
   function factsOf(row, isLimit, data) {
     return {
+      subject: problemWords(row, isLimit) || String(row.kind),
       version: 'routectl ' + plainWord(data.version),
       harness: harnessText(row),
       system: plainWord(data.os) + ', ' + plainWord(data.arch),
@@ -133,6 +139,7 @@
   // What stands in for an outline that does not fit: it is left out whole,
   // never cut, since half an outline describes another request.
   var STEPS_TOO_LONG = 'The reproduction details were too long for the link. Paste them here.';
+  var STEPS_LEFT_WORDS = 'Steps to reproduce: paste the copied details';
 
   // The report under the option as it stands: its fields, its link, and the
   // steps to copy when they do not fit into the link.
@@ -150,12 +157,17 @@
   function drawReport() {
     var report = currentReport();
     swapNode('report-fields', reportFieldList(report.fields));
-    swapNode('report-left', reportLeftList(report.fields));
+    swapNode('report-left', reportLeftList(report));
     el('report-go').href = report.link;
     el('report-long').hidden = !report.copy;
     el('report-copied').textContent = '';
     var copy = document.createElement('div');
-    if (report.copy) { copy.appendChild(copyableCode('report-copy-code', report.copy)); }
+    if (report.copy) {
+      var label = document.createElement('p');
+      label.className = 'report-hint';
+      label.textContent = 'Reproduction details to copy';
+      copy.append(label, copyableCode('report-copy-code', report.copy));
+    }
     swapNode('report-copy-text', copy);
   }
 
@@ -187,19 +199,22 @@
     return list;
   }
 
-  function reportLeftList(fields) {
+  // What the report leaves to the user: the details to paste first, when they
+  // did not fit, then each field of the form it does not fill.
+  function reportLeftList(report) {
     var left = document.createElement('div');
     left.className = 'report-left';
     var lead = document.createElement('p');
-    lead.textContent = 'You fill in there:';
+    lead.textContent = 'Still to fill in on GitHub:';
     var list = document.createElement('ul');
-    REPORT_FIELDS.filter(function (pair) { return !fields[pair[0]]; })
+    var unfilled = REPORT_FIELDS.filter(function (pair) { return !report.fields[pair[0]]; })
       .concat(REPORT_FIELDS_LEFT)
-      .forEach(function (pair) {
-        var item = document.createElement('li');
-        item.textContent = pair[1];
-        list.appendChild(item);
-      });
+      .map(function (pair) { return ownWords(REPORT_LEFT_WORDS, pair[0]) || pair[1]; });
+    (report.copy ? [STEPS_LEFT_WORDS] : []).concat(unfilled).forEach(function (words) {
+      var item = document.createElement('li');
+      item.appendChild(remediationText(words));
+      list.appendChild(item);
+    });
     left.appendChild(lead);
     left.appendChild(list);
     return left;
@@ -219,6 +234,7 @@
     reportOpener = node.id;
     el('report-outline').checked = reportFacts.steps !== null;
     el('report-option').hidden = reportFacts.steps === null;
+    el('report-subject').textContent = reportFacts.subject;
     showLiveText(el('report-no-outline'), reportFacts.missing || '');
     drawReport();
     el('report').showModal();
@@ -242,11 +258,16 @@
   var COPIED_TEXT = 'Copied.';
   var COPY_BY_HAND_TEXT = 'The text is selected: press Ctrl+C, or Cmd+C on a Mac, to copy it.';
 
+  // A copy can settle after its window was closed or shows another text.
+  // Every text drawn is a new node, so the copied one still being on the page,
+  // in an open window, says that the answer belongs to what is shown.
   function copyReportSteps() {
-    var code = el('report-copy-text').firstChild;
+    var code = el('report-copy-text').querySelector('.report-copy-code');
     if (!code) { return; }
-    var say = function (text) { el('report-copied').textContent = text; };
+    var isShown = function () { return el('report').open && code.isConnected; };
+    var say = function (text) { if (isShown()) { el('report-copied').textContent = text; } };
     var bySelection = function () {
+      if (!isShown()) { return; }
       selectNodeText(code);
       say(document.execCommand('copy') ? COPIED_TEXT : COPY_BY_HAND_TEXT);
     };
@@ -264,4 +285,3 @@
     el('report-copy').addEventListener('click', copyReportSteps);
   }
   // ---- end the report of one problem ------------------------------------
-

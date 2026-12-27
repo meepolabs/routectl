@@ -157,8 +157,11 @@
     it. The script writes its text when it opens and when the option changes
     (dash_85_report.js); the link has no address until then.
   -->
-  <dialog class="report" id="report" aria-labelledby="report-title">
-    <h2 class="card-title" id="report-title" tabindex="-1">Report this problem</h2>
+  <dialog class="report" id="report" aria-labelledby="report-title" aria-describedby="report-subject">
+    <div class="report-head">
+      <h2 class="card-title" id="report-title" tabindex="-1">Report this problem</h2>
+      <p id="report-subject"></p>
+    </div>
     <div class="report-body" id="report-body" role="region" aria-label="Report text" tabindex="0">
       <div class="report-option" id="report-option">
         <input type="checkbox" id="report-outline" aria-describedby="report-outline-about">
@@ -167,25 +170,27 @@
           its tools, and the shape and size of its messages.</p>
       </div>
       <p class="report-hint" id="report-no-outline" hidden></p>
-      <div id="report-fields"></div>
       <div class="report-long" id="report-long" hidden>
         <p>The reproduction details are too long for the link. Copy them and paste them into
           Steps to reproduce.</p>
         <button type="button" class="report-btn" id="report-copy">Copy</button>
         <span id="report-copied" role="status" aria-live="polite"></span>
-        <div id="report-copy-text"></div>
       </div>
+      <div id="report-fields"></div>
+      <div id="report-copy-text"></div>
     </div>
     <div class="report-foot">
       <p class="report-warning" id="report-warning">Opening the link already sends this text to
-        GitHub, before you submit anything. The issue itself will be public.</p>
+        GitHub, before you submit anything. It opens in a new tab. The issue itself will be public.</p>
       <p class="report-names" id="report-names">The text can contain names of settings or fields that
         your client or provider made up. Read it first.</p>
-      <div id="report-left"></div>
-      <div class="report-actions">
-        <button type="button" class="report-btn" id="report-close">Close</button>
-        <a class="report-btn report-btn--go" id="report-go" target="_blank"
-          rel="noopener noreferrer">Continue to GitHub</a>
+      <div class="report-end">
+        <div id="report-left"></div>
+        <div class="report-actions">
+          <button type="button" class="report-btn" id="report-close">Close</button>
+          <a class="report-btn report-btn--go" id="report-go" target="_blank"
+            rel="noopener noreferrer" aria-describedby="report-warning report-names">Continue to GitHub</a>
+        </div>
       </div>
     </div>
   </dialog>

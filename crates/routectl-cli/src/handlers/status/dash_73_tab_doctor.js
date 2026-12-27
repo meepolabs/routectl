@@ -183,17 +183,20 @@
     }).length;
     var lanes = modelProblemLanes(rows);
     if (count === 0 && lanes === 0) { return document.createDocumentFragment(); }
-    var line = markRefreshUnit(document.createElement('div'), 'model-problems');
-    line.className = 'docverdict-sub docmodels';
-    line.appendChild(docText('docmodels-count', String(count)));
-    line.appendChild(document.createTextNode(phrase(count, ' model problem', ' model problems')));
+    var words = document.createDocumentFragment();
+    words.append(phrase(count, ' model problem', ' model problems'));
     if (lanes > 0) {
-      line.appendChild(document.createTextNode(' ('));
-      line.appendChild(docText('docmodels-lanes', String(lanes)));
-      line.appendChild(document.createTextNode(phrase(lanes, ' lane)', ' lanes)')));
+      words.append(' (', docText('docmodels-lanes', String(lanes)), phrase(lanes, ' lane)', ' lanes)'));
     }
-    line.appendChild(document.createTextNode(' - '));
-    line.appendChild(viewLink(viewFor('models')));
+    return doctorCountLine('docmodels', count, words, viewLink(viewFor('models')));
+  }
+
+  // One quiet line: how many of something there are, in `words` (text or a
+  // node), and the link to where they are listed.
+  function doctorCountLine(cls, count, words, link) {
+    var line = markRefreshUnit(document.createElement('div'), cls);
+    line.className = 'docverdict-sub ' + cls;
+    line.append(docText(cls + '-count', String(count)), words, ' - ', link);
     return line;
   }
 

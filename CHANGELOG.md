@@ -66,10 +66,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   The list is kept in memory, is gone after a restart and writes no log line. See "Problems and known limits on
   `/status/problems`" in `docs/CONFIGURATION.md`.
 - **Report a problem from the dashboard.** The Doctor tab lists the problems above in plain words, with "Known limits"
-  closed below them, and each row has a Report button. It shows the whole text of a report and then, on a click, opens
-  the GitHub bug form with it filled in. An outline of the request can be left out, and is offered for copying when it
-  is too long for a link. routectl sends nothing by itself: the text goes to GitHub when you open the link, and the
-  window says so. See "Report a problem routectl listed itself" in `docs/TROUBLESHOOTING.md`.
+  closed below them and a line near the top that says how many there are, and each row has a Report button. It shows
+  the whole text of a report and then, on a click, opens the GitHub bug form with it filled in. An outline of the
+  request can be left out, and is offered for copying when it is too long for a link. routectl sends nothing by
+  itself: the text goes to GitHub when you open the link, and the window says so. See "Report a problem routectl
+  listed itself" in `docs/TROUBLESHOOTING.md`.
 - **The usage database tells a reply routectl could not write from a stream the provider broke off.** Such a row now
   has `render` as `extra.stream_stage`; until now it had none. For Rust users, `ObservationSnapshot` gains
   `wire_changes`, `last_egress` and `reply_read_failure`, and `routectl_core::wire_check` gains `WireChange` and

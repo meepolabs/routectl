@@ -313,6 +313,8 @@ pub const SETTING_MEMBERS: &[&str] = &[
     "function",
     "custom",
     "tools",
+    "allowed_tools",
+    "server_label",
     "variables",
     "search_context_size",
     "user_location",

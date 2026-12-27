@@ -15,6 +15,14 @@
   font-size: var(--fs-small);
   color: var(--muted);
 }
+/* The line that says the list stopped answering is itself current, so only
+   what stands around it is dimmed. */
+.section--stale:has(> .problems-card) { opacity: 1; }
+.section--stale > .problems-card > .card-head,
+.section--stale .problems-body > :not(.problems-stale) { opacity: var(--stale-section-opacity); }
+#doctor-problems-title:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
+/* Outside the box, where the fixed column cannot cover it. */
+.problems-body .tablewrap:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
 .problems-limits {
   display: flex;
   flex-direction: column;
@@ -22,7 +30,7 @@
   padding-top: var(--sp-1);
 }
 .problem-words {
-  min-width: 14rem;
+  min-width: 12rem;
   font-size: var(--fs-base);
   color: var(--fg);
 }
@@ -31,12 +39,14 @@
   overflow-wrap: anywhere;
 }
 .problem-note { color: var(--faint); }
-/* Opaque, since the other cells pass under it, with the row's hover tint
-   drawn over the surface. */
+/* Opaque and with an edge, since the other cells pass under it, with the
+   row's hover tint drawn over the surface. The edge is a shadow because a
+   collapsed border does not move with a sticky cell. */
 .problems-table th:last-child, .problems-table td:last-child {
   position: sticky;
   right: calc(-1 * var(--sp-5));
   background: var(--surface);
+  box-shadow: inset 1px 0 0 var(--border-strong);
 }
 .problems-table tbody tr:hover td:last-child {
   background: linear-gradient(var(--hover), var(--hover)), var(--surface);
@@ -86,9 +96,14 @@
   flex-direction: column;
 }
 .report::backdrop { background: var(--backdrop); }
-.report > .card-title {
+.report-head {
   flex: none;
   padding: var(--sp-4) var(--sp-5) var(--sp-3);
+}
+.report-head > .card-title:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
+#report-subject {
+  margin-top: var(--sp-1);
+  overflow-wrap: anywhere;
 }
 .report-body {
   flex: 1 1 auto;
@@ -163,9 +178,17 @@
   white-space: pre-wrap;
 }
 .report-copy-code:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
-.report-long > p { margin-bottom: var(--sp-2); }
+.report-long {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+}
+.report-long[hidden], #report-copy-text:empty { display: none; }
+.report-long > p { flex: 1 1 20rem; }
+/* Empty, it takes no gap of its own; it stays in the page to be announced. */
+#report-copied:empty { margin-left: calc(-1 * var(--sp-3)); }
 #report-copied {
-  margin-left: var(--sp-2);
   font-size: var(--fs-small);
   color: var(--muted);
 }
@@ -178,10 +201,20 @@
 }
 .report-warning { font-weight: 600; }
 .report-names { font-size: var(--fs-small); }
+/* What is left to do stands beside the buttons where both fit, so the foot
+   leaves the text above it as much of a low window as it can. */
+.report-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-2) var(--sp-5);
+}
 .report-left {
+  flex: 1 1 20rem;
   font-size: var(--fs-small);
   color: var(--muted);
 }
+.report-left .docfix-text { color: inherit; }
 .report-left > ul {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
@@ -191,6 +224,7 @@
 }
 .report-actions {
   display: flex;
-  justify-content: flex-end;
+  flex: none;
+  margin-left: auto;
   gap: var(--sp-3);
 }

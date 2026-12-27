@@ -82,12 +82,13 @@ has not verified the failure that matters most.
 - **The problem list and its report** (`dash_74_problems.js`,
   `dash_85_report.js`): `page_browser_problems_tests.rs` (both groups with
   words for every kind, read from the sources, and an unknown kind shown by
-  its token; the list read only while Doctor is open, with every state of a
+  its token; the line at the top that counts the problems and leads to them,
+  with the badges and counts unmoved; the list read only while Doctor is open, with every state of a
   source and none of them touching the rest of the view; the shown report
   equal to its link field by field with the reproduction details on, off and
   too long; an outline that cannot end its code block; the text frozen while
   the row changes or goes; focus in and back, Escape, copying without the
-  clipboard; the fit at 720, 1024 and 1440 px and at 200% text, light and
+  clipboard, and a copy that settles after another report was opened; the fit at 720, 1024 and 1440 px and at 200% text, light and
   dark; and planted secrets from a request through to the page and the link).
   `page_problems_tests.rs` holds the fields against
   `.github/ISSUE_TEMPLATE/bug_report.yml`. No test opens the link.
@@ -373,20 +374,33 @@ banner, no retry signal -- silently mislabeled data.
   finding. Two kinds left
   open stay open across several refreshes.
 - Under the report, `Problems since routectl started` says when that was. On
-  a fresh daemon it reads `No problems seen.` and `Known limits 0`. Send a
+  a fresh daemon it reads `routectl has seen no errors of its own.` and
+  `Known limits 0`; with or without rows, the line under the title says what
+  the list leaves out. Send a
   Messages request with a web search tool to an `openai-chat` target: within
   one refresh `Known limits` counts 1, stays closed, and opened shows `A
   built-in tool was left out` over
   `openai-compat/non_custom_tool_unrepresentable`. Left open, it stays open
-  across refreshes. At 720 px the table scrolls inside its card and the Report
-  buttons stay at its right edge. Stop the daemon: the last list stays,
-  dimmed, with `Last read at` and its time.
-- Report opens a window over the page with the focus on its title. Its title,
+  across refreshes, and no line at the top of the tab counts it. At 720 px the
+  table scrolls inside its card and the Report buttons stay at its right edge,
+  behind a vertical line; at 1024 px it fits. Tab to the table: its blue
+  outline is whole. Stop the daemon: the last list stays, dimmed, under
+  `Last read at` and its time, which is not dimmed.
+- With a problem in the list, `<n> errors of routectl's own - See the list`
+  stands beside the model-problem line and moves nothing below it when it
+  appears. Enter on its link scrolls to the list's
+  title, just under the top bar, and focuses it; the address does not change.
+  The Doctor badge and the `Needs attention` count do not include it.
+- Report opens a window over the page with the focus on its title, which has
+  the blue outline when opened by keyboard, and the row's words under it. The
+  title, the words,
   the notice about GitHub and both buttons stay in view while the text
   scrolls, also at 200% text. Hovering `Continue to GitHub` shows the address
   the browser would open. Do NOT click it for this check: opening it already
   sends the text. Clear `Include reproduction details`: `Steps to reproduce`
-  leaves the text and joins the list of fields to fill in. Close with Escape
+  leaves the text and joins the list `Still to fill in on GitHub`. With an
+  outline too long for the link, the notice and `Copy` stand right under the
+  option without scrolling, and pasting comes first in that list. Close with Escape
   and with Close: the focus is back on the row's button each time.
 - `Lanes since start` heads three rows, `Reachable`, `Degraded` and `Not
   used yet`, each with its count in a right-aligned figure column (a zero

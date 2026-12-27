@@ -15,7 +15,7 @@ use axum::response::Response;
 use http_body::{Frame, SizeHint};
 use parking_lot::Mutex;
 use routectl_core::wire_check::{IngressDialect, IngressWire, MAX_OUTLINE_BODY_LEN, outline};
-use routectl_core::{Error, ObservationSnapshot, ReplyReadFailure};
+use routectl_core::{ObservationSnapshot, ReplyReadFailure};
 use routectl_usage::{Harness, UsageRecord};
 
 use super::usage_capture::epoch_ms_now;
@@ -73,7 +73,8 @@ impl ReportSeed {
     }
 }
 
-/// How a request that ended in an error failed, as far as the list cares.
+/// How a request that ended in an error failed, as far as the list cares: read
+/// from the class the usage row records, so the two never tell it apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FinalFailure {
     /// The error class `internal`.
@@ -89,14 +90,19 @@ pub(super) enum FinalFailure {
 }
 
 impl FinalFailure {
-    /// What `error`, which ended a request, says; none for a failure that is
-    /// never listed. A provider's own status rules a read failure out: a walk
-    /// can return an earlier target's refusal after a later reply broke.
-    pub(super) const fn of(error: &Error) -> Option<Self> {
-        match error {
-            Error::Internal(_) => Some(Self::Internal),
-            Error::NormalizeResponse(..) => Some(Self::ReplyRefused),
-            Error::Streaming(_) | Error::Upstream { status: 0, .. } => Some(Self::NoStatus),
+    /// What an error of `class` ([`error_class_of`]) says; none for a class that
+    /// is never listed. `is_unanswered` when the provider gave no status, which
+    /// the class does not tell: a provider's own status rules a read failure
+    /// out, since a walk can return an earlier target's refusal after a later
+    /// reply broke.
+    ///
+    /// [`error_class_of`]: super::usage_capture::error_class_of
+    pub(super) fn of_class(class: &str, is_unanswered: bool) -> Option<Self> {
+        match class {
+            "internal" => Some(Self::Internal),
+            "normalize_response" => Some(Self::ReplyRefused),
+            "streaming" => Some(Self::NoStatus),
+            "upstream" if is_unanswered => Some(Self::NoStatus),
             _ => None,
         }
     }

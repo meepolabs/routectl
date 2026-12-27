@@ -1193,8 +1193,10 @@ impl UsageCapture {
         {
             self.record.http_status = Some(*status);
         }
-        self.record.error_class = Some(error_class_of(e).to_string());
-        self.failure = FinalFailure::of(e);
+        let class = error_class_of(e);
+        self.record.error_class = Some(class.to_string());
+        let is_unanswered = matches!(e, Error::Upstream { status: 0, .. });
+        self.failure = FinalFailure::of_class(class, is_unanswered);
         if let Some(reason) = e.upstream_reason() {
             self.stamp_extra("upstream_reason", reason.as_str());
         }

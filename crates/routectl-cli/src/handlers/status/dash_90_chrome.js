@@ -609,7 +609,13 @@
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) { return; }
       followedLink = node.getAttribute('href');
     },
-    'report-problem': function (arg, node) { if (arg) { onReportProblem(arg, node); } }
+    'report-problem': function (arg, node) { if (arg) { onReportProblem(arg, node); } },
+    // A link to a place on the open view: the address stays as it is.
+    'see-problems': function (arg, node, e) {
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) { return; }
+      e.preventDefault();
+      onSeeProblems();
+    }
   };
 
   // Dispatch a click to the action of the NEAREST marked ancestor of its
