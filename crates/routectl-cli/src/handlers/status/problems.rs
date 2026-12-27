@@ -68,7 +68,7 @@ struct ProblemRow {
     count: u64,
     first_seen_ms: i64,
     last_seen_ms: i64,
-    /// The model that served the last request, by its public id or as
+    /// The model the last request was handed to, by its public id or as
     /// `custom model`; `None` when it was handed to targets of more than one
     /// model, or to none.
     model: Option<&'static str>,

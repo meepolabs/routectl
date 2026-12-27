@@ -77,7 +77,7 @@ pub struct RowKey {
     pub streamed: bool,
 }
 
-/// The model a request was served by, as far as it may be named.
+/// The model a request was handed to, as far as it may be named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelNote {
     /// An id the shipped price table lists, in the table's own bytes.
@@ -173,7 +173,7 @@ pub struct Sighting {
     pub streamed: bool,
     /// What was seen, each once.
     pub found: Vec<Found>,
-    /// The model that served it.
+    /// The model it was handed to.
     pub model: ModelNote,
     /// The client program.
     pub harness: Harness,
