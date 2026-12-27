@@ -354,6 +354,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("anthropic_api/mod.rs", "count_lost_citations", 1),
     ("anthropic_api/mod.rs", "count_lost_thinking", 1),
     ("anthropic_api/mod.rs", "count_unsent_blocks", 1),
+    ("anthropic_api/request.rs", "count_allowed_list", 1),
     ("anthropic_api/request.rs", "build_wire_system", 1),
     ("anthropic_api/request.rs", "count_own_search_blocks", 1),
     ("anthropic_api/request.rs", "count_plaintext_reasoning", 1),
@@ -405,6 +406,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "withhold_developer_billing_block",
         1,
     ),
+    ("bedrock/converse/request.rs", "count_allowed_list", 1),
     ("bedrock/converse/request.rs", "count_own_search_blocks", 1),
     (
         "bedrock/converse/request.rs",
@@ -459,6 +461,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "translate_typed_tool_choice",
         3,
     ),
+    ("bedrock/invoke.rs", "count_allowed_list", 1),
     ("bedrock/invoke.rs", "count_own_search_blocks", 1),
     ("bedrock/invoke.rs", "count_plaintext_reasoning", 1),
     ("bedrock/invoke.rs", "count_reasoning_remainder", 1),
@@ -466,6 +469,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("bedrock/invoke.rs", "flush_marker_member_tally", 1),
     ("bedrock/invoke.rs", "flush_system_part_tally", 1),
     ("bedrock/invoke.rs", "flush_tool_result_media_tally", 1),
+    ("gemini/request.rs", "note_list_loss", 1),
     ("gemini/request.rs", "build_response_format", 1),
     ("gemini/request.rs", "build_system_instruction", 2),
     ("gemini/request.rs", "build_tools_and_config", 2),
@@ -484,6 +488,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("gemini/request.rs", "tool_call_to_function_call_part", 1),
     ("gemini/request.rs", "withhold_developer_billing_block", 1),
     ("gemini/request.rs", "withhold_foreign_carried_members", 1),
+    ("openai_compat/request.rs", "count_allowed_list", 1),
     (
         "openai_compat/request.rs",
         "check_dropped_anthropic_fields",
@@ -547,6 +552,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("openai_responses/sse.rs", "drop_unrepresentable_item", 1),
     ("openai_responses/sse.rs", "skip_item_beyond_cap", 2),
     ("openai_responses/sse.rs", "report_refusal_cap", 1),
+    ("openai_responses/request.rs", "count_allowed_list", 1),
     ("openai_responses/request.rs", "apply_search_limit", 1),
     (
         "openai_responses/request.rs",
@@ -593,6 +599,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "withhold_chat_freeform_tools",
         1,
     ),
+    ("openai_responses/tools.rs", "without_lost_entries", 1),
     (
         "openai_responses/tools.rs",
         "withhold_choice_of_unsent_tool",

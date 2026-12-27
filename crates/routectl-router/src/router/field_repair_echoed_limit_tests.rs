@@ -77,6 +77,15 @@ mod echoed_limit {
             ("adaptive", claude, &adaptive, false, None, 8000, None),
             ("a forced tool", claude, &enabled, true, None, 8000, None),
             (
+                "a list of one tool",
+                claude,
+                &enabled,
+                true,
+                None,
+                8000,
+                None,
+            ),
+            (
                 "another vendor's model",
                 "us.zz.other",
                 &enabled,
@@ -98,7 +107,11 @@ mod echoed_limit {
             if is_forced {
                 let tool = json!({"name": "lookup", "input_schema": {"type": "object"}});
                 req.tools = Some(vec![serde_json::from_value(tool).expect("a tool")]);
-                req.tool_choice = Some(forced.clone());
+                req.tool_choice = Some(if name == "a list of one tool" {
+                    json!({"type": "allowed_tools", "mode": "required", "tools": ["lookup"]})
+                } else {
+                    forced.clone()
+                });
             }
 
             let body = converse_body_for(model, &req).expect("the body assembles");

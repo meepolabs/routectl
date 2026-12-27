@@ -80,6 +80,12 @@ pub fn egress_carries_tool(
     }
 }
 
+/// Whether the format of `egress` can state that no tool may be called.
+#[must_use]
+pub const fn egress_can_forbid_calls(egress: EgressKind) -> bool {
+    !matches!(egress, EgressKind::BedrockConverse)
+}
+
 /// Whether the tool `v` is one of the Responses hosted web search tools.
 #[cfg(feature = "anthropic-api")]
 fn is_responses_search(v: &Value) -> bool {
@@ -90,11 +96,17 @@ fn is_responses_search(v: &Value) -> bool {
 
 /// Whether the body `egress` builds for `req` on the wire model `upstream`
 /// leaves out `req.tool_choice` because it names a freeform tool that is not
-/// sent, or demands a call of a body without tools. Each arm asks the rule
+/// sent, demands a call of a body without tools, or is a list that demands a
+/// call and allows no tool that is sent. Each arm asks the rule
 /// that egress's own serializer applies; `false` where there is none to ask.
 #[must_use]
 #[cfg_attr(not(feature = "bedrock"), allow(unused_variables))]
 pub fn egress_withholds_choice(egress: EgressKind, upstream: &str, req: &ChatRequest) -> bool {
+    let listed = crate::allowed_tools::convert_list(egress, upstream, req);
+    if listed.as_ref().is_some_and(|listed| listed.withholds_call) {
+        return true;
+    }
+    let req = listed.as_ref().map_or(req, |listed| &listed.request);
     match egress {
         #[cfg(feature = "anthropic-api")]
         EgressKind::AnthropicApi => {
@@ -143,6 +155,7 @@ pub fn egress_states_one_call(egress: EgressKind, req: &ChatRequest) -> bool {
         #[cfg(feature = "openai-responses")]
         EgressKind::OpenaiResponses | EgressKind::OpenaiResponsesMantle => {
             let mantle = matches!(egress, EgressKind::OpenaiResponsesMantle);
+            let req = &*crate::without_allowed_list(egress, "", req);
             crate::openai_responses::tools::states_one_call(req, mantle)
         }
         _ => false,
@@ -222,6 +235,24 @@ pub fn report_withheld(req: &ChatRequest, shipped: ShippedControls) {
         {
             report.record_withheld_capability(key);
         }
+    }
+}
+
+/// Record on `req`'s translation report that its body carries no choice for
+/// the one the client sent.
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "openai-compat",
+    feature = "openai-responses"
+))]
+pub fn report_choice_withheld(req: &ChatRequest) {
+    if req.routectl_internal.background_probe {
+        return;
+    }
+    if let Some(report) = req.routectl_internal.translation_report.as_ref()
+        && let Some(key) = TranslationKey::from_capability_key(FORCED_TOOL_CHOICE)
+    {
+        report.record_withheld_capability(key);
     }
 }
 
@@ -450,7 +481,7 @@ mod tests {
                 json!({"type": "mcp", "server_label": "s"}),
                 [false, false, true],
             ),
-            (nested("required"), [false, true, false]),
+            (nested("required"), [false, false, false]),
             (nested("auto"), [false, false, false]),
             (flat("required"), [false, false, true]),
             (flat("auto"), [false, false, false]),

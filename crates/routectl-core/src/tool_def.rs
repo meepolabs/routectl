@@ -528,11 +528,11 @@ pub fn choice_leaves_only_search(
     is_search: impl Fn(&ToolDef) -> bool,
     carries: impl Fn(&ToolDef) -> bool,
 ) -> bool {
-    let Some(entries) = required_entries(choice) else {
+    let Some(list) = AllowedTools::of(choice).filter(AllowedTools::is_required) else {
         return choice_names_search(choice, tools, is_search);
     };
-    let is_allowed = |td: &ToolDef| entries.iter().any(|entry| entry_allows(entry, td));
-    entries
+    let is_allowed = |td: &ToolDef| list.entries.iter().any(|entry| entry_allows(entry, td));
+    list.entries
         .iter()
         .any(|entry| choice_names_search(entry, tools, &is_search))
         && !tools
@@ -540,30 +540,98 @@ pub fn choice_leaves_only_search(
             .any(|td| !is_search(td) && carries(td) && is_allowed(td))
 }
 
-/// The entries of an allowed-tools `choice` that demands a call to one of them,
-/// whether its members stand beside `type` or under `allowed_tools`.
-fn required_entries(choice: &Value) -> Option<&[Value]> {
-    if choice.get("type")? != "allowed_tools" {
-        return None;
+/// The `type` of a choice that limits a turn to some of its tools.
+const ALLOWED_TOOLS: &str = "allowed_tools";
+
+/// An allowed-tools choice, read from either client shape: its members stand
+/// beside `type`, or under `allowed_tools`, which wins when both are there.
+#[derive(Debug, Clone, Copy)]
+pub struct AllowedTools<'c> {
+    mode: Option<&'c str>,
+    entries: &'c [Value],
+}
+
+impl<'c> AllowedTools<'c> {
+    /// The list `choice` holds; `None` for a choice of any other type.
+    pub fn of(choice: &'c Value) -> Option<Self> {
+        if choice.get("type")? != ALLOWED_TOOLS {
+            return None;
+        }
+        let list = choice.get(ALLOWED_TOOLS).unwrap_or(choice);
+        let entries = list.get("tools").and_then(Value::as_array);
+        Some(Self {
+            mode: list.get("mode").and_then(Value::as_str),
+            entries: entries.map_or(&[], Vec::as_slice),
+        })
     }
-    let list = choice.get("allowed_tools").unwrap_or(choice);
-    if list.get("mode")? != "required" {
-        return None;
+
+    /// Whether the list demands a call to one of its entries.
+    pub fn is_required(&self) -> bool {
+        self.mode == Some("required") && !self.entries.is_empty()
     }
-    list.get("tools")?.as_array().map(Vec::as_slice)
+
+    /// Whether the list has a mode the format defines and names a tool.
+    pub fn is_well_formed(&self) -> bool {
+        matches!(self.mode, Some("auto" | "required")) && !self.entries.is_empty()
+    }
+
+    /// The tools among `tools` that an entry allows, each once.
+    pub fn allowed<'t>(&self, tools: &'t [ToolDef]) -> impl Iterator<Item = &'t ToolDef> {
+        let is_search = |td: &ToolDef| matches!(td, ToolDef::Other(v) if is_hosted_search_tool(v));
+        tools.iter().filter(move |td| {
+            self.entries.iter().any(|entry| {
+                if is_search(td) {
+                    choice_names_search(entry, tools, is_search)
+                } else {
+                    entry_allows(entry, td)
+                }
+            })
+        })
+    }
+}
+
+/// `choice` without the entries of its allowed-tools list that `is_left_out`
+/// accepts; `None` when that leaves the list empty. Any other choice is
+/// returned as it is.
+pub fn choice_without_entries(
+    choice: &Value,
+    is_left_out: impl Fn(&Value) -> bool,
+) -> Option<Value> {
+    let mut kept = choice.clone();
+    if AllowedTools::of(choice).is_none() {
+        return Some(kept);
+    }
+    let list = if choice.get(ALLOWED_TOOLS).is_some() {
+        "/allowed_tools/tools"
+    } else {
+        "/tools"
+    };
+    let Some(entries) = kept.pointer_mut(list).and_then(Value::as_array_mut) else {
+        return Some(kept);
+    };
+    let allowed = entries.len();
+    entries.retain(|entry| !is_left_out(entry));
+    let is_emptied = entries.is_empty() && allowed > 0;
+    (!is_emptied).then_some(kept)
 }
 
 /// Whether the allowed-tools entry `entry` allows `td`: by name when it carries
-/// one, else by type.
+/// one that can name a tool of the request, else by type, and by the server it
+/// labels.
 fn entry_allows(entry: &Value, td: &ToolDef) -> bool {
-    let named = chosen_name(entry);
+    let named = chosen_name(entry).filter(|_| !name_is_no_tool_of_the_request(entry));
     if let Some(own) = client_tool_name(td) {
         return named == Some(own) && !is_hosted_search_tool(entry);
     }
     match (td, named) {
         (ToolDef::Custom(_), _) => false,
         (ToolDef::Other(v), Some(name)) => v.get("name").is_some_and(|own| own == name),
-        (ToolDef::Other(v), None) => v.get("type").is_some_and(|t| entry.get("type") == Some(t)),
+        (ToolDef::Other(v), None) => {
+            v.get("type").is_some_and(|t| entry.get("type") == Some(t))
+                && entry
+                    .get("server_label")
+                    .is_none_or(|label| v.get("server_label") == Some(label))
+        }
     }
 }
 

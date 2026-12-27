@@ -17,6 +17,8 @@
 //!   - a Responses client's object of any other `type` than a mode,
 //!     `function` or `tool` -> as written; left out where the tool it selects
 //!     is, which on Bedrock Mantle is every tool but a function
+//!   - a Responses client's list of allowed tools -> as written, less the
+//!     entries of tools taken off the request
 //!   - `"auto"` / `"required"` / `"none"` -> bare-string passthrough
 //!   - named function (OpenAI object shape, Anthropic-shape, or any
 //!     `{"name"}`-bearing object) -> flat Responses shape
@@ -31,8 +33,8 @@ use serde_json::{Value, json};
 use routectl_core::schema::ResponsesNamespaces;
 use routectl_core::tool_def::{
     RESPONSES_HOSTED_WEB_SEARCH_TYPES, choice_forbids_calls, choice_names_left_out_freeform,
-    declared_outside_tools, declares_tools, demands_a_call_without_tools, holds_freeform,
-    is_chat_freeform_tool,
+    choice_without_entries, declared_outside_tools, declares_tools, demands_a_call_without_tools,
+    holds_freeform, is_chat_freeform_tool,
 };
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
 use routectl_core::{ChatRequest, CustomTool, RequestProvenance, ToolDef, sanitize_for_log};
@@ -295,7 +297,7 @@ pub(super) fn body_tool_choice(
     } else if mantle {
         translate_tool_choice(Some(choice))
     } else {
-        Some(choice.clone())
+        Some(without_lost_entries(req, choice, tap))
     };
     if let Some(tap) = tap
         && is_own_client
@@ -364,6 +366,33 @@ fn lost_its_tool(req: &ChatRequest, choice: &Value) -> bool {
         .and_then(|wire| serde_json::from_slice::<Value>(&wire.bytes).ok())
         .and_then(|body| Some(body.get("tools")?.as_array()?.iter().any(is_chosen)))
         .unwrap_or(false)
+}
+
+/// `choice` as written, save the entries of an allowed-tools list whose tool
+/// was taken off the request ([`lost_its_tool`]). A list that allowed nothing
+/// else forbids calls, which is counted.
+/// TRANSLATION-DROP: lane=openai-responses class=tool_choice_shape_unrepresentable test=a_list_loses_only_the_entry_of_a_tool_taken_off_before_the_body_is_built
+fn without_lost_entries(req: &ChatRequest, choice: &Value, tap: Option<&WireTap>) -> Value {
+    let kept = choice_without_entries(choice, |entry| {
+        is_own_format_choice(entry) && lost_its_tool(req, entry)
+    });
+    if kept.as_ref() != Some(choice)
+        && let Some(tap) = tap
+    {
+        declare(
+            tap,
+            choice_edit_site(false),
+            "/tool_choice",
+            EditKind::Rewrite,
+        );
+    }
+    kept.unwrap_or_else(|| {
+        record_translation_drop(super::LANE, "tool_choice_shape_unrepresentable");
+        tracing::warn!(
+            "openai-responses egress: dropping a list of allowed tools that are all left out"
+        );
+        json!("none")
+    })
 }
 
 /// Whether `declared`, a tool or a namespace container, is or holds a tool

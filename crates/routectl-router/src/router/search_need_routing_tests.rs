@@ -352,16 +352,20 @@ async fn a_strip_that_leaves_only_search_to_call_does_not_leave_it_out_too() {
 }
 
 /// A Responses client's choice of the tool a learned refusal removes goes with
-/// it; its choice of another tool stays as written.
+/// it, or the entry for it with a list; the rest stays as written.
 #[tokio::test]
 async fn a_responses_clients_choice_is_left_out_with_the_tool_a_learned_refusal_removes() {
     let advisor = json!({"type": "advisor"});
     let other = json!({"type": "future_tool"});
+    let list = |entries: Value| json!({"type": "allowed_tools", "mode": "auto", "tools": entries});
+    let (both, rest) = (list(json!([advisor, other])), list(json!([other])));
     for stream in [false, true] {
-        for (restriction, choice, is_sent) in [
-            (Restriction::Learned, &advisor, false),
-            (Restriction::Learned, &other, true),
-            (OPEN, &advisor, true),
+        for (restriction, choice, sent_choice) in [
+            (Restriction::Learned, &advisor, None),
+            (Restriction::Learned, &other, Some(&other)),
+            (Restriction::Learned, &both, Some(&rest)),
+            (OPEN, &advisor, Some(&advisor)),
+            (OPEN, &both, Some(&both)),
         ] {
             // Arrange
             let row = format!("{restriction:?} {choice} stream={stream}");
@@ -390,7 +394,7 @@ async fn a_responses_clients_choice_is_left_out_with_the_tool_a_learned_refusal_
             let received = chain.servers[0].received_requests().await;
             let sent: Value =
                 serde_json::from_slice(&received.expect("recording")[0].body).expect("JSON body");
-            assert_eq!(sent.get("tool_choice"), is_sent.then_some(choice), "{row}");
+            assert_eq!(sent.get("tool_choice"), sent_choice, "{row}");
         }
     }
 }
@@ -1009,3 +1013,6 @@ async fn a_remote_servers_tool_of_the_searchs_name_does_not_move_the_turn() {
 
 #[path = "search_unknown_refusal_tests.rs"]
 mod search_unknown_refusal_tests;
+
+#[path = "allowed_list_routing_tests.rs"]
+mod allowed_list_routing_tests;

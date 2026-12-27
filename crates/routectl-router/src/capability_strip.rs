@@ -57,7 +57,7 @@ use serde_json::Value;
 
 use routectl_core::capability::{COMPUTER_USE, REASONING_REPLAY, STRUCTURED_OUTPUT, WEB_SEARCH};
 use routectl_core::error::Error;
-use routectl_core::tool_def::freeform_tool_name;
+use routectl_core::tool_def::{AllowedTools, freeform_tool_name};
 use routectl_core::{ChatRequest, ContentPart, MessageContent, RefusalReason, Role, ToolDef};
 use routectl_providers::anthropic_api::CONTEXT_MANAGEMENT_BETA;
 
@@ -481,13 +481,15 @@ fn validate_post_strip(req: &ChatRequest, stripped_tools: bool) -> Result<(), Er
 
 /// True when `tool_choice` requires the model to call some tool, across
 /// both dialects: Anthropic `{"type":"any"}` / `{"type":"tool"}` and
-/// OpenAI `"required"` (string) / `{"type":"function"}`. Auto / none /
-/// absent do not mandate a tool.
+/// OpenAI `"required"` (string) / `{"type":"function"}` / a list of allowed
+/// tools that demands a call. Auto / none / absent do not mandate a tool.
 pub fn tool_choice_is_mandatory(tool_choice: Option<&Value>) -> bool {
     let Some(choice) = tool_choice else {
         return false;
     };
-    if choice.as_str() == Some("required") {
+    if choice.as_str() == Some("required")
+        || AllowedTools::of(choice).is_some_and(|list| list.is_required())
+    {
         return true;
     }
     matches!(
@@ -1190,12 +1192,13 @@ mod tests {
     }
 
     #[test]
-    fn tool_choice_is_mandatory_recognizes_all_four_shapes() {
+    fn tool_choice_is_mandatory_recognizes_every_demanding_shape() {
         for choice in [
             json!({"type": "any"}),
             json!({"type": "tool"}),
             json!("required"),
             json!({"type": "function"}),
+            json!({"type": "allowed_tools", "mode": "required", "tools": ["advisor"]}),
         ] {
             assert!(
                 tool_choice_is_mandatory(Some(&choice)),
@@ -1207,6 +1210,7 @@ mod tests {
             json!({"type": "none"}),
             json!("auto"),
             json!("none"),
+            json!({"type": "allowed_tools", "mode": "auto", "tools": ["advisor"]}),
         ] {
             assert!(
                 !tool_choice_is_mandatory(Some(&choice)),
@@ -1226,6 +1230,7 @@ mod tests {
             json!({"type": "tool"}),
             json!("required"),
             json!({"type": "function"}),
+            json!({"type": "allowed_tools", "mode": "required", "tools": ["advisor"]}),
         ] {
             let mut req = ChatRequest {
                 tools: Some(vec![other_tool(

@@ -54,7 +54,7 @@ fn responses(auth_kind: AuthKind) -> Box<dyn Provider> {
 
 /// The real egresses of a kind, one per login its rule could differ by. Empty
 /// for the kind that sends nothing.
-fn providers_of(egress: EgressKind, model_id: &str) -> Vec<Box<dyn Provider>> {
+pub fn providers_of(egress: EgressKind, model_id: &str) -> Vec<Box<dyn Provider>> {
     vec![match egress {
         EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle => {
             let mut cfg = AnthropicApiConfig::new("anthropic:test", "k");

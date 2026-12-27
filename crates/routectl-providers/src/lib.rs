@@ -140,8 +140,12 @@ pub mod stream_terminal_metrics;
 // forced-choice controls its finished body went out without.
 pub(crate) mod withheld_capability;
 pub use withheld_capability::{
-    egress_carries_tool, egress_states_one_call, egress_withholds_choice,
+    egress_can_forbid_calls, egress_carries_tool, egress_states_one_call, egress_withholds_choice,
 };
+
+// A choice that limits a turn to some of its tools, per egress format.
+pub(crate) mod allowed_tools;
+pub use allowed_tools::without_allowed_list;
 
 // The carried-tool rule agrees with the body each egress builds.
 #[cfg(all(
@@ -152,6 +156,16 @@ pub use withheld_capability::{
     feature = "gemini"
 ))]
 mod carried_tool_egress_tests;
+
+// What each egress sends for a choice that limits a turn to some of its tools.
+#[cfg(all(
+    test,
+    feature = "bedrock",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+mod allowed_tools_tests;
 
 // The effort answer agrees with the body each egress builds.
 #[cfg(all(

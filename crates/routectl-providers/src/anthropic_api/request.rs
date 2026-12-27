@@ -80,6 +80,7 @@ use super::tools::{
     apply_parallel_tool_use, declare_parallel_tool_calls_consumed, parallel_tool_calls_extra,
     translate_tool_choice_withholding_hosted_tools, translate_tools, withholds_freeform_choice,
 };
+use crate::allowed_tools::{ListConversion, convert_list};
 
 // Re-exports for callers outside this module. The Bedrock egress reuses
 // the canonical-side Anthropic-shape primitives via
@@ -1701,6 +1702,16 @@ pub(crate) fn normalize_for_lane(
     crate::tool_calls::refuse_past_freeform_calls(id, &req.messages)?;
     count_plaintext_reasoning(id, req);
     count_own_search_blocks(id, req);
+    let egress = if mantle_lane {
+        EgressKind::AnthropicApiMantle
+    } else {
+        EgressKind::AnthropicApi
+    };
+    let listed = convert_list(egress, &req.model, req);
+    if let Some(listed) = &listed {
+        count_allowed_list(id, listed);
+    }
+    let req = listed.as_ref().map_or(req, |listed| &listed.request);
     let converted = if mantle_lane {
         None
     } else {
@@ -1774,6 +1785,24 @@ pub(crate) fn normalize_for_lane(
         crate::withheld_capability::ShippedControls::anthropic_shape(&body),
     );
     Ok((body, origins))
+}
+
+/// Declare the client's list of allowed tools rewritten or removed, and count
+/// it once when the choice sent in its place says less.
+/// TRANSLATION-DROP: lane=anthropic class=tool_choice_shape_unrepresentable test=a_list_that_demands_nothing_or_allows_nothing_that_is_sent_is_counted_once
+fn count_allowed_list(provider_id: &str, listed: &ListConversion) {
+    let req = &listed.request;
+    let is_lossy = listed.account(EditSite::DialectFieldStrip);
+    if is_lossy && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "tool_choice_shape_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "anthropic-api egress: dropping a list of allowed tools; this format has none",
+        );
+    }
 }
 
 /// Replace the `metadata` of a Bedrock Mantle body with the operator's own

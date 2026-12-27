@@ -74,6 +74,7 @@ pub fn egress_effort<'r>(
     match egress {
         #[cfg(feature = "anthropic-api")]
         EgressKind::AnthropicApi => {
+            let req = &*crate::without_allowed_list(egress, upstream, req);
             // A converted search choice forces a call, which strips thinking.
             let converted = crate::hosted_search::convert_for_claude(req);
             let req = converted.as_ref().map_or(req, |(converted, _)| converted);
@@ -81,10 +82,12 @@ pub fn egress_effort<'r>(
         }
         #[cfg(feature = "anthropic-api")]
         EgressKind::AnthropicApiMantle | EgressKind::BedrockInvoke => {
+            let req = &*crate::without_allowed_list(egress, upstream, req);
             crate::anthropic_api::emitted_effort(req).map(Cow::Owned)
         }
         #[cfg(feature = "bedrock")]
         EgressKind::BedrockConverse => {
+            let req = &*crate::without_allowed_list(egress, upstream, req);
             crate::bedrock::converse::extras::emitted_effort(upstream, req).map(Cow::Owned)
         }
         #[cfg(feature = "openai-responses")]

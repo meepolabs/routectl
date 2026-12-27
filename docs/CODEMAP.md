@@ -275,9 +275,11 @@ license.
   `offer_chat_search` / `chat_search_option` / `offered_chat_search` are the one
   a Chat request's `web_search_options` offers; `choice_names_search` /
   `choice_leaves_only_search` say whether a `tool_choice` or its allowed-tools
-  list demands that search, for routing and for every body
+  list demands that search, for routing and for every body; `AllowedTools` reads
+  that list in either client shape (its mode, the declared tools it allows) and
+  `choice_without_entries` takes entries out of it
 - `src/tool_def_search_choice_tests.rs` -- what each shape of `tool_choice` says
-  of the hosted web search
+  of the hosted web search, and which tools a list allows
 - `src/tool_pairing.rs` -- `validate_tool_pairing`: pure, read-only check
   that every tool call has exactly one result (keyed on correlation id across
   `tool_calls`, typed / passthrough tool parts, and `tool_call_id`;
@@ -822,6 +824,14 @@ license.
   anthropic-api, Bedrock Invoke and Bedrock Converse bodies and reports the
   loss they count as `reasoning_controls_unrepresentable` (a summary shipped
   as `thinking.display = "summarized"` is not a loss)
+- `src/allowed_tools.rs` -- a `tool_choice` that limits a turn to some of its
+  tools, per egress format: `convert_list` puts an ordinary choice in place of
+  the list where the format has none, and OpenAI's flat list for a client of
+  another format on openai-responses, with whether that is a loss the lane
+  counts; `without_allowed_list` is the same request for a caller that must know
+  before a body exists. Gemini reads the list itself
+- `src/allowed_tools_tests.rs` -- the body, count and report of such a list on
+  every egress, against the ordinary choice it stands for
 - `src/withheld_capability.rs` -- `report_withheld` / `ShippedControls`:
   each egress records on the attempt's translation report the thinking,
   structured-output and forced-choice controls the request asked for that its
@@ -830,7 +840,8 @@ license.
   `egress_carries_tool` answers, before a body exists, whether an egress's
   body carries a given tool, by that egress's own `carries_tool`, and
   `egress_withholds_choice` whether it leaves out the `tool_choice`, by its
-  own `withholds_choice`; `egress_states_one_call` whether it asks for one tool
+  own `withholds_choice`; `egress_can_forbid_calls` whether its format can say
+  that no tool may be called; `egress_states_one_call` whether it asks for one tool
   call per reply with a tool to call; `warn_freeform_loss` is the one content-free WARN
   for a lost freeform tool
 - `src/system_filter.rs` -- predicate + strip helpers for the Claude Code
@@ -5066,6 +5077,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `leave_out_and_declare`, `requires_search`, and `sent_search_keys` and
   `removable_search_keys`, which the proposers read. The strip hook uses it before
   sending, `try_tool_removal` after a refusal
+- `src/router/allowed_list_routing_tests.rs` -- `#[path]` sidecar: a list of
+  allowed tools from the router to the body, when its search is removed and when
+  a target refuses the call it demands
 - `src/router/search_repair_tests.rs` -- `#[path]` sidecar: what is removed
   and where the removals are declared
 - `src/router/sticky.rs` -- sticky seat ordering + capacity snapshots:

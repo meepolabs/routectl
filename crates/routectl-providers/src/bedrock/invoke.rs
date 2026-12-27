@@ -19,11 +19,12 @@
 
 use serde_json::Value;
 
-use routectl_core::wire_check::{EditKind, EditSite};
+use routectl_core::wire_check::{EditKind, EditSite, EgressKind};
 use routectl_core::{
     ChatRequest, ChatResponse, Error, MessageContent, Result, Role, sanitize_for_log,
 };
 
+use crate::allowed_tools::{ListConversion, convert_list};
 use crate::anthropic_api::wire_edits;
 
 use super::BedrockConfig;
@@ -66,6 +67,11 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     crate::tool_calls::refuse_past_freeform_calls(&cfg.id, &req.messages)?;
     count_plaintext_reasoning(&cfg.id, req);
     count_own_search_blocks(&cfg.id, req);
+    let listed = convert_list(EgressKind::BedrockInvoke, &cfg.model_id, req);
+    if let Some(listed) = &listed {
+        count_allowed_list(&cfg.id, listed);
+    }
+    let req = listed.as_ref().map_or(req, |listed| &listed.request);
     let mut response_format = crate::anthropic_api::request::ResponseFormatTally::default();
     let mut foreign = crate::anthropic_api::request::ForeignDialectExtraTally::default();
     let mut system_parts = crate::anthropic_api::request::SystemPartDropTally::default();
@@ -274,6 +280,23 @@ pub(crate) fn log_system_role_turns_on_4xx(provider_id: &str, status: u16, body:
          the wire role is position-gated (a system turn must precede an \
          assistant turn or end the array) and model-gated upstream",
     );
+}
+
+/// Declare the client's list of allowed tools rewritten or removed, and count
+/// it once when the choice sent in its place says less.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=tool_choice_shape_unrepresentable test=a_list_that_demands_nothing_or_allows_nothing_that_is_sent_is_counted_once
+fn count_allowed_list(provider_id: &str, listed: &ListConversion) {
+    let is_lossy = listed.account(EditSite::DialectFieldStrip);
+    if is_lossy && !listed.request.routectl_internal.background_probe {
+        crate::translation_drop_metrics::record_translation_drop(
+            LANE,
+            "tool_choice_shape_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-invoke egress: dropping a list of allowed tools; this format has none",
+        );
+    }
 }
 
 /// Declare the body `anthropic_version` this seam writes: an Add when the

@@ -431,3 +431,98 @@ async fn a_choice_is_sent_while_a_container_still_declares_its_tool() {
 
     assert_eq!(sent.body["tool_choice"], tool);
 }
+
+/// Every entry but that of the tool routectl took off stays as written, one the
+/// client never declared included.
+#[tokio::test]
+async fn a_list_loses_only_the_entry_of_a_tool_taken_off_before_the_body_is_built() {
+    let gone = json!({"type": "future_tool"});
+    let tools = [gone.clone(), json!({"type": "other_tool"})];
+    let function = json!({"type": "function", "name": "look", "parameters": {"type": "object"}});
+    let client_tools = [function, tools[0].clone(), tools[1].clone()];
+    let kept = json!([
+        {"type": "function", "name": "look", "note": 1},
+        {"type": "other_tool"},
+        {"type": "undeclared_tool"},
+        "look"
+    ]);
+    let mut all = kept.clone();
+    all.as_array_mut().expect("entries").insert(1, gone.clone());
+    let flat =
+        |mode: &str, tools: &Value| json!({"type": "allowed_tools", "mode": mode, "tools": tools});
+    let nested = |tools: &Value| json!({"type": "allowed_tools", "allowed_tools": {"mode": "required", "tools": tools}});
+    let bare = |tools: &Value| json!({"type": "allowed_tools", "tools": tools});
+    let alone = json!([gone]);
+    // The choice, what is sent for it, and how often it is counted.
+    let rows = [
+        (flat("required", &all), flat("required", &kept), 0),
+        (flat("auto", &all), flat("auto", &kept), 0),
+        (nested(&all), nested(&kept), 0),
+        (bare(&all), bare(&kept), 0),
+        (flat("required", &alone), json!("none"), 1),
+        (flat("auto", &alone), json!("none"), 1),
+    ];
+    for (choice, want, count) in rows {
+        for auth_kind in FULL_FORMAT_LANES {
+            for stream in [false, true] {
+                let row = format!("{choice}, {auth_kind:?}, stream={stream}");
+                let req = request(RequestProvenance::ResponsesIngress, &tools, choice.clone());
+                let whole = send(auth_kind, stream, &req).await;
+                let req = without_tools_typed(req, &client_tools, "future_tool");
+
+                let sent = send(auth_kind, stream, &req).await;
+
+                assert_eq!(whole.body["tool_choice"], choice, "{row}: nothing removed");
+                assert_eq!(sent.body["tool_choice"], want, "{row}");
+                assert_eq!(sent.shape_drops, count, "{row}");
+                let edit = (
+                    EditSite::DialectFieldStrip,
+                    "/tool_choice".to_string(),
+                    EditKind::Rewrite,
+                );
+                assert_eq!(sent.choice_edits, [edit], "{row}");
+            }
+        }
+    }
+}
+
+/// Mantle has no list, so the choice sent in its place is one edit and at most
+/// one loss.
+#[tokio::test]
+async fn a_responses_clients_list_is_one_edit_and_one_loss_on_mantle() {
+    let look = json!({"type": "function", "name": "look"});
+    let hosted = json!({"type": "web_search"});
+    let list =
+        |mode: &str, tools: Value| json!({"type": "allowed_tools", "mode": mode, "tools": tools});
+    let rows = [
+        (
+            list("required", json!([look])),
+            look.clone(),
+            EditKind::Rewrite,
+            0,
+        ),
+        (
+            list("required", json!([hosted])),
+            json!("none"),
+            EditKind::Rewrite,
+            1,
+        ),
+        (
+            list("auto", json!([look])),
+            Value::Null,
+            EditKind::Remove,
+            1,
+        ),
+    ];
+    for (choice, want, kind, count) in rows {
+        let tools = std::slice::from_ref(&hosted);
+        let req = request(RequestProvenance::ResponsesIngress, tools, choice.clone());
+
+        let sent = send(AuthKind::BedrockMantle, false, &req).await;
+
+        assert_eq!(sent.body["tool_choice"], want, "{choice}");
+        assert_eq!(sent.shape_drops, count, "{choice}");
+        let edit = (EditSite::AuthSurfaceGate, "/tool_choice".to_string(), kind);
+        assert_eq!(sent.choice_edits, [edit], "{choice}");
+    }
+}

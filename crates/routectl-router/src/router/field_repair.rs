@@ -979,9 +979,14 @@ const ENABLED_THINKING_TYPE: &str = "enabled";
 /// the verdict.
 pub(super) const COMPANION_EFFORT: &str = "low";
 
-/// The thinking type an Anthropic-shape egress composes for `req`.
+/// The thinking type an Anthropic-shape egress composes for `req`, whose list
+/// of allowed tools can become a forced choice, which takes the thinking out.
 fn emitted_thinking_type(req: &ChatRequest) -> Option<String> {
-    routectl_providers::anthropic_api::emitted_thinking_type(req)
+    let sent = req.routectl_internal.egress.map_or_else(
+        || Cow::Borrowed(req),
+        |egress| routectl_providers::without_allowed_list(egress, &req.model, req),
+    );
+    routectl_providers::anthropic_api::emitted_thinking_type(&sent)
 }
 
 /// The thinking type a `thinking.type.<type>` row value names.

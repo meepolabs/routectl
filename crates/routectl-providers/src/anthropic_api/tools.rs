@@ -20,8 +20,9 @@ use serde_json::{Value, json};
 
 pub use routectl_core::tool_def::is_hosted_search_type;
 use routectl_core::tool_def::{
-    FreeformLoss, RESPONSES_HOSTED_WEB_SEARCH_TYPES, choice_names_left_out_freeform,
-    declares_tools, demands_a_call_without_tools, holds_freeform_tool,
+    FreeformLoss, RESPONSES_HOSTED_WEB_SEARCH_TYPES, choice_forbids_calls,
+    choice_names_left_out_freeform, declares_tools, demands_a_call_without_tools,
+    holds_freeform_tool,
 };
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
 use routectl_core::{ChatRequest, CustomTool, ToolDef, TranslationKey};
@@ -434,7 +435,8 @@ pub(super) fn declare_parallel_tool_calls_consumed(tap: Option<&WireTap>, parall
 /// `disable_parallel_tool_use: true`. When no explicit `tool_choice`
 /// survived translation but tools are on the wire, synthesize
 /// `{"type":"auto","disable_parallel_tool_use":true}` so the toggle has a
-/// carrier (Anthropic defaults tool selection to `auto`).
+/// carrier (Anthropic defaults tool selection to `auto`). A choice that forbids
+/// calls has none to limit.
 ///
 /// `Some(true)` and absent leave the object untouched: `true` is
 /// Anthropic's own default (the field is omitted), and an absent toggle
@@ -451,6 +453,7 @@ pub(super) fn apply_parallel_tool_use(
         return tool_choice;
     }
     match tool_choice {
+        Some(tc) if choice_forbids_calls(Some(&tc)) => Some(tc),
         Some(mut tc) => {
             if let Some(obj) = tc.as_object_mut() {
                 obj.insert("disable_parallel_tool_use".into(), Value::Bool(true));

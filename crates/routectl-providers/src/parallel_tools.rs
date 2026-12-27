@@ -120,6 +120,8 @@ pub fn parallel_calls_allowed(req: &ChatRequest) -> Option<bool> {
 /// `payload_extras` argument to the body writer is not seen.
 #[cfg(feature = "openai-compat")]
 pub fn chat_states_one_call(req: &ChatRequest) -> bool {
+    let egress = routectl_core::wire_check::EgressKind::OpenaiCompat;
+    let req = &*crate::without_allowed_list(egress, "", req);
     parallel_calls_allowed(req) == Some(false) && chat_offers_callable_tools(req)
 }
 

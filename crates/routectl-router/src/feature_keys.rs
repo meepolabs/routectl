@@ -42,9 +42,9 @@ use routectl_core::capability::{
     COMPUTER_USE, MODEL_ACCESS, PROMPT_CACHING, REASONING_REPLAY, THINKING,
 };
 use routectl_core::tool_def::{
-    choice_forbids_calls, choice_leaves_only_search, choice_names_search, declared_outside_tools,
-    demands_some_call, is_chat_freeform_tool, is_hosted_search_tool, offered_chat_search,
-    responses_namespace_members,
+    AllowedTools, choice_forbids_calls, choice_leaves_only_search, choice_names_search,
+    declared_outside_tools, demands_some_call, is_chat_freeform_tool, is_hosted_search_tool,
+    offered_chat_search, responses_namespace_members,
 };
 use routectl_core::{ChatRequest, ContentPart, Message, MessageContent, Role, ToolDef};
 use routectl_providers::anthropic_api::is_hosted_search_type;
@@ -214,18 +214,25 @@ pub enum ToolChoiceForce<'a> {
     AnyTool,
     /// The named tool must be called.
     Named(&'a str),
+    /// One of the tools an allowed-tools list names must be called. Not
+    /// [`Self::AnyTool`]: the list can exclude a tool the body offers.
+    Listed,
 }
 
 /// Classify `tool_choice` by the force it applies, or `None` when it
 /// forces nothing. A bounded, syntactic read across the three dialects the
 /// canonical slot carries verbatim: Anthropic (`{type:any}`,
 /// `{type:tool,name}`), OpenAI (`"required"`, `{type:function,function:{name}}`)
-/// and Converse (`{any:{}}`, `{tool:{name}}`). `auto`, `none`, a named force
+/// and Converse (`{any:{}}`, `{tool:{name}}`), and OpenAI's list of allowed
+/// tools that demands a call. `auto`, `none`, a named force
 /// with no usable name, and any unrecognized shape force nothing.
 pub fn tool_choice_force(tool_choice: Option<&Value>) -> Option<ToolChoiceForce<'_>> {
     let choice = tool_choice?;
     if demands_some_call(choice) {
         return Some(ToolChoiceForce::AnyTool);
+    }
+    if AllowedTools::of(choice).is_some_and(|list| list.is_required()) {
+        return Some(ToolChoiceForce::Listed);
     }
     match choice {
         Value::String(s) => (s == "any").then_some(ToolChoiceForce::AnyTool),
@@ -959,6 +966,25 @@ mod tests {
                 Some(ToolChoiceForce::Named("lookup")),
                 "tool_choice {tc}"
             );
+        }
+    }
+
+    #[test]
+    fn a_list_of_allowed_tools_forces_a_call_only_when_it_is_required() {
+        let entries = || json!([{"type": "function", "name": "lookup"}]);
+        for (mode, tools, force) in [
+            ("required", entries(), Some(ToolChoiceForce::Listed)),
+            ("auto", entries(), None),
+            ("some", entries(), None),
+            ("required", json!([]), None),
+        ] {
+            let list = json!({"mode": mode, "tools": tools});
+            let mut flat = list.clone();
+            flat["type"] = json!("allowed_tools");
+            let nested = json!({"type": "allowed_tools", "allowed_tools": list});
+            for choice in [flat, nested] {
+                assert_eq!(tool_choice_force(Some(&choice)), force, "{choice}");
+            }
         }
     }
 

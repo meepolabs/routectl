@@ -452,7 +452,7 @@ impl Router {
             if requires_search(target, &attempt) {
                 return None;
             }
-            leave_out_search(&mut attempt);
+            leave_out_search(&mut attempt, target.wire().can_forbid_calls());
         }
         Some(attempt)
     }
@@ -1063,6 +1063,12 @@ impl LaneWire<'_> {
             |td| self.carries_tool(req, td),
             withholds_choice,
         )
+    }
+
+    /// Whether the lane's format can state that no tool may be called.
+    pub(super) fn can_forbid_calls(self) -> bool {
+        self.egress
+            .is_none_or(routectl_providers::egress_can_forbid_calls)
     }
 
     pub(super) fn carries_tool(self, req: &ChatRequest, td: &ToolDef) -> bool {

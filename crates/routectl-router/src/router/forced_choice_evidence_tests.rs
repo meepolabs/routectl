@@ -44,6 +44,11 @@ const fn row(lane: Lane, tools: Vec<ToolDef>, choice: Value, wire: Value) -> Row
     }
 }
 
+fn list_of_shell() -> Value {
+    json!({"type": "allowed_tools", "mode": "required",
+           "tools": [{"type": "function", "name": "shell"}]})
+}
+
 /// Turns whose forced choice the body leaves out, sends as `auto`, or sends in
 /// another format's spelling, which forces nothing on its own wire.
 fn left_out() -> Vec<Row> {
@@ -116,6 +121,9 @@ fn carried() -> Vec<Row> {
                 json!({"type": "function", "name": "shell"}),
             ),
         };
+        if lane != Lane::Responses {
+            rows.push(row(lane, shell(), list_of_shell(), tool.clone()));
+        }
         rows.push(row(lane, shell(), json!("required"), any));
         rows.push(row(lane, shell(), named(), tool));
     }
@@ -130,7 +138,7 @@ fn carried() -> Vec<Row> {
 
 /// The rejection of a forced choice as the lane's matcher reads it, or `None`
 /// for a lane whose matcher reads none.
-fn refusal(lane: Lane) -> Option<ResponseTemplate> {
+pub(super) fn refusal(lane: Lane) -> Option<ResponseTemplate> {
     let refused = ResponseTemplate::new(400);
     match lane {
         Lane::Anthropic => Some(refused.set_body_json(json!({

@@ -13,6 +13,7 @@
 //! codex's `ResponsesApiRequest` default.
 
 use routectl_core::cache_control::{BreakpointPosition, CacheBreakpointSource};
+use routectl_core::tool_def::AllowedTools;
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
 use routectl_core::{
     ChatRequest, ContentPart, KnownContentPart, Message, MessageContent, RequestProvenance,
@@ -31,6 +32,7 @@ use super::system::{flush_fingerprint_tally, record_in_place_turn_withhold, tran
 use super::tools::{body_tool_choice, translate_tools};
 use super::types::{ResponseInput, ResponseInputItem, ResponsesContentItem, ResponsesRequest};
 use super::{AuthKind, OpenAiResponsesConfig, extras};
+use crate::allowed_tools::{ListConversion, convert_list};
 use crate::conversation_identity::Row;
 use crate::hosted_search::{ConvertedSearch, convert_chat_option, convert_request};
 use crate::managed_keys::{
@@ -74,6 +76,11 @@ pub fn translate_with_row(
     crate::tool_calls::refuse_past_freeform_calls(&cfg.id, &req.messages)?;
     count_unmodeled_thinking_type(req);
     count_plaintext_reasoning(&cfg.id, cfg.auth_kind, req);
+    let listed = convert_list(cfg.auth_kind.egress_kind(), &req.model, req);
+    if let Some(listed) = &listed {
+        count_allowed_list(&cfg.id, cfg.auth_kind, listed);
+    }
+    let req = listed.as_ref().map_or(req, |listed| &listed.request);
     withhold_foreign_extras(&cfg.id, cfg.auth_kind, req);
     log_dropped_cache_control(req);
     count_withheld_sampling_params(req);
@@ -121,6 +128,10 @@ pub fn translate_with_row(
     let tool_choice = search
         .as_ref()
         .and_then(|search| search.choice.clone())
+        .or_else(|| {
+            let choice = listed.as_ref()?.request.tool_choice.as_ref()?;
+            AllowedTools::of(choice).map(|_| choice.clone())
+        })
         .or_else(|| body_tool_choice(tooled, cfg.auth_kind, tap, &mut member_withheld));
 
     let mut request = ResponsesRequest {
@@ -200,6 +211,28 @@ pub fn translate_with_row(
     }
 
     Ok(request)
+}
+
+/// Declare the client's list of allowed tools rewritten or removed, and count
+/// it once when the choice sent in its place says less.
+/// TRANSLATION-DROP: lane=openai-responses class=tool_choice_shape_unrepresentable test=a_list_that_demands_nothing_or_allows_nothing_that_is_sent_is_counted_once
+fn count_allowed_list(provider_id: &str, auth_kind: AuthKind, listed: &ListConversion) {
+    let site = if auth_kind == AuthKind::BedrockMantle {
+        EditSite::AuthSurfaceGate
+    } else {
+        EditSite::DialectFieldStrip
+    };
+    let is_lossy = listed.account(site);
+    if is_lossy {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "tool_choice_shape_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "openai-responses egress: dropping a list of allowed tools; this lane cannot be sent it",
+        );
+    }
 }
 
 /// Send the client's limit on searches as `max_tool_calls`, and count once a

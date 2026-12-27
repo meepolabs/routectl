@@ -254,6 +254,12 @@ fn routing_and_the_claude_body_agree_on_a_forced_search() {
             Both(false),
         ),
         row(
+            "required list with a remote server's tool of a function's name",
+            &both,
+            list(json!([search(), {"type": "mcp", "server_label": "s", "name": "look"}])),
+            Both(true),
+        ),
+        row(
             "required list with a stray name",
             &both,
             named_list,

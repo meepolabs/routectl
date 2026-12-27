@@ -90,18 +90,18 @@ use marker::{
 /// would have hidden the `gemini/schema.rs` markers.
 const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("anthropic_api/mod.rs", 3),
-    ("anthropic_api/request.rs", 21),
+    ("anthropic_api/request.rs", 22),
     ("bedrock/converse/extras.rs", 6),
     ("bedrock/converse/messages.rs", 25),
-    ("bedrock/converse/request.rs", 4),
+    ("bedrock/converse/request.rs", 5),
     ("bedrock/converse/system.rs", 7),
     ("bedrock/converse/tools.rs", 14),
-    ("bedrock/invoke.rs", 10),
+    ("bedrock/invoke.rs", 11),
     ("gemini/cloudcode.rs", 2),
     ("gemini/mod.rs", 1),
-    ("gemini/request.rs", 29),
+    ("gemini/request.rs", 30),
     ("gemini/schema.rs", 7),
-    ("openai_compat/request.rs", 19),
+    ("openai_compat/request.rs", 20),
     ("openai_compat/wire_lift/content.rs", 10),
     ("openai_compat/wire_lift/response_format.rs", 4),
     ("openai_compat/wire_lift/thinking.rs", 3),
@@ -115,16 +115,16 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("openai_responses/mantle_guard.rs", 3),
     ("openai_responses/messages.rs", 12),
     ("openai_responses/mod.rs", 3),
-    ("openai_responses/request.rs", 8),
+    ("openai_responses/request.rs", 9),
     ("openai_responses/response.rs", 1),
     ("openai_responses/sse.rs", 5),
     ("openai_responses/system.rs", 4),
-    ("openai_responses/tools.rs", 8),
+    ("openai_responses/tools.rs", 9),
 ];
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 159;
+const EXPECTED_LANE_MARKERS: usize = 166;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 30;
 const EXPECTED_STRUCTURAL_MARKERS: usize = 56;
 

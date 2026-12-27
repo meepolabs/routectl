@@ -95,7 +95,7 @@ fn a_choice_keeps_only_what_it_says_about_other_tools() {
             "list of search alone",
             beside.clone(),
             flat("auto", json!([search()])),
-            json!("none"),
+            json!({"type": "none"}),
         ),
         ("auto", beside.clone(), json!("auto"), json!("auto")),
         ("a named function", beside, function.clone(), function),
@@ -111,7 +111,7 @@ fn a_choice_keeps_only_what_it_says_about_other_tools() {
         let kept = tools.len() - 1;
         let mut req = req(tools, choice);
 
-        assert!(leave_out_search(&mut req), "{name}");
+        assert!(leave_out_search(&mut req, true), "{name}");
 
         assert_eq!(req.tool_choice.unwrap_or_default(), want, "{name}");
         assert_eq!(req.tools.map_or(0, |tools| tools.len()), kept, "{name}");
@@ -125,7 +125,7 @@ fn a_request_without_a_hosted_search_is_untouched() {
     let choice = json!({"type": "function", "name": "web_search"});
     let mut req = req(vec![own], choice.clone());
 
-    assert!(!leave_out_search(&mut req));
+    assert!(!leave_out_search(&mut req, true));
 
     assert_eq!(req.tools.map(|tools| tools.len()), Some(1));
     assert_eq!(req.tool_choice, Some(choice));
@@ -183,7 +183,7 @@ fn declared_everywhere() -> ChatRequest {
 fn a_search_is_removed_wherever_a_responses_client_declared_it() {
     let mut req = declared_everywhere();
 
-    assert!(leave_out_search(&mut req));
+    assert!(leave_out_search(&mut req, true));
 
     let internal = &req.routectl_internal;
     let container = &internal.responses_namespaces.containers[0];

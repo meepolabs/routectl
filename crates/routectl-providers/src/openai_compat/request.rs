@@ -30,6 +30,7 @@ use super::HistoryReasoning;
 use super::dialect::ReasoningDialect;
 use super::dialects::HistoryReplay;
 use super::dialects::util::strip_history_reasoning;
+use crate::allowed_tools::{ListConversion, convert_list};
 use crate::managed_keys::{
     ClientExtras, Dialect, ForeignDialectExtraTally, MatchingIngress, client_extras_for,
     declare_foreign_keys, is_managed_key, withhold_carried_members,
@@ -125,6 +126,15 @@ pub(super) fn normalize_for_upstream(
     crate::translation_drop_metrics::record_translation_lane_seen(super::LANE);
     count_unmodeled_thinking_type(req);
     count_reasoning_value_conflict(req);
+    let egress = match upstream {
+        Upstream::Aws => EgressKind::OpenaiCompatMantle,
+        Upstream::OutsideAws => EgressKind::OpenaiCompat,
+    };
+    let listed = convert_list(egress, &req.model, req);
+    if let Some(listed) = &listed {
+        count_allowed_list(id, listed);
+    }
+    let req = listed.as_ref().map_or(req, |listed| &listed.request);
 
     // The system projection is infallible and runs first, so its tally is
     // flushed before any `?` below: a request that withheld the fingerprint
@@ -261,6 +271,23 @@ pub(super) fn normalize_for_upstream(
     );
 
     Ok(body)
+}
+
+/// Declare the client's list of allowed tools rewritten or removed, and count
+/// it once when the choice sent in its place says less.
+/// TRANSLATION-DROP: lane=openai-compat class=tool_choice_shape_unrepresentable test=a_list_that_demands_nothing_or_allows_nothing_that_is_sent_is_counted_once
+fn count_allowed_list(provider_id: &str, listed: &ListConversion) {
+    let is_lossy = listed.account(EditSite::DialectFieldStrip);
+    if is_lossy {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "tool_choice_shape_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "openai-compat egress: dropping a list of allowed tools; this format has none",
+        );
+    }
 }
 
 /// Write `parallel_tool_calls: false` when the client asked for one tool call

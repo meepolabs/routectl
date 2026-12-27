@@ -43,9 +43,10 @@
 use serde_json::Value;
 
 use routectl_core::cache_control;
-use routectl_core::wire_check::{EditKind, EditSite};
+use routectl_core::wire_check::{EditKind, EditSite, EgressKind};
 use routectl_core::{ChatRequest, Result};
 
+use crate::allowed_tools::{ListConversion, convert_list};
 use crate::anthropic_api::request::clamp_sampling_for_thinking;
 use crate::anthropic_api::resolve_max_tokens;
 
@@ -106,6 +107,11 @@ pub fn translate(cfg: &BedrockConfig, req: &ChatRequest) -> Result<ConverseReque
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
     crate::tool_calls::refuse_past_freeform_calls(&cfg.id, &req.messages)
         .inspect_err(|_| count_refused_request(&cfg.id))?;
+    let listed = convert_list(EgressKind::BedrockConverse, &cfg.model_id, req);
+    if let Some(listed) = &listed {
+        count_allowed_list(&cfg.id, listed);
+    }
+    let req = listed.as_ref().map_or(req, |listed| &listed.request);
     let mut fingerprint = ClientFingerprintStripTally::default();
     let translated = translate_tallied(cfg, req, &mut fingerprint);
     // Flushed on BOTH arms and outside every fallible step of the translation:
@@ -183,6 +189,23 @@ fn translate_tallied(
                 .collect(),
         ),
     })
+}
+
+/// Declare the client's list of allowed tools rewritten or removed, and count
+/// it once when the choice sent in its place says less.
+/// TRANSLATION-DROP: lane=bedrock-converse class=tool_choice_shape_unrepresentable test=a_list_that_demands_nothing_or_allows_nothing_that_is_sent_is_counted_once
+fn count_allowed_list(provider_id: &str, listed: &ListConversion) {
+    let is_lossy = listed.account(EditSite::DialectFieldStrip);
+    if is_lossy {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "tool_choice_shape_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-converse egress: dropping a list of allowed tools; this format has none",
+        );
+    }
 }
 
 /// Report the controls this body went out without. Converse carries thinking

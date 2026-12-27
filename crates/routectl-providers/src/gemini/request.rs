@@ -16,10 +16,10 @@ use serde_json::Value;
 
 use routectl_core::cache_control::{BreakpointPosition, CacheBreakpointSource};
 use routectl_core::tool_def::{
-    FreeformLoss, choice_names_left_out_freeform, demands_a_call_without_tools,
-    holds_freeform_tool, is_hosted_search_tool,
+    AllowedTools, FreeformLoss, choice_forbids_calls, choice_names_left_out_freeform,
+    demands_a_call_without_tools, holds_freeform_tool, is_hosted_search_tool,
 };
-use routectl_core::wire_check::EgressKind;
+use routectl_core::wire_check::{EditKind, EditSite, EgressKind};
 use routectl_core::{ChatRequest, ReasoningDetail, RefusalReason, Result, sanitize_for_log};
 use routectl_core::{ContentPart, KnownContentPart, Message, MessageContent, Role, ToolDef};
 
@@ -85,6 +85,7 @@ struct GeminiDropTally {
     reasoning_effort_unrecognized: bool,
     system_part_unrepresentable: bool,
     tool_result_media_unrepresentable: bool,
+    tool_choice_shape_unrepresentable: bool,
 }
 
 impl GeminiDropTally {
@@ -165,6 +166,10 @@ impl GeminiDropTally {
             (
                 self.tool_result_media_unrepresentable,
                 "tool_result_media_unrepresentable",
+            ),
+            (
+                self.tool_choice_shape_unrepresentable,
+                "tool_choice_shape_unrepresentable",
             ),
         ] {
             if fired {
@@ -1420,15 +1425,65 @@ fn note_freeform_loss(
     loss
 }
 
-/// Whether the client forbade tool calls in the one spelling
-/// [`build_tool_config`] turns into `NONE`.
+/// Whether the client forbade tool calls, which [`build_tool_config`] turns
+/// into `NONE`.
 fn forbids_calls(req: &ChatRequest) -> bool {
-    req.tool_choice.as_ref().is_some_and(|c| c == "none")
+    choice_forbids_calls(req.tool_choice.as_ref())
+}
+
+/// The function names the client's list of allowed tools leaves callable, each
+/// once.
+fn allowed_names<'t>(list: &AllowedTools<'_>, tools: &'t [ToolDef]) -> Vec<&'t str> {
+    let mut names: Vec<&str> = Vec::new();
+    for td in list.allowed(tools).filter(|td| carries_tool(td)) {
+        let name = match td {
+            ToolDef::Custom(c) => c.name.as_str(),
+            ToolDef::Other(v) => unmodeled_tool_name(v),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// Note, log and declare a list of allowed tools this body does not carry as
+/// one: Gemini takes the names only beside a demand for a call.
+/// TRANSLATION-DROP: lane=gemini class=tool_choice_shape_unrepresentable test=gemini_gets_the_names_a_required_list_allows
+fn note_list_loss(provider_id: &str, req: &ChatRequest, tally: &mut GeminiDropTally) {
+    let Some(list) = req.tool_choice.as_ref().and_then(AllowedTools::of) else {
+        return;
+    };
+    let tools = req.tools.as_deref().unwrap_or_default();
+    if list.is_required() && !allowed_names(&list, tools).is_empty() {
+        return;
+    }
+    tally.tool_choice_shape_unrepresentable = true;
+    tracing::debug!(
+        provider = %provider_id,
+        "gemini egress: dropping a list of allowed tools; it is taken only with a demand for a \
+         call to one that is sent",
+    );
+    if let Some(tap) = crate::wire_declare::tap(req) {
+        let is_removed = !list.is_well_formed() || !tools.iter().any(carries_tool);
+        let kind = if is_removed {
+            EditKind::Remove
+        } else {
+            EditKind::Rewrite
+        };
+        crate::wire_declare::declare(tap, EditSite::DialectFieldStrip, "/tool_choice", kind);
+    }
 }
 
 /// Whether the Gemini body leaves out `req.tool_choice` because it names a
-/// freeform tool, or demands a call and no declaration is sent.
+/// freeform tool, demands a call and no declaration is sent, or is a list that
+/// demands a call and allows none of them.
 pub fn withholds_choice(req: &ChatRequest) -> bool {
+    let tools = req.tools.as_deref().unwrap_or_default();
+    let list = req.tool_choice.as_ref().and_then(AllowedTools::of);
+    if list.is_some_and(|list| list.is_required() && allowed_names(&list, tools).is_empty()) {
+        return true;
+    }
     choice_names_left_out_freeform(req, carries_tool)
         || demands_a_call_without_tools(req, carries_tool)
 }
@@ -1440,6 +1495,7 @@ fn build_tools_and_config(
     budget: &mut SchemaBudget,
 ) -> Result<(Option<Vec<GeminiTool>>, Option<ToolConfig>)> {
     let freeform = note_freeform_loss(provider_id, req, tally);
+    note_list_loss(provider_id, req, tally);
     let tool_defs = match &req.tools {
         Some(t) if !t.is_empty() => t,
         _ => return Ok((None, None)),
@@ -1556,7 +1612,10 @@ fn build_tools_and_config(
     } else {
         req.tool_choice.as_ref()
     };
-    let tool_config = build_tool_config(provider_id, choice, &surviving_names);
+    let tool_config = match choice.and_then(AllowedTools::of) {
+        Some(list) => list_config(&list, tool_defs),
+        None => build_tool_config(provider_id, choice, &surviving_names),
+    };
     let tools = Some(vec![GeminiTool {
         function_declarations: declarations,
     }]);
@@ -1602,6 +1661,28 @@ fn clean_caller_schema(
     }
 }
 
+/// The `toolConfig` for a list of allowed tools; `None` for a list that is not
+/// well formed.
+fn list_config(list: &AllowedTools<'_>, tools: &[ToolDef]) -> Option<ToolConfig> {
+    if !list.is_well_formed() {
+        return None;
+    }
+    let names = allowed_names(list, tools);
+    let mode = match (names.is_empty(), list.is_required()) {
+        (true, _) => "NONE",
+        (false, true) => "ANY",
+        (false, false) => "AUTO",
+    };
+    let allowed_function_names =
+        (mode == "ANY").then(|| names.into_iter().map(str::to_string).collect());
+    Some(ToolConfig {
+        function_calling_config: FunctionCallingConfig {
+            mode: mode.to_string(),
+            allowed_function_names,
+        },
+    })
+}
+
 fn build_tool_config(
     provider_id: &str,
     tool_choice: Option<&Value>,
@@ -1617,7 +1698,9 @@ fn build_tool_config(
         }
     } else if let Some(obj) = choice.as_object() {
         // {type:"function", function:{name}} shape
-        if obj.get("type").and_then(Value::as_str) == Some("function") {
+        if choice_forbids_calls(Some(choice)) {
+            "NONE"
+        } else if obj.get("type").and_then(Value::as_str) == Some("function") {
             "ANY"
         } else {
             "AUTO"

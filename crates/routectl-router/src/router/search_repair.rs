@@ -8,7 +8,9 @@
 //! That depends on the request, so the key is no row of the key-only strip
 //! table ([`crate::capability_strip`]).
 
-use routectl_core::tool_def::{declares_tools, is_hosted_search_tool, is_hosted_search_type};
+use routectl_core::tool_def::{
+    choice_without_entries, declares_tools, is_hosted_search_tool, is_hosted_search_type,
+};
 use routectl_core::wire_check::{EditKind, EditSite};
 use routectl_core::{ChatRequest, ResponsesPassthroughItem, ToolDef};
 use serde_json::{Value, json};
@@ -59,17 +61,21 @@ impl Router {
 
 /// Remove every hosted web search tool of `req`, wherever the client declared
 /// it, and every entry of an allowed-tools choice that names one. A list left
-/// empty allowed nothing else, so calls are then forbidden; a request left
-/// with no tool drops a choice that demands none. Returns whether a tool was
-/// removed.
-pub(super) fn leave_out_search(req: &mut ChatRequest) -> bool {
+/// empty allowed nothing else, so calls are then forbidden; where the format
+/// cannot say so (`can_forbid_calls`), the list stays as the client wrote it for
+/// the egress to answer. A request left with no tool drops a choice that
+/// demands none. Returns whether a tool was removed.
+pub(super) fn leave_out_search(req: &mut ChatRequest, can_forbid_calls: bool) -> bool {
     let tools = req.tools.as_deref().unwrap_or_default();
     if !tools.iter().any(is_hosted_search) {
         return false;
     }
     let slots = flat_search_slots(req);
     if let Some(choice) = req.tool_choice.as_ref() {
-        req.tool_choice = Some(choice_without_search(choice, tools));
+        let kept = choice_without_entries(choice, |entry| names_search(entry, tools));
+        if kept.is_some() || can_forbid_calls {
+            req.tool_choice = Some(kept.unwrap_or_else(|| json!({"type": "none"})));
+        }
     }
     if let Some(tools) = req.tools.as_mut() {
         tools.retain(|td| !is_hosted_search(td));
@@ -108,27 +114,6 @@ fn drop_search_members(declared: &mut Value) {
     }
 }
 
-fn choice_without_search(choice: &Value, tools: &[ToolDef]) -> Value {
-    let mut kept = choice.clone();
-    if choice["type"] != "allowed_tools" {
-        return kept;
-    }
-    let list = if choice.get("allowed_tools").is_some() {
-        "/allowed_tools/tools"
-    } else {
-        "/tools"
-    };
-    let Some(entries) = kept.pointer_mut(list).and_then(Value::as_array_mut) else {
-        return kept;
-    };
-    let allowed = entries.len();
-    entries.retain(|entry| !names_search(entry, tools));
-    if entries.is_empty() && allowed > 0 {
-        return json!("none");
-    }
-    kept
-}
-
 /// [`leave_out_search`], declaring each removal under `site` where the
 /// client's own body holds it, on a target that shares the client's format.
 pub(super) fn leave_out_and_declare(
@@ -138,7 +123,7 @@ pub(super) fn leave_out_and_declare(
 ) -> bool {
     let removed = fidelity_dialect(target, req).map(|_| search_pointers(req));
     let choice = req.tool_choice.clone();
-    if !leave_out_search(req) {
+    if !leave_out_search(req, target.wire().can_forbid_calls()) {
         return false;
     }
     if let Some(removed) = removed {

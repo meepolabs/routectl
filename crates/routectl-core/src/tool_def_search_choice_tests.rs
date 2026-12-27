@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    CustomTool, ToolDef, choice_leaves_only_search, choice_names_search, is_claude_search_type,
-    is_hosted_search_tool,
+    AllowedTools, CustomTool, ToolDef, choice_leaves_only_search, choice_names_search,
+    is_claude_search_type, is_hosted_search_tool,
 };
 
 /// Tools are read as a Responses client declares them.
@@ -248,6 +248,12 @@ fn a_required_list_leaves_only_the_search_when_no_entry_allows_another_tool() {
             false,
         ),
         (
+            "and a remote server's tool of a function's name",
+            both(),
+            list(json!([search(), {"type": "mcp", "server_label": "s", "name": "look"}])),
+            true,
+        ),
+        (
             "and a type that is no text",
             untyped(),
             list(json!([search(), {"type": 5}])),
@@ -304,4 +310,110 @@ fn the_callers_own_rules_decide_what_the_search_is_and_what_is_sent() {
         leaves(false),
         "a tool the body does not carry cannot be called"
     );
+}
+
+fn allowed_by(choice: &Value, tools: &[ToolDef]) -> Vec<String> {
+    let list = AllowedTools::of(choice).expect("a list");
+    list.allowed(tools)
+        .map(|td| match td {
+            ToolDef::Custom(c) => c.name.clone(),
+            ToolDef::Other(v) => v["server_label"]
+                .as_str()
+                .or_else(|| v["type"].as_str())
+                .expect("a label")
+                .to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_list_allows_the_declared_tools_its_entries_name() {
+    let mcp = |label: &str| json!({"type": "mcp", "server_label": label});
+    let tools = [look(), hosted(), tool(mcp("a")), tool(mcp("b"))];
+    let rows = [
+        (
+            "a function",
+            json!([{"type": "function", "name": "look"}]),
+            vec!["look"],
+        ),
+        (
+            "a function, Chat form",
+            json!([{"type": "function", "function": {"name": "look"}}]),
+            vec!["look"],
+        ),
+        (
+            "a function, twice",
+            json!([{"type": "function", "name": "look"}, "look"]),
+            vec!["look"],
+        ),
+        (
+            "an undeclared function",
+            json!([{"type": "function", "name": "gone"}]),
+            vec![],
+        ),
+        (
+            "the search by type",
+            json!([{"type": "web_search_preview"}]),
+            vec!["web_search"],
+        ),
+        (
+            "the search as a function",
+            json!([{"type": "function", "name": "web_search"}]),
+            vec!["web_search"],
+        ),
+        ("a remote server", json!([mcp("b")]), vec!["b"]),
+        (
+            "a remote server's tool of a function's name",
+            json!([{"type": "mcp", "server_label": "a", "name": "look"}]),
+            vec!["a"],
+        ),
+        (
+            "a namespace",
+            json!([{"type": "namespace", "name": "n"}]),
+            vec![],
+        ),
+    ];
+    for (name, entries, want) in rows {
+        let nested = json!({"type": "allowed_tools",
+                            "allowed_tools": {"mode": "required", "tools": entries}});
+        assert_eq!(allowed_by(&list(entries), &tools), want, "{name}: flat");
+        assert_eq!(allowed_by(&nested, &tools), want, "{name}: nested");
+    }
+}
+
+#[test]
+fn a_list_is_read_by_its_mode_and_its_entries() {
+    let entries = || json!([{"type": "function", "name": "look"}]);
+    let flat =
+        |mode: Value, tools: Value| json!({"type": "allowed_tools", "mode": mode, "tools": tools});
+    let mut both_shapes = flat(json!("required"), entries());
+    both_shapes["allowed_tools"] = json!({"mode": "auto", "tools": entries()});
+    // Whether the list is well formed, and whether it demands a call.
+    let rows = [
+        ("required", flat(json!("required"), entries()), true, true),
+        ("auto", flat(json!("auto"), entries()), true, false),
+        ("unknown mode", flat(json!("some"), entries()), false, false),
+        (
+            "no mode",
+            json!({"type": "allowed_tools", "tools": entries()}),
+            false,
+            false,
+        ),
+        (
+            "no tools",
+            json!({"type": "allowed_tools", "mode": "required"}),
+            false,
+            false,
+        ),
+        ("empty", flat(json!("required"), json!([])), false, false),
+        ("both shapes: the nested one", both_shapes, true, false),
+    ];
+    for (name, choice, is_well_formed, is_required) in rows {
+        let list = AllowedTools::of(&choice).expect(name);
+        assert_eq!(list.is_well_formed(), is_well_formed, "{name}");
+        assert_eq!(list.is_required(), is_required, "{name}");
+    }
+    for other in [json!("required"), json!({"type": "function", "name": "f"})] {
+        assert!(AllowedTools::of(&other).is_none(), "{other}");
+    }
 }

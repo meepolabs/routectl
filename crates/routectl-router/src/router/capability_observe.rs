@@ -654,8 +654,8 @@ fn top_level_required(schema: &Value) -> Option<Vec<String>> {
 /// force (Anthropic `any`, OpenAI `required`) counts only when every offered
 /// tool is web search: with any other tool on offer, calling that tool
 /// satisfies the force, so a reply without search is not evidence against
-/// it. A specific-tool force counts only when it names web search. `auto`,
-/// `none`, and unknown directives never force.
+/// it. A specific-tool force counts only when it names web search. A list of
+/// allowed tools, `auto`, `none`, and unknown directives never force.
 fn forces_web_search(tool_choice: Option<&Value>, tools: &[ToolDef]) -> bool {
     match crate::feature_keys::tool_choice_force(tool_choice) {
         Some(ToolChoiceForce::AnyTool) => !tools.is_empty() && tools.iter().all(is_web_search_tool),
@@ -663,7 +663,7 @@ fn forces_web_search(tool_choice: Option<&Value>, tools: &[ToolDef]) -> bool {
         Some(ToolChoiceForce::Named(name)) => {
             crate::feature_keys::strip_date_suffix(name) == WEB_SEARCH
         }
-        None => false,
+        Some(ToolChoiceForce::Listed) | None => false,
     }
 }
 
