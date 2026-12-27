@@ -276,8 +276,10 @@ license.
   a Chat request's `web_search_options` offers; `choice_names_search` /
   `choice_leaves_only_search` say whether a `tool_choice` or its allowed-tools
   list demands that search, for routing and for every body; `AllowedTools` reads
-  that list in either client shape (its mode, the declared tools it allows) and
-  `choice_without_entries` takes entries out of it
+  that list in either client shape (its mode, the declared tools it allows, the
+  entries that allow one), `choice_selects` says whether a choice means a given
+  declared tool of its own format, and `choice_without_entries` takes entries
+  out of a list
 - `src/tool_def_search_choice_tests.rs` -- what each shape of `tool_choice` says
   of the hosted web search, and which tools a list allows
 - `src/tool_pairing.rs` -- `validate_tool_pairing`: pure, read-only check
@@ -1655,8 +1657,10 @@ license.
   request drop, each counted once per request
 - `src/openai_responses/tools.rs` -- canonical tools -> flat Responses tool
   shape (`translate_tools`, which omits flattened namespace members and
-  splices their top-level containers back), `tool_choice` mapping, and
-  `carries_tool` (whether the body carries a tool, per lane)
+  splices their top-level containers back), `carries_tool` (whether the body
+  carries a tool, per lane), and `body_tool_choice`: a Responses client's choice
+  of its own format as written, left out with a tool that was taken off the
+  request, every other choice mapped
 - `src/openai_responses/extras.rs` -- reasoning translation + 8-key
   provider_extras allowlist; ignores a merged `store` value on every auth
   surface (`store: false` is always sent).
