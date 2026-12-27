@@ -504,10 +504,12 @@ fn segments_can_match(rest: &str) -> bool {
                 .filter(|next| {
                     scopes
                         .iter()
-                        .any(|scope| scope == next || scope.masked_key() == *next)
+                        .any(|scope| scope.element() == *next || scope.masked_key() == *next)
                 })
                 .collect();
-        } else if !is_index {
+        } else if is_index {
+            scopes = scopes.into_iter().map(KeyScope::element).collect();
+        } else {
             scopes = KeyScope::ALL
                 .into_iter()
                 .filter(|next| {

@@ -20,7 +20,7 @@ mod words;
 
 use std::fmt;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::lane::IngressDialect;
 
@@ -35,7 +35,7 @@ pub const MAX_OUTLINE_LEN: usize = 4096;
 pub const MAX_OUTLINE_DEPTH: usize = 64;
 
 /// Most JSON values in a body [`outline`] reads.
-pub const MAX_OUTLINE_NODES: usize = 250_000;
+pub const MAX_OUTLINE_NODES: usize = 100_000;
 
 /// Why a body has no outline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,6 +87,7 @@ pub fn outline(body: &[u8], dialect: IngressDialect) -> Result<RequestOutline, O
     let Ok(Value::Object(request)) = serde_json::from_slice(body) else {
         return Err(OutlineError::NotJsonObject);
     };
+    check_members(&request)?;
     Ok(RequestOutline {
         text: layout::text_of(&request, body.len(), dialect).into_boxed_str(),
     })
@@ -131,6 +132,40 @@ fn check_structure(body: &[u8]) -> Result<(), OutlineError> {
         }
         if nodes > MAX_OUTLINE_NODES {
             return Err(OutlineError::TooManyNodes);
+        }
+    }
+    Ok(())
+}
+
+/// Holds the parsed request, which is what gets walked, to the same limits
+/// whatever features the JSON library is built with. Keeps its own stack, which
+/// the node limit bounds.
+fn check_members(request: &Map<String, Value>) -> Result<(), OutlineError> {
+    let mut nodes = request.len().saturating_add(1);
+    if nodes > MAX_OUTLINE_NODES {
+        return Err(OutlineError::TooManyNodes);
+    }
+    let mut waiting: Vec<(&Value, usize)> = request.values().map(|value| (value, 2)).collect();
+    while let Some((value, depth)) = waiting.pop() {
+        let count = match value {
+            Value::Array(items) => items.len(),
+            Value::Object(members) => members.len(),
+            _ => continue,
+        };
+        if depth > MAX_OUTLINE_DEPTH {
+            return Err(OutlineError::TooDeep);
+        }
+        nodes = nodes.saturating_add(count);
+        if nodes > MAX_OUTLINE_NODES {
+            return Err(OutlineError::TooManyNodes);
+        }
+        let below = depth.saturating_add(1);
+        match value {
+            Value::Array(items) => waiting.extend(items.iter().map(|value| (value, below))),
+            Value::Object(members) => {
+                waiting.extend(members.values().map(|value| (value, below)));
+            }
+            _ => {}
         }
     }
     Ok(())

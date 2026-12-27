@@ -116,7 +116,8 @@ license.
 - `src/wire_check/path.rs` -- `WirePath`: sanitized RFC 6901 pointer
   (non-token segment -> `*`, depth 8, 256 bytes, coarsened on overflow;
   remembers index / masked-key segments for wildcard matching; `pattern`
-  renders them as `*`)
+  renders them as `*`; `KeyScope` holds the rule which keys a client, its
+  user or a tool chose, also for `outline`)
 - `src/wire_check/edits.rs` -- `DeclaredEdit` (site, pointer pattern,
   `EditKind`) with the blanket-container refusal, RFC 6901 segment
   validation and one-segment `*` matching (index or masked key only, never
@@ -141,7 +142,7 @@ license.
 - `src/wire_check/outline.rs` -- `outline`: a client body and its
   `IngressDialect` to an opaque `RequestOutline` (versioned text of at most
   4 KB) or a closed `OutlineError`; size, depth and node limits checked before
-  the parse. The text holds listed words, counts, size ranges and top-level
+  the parse, depth and nodes again on the parsed value. The text holds listed words, counts, size ranges and top-level
   setting names that pass the `path.rs` key rule; no caller yet
 - `src/wire_check/outline/words.rs` -- the fixed word lists (roles, kinds,
   members) an outline may show; any other word is `other` or counted

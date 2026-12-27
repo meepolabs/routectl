@@ -205,6 +205,26 @@ fn a_listed_word_the_client_chose_as_a_key_is_counted() {
             "- object: output_format{schema}",
         ),
         (
+            "answer schema in the format",
+            json!({"response_format": {"type": "json_object", "schema": own}}),
+            "- object: response_format:json_object{schema}",
+        ),
+        (
+            "function example",
+            json!({"functions": [{"input_examples": [own]}]}),
+            "- function-1 untyped {input_examples[object]}",
+        ),
+        (
+            "tool output",
+            json!({"input": [{"type": "function_call_output", "output": own}]}),
+            "- 1 function_call_output{output{+4}}~1-255",
+        ),
+        (
+            "tool output in a list",
+            json!({"input": [{"type": "function_call_output", "output": [own]}]}),
+            "- 1 function_call_output{output[text(string){ttl,format:text}]}~1-255",
+        ),
+        (
             "tool headers",
             json!({"tools": [{"type": "mcp", "headers": own}]}),
             "- tool-1 mcp {headers{+4}}",
@@ -628,12 +648,98 @@ fn no_body_makes_the_text_longer_than_its_limit() {
 }
 
 #[test]
-fn a_hundred_thousand_messages_have_an_outline() {
-    let body = json!({"messages": vec![json!({"role": "user"}); 100_000]});
+fn many_equal_messages_are_one_line_until_there_are_too_many_values() {
+    let body = |count: usize| json!({"messages": vec![json!({"role": "user"}); count]});
 
-    let text = text_of(&body, Anthropic);
+    let text = text_of(&body(40_000), Anthropic);
 
-    assert_eq!(text.lines().last(), Some("1x100000"));
+    assert_eq!(text.lines().last(), Some("1x40000"));
+    assert_eq!(
+        error_of(body(100_000).to_string().as_bytes()),
+        OutlineError::TooManyNodes
+    );
+}
+
+/// `inner` as the value the JSON library takes apart once more when it is
+/// built with its `raw_value` feature.
+fn json_in_a_string(inner: &str) -> String {
+    json!({"$serde_json::private::RawValue": inner}).to_string()
+}
+
+#[test]
+fn json_the_parser_takes_out_of_a_string_counts_against_the_limits() {
+    let list = |values: usize| format!("[{}0]", "0,".repeat(values - 1));
+    let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    let body = |inner: &str| format!(r#"{{"stop":{}}}"#, json_in_a_string(inner));
+
+    // Control: this build has the feature.
+    let made = outline(body("[1,2]").as_bytes(), Chat).expect("an outline");
+    assert_line(made.as_str(), "- array: stop[number x2]");
+
+    assert!(outline(body(&list(MAX_OUTLINE_NODES - 2)).as_bytes(), Chat).is_ok());
+    assert!(outline(body(&nested(MAX_OUTLINE_DEPTH - 1)).as_bytes(), Chat).is_ok());
+    let rows = [
+        (
+            "one value too many",
+            list(MAX_OUTLINE_NODES - 1),
+            OutlineError::TooManyNodes,
+        ),
+        (
+            "as many as fit",
+            list(1_000_000),
+            OutlineError::TooManyNodes,
+        ),
+        (
+            "one level too deep",
+            nested(MAX_OUTLINE_DEPTH),
+            OutlineError::TooDeep,
+        ),
+        (
+            "as deep as the parser goes",
+            nested(127),
+            OutlineError::TooDeep,
+        ),
+    ];
+    for (name, inner, expected) in rows {
+        assert_eq!(error_of(body(&inner).as_bytes()), expected, "row {name}");
+    }
+}
+
+#[test]
+fn a_shortened_description_says_how_many_members_it_leaves_out() {
+    let wide = |n: usize| {
+        json!([{"type": "web_search_tool_result", "title": "a", "detail": "a"},
+                                 {"type": "web_search_tool_result", "title": "a", "status": "a"}, n])
+    };
+    let block = json!({"type": "tool_result", "annotations": wide(1), "citations": wide(2),
+                       "output": wide(3), "summary": wide(4)});
+    let tools = json!([{"type": "web_search_tool_result", "strict": 1}, {"strict": 1}]);
+    let long: Vec<Value> = (0..20)
+        .map(|n| json!({"type": "web_search_20250305", "zz": n % 2 == 0}))
+        .collect();
+    let message = text_of(
+        &json!({"messages": [{"role": "user", "content": [block]}]}),
+        Anthropic,
+    );
+    let tool = text_of(
+        &json!({"tools": [{"type": "function", "function": {
+            "description": "a", "tools": long_list(), "filters": long_list(), "zz": tools}}]}),
+        Chat,
+    );
+    let setting = text_of(
+        &json!({"zz": {"tools": long_list(), "edits": long_list(), "a": long}}),
+        Chat,
+    );
+
+    assert_line(&message, "- 1 user[tool_result] [7 members cut]~256-1K");
+    assert_line(&tool, "- tool-1 function description~1-255 [5 members cut]");
+    assert_line(&setting, "- object: zz [3 members cut]~1K-4K");
+}
+
+/// Elements whose description is longer than half a line's bound.
+fn long_list() -> Value {
+    let element = |n: usize| json!({"type": "web_search_result_location", "strict": vec![json!({"type": "web_search_preview_2025_03_11"}); n]});
+    json!([element(1), element(2), element(3), element(4)])
 }
 
 #[test]

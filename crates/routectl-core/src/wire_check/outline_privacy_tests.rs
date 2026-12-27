@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::bodies::body_of;
-use super::outline;
+use super::{outline, words};
 use crate::wire_check::lane::IngressDialect::{self, Anthropic, Chat, Responses};
 
 /// Part of every marker, and of no word the outline can hold.
@@ -490,4 +490,84 @@ fn the_walk_reaches_every_place_a_client_writes() {
             "{name} is not planted"
         );
     }
+}
+
+/// Objects whose keys someone other than the format chooses: where the object
+/// is, and the member of it that holds the keys.
+const KEYED_PLACES: [(IngressDialect, &str, &str); 27] = [
+    (Anthropic, "", "metadata"),
+    (Anthropic, "", "headers"),
+    (Anthropic, "/messages/1/content/3", "input"),
+    (Anthropic, "/messages/2/content/1", "content"),
+    (Anthropic, "/messages/2/content/3", "metadata"),
+    (Anthropic, "/tools/0", "input_schema"),
+    (Anthropic, "/tools/1", "inputSchema"),
+    (Anthropic, "/tools/1", "configs"),
+    (Anthropic, "/output_config/format", "schema"),
+    (Chat, "", "logit_bias"),
+    (Chat, "", "chat_template_kwargs"),
+    (Chat, "", "provider_extras"),
+    (Chat, "/response_format", "schema"),
+    (Chat, "/response_format/json_schema", "schema"),
+    (Chat, "/tools/0/function", "parameters"),
+    (Chat, "/tools/0/function", "input_examples"),
+    (Chat, "/functions/0", "input_examples"),
+    (Chat, "/functions/0", "parameters"),
+    (Chat, "/messages/2/tool_calls/0/function", "arguments"),
+    (Chat, "/messages/2/tool_calls/1/custom", "input"),
+    (Responses, "", "client_metadata"),
+    (Responses, "/prompt", "variables"),
+    (Responses, "/tools/4", "headers"),
+    (Responses, "/input/5", "arguments"),
+    (Responses, "/input/6", "output"),
+    (Responses, "/input/9/action", "env"),
+    (Responses, "/input/10/tools/0", "parameters"),
+];
+
+/// `body` with an object at `member` of `at`, keyed by `word` at two levels.
+fn keyed_by(body: &Value, at: &str, member: &str, word: &str, kind_key: &str) -> Value {
+    let mut body = body.clone();
+    let own = json!({word: {word: 1, kind_key: "text"}, kind_key: "text"});
+    let place = body.pointer_mut(at).and_then(Value::as_object_mut);
+    place
+        .unwrap_or_else(|| panic!("no object at {at}"))
+        .insert(member.to_owned(), own);
+    body
+}
+
+#[test]
+fn a_listed_word_at_a_client_keyed_place_reads_like_any_other_key() {
+    let listed: BTreeSet<&str> = [
+        words::CONTENT_MEMBERS,
+        words::USUAL_CONTENT_MEMBERS,
+        words::TOOL_MEMBERS,
+        words::USUAL_TOOL_MEMBERS,
+        words::SETTING_MEMBERS,
+        words::USUAL_SETTING_MEMBERS,
+        &["role", "content"],
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .collect();
+    for word in listed {
+        let other = "z".repeat(word.len());
+        for (dialect, at, member) in KEYED_PLACES {
+            let body = body_of(dialect);
+            let with = |word: &str, kind_key: &str| {
+                outline_text(&keyed_by(&body, at, member, word, kind_key), dialect)
+            };
+
+            assert_eq!(
+                with(word, "type"),
+                with(&other, "qqqq"),
+                "{word} in {member} of {at}"
+            );
+        }
+    }
+    // Control: at a place the format keys, the listed word shows.
+    let body = body_of(Chat);
+    let with =
+        |word, kind_key| outline_text(&keyed_by(&body, "", "stream_options", word, kind_key), Chat);
+    assert_ne!(with("effort", "type"), with("zzzzzz", "qqqq"));
 }

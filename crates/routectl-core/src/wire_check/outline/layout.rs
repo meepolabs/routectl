@@ -232,14 +232,19 @@ fn tools(list: &'static str, label: &str, tools: Option<&Vec<Value>>) -> Section
     let Some(tools) = tools else {
         return Section::new(String::new(), Vec::new(), list, 0);
     };
+    let kinds: Vec<&'static str> = tools.iter().map(tool_kind).collect();
     let mut heading = format!("{list}: {}\n", tools.len());
     if !tools.is_empty() {
-        let kinds = list_of(&totals(tools.iter().map(tool_kind)), MAX_KINDS);
+        let kinds = list_of(&totals(kinds.iter().copied()), MAX_KINDS);
         heading.push_str(&format!("- kinds: {kinds}\n"));
     }
     let mut first = 1_usize;
     let mut lines = Vec::new();
-    for (shape, items) in runs(tools.iter().map(|declared| tool(list, declared))) {
+    let shapes = tools
+        .iter()
+        .zip(kinds)
+        .map(|(declared, kind)| tool(list, kind, declared));
+    for (shape, items) in runs(shapes) {
         let next = first.saturating_add(items);
         let numbers = match items {
             1 => format!("{label}-{first}"),

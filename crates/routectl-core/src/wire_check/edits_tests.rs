@@ -377,3 +377,45 @@ fn closed_label_sets_spell_the_contract_vocabulary() {
         ]
     );
 }
+
+#[test]
+fn a_pattern_below_a_client_keyed_place_needs_a_wildcard() {
+    let rows = [
+        ("tool output key", "/input/*/output/status", false),
+        ("tool output any key", "/input/*/output/*", true),
+        ("tool output part member", "/input/*/output/*/detail", true),
+        (
+            "tool output part by index",
+            "/input/3/output/0/detail",
+            true,
+        ),
+        ("block member", "/messages/*/content/*/cache_control", true),
+        ("item metadata key", "/input/*/metadata/status", false),
+        (
+            "answer schema keyword",
+            "/response_format/schema/properties",
+            true,
+        ),
+        (
+            "answer schema property",
+            "/response_format/schema/properties/status",
+            false,
+        ),
+    ];
+    for (name, pattern, is_accepted) in rows {
+        let made = DeclaredEdit::new(EditSite::FieldRepair, pattern, EditKind::Remove);
+
+        assert_eq!(made.is_ok(), is_accepted, "row {name}: {made:?}");
+    }
+    let object = WirePath::from_segments(["input"])
+        .index(0)
+        .child("output")
+        .child("status");
+    let list = WirePath::from_segments(["input"])
+        .index(0)
+        .child("output")
+        .index(0);
+    for path in [&object, &list] {
+        assert!(edit("/input/*/output/*").matches(path), "{path}");
+    }
+}

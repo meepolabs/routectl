@@ -31,6 +31,9 @@ uuid.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 routectl-testkit.workspace = true
 serial_test = "3"
+# The shipped binary builds serde_json with this feature (through axum), so the
+# tests parse as it does.
+serde_json = { workspace = true, features = ["raw_value"] }
 # Real Rust parser for the refusal-reason census, which must follow the module
 # tree and prune `cfg(test)` items the way the compiler does. DEV-only: the
 # shipped library links nothing of it, and every package here is already in

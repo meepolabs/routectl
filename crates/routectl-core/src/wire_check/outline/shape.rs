@@ -161,7 +161,7 @@ impl<'a> Walk<'a> {
     /// The elements of `items` by kind.
     fn elements(&mut self, items: &[Value], scope: KeyScope) -> String {
         let described = self.below(WILDCARD_SEGMENT, |walk| {
-            runs(items.iter().map(|item| walk.element(item, scope)))
+            runs(items.iter().map(|item| walk.element(item, scope.element())))
         });
         format!("[{}]", list_of(&described, MAX_GROUPS))
     }
@@ -335,9 +335,9 @@ fn tool_members(tool: &Map<String, Value>) -> Cow<'_, Map<String, Value>> {
 }
 
 /// A tool declaration: its kind, the sizes of its description and schema,
-/// its known members. `list` is the setting that holds it.
-pub fn tool(list: &'static str, tool: &Value) -> String {
-    let kind = tool_kind(tool);
+/// its known members. `kind` is its [`tool_kind`], `list` the setting that
+/// holds it.
+pub fn tool(list: &'static str, kind: &'static str, tool: &Value) -> String {
     let Value::Object(object) = tool else {
         return kind.to_owned();
     };
