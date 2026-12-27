@@ -135,7 +135,8 @@
     return ownWords(NO_OUTLINE_WORDS, token) || 'has none (' + plainWord(token) + ')';
   }
 
-  // No model is named for a request that tried several or reached none.
+  // No model is named for a request that was handed to targets of several
+  // models or to none. A target that was only skipped does not count.
   function problemModel(row) {
     if (row.model) { return String(row.model); }
     return row.fell_back ? 'Several were tried' : 'None was reached';

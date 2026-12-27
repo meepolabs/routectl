@@ -84,9 +84,10 @@ pub enum ModelNote {
     Listed(&'static str),
     /// Any other id.
     Custom,
-    /// More than one target was tried, so no one model is meant.
+    /// The request was handed to targets of more than one model, so no one
+    /// model is meant. A target that was only skipped does not count.
     FellBack,
-    /// The request ended before its target was known.
+    /// The request was handed to no provider.
     Unknown,
 }
 

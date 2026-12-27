@@ -7404,8 +7404,10 @@ last request of the row:
 
 - `count`, `first_seen_ms`, `last_seen_ms`;
 - `model`: its upstream id when the price table shipped with routectl lists
-  exactly that id, else `custom model`; null when more than one target was tried
-  (`fell_back` is then true) or none was reached;
+  exactly that id, else `custom model`; null when the request was handed to
+  targets of more than one model (`fell_back` is then true) or to none. A target
+  that was only skipped does not count, for example one that is paused, has no
+  login or lacks a capability;
 - `harness`, and for Claude Code and Codex `harness_version`, from the client's
   own header: two to four groups of digits with dots between them, such as
   `2.1.341`. Any other form, a pre-release included, is null;

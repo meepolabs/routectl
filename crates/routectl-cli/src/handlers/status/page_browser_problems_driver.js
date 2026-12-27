@@ -63,11 +63,17 @@
     return Array.prototype.map.call(root.querySelectorAll(sel), function (n) { return n.textContent; });
   }
 
+  // A pane fades in and slides up. Headless Chrome may render no frame of
+  // that before the first reading, so it is ended here rather than awaited.
+  function endPaneEntrance(node) {
+    node.closest('.pane').getAnimations().forEach(function (a) { a.finish(); });
+  }
+
   function waitForList() {
     return d.waitUntil('the problem list', function () {
       var s = section();
       return s && !s.hidden && s.querySelector('.problems-card') && s;
-    });
+    }).then(function (s) { endPaneEntrance(s); return s; });
   }
 
   function rowsOf(tableId) {

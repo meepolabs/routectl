@@ -181,7 +181,10 @@ async fn after_a_fallback_the_losses_of_both_formats_stay_and_no_error_or_model_
         let down = Answer::Status(503, "{}".into());
         let rig = Rig::start(&[
             Target::new(Wire::Chat, down),
-            Target::new(Wire::Messages, Answer::Healthy),
+            Target {
+                model: "claude-fable-5",
+                ..Target::new(Wire::Messages, Answer::Healthy)
+            },
         ])
         .await;
 

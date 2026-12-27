@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::{
     ObservationSnapshot, ReplyReadFailure, RequestObservation, ServedIdentity, SkipCounts,
-    WalkCounts,
+    TriedModel, WalkCounts,
 };
 use crate::EligibilityReason;
 use crate::wire_check::{EgressKind, Finding, IngressDialect, Lane, Leg, PathClass, WirePath};
@@ -39,10 +39,11 @@ fn clones_share_one_state() {
     riding.set_probe(true);
     riding.set_last_target(identity("m1"));
     riding.add_skip(EligibilityReason::BreakerOpen);
-    riding.begin_attempt(Some(EgressKind::Gemini));
+    riding.begin_attempt(Some(EgressKind::Gemini), "m1-upstream");
 
     let snap = kept.snapshot();
     assert_eq!(snap.last_egress, Some(EgressKind::Gemini));
+    assert_eq!(snap.tried_model, TriedModel::One("m1-upstream".into()));
     assert_eq!(snap.wire_losses, 2);
     assert_eq!(snap.local_refusals, 1);
     assert_eq!(snap.missing_terminals, 1);
@@ -227,6 +228,7 @@ fn add_wire_losses_accumulates() {
 #[test]
 fn the_last_read_failure_wins_and_the_next_attempt_forgets_only_that() {
     let slot = RequestObservation::new();
+    slot.begin_attempt(None, "m1");
     slot.add_wire_losses(1);
     slot.note_translation_drop("lane-a", "class-a");
     slot.note_wire_changes(
@@ -238,7 +240,7 @@ fn the_last_read_failure_wins_and_the_next_attempt_forgets_only_that() {
     slot.note_reply_read_failure(ReplyReadFailure::Unreadable);
     slot.note_reply_read_failure(ReplyReadFailure::Interrupted);
     let failed = slot.snapshot();
-    slot.begin_attempt(None);
+    slot.begin_attempt(None, "m1");
     let cleared = slot.snapshot();
 
     assert_eq!(
@@ -377,13 +379,35 @@ fn set_last_target_keeps_the_last_identity() {
     let slot = RequestObservation::new();
 
     slot.set_last_target(identity("m1"));
-    let first = slot.snapshot();
     slot.set_last_target(identity("m2"));
-    let second = slot.snapshot();
 
-    assert_eq!(first.last_target, Some(identity("m1")));
-    assert_eq!(second.last_target, Some(identity("m2")));
-    assert_eq!((first.fell_back, second.fell_back), (false, true));
+    assert_eq!(slot.snapshot().last_target, Some(identity("m2")));
+}
+
+#[test]
+fn the_tried_model_is_named_while_every_attempt_is_for_the_same_one() {
+    let one = |id: &str| TriedModel::One(id.into());
+    let rows: [(&str, &[&str], TriedModel); 5] = [
+        ("no attempt", &[], TriedModel::None),
+        ("one attempt", &["m1"], one("m1")),
+        ("the same model again", &["m1", "m1"], one("m1")),
+        ("another model", &["m1", "m2"], TriedModel::Several),
+        (
+            "back to the first",
+            &["m1", "m2", "m1"],
+            TriedModel::Several,
+        ),
+    ];
+    for (name, attempts, expected) in rows {
+        let slot = RequestObservation::new();
+        for upstream in attempts {
+            slot.set_last_target(identity(upstream));
+            slot.begin_attempt(None, upstream);
+        }
+        slot.set_last_target(identity("skipped"));
+
+        assert_eq!(slot.snapshot().tried_model, expected, "{name}");
+    }
 }
 
 #[test]

@@ -291,6 +291,25 @@ async fn complete_rewrites_model_to_upstream_on_an_own_target() {
 }
 
 #[tokio::test]
+async fn the_tried_model_is_the_id_the_provider_was_sent() {
+    for (forwarded, sent) in [(true, "opus"), (false, "claude-opus-upstream")] {
+        let (router, spy) = router_with_leg("opus", "prov", "claude-opus-upstream", forwarded);
+        let kept = routectl_core::RequestObservation::new();
+        let mut req = forwarded_req_for("opus");
+        req.routectl_internal.observation = Some(kept.clone());
+
+        router.complete(req).await.expect("the target serves");
+
+        assert_eq!(spy.seen_models(), [sent], "forwarded: {forwarded}");
+        assert_eq!(
+            kept.snapshot().tried_model,
+            routectl_core::TriedModel::One(sent.into()),
+            "forwarded: {forwarded}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn count_tokens_forwards_model_verbatim_on_a_forwarded_target() {
     let (router, spy) = router_with_leg("opus", "fwd-prov", "claude-opus-upstream", true);
     router

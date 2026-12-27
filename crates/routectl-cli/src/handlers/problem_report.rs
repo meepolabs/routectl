@@ -15,7 +15,7 @@ use axum::response::Response;
 use http_body::{Frame, SizeHint};
 use parking_lot::Mutex;
 use routectl_core::wire_check::{IngressDialect, IngressWire, MAX_OUTLINE_BODY_LEN, outline};
-use routectl_core::{ObservationSnapshot, ReplyReadFailure};
+use routectl_core::{ObservationSnapshot, ReplyReadFailure, TriedModel};
 use routectl_usage::{Harness, UsageRecord};
 
 use super::usage_capture::epoch_ms_now;
@@ -67,8 +67,7 @@ impl ReportSeed {
             streamed: row.stream,
             found,
             harness: row.harness,
-            fell_back: row.fallback_count > 0 || snapshot.fell_back,
-            upstream: row.upstream.clone(),
+            tried_model: snapshot.tried_model.clone(),
         }))
     }
 }
@@ -151,19 +150,17 @@ pub(super) struct ProblemReport {
     streamed: bool,
     found: Vec<Found>,
     harness: Harness,
-    fell_back: bool,
-    upstream: Option<String>,
+    tried_model: TriedModel,
 }
 
 impl ProblemReport {
     fn model(&self) -> ModelNote {
-        if self.fell_back {
-            return ModelNote::FellBack;
+        match &self.tried_model {
+            TriedModel::None => ModelNote::Unknown,
+            TriedModel::One(id) => routectl_router::prices::shipped_model_id(id)
+                .map_or(ModelNote::Custom, ModelNote::Listed),
+            TriedModel::Several => ModelNote::FellBack,
         }
-        self.upstream.as_deref().map_or(ModelNote::Unknown, |id| {
-            routectl_router::prices::shipped_model_id(id)
-                .map_or(ModelNote::Custom, ModelNote::Listed)
-        })
     }
 }
 

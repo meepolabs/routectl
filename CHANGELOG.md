@@ -73,8 +73,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   listed itself" in `docs/TROUBLESHOOTING.md`.
 - **The usage database tells a reply routectl could not write from a stream the provider broke off.** Such a row now
   has `render` as `extra.stream_stage`; until now it had none. For Rust users, `ObservationSnapshot` gains
-  `wire_changes`, `last_egress` and `reply_read_failure`, and `routectl_core::wire_check` gains `WireChange` and
-  `WirePattern`.
+  `wire_changes`, `last_egress`, `reply_read_failure` and `tried_model` (a `TriedModel`), and
+  `routectl_core::wire_check` gains `WireChange` and `WirePattern`.
 - **A warning when a Responses provider streams something routectl cannot place.** A tool call or text that arrives only
   at the end of a stream, text that belongs to no open message, and a finished call that names a different call
   each log one warning per reply and are named on the usage row. Replies are unchanged. See "Responses stream
@@ -123,6 +123,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   as `[redacted]`, and what follows a `?` is left out. Token counts now say it too. Lines about a proxied tunnel show
   the target's host name alone. Replies are unchanged. For Rust users, `routectl_core::Error` gains `unreachable` and
   `unreachable_detail`.
+- **Paths in the wire check's warnings show more keys as `*`.** A key that you, your users or a tool choose no longer
+  shows as written, wherever it stands: below `tags`, `labels`, `env`, `attributes` or `logit_bias`, for example, in a
+  tool's own output, and below any key that is masked itself. In a tool's or an answer's schema only the words of JSON
+  Schema show. The same paths appear in `routectl_edit_rejected` warnings and on `/status/health`. If you search the
+  log for such a path, adapt the search. See `docs/LOGGING.md` for the list.
 - **Breaking for Rust users: the effort marker on a request is replaced by the target's egress.**
   `routectl_providers::anthropic_api::egress_composes_anthropic_effort` is removed, and
   `routectl_core::RoutectlInternal.composes_anthropic_effort` is now `egress`, an `Option<EgressKind>`. Ask
@@ -545,6 +550,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **A refused setting that is tested again is no longer logged as not repaired.** When the request was then served
   without the setting, the log warned that it was not repaired. It now logs the repair. A refusal that expires
   during such a test is no longer forgotten by mistake.
+- **A refused `payload_extras` value is taken back beside another one in `metadata`.** When a provider refuses a value
+  that your `payload_extras` put into the request, routectl can restore what the client sent and ask the same provider
+  once more. In a map whose keys the log masks, such as `metadata`, it did not when one of your values was new there
+  and another replaced the client's own. Now it takes back the refused one and still sends the other.
 - **An effort level a model refused is repaired beside an effort in `payload_extras`.** On `openai-responses` and
   `bedrock-converse` such an operator value is not sent, but it hid the client's refused level, which went out again.
 - **Losing "one tool call at a time" is reported on `openai-responses` and Bedrock Mantle too.** The log and the lossy

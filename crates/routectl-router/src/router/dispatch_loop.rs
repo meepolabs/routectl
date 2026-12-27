@@ -60,7 +60,7 @@ use super::transcript_defect::{
 };
 use super::walk_state::{RequestWalk, WalkTarget};
 use super::wire_check::SampleCharge;
-use super::{DispatchMeta, DispatchTarget, Router, RouterOptions};
+use super::{DispatchMeta, DispatchTarget, Router, RouterOptions, wire_upstream};
 
 /// A per-attempt deadline a surface asks the walk to enforce around its
 /// provider call, and the message its expiry carries.
@@ -690,7 +690,9 @@ impl Router {
                 let (wire_tap, sample_charge) =
                     adapter.install_wire(self, target, &mut attempt_req);
                 if let Some(observation) = attempt_req.routectl_internal.observation.as_ref() {
-                    observation.begin_attempt(target.egress_kind);
+                    let upstream =
+                        wire_upstream(target.use_forwarded_credential, &req.model, model);
+                    observation.begin_attempt(target.egress_kind, upstream);
                 }
                 let invoked = adapter.invoke(target, provider.clone(), attempt_req.clone());
                 let (result, deadline_fired) = match adapter.deadline(&tuning) {

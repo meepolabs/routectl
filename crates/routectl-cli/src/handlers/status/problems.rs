@@ -69,10 +69,11 @@ struct ProblemRow {
     first_seen_ms: i64,
     last_seen_ms: i64,
     /// The model that served the last request, by its public id or as
-    /// `custom model`; `None` when it fell back or ended before a target was
-    /// known.
+    /// `custom model`; `None` when it was handed to targets of more than one
+    /// model, or to none.
     model: Option<&'static str>,
-    /// Whether the last request tried more than one target.
+    /// Whether the last request was handed to targets of more than one model.
+    /// A target that was only skipped does not count.
     fell_back: bool,
     /// The client program of the last request.
     harness: &'static str,

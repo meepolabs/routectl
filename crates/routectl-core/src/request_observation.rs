@@ -35,6 +35,30 @@ pub enum ReplyReadFailure {
     Interrupted,
 }
 
+/// The model a request was handed to providers for, over all its provider
+/// calls. A target that was only skipped does not count. The id can be the
+/// client's requested model id, like [`ServedIdentity::upstream`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum TriedModel {
+    /// No provider was called.
+    #[default]
+    None,
+    /// Every call was for this upstream model id.
+    One(Arc<str>),
+    /// Two calls were for different upstream model ids.
+    Several,
+}
+
+impl TriedModel {
+    fn try_next(&mut self, upstream: &str) {
+        match self {
+            Self::None => *self = Self::One(upstream.into()),
+            Self::One(before) if **before != *upstream => *self = Self::Several,
+            Self::One(_) | Self::Several => {}
+        }
+    }
+}
+
 /// The target a request was last dispatched to, by its routing names. The
 /// alias and upstream id can be the client's requested model id on a
 /// forwarded-credential or default-alias route; never body, header,
@@ -189,8 +213,8 @@ pub struct ObservationSnapshot {
     pub walk: WalkCounts,
     /// The last target dispatched to, if any.
     pub last_target: Option<ServedIdentity>,
-    /// Whether more than one target was reached.
-    pub fell_back: bool,
+    /// The model the request's provider calls were for.
+    pub tried_model: TriedModel,
     /// The wire surface of the last provider call, if one was made and its
     /// surface is known.
     pub last_egress: Option<EgressKind>,
@@ -214,7 +238,7 @@ struct State {
     skips: SkipCounts,
     walk: WalkCounts,
     last_target: Option<ServedIdentity>,
-    fell_back: bool,
+    tried_model: TriedModel,
     last_egress: Option<EgressKind>,
     reply_read_failure: Option<ReplyReadFailure>,
     probe: bool,
@@ -258,11 +282,13 @@ impl RequestObservation {
         self.with_state(|s| s.reply_read_failure = Some(failure));
     }
 
-    /// Note that a provider call over `egress` is about to be made. Forgets
-    /// the [`ReplyReadFailure`] of the call before it and keeps everything
-    /// that call lost.
-    pub fn begin_attempt(&self, egress: Option<EgressKind>) {
+    /// Note that the request is about to be handed to a provider, over
+    /// `egress` and for the model id `upstream`. Forgets the
+    /// [`ReplyReadFailure`] of the call before it and keeps everything that
+    /// call lost.
+    pub fn begin_attempt(&self, egress: Option<EgressKind>, upstream: &str) {
         self.with_state(|s| {
+            s.tried_model.try_next(upstream);
             s.last_egress = egress;
             s.reply_read_failure = None;
         });
@@ -321,7 +347,7 @@ impl RequestObservation {
 
     /// Record the target currently being dispatched; the last call wins.
     pub fn set_last_target(&self, identity: ServedIdentity) {
-        self.with_state(|s| s.fell_back |= s.last_target.replace(identity).is_some());
+        self.with_state(|s| s.last_target = Some(identity));
     }
 
     /// Mark whether the request is routectl's own probe traffic.
@@ -344,7 +370,7 @@ impl RequestObservation {
             skips: s.skips,
             walk: s.walk,
             last_target: s.last_target.clone(),
-            fell_back: s.fell_back,
+            tried_model: s.tried_model.clone(),
             last_egress: s.last_egress,
             reply_read_failure: s.reply_read_failure,
             probe: s.probe,

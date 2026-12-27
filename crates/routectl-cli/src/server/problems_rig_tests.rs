@@ -407,6 +407,17 @@ impl Rig {
     /// [`Self::start`], with the member at `lost` missing from every body the
     /// wire check compares.
     pub(super) async fn tapped(targets: &[Target], lost: Option<&'static str>) -> Self {
+        Self::prepared(targets, lost, |_| {}, |_| {}).await
+    }
+
+    /// [`Self::tapped`], over the config as `adjust` and the router as
+    /// `prepare` leaves it. Target `n` is model `m<n>` on provider `p<n>`.
+    pub(super) async fn prepared(
+        targets: &[Target],
+        lost: Option<&'static str>,
+        adjust: impl FnOnce(&mut Config),
+        prepare: impl FnOnce(&Router),
+    ) -> Self {
         let mut config = Config::default();
         config.retry.max_attempts = 1;
         let mut upstreams = Vec::new();
@@ -439,6 +450,7 @@ impl Rig {
         }
         let (usage, db_path) = usage_dir();
         config.usage.db_path = db_path;
+        adjust(&mut config);
         // Every answered call is compared, not only the first few.
         let mut router = if is_invoke {
             let origin = &upstreams[0].base;
@@ -450,6 +462,7 @@ impl Rig {
         if let Some(pointer) = lost {
             router = router.with_wire_tap_drop_for_tests(pointer);
         }
+        prepare(&router);
         let store = Arc::<ProblemStore>::default();
         let daemon = Daemon::spawn_listing(config, router, Arc::clone(&store)).await;
         Self {
