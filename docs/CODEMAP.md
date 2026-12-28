@@ -786,7 +786,9 @@ license.
 - `src/managed_keys.rs` -- `is_managed_key`, `client_extras_for` /
   `ClientExtras` (keyed by `MatchingIngress`: `Http(provenance)`, or
   `LibraryOnly` for the gemini egress), `readable_extra`,
-  `forwardable_extra` (one entry of the same answer, borrowed),
+  `forwardable_extra` (one entry of the same answer),
+  `retained_operator_value` (an operator value cut to what a request still
+  carries),
   `ForeignDialectExtraTally`: which extras keys an egress merge may forward,
   by egress and ingress dialect; `carried_members` /
   `withhold_carried_members` (a translation egress declares and counts once
@@ -825,13 +827,14 @@ license.
   standing, sent as written; `parallel_calls_allowed`: the client's choice
   about parallel tool calls, read from `parallel_tool_calls` or the Anthropic
   `tool_choice` member, for the Chat and Responses egresses; `carried_choice`
-  reads the first form alone for the Anthropic body; `account_uncarried_choice`
+  reads the first form alone, for the Anthropic body and for the router's
+  `config_value::asks_one_call`; `account_uncarried_choice`
   declares the choice removed and reports the loss Bedrock Converse and gemini
   count as `one_tool_call_not_carried`. For the direct Chat body, one rule the
   egress writes by and the router repairs by: `chat_states_one_call`,
   `chat_carries_parallel_choice` (the operator's `payload_extras` value
   included) and `take_parallel_choice` (clears both forms), re-exported from
-  `openai_compat` with `PARALLEL_TOOL_CALLS_KEY`
+  `openai_compat` with `carried_choice` and `PARALLEL_TOOL_CALLS_KEY`
 - `src/plaintext_reasoning.rs` -- `strip_plaintext_reasoning`: declares the
   plain-text prior-turn reasoning (`Message.reasoning`) removed at each client
   key and index, and reports the loss that anthropic-api, Bedrock Invoke,
@@ -2318,7 +2321,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `provider_kind_for_target(name)` -- the ONE provider-or-pool-aware
   resolution of a `[models.X] provider` value to its `[providers]` entry (or a
   pool's first resolvable member) and its kind, read by the price-table and
-  model-facts paths
+  model-facts paths -- and `Config::target_includes(name, entry)`, whether that
+  value can dispatch to a given provider entry
 - `src/config/pool_key.rs` -- `PoolKey`, what every member of one pool must
   share (format, normalized destination, auth, OAuth vendor, effective
   `cloak_mode` / `cloak_strict_mode`), its `differing_fields` comparison read
@@ -3101,7 +3105,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   public entry point calls once after `run_walk` returns on any exit: it
   logs the walk summary, records repairs-per-request and emits the replay
   degradations, field
-  repairs, wire rejections and field pre-flight decisions held on the meta (a
+  repairs, wire rejections, field pre-flight decisions and refused
+  `payload_extras` settings held on the meta (a
   stream's request itself ends later, in the cli's stream drive). Also owns the
   walk's shared shaping and retry helpers: `apply_context_reduction` (+
   `reduction_strategy_token`), the forwarded-credential guards
@@ -3403,7 +3408,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   through `note_field_repair_at` (the one `DispatchMeta.field_repairs`
   recorder, bumping the attempted and per-lane lossy counters);
   `note_field_repair_succeeded` bumps succeeded / learned, and
-  `emit_field_repair` fires one content-free WARN per repair. `rejected_field` reads the class first
+  `emit_field_repair` fires one content-free line per repair, a WARN, or a
+  DEBUG for a value the config alone set (`is_config_alone`). `rejected_field` reads the class first
   (`class_can_name_a_field`: `BadRequest`, the lifted openai
   `unsupported_parameter` on `openai-compat`, or the lifted
   `unsupported_value` on `openai-responses`) and then
@@ -3445,7 +3451,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `FieldRepairPlan::apply_member` removes a refused `payload_extras` setting
   at any depth, or a refused client member from every
   node carrier (or client top-level extras) at exactly the named index-free
-  path, declares the Remove, and holds a `MemberStep` that commits
+  path (`MemberOwner` says whose it is), declares the Remove on a fidelity
+  lane, and holds a `MemberStep` that commits
   `field:<path>` on a repaired success or once a different carried field is
   refused; `carries_unmodeled_members`;
   `states_client_choice` / `member_drop_loses_choice` tell whether a drop loses
@@ -3517,7 +3524,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `Router::answered_capability_snapshot` (the live entries and their answers
   from one read each of the held re-tests, the registry, the canary states and
   the stored values), and
-  `blocked_reason`, the lane-level pre-flight gates the fidelity status shares
+  `blocked_reason`, the lane-level pre-flight gates, and `stored_class`, the
+  transform class a stored key stands for, both shared with the fidelity status
 - `src/router/field_answer_read_tests.rs` -- `#[path]` sidecar of
   `field_answer.rs`: what that one read locks, that a row never takes a
   value or canary state of another lifecycle, and when a refusal reads as due
@@ -3527,7 +3535,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/field_preflight.rs` -- the canonical PRE-DISPATCH envelope-field
   planner the dispatch walk runs on all three surfaces, and the proactive counterpart of
   `field_repair`'s reactive arm. `Router::plan_field_preflight(original_req,
-  target, surface)` takes the request by shared reference and returns
+  client, target, surface)` takes the request by shared reference and returns
   an owned `(ChatRequest, Vec<FieldPreflight>, FieldPreflightPlan)` triple --
   ONE decision record per CONSIDERED closed-table row -- so
   mutating the caller's
@@ -3677,7 +3685,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the chain loops), so a walk leaving by any exit still reports: every retained
   per-row decision emits at DEBUG (a fail-open is the routine case, so a
   WARN each would bury the reportable one), plus exactly ONE request-level WARN
-  and only when at least one decision acted. Its counts are `decisions_acted` /
+  and only when at least one decision acted on more than a value the config alone
+  set. Its counts are `decisions_acted` /
   `decisions_planned`, not targets: one target contributes one decision per row
   it considered, so a target-named count would overstate a chain whenever a
   request carries two classes. The line NAMES one acting decision, chosen by
@@ -3891,12 +3900,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (error, effective and native class, target, client request) carrying the
   `RejectionSite` `settle_failed_attempt` returned (`provenance`, `in_egress: Option<bool>`,
   `matched_edit`, the unmasked `locator`, the `sent` slot, the `pending`
-  rejection index, and the `SentEffort` / `ThinkingShape` the egress body
+  rejection index, the refused `payload_extras` setting as `config`, and the
+  `SentEffort` / `ThinkingShape` the egress body
   sent, and `is_second_limit`), plus `transcript_rejection`; a rejection laid
   to a
   defective transcript returns `Proceed` before any proposer and
   `observe_generic` hands it to `Router::observe_transcript_rejection`. A site
-  whose `matched_edit` is not `None` short-circuits
+  with a `config` setting is read by the path-keyed slots first and undone last;
+  any other whose `matched_edit` is not `None` short-circuits
   to `learn_revert::answer_declared_edit` (undo or `Proceed`; no proposer
   reads it, with four exceptions: a `MatchedEdit::One` at
   `EditSite::RequiredFieldDefault` that was not undone falls through to the
@@ -4016,7 +4027,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `edit_site`: the declared site label, `conflict`, or `undeclared` for a
   `routectl_added` path no declaration explains, which then falls through to
   the proposers; capped dedupe set reset on Router rebuild). Engages before
-  the proposers; nothing learned or persisted. Revert behavior on both
+  the proposers, for a config setting after them; nothing learned or persisted. Revert behavior on both
   surfaces in `src/router/learn_revert_tests.rs`, its bounds (absent path,
   translation lane, undeclared path, once per target / per request) in
   `src/router/learn_revert_scope_tests.rs`, several extras in one map in
@@ -4100,7 +4111,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   whole-message readers of a named minimum or range (`output_minimum`,
   `thinking_budget_minimum`, `temperature_out_of_range` -> `TemperatureRefusal`
   over `TemperatureBound`s) and `EchoedLimit`, the limit a refusal says was
-  sent; `RejectedWirePath::spelled_in` (an output limit refusal read at the name
+  sent; `error_param_path` (the path `error.param` names, whatever the message
+  says); `RejectedWirePath::spelled_in` (an output limit refusal read at the name
   the egress writes, or marked `is_second_limit`); also
   `level_the_model_refuses` (the
   effort level a `Supported levels` refusal states), `localized_field` ->
@@ -4397,7 +4409,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   through the resolved table returns an empty nickname there, and an empty nickname can
   never match a model-scoped override or opt-in tier: the operator's own
   `provider:model` entry would read as absent on exactly the boot that restored the
-  verdict. The class lookup goes through
+  verdict. The class lookup goes through `field_answer::stored_class`, over
   `field_repair::transform_class_of_capability_key`, which mints each table row's
   key via the namespace constructor rather than stripping a prefix
 - `src/probe_scheduler/vocab.rs` -- the scheduler's closed vocabularies and its
@@ -4673,7 +4685,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/field_repair_one_call_tests.rs` -- `include!`d fragment of
   `field_repair_chain_tests.rs`: a refused `parallel_tool_calls` repaired,
   learned, expired and retested, its loss counts per target, the unchanged chain
-  order, and an operator's value that is never dropped or learned from
+  order, and an operator's value removed and learned like a client's
+- `src/router/field_repair_config_value_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a refused `payload_extras` value on each format,
+  what is remembered, undone, reported and counted as a loss
+- `src/router/field_repair_config_place_tests.rs` -- `include!`d fragment of
+  `field_repair_config_value_tests.rs`: which place of the finished body a
+  refused name is, and several refused config values in one request
 - `src/router/field_repair_parser_tests.rs` -- `include!`d fragment of
   `field_repair_tests.rs`: the `parser_unlocalized` / `field_named_no_row`
   counters and their class gate
@@ -11061,7 +11079,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   once without it, learned, left out next time, retested after a restart; the
   chain order, `payload_extras`, and the Responses and Mantle lanes; a local
   server, retried once per request and unknown after a restart, in its nested
-  fragment `preflight_daemon_local_server_tests.rs`; an output limit below the
+  fragment `preflight_daemon_local_server_tests.rs`; a refused `payload_extras`
+  setting left out after a restart and sent again after a purge, in
+  `preflight_daemon_config_value_tests.rs`; an output limit below the
   minimum and a temperature above the range, each answered at the bound on every
   turn and kept nowhere, in `preflight_daemon_low_limit_tests.rs` and
   `preflight_daemon_temperature_range_tests.rs`),
