@@ -80,9 +80,9 @@ upstream = "anthropic.claude-opus-5-5"
 provider = "mantle-responses"
 upstream = "openai.gpt-6-sol"
 
-[models.mantle-gpt-6-2-astra]
+[models.mantle-gpt-6-3-astra]
 provider = "mantle-responses"
-upstream = "openai.gpt-6.2-astra"
+upstream = "openai.gpt-6.3-astra"
 
 [models.mantle-gemma-4-26b-a4b]
 provider = "mantle-chat"

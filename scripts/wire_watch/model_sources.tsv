@@ -16,8 +16,8 @@
 #            codex-client-endpoint (the models the Codex client endpoint
 #            offers), or hand-unverified (no rule applied). A hand row is
 #            always hand-unverified and a refreshed row never is. A row
-#            the models.tsv header names as pinned is the exception: a
-#            project decision, not the window, put it in the list
+#            the models.tsv header names as pinned stays in the list by
+#            project decision, whether or not the window holds it
 #
 # Read by lane_configs.read_model_sources; welded to models.tsv by
 # scripts/drivers/config/lane_configs.test.sh and checked by
@@ -28,13 +28,13 @@ openai-compat.deepseek	hand	2026-12-06	api-docs.deepseek.com quick_start/pricing
 anthropic-api.deepseek	hand	2026-12-06	api-docs.deepseek.com guides/anthropic_api model list	hand-unverified
 openai-compat.opencode	hand	2026-12-06	opencode.ai docs/console/models and console/go	hand-unverified
 openai-compat.openrouter-paid	hand	2026-12-06	openrouter.ai models page and rankings	hand-unverified
-anthropic-api	refreshed	2026-12-11	api.anthropic.com v1/models active models	vendor-list
-anthropic-api.front-proxy	refreshed	2026-12-11	api.anthropic.com v1/models active models	vendor-list
-openai-responses	refreshed	2026-12-11	chatgpt.com backend-api codex models read by the pinned Codex client	codex-client-endpoint
+anthropic-api	refreshed	2026-12-28	api.anthropic.com v1/models active models	vendor-list
+anthropic-api.front-proxy	refreshed	2026-12-28	api.anthropic.com v1/models active models	vendor-list
+openai-responses	refreshed	2026-12-28	chatgpt.com backend-api codex models endpoint of the Codex client	codex-client-endpoint
 gemini-cloud-code	hand	2026-12-06	routectl docs/TESTED_MODELS.md Cloud Code rows	hand-unverified
-openai-compat.ollama	refreshed	2026-12-11	ollama.com v1/models list	vendor-list
+openai-compat.ollama	refreshed	2026-12-28	ollama.com v1/models list	vendor-list
 openai-compat.openrouter	hand	2026-12-06	openrouter.ai models page free and tools filter	hand-unverified
-bedrock-invoke	refreshed	2026-12-11	bedrock.us-west-2.amazonaws.com ListFoundationModels and system-defined inference list	bedrock-lifecycle-active
-bedrock-converse	refreshed	2026-12-11	bedrock.us-west-2.amazonaws.com ListFoundationModels and system-defined inference list	bedrock-lifecycle-active
-bedrock-mantle	refreshed	2026-12-11	bedrock-mantle.us-east-1.api.aws v1/models list	vendor-list
+bedrock-invoke	refreshed	2026-12-28	bedrock.us-west-2.amazonaws.com ListFoundationModels and system-defined inference list	bedrock-lifecycle-active
+bedrock-converse	refreshed	2026-12-28	bedrock.us-west-2.amazonaws.com ListFoundationModels and system-defined inference list	bedrock-lifecycle-active
+bedrock-mantle	refreshed	2026-12-28	bedrock-mantle.us-east-1.api.aws v1/models list	vendor-list
 openai-compat.nim	hand	2026-12-06	build.nvidia.com models catalog	hand-unverified

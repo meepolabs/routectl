@@ -63,25 +63,25 @@ upstream = "us.anthropic.claude-haiku-5-5"
 provider = "bedrock"
 upstream = "us.anthropic.claude-sonnet-5-5"
 
-[models.invoke-claude-opus-5-5]
+[models.invoke-claude-opus-5-6]
 provider = "bedrock"
-upstream = "us.anthropic.claude-opus-5-5"
+upstream = "us.anthropic.claude-opus-5-6"
 
-[models.invoke-claude-fable-5-2]
+[models.invoke-claude-sonnet-5-6]
 provider = "bedrock"
-upstream = "us.anthropic.claude-fable-5-2"
+upstream = "us.anthropic.claude-sonnet-5-6"
 
-[models.invoke-claude-opus-5-5-global]
+[models.invoke-claude-opus-5-6-global]
 provider = "bedrock"
-upstream = "global.anthropic.claude-opus-5-5"
+upstream = "global.anthropic.claude-opus-5-6"
+
+[models.invoke-claude-sonnet-5-6-global]
+provider = "bedrock"
+upstream = "global.anthropic.claude-sonnet-5-6"
 
 [models.invoke-claude-haiku-5-5-global]
 provider = "bedrock"
 upstream = "global.anthropic.claude-haiku-5-5"
-
-[models.invoke-claude-sonnet-5-5-global]
-provider = "bedrock"
-upstream = "global.anthropic.claude-sonnet-5-5"
 
 # A driver selects a candidate by passing its nickname as the model, so no
 # glob below may prefix a nickname: a glob outranks a direct nickname and

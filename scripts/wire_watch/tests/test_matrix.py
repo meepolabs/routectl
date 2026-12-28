@@ -405,7 +405,7 @@ class ModelsTierTests(MatrixTestCase):
         used = {(s.lane, s.model) for s in matrix.expand(self.paths, matrix.load_rows(self.paths))}
 
         self.assertNotIn(("bedrock-invoke", "invoke-claude-haiku-5-5"), used)
-        self.assertIn(("bedrock-invoke", "invoke-claude-opus-5-5"), used)
+        self.assertIn(("bedrock-invoke", "invoke-claude-opus-5-6"), used)
 
     def test_each_committed_bedrock_lane_runs_one_primary_and_at_most_six_extras(self) -> None:
         models = data_rows(self.paths.models_tsv)
@@ -417,7 +417,7 @@ class ModelsTierTests(MatrixTestCase):
                 self.assertLessEqual(tiers.count("extra"), 6)
         counts = [sum(1 for m in models if m["lane"] == lane) for lane in
                   ("bedrock-invoke", "bedrock-converse", "bedrock-mantle")]
-        self.assertEqual(counts, [26, 106, 63])
+        self.assertEqual(counts, [30, 112, 64])
 
 
 PLANTED_OPENROUTER_LANE = "openai-compat.openrouter-planted"
@@ -486,7 +486,7 @@ class LaneConfigWeldRuleTests(MatrixTestCase):
         matrix.load_rows(self.paths)
 
     def test_switch_aliases_sharing_a_format_are_refused(self) -> None:
-        self.add_switch_aliases("mantle-gpt-6-sol", "mantle-gpt-6-2-astra")
+        self.add_switch_aliases("mantle-gpt-6-sol", "mantle-gpt-6-3-astra")
 
         self.assertTrue(
             any("lane bedrock-mantle: aliases 'switch-from' and 'switch-target' share format" in f

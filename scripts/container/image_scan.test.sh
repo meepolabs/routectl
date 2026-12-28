@@ -289,9 +289,9 @@ class_is_accounted() {
 VENDORED_FINDINGS="$(cat <<'LIST'
 1b8fa2e4e50e4f5774dde59855f0d34d112ef9900caf97aea4b2e6ec4ca9e3f1 /opt/node/lib/node_modules/npm/node_modules/undici/lib/llhttp/llhttp_simd-wasm.js provider-key
 f6e22d23d57d86c1e613ce26ef1eb4e997e81663987a8127eef758ce5f20a655 /opt/node/lib/node_modules/npm/node_modules/undici/lib/llhttp/llhttp-wasm.js provider-key
-3d7ab66995737862524d4d9d43da48e60a915fc673042f644dc24db5b0cd03fe /opt/pi/node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleCommand.d.ts provider-key
-fcd637ca89b240cc3a7271fcffdbf58c33c87489d92348135d8147649f3bc0b7 /opt/pi/node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleWithWebIdentityCommand.d.ts provider-key
-51015c8db0fa74b173978caa82180ee18dd8a94d4f36014578b80c74e175d3d4 /opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/chunk-6RC3ZVZ7.js provider-key
+774d4ad9be9ac63139ad5c27b6a44d6d3bc4c576a1c93cc611a52dff9bdcc98a /opt/pi/node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleCommand.d.ts provider-key
+56ae343e9ea638b55ce9084aa6ebfc59195a44ab9e557092a400ac36a62952a4 /opt/pi/node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleWithWebIdentityCommand.d.ts provider-key
+b09a8ea00185618da5f1327528d330c9db9a18f73eb6dcbb15d94bf26f8cbbcb /opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/chunk-I52WLI6L.js provider-key
 ece090d1e2e962e0de7428bf542b900b373876e5cf1d7eda43e5cd08a92bf9b7 /opt/pi/node_modules/undici/lib/milo/no-simd.js provider-key
 3bc5b7120aa8732d6a1fb2692714d549d4025aa27482ba3b47e7b80ff74f23cc /opt/pi/node_modules/undici/lib/milo/simd.js provider-key
 a3f30f3307ab3c191720cb636d570febb3610c420bc7077f2e225dacfcad3295 /opt/pi/node_modules/undici/lib/llhttp/llhttp_simd-wasm.js provider-key
