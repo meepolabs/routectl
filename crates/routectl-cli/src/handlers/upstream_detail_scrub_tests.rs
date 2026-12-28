@@ -582,7 +582,7 @@ fn the_stream_message_cap_holds_the_longest_message_the_handler_builds() {
 #[tokio::test]
 async fn a_stream_framing_error_quoting_upstream_bytes_is_scrubbed_on_the_envelope() {
     for plant in plants() {
-        let err = Error::Streaming(format!("provider `p`: SSE JSON: {}", plant.value));
+        let err = Error::streaming(format!("provider `p`: SSE JSON: {}", plant.value));
 
         let resp = map_error(ErrorEnvelopeShape::OpenAi, err);
 

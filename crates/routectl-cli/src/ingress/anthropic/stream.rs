@@ -508,7 +508,7 @@ fn apply_tool_call_delta(
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0) as usize;
     if call_index > MAX_TOOL_CALL_INDEX {
-        return Err(Error::Streaming(format!(
+        return Err(Error::streaming(format!(
             "anthropic ingress: tool_call index {call_index} exceeds maximum of {MAX_TOOL_CALL_INDEX}"
         )));
     }

@@ -592,7 +592,7 @@ fn upstream_authored_text_renders_scrubbed_in_every_error_rendering() {
     let json_body = serde_json::json!({"error": {"message": text}}).to_string();
     let upstream_text = Error::upstream("prov", 400, text.as_str());
     let upstream_json = Error::upstream("prov", 400, json_body.as_str());
-    let streaming = Error::Streaming(text.clone());
+    let streaming = Error::streaming(text.clone());
     let auth = Error::Auth(text.clone());
     let normalize = Error::normalize_response("prov", text.as_str());
 
@@ -648,7 +648,7 @@ fn scrubbed_renderings_leave_the_carried_text_raw() {
     let text = planted_upstream_text();
     let json_body = serde_json::json!({"error": {"message": text}}).to_string();
     let upstream = Error::upstream("prov", 400, json_body.as_str());
-    let streaming = Error::Streaming(text.clone());
+    let streaming = Error::streaming(text.clone());
 
     let _ = (upstream.to_string(), format!("{upstream:?}"));
     let _ = (streaming.to_string(), format!("{streaming:?}"));
@@ -664,7 +664,7 @@ fn scrubbed_renderings_leave_the_carried_text_raw() {
     let Error::Streaming(carried) = &streaming else {
         panic!("expected Streaming");
     };
-    assert_eq!(carried, &text);
+    assert_eq!(**carried, *text);
 }
 
 #[test]

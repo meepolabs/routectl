@@ -609,8 +609,7 @@ impl Provider for OpenAiCompatProvider {
             ));
         }
         let body_bytes = crate::wire_declare::deposit_response(&req, body_bytes);
-        let raw: Value = serde_json::from_slice(&body_bytes)
-            .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
+        let raw: Value = crate::upstream_error::reply_json(&self.cfg.id, &body_bytes)?;
 
         // An OpenRouter-style inline `{"error":{...}}` envelope can arrive
         // in a 200-OK body. Classify it here BEFORE normalize so it surfaces
@@ -765,9 +764,10 @@ impl Provider for OpenAiCompatProvider {
                             yield Ok(flushed);
                         }
                         crate::reply_read::note_event_error(observation.as_ref(), &e);
-                        yield Err(Error::Streaming(format!(
-                            "provider `{provider_id}`: SSE error: {e}"
-                        )));
+                        yield Err(crate::reply_read::event_stream_error(
+                            format!("provider `{provider_id}`: SSE error: {e}"),
+                            &e,
+                        ));
                         return;
                     }
                 };
@@ -1145,7 +1145,7 @@ fn is_whole_json(text: &str) -> bool {
 
 /// The error a stream ends with when it closed with a tool call still open.
 fn truncated_tool_call(provider_id: &str) -> Error {
-    Error::Streaming(format!(
+    Error::stream_cut(format!(
         "provider `{provider_id}`: the stream ended without a finish_reason \
          while a tool call was still open; the tool call is likely truncated"
     ))

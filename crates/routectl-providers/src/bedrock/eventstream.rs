@@ -33,7 +33,7 @@ use serde_json::Value;
 
 use routectl_core::wire_check::{SseFrame, WireTap};
 use routectl_core::{
-    ChatChunk, Error, OpeningUsageOrigin, ReplyReadFailure, RequestObservation, Result,
+    ChatChunk, Error, OpeningUsageOrigin, ReplyDefect, ReplyReadFailure, RequestObservation, Result,
 };
 
 use super::BedrockApiShape;
@@ -84,6 +84,11 @@ impl FrameHandler for InvokeFrameHandler {
             );
             if self.last_frame_unparsed {
                 self.on_read_failure(ReplyReadFailure::Unreadable);
+                return Err(crate::stream_completion::unread_terminal(
+                    PROVIDER_KIND,
+                    provider_id,
+                    ReplyDefect::whole("unreadable last frame"),
+                ));
             }
             return Err(e);
         }
@@ -293,7 +298,10 @@ fn handle_invoke_frame(
             };
             let decoded = B64_STANDARD.decode(b64).map_err(|e| {
                 completion.note_read_failure(ReplyReadFailure::Unreadable);
-                Error::Streaming(format!("bedrock chunk bytes not valid base64: {e}"))
+                Error::stream_rejected(
+                    format!("bedrock chunk bytes not valid base64: {e}"),
+                    ReplyDefect::at("bytes", "not valid base64"),
+                )
             })?;
             // Use `from_utf8_lossy` rather than strict `from_utf8`.
             // A multi-byte char (emoji, CJK character) split exactly

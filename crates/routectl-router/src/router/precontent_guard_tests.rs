@@ -202,7 +202,7 @@ async fn guard_error(chunks: Vec<ChatChunk>) -> String {
     )
     .await
     {
-        Err(Error::Streaming(msg)) => msg,
+        Err(Error::Streaming(msg)) => msg.to_string(),
         Err(other) => panic!("expected a streaming error, got {other:?}"),
         Ok(_) => panic!("expected the guard to fail, but it committed"),
     }

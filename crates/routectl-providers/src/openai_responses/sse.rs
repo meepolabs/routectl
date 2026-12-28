@@ -42,7 +42,7 @@ use uuid::Uuid;
 
 use routectl_core::{
     ChatChunk, Error, MessageItemKey, MessageItemKeys, OpaqueSseEvent, ReasoningDetail,
-    ReasoningDetailKind, ReplyReadFailure, RequestObservation, RequestProvenance,
+    ReasoningDetailKind, ReplyDefect, ReplyReadFailure, RequestObservation, RequestProvenance,
     ResponsesEnvelope, ResponsesItemMembers, Result, Role, ToolDef, UpstreamMeta, UsageInputSource,
     schema::{ChunkChoice, ChunkDelta, UsageDelta},
     wire_check::{IngressDialect, WireTap},
@@ -1025,10 +1025,10 @@ impl ResponsesStreamState {
             Some(v) => v,
             None => {
                 crate::reply_read::note(self.observation.as_ref(), ReplyReadFailure::Unreadable);
-                return Err(Error::upstream(
+                return Err(Error::upstream_rejected(
                     provider_id,
-                    0,
-                    "openai-responses: response.completed without response payload".to_string(),
+                    "openai-responses: response.completed without response payload",
+                    ReplyDefect::member("response", "object", None),
                 ));
             }
         };
@@ -1931,9 +1931,10 @@ fn coded_error(event: &Value) -> Option<Value> {
 /// `codex-rs/codex-api/src/sse/responses.rs:473-479`).
 pub fn parse_data_line(provider_id: &str, data: &str) -> Result<ResponsesStreamEvent> {
     let mut event: ResponsesStreamEvent = serde_json::from_str(data).map_err(|e| {
-        Error::Streaming(format!(
-            "openai-responses provider `{provider_id}`: bad SSE json: {e}"
-        ))
+        Error::stream_rejected(
+            format!("openai-responses provider `{provider_id}`: bad SSE json: {e}"),
+            ReplyDefect::in_json::<ResponsesStreamEvent>(data.as_bytes(), &e),
+        )
     })?;
     event.raw = Some(data.into());
     Ok(event)

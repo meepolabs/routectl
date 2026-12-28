@@ -201,7 +201,7 @@ pub(super) fn lift_delta_reasoning_content(
         // mirroring ThinkTagAccumulator's chunk_index contract.
         *reasoning_index = reasoning_index.saturating_add(1);
         let detail_val = serde_json::to_value(detail)
-            .map_err(|e| Error::Streaming(format!("provider `{id}`: detail serialize: {e}")))?;
+            .map_err(|e| Error::streaming(format!("provider `{id}`: detail serialize: {e}")))?;
 
         delta
             .entry("reasoning_details")

@@ -61,8 +61,8 @@ pub fn normalize(id: &str, raw: Value, dialect: ReasoningDialect) -> Result<Chat
     let message_members = split_choice_message_extras(&mut preprocessed);
     let choice_members =
         super::sse::choice_members(preprocessed.get("choices"), &COMPLETE_CHOICE_KEYS);
-    let mut resp: ChatResponse = serde_json::from_value(preprocessed)
-        .map_err(|e| Error::normalize_response(id, e.to_string()))?;
+    let mut resp: ChatResponse = routectl_core::read_reply(&preprocessed)
+        .map_err(|defect| Error::normalize_response(id, defect))?;
     attach_choice_message_extras(&mut resp, message_members);
     stamp_chat_dialect(&mut resp);
     carry_choice_members(&mut resp, choice_members);

@@ -112,7 +112,10 @@ const SEARCH_BLOCK_TAG: &str = "web_search";
 
 /// Decode one raw SSE data line (the JSON string after "data: ").
 pub(crate) fn decode_event(data: &str) -> Result<SseEvent> {
-    serde_json::from_str(data).map_err(|e| Error::Streaming(format!("bad sse json: {e}")))
+    serde_json::from_str(data).map_err(|e| {
+        let defect = routectl_core::ReplyDefect::in_json::<SseEvent>(data.as_bytes(), &e);
+        Error::stream_rejected(format!("bad sse json: {e}"), defect)
+    })
 }
 
 /// Terminal predicate for the Messages wire: only `message_stop` closes a

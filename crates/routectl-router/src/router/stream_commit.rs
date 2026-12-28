@@ -338,7 +338,7 @@ pub(super) async fn try_stream_with_first_content(
             Some(Ok(chunk)) if is_carriage_only(&chunk) => {
                 if carriage >= MAX_PRECONTENT_CARRIAGE_CHUNKS {
                     let summary = precontent_summary(buffered.iter().chain([&chunk]));
-                    return Err(Error::Streaming(format!(
+                    return Err(Error::streaming(format!(
                         "{provider_name} emitted more than {MAX_PRECONTENT_CARRIAGE_CHUNKS} \
                          carriage-only chunks before any content (buffered: {summary})",
                     )));
@@ -353,7 +353,7 @@ pub(super) async fn try_stream_with_first_content(
                     // reached the client) and fall over. Fallbackable
                     // per `outcome_rule::decide`; the breaker records it.
                     let summary = precontent_summary(buffered.iter().chain([&chunk]));
-                    return Err(Error::Streaming(format!(
+                    return Err(Error::streaming(format!(
                         "{provider_name} emitted more than {MAX_PRECONTENT_CHUNKS} \
                          content-free chunks before any content (buffered: {summary})",
                     )));
@@ -374,7 +374,7 @@ pub(super) async fn try_stream_with_first_content(
             // router's health accounting.
             None => {
                 let summary = precontent_summary(&buffered);
-                return Err(Error::Streaming(format!(
+                return Err(Error::streaming(format!(
                     "{provider_name} stream closed before any content arrived \
                      (buffered: {summary})",
                 )));

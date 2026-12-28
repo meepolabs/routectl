@@ -179,7 +179,7 @@ impl<'de> Deserialize<'de> for ResponseOutputItem {
                 // preserve their JSON.
                 let members = item_members(&value, OUTPUT_MESSAGE_ITEM_KEYS);
                 let m: MessageItemPayload =
-                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                    routectl_core::read_reply(&value).map_err(serde::de::Error::custom)?;
                 Ok(Self::Message {
                     id: m.id,
                     role: m.role,
@@ -191,7 +191,7 @@ impl<'de> Deserialize<'de> for ResponseOutputItem {
             "reasoning" => {
                 let members = reasoning_item_members(&value);
                 let r: ReasoningItemPayload =
-                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                    routectl_core::read_reply(&value).map_err(serde::de::Error::custom)?;
                 Ok(Self::Reasoning {
                     id: r.id,
                     summary: r.summary,
@@ -204,7 +204,7 @@ impl<'de> Deserialize<'de> for ResponseOutputItem {
             "function_call" => {
                 let members = item_members(&value, OUTPUT_FUNCTION_CALL_ITEM_KEYS);
                 let f: FunctionCallItemPayload =
-                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                    routectl_core::read_reply(&value).map_err(serde::de::Error::custom)?;
                 Ok(Self::FunctionCall {
                     id: f.id,
                     call_id: f.call_id,

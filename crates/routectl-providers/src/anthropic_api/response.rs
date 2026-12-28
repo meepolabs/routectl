@@ -356,7 +356,7 @@ fn lookup_reverse(name: &str, map: &HashMap<String, String>) -> Option<String> {
 /// Parse an Anthropic Messages wire response into a canonical [`ChatResponse`].
 pub fn normalize(id: &str, raw: Value) -> Result<ChatResponse> {
     let resp: AnthropicResponse =
-        serde_json::from_value(raw).map_err(|e| Error::normalize_response(id, e.to_string()))?;
+        routectl_core::read_reply(&raw).map_err(|defect| Error::normalize_response(id, defect))?;
 
     let (text, reasoning_details, tool_calls, parts) = walk_content_blocks(id, &resp.content)?;
     let usage = resp.usage.as_ref().map(translate_usage);

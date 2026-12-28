@@ -215,7 +215,7 @@ fn error_class_never_renders_an_error_message() {
         ),
         (
             "normalize-response",
-            Error::NormalizeResponse(SENTINEL.to_string(), SENTINEL.to_string()),
+            Error::normalize_response(SENTINEL, SENTINEL),
             "normalize-response",
         ),
         (
@@ -232,11 +232,7 @@ fn error_class_never_renders_an_error_message() {
             },
             "local-refusal(",
         ),
-        (
-            "streaming",
-            Error::Streaming(SENTINEL.to_string()),
-            "streaming",
-        ),
+        ("streaming", Error::streaming(SENTINEL), "streaming"),
         ("json", Error::Json(json_err), "json("),
         ("io", Error::Io(std::io::Error::other(SENTINEL)), "io"),
         ("other", Error::Config(SENTINEL.to_string()), "other"),

@@ -35,6 +35,7 @@ pub mod reasoning_envelope;
 pub mod reasoning_format;
 pub mod reasoning_ingest;
 pub mod refusal_reason;
+mod reply_defect;
 mod request_observation;
 pub(crate) mod reserved;
 pub mod safe_token;
@@ -118,6 +119,7 @@ pub use reasoning_format::{
 };
 pub use reasoning_ingest::normalize_reasoning_detail_payloads;
 pub use refusal_reason::RefusalReason;
+pub use reply_defect::{ReplyDefect, ReplyFault, StreamFailureKind, read_reply};
 pub use request_observation::{
     ObservationSnapshot, ReplyReadFailure, RequestObservation, ServedIdentity, SkipCounts,
     TriedModel, WalkCounts,

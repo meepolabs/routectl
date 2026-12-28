@@ -36,8 +36,8 @@ use crate::skipped_format::ANTHROPIC_FORMAT;
 /// Translate a raw Converse response body into the canonical
 /// `ChatResponse`.
 pub fn translate(provider_id: &str, body: &Value) -> Result<ChatResponse> {
-    let resp: ConverseResponse = serde_json::from_value(body.clone())
-        .map_err(|e| Error::normalize_response(provider_id, e.to_string()))?;
+    let resp: ConverseResponse = routectl_core::read_reply(body)
+        .map_err(|defect| Error::normalize_response(provider_id, defect))?;
 
     let (text, reasoning_details, tool_calls, parts) =
         walk_content_blocks(provider_id, &resp.output.message.content)?;

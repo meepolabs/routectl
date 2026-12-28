@@ -105,7 +105,18 @@ pub fn map_success_body(
             crate::http_client::body_cap_exceeded_message(),
         ));
     }
-    serde_json::from_slice(bytes).map_err(|e| Error::normalize_response(provider_id, e.to_string()))
+    reply_json(provider_id, bytes)
+}
+
+/// Parse the whole body of a success reply.
+#[cfg(any(feature = "anthropic-api", feature = "openai-compat"))]
+pub fn reply_json(provider_id: &str, bytes: &[u8]) -> routectl_core::Result<Value> {
+    serde_json::from_slice(bytes).map_err(|e| {
+        Error::normalize_response(
+            provider_id,
+            routectl_core::ReplyDefect::in_json::<Value>(bytes, &e),
+        )
+    })
 }
 
 /// The error shape a credential row is recorded in: which status, which

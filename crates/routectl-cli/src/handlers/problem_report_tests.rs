@@ -112,7 +112,7 @@ fn endings() -> Vec<(&'static str, Error, &'static str, Listed)> {
         ("LocalRefusal", local, "local_refusal", NEVER),
         (
             "Streaming",
-            Error::Streaming(m()),
+            Error::streaming(m()),
             "streaming",
             WHEN_UNREADABLE,
         ),

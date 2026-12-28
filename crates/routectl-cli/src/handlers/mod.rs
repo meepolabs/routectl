@@ -71,6 +71,9 @@ mod paused_reply_e2e_tests;
 #[path = "refusal_reply_e2e_tests.rs"]
 mod refusal_reply_e2e_tests;
 #[cfg(test)]
+#[path = "rejected_reply_log_e2e_tests.rs"]
+mod rejected_reply_log_e2e_tests;
+#[cfg(test)]
 #[path = "reply_block_order_e2e_tests.rs"]
 mod reply_block_order_e2e_tests;
 #[cfg(test)]

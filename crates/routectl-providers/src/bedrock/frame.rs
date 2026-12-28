@@ -22,7 +22,7 @@ use aws_smithy_types::event_stream::Message;
 use bytes::{Bytes, BytesMut};
 use futures::stream::{BoxStream, Stream, StreamExt};
 
-use routectl_core::{ChatChunk, Error, ReplyReadFailure, Result, sanitize_for_log};
+use routectl_core::{ChatChunk, Error, ReplyDefect, ReplyReadFailure, Result, sanitize_for_log};
 
 /// Cap on a single eventstream frame's advertised total length. AWS
 /// eventstream's wire `total_length` is a raw `u32` (~4 GB cap by spec)
@@ -301,15 +301,13 @@ impl FrameBuffer {
         if let Some(advertised) = self.advertised_len()
             && advertised > MAX_FRAME_BYTES
         {
-            return DecodeStep::Fatal(Error::Streaming(label.cap_exceeded(advertised)));
+            return DecodeStep::Fatal(Error::streaming(label.cap_exceeded(advertised)));
         }
         let mut cursor = std::io::Cursor::new(self.buffer.as_ref());
         match self.decoder.decode_frame(&mut cursor) {
             Ok(DecodedFrame::Complete(message)) => {
                 let Ok(consumed) = usize::try_from(cursor.position()) else {
-                    return DecodeStep::Fatal(Error::Streaming(
-                        label.consumed_overflow().to_string(),
-                    ));
+                    return DecodeStep::Fatal(Error::Streaming(label.consumed_overflow().into()));
                 };
                 let _ = self.buffer.split_to(consumed);
                 // smithy.decode_frame internally calls `self.reset()` on a
@@ -362,7 +360,10 @@ impl FrameBuffer {
                     self.smithy_has_prelude_buffered,
                     &e,
                 );
-                DecodeStep::Unreadable(Error::Streaming(label.decode_failed(&e)))
+                DecodeStep::Unreadable(Error::stream_rejected(
+                    label.decode_failed(&e),
+                    ReplyDefect::whole("undecodable frame"),
+                ))
             }
         }
     }
@@ -379,9 +380,9 @@ impl FrameBuffer {
     /// "successful" probe for an unhealthy upstream.
     fn eof_error(&self, label: FrameLabel) -> Option<Error> {
         if !self.buffer.is_empty() {
-            Some(Error::Streaming(label.eof_buffered(self.buffer.len())))
+            Some(Error::stream_cut(label.eof_buffered(self.buffer.len())))
         } else if self.smithy_has_prelude_buffered {
-            Some(Error::Streaming(label.eof_prelude().to_string()))
+            Some(Error::stream_cut(label.eof_prelude()))
         } else {
             None
         }
@@ -462,7 +463,7 @@ fn end_of_input_items<H: FrameHandler>(
 ) -> Vec<Result<ChatChunk>> {
     if let Some(e) = read_error {
         handler.on_read_failure(ReplyReadFailure::Interrupted);
-        return vec![Err(Error::Streaming(label.upstream_read(e)))];
+        return vec![Err(Error::stream_cut(label.upstream_read(e)))];
     }
     if let Some(truncated) = frames.eof_error(label) {
         handler.on_read_failure(ReplyReadFailure::Interrupted);

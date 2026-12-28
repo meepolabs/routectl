@@ -19,7 +19,7 @@ use serde_json::Value;
 use routectl_core::identity::antigravity::antigravity_user_agent;
 use routectl_core::{
     AuthRecovery, ChatChunk, ChatRequest, ChatResponse, CloudProjectCache, Error, Provider,
-    ReplyReadFailure, RequestObservation, Result, StaticToken, TokenSource,
+    ReplyDefect, ReplyReadFailure, RequestObservation, Result, StaticToken, TokenSource,
     debug_upstream_error_body, sanitize_for_log, trace_outgoing_body, trace_upstream_success_body,
     upstream_message_or_excerpt,
 };
@@ -361,8 +361,8 @@ impl Provider for GeminiProvider {
     }
 
     fn normalize_response(&self, raw: Value) -> Result<ChatResponse> {
-        let typed: types::GenerateContentResponse = serde_json::from_value(raw)
-            .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
+        let typed: types::GenerateContentResponse = routectl_core::read_reply(&raw)
+            .map_err(|defect| Error::normalize_response(&self.cfg.id, defect))?;
         response::translate(&self.cfg.id, typed)
     }
 
@@ -410,7 +410,7 @@ impl GeminiProvider {
                 .await
                 .map_err(|e| {
                     crate::reply_read::note(slot, ReplyReadFailure::Interrupted);
-                    Error::upstream(&self.cfg.id, 0, e.to_string())
+                    Error::upstream_cut(&self.cfg.id, e.to_string())
                 })?;
         if hit_cap {
             crate::http_client::warn_body_cap(
@@ -427,7 +427,8 @@ impl GeminiProvider {
         }
         serde_json::from_slice(&body_bytes).map_err(|e| {
             crate::reply_read::note(slot, ReplyReadFailure::Unreadable);
-            Error::upstream(&self.cfg.id, 0, e.to_string())
+            let defect = ReplyDefect::in_json::<Value>(&body_bytes, &e);
+            Error::upstream_rejected(&self.cfg.id, e.to_string(), defect)
         })
     }
 
@@ -652,7 +653,7 @@ impl GeminiProvider {
                 match result {
                     Err(e) => {
                         crate::reply_read::note_event_error(observation.as_ref(), &e);
-                        yield Err(Error::Streaming(e.to_string()));
+                        yield Err(crate::reply_read::event_stream_error(e.to_string(), &e));
                         return;
                     }
                     Ok(event) => {

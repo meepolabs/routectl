@@ -250,6 +250,14 @@ license.
   register of local-refusal reasons, with `as_str` / `from_token` tokens,
   `ALL` (a fixed-size array of every variant), and the per-reason
   `failure_class`; each variant's doc names the sites that raise it, by symbol
+- `src/reply_defect.rs` -- why a reply could not be read, holding no value of
+  it: `ReplyDefect` (member path plus missing or found / expected type, or the
+  place JSON text broke), found by a second read through a deserializer whose
+  error type is the defect; `read_reply`; `ReplyFault`, the text of
+  `Error::Streaming` / `NormalizeResponse` with its known cause, whose Debug
+  shows the defect in place of the text; `StreamFailureKind`, the `kind` of the
+  stream-error log line. Read through `Error::reply_defect` and
+  `Error::stream_failure_kind`
 - `src/source_walk_tests.rs` -- (test-only) the shared production source
   walk: `production_files` (every file a non-test build of a shipped crate
   compiles, from its roots and kept `mod` declarations) and `is_test_only`
@@ -591,7 +599,9 @@ license.
   bounded from one place even where the request-fault body runs to
   `MAX_ERROR_BODY_BYTES`; the upstream-authored text of `Upstream`,
   `Streaming`, `Auth` and `NormalizeResponse` renders through the upstream
-  scrub in Display and Debug (the fields stay raw)
+  scrub in Display and Debug (the fields stay raw), and Debug shows a carried
+  `ReplyDefect` in place of the text; `upstream_cut` / `upstream_rejected` /
+  `stream_cut` / `stream_rejected` build an error that knows its cause
 - `src/failure_class.rs` -- coarse, stable failure-classification leaf:
   `#[non_exhaustive] FailureClass`
   (RateLimited/Auth/BadRequest/ContentPolicy/ContextWindow/ServerError/Timeout/NetworkError/Overloaded/`FeatureUnsupported{capability}`/Unknown)
@@ -7947,6 +7957,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/stream_error_event_e2e_tests.rs` -- a bare `error` event of a
   Responses upstream against `response.failed` with the same error: client
   bytes, routing and ledger row
+- `src/handlers/rejected_reply_log_e2e_tests.rs` -- what the log and a client
+  get of a reply routectl cannot accept, per provider format, streamed and
+  whole: the member and the mismatch, and no value of the reply
 - `src/handlers/reply_block_order_e2e_tests.rs` -- the order of the content
   blocks a Messages client gets, whole and streamed, and the next upstream's
   body when that reply comes back as history

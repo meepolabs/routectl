@@ -87,11 +87,18 @@ impl<E: ?Sized> StreamCompletion<E> {
 /// the lane's terminal event. Status 0 classifies it with the other
 /// transport failures.
 pub fn missing_terminal(lane: &str, provider_id: &str) -> Error {
-    Error::upstream(
-        provider_id,
-        0,
-        format!("{lane}: stream ended without a terminal event"),
-    )
+    Error::upstream_cut(provider_id, missing_terminal_text(lane))
+}
+
+/// [`missing_terminal`] for a stream whose last frame could not be read for
+/// `defect`, so the terminal event may have been in it.
+#[cfg(feature = "bedrock")]
+pub fn unread_terminal(lane: &str, provider_id: &str, defect: routectl_core::ReplyDefect) -> Error {
+    Error::upstream_rejected(provider_id, missing_terminal_text(lane), defect)
+}
+
+fn missing_terminal_text(lane: &str) -> String {
+    format!("{lane}: stream ended without a terminal event")
 }
 
 #[cfg(all(

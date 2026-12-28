@@ -8,6 +8,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use futures::stream::BoxStream;
 use routectl_core::{
     ChatChunk, ChatRequest, Error, Provider, ReplyReadFailure, RequestObservation, Result,
+    StreamFailureKind,
 };
 use serde_json::{Value, json};
 
@@ -278,6 +279,14 @@ fn other_rows() -> Vec<Row> {
     ]
 }
 
+/// How a stream that ends in the error of `items` failed.
+fn kind_of_end(items: &[Result<ChatChunk>]) -> StreamFailureKind {
+    let Some(Err(error)) = items.last() else {
+        panic!("the stream ends in an error: {items:?}");
+    };
+    error.stream_failure_kind()
+}
+
 async fn noted_after(row: Row) -> (Option<ReplyReadFailure>, Vec<Result<ChatChunk>>) {
     let slot = RequestObservation::new();
     let mut req = request(&slot);
@@ -299,9 +308,10 @@ async fn an_event_that_does_not_parse_is_noted_on_every_lane() {
         let (noted, items) = noted_after(row).await;
 
         assert_eq!(noted, expected, "{name}");
-        assert!(
-            items.last().is_some_and(Result::is_err),
-            "{name}: the stream ends in an error"
+        assert_eq!(
+            kind_of_end(&items),
+            StreamFailureKind::RejectedChunk,
+            "{name}"
         );
     }
 }
@@ -314,10 +324,16 @@ async fn a_cut_a_stop_and_a_provider_error_are_not_unreadable() {
         let (noted, items) = noted_after(row).await;
 
         assert_eq!(noted, expected, "{name}");
-        assert!(
-            items.last().is_some_and(Result::is_err),
-            "{name}: the stream ends in an error"
-        );
+        let kind = if name.contains("cut") {
+            StreamFailureKind::ConnectionCut
+        } else if name.contains("error") {
+            StreamFailureKind::ProviderError
+        } else if name.contains("without an index") {
+            StreamFailureKind::RejectedChunk
+        } else {
+            StreamFailureKind::Other
+        };
+        assert_eq!(kind_of_end(&items), kind, "{name}");
     }
 }
 

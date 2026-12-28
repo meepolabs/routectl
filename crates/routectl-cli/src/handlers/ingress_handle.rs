@@ -968,6 +968,11 @@ async fn warm_render_task<A: IngressAdapter>(
             capture.finalize(outcome_for_dispatch_err(&dispatched.meta));
             let safe_msg = sanitize_stream_error_for_client(&e);
             let class = crate::ingress::StreamErrorClass::from_error(&e);
+            // The router logs a failure the walk moves on from. This one ends
+            // the walk and is otherwise logged only by `map_error`.
+            if matches!(e, Error::NormalizeResponse(..)) {
+                log_stream_failure(&e, &safe_msg, &class);
+            }
             let last = adapter.render_error_eos(state.as_mut(), &safe_msg, &class);
             end_stream_then_report(tx, last, capture.take_report()).await;
         }
@@ -1133,7 +1138,7 @@ async fn drive_stream<A: IngressAdapter>(
                         // bare client disconnect. If the client already
                         // disconnected, the row is already finalized.
                         tracing::error!(error = ?e, "ingress chunk render failed");
-                        let render_err = routectl_core::Error::Streaming(e.to_string());
+                        let render_err = routectl_core::Error::streaming(e.to_string());
                         let safe_msg = sanitize_stream_error_for_client(&render_err);
                         let class = crate::ingress::StreamErrorClass::from_error(&render_err);
                         client_check.finish(StreamExit::RenderFailure);
@@ -1157,17 +1162,7 @@ async fn drive_stream<A: IngressAdapter>(
                 // event reaches the client.
                 let safe_msg = sanitize_stream_error_for_client(&e);
                 let class = crate::ingress::StreamErrorClass::from_error(&e);
-                // Log the sanitized client-facing detail and the error
-                // class -- NOT `?e`, whose `Error::Upstream` Debug embeds
-                // the raw upstream body (now the full `{error:...}`
-                // envelope for structured errors). The full raw body
-                // remains available at DEBUG via `debug_upstream_error_body`
-                // on the egress side.
-                tracing::warn!(
-                    detail = %safe_msg,
-                    class = ?class,
-                    "upstream stream error -- emitting terminal error event"
-                );
+                log_stream_failure(&e, &safe_msg, &class);
                 client_check.finish(StreamExit::UpstreamError);
                 capture.observe_error(&e);
                 capture.mark_stream_stage(StreamStage::MidStream);
@@ -1211,6 +1206,20 @@ async fn drive_stream<A: IngressAdapter>(
     capture.finalize(Outcome::Ok);
     evidence.settle(&capture);
     end_stream_then_report(tx, Vec::new(), capture.take_report()).await;
+}
+
+/// WARN that a stream whose head is sent ends in `e`: how it failed, what was
+/// wrong with a chunk routectl refused, and the client's message and class.
+/// Never `e` itself, whose rendering can hold the raw upstream body; that is
+/// at DEBUG on the egress side.
+fn log_stream_failure(e: &Error, safe_msg: &str, class: &crate::ingress::StreamErrorClass) {
+    tracing::warn!(
+        kind = e.stream_failure_kind().as_str(),
+        reason = e.reply_defect().map(tracing::field::display),
+        detail = %safe_msg,
+        class = ?class,
+        "upstream stream error -- emitting terminal error event"
+    );
 }
 
 /// Longest the report of a listed stream waits for the client to take the end
@@ -1473,6 +1482,7 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
                 error = e
                     .unreachable_detail()
                     .map(|text| tracing::field::display(routectl_core::scrub_upstream_text(text))),
+                reason = e.reply_defect().map(tracing::field::display),
                 "upstream error sanitized in HTTP response"
             );
             sanitize_upstream_for_client(*status, e.parsed_body(), e.client_detail())
@@ -1490,8 +1500,13 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
             );
             "request could not be prepared for the upstream".to_string()
         }
-        Error::NormalizeResponse(provider, detail) => {
-            let safe_detail = routectl_core::sanitize_detail_for_log(detail);
+        Error::NormalizeResponse(provider, fault) => {
+            // A defect holds no value of the reply, so prompt redaction
+            // leaves it readable.
+            let safe_detail = fault.defect().map_or_else(
+                || routectl_core::sanitize_detail_for_log(fault),
+                ToString::to_string,
+            );
             tracing::error!(
                 provider = %routectl_core::sanitize_for_log(provider),
                 detail = %safe_detail,

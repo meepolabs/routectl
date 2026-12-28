@@ -10,8 +10,8 @@ use std::fmt;
 use thiserror::Error;
 
 use crate::{
-    EligibilityReason, ParsedErrorBody, RefusalReason, ScopeRow, UpstreamBody, UpstreamReason,
-    scrub_upstream_text, scrub_upstream_value,
+    EligibilityReason, ParsedErrorBody, RefusalReason, ReplyDefect, ReplyFault, ScopeRow,
+    StreamFailureKind, UpstreamBody, UpstreamReason, scrub_upstream_text, scrub_upstream_value,
 };
 
 /// Convenience alias defaulting the error type to [`enum@Error`].
@@ -94,13 +94,14 @@ pub enum Error {
     NormalizeRequest(String, String, RefusalReason),
 
     /// Upstream response could not be normalized back to canonical shape
-    /// for the named provider.
+    /// for the named provider. Its Debug shows the carried
+    /// [`Error::reply_defect`] in place of the text.
     #[error(
         "provider `{}`: response normalization failed: {}",
         .0,
         scrub_upstream_text(.1)
     )]
-    NormalizeResponse(String, String),
+    NormalizeResponse(String, ReplyFault),
 
     /// The named provider is not configured.
     #[error("provider `{0}` not configured")]
@@ -185,9 +186,11 @@ pub enum Error {
         reason: RefusalReason,
     },
 
-    /// A streaming (SSE) transport or framing failure.
+    /// A streaming (SSE) transport or framing failure. The text can reach the
+    /// client and may quote the reply; Debug shows the carried
+    /// [`Error::reply_defect`] in its place.
     #[error("streaming: {}", scrub_upstream_text(.0))]
-    Streaming(String),
+    Streaming(ReplyFault),
 
     /// The provider does not implement an optional `Provider` trait
     /// method (e.g. `count_tokens`). Producers: the default trait
@@ -247,7 +250,8 @@ pub enum Error {
 /// `detail`, which renders through [`crate::sanitize_detail_for_log`], the
 /// upstream-authored text of [`Error::Streaming`], [`Error::Auth`] and
 /// [`Error::NormalizeResponse`], which renders through
-/// [`crate::scrub_upstream_text`] (as their Display does), and
+/// [`crate::scrub_upstream_text`] (as their Display does) or, where the error
+/// carries a [`ReplyDefect`], as that defect instead, and
 /// [`Error::Upstream`]'s `body`:
 /// that renders as a `body_excerpt` (capped at [`crate::MAX_LOG_BODY_EXCERPT`]
 /// chars) plus a `body_len` total-byte marker, so a request-fault envelope
@@ -295,7 +299,7 @@ impl fmt::Debug for Error {
             Self::NormalizeResponse(a, b) => f
                 .debug_tuple("NormalizeResponse")
                 .field(a)
-                .field(&scrub_upstream_text(b))
+                .field(b)
                 .finish(),
             Self::UnknownProvider(s) => f.debug_tuple("UnknownProvider").field(s).finish(),
             Self::UnknownAlias(s) => f.debug_tuple("UnknownAlias").field(s).finish(),
@@ -330,10 +334,7 @@ impl fmt::Debug for Error {
                 .field("detail", &crate::sanitize_detail_for_log(detail))
                 .field("reason", &reason.as_str())
                 .finish(),
-            Self::Streaming(s) => f
-                .debug_tuple("Streaming")
-                .field(&scrub_upstream_text(s))
-                .finish(),
+            Self::Streaming(s) => f.debug_tuple("Streaming").field(s).finish(),
             Self::NotImplemented(a, b) => {
                 f.debug_tuple("NotImplemented").field(a).field(b).finish()
             }
@@ -365,13 +366,18 @@ impl fmt::Debug for Error {
 /// Its `Debug` prints the request id only, never the parse or client detail.
 pub struct UpstreamExtras(Option<Box<UpstreamExtrasInner>>);
 
-/// Why an [`Error::Upstream`] was built with no answer from the upstream.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Why an [`Error::Upstream`] was built with no usable answer from the
+/// upstream.
+#[derive(Clone, PartialEq, Eq)]
 enum NoAnswer {
     /// The router's own per-attempt deadline expired.
     AttemptDeadline,
     /// The request could not be sent.
     Unreachable,
+    /// The stream closed before its end.
+    Cut,
+    /// The reply was read and refused.
+    Rejected(Box<ReplyDefect>),
 }
 
 struct UpstreamExtrasInner {
@@ -434,8 +440,8 @@ impl UpstreamExtras {
         }
     }
 
-    fn no_answer(&self) -> Option<NoAnswer> {
-        self.0.as_ref()?.no_answer
+    fn no_answer(&self) -> Option<&NoAnswer> {
+        self.0.as_ref()?.no_answer.as_ref()
     }
 
     /// The upstream correlation id; see [`Error::upstream_request_id`].
@@ -629,6 +635,25 @@ impl Error {
         Self::unanswered(provider, body, NoAnswer::Unreachable)
     }
 
+    /// Construct the status-0 `Upstream` error for a stream that closed before
+    /// its end. Renders, classifies and maps to a client exactly as
+    /// [`Error::upstream`] with status 0 does.
+    pub fn upstream_cut(provider: impl Into<String>, body: impl Into<String>) -> Self {
+        Self::unanswered(provider, body, NoAnswer::Cut)
+    }
+
+    /// Construct the status-0 `Upstream` error for a reply routectl read and
+    /// refused for `defect`. Renders, classifies and maps to a client exactly
+    /// as [`Error::upstream`] with status 0 does, so `body` must quote no
+    /// value of the reply.
+    pub fn upstream_rejected(
+        provider: impl Into<String>,
+        body: impl Into<String>,
+        defect: ReplyDefect,
+    ) -> Self {
+        Self::unanswered(provider, body, NoAnswer::Rejected(Box::new(defect)))
+    }
+
     fn unanswered(
         provider: impl Into<String>,
         body: impl Into<String>,
@@ -654,7 +679,7 @@ impl Error {
     pub fn unreachable_detail(&self) -> Option<&str> {
         match self {
             Self::Upstream { body, extras, .. }
-                if extras.no_answer() == Some(NoAnswer::Unreachable) =>
+                if extras.no_answer() == Some(&NoAnswer::Unreachable) =>
             {
                 Some(body)
             }
@@ -667,7 +692,7 @@ impl Error {
     /// its status or text.
     pub(crate) fn is_attempt_deadline(&self) -> bool {
         match self {
-            Self::Upstream { extras, .. } => extras.no_answer() == Some(NoAnswer::AttemptDeadline),
+            Self::Upstream { extras, .. } => extras.no_answer() == Some(&NoAnswer::AttemptDeadline),
             _ => false,
         }
     }
@@ -831,9 +856,57 @@ impl Error {
         }
     }
 
-    /// Construct a `NormalizeResponse` error for the named provider.
-    pub fn normalize_response(provider: impl Into<String>, msg: impl Into<String>) -> Self {
-        Self::NormalizeResponse(provider.into(), msg.into())
+    /// Construct a `NormalizeResponse` error for the named provider. Give a
+    /// [`ReplyDefect`] for a reply that was read and refused.
+    pub fn normalize_response(provider: impl Into<String>, fault: impl Into<ReplyFault>) -> Self {
+        Self::NormalizeResponse(provider.into(), fault.into())
+    }
+
+    /// Construct a `Streaming` error of no more precise cause. `text` reaches
+    /// the logs, so it must quote no value of the reply.
+    pub fn streaming(text: impl Into<ReplyFault>) -> Self {
+        Self::Streaming(text.into())
+    }
+
+    /// Construct a `Streaming` error for a stream whose bytes stopped before
+    /// its end.
+    pub fn stream_cut(text: impl Into<String>) -> Self {
+        Self::Streaming(ReplyFault::cut(text))
+    }
+
+    /// Construct a `Streaming` error for a chunk routectl refused for
+    /// `defect`. A client may read `text`; the logs show `defect` alone.
+    pub fn stream_rejected(text: impl Into<String>, defect: ReplyDefect) -> Self {
+        Self::Streaming(ReplyFault::rejected(text, defect))
+    }
+
+    /// What was wrong with the reply this error refused. `None` on an error
+    /// of any other cause, and on a refusal nothing more is known of.
+    pub fn reply_defect(&self) -> Option<&ReplyDefect> {
+        match self {
+            Self::Streaming(fault) | Self::NormalizeResponse(_, fault) => fault.defect(),
+            Self::Upstream { extras, .. } => match extras.no_answer() {
+                Some(NoAnswer::Rejected(defect)) => Some(defect),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// How a stream that ended in this error failed.
+    pub fn stream_failure_kind(&self) -> StreamFailureKind {
+        if self.reply_defect().is_some() {
+            return StreamFailureKind::RejectedChunk;
+        }
+        match self {
+            Self::Streaming(fault) if fault.is_cut() => StreamFailureKind::ConnectionCut,
+            Self::Upstream { extras, .. } => match extras.no_answer() {
+                None => StreamFailureKind::ProviderError,
+                Some(NoAnswer::Cut) => StreamFailureKind::ConnectionCut,
+                Some(_) => StreamFailureKind::Other,
+            },
+            _ => StreamFailureKind::Other,
+        }
     }
 }
 

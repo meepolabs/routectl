@@ -3239,6 +3239,38 @@ async fn warm_render_first_byte_is_message_start_with_estimate_no_duplicate() {
     );
 }
 
+/// A reply refused after the early frame ends the walk, so the stream's own
+/// line is the only one that says why.
+#[tokio::test]
+async fn warm_render_logs_why_a_first_chunk_was_refused() {
+    use crate::ingress::anthropic::AnthropicIngress;
+
+    let (router, meta) = recording_router_and_meta().await;
+    let defect = routectl_core::ReplyDefect::at("choices", "missing");
+    let fut = ready_dispatch(meta, Err(Error::normalize_response("p", defect)));
+    let rig = CaptureRig::new().await;
+    let capture = rig.capture("anthropic", &sample_request("m", true), "req-warm-refused");
+    let (tx, _rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
+
+    let ((), logs) = routectl_testkit::with_capture(Box::pin(warm_render_task(
+        fut,
+        AnthropicIngress,
+        capture,
+        tx,
+        router,
+        std::sync::Arc::new(crate::server::confirmation_advance::ConfirmationTracker::new()),
+        StreamTurn::unmetered(None, StreamRequestContext::default()),
+    )))
+    .await;
+
+    let reasons: Vec<_> = logs
+        .iter()
+        .filter(|e| e.message == "upstream stream error -- emitting terminal error event")
+        .map(|e| e.field("reason"))
+        .collect();
+    assert_eq!(reasons, [Some("choices: missing")]);
+}
+
 /// A router whose single target `m` (alias `a`, provider `p`) has a zero RPM
 /// cap, and the meta and error of one dispatch through it: refused at the gate
 /// before any upstream contact.

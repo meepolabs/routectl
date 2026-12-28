@@ -33,8 +33,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use routectl_core::{
-    ChatChunk, Error, ReasoningDetail, ReasoningDetailKind, ReplyReadFailure, RequestObservation,
-    Result, Role, UpstreamMeta, UsageInputSource,
+    ChatChunk, Error, ReasoningDetail, ReasoningDetailKind, ReplyDefect, ReplyReadFailure,
+    RequestObservation, Result, Role, UpstreamMeta, UsageInputSource,
     schema::{ChunkChoice, ChunkDelta, UsageDelta},
 };
 
@@ -783,9 +783,12 @@ fn parse_payload<T: serde::de::DeserializeOwned>(
     label: &str,
 ) -> Result<T> {
     serde_json::from_slice(bytes).map_err(|e| {
-        Error::Streaming(format!(
-            "bedrock converse-stream {label} payload parse failed (provider={provider_id}): {e}"
-        ))
+        Error::stream_rejected(
+            format!(
+                "bedrock converse-stream {label} payload parse failed (provider={provider_id}): {e}"
+            ),
+            ReplyDefect::in_json::<T>(bytes, &e),
+        )
     })
 }
 

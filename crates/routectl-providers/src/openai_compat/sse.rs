@@ -15,7 +15,8 @@ use serde_json::{Map, Value};
 use routectl_core::schema::{ChunkChoice, ChunkDelta, UsageDelta};
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
-    ChatChunk, Error, OpenAiChatEnvelope, Result, UpstreamMeta, UsageInputSource, sanitize_for_log,
+    ChatChunk, Error, OpenAiChatEnvelope, ReplyDefect, Result, UpstreamMeta, UsageInputSource,
+    sanitize_for_log,
 };
 
 use super::dialect::ReasoningDialect;
@@ -80,6 +81,30 @@ enum IdSlot {
     Minted(String),
 }
 
+/// The error of a tool call whose `id` another call of the stream has.
+fn colliding_id(provider_id: &str, id: &str) -> Error {
+    Error::stream_rejected(
+        format!(
+            "provider `{provider_id}`: streamed tool_call id `{id}` collides \
+             with an id already reserved for a different call; cannot pair safely"
+        ),
+        ReplyDefect::at(
+            "choices[].delta.tool_calls[].id",
+            "already the id of a different call",
+        ),
+    )
+}
+
+/// Parse one SSE data value.
+fn chunk_json(provider_id: &str, data: &str) -> Result<Value> {
+    serde_json::from_str(data).map_err(|e| {
+        Error::stream_rejected(
+            format!("provider `{provider_id}`: SSE JSON: {e}"),
+            ReplyDefect::in_json::<Value>(data.as_bytes(), &e),
+        )
+    })
+}
+
 impl StreamedToolCallIds {
     /// Fill in a stable id on every id-less streamed `tool_call` in
     /// `chunk`, mutating the chunk in place before it is yielded.
@@ -128,10 +153,16 @@ impl StreamedToolCallIds {
                 // cannot silently collapse to 0 and mispair two distinct
                 // id-less calls onto the same synthesized id.
                 let Some(tc_index) = index else {
-                    return Err(Error::Streaming(format!(
-                        "provider `{provider_id}`: id-less streamed tool_call has a \
-                         missing or non-u32 `index`; cannot synthesize a stable id"
-                    )));
+                    return Err(Error::stream_rejected(
+                        format!(
+                            "provider `{provider_id}`: id-less streamed tool_call has a \
+                             missing or non-u32 `index`; cannot synthesize a stable id"
+                        ),
+                        ReplyDefect::at(
+                            "choices[].delta.tool_calls[].index",
+                            "missing or not an index, on a call without an id",
+                        ),
+                    ));
                 };
                 self.apply_missing_id(provider_id, choice_index, tc_index, tc);
             }
@@ -161,10 +192,7 @@ impl StreamedToolCallIds {
             // stream if a different slot already owns it (mispairing risk).
             None => {
                 if self.reserved_by_other(&id, key) {
-                    return Err(Error::Streaming(format!(
-                        "provider `{provider_id}`: streamed tool_call id `{id}` collides \
-                         with an id already reserved for a different call; cannot pair safely"
-                    )));
+                    return Err(colliding_id(provider_id, &id));
                 }
                 self.reserved.insert(id.clone(), Some(key));
                 self.slots.insert(key, IdSlot::Upstream(id));
@@ -183,10 +211,7 @@ impl StreamedToolCallIds {
     /// unchanged.
     fn reserve_wire_id(&mut self, provider_id: &str, id: String) -> Result<()> {
         match self.reserved.get(&id) {
-            Some(Some(_)) => Err(Error::Streaming(format!(
-                "provider `{provider_id}`: streamed tool_call id `{id}` collides \
-                 with an id already reserved for a different call; cannot pair safely"
-            ))),
+            Some(Some(_)) => Err(colliding_id(provider_id, &id)),
             Some(None) => Ok(()),
             None => {
                 self.reserved.insert(id, None);
@@ -311,8 +336,7 @@ pub(crate) fn parse_event_capturing(
         return Ok(None);
     }
 
-    let mut val: Value = serde_json::from_str(trimmed)
-        .map_err(|e| Error::Streaming(format!("provider `{id}`: SSE JSON: {e}")))?;
+    let mut val: Value = chunk_json(id, trimmed)?;
 
     // Detect mid-stream error envelope before any normalization. Some
     // upstreams (Azure content filter, OpenRouter overload, NIM auth-wall)
@@ -344,8 +368,8 @@ pub(crate) fn parse_event_capturing(
     apply_chunk_dialect(id, &mut val, dialect, reasoning_index)?;
 
     let fingerprint = system_fingerprint_of(&val);
-    let chunk: ChatChunk = serde_json::from_value(val)
-        .map_err(|e| Error::normalize_response(id, format!("chunk deserialize: {e}")))?;
+    let chunk: ChatChunk =
+        routectl_core::read_reply(&val).map_err(|defect| Error::normalize_response(id, defect))?;
     let chunk = mark_refused(chunk, refused);
 
     Ok(Some(carry_system_fingerprint(
@@ -835,8 +859,7 @@ impl ThinkTagAccumulator {
             return Ok(None);
         }
 
-        let mut val: Value = serde_json::from_str(trimmed)
-            .map_err(|e| Error::Streaming(format!("provider `{provider_id}`: SSE JSON: {e}")))?;
+        let mut val: Value = chunk_json(provider_id, trimmed)?;
 
         // Mid-stream error envelope: short-circuit before the choices
         // guard so a `{"error":{...}}` frame with no choices returns an

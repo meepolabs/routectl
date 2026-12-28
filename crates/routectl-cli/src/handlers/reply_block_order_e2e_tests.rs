@@ -249,6 +249,21 @@ impl Session {
         body: &Value,
         client: A,
     ) -> Vec<u8> {
+        let (status, client) = self.answer(body, client).await;
+        assert!(
+            (200..300).contains(&status),
+            "{target}: {status} {}",
+            String::from_utf8_lossy(&client)
+        );
+        client
+    }
+
+    /// The status and bytes `client` gets for `body`, an error included.
+    pub(super) async fn answer<A: IngressAdapter + 'static>(
+        &self,
+        body: &Value,
+        client: A,
+    ) -> (u16, Vec<u8>) {
         let resp = ingress_handle(
             Arc::clone(&self.state),
             json_headers(),
@@ -257,16 +272,11 @@ impl Session {
             client,
         )
         .await;
-        let status = resp.status();
+        let status = resp.status().as_u16();
         let client = to_bytes(resp.into_body(), usize::MAX)
             .await
             .expect("client body");
-        assert!(
-            status.is_success(),
-            "{target}: {status} {}",
-            String::from_utf8_lossy(&client)
-        );
-        client.to_vec()
+        (status, client.to_vec())
     }
 
     /// The one body `target`'s upstream received.

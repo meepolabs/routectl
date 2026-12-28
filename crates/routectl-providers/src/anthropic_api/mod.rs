@@ -765,7 +765,7 @@ impl Provider for AnthropicApiProvider {
                             "anthropic-api stream: SSE event error; aborting before post-stream cache drain"
                         );
                         crate::reply_read::note_event_error(observation.as_ref(), &e);
-                        yield Err(Error::Streaming(e.to_string()));
+                        yield Err(crate::reply_read::event_stream_error(e.to_string(), &e));
                         return;
                     }
                     Ok(event) => {
@@ -1050,9 +1050,8 @@ impl Provider for AnthropicApiProvider {
         let raw_body: Value =
             crate::upstream_error::map_success_body(&self.cfg.id, &body_bytes, hit_cap)?;
         trace_upstream_success_body(PROVIDER_KIND, &self.cfg.id, &raw_body);
-        let token_count: TokenCount = serde_json::from_value(raw_body).map_err(|e| {
-            Error::normalize_response(&self.cfg.id, format!("count_tokens response parse: {e}"))
-        })?;
+        let token_count: TokenCount = routectl_core::read_reply(&raw_body)
+            .map_err(|defect| Error::normalize_response(&self.cfg.id, defect))?;
         Ok(token_count)
     }
 

@@ -43,8 +43,8 @@ use serde_json::Value;
 
 use routectl_core::{
     AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider,
-    ReplayScheme, ReplyReadFailure, Result, debug_upstream_error_body, sanitize_for_log,
-    trace_outgoing_body, trace_upstream_success_body,
+    ReplayScheme, ReplyDefect, ReplyReadFailure, Result, debug_upstream_error_body,
+    sanitize_for_log, trace_outgoing_body, trace_upstream_success_body,
 };
 
 use crate::hosted_search::ChatSources;
@@ -342,7 +342,10 @@ impl Provider for OpenAiResponsesProvider {
                 if !held_error.is_held() {
                     crate::reply_read::note_event_error(observation, &e);
                 }
-                held_error.take_or(&self.cfg.id, Error::Streaming(e.to_string()))
+                held_error.take_or(
+                    &self.cfg.id,
+                    crate::reply_read::event_stream_error(e.to_string(), &e),
+                )
             })?;
             crate::wire_declare::push_frame(response_tap.as_ref(), &event.event, &event.data);
             if event.data.is_empty() {
@@ -354,7 +357,11 @@ impl Provider for OpenAiResponsesProvider {
                 }
                 held_error.take_or(
                     &self.cfg.id,
-                    Error::upstream(&self.cfg.id, 0, e.to_string()),
+                    Error::upstream_rejected(
+                        &self.cfg.id,
+                        e.to_string(),
+                        ReplyDefect::in_json::<Value>(event.data.as_bytes(), &e),
+                    ),
                 )
             })?;
             let kind = parsed.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -400,13 +407,13 @@ impl Provider for OpenAiResponsesProvider {
         // malformed payload, reported as such rather than as a cut stream.
         let mut raw_body = completed_body.ok_or_else(|| {
             crate::reply_read::note(observation, ReplyReadFailure::Unreadable);
-            Error::upstream(
+            Error::upstream_rejected(
                 &self.cfg.id,
-                0,
                 format!(
                     "openai-responses: terminal {:?} event arrived without a `response` field",
                     terminal_kind.as_deref().unwrap_or("?")
                 ),
+                ReplyDefect::member("response", "object", None),
             )
         })?;
 
@@ -444,11 +451,14 @@ impl Provider for OpenAiResponsesProvider {
             // synthetic message when the body doesn't deserialize
             // (matches the stream() path's behavior).
             let typed: Result<crate::openai_responses::response_types::ResponsesResponse> =
-                serde_json::from_value(raw_body.clone()).map_err(|e| {
-                    Error::upstream(
+                routectl_core::read_reply(&raw_body).map_err(|defect| {
+                    let defect = defect.within("response");
+                    Error::upstream_rejected(
                         &self.cfg.id,
-                        0,
-                        format!("openai-responses: terminal {terminal_kind:?} parse failed: {e}"),
+                        format!(
+                            "openai-responses: terminal {terminal_kind:?} parse failed: {defect}"
+                        ),
+                        defect,
                     )
                 });
             let err = match typed {
@@ -598,7 +608,8 @@ impl Provider for OpenAiResponsesProvider {
                         if !held_error.is_held() {
                             crate::reply_read::note_event_error(observation.as_ref(), &e);
                         }
-                        yield Err(held_error.take_or(&provider_id, Error::Streaming(e.to_string())));
+                        let broken = crate::reply_read::event_stream_error(e.to_string(), &e);
+                        yield Err(held_error.take_or(&provider_id, broken));
                         return;
                     }
                     Ok(event) => {
@@ -750,8 +761,8 @@ const fn codex_meta(quota: routectl_core::CodexQuota) -> routectl_core::Upstream
 
 impl OpenAiResponsesProvider {
     fn typed_response(&self, raw: Value) -> Result<response_types::ResponsesResponse> {
-        serde_json::from_value(raw)
-            .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))
+        routectl_core::read_reply(&raw)
+            .map_err(|defect| Error::normalize_response(&self.cfg.id, defect))
     }
 }
 

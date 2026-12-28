@@ -168,7 +168,7 @@ fn an_error_follows_what_is_held() {
         .pop()
         .expect("an item")
         .expect_err("the error is last");
-    assert!(matches!(error, Error::Streaming(message) if message == "cut"));
+    assert!(matches!(error, Error::Streaming(message) if &*message == "cut"));
     let held: Vec<ChatChunk> = items
         .into_iter()
         .map(|item| item.expect("one error"))

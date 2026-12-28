@@ -357,7 +357,7 @@ async fn stream_relabel_passes_mid_stream_error_through_unchanged() {
     assert_eq!(first.model, "fast");
     let second = s.next().await.expect("second item");
     match second {
-        Err(Error::Streaming(msg)) => assert_eq!(msg, "mid-stream-boom"),
+        Err(Error::Streaming(msg)) => assert_eq!(&*msg, "mid-stream-boom"),
         other => panic!("expected unchanged Streaming error, got {other:?}"),
     }
 }

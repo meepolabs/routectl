@@ -495,7 +495,8 @@ value of a credential-named key (`'authorization_token': '...'`) render
 as `[redacted]`. This covers every rendering of a core error (`%err` and
 `?err` fields, including the router's `chain exhausted`, retry and
 fallback lines: the `Upstream` body and the free text of `Streaming`,
-`Auth` and `NormalizeResponse`), the DEBUG `upstream error body` line,
+`Auth` and `NormalizeResponse`; a `?err` field shows the
+[reason a reply was refused](#why-a-reply-was-refused) in place of such text), the DEBUG `upstream error body` line,
 and the opt-in TRACE `upstream success body` and `upstream response
 headers` lines. The complete text is scrubbed first (every string leaf
 and key of a parsed JSON body), and only then control-filtered and
@@ -886,6 +887,46 @@ separate dedup sets, so a stream of distinct rejection paths cannot
 silence a loss WARN. Loss findings and unrepaired rejections inside the
 status window, with timestamps, are listed under `wire_check` in
 `/status/health` (`loss_findings`, `unrepaired_rejections`).
+
+### Why a reply was refused
+
+When routectl cannot accept what a provider sent, the log says which member was
+wrong and how, and never a value of the reply. Two lines carry it, in the same
+words for every provider format:
+
+- A stream: the WARN `upstream stream error -- emitting terminal error event`,
+  in `reason`. Its `kind` says how the stream failed:
+
+  | `kind` | Meaning |
+  |---|---|
+  | `rejected_chunk` | the provider sent something routectl cannot accept; `reason` says what |
+  | `connection_cut` | the provider's bytes stopped before the reply's end |
+  | `provider_error` | the provider reported an error inside the stream |
+  | `other` | anything else, such as a limit of routectl's own |
+
+- A whole reply: the ERROR `response normalization failed; suppressed in HTTP
+  response`, in `detail`. A reply that was cut has the transport's error there.
+
+```
+WARN routectl_cli::handlers::ingress_handle
+  kind="rejected_chunk" reason=choices[0].index: expected u32, found string
+  detail=upstream stream error
+  "upstream stream error -- emitting terminal error event"
+
+ERROR routectl_cli::handlers::ingress_handle
+  provider=claude detail=content[1].signature: expected string, found null
+  "response normalization failed; suppressed in HTTP response"
+```
+
+The text is the member's path, then `missing`, or the type expected and the type
+found. A chunk that is not JSON has the line and column where it broke. A path
+ends in `*` when the fault is inside that member and could not be placed. A
+member name is cleaned and cut at 64 characters, since the provider may have
+chosen it. The text holds no value, so `ROUTECTL_LOG_REDACT_PROMPTS` leaves it
+readable. A stream refused at its first chunk has no started reply to end: the
+reason is then in the `error` of the router's `fallback to next` or `chain
+exhausted` WARN, or in the ERROR above. The Messages reader skips an event of a
+known type with a wrong member instead of ending the stream, with a DEBUG line.
 
 ### Missing stream terminals
 
@@ -3243,7 +3284,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | Level | Target | Message prefix | Why actionable / operator action |
 |---|---|---|---|
 | WARN | `routectl_cli::handlers::ingress_handle` | `upstream error sanitized in HTTP response`; fields `provider`, `status`, `upstream_type`, and `error` only when the provider could not be reached | The upstream refused the request, and its verdict was relayed to the client and recorded on the usage row; or, with `status=0`, it gave no usable answer. `error` then says [which address could not be reached and why](#the-address-of-a-provider-that-cannot-be-reached); for a token count, or a request with fallback off, this is the only line at the default level that does. If one provider or status repeats, check that provider's credential, quota, or reachability. |
-| WARN | `routectl_cli::handlers::ingress_handle` | `upstream stream error -- emitting terminal error event` | An upstream stream failed after the response head (overload and the like); the client got a terminal error event. If one provider repeats, check its status and capacity. |
+| WARN | `routectl_cli::handlers::ingress_handle` | `upstream stream error -- emitting terminal error event` | An upstream stream failed after the response head (overload and the like); the client got a terminal error event. `kind` says how it failed and `reason` what was wrong with a chunk routectl refused ([Why a reply was refused](#why-a-reply-was-refused)): for `rejected_chunk`, file a bug with `reason`; otherwise, if one provider repeats, check its status and capacity. |
 | ERROR | `routectl_cli::handlers::ingress_handle` | `{auth,config,internal,I/O,JSON} error suppressed in HTTP response` | A routectl-side failure was hidden from the client behind a generic error. Auth: re-login or fix the provider credential. Config: fix config.toml per the error. I/O: check the disk or filesystem. Internal or JSON: file a bug with the `request_id`. |
 | WARN | `routectl_cli::handlers::ingress_handle` | `credential error suppressed in HTTP response` (every request while the condition lasts); fields `error`, `reason` (`credential-expired` / `credential-invalid`), `parked_until_ms` | routectl already knows the credential is unusable and the request failed on that: an OAuth login can no longer refresh, or every account the request could use is parked after a credential rejection. The client gets a fixed message with the `reason` token. Log in again or fix the credential; the `seat credential rejected; parking the seat` WARN names the account. |
 | ERROR / WARN | `routectl_cli::handlers::ingress_handle` | `request normalization failed; suppressed`, `response normalization failed; suppressed`, `unknown provider suppressed in HTTP response` (ERROR); `capability not implemented; suppressed`, `local refusal before egress sanitized` (WARN) | Normalization failures are translation bugs or an upstream shape routectl does not know: file a bug with `detail`. `response normalization failed` is also logged for a cut or invalid reply from the provider, so it is not always a bug to report: if one provider repeats, check its status first. Unknown provider: routing names an unconfigured provider, fix the config. Capability or local refusal: the request has no legal shape on that egress, route the alias or client to a capable provider; `rc_request_refused_local_total{lane,reason}` and the `wire_check.local_refusals` rows in `/status/health` name the refusing lane and reason. |
