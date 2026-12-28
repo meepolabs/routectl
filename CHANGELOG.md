@@ -100,6 +100,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **Codex seat requests now present Codex CLI 0.180.0 (was 0.177.1).** By default, requests from an `oauth://codex`
+  seat send `codex_cli_rs/0.180.0` in the User-Agent and `0.180.0` in the `version` header, and Codex login and refresh
+  send the same User-Agent. A configured `codex_version` still changes all of them; `user_agent` and `header_extras`
+  still override their headers on that provider's requests. See `codex_version` in `docs/CONFIGURATION.md`.
 - **A `payload_extras` value the provider refuses is handled like a client's setting.** A refused field is left out,
   the request is sent again once, and the refusal is remembered for that provider entry and model, also across a
   restart, until `decay_hours` have passed. This holds on every format but `bedrock-converse` and `gemini`, and for

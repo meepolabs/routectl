@@ -1566,8 +1566,8 @@ section is the contributor-facing maintenance contract.
 
 **Pinned default** (source of truth for the baked-in `codex_version`):
 
-- Tag: `rust-v0.177.1` (the codex release the capture image in `scripts/container/Dockerfile` pins)
-- Commit: `68bee04c62461278e97c4b88a9b04770aaa8539b`
+- Tag: `rust-v0.180.0` (the codex release the capture image in `scripts/container/Dockerfile` pins)
+- Commit: `cc8ab2ea5654c15673ca3095fee461c88429a0c3`
 - Source: `[workspace.package].version` in `codex-rs/Cargo.toml` at
   that commit (`codex-rs/cli/Cargo.toml` inherits it via
   `version.workspace = true`; tip-of-tree carries a dev placeholder,

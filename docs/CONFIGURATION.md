@@ -7976,7 +7976,7 @@ format        = "openai-responses"
 base_url      = "https://chatgpt.com/backend-api/codex"
 credential    = "oauth://codex"
 auth          = "bearer"
-# codex_version = "0.177.1"   # default: the version pinned into this build
+# codex_version = "0.180.0"   # default: the version pinned into this build
 ```
 
 - **Default is the pinned version.** Omit the knob and routectl uses its
