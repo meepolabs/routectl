@@ -1091,7 +1091,8 @@ format but `bedrock-converse` and `gemini`:
   value under it included, and sends the request again once. When that
   succeeds it remembers the refusal for this provider entry and upstream
   model, and later requests go out without the field. Of a nested setting such
-  as `zz_map.a` only that member goes; its neighbours stay.
+  as `zz_map.a` only that member goes; its neighbours stay. A few names are left
+  out on each request instead of remembered, see below.
 - **A value of a field the provider knows is refused.** routectl sends the
   request again with what the client set there, or without the field. Nothing
   is remembered, so every request costs one extra call until you change the
@@ -1134,16 +1135,18 @@ provider entry and upstream; a replaced effort level reads "Refused" and
 
 A refusal on a token count also counts, for client and config settings alike,
 and `routectl capability purge` lifts it. A server on this machine is repaired
-the same way and nothing is remembered. A setting whose own name contains a dot,
-or that sits under a key made of digits, is taken back on each request and not
-remembered. When the refused name fits a setting and another field of the
-request, the provider's error is returned. So it is, for a client's field as
-well, when the refused name is longer than 64 bytes or holds anything but ASCII
-letters, digits, `_`, `-`, dots and list positions such as `[0]`. On
-`bedrock-converse` a refused unknown field is returned as the provider's error,
-and on `gemini` every refused setting is. `openai-responses` always sends `parallel_tool_calls`, `true` when
-nothing else is set, so a provider that refuses the field itself still refuses
-the request.
+the same way and nothing is remembered. A refused field is taken back on each
+request and not remembered when its own name contains a dot, when it sits under a
+key made of digits, when it is named `context_management`, `advisor`,
+`tool_changes` or `reasoning_replay`, at any depth, and when it is
+`output_config.effort` refused as a field, not for its level. When the refused
+name fits a setting and another field of the request, the provider's error is
+returned. So it is, for a client's field as well, when the refused name is longer
+than 64 bytes or holds anything but ASCII letters, digits, `_`, `-`, dots and
+list positions such as `[0]`. On `bedrock-converse` a refused unknown field is
+returned as the provider's error, and on `gemini` every refused setting is.
+`openai-responses` always sends `parallel_tool_calls`, `true` when nothing else
+is set, so a provider that refuses the field itself still refuses the request.
 
 The log names each such setting once, never its value: see
 [Refused `payload_extras` setting](LOGGING.md#refused-payload_extras-setting-warn).

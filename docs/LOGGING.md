@@ -963,9 +963,11 @@ accepted config reload. It never carries the value, at any level.
 `action` is `removed`, `replaced` (an effort level), or
 `undone_not_remembered`: the client's own value or none was sent instead, and
 the next request pays one more call. That is the answer when the provider
-refused only the value, and when it refused a field whose name cannot be
-remembered: an entry of a list, a member named through its object's `type`, a
-key that contains a dot, or a key under one made of digits.
+refused only the value, and when it refused a field that is not remembered: an
+entry of a list, a member named through its object's `type`, a key that contains
+a dot, a key under one made of digits, a key named `context_management`,
+`advisor`, `tool_changes` or `reasoning_replay`, or `output_config.effort` as a
+field.
 `learned` says whether a learned refusal is behind this change: `true` when this
 request taught it or an earlier one had; `false` when this request taught
 nothing, because the setting was only undone, its retry failed, another request
