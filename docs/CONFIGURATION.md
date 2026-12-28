@@ -1105,11 +1105,11 @@ format but `bedrock-converse` and `gemini`:
   `type`** (`zz_map.enabled.a` for `zz_map = { type = "enabled", a = 1 }`). The
   whole list, or that member, is taken back in the same way on each request,
   and nothing is remembered.
-- **How long it is remembered.** An unknown field is tried again after
-  [`decay_hours`](#learned-capability-tempo-capability), not at a restart. The
-  settings routectl knows by name are also tested again after a restart. For
-  `parallel_tool_calls` on `openai-chat` only a request for one tool call at a
-  time tests it, so `true` stays left out. See
+- **How long it is remembered.** An unknown field and a replaced effort level
+  are tried again after [`decay_hours`](#learned-capability-tempo-capability),
+  not at a restart. Only `parallel_tool_calls = false` on `openai-chat` is also
+  tested again after a restart. On that format only a request for one tool call
+  at a time tests it, so `true` stays left out. See
   [which refusals change the order](#which-learned-refusals-change-the-order-of-a-chain).
 - **To have it sent again sooner**, run
   `routectl capability purge '<provider>#<upstream>' 'field:zz_map.a'` with the
@@ -1137,9 +1137,11 @@ and `routectl capability purge` lifts it. A server on this machine is repaired
 the same way and nothing is remembered. A setting whose own name contains a dot,
 or that sits under a key made of digits, is taken back on each request and not
 remembered. When the refused name fits a setting and another field of the
-request, the provider's error is returned. On `bedrock-converse` a refused
-unknown field is returned as the provider's error, and on `gemini` every refused
-setting is. `openai-responses` always sends `parallel_tool_calls`, `true` when
+request, the provider's error is returned. So it is, for a client's field as
+well, when the refused name is longer than 64 bytes or holds anything but ASCII
+letters, digits, `_`, `-`, dots and list positions such as `[0]`. On
+`bedrock-converse` a refused unknown field is returned as the provider's error,
+and on `gemini` every refused setting is. `openai-responses` always sends `parallel_tool_calls`, `true` when
 nothing else is set, so a provider that refuses the field itself still refuses
 the request.
 

@@ -1553,8 +1553,8 @@ pub struct FieldPreflight {
     /// from the EXACT snapshot the gates were decided against, never re-read.
     pub authorization: Option<FieldPreflightAuthorizationRecord>,
     /// The sanitized index-free path of the client's carried member or the
-    /// `payload_extras` setting a learned drop considered, when `field_path` is the carried-member token; `None`
-    /// for a closed-table decision.
+    /// `payload_extras` setting a learned drop considered, when `field_path` is
+    /// the carried-member token; `None` for a closed-table decision.
     pub member_path: Option<String>,
     /// The config setting the change was made to, if it was one.
     pub(crate) config: Option<config_value::ConfigSetting>,
@@ -1639,8 +1639,8 @@ pub struct FieldRepair {
     /// `None` for every other repair.
     pub direction: Option<&'static str>,
     /// The sanitized index-free path of the client's member or the
-    /// `payload_extras` setting the generic arm removed, when `field_path` is the carried-member token; `None` for a
-    /// closed-table repair.
+    /// `payload_extras` setting the generic arm removed, when `field_path` is
+    /// the carried-member token; `None` for a closed-table repair.
     pub member_path: Option<String>,
     /// The config setting the change was made to, if it was one.
     pub(crate) config: Option<config_value::ConfigSetting>,

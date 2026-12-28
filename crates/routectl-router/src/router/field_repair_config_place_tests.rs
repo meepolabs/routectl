@@ -984,8 +984,81 @@ async fn a_member_named_through_its_objects_type_is_undone_at_its_place() {
     }
 }
 
+/// A name that fits by keys is that place alone, also where a key on the way is the
+/// `type` of its object: a refused field is removed and remembered, a refused value
+/// taken back on each request.
+#[tokio::test]
+async fn a_key_named_like_its_objects_type_is_read_as_the_key() {
+    // (config, setting and refused name, its value)
+    let of_any_format = [
+        (
+            "zz_map = { type = \"a\", a = { b = 1 } }",
+            "zz_map.a",
+            json!({"b": 1}),
+        ),
+        (
+            "zz_map = { type = \"enabled\", a = 1, enabled = { a = 2 } }",
+            "zz_map.enabled.a",
+            json!(2),
+        ),
+    ];
+    let of_chat = [
+        (
+            "prediction = { type = \"content\", content = \"zz\" }",
+            "prediction.content",
+            json!("zz"),
+        ),
+        (
+            "web_search_options = { user_location = { type = \"approximate\", approximate = { country = \"US\" } } }",
+            "web_search_options.user_location.approximate",
+            json!({"country": "US"}),
+        ),
+    ];
+    for format in [CHAT, MESSAGES, INVOKE, RESPONSES] {
+        let is_chat = format.name == CHAT.name;
+        let of_format = if is_chat { &of_chat[..] } else { &[] };
+        let rows = of_format.iter().chain(&of_any_format).cloned();
+        for (config, setting, value) in rows {
+            for value_alone in [true, false] {
+                let name = format!("{} {config} {value_alone}", format.name);
+                let seat = Refusing::new(format, move |body| {
+                    at(body, setting).map(|_| {
+                        if value_alone {
+                            value_refused(format.egress, setting)
+                        } else {
+                            field_refused(format.egress, setting)
+                        }
+                    })
+                });
+                let router = router_of(format, config, &seat);
+
+                let first = turn(&router, request(format.client, &json!({})), false).await;
+                let second = turn(&router, request(format.client, &json!({})), true).await;
+
+                assert!(first.served && second.served, "{name}");
+                let sent = seat.sent_at(setting);
+                if value_alone {
+                    let value = Some(value.clone());
+                    assert_eq!(sent, [value.clone(), None, value, None], "{name}");
+                    assert!(first.learned().is_empty(), "{name}");
+                    assert_eq!(
+                        first.lines(),
+                        line(setting, "undone_not_remembered", false),
+                        "{name}"
+                    );
+                } else {
+                    assert_eq!(sent, [Some(value.clone()), None, None], "{name}");
+                    assert_eq!(first.learned(), [key(setting)], "{name}");
+                    assert_eq!(first.lines(), line(setting, "removed", true), "{name}");
+                }
+                assert!(second.learned().is_empty(), "{name}");
+            }
+        }
+    }
+}
+
 /// Where the `type` names nothing of the config's: a client's own object, an object
-/// holding the name as a key as well, and the body itself, which is no variant.
+/// where the name is a client's by its keys, and the body itself, which is no variant.
 /// By its own name the member is still a field, removed and remembered.
 #[tokio::test]
 async fn a_type_that_names_no_setting_changes_nothing() {
@@ -997,8 +1070,8 @@ async fn a_type_that_names_no_setting_changes_nothing() {
                 "zz_map.enabled.a",
             ),
             (
-                "zz_map = { type = \"enabled\", a = 1, enabled = { a = 2 } }",
-                json!({}),
+                "zz_map = { type = \"enabled\", a = 1 }",
+                json!({"zz_map": {"enabled": {"a": 2}}}),
                 "zz_map.enabled.a",
             ),
             ("type = \"zz\", zz_a = 1", json!({}), "zz.zz_a"),
@@ -1125,8 +1198,9 @@ fn an_entry_of_a_list_never_reads_as_the_list() {
 }
 
 /// Objects whose `type` is also one of their keys let one name be read in very many
-/// ways. Each node is walked once per number of segments left, up to the longest
-/// name a refusal may give.
+/// ways where it does not fit by keys. Reading by keys walks each node once and a
+/// config list once more; reading through a `type` walks each node once per number of
+/// segments left. Both hold up to the longest name a refusal may give.
 #[test]
 fn a_name_with_many_readings_is_resolved_in_bounded_steps() {
     use crate::router::config_value::{ConfigRefusal, WALKED, refused_setting};
@@ -1134,10 +1208,11 @@ fn a_name_with_many_readings_is_resolved_in_bounded_steps() {
     const LONGEST: usize = 64;
     // Short names first: work that doubles per level fails there already.
     for bytes in [16, 24, 32, LONGEST] {
-        for (case, tail) in [
-            ("a dotted config key", ".b"),
-            ("no config place", ".b"),
-            ("a config list below", ".b.0"),
+        for (case, tail, fits_by_keys) in [
+            ("a dotted config key", ".b", true),
+            ("a config list by its keys", ".b.0", true),
+            ("no config place", ".b", false),
+            ("config lists through types", ".b.0", false),
         ] {
             let steps = (bytes - "zz_map".len() - tail.len()) / 2;
             let literal = format!("zz_map{}{tail}", ".a".repeat(steps));
@@ -1145,7 +1220,8 @@ fn a_name_with_many_readings_is_resolved_in_bounded_steps() {
             let is_list = tail == ".b.0";
             let bottom = if is_list { json!([1]) } else { json!(1) };
             let mut nested = json!({"type": "a", "b": bottom.clone()});
-            for _ in 0..steps {
+            let depth = if fits_by_keys { steps } else { steps / 2 };
+            for _ in 0..depth {
                 nested = json!({"type": "a", "a": nested, "b": bottom});
             }
             let mut sent = json!({"zz_map": nested});
@@ -1166,13 +1242,15 @@ fn a_name_with_many_readings_is_resolved_in_bounded_steps() {
             let name = format!("{case}, {bytes} bytes");
             let is_expected = match case {
                 "a dotted config key" => matches!(refused, Some(ConfigRefusal::Ambiguous)),
+                "a config list by its keys" => matches!(refused, Some(ConfigRefusal::Indirect(_))),
                 "no config place" => refused.is_none(),
                 _ => matches!(refused, Some(ConfigRefusal::Ambiguous)),
             };
             // Per level its object, its `b` and that list's entry; the root and the key.
-            let nodes = 3 * (steps + 1) + 2;
+            let nodes = 3 * (depth + 1) + 2;
+            let walks = if fits_by_keys { 1 } else { named.len() + 2 };
             assert!(
-                WALKED.get() <= nodes * (named.len() + 1),
+                WALKED.get() <= nodes * walks,
                 "{name}: {} steps",
                 WALKED.get()
             );

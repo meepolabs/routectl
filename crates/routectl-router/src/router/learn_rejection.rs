@@ -79,8 +79,9 @@ impl AttemptLearning<'_> {
     /// `rejection.site` is what the attempt's settlement read off the wire;
     /// `None` arbitrates exactly as a rejection with no wire record. A site
     /// naming a path one or more declared routectl edits put on the wire, other
-    /// than a config setting, is answered by undoing that edit, or not at all, and no proposer reads
-    /// it: such a rejection says nothing about what the upstream accepts.
+    /// than a config setting, is answered by undoing that edit, or not at all,
+    /// and no proposer reads it: such a rejection says nothing about what the
+    /// upstream accepts.
     /// The exceptions are edits, not undone, whose value a learned repair
     /// may replace (see [`Self::answer_declared`]): one required field
     /// routectl wrote with its own value, a value written at
@@ -99,7 +100,8 @@ impl AttemptLearning<'_> {
     /// A refused value of the operator's `payload_extras`
     /// ([`RejectionSite::config`]) is read by the field learners first, on every
     /// lane, and by no other. The undo answers what they leave: a refused value
-    /// of a known field, or a key no learned entry can be named after. A name
+    /// of a known field, a key no learned entry can be named after, or a setting
+    /// named by an entry of its list or through the `type` of an object. A name
     /// that fits a setting and another place of the body says nothing about
     /// either, so nothing answers it.
     ///

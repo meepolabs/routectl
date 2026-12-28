@@ -3808,8 +3808,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `payload_extras` put this there", for every client format and every egress
   format but `bedrock-converse` (unknown fields) and `gemini`:
   `refused_setting` (the one place a rejection names in the finished body, by
-  its keys, by an entry of its list or through an object's `type`, or that it
-  names several), `sets` / `dotted_paths` (what a request still holds),
+  its keys or by an entry of its list, else through an object's `type`, or that
+  it names several), `sets` / `dotted_paths` (what a request still holds),
   `is_setting_of` (whether a stored name is configured for every model of a
   provider entry and upstream), `asks_one_call` / `is_one_call_the_clients`;
   and `ConfigSetting` with `warn_config_settings`, the capped line naming a

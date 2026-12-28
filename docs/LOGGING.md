@@ -961,12 +961,16 @@ accepted config reload. It never carries the value, at any level.
 
 `setting` is the name as the config writes it, `zz_map.a` for a nested one.
 `action` is `removed`, `replaced` (an effort level), or
-`undone_not_remembered`: the provider refused only the value, so the client's
-own value or none was sent instead, and the next request pays one more call.
+`undone_not_remembered`: the client's own value or none was sent instead, and
+the next request pays one more call. That is the answer when the provider
+refused only the value, and when it refused a field whose name cannot be
+remembered: an entry of a list, a member named through its object's `type`, a
+key that contains a dot, or a key under one made of digits.
 `learned` says whether a learned refusal is behind this change: `true` when this
 request taught it or an earlier one had; `false` when this request taught
-nothing, because its retry failed, another request was teaching the same thing,
-the setting is forced, or the server is on this machine.
+nothing, because the setting was only undone, its retry failed, another request
+was teaching the same thing, the setting is forced, or the server is on this
+machine.
 
 For a value the config alone set, `envelope_field_repaired` and the per-request
 `envelope_field_preflight` line are DEBUG instead of WARN. When the client set

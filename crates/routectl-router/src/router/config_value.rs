@@ -38,10 +38,11 @@ pub(super) enum ConfigRefusal {
 
 /// Which setting of the config a refusal names at `named`, read once against
 /// `sent`, the body that went out for `req`: a key may itself contain a dot or
-/// look like an index, so one name can fit several places. A place is the
-/// config's when `sent` held its value there and `req` still does: an egress may
-/// write the same value itself once it is gone. `None` when no place is the
-/// config's.
+/// look like an index, so one name can fit several places. A `type` is read as a
+/// step of the name only where the name fits no place by keys and list positions,
+/// whoever set that place. A place is the config's when `sent` held its value there
+/// and `req` still does: an egress may write the same value itself once it is gone.
+/// `None` when no place is the config's.
 pub(super) fn refused_setting(
     req: &ChatRequest,
     sent: &Value,
@@ -51,6 +52,11 @@ pub(super) fn refused_setting(
     let is_configs = |path: &[String]| sets(req, path) && is_held(operator, sent, path);
     let mut search = Search::default();
     search.walk(sent, named, &Place::default(), &is_configs);
+    if search.found.is_empty() {
+        search.reads_types = true;
+        search.seen.clear();
+        search.walk(sent, named, &Place::default(), &is_configs);
+    }
     #[cfg(test)]
     WALKED.set(search.walked);
     let place = search.found.iter().find(|place| is_configs(&place.keys))?;
@@ -313,6 +319,8 @@ struct Place {
 #[derive(Default)]
 struct Search {
     found: Vec<Place>,
+    /// Whether a segment may be the `type` of the object it is in.
+    reads_types: bool,
     /// The nodes walked, each with how many segments were left. Nothing that
     /// follows depends on how the name was read up to there, and a place is a node
     /// with none left, so each place is found once.
@@ -324,9 +332,10 @@ struct Search {
 impl Search {
     /// Find every place the dotted `segments` name from `node`, which sits at `at`.
     /// A segment may be a key, a part of a key that contains dots, a position in a
-    /// list, or the `type` of the object it is in ([`is_tag_of`]), which leads
-    /// nowhere further. A list of the config replaces the client's whole, so the
-    /// name of an entry it holds, and of anything below, is the list.
+    /// list, or, with `reads_types`, the `type` of the object it is in
+    /// ([`is_tag_of`]), which leads nowhere further. A list of the config replaces
+    /// the client's whole, so the name of an entry it holds, and of anything below,
+    /// is the list.
     fn walk(
         &mut self,
         node: &Value,
@@ -353,7 +362,7 @@ impl Search {
             let (name, rest) = (segments[..taken].join("."), &segments[taken..]);
             let child = match node {
                 Value::Object(map) => {
-                    if !at.keys.is_empty() && is_tag_of(map, &name) {
+                    if self.reads_types && !at.keys.is_empty() && is_tag_of(map, &name) {
                         self.walk(node, rest, &indirect(), is_configs);
                     }
                     map.get(&name)
