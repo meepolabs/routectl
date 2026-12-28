@@ -7,6 +7,8 @@
 //! still holds what the config set. The client's body is never compared: on a
 //! lane that translates, its paths are not the egress's.
 
+use std::collections::HashSet;
+
 use routectl_core::warn_dedup::{CappedWarnSet, WarnDecision};
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{ChatRequest, is_canonical_request_key, sanitize_for_log};
@@ -47,15 +49,23 @@ pub(super) fn refused_setting(
 ) -> Option<ConfigRefusal> {
     let operator = operator_extras(req)?;
     let is_configs = |path: &[String]| sets(req, path) && is_held(operator, sent, path);
-    let mut places = Vec::new();
-    find_places(sent, named, &Place::default(), &is_configs, &mut places);
-    let place = places.iter().find(|place| is_configs(&place.keys))?;
+    let mut search = Search::default();
+    search.walk(sent, named, &Place::default(), &is_configs);
+    #[cfg(test)]
+    WALKED.set(search.walked);
+    let place = search.found.iter().find(|place| is_configs(&place.keys))?;
     let keys = RawPath::new(place.keys.iter().map(String::as_str));
-    Some(match places.len() {
+    Some(match search.found.len() {
         1 if place.is_indirect => ConfigRefusal::Indirect(keys),
         1 => ConfigRefusal::Setting(keys),
         _ => ConfigRefusal::Ambiguous,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times the last [`refused_setting`] on this thread walked a node.
+    pub(super) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether the config sets `path` and `req` still holds its value there.
@@ -299,48 +309,66 @@ struct Place {
     is_indirect: bool,
 }
 
-/// Add to `found` every place the dotted `segments` name from `node`, which sits
-/// at `at`. A segment may be a key, a part of a key that contains dots, a position
-/// in a list, or the `type` of the object it is in ([`is_tag_of`]), which leads
-/// nowhere further. A list of the config replaces the client's whole, so the name
-/// of an entry it holds, and of anything below, is the list.
-fn find_places(
-    node: &Value,
-    segments: &[String],
-    at: &Place,
-    is_configs: &impl Fn(&[String]) -> bool,
-    found: &mut Vec<Place>,
-) {
-    if segments.is_empty() {
-        found.push(at.clone());
-        return;
-    }
-    for taken in 1..=segments.len() {
-        let (name, rest) = (segments[..taken].join("."), &segments[taken..]);
-        let child = match node {
-            Value::Object(map) => {
-                if !at.keys.is_empty() && is_tag_of(map, &name) {
-                    let through = Place {
-                        is_indirect: true,
-                        ..at.clone()
-                    };
-                    find_places(node, rest, &through, is_configs, found);
-                }
-                map.get(&name)
-            }
-            Value::Array(list) => name.parse::<usize>().ok().and_then(|at| list.get(at)),
-            _ => None,
-        };
-        let Some(child) = child else { continue };
-        if node.is_array() && is_configs(&at.keys) {
-            found.push(Place {
-                is_indirect: true,
-                ..at.clone()
-            });
-            continue;
+/// The places found so far for one name.
+#[derive(Default)]
+struct Search {
+    found: Vec<Place>,
+    /// The nodes walked, each with how many segments were left. Nothing that
+    /// follows depends on how the name was read up to there, and a place is a node
+    /// with none left, so each place is found once.
+    seen: HashSet<(*const Value, usize)>,
+    #[cfg(test)]
+    walked: usize,
+}
+
+impl Search {
+    /// Find every place the dotted `segments` name from `node`, which sits at `at`.
+    /// A segment may be a key, a part of a key that contains dots, a position in a
+    /// list, or the `type` of the object it is in ([`is_tag_of`]), which leads
+    /// nowhere further. A list of the config replaces the client's whole, so the
+    /// name of an entry it holds, and of anything below, is the list.
+    fn walk(
+        &mut self,
+        node: &Value,
+        segments: &[String],
+        at: &Place,
+        is_configs: &impl Fn(&[String]) -> bool,
+    ) {
+        if !self.seen.insert((std::ptr::from_ref(node), segments.len())) {
+            return;
         }
-        let mut next = at.clone();
-        next.keys.push(name);
-        find_places(child, rest, &next, is_configs, found);
+        #[cfg(test)]
+        {
+            self.walked += 1;
+        }
+        if segments.is_empty() {
+            self.found.push(at.clone());
+            return;
+        }
+        let indirect = || Place {
+            is_indirect: true,
+            ..at.clone()
+        };
+        for taken in 1..=segments.len() {
+            let (name, rest) = (segments[..taken].join("."), &segments[taken..]);
+            let child = match node {
+                Value::Object(map) => {
+                    if !at.keys.is_empty() && is_tag_of(map, &name) {
+                        self.walk(node, rest, &indirect(), is_configs);
+                    }
+                    map.get(&name)
+                }
+                Value::Array(list) => name.parse::<usize>().ok().and_then(|at| list.get(at)),
+                _ => None,
+            };
+            let Some(child) = child else { continue };
+            if node.is_array() && is_configs(&at.keys) {
+                self.walk(node, &[], &indirect(), is_configs);
+                continue;
+            }
+            let mut next = at.clone();
+            next.keys.push(name);
+            self.walk(child, rest, &next, is_configs);
+        }
     }
 }

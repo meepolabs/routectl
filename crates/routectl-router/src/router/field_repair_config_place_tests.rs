@@ -911,6 +911,18 @@ async fn a_member_named_through_its_objects_type_is_undone_at_its_place() {
             json!(1),
         ),
         (
+            "zz_map = { type = \"a\", a = { type = \"a\", b = 1 } }",
+            "zz_map.a.a.b",
+            "zz_map.a.b",
+            json!(1),
+        ),
+        (
+            "zz_map = { type = \"0\", \"0\" = [1, 2] }",
+            "zz_map.0.0.1",
+            "zz_map.0",
+            json!([1, 2]),
+        ),
+        (
             "zz_map = { type = \"enabled\", l = [1] }",
             "zz_map.enabled.l.0",
             "zz_map.l",
@@ -1110,4 +1122,88 @@ fn an_entry_of_a_list_never_reads_as_the_list() {
             "{named:?}"
         );
     }
+}
+
+/// Objects whose `type` is also one of their keys let one name be read in very many
+/// ways. Each node is walked once per number of segments left, up to the longest
+/// name a refusal may give.
+#[test]
+fn a_name_with_many_readings_is_resolved_in_bounded_steps() {
+    use crate::router::config_value::{ConfigRefusal, WALKED, refused_setting};
+
+    const LONGEST: usize = 64;
+    // Short names first: work that doubles per level fails there already.
+    for bytes in [16, 24, 32, LONGEST] {
+        for (case, tail) in [
+            ("a dotted config key", ".b"),
+            ("no config place", ".b"),
+            ("a config list below", ".b.0"),
+        ] {
+            let steps = (bytes - "zz_map".len() - tail.len()) / 2;
+            let literal = format!("zz_map{}{tail}", ".a".repeat(steps));
+            assert!(routectl_core::is_safe_token(&literal), "{case}: premise");
+            let is_list = tail == ".b.0";
+            let bottom = if is_list { json!([1]) } else { json!(1) };
+            let mut nested = json!({"type": "a", "b": bottom.clone()});
+            for _ in 0..steps {
+                nested = json!({"type": "a", "a": nested, "b": bottom});
+            }
+            let mut sent = json!({"zz_map": nested});
+            let config = match case {
+                "a dotted config key" => {
+                    sent[&literal] = json!(1);
+                    json!({literal.as_str(): 1})
+                }
+                "no config place" => json!({"zz_top": 1}),
+                _ => sent.clone(),
+            };
+            let mut req = request(From::OpenaiIngress, &sent);
+            req.routectl_internal.operator_payload_extras = Some(Arc::new(config));
+            let named: Vec<String> = literal.split('.').map(str::to_owned).collect();
+
+            let refused = refused_setting(&req, &sent, &named);
+
+            let name = format!("{case}, {bytes} bytes");
+            let is_expected = match case {
+                "a dotted config key" => matches!(refused, Some(ConfigRefusal::Ambiguous)),
+                "no config place" => refused.is_none(),
+                _ => matches!(refused, Some(ConfigRefusal::Ambiguous)),
+            };
+            // Per level its object, its `b` and that list's entry; the root and the key.
+            let nodes = 3 * (steps + 1) + 2;
+            assert!(
+                WALKED.get() <= nodes * (named.len() + 1),
+                "{name}: {} steps",
+                WALKED.get()
+            );
+            assert!(is_expected, "{name}: {refused:?}");
+        }
+    }
+}
+
+/// Splitting a name at each of its dots walks no more than the body holds.
+#[test]
+fn a_name_split_at_every_dot_is_resolved_in_bounded_steps() {
+    use crate::router::config_value::{ConfigRefusal, WALKED, refused_setting};
+
+    fn node(left: usize, nodes: &mut usize) -> Value {
+        *nodes += 1;
+        if left == 0 {
+            return json!(1);
+        }
+        let keys = (1..=left).map(|taken| {
+            let key = vec!["a"; taken].join(".");
+            (key, node(left - taken, nodes))
+        });
+        Value::Object(keys.collect())
+    }
+    let mut nodes = 0;
+    let sent = node(9, &mut nodes);
+    let mut req = request(From::OpenaiIngress, &sent);
+    req.routectl_internal.operator_payload_extras = Some(Arc::new(sent.clone()));
+
+    let refused = refused_setting(&req, &sent, &vec!["a".to_owned(); 9]);
+
+    assert!(matches!(refused, Some(ConfigRefusal::Ambiguous)));
+    assert_eq!(WALKED.get(), nodes);
 }
