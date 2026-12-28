@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 fn thinking_block(thinking: &str, signature: &str) -> ContentBlock {
     ContentBlock::Thinking {
         thinking: thinking.to_string(),
-        signature: signature.to_string(),
+        signature: Some(signature.to_string()),
         cache_control: None,
         extras: serde_json::Map::new(),
     }
@@ -49,6 +49,25 @@ fn text_block(text: &str) -> ContentBlock {
 // ------------------------------------------------------------------
 // extract_tool_thinking tests (RED -- function absent until below)
 // ------------------------------------------------------------------
+
+/// A block with neither text nor signature is no thinking to keep; one with
+/// text alone is kept as the stream path keeps it, with an empty signature.
+#[test]
+fn extract_leaves_out_a_block_without_text_or_signature() {
+    let unsigned = |text: &str| {
+        let block = serde_json::json!({"type": "thinking", "thinking": text});
+        serde_json::from_value::<ContentBlock>(block).expect("unsigned block parses")
+    };
+    let blocks = vec![unsigned(""), unsigned("hello"), tool_use_block("id1")];
+
+    let result = extract_tool_thinking(&blocks);
+
+    let payloads: Vec<_> = result[0].1.iter().map(|d| d.payload.clone()).collect();
+    assert_eq!(
+        payloads,
+        [serde_json::json!({"text": "hello", "signature": ""})]
+    );
+}
 
 /// [Thinking, ToolUse] -> 1 entry carrying the preceding thinking.
 #[test]

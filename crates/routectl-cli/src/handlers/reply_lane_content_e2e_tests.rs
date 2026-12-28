@@ -26,7 +26,7 @@ const CLIENTS: [Ingress; 3] = [Ingress::Anthropic, Ingress::Chat, Ingress::Respo
 // Messages dialect upstreams
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MessagesLane {
     AnthropicApi,
     BedrockInvoke,

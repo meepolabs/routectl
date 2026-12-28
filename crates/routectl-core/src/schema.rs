@@ -1519,7 +1519,10 @@ pub struct ChunkChoice {
     /// Zero-based choice index this delta applies to.
     #[serde(default)]
     pub index: u32,
-    /// The incremental delta for this choice.
+    /// The incremental delta for this choice. Empty when the wire has none:
+    /// Azure OpenAI's asynchronous content filter sends its annotations, and
+    /// a `content_filter` finish, on a choice without `delta`.
+    #[serde(default)]
     pub delta: ChunkDelta,
     /// Why generation stopped, on the terminal chunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]

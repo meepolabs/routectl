@@ -89,6 +89,9 @@ mod reply_content_e2e_tests;
 #[path = "reply_lane_content_e2e_tests.rs"]
 mod reply_lane_content_e2e_tests;
 #[cfg(test)]
+#[path = "reply_reader_parity_e2e_tests.rs"]
+mod reply_reader_parity_e2e_tests;
+#[cfg(test)]
 #[path = "same_format_search_bytes_tests.rs"]
 mod same_format_search_bytes_tests;
 #[cfg(test)]

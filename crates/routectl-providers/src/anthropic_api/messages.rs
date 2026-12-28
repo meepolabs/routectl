@@ -781,7 +781,7 @@ fn translate_known_part(k: &KnownContentPart, carriers: Carriers) -> ContentBloc
             // back to empty. Multi-turn callers should always set this;
             // build_assistant_content errors when reasoning_details lack
             // a signature.
-            signature: signature.clone().unwrap_or_default(),
+            signature: Some(signature.clone().unwrap_or_default()),
             cache_control: None,
             extras,
         },
@@ -1133,7 +1133,7 @@ fn emit_reasoning_blocks(
                     .unwrap_or("");
                 blocks.push(ContentBlock::Thinking {
                     thinking,
-                    signature: signature.to_string(),
+                    signature: Some(signature.to_string()),
                     cache_control: None,
                     extras: serde_json::Map::new(),
                 });

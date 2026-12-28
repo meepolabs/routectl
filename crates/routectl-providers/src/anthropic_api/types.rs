@@ -213,7 +213,9 @@ pub enum ContentBlock {
     },
     Thinking {
         thinking: String,
-        signature: String,
+        /// `None` when a reply carries no `signature`: an Anthropic-compatible
+        /// upstream leaves it out for a model that does not sign.
+        signature: Option<String>,
         cache_control: Option<CacheControl>,
         extras: Map<String, Value>,
     },
@@ -332,10 +334,15 @@ impl Serialize for ContentBlock {
                 signature,
                 cache_control,
                 extras: _,
-            } => merge_cc(
-                json!({"type": "thinking", "thinking": thinking, "signature": signature}),
-                cache_control,
-            ),
+            } => {
+                let mut obj = serde_json::Map::new();
+                obj.insert("type".into(), Value::String("thinking".into()));
+                obj.insert("thinking".into(), Value::String(thinking.clone()));
+                if let Some(s) = signature {
+                    obj.insert("signature".into(), Value::String(s.clone()));
+                }
+                merge_cc(Value::Object(obj), cache_control)
+            }
             Self::RedactedThinking {
                 data,
                 cache_control,
@@ -453,7 +460,11 @@ impl<'de> Deserialize<'de> for ContentBlock {
             }
             "thinking" => Ok(Self::Thinking {
                 thinking: take_str(obj, "thinking").map_err(D::Error::custom)?,
-                signature: take_str(obj, "signature").map_err(D::Error::custom)?,
+                signature: obj
+                    .contains_key("signature")
+                    .then(|| take_str(obj, "signature"))
+                    .transpose()
+                    .map_err(D::Error::custom)?,
                 cache_control,
                 extras: std::mem::take(obj),
             }),
@@ -829,6 +840,26 @@ mod tests {
     }
 
     #[test]
+    fn a_thinking_signature_is_optional_but_never_of_another_type() {
+        let thinking = json!({"type": "thinking", "thinking": "t"});
+        let with = |signature: Value| {
+            let mut block = thinking.clone();
+            block["signature"] = signature;
+            block
+        };
+        for accepted in [thinking.clone(), with(json!("sig")), with(json!(""))] {
+            let block: ContentBlock = serde_json::from_value(accepted.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&block).unwrap(), accepted);
+        }
+        for refused in [with(Value::Null), with(json!(7))] {
+            assert!(
+                serde_json::from_value::<ContentBlock>(refused.clone()).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
     fn unknown_block_type_falls_to_other_and_round_trips() {
         let v = json!({
             "type": "server_tool_use",
@@ -905,7 +936,7 @@ mod tests {
                 "thinking",
                 ContentBlock::Thinking {
                     thinking: "t".into(),
-                    signature: "s".into(),
+                    signature: Some("s".into()),
                     cache_control: cc(),
                     extras: none(),
                 },

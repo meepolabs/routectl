@@ -368,7 +368,7 @@ async fn a_provider_shows_only_the_plain_name_of_a_member_the_client_did_not_get
     // so nothing behind it breaks that one.
     let rows = [
         (Wire::Chat, Client::Chat, false, 146, 92, 0),
-        (Wire::Chat, Client::Chat, true, 248, 142, 0),
+        (Wire::Chat, Client::Chat, true, 248, 148, 0),
         (Wire::Messages, Client::Messages, false, 114, 52, 0),
         (Wire::Messages, Client::Messages, true, 342, 300, 0),
         (Wire::Invoke, Client::Messages, false, 114, 52, 0),

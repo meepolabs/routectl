@@ -296,9 +296,9 @@ fn chat_calls_stream(fragments: &[(u64, &str)]) -> ResponseTemplate {
 }
 
 /// The Messages stream frames that deliver `blocks`, each block's content
-/// in one delta (thinking adds one for its signature, and cited text opens
-/// with an empty list and adds one per citation), up to the last block's
-/// stop.
+/// in one delta (thinking has one for its text and one for its signature, each
+/// only when it has that, and cited text opens with an empty list and adds one
+/// per citation), up to the last block's stop.
 fn messages_block_frames(blocks: &[Value]) -> Vec<Value> {
     let mut frames = vec![json!({"type": "message_start", "message": {
         "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
@@ -322,11 +322,15 @@ fn messages_block_frames(blocks: &[Value]) -> Vec<Value> {
             }
             "thinking" => {
                 opening["thinking"] = json!("");
-                opening["signature"] = json!("");
-                vec![
-                    json!({"type": "thinking_delta", "thinking": block["thinking"]}),
-                    json!({"type": "signature_delta", "signature": block["signature"]}),
-                ]
+                let mut deltas = Vec::new();
+                if block["thinking"] != "" {
+                    deltas.push(json!({"type": "thinking_delta", "thinking": block["thinking"]}));
+                }
+                if let Some(signature) = block.get("signature") {
+                    opening["signature"] = json!("");
+                    deltas.push(json!({"type": "signature_delta", "signature": signature}));
+                }
+                deltas
             }
             "tool_use" => {
                 opening["input"] = json!({});

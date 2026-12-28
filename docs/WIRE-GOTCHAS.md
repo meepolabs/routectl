@@ -33,6 +33,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   Handled by `#[serde(default)]` on the optional fields in
   `ChatResponse` / `ChatChunk`.
 
+- **A stream choice without `delta`.** Azure OpenAI's asynchronous
+  content filter sends its annotations, and the `content_filter` finish
+  of a blocked answer, on a choice with no `delta`. Handled by
+  `#[serde(default)]` on `ChunkChoice.delta`.
+
 - **Post-`[DONE]` SSE trailers**. Some openai-compat hosts emit a
   bookkeeping chunk (e.g. `data: {"choices":[],"cost":"0"}`) after
   the `[DONE]` terminator. Handled by an explicit `return` in the SSE
@@ -808,7 +813,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   block, then emits one aggregated `ReasoningDetail` at
   `content_block_stop` carrying both. When Anthropic 4.5 omits the
   `signature_delta` event on a tool-only thinking turn, the terminal
-  detail emits with `signature: ""`. The replay path
+  detail emits with `signature: ""`. A whole reply whose thinking block
+  has no `signature` (an Anthropic-compatible service leaves it out for a
+  model that does not sign, as `thinking_block_with_optional_signature`
+  in `crates/routectl-cli/src/ingress/anthropic/render.rs` does) keeps it
+  absent on the detail. The replay path
   (`anthropic_api/messages.rs::emit_reasoning_blocks`) WARNs and
   skips any detail with an empty signature -- because Anthropic 400s
   on a `Thinking` block missing the field, and a partial echo is

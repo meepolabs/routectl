@@ -232,12 +232,14 @@ pub fn extract_tool_thinking(
                 signature,
                 ..
             } => {
-                running.push(make_thinking_detail(
-                    Uuid::new_v4().to_string(),
-                    detail_index,
-                    thinking.clone(),
-                    signature.clone(),
-                ));
+                if !thinking.is_empty() || signature.is_some() {
+                    running.push(make_thinking_detail(
+                        Uuid::new_v4().to_string(),
+                        detail_index,
+                        thinking.clone(),
+                        signature.clone().unwrap_or_default(),
+                    ));
+                }
                 detail_index += 1;
             }
             ContentBlock::RedactedThinking { data, .. } => {
@@ -318,7 +320,7 @@ fn reasoning_detail_to_thinking_block(
             }
             Some(ContentBlock::Thinking {
                 thinking: rd.payload["text"].as_str().unwrap_or("").to_string(),
-                signature: signature.to_string(),
+                signature: Some(signature.to_string()),
                 cache_control: std::option::Option::None,
                 extras: serde_json::Map::new(),
             })

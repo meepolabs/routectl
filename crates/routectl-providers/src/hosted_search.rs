@@ -959,8 +959,7 @@ mod claude {
             for block in take_thinking_after_search(body) {
                 let member = |key: &str| block.get(key).and_then(Value::as_str);
                 let text = member("thinking").unwrap_or_default();
-                let is_blank = type_of(&block) == Some("thinking") && member("signature").is_none();
-                self.lost_thinking |= text.is_empty() && !is_blank;
+                self.lost_thinking |= text.is_empty() && !is_blank_thinking(&block);
                 taken.push_str(text);
             }
             taken
@@ -1310,14 +1309,25 @@ mod claude {
         blocks.extract_if(.., is_late).collect()
     }
 
+    /// Whether `block` is thinking with neither text nor signature, which has
+    /// no reasoning detail in the canonical reply.
+    fn is_blank_thinking(block: &Value) -> bool {
+        let member = |key: &str| block.get(key).and_then(Value::as_str);
+        type_of(block) == Some("thinking")
+            && member("thinking").unwrap_or_default().is_empty()
+            && member("signature").is_none()
+    }
+
     /// The thinking blocks of `body`, a whole Claude reply, each with how many
     /// canonical parts come before it. The canonical parts hold no thinking.
+    /// One entry per reasoning detail of the reply, in the same order.
     pub fn thinking_places(body: &Value) -> Vec<(usize, ContentPart)> {
         let mut place = 0;
         let mut found = Vec::new();
         let blocks = body.get("content").and_then(Value::as_array);
         for block in blocks.into_iter().flatten() {
             match type_of(block) {
+                Some("thinking") if is_blank_thinking(block) => {}
                 Some("thinking" | "redacted_thinking") => {
                     let part = serde_json::from_value(block.clone());
                     found.extend(part.ok().map(|part| (place, part)));

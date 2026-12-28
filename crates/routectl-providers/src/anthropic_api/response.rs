@@ -70,14 +70,23 @@ pub(crate) fn walk_content_blocks(
                 signature,
                 ..
             } => {
+                let index = detail_index;
+                detail_index += 1;
+                // Neither text nor signature: the stream reader drops it too.
+                if thinking.is_empty() && signature.is_none() {
+                    continue;
+                }
+                let mut payload = json!({"text": thinking});
+                if let Some(signature) = signature {
+                    payload["signature"] = json!(signature);
+                }
                 reasoning_details.push(ReasoningDetail {
                     kind: ReasoningDetailKind::Text,
                     id: Some(Uuid::new_v4().to_string()),
                     format: Some(super::ANTHROPIC_FORMAT.to_string()),
-                    index: Some(detail_index),
-                    payload: json!({"text": thinking, "signature": signature}),
+                    index: Some(index),
+                    payload,
                 });
-                detail_index += 1;
             }
             ContentBlock::RedactedThinking { data, .. } => {
                 reasoning_details.push(ReasoningDetail {
@@ -951,7 +960,7 @@ mod tests {
             let blocks = vec![
                 ContentBlock::Thinking {
                     thinking: thinking.to_string(),
-                    signature: "EqoCCkYIBxgCKkASDGZvbw==".to_string(),
+                    signature: Some("EqoCCkYIBxgCKkASDGZvbw==".to_string()),
                     cache_control: None,
                     extras: serde_json::Map::new(),
                 },

@@ -1003,6 +1003,27 @@ fn thinking_is_put_among_the_parts_of_a_converted_reply_alone() {
     }
 }
 
+/// Each place stands for one reasoning detail of the reply, so a block that
+/// becomes no detail has none.
+#[test]
+fn thinking_places_pair_with_the_reasoning_details_of_the_reply() {
+    let blocks = [
+        json!({"type": "thinking", "thinking": ""}),
+        json!({"type": "thinking", "thinking": "one"}),
+        json!({"type": "redacted_thinking", "data": "opaque"}),
+        json!({"type": "text", "text": "Open."}),
+        json!({"type": "thinking", "thinking": "", "signature": "sig"}),
+    ];
+    let body = message(&blocks);
+
+    let places = super::thinking_places(&body);
+
+    let reply = crate::anthropic_api::response::normalize("test", body).expect("reply parses");
+    let details = &reply.choices[0].message.reasoning_details;
+    assert_eq!(details.len(), 3);
+    assert_eq!(places.len(), details.len());
+}
+
 /// Claude is sent no choice of a remote server's tool. What it is sent instead,
 /// and every count, are the same whatever the tool is called.
 #[test]
