@@ -5,23 +5,31 @@
 //! runs through the real `ingress_handle`. Upstreams are loopback mocks; no
 //! test leaves the host.
 
+use std::time::Duration;
+
+use axum::http::{HeaderMap, HeaderValue};
 use base64::Engine as _;
 use routectl_testkit::{CapturedEvent, with_capture};
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
-use super::ingress_handle::map_error;
+use super::ingress_handle::{log_stream_failure, map_error};
 use super::reply_block_order_e2e_tests::Session;
 use super::reply_content_e2e_tests::{chat_chunk, messages_body, messages_frames, text_block};
 use super::stream_tool_identity_tests::converse_frame;
-use super::zero_detection_tests::event_payloads;
-use crate::ingress::ErrorEnvelopeShape;
+use super::zero_detection_tests::{event_payloads, json_headers};
 use crate::ingress::anthropic::AnthropicIngress;
+use crate::ingress::openai::OpenAiIngress;
+use crate::ingress::{ErrorEnvelopeShape, IngressAdapter, StreamErrorClass};
 
 /// A value of the reply. No log line at INFO or above may hold it.
 const MARKER: &str = "zq-reply-value";
 const STREAM_FAILED: &str = "upstream stream error -- emitting terminal error event";
+/// Longer than the handler holds the head back, so it is sent before the
+/// provider answers.
+const PAST_GRACE: Duration = Duration::from_secs(3);
 const WALK_FAILED: &str = "chain exhausted; no fallback target available; request will fail";
+const ANSWERED_WITH_ERROR: &str = "upstream error sanitized in HTTP response";
 const REFUSED_WHOLE: &str = "response normalization failed; suppressed in HTTP response";
 
 const TARGETS: [&str; 6] = [
@@ -184,7 +192,7 @@ fn bad_replies() -> Vec<(&'static str, Value, &'static str)> {
             "responses",
             item(json!({"type": "message", "id": "m", "content": [
                 {"type": "output_text", "text": MARKER, "annotations": MARKER}]})),
-            "output[0].content[0].annotations: expected array, found string",
+            "output[0].content[0].*: expected array, found string",
         ),
         (
             "gemini",
@@ -218,6 +226,7 @@ struct Outcome {
     body: Vec<u8>,
     /// Every line at INFO or above.
     lines: Vec<CapturedEvent>,
+    debug_lines: Vec<CapturedEvent>,
 }
 
 impl Outcome {
@@ -241,23 +250,40 @@ fn quoting(lines: &[CapturedEvent]) -> Vec<&CapturedEvent> {
 }
 
 fn at_info_or_above(events: Vec<CapturedEvent>) -> Vec<CapturedEvent> {
+    by_level(events).0
+}
+
+/// The lines at INFO or above, and those below.
+fn by_level(events: Vec<CapturedEvent>) -> (Vec<CapturedEvent>, Vec<CapturedEvent>) {
     events
         .into_iter()
-        .filter(|e| e.level <= tracing::Level::INFO)
-        .collect()
+        .partition(|e| e.level <= tracing::Level::INFO)
 }
 
 /// A Messages client asking `target`, which answers `reply`.
 async fn ask(target: &'static str, reply: ResponseTemplate, streamed: bool) -> Outcome {
+    ask_as(AnthropicIngress, json_headers(), target, reply, streamed).await
+}
+
+/// `client` asking `target` with `headers`.
+async fn ask_as<A: IngressAdapter + 'static>(
+    client: A,
+    headers: HeaderMap,
+    target: &'static str,
+    reply: ResponseTemplate,
+    streamed: bool,
+) -> Outcome {
     let session = Session::with([(target, reply)]).await;
     let body = json!({"model": target, "max_tokens": 64, "stream": streamed,
                       "messages": [{"role": "user", "content": "hi"}]});
     let ((status, body), events) =
-        with_capture(Box::pin(session.answer(&body, AnthropicIngress))).await;
+        with_capture(Box::pin(session.answer_to(headers, &body, client))).await;
+    let (lines, debug_lines) = by_level(events);
     Outcome {
         status,
         body,
-        lines: at_info_or_above(events),
+        lines,
+        debug_lines,
     }
 }
 
@@ -292,8 +318,55 @@ async fn a_refused_whole_reply_is_logged_by_member_and_mismatch() {
     }
 }
 
-/// The control of the two tests above: the line they read shows the value when
-/// it is given the text of the failed read.
+/// The control of the stream's line: it shows the value when it is given the
+/// text of the failed read, which a client reads before the head is sent.
+#[test]
+fn the_text_of_a_refused_chunk_would_show_the_value_in_the_line_of_the_stream() {
+    let read = serde_json::from_value::<u32>(json!(MARKER)).expect_err("not a number");
+    let error = routectl_core::Error::streaming(read.to_string());
+    let class = StreamErrorClass::from_error(&error);
+
+    let events = routectl_testkit::capture_events(|| {
+        log_stream_failure(&error, &error.to_string(), &class);
+    });
+
+    let lines = at_info_or_above(events);
+    let quoting: Vec<_> = quoting(&lines).iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(quoting, [STREAM_FAILED]);
+}
+
+/// An event of a known type with a wrong member does not end a Messages
+/// stream. Only the DEBUG line about it holds the value.
+#[tokio::test]
+async fn a_skipped_event_of_a_messages_stream_is_quoted_by_no_line_at_info_or_above() {
+    let skipped = json!({"type": "content_block_delta", "index": MARKER,
+                         "delta": {"type": "text_delta", "text": MARKER}})
+    .to_string();
+    let frames = messages_frames(&[text_block()], ("end_turn", Value::Null));
+    for target in ["anthropic-api", "invoke"] {
+        // Arrange
+        let frame = |data: &str| match target {
+            "invoke" => invoke_frame(data),
+            _ => event(data),
+        };
+        let mut wire: Vec<Vec<u8>> = frames.iter().map(|f| frame(&f.to_string())).collect();
+        wire.insert(3, frame(&skipped));
+
+        // Act
+        let outcome = ask(target, streaming(target, wire.concat()), true).await;
+
+        // Assert
+        let events = event_payloads(&outcome.body);
+        let last = events.last().map(|e| &e["type"]);
+        assert_eq!(last, Some(&json!("message_stop")), "{target}");
+        assert!(outcome.quoting().is_empty(), "{:?}", outcome.quoting());
+        let below = quoting(&outcome.debug_lines);
+        assert!(!below.is_empty(), "{target}: the event was not skipped");
+    }
+}
+
+/// The control of the whole reply's line: it shows the value when it is given
+/// the text of the failed read.
 #[test]
 fn the_text_of_a_failed_read_would_show_the_value() {
     let read = serde_json::from_value::<u32>(json!(MARKER)).expect_err("not a number");
@@ -328,6 +401,123 @@ async fn a_refused_first_chunk_is_logged_by_member_and_mismatch() {
         );
         assert!(outcome.quoting().is_empty(), "{:?}", outcome.quoting());
     }
+}
+
+/// A request that may not fall back, whose first Chat chunk is not JSON and
+/// comes after `delay`. The router logs nothing about how it ends.
+async fn ask_without_fallback(delay: Duration) -> Outcome {
+    let cut = format!(r#"{{"choices":[{{"index":0,"delta":{{"content":"{MARKER}"#);
+    let reply = streaming("chat", event(&cut)).set_delay(delay);
+    let mut headers = json_headers();
+    headers.insert(
+        "x-routectl-disable-fallbacks",
+        HeaderValue::from_static("true"),
+    );
+    let outcome = ask_as(AnthropicIngress, headers, "chat", reply, true).await;
+    let walked = outcome.lines.iter().filter(|e| e.message == WALK_FAILED);
+    assert_eq!(walked.count(), 0, "{:?}", outcome.lines);
+    outcome
+}
+
+fn assert_names_the_cut_chunk(outcome: &Outcome, message: &str) {
+    let line = outcome.line(message);
+    assert_eq!(line.level, tracing::Level::WARN);
+    assert_eq!(line.field("kind"), Some("rejected_chunk"));
+    assert_eq!(
+        line.field("reason"),
+        Some("incomplete JSON at line 1 column 57")
+    );
+    assert!(outcome.quoting().is_empty(), "{:?}", outcome.quoting());
+}
+
+#[tokio::test]
+async fn a_first_chunk_refused_before_the_head_is_logged_when_no_fallback_is_allowed() {
+    let outcome = ask_without_fallback(Duration::ZERO).await;
+
+    assert_eq!(outcome.status, 502);
+    assert_names_the_cut_chunk(&outcome, ANSWERED_WITH_ERROR);
+}
+
+#[tokio::test]
+async fn a_first_chunk_refused_after_the_head_is_logged_when_no_fallback_is_allowed() {
+    let outcome = ask_without_fallback(PAST_GRACE).await;
+
+    assert_eq!(outcome.status, 200);
+    assert_names_the_cut_chunk(&outcome, STREAM_FAILED);
+}
+
+/// A stream error of any other cause gets no line of its own from the error
+/// response.
+#[test]
+fn an_error_response_logs_no_stream_error_without_a_defect() {
+    for error in [
+        routectl_core::Error::streaming("t"),
+        routectl_core::Error::stream_cut("t"),
+    ] {
+        let events = routectl_testkit::capture_events(|| {
+            let _ = map_error(ErrorEnvelopeShape::Anthropic, error);
+        });
+
+        let lines = at_info_or_above(events);
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+}
+
+/// A tool call the renderer cannot place ends the stream. Its numbers are the
+/// provider's, and neither the log nor the client is given them.
+#[tokio::test]
+async fn a_tool_call_that_cannot_be_rendered_is_logged_without_its_numbers() {
+    let call = |choice: u64, index: u64, name: &str| {
+        let calls = json!([{"index": index, "id": "c", "type": "function",
+                            "function": {"name": name, "arguments": ""}}]);
+        let mut chunk = chat_chunk(json!({"tool_calls": calls}), None).1;
+        chunk["choices"][0]["index"] = json!(choice);
+        event(&chunk.to_string())
+    };
+    let over_the_maximum = call(0, 987_654, "f");
+    let renamed = [call(7654, 87, "f"), call(7654, 87, "g")].concat();
+
+    let messages = ask(
+        "chat",
+        streaming("chat", [opening("chat"), over_the_maximum].concat()),
+        true,
+    )
+    .await;
+    let chat = ask_as(
+        OpenAiIngress,
+        json_headers(),
+        "chat",
+        streaming("chat", [opening("chat"), renamed].concat()),
+        true,
+    )
+    .await;
+
+    for (outcome, text) in [
+        (
+            &messages,
+            "anthropic ingress: tool_call index exceeds maximum of 4096",
+        ),
+        (
+            &chat,
+            "openai ingress: streamed tool call function.name changed within one call",
+        ),
+    ] {
+        let line = outcome.line("ingress chunk render failed");
+        assert_eq!(
+            line.field("error"),
+            Some(format!("Streaming({text:?})").as_str())
+        );
+    }
+    let messages = String::from_utf8(messages.body).expect("UTF-8");
+    let chat = String::from_utf8(chat.body).expect("UTF-8");
+    assert!(
+        messages.ends_with(
+            "data: {\"error\":{\"message\":\"upstream stream error\",\"type\":\"api_error\"},\
+             \"type\":\"error\"}\nevent: error\n\n"
+        ),
+        "{messages}"
+    );
+    assert!(chat.ends_with("data: {\"error\":{\"code\":\"api_error\",\"message\":\"upstream stream error\",\"type\":\"api_error\"}}\n\ndata: [DONE]\n\n"), "{chat}");
 }
 
 #[tokio::test]

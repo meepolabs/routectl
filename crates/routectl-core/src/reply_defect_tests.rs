@@ -22,6 +22,8 @@ struct Reply {
     usage: Option<Usage>,
     #[serde(default)]
     custom: Option<Custom>,
+    #[serde(default)]
+    either: Option<Either>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -33,9 +35,14 @@ enum Part {
         notes: Vec<Value>,
         #[serde(default)]
         index: u32,
-        #[serde(default)]
-        size: u32,
     },
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+enum Either {
+    Left { left: u32 },
+    Right { right: u32 },
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -110,27 +117,40 @@ fn a_defect_names_the_member_and_the_mismatch_and_quotes_no_value() {
         ),
         (
             json!({"id": "a", "custom": {"quote": MARKER}}),
-            "custom: unexpected shape, found object",
+            "custom.*: unexpected shape",
         ),
         (text(json!({"text": MARKER})), "parts[1].type: missing"),
         (text(json!({"type": "text"})), "parts[1].text: missing"),
-        // Three strings are in the part; the tag and the text are right.
         (
-            text(json!({"type": "text", "text": MARKER, "notes": MARKER})),
-            "parts[1].notes: expected array, found string",
+            text(json!({"type": MARKER})),
+            "parts[1].type: not one of the accepted values",
+        ),
+        // A tagged enum judges its members itself, and which one is lost.
+        (
+            text(json!({"type": "text", "text": "c", "notes": MARKER})),
+            "parts[1].*: expected array, found string",
         ),
         (
-            text(json!({"type": "text", "text": {"deep": MARKER}, "notes": [{}]})),
-            "parts[1].text: expected string, found object",
+            text(json!({"type": "text", "text": {"deep": MARKER}})),
+            "parts[1].*: expected string, found object",
         ),
         (
-            text(json!({"type": "text", "text": "c", "index": 7_654_321_000_u64, "notes": [4]})),
-            "parts[1].index: expected u32, found integer out of range",
+            text(json!({"type": "text", "text": "c", "index": 7_654_321_000_u64})),
+            "parts[1].*: expected u32, found integer out of range",
         ),
-        // Two members with the same fault are not told apart.
+        // So does an untagged one, unless it was given no members.
         (
-            text(json!({"type": "text", "text": "c", "index": MARKER, "size": MARKER})),
-            "parts[1].*: expected u32, found string",
+            json!({"id": "a", "either": {"left": MARKER}}),
+            "either.*: unexpected shape",
+        ),
+        (
+            json!({"id": "a", "either": MARKER}),
+            "either: unexpected shape, found string",
+        ),
+        // A nested read that names the value itself is taken at its word.
+        (
+            json!({"id": "a", "custom": [MARKER]}),
+            "custom: expected object, found array",
         ),
     ];
     for (raw, expected) in rows {
@@ -158,7 +178,7 @@ fn a_reply_that_reads_is_the_one_serde_json_reads() {
     let raw = json!({
         "id": "a", "count": 4, "kind": "plain", "usage": {"total": 1, "more": [1, "x"]},
         "parts": [{"type": "text", "text": "b", "notes": [{"n": 1}]}],
-        "custom": {"total": 2}, "unknown": MARKER
+        "custom": {"total": 2}, "either": {"right": 3}, "unknown": MARKER
     });
 
     let read = read_reply::<Reply>(&raw).expect("a reply");

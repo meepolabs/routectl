@@ -509,7 +509,7 @@ fn apply_tool_call_delta(
         .unwrap_or(0) as usize;
     if call_index > MAX_TOOL_CALL_INDEX {
         return Err(Error::streaming(format!(
-            "anthropic ingress: tool_call index {call_index} exceeds maximum of {MAX_TOOL_CALL_INDEX}"
+            "anthropic ingress: tool_call index exceeds maximum of {MAX_TOOL_CALL_INDEX}"
         )));
     }
 

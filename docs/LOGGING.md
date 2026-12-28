@@ -891,11 +891,12 @@ status window, with timestamps, are listed under `wire_check` in
 ### Why a reply was refused
 
 When routectl cannot accept what a provider sent, the log says which member was
-wrong and how, and never a value of the reply. Two lines carry it, in the same
+wrong and how, and never a value of the reply. These lines carry it, in the same
 words for every provider format:
 
-- A stream: the WARN `upstream stream error -- emitting terminal error event`,
-  in `reason`. Its `kind` says how the stream failed:
+- A stream whose response head the client has: the WARN `upstream stream error
+  -- emitting terminal error event`, in `reason`. Its `kind` says how the stream
+  failed:
 
   | `kind` | Meaning |
   |---|---|
@@ -906,6 +907,9 @@ words for every provider format:
 
 - A whole reply: the ERROR `response normalization failed; suppressed in HTTP
   response`, in `detail`. A reply that was cut has the transport's error there.
+- A stream refused at its first chunk, before the client has the response head:
+  the WARN `upstream error sanitized in HTTP response`, in `reason`, or the ERROR
+  above for a Chat chunk that is JSON of the wrong shape.
 
 ```
 WARN routectl_cli::handlers::ingress_handle
@@ -920,13 +924,16 @@ ERROR routectl_cli::handlers::ingress_handle
 
 The text is the member's path, then `missing`, or the type expected and the type
 found. A chunk that is not JSON has the line and column where it broke. A path
-ends in `*` when the fault is inside that member and could not be placed. A
-member name is cleaned and cut at 64 characters, since the provider may have
-chosen it. The text holds no value, so `ROUTECTL_LOG_REDACT_PROMPTS` leaves it
-readable. A stream refused at its first chunk has no started reply to end: the
-reason is then in the `error` of the router's `fallback to next` or `chain
-exhausted` WARN, or in the ERROR above. The Messages reader skips an event of a
-known type with a wrong member instead of ending the stream, with a DEBUG line.
+ends in `*` when the fault is somewhere inside the member before it, such as
+`output[0].content[0].*: expected array, found string`: the parts of some
+replies are read as a unit, and which member failed is not known. A member name
+is cleaned and cut at 64 characters, since the provider may have chosen it. The
+text holds no value, so `ROUTECTL_LOG_REDACT_PROMPTS` leaves it readable. A
+refused first chunk that another target may still answer has its reason in the
+`error` of the router's `fallback to next` or `chain exhausted` WARN. When it is
+also the failure the client gets, the request logs one of the lines above too,
+so one failure can have two lines. The Messages reader skips an event of a known
+type with a wrong member instead of ending the stream, with a DEBUG line.
 
 ### Missing stream terminals
 
@@ -3283,7 +3290,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 
 | Level | Target | Message prefix | Why actionable / operator action |
 |---|---|---|---|
-| WARN | `routectl_cli::handlers::ingress_handle` | `upstream error sanitized in HTTP response`; fields `provider`, `status`, `upstream_type`, and `error` only when the provider could not be reached | The upstream refused the request, and its verdict was relayed to the client and recorded on the usage row; or, with `status=0`, it gave no usable answer. `error` then says [which address could not be reached and why](#the-address-of-a-provider-that-cannot-be-reached); for a token count, or a request with fallback off, this is the only line at the default level that does. If one provider or status repeats, check that provider's credential, quota, or reachability. |
+| WARN | `routectl_cli::handlers::ingress_handle` | `upstream error sanitized in HTTP response`; fields `provider`, `status`, `upstream_type`, and `error` only when the provider could not be reached; for a refused first chunk of a stream `reason`, and `kind` in place of the first three where the chunk could not be read | The upstream refused the request, and its verdict was relayed to the client and recorded on the usage row; or, with `status=0`, it gave no usable answer. `reason` says what was wrong with a reply routectl refused ([Why a reply was refused](#why-a-reply-was-refused)). `error` says [which address could not be reached and why](#the-address-of-a-provider-that-cannot-be-reached); for a token count, or a request with fallback off, this is the only line at the default level that does. If one provider or status repeats, check that provider's credential, quota, or reachability. |
 | WARN | `routectl_cli::handlers::ingress_handle` | `upstream stream error -- emitting terminal error event` | An upstream stream failed after the response head (overload and the like); the client got a terminal error event. `kind` says how it failed and `reason` what was wrong with a chunk routectl refused ([Why a reply was refused](#why-a-reply-was-refused)): for `rejected_chunk`, file a bug with `reason`; otherwise, if one provider repeats, check its status and capacity. |
 | ERROR | `routectl_cli::handlers::ingress_handle` | `{auth,config,internal,I/O,JSON} error suppressed in HTTP response` | A routectl-side failure was hidden from the client behind a generic error. Auth: re-login or fix the provider credential. Config: fix config.toml per the error. I/O: check the disk or filesystem. Internal or JSON: file a bug with the `request_id`. |
 | WARN | `routectl_cli::handlers::ingress_handle` | `credential error suppressed in HTTP response` (every request while the condition lasts); fields `error`, `reason` (`credential-expired` / `credential-invalid`), `parked_until_ms` | routectl already knows the credential is unusable and the request failed on that: an OAuth login can no longer refresh, or every account the request could use is parked after a credential rejection. The client gets a fixed message with the `reason` token. Log in again or fix the credential; the `seat credential rejected; parking the seat` WARN names the account. |

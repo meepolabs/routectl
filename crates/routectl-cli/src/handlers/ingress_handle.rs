@@ -968,9 +968,10 @@ async fn warm_render_task<A: IngressAdapter>(
             capture.finalize(outcome_for_dispatch_err(&dispatched.meta));
             let safe_msg = sanitize_stream_error_for_client(&e);
             let class = crate::ingress::StreamErrorClass::from_error(&e);
-            // The router logs a failure the walk moves on from. This one ends
-            // the walk and is otherwise logged only by `map_error`.
-            if matches!(e, Error::NormalizeResponse(..)) {
+            // The router names the reason when the failure's class allows a
+            // fallback, and says nothing when the walk ends on it. Which one
+            // happened is not known here, so a refused reply can get both.
+            if e.reply_defect().is_some() {
                 log_stream_failure(&e, &safe_msg, &class);
             }
             let last = adapter.render_error_eos(state.as_mut(), &safe_msg, &class);
@@ -1212,7 +1213,11 @@ async fn drive_stream<A: IngressAdapter>(
 /// wrong with a chunk routectl refused, and the client's message and class.
 /// Never `e` itself, whose rendering can hold the raw upstream body; that is
 /// at DEBUG on the egress side.
-fn log_stream_failure(e: &Error, safe_msg: &str, class: &crate::ingress::StreamErrorClass) {
+pub(super) fn log_stream_failure(
+    e: &Error,
+    safe_msg: &str,
+    class: &crate::ingress::StreamErrorClass,
+) {
     tracing::warn!(
         kind = e.stream_failure_kind().as_str(),
         reason = e.reply_defect().map(tracing::field::display),
@@ -1602,7 +1607,18 @@ pub(crate) fn map_error(shape: ErrorEnvelopeShape, e: Error) -> Response {
         Error::UnknownAlias(_) | Error::Validation(..) => e.to_string(),
         // A stream framing failure quotes upstream bytes (a serde error
         // over an SSE frame, an in-stream error message).
-        Error::Streaming(_) => client_upstream_detail(&e.to_string()),
+        Error::Streaming(_) => {
+            // A walk that may not fall back ends without a line of the
+            // router's, so the reason is named here.
+            if let Some(defect) = e.reply_defect() {
+                tracing::warn!(
+                    kind = e.stream_failure_kind().as_str(),
+                    reason = %defect,
+                    "upstream error sanitized in HTTP response"
+                );
+            }
+            client_upstream_detail(&e.to_string())
+        }
     };
     // Lift the upstream classifier so an SDK that branches on
     // `error.type` / `error.code` keeps the upstream signal instead of

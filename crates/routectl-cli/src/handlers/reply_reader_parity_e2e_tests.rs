@@ -4,21 +4,31 @@
 //! through the real `ingress_handle`. Upstreams are loopback mocks; no test
 //! leaves the host.
 
+use std::sync::Arc;
+
+use axum::body::{Bytes, to_bytes};
+use axum::http::StatusCode;
 use routectl_router::ProviderEntry;
 use serde_json::{Value, json};
-use wiremock::ResponseTemplate;
+use wiremock::{MockServer, ResponseTemplate};
 
+use super::ingress_handle::ingress_handle;
 use super::reply_block_order_e2e_tests::Session;
 use super::reply_content_e2e_tests::{
     PARIS, TEXT, THOUGHT, chat_chunk, chat_reply, chat_whole, messages_body, messages_frames,
     messages_reply, named_sse, received, request, responses_reply, text_block, tool_use_blocks,
 };
 use super::reply_lane_content_e2e_tests::{MessagesLane, item_added, item_done};
-use super::stream_tool_identity_tests::converse_frame;
+use super::stream_tool_identity_slot_tests::chain_router;
+use super::stream_tool_identity_tests::{ALIAS as CHAIN, converse_frame, mock_upstream};
 use super::zero_detection_tests::{
     BedrockShape, Case, Ingress, UPSTREAM, bedrock_case, case, chat_provider, deepseek_model,
-    responses_provider, sse, sse_response,
+    json_headers, responses_provider, sse, sse_response,
 };
+use crate::ingress::anthropic::AnthropicIngress;
+use crate::ingress::openai::OpenAiIngress;
+use crate::ingress::openai_responses::ResponsesIngress;
+use crate::server::AppState;
 
 /// Shaped as a real Claude signature, so a Claude target is sent it back.
 const SIGNATURE: &str = "EgVzaWcxMQ==";
@@ -495,17 +505,18 @@ async fn a_blank_thinking_block_is_left_out_whole_and_streamed() {
 
 /// Azure OpenAI's asynchronous content filter sends its annotations, and a
 /// `content_filter` finish, on choices without a `delta`.
+fn annotated(finish: Value) -> (Option<&'static str>, Value) {
+    (
+        None,
+        json!({"id": "", "object": "", "created": 0, "model": "", "usage": null,
+               "choices": [{"index": 0, "finish_reason": finish,
+                            "content_filter_results": {"hate": {"filtered": false}},
+                            "content_filter_offsets": {"check_offset": 44}}]}),
+    )
+}
+
 #[tokio::test]
 async fn a_chat_stream_choice_without_a_delta_does_not_end_the_stream() {
-    let annotated = |finish: Value| {
-        (
-            None,
-            json!({"id": "", "object": "", "created": 0, "model": "", "usage": null,
-                   "choices": [{"index": 0, "finish_reason": finish,
-                                "content_filter_results": {"hate": {"filtered": false}},
-                                "content_filter_offsets": {"check_offset": 44}}]}),
-        )
-    };
     let rows = [
         (
             "annotation, then a stop",
@@ -514,16 +525,16 @@ async fn a_chat_stream_choice_without_a_delta_does_not_end_the_stream() {
                 chat_chunk(json!({}), Some("stop")),
                 annotated(Value::Null),
             ],
-            ["end_turn", "stop"],
+            ["end_turn", "stop", "completed"],
         ),
         (
             "filtered",
             vec![annotated(json!("content_filter"))],
-            ["refusal", "content_filter"],
+            ["refusal", "content_filter", "incomplete"],
         ),
     ];
-    for (name, ending, [stop_reason, finish_reason]) in rows {
-        for client in [Ingress::Anthropic, Ingress::Chat] {
+    for (name, ending, finishes) in rows {
+        for (client, finish) in CLIENTS.into_iter().zip(finishes) {
             // Arrange
             let mut frames = vec![chat_chunk(
                 json!({"role": "assistant", "content": TEXT}),
@@ -537,16 +548,71 @@ async fn a_chat_stream_choice_without_a_delta_does_not_end_the_stream() {
             let held = Held::read(client, &received(&probe).await, true);
 
             // Assert
-            let finish = if client == Ingress::Chat {
-                finish_reason
-            } else {
-                stop_reason
-            };
             assert_eq!(
                 (held.text.as_str(), held.finish),
                 (TEXT, json!(finish)),
                 "{name}, {client:?}"
             );
+        }
+    }
+}
+
+/// The status and body `client` gets of a stream from a chain whose two Chat
+/// targets answer `replies`, and how many requests each target received.
+async fn from_chain(
+    client: Ingress,
+    replies: [ResponseTemplate; 2],
+) -> (StatusCode, Vec<u8>, [usize; 2]) {
+    let [first, second] = replies;
+    let (first, second) = (mock_upstream(first).await, mock_upstream(second).await);
+    let router = chain_router(&first, &second).await;
+    let state = AppState::for_test(Arc::new(arc_swap::ArcSwap::from_pointee(router)));
+    let mut body = request(client, true);
+    body["model"] = json!(CHAIN);
+    let body = Ok(Bytes::from(body.to_string()));
+    let headers = json_headers();
+    let resp = match client {
+        Ingress::Anthropic => ingress_handle(state, headers, None, body, AnthropicIngress).await,
+        Ingress::Chat => ingress_handle(state, headers, None, body, OpenAiIngress).await,
+        Ingress::Responses => ingress_handle(state, headers, None, body, ResponsesIngress).await,
+    };
+    let status = resp.status();
+    let body = to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+    let calls = |server: MockServer| async move {
+        let received = server.received_requests().await;
+        received.expect("recording on").len()
+    };
+    let calls = [calls(first).await, calls(second).await];
+    (status, body.to_vec(), calls)
+}
+
+/// Such choices are not content: a stream of nothing else is a failure before
+/// content, which the next target answers.
+#[tokio::test]
+async fn a_chat_stream_of_only_choices_without_a_delta_does_not_count_as_an_answer() {
+    let rows = [
+        ("annotations", vec![annotated(Value::Null); 2]),
+        ("filtered", vec![annotated(json!("content_filter"))]),
+    ];
+    for (name, frames) in rows {
+        for client in CLIENTS {
+            let row = format!("{name}, {client:?}");
+            let empty = || sse_response(sse(&frames, true));
+
+            // Act
+            let answered = from_chain(client, [empty(), chat_answer(true)]).await;
+            let unanswered = from_chain(client, [empty(), empty()]).await;
+
+            // Assert
+            let (status, body, calls) = answered;
+            assert_eq!((status, calls), (StatusCode::OK, [1, 1]), "{row}");
+            assert_answer(&Held::read(client, &body, true), client, &row);
+
+            let (status, body, calls) = unanswered;
+            assert_eq!((status, calls), (StatusCode::BAD_GATEWAY, [1, 1]), "{row}");
+            let error: Value = serde_json::from_slice(&body).expect("JSON");
+            let message = string(&error["error"]["message"]);
+            assert!(message.contains("before any content"), "{row}: {message}");
         }
     }
 }

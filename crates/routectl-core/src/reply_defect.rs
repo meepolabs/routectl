@@ -26,9 +26,8 @@ const MAX_NAME_CHARS: usize = 64;
 /// A path this long takes no further outer segments and opens with `...`.
 const MAX_PATH_CHARS: usize = 160;
 const PATH_CUT: &str = "...";
-/// Most values tried when a path has to be found again; each is one more read
-/// of the whole reply.
-const MAX_CANDIDATES: usize = 16;
+/// Ends the path of a fault that is somewhere inside the value before it.
+const PATH_INSIDE: &str = "*";
 
 /// What is wrong with a reply routectl could not read. Holds no value of the
 /// reply; its Display is safe for any log line.
@@ -36,8 +35,6 @@ const MAX_CANDIDATES: usize = 16;
 pub struct ReplyDefect {
     path: String,
     what: What,
-    /// The path ends at a value the fault is inside of.
-    is_inside: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +111,6 @@ impl ReplyDefect {
         Self {
             path: String::new(),
             what,
-            is_inside: false,
         }
     }
 
@@ -152,11 +148,9 @@ impl ReplyDefect {
     pub fn in_value<T: DeserializeOwned>(raw: &Value) -> Self {
         // A second read that succeeds disagrees with the first; nothing is
         // known then but that the first refused it.
-        match read::<T>(raw).err() {
-            None => Self::new(What::Shape { found: None }),
-            Some(defect) if defect.is_inside => defect.located::<T>(raw),
-            Some(defect) => defect,
-        }
+        read_seed(PhantomData::<T>, raw)
+            .err()
+            .unwrap_or_else(|| Self::new(What::Shape { found: None }))
     }
 
     /// Why the JSON text `raw` did not read as a `T`, given the `error` of
@@ -201,135 +195,21 @@ impl ReplyDefect {
 
     /// Settle a defect raised while `value` was read. `is_buffered` when the
     /// reader took members out of `value` and judged them itself, as a tagged
-    /// enum does: the mismatch is then of something inside `value`, whose path
-    /// serde lost.
+    /// or untagged enum does: a defect without a path is then of something
+    /// inside `value`, whose path serde lost.
     fn settled(mut self, value: &Value, is_buffered: bool) -> Self {
-        if self.path.is_empty() {
-            match &mut self.what {
-                What::Shape { found } => *found = Some(kind_of(value)),
-                What::Mismatch { .. } => self.is_inside = is_buffered,
-                _ => {}
-            }
+        if !self.path.is_empty() {
+            return self;
+        }
+        match &mut self.what {
+            // The nested read knew that the fault is `value` itself.
+            What::Nested(_) => {}
+            _ if is_buffered => self.path = PATH_INSIDE.to_string(),
+            What::Shape { found } => *found = Some(kind_of(value)),
+            _ => {}
         }
         self
     }
-
-    /// The path a tagged enum lost. The faulty value is the one that, given
-    /// the expected type instead, is no longer what the read stops at.
-    fn located<T: DeserializeOwned>(mut self, raw: &Value) -> Self {
-        let What::Mismatch {
-            expected, found, ..
-        } = self.what
-        else {
-            return self;
-        };
-        let mut ways = Vec::new();
-        let is_sought = |way: &[Step]| path_of(way).starts_with(&self.path);
-        ways_to_kind(raw, found, &is_sought, &mut Vec::new(), &mut ways);
-        let mut trial = raw.clone();
-        let culprit = ways.into_iter().find(|way| {
-            let Some(stand_in) = stand_in(expected) else {
-                return false;
-            };
-            let refused_as = kind_of(&stand_in);
-            let Some(place) = value_at(&mut trial, way) else {
-                return false;
-            };
-            let original = std::mem::replace(place, stand_in);
-            let outcome = read::<T>(&trial);
-            if let Some(place) = value_at(&mut trial, way) {
-                *place = original;
-            }
-            outcome.err().is_none_or(|next| {
-                let refuses_stand_in =
-                    matches!(next.what, What::Mismatch { found, .. } if found == refused_as);
-                next != self && !refuses_stand_in
-            })
-        });
-        self.is_inside = false;
-        match culprit {
-            Some(way) => {
-                self.path = path_of(&way);
-                self
-            }
-            None if self.path.is_empty() => self.prefixed("*".to_string()),
-            None => {
-                self.path.push_str(".*");
-                self
-            }
-        }
-    }
-}
-
-/// One step from a JSON value to a value inside it.
-#[derive(Clone)]
-enum Step {
-    Member(String),
-    Entry(usize),
-}
-
-/// The ways to everything inside `value` of the JSON type `kind`, at most
-/// [`MAX_CANDIDATES`] that `is_sought` accepts.
-fn ways_to_kind(
-    value: &Value,
-    kind: &str,
-    is_sought: &dyn Fn(&[Step]) -> bool,
-    way: &mut Vec<Step>,
-    found: &mut Vec<Vec<Step>>,
-) {
-    let mut visit = |step: Step, inner: &Value| {
-        if found.len() >= MAX_CANDIDATES {
-            return;
-        }
-        way.push(step);
-        if kind_of(inner) == kind && is_sought(way) {
-            found.push(way.clone());
-        }
-        ways_to_kind(inner, kind, is_sought, way, found);
-        way.pop();
-    };
-    match value {
-        Value::Object(members) => {
-            for (name, inner) in members {
-                visit(Step::Member(name.clone()), inner);
-            }
-        }
-        Value::Array(items) => {
-            for (index, inner) in items.iter().enumerate() {
-                visit(Step::Entry(index), inner);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn path_of(way: &[Step]) -> String {
-    way.iter()
-        .rev()
-        .fold(ReplyDefect::whole(""), |defect, step| match step {
-            Step::Member(name) => defect.within(name),
-            Step::Entry(index) => defect.prefixed(format!("[{index}]")),
-        })
-        .path
-}
-
-fn value_at<'v>(value: &'v mut Value, way: &[Step]) -> Option<&'v mut Value> {
-    way.iter().try_fold(value, |value, step| match step {
-        Step::Member(name) => value.get_mut(name.as_str()),
-        Step::Entry(index) => value.get_mut(*index),
-    })
-}
-
-/// A value of the type [`expected_type`] names.
-fn stand_in(expected: &str) -> Option<Value> {
-    Some(match expected {
-        "string" => Value::String(String::new()),
-        "object" => Value::Object(Map::new()),
-        "array" => Value::Array(Vec::new()),
-        "boolean" => Value::Bool(false),
-        "another type" => return None,
-        _ => Value::from(0),
-    })
 }
 
 /// The JSON type of `value`, numbers told apart by what an integer type
@@ -396,7 +276,6 @@ impl de::Error for ReplyDefect {
         Self {
             path: path.to_string(),
             what: What::Nested(what.to_string()),
-            is_inside: false,
         }
     }
 
@@ -440,10 +319,6 @@ impl de::Error for ReplyDefect {
 /// Read `raw` as a `T`, or say why it is not one.
 pub fn read_reply<T: DeserializeOwned>(raw: &Value) -> Result<T, ReplyDefect> {
     T::deserialize(raw).map_err(|_| ReplyDefect::in_value::<T>(raw))
-}
-
-fn read<T: DeserializeOwned>(raw: &Value) -> Result<T, ReplyDefect> {
-    read_seed(PhantomData, raw)
 }
 
 /// Read `value` by `seed`. A tagged enum raises its error only after it has

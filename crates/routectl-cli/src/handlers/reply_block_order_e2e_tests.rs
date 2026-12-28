@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
+use axum::http::HeaderMap;
 use routectl_core::{InMemoryProjectCache, Provider, StaticToken};
 use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
 use routectl_providers::bedrock::auth::ResolvedCreds;
@@ -264,9 +265,19 @@ impl Session {
         body: &Value,
         client: A,
     ) -> (u16, Vec<u8>) {
+        self.answer_to(json_headers(), body, client).await
+    }
+
+    /// As [`Self::answer`], for a request with `headers`.
+    pub(super) async fn answer_to<A: IngressAdapter + 'static>(
+        &self,
+        headers: HeaderMap,
+        body: &Value,
+        client: A,
+    ) -> (u16, Vec<u8>) {
         let resp = ingress_handle(
             Arc::clone(&self.state),
-            json_headers(),
+            headers,
             None,
             Ok(Bytes::from(body.to_string())),
             client,

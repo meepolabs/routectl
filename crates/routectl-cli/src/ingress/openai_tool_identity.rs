@@ -118,7 +118,7 @@ impl ToolCallIdentity {
         let key = (choice_index, tool_index(call)?);
         let slot = self.slot_mut(key)?;
         for field in FIELDS {
-            apply_field(field, call, slot, key)?;
+            apply_field(field, call, slot)?;
         }
         Ok(())
     }
@@ -145,12 +145,7 @@ fn tool_index(call: &Map<String, Value>) -> Result<u32> {
         })
 }
 
-fn apply_field(
-    field: Field,
-    call: &mut Map<String, Value>,
-    slot: &mut SlotIdentity,
-    (choice, index): (u32, u32),
-) -> Result<()> {
+fn apply_field(field: Field, call: &mut Map<String, Value>, slot: &mut SlotIdentity) -> Result<()> {
     let Some(container) = field.container(call) else {
         return Ok(());
     };
@@ -169,8 +164,7 @@ fn apply_field(
         }
         Some(_) => {
             return Err(Error::streaming(format!(
-                "openai ingress: streamed tool call {} changed within one call \
-                 (choice {choice}, index {index})",
+                "openai ingress: streamed tool call {} changed within one call",
                 field.label()
             )));
         }

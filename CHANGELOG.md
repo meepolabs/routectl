@@ -103,9 +103,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **The log says why a reply was refused, and no longer quotes it.** The warning for a stream that failed after it
   started now has a `kind` (a refused chunk, a cut connection, an error the provider reported, or another cause) and,
   for a refused chunk, a `reason`: the member and what was wrong with it, such as
-  `choices[0].index: expected u32, found string`. The error for a whole reply uses the same words. It could quote a
-  value of the reply before. What a client receives is unchanged. See "Why a reply was refused" in `docs/LOGGING.md`.
-  For Rust users, `Error::Streaming` and `Error::NormalizeResponse` now carry a `ReplyFault`, which derefs to the text.
+  `choices[0].index: expected u32, found string`. Where only the part of a reply that holds the member is known, the
+  path ends in `*`. The error for a whole reply uses the same words; it could quote a value of the reply before. A
+  stream refused at its first chunk logs the reason too, also with fallback off, where it could end without a line.
+  What a client receives is unchanged. See "Why a reply was refused" in `docs/LOGGING.md`. For Rust users,
+  `Error::Streaming` and `Error::NormalizeResponse` now carry a `ReplyFault`, which derefs to the text.
 - **Codex seat requests now present Codex CLI 0.180.0 (was 0.177.1).** By default, requests from an `oauth://codex`
   seat send `codex_cli_rs/0.180.0` in the User-Agent and `0.180.0` in the `version` header, and Codex login and refresh
   send the same User-Agent. A configured `codex_version` still changes all of them; `user_agent` and `header_extras`
