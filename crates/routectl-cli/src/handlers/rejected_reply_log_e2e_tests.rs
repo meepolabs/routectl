@@ -135,6 +135,10 @@ fn bad_replies() -> Vec<(&'static str, Value, &'static str)> {
             json!({"type": "thinking", "thinking": MARKER, "signature": signature}),
         ])
     };
+    let detailed = |details: Value| {
+        json!({"id": "c1", "model": "m", "choices": [{"index": 0, "message": {
+            "role": "assistant", "content": MARKER, "reasoning_details": details}}]})
+    };
     let counted = || {
         let mut body = messages(&[json!({"type": "text", "text": MARKER})]);
         body["usage"]["input_tokens"] = json!(MARKER);
@@ -151,6 +155,21 @@ fn bad_replies() -> Vec<(&'static str, Value, &'static str)> {
             json!({"id": "c1", "model": "m", "choices": [
                 {"index": MARKER, "message": {"role": "assistant", "content": MARKER}}]}),
             "choices[0].index: expected u32, found string",
+        ),
+        (
+            "chat",
+            json!({"id": "c1", "model": "m", "choices": null, "note": MARKER}),
+            "choices: expected array, found null",
+        ),
+        (
+            "chat",
+            detailed(json!(MARKER)),
+            "choices[0].message.reasoning_details: expected array, found string",
+        ),
+        (
+            "chat",
+            detailed(json!({"deep": MARKER})),
+            "choices[0].message.reasoning_details: expected array, found object",
         ),
         (
             "anthropic-api",
@@ -302,6 +321,26 @@ async fn a_refused_chunk_of_a_started_stream_is_logged_by_member_and_mismatch() 
         assert_eq!(line.level, tracing::Level::WARN, "{target}");
         assert_eq!(line.field("kind"), Some("rejected_chunk"), "{target}");
         assert_eq!(line.field("reason"), Some(reason), "{target}");
+        assert!(outcome.quoting().is_empty(), "{:?}", outcome.quoting());
+    }
+}
+
+/// A `null` in its place is read as none, any other type is not.
+#[tokio::test]
+async fn a_chunk_whose_reasoning_details_are_no_list_is_logged_by_member_and_mismatch() {
+    for (details, found) in [
+        (json!(MARKER), "string"),
+        (json!({"deep": MARKER}), "object"),
+    ] {
+        let chunk = chat_chunk(json!({"reasoning_details": details}), None).1;
+        let wire = [opening("chat"), event(&chunk.to_string())].concat();
+
+        let outcome = ask("chat", streaming("chat", wire), true).await;
+
+        let line = outcome.line(STREAM_FAILED);
+        let reason = format!("choices[0].delta.reasoning_details: expected array, found {found}");
+        assert_eq!(line.field("kind"), Some("rejected_chunk"), "{found}");
+        assert_eq!(line.field("reason"), Some(reason.as_str()));
         assert!(outcome.quoting().is_empty(), "{:?}", outcome.quoting());
     }
 }

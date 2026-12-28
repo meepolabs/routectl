@@ -24,6 +24,18 @@ use crate::content_part::ContentPart;
 use crate::system_content::SystemContent;
 use crate::tool_def::ToolDef;
 
+/// Read a `null` member as an absent one, for a member whose type has no
+/// `null` of its own. Goes with `#[serde(default)]` on every such member of
+/// the Chat reply types: some hosts write `null` where others leave the
+/// member out.
+fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
 /// Deserialize the OpenAI `stop` field, which the spec allows as EITHER
 /// a bare string (`"###"`) OR an array of strings (`["A","B"]`). serde's
 /// derive only accepts the array shape, so a bare string would fail and
@@ -1080,7 +1092,11 @@ pub struct Message {
 
     /// Echoed reasoning from a prior assistant turn (typed-blocks shape).
     /// Anthropic tool-use loops require these to be passed back unmodified.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub reasoning_details: Vec<ReasoningDetail>,
 
     /// Optional author name (OpenAI function/tool naming).
@@ -1242,13 +1258,13 @@ impl ReasoningConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatResponse {
     /// Upstream response id (empty when the upstream omitted it).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub id: String,
     /// Model that produced the response (empty when omitted).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub model: String,
     /// Unix creation timestamp (zero when omitted).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub created: i64,
     /// Completion choices.
     pub choices: Vec<Choice>,
@@ -1285,7 +1301,7 @@ pub struct ChatResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Choice {
     /// Zero-based choice index.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub index: u32,
     /// The assistant message for this choice.
     pub message: Message,
@@ -1317,13 +1333,13 @@ pub struct Choice {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Usage {
     /// Tokens in the prompt.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub prompt_tokens: u32,
     /// Tokens generated in the completion.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub completion_tokens: u32,
     /// Sum of prompt and completion tokens.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub total_tokens: u32,
     /// Reasoning tokens billed, when the upstream reports them separately.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1477,13 +1493,13 @@ pub struct TokenCount {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatChunk {
     /// Upstream chunk id (empty when omitted).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub id: String,
     /// Model that produced the chunk (empty when omitted).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub model: String,
     /// Per-choice deltas carried by this chunk.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub choices: Vec<ChunkChoice>,
     /// Streaming usage update. Anthropic emits cache stats in
     /// `message_delta` events; routectl surfaces them here so OpenAI-SSE
@@ -1517,12 +1533,12 @@ pub struct ChatChunk {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkChoice {
     /// Zero-based choice index this delta applies to.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub index: u32,
     /// The incremental delta for this choice. Empty when the wire has none:
     /// Azure OpenAI's asynchronous content filter sends its annotations, and
     /// a `content_filter` finish, on a choice without `delta`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub delta: ChunkDelta,
     /// Why generation stopped, on the terminal chunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1554,7 +1570,11 @@ pub struct ChunkDelta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
     /// Incremental typed reasoning blocks.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub reasoning_details: Vec<ReasoningDetail>,
     /// Incremental assistant tool-call requests, passed through verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2404,3 +2424,7 @@ mod thinking_tests;
 #[cfg(test)]
 #[path = "schema_thinking_object_tests.rs"]
 mod thinking_object_tests;
+
+#[cfg(test)]
+#[path = "schema_null_member_tests.rs"]
+mod null_member_tests;

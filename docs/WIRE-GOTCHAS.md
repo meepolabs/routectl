@@ -38,6 +38,22 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   of a blocked answer, on a choice with no `delta`. Handled by
   `#[serde(default)]` on `ChunkChoice.delta`.
 
+- **`null` where other hosts leave a member out.** OpenCode with
+  `deepseek-v4.1-flash` sends `"reasoning_details": null` in some stream
+  chunks. In a whole reply and in a chunk, every modeled member that may
+  be absent may also be `null` and then reads as absent:
+  `null_as_default` in `crates/routectl-core/src/schema.rs`, on each
+  defaulted member of the Chat reply types that is not an `Option`. The
+  `null` is not passed on: a Chat client gets the reply it would get
+  without the member. An unmodeled member, such as a streamed
+  `logprobs`, still reaches it as sent. A member that has to be there
+  (`choices`, `message` and its `role` in a whole reply, the `type` of a
+  reasoning detail) is still refused when `null`, and so is a value of
+  another type, with two exceptions in a stream: a `refusal` that is not
+  a string is left out, and the `<think>`-tag reader takes a value of the
+  wrong type as absent. The DeepSeek and vLLM reasoning lift runs before
+  that read and treats `null` details as none too.
+
 - **Post-`[DONE]` SSE trailers**. Some openai-compat hosts emit a
   bookkeeping chunk (e.g. `data: {"choices":[],"cost":"0"}`) after
   the `[DONE]` terminator. Handled by an explicit `return` in the SSE

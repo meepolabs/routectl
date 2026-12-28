@@ -203,12 +203,14 @@ pub(super) fn lift_delta_reasoning_content(
         let detail_val = serde_json::to_value(detail)
             .map_err(|e| Error::streaming(format!("provider `{id}`: detail serialize: {e}")))?;
 
-        delta
-            .entry("reasoning_details")
-            .or_insert_with(|| Value::Array(vec![]))
-            .as_array_mut()
-            .expect("just inserted array")
-            .push(detail_val);
+        let details = delta.entry("reasoning_details").or_insert(Value::Null);
+        if details.is_null() {
+            *details = Value::Array(Vec::new());
+        }
+        // Any other type stays as sent, for the typed read to refuse.
+        if let Some(details) = details.as_array_mut() {
+            details.push(detail_val);
+        }
     }
     Ok(())
 }
@@ -1020,6 +1022,40 @@ mod tests {
         assert_eq!(val["usage"]["total_tokens"], 30);
         assert!(val.get("choices").is_none());
         assert_eq!(idx, 0, "no reasoning detail -> index unchanged");
+    }
+
+    /// A list keeps its entries, `null` counts as none, and a value of any
+    /// other type is left as sent for the typed read to refuse.
+    #[test]
+    fn a_lifted_reasoning_delta_joins_the_details_the_chunk_has() {
+        let sent = json!({"type": "reasoning.text", "text": "sent"});
+        // (details in the chunk, how many entries the lift leaves; None: untouched)
+        let rows = [
+            (None, Some(1)),
+            (Some(Value::Null), Some(1)),
+            (Some(json!([sent])), Some(2)),
+            (Some(json!("text")), None),
+            (Some(json!({"text": "t"})), None),
+        ];
+        for (details, entries) in rows {
+            let mut val = json!({"choices": [{"delta": {"reasoning": "why"}}]});
+            if let Some(details) = &details {
+                val["choices"][0]["delta"]["reasoning_details"] = details.clone();
+            }
+
+            let lifted = lift_delta_reasoning_content("test", &mut val, "deepseek-v1", &mut 0);
+
+            assert!(lifted.is_ok(), "{details:?}");
+            let left = &val["choices"][0]["delta"]["reasoning_details"];
+            match entries {
+                Some(count) => {
+                    let left = left.as_array().expect("a list");
+                    assert_eq!(left.len(), count, "{details:?}");
+                    assert_eq!(left[count - 1]["text"], "why", "{details:?}");
+                }
+                None => assert_eq!(Some(left), details.as_ref()),
+            }
+        }
     }
 
     #[test]

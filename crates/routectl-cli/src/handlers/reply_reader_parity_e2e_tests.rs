@@ -15,7 +15,7 @@ use wiremock::{MockServer, ResponseTemplate};
 use super::ingress_handle::ingress_handle;
 use super::reply_block_order_e2e_tests::Session;
 use super::reply_content_e2e_tests::{
-    PARIS, TEXT, THOUGHT, chat_chunk, chat_reply, chat_whole, messages_body, messages_frames,
+    PARIS, TEXT, THOUGHT, chat_body, chat_chunk, chat_reply, messages_body, messages_frames,
     messages_reply, named_sse, received, request, responses_reply, text_block, tool_use_blocks,
 };
 use super::reply_lane_content_e2e_tests::{MessagesLane, item_added, item_done};
@@ -23,7 +23,7 @@ use super::stream_tool_identity_slot_tests::chain_router;
 use super::stream_tool_identity_tests::{ALIAS as CHAIN, converse_frame, mock_upstream};
 use super::zero_detection_tests::{
     BedrockShape, Case, Ingress, UPSTREAM, bedrock_case, case, chat_provider, deepseek_model,
-    json_headers, responses_provider, sse, sse_response,
+    event_payloads, json_headers, responses_provider, sse, sse_response,
 };
 use crate::ingress::anthropic::AnthropicIngress;
 use crate::ingress::openai::OpenAiIngress;
@@ -196,20 +196,27 @@ fn converse_answer(streamed: bool, thinking: Thinking) -> ResponseTemplate {
 }
 
 fn chat_answer(streamed: bool) -> ResponseTemplate {
+    chat_answer_with(streamed, |_| {})
+}
+
+/// The Chat answer after `edit` has changed its body, or each of its chunks.
+fn chat_answer_with(streamed: bool, edit: fn(&mut Value)) -> ResponseTemplate {
     let mut call = json!({"id": "call_a", "type": "function",
                           "function": {"name": "weather", "arguments": PARIS}});
     if !streamed {
-        return chat_whole(
+        let mut body = chat_body(
             json!({"role": "assistant", "reasoning_content": THOUGHT, "content": TEXT,
                    "tool_calls": [call]}),
             "tool_calls",
         );
+        edit(&mut body);
+        return ResponseTemplate::new(200).set_body_json(body);
     }
     call["index"] = json!(0);
     let mut usage = chat_chunk(json!({}), None);
     usage.1["choices"] = json!([]);
     usage.1["usage"] = json!({"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4});
-    let frames = [
+    let mut frames = [
         chat_chunk(
             json!({"role": "assistant", "reasoning_content": THOUGHT}),
             None,
@@ -219,6 +226,9 @@ fn chat_answer(streamed: bool) -> ResponseTemplate {
         chat_chunk(json!({}), Some("tool_calls")),
         usage,
     ];
+    for (_, chunk) in &mut frames {
+        edit(chunk);
+    }
     sse_response(sse(&frames, true))
 }
 
@@ -554,6 +564,158 @@ async fn a_chat_stream_choice_without_a_delta_does_not_end_the_stream() {
                 "{name}, {client:?}"
             );
         }
+    }
+}
+
+/// The message or delta of each choice of `reply`.
+fn each_message(reply: &mut Value, edit: impl Fn(&mut Value)) {
+    for choice in reply["choices"].as_array_mut().into_iter().flatten() {
+        for name in ["message", "delta"] {
+            if let Some(message) = choice.get_mut(name) {
+                edit(message);
+            }
+        }
+    }
+}
+
+fn null_reasoning_details(reply: &mut Value) {
+    each_message(reply, |message| message["reasoning_details"] = Value::Null);
+}
+
+/// Sets to `null` what the answer can do without: the members it does not
+/// have, those that name the first choice or the reply, an empty delta, and
+/// an empty list of choices in a chunk.
+fn null_all_it_can_do_without(reply: &mut Value) {
+    each_message(reply, |message| {
+        if message.as_object().is_some_and(serde_json::Map::is_empty) {
+            *message = Value::Null;
+            return;
+        }
+        for name in [
+            "role",
+            "content",
+            "refusal",
+            "reasoning_details",
+            "tool_calls",
+        ] {
+            if message.get(name).is_none_or(Value::is_null) {
+                message[name] = Value::Null;
+            }
+        }
+    });
+    for choice in reply["choices"].as_array_mut().into_iter().flatten() {
+        choice["index"] = Value::Null;
+        choice["matched_stop_sequence"] = Value::Null;
+    }
+    if reply["choices"] == json!([]) {
+        reply["choices"] = Value::Null;
+    }
+    if reply["usage"].is_object() {
+        for name in [
+            "reasoning_tokens",
+            "cache_read_input_tokens",
+            "cache_creation",
+        ] {
+            reply["usage"][name] = Value::Null;
+        }
+    }
+    for name in ["id", "model", "created"] {
+        reply[name] = Value::Null;
+    }
+}
+
+/// With and without a dialect that adds to `reasoning_details` itself.
+#[tokio::test]
+async fn a_null_member_of_a_chat_reply_reads_as_an_absent_one_for_every_client() {
+    type Row = (&'static str, fn(&mut Value));
+    let rows: [Row; 2] = [
+        ("reasoning_details", null_reasoning_details),
+        ("all", null_all_it_can_do_without),
+    ];
+    for (name, edit) in rows {
+        for client in CLIENTS {
+            for (streamed, lifts) in [(false, false), (false, true), (true, false), (true, true)] {
+                // Arrange
+                let row = format!("{name} to {client:?}, streamed={streamed}, lifts={lifts}");
+                let answering = |reply: ResponseTemplate| {
+                    let mut probe = case(
+                        "chat",
+                        client,
+                        request(client, streamed),
+                        reply,
+                        chat_provider,
+                    );
+                    if lifts {
+                        probe.model = deepseek_model;
+                    }
+                    probe
+                };
+
+                // Act
+                let absent = received(&answering(chat_answer(streamed))).await;
+                let null = received(&answering(chat_answer_with(streamed, edit))).await;
+
+                // Assert
+                let null = Held::read(client, &null, streamed);
+                assert_answer(&null, client, &row);
+                assert_eq!(null, Held::read(client, &absent, streamed), "{row}");
+            }
+        }
+    }
+}
+
+/// A Chat client is not sent the `null` on: its reply is that of a provider
+/// that left the member out.
+#[tokio::test]
+async fn a_chat_client_gets_the_same_reply_for_null_reasoning_details_as_for_none() {
+    for streamed in [false, true] {
+        let mut replies = Vec::new();
+        for reply in [
+            chat_answer(streamed),
+            chat_answer_with(streamed, null_reasoning_details),
+        ] {
+            let body = request(Ingress::Chat, streamed);
+            let probe = case("chat", Ingress::Chat, body, reply, chat_provider);
+            let body = received(&probe).await;
+            let mut events = if streamed {
+                event_payloads(&body)
+            } else {
+                vec![serde_json::from_slice(&body).expect("completion")]
+            };
+            // The time a stream is written at.
+            for event in &mut events {
+                event.as_object_mut().expect("an object").remove("created");
+            }
+            replies.push(events);
+        }
+
+        assert!(!replies[0].is_empty());
+        assert_eq!(replies[0], replies[1], "streamed={streamed}");
+    }
+}
+
+/// The type of a reply's message also reads a client's history.
+#[tokio::test]
+async fn null_reasoning_details_in_a_chat_clients_history_are_sent_on_as_none() {
+    for target in ["chat", "anthropic-api", "converse"] {
+        let mut sent = Vec::new();
+        for is_null in [false, true] {
+            // Arrange
+            let mut turn = json!({"role": "assistant", "content": TEXT});
+            if is_null {
+                turn["reasoning_details"] = Value::Null;
+            }
+            let history = json!([
+                {"role": "user", "content": "hi"}, turn, {"role": "user", "content": "go on"}]);
+            let session = Session::start().await;
+
+            // Act
+            session.chat_client_bytes(target, &history, false).await;
+
+            // Assert
+            sent.push(session.upstream_body(target).await);
+        }
+        assert_eq!(sent[0], sent[1], "{target}");
     }
 }
 

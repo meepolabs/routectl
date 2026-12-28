@@ -2046,7 +2046,7 @@ mod tests {
 
     /// A mid-stream JSON error envelope (Azure content filter, OpenRouter
     /// overload, NIM auth-wall) must produce `Error::Upstream`, not
-    /// `Error::NormalizeResponse("chunk deserialize: ...")`.
+    /// `Error::NormalizeResponse`.
     #[test]
     fn mid_stream_error_envelope_returns_upstream_error() {
         let raw = json!({

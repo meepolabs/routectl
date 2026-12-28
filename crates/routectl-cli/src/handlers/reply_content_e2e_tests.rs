@@ -264,10 +264,14 @@ pub(super) fn chat_chunk(delta: Value, finish: Option<&str>) -> (Option<&'static
 }
 
 pub(super) fn chat_whole(message: Value, finish: &str) -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
+    ResponseTemplate::new(200).set_body_json(chat_body(message, finish))
+}
+
+pub(super) fn chat_body(message: Value, finish: &str) -> Value {
+    json!({
         "id": "c1", "object": "chat.completion", "created": 1_700_000_000_i64, "model": UPSTREAM,
         "choices": [{"index": 0, "finish_reason": finish, "message": message}],
-        "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}))
+        "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}})
 }
 
 /// A Chat stream of text and two calls whose argument fragments arrive as

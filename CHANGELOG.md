@@ -534,14 +534,19 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
-- **A whole Messages reply whose thinking has no signature is accepted.** routectl, and other Anthropic-compatible
-  services, leave the signature out for a model that does not sign, and routectl's `anthropic-messages` and Bedrock
-  Invoke providers then failed the whole reply after the model had answered; streams worked. The reply now arrives as it
-  does in a stream: Messages and Chat clients get the text and the thinking, and a whole reply to a Messages client has
-  no `signature` the provider did not send. A Responses client gets everything but that thinking, as in a stream,
-  because it could not be sent back.
+- **A whole Messages reply whose thinking has no signature is accepted.** routectl leaves the signature out for a model
+  that does not sign, and the `anthropic-messages` and Bedrock Invoke providers of a routectl in front of it then failed
+  the whole reply after the model had answered; streams worked. The reply now arrives as it does in a stream: Messages
+  and Chat clients get the text and the thinking, and a whole reply to a Messages client has no `signature` the provider
+  did not send. A Responses client gets everything but that thinking, as in a stream, because it could not be sent back.
 - **A Chat stream with a choice that has no `delta` no longer fails.** Azure OpenAI's asynchronous content filter sends
   its results, and the end of a filtered answer, in this form.
+- **A Chat reply with `null` for a member it could leave out no longer fails.** OpenCode's `deepseek-v4.1-flash`
+  sometimes sends `"reasoning_details": null` in a stream, and routectl ended the stream there. Every optional member
+  that routectl reads in a Chat reply, whole or streamed, may now be `null`, and the client gets the same reply as if it
+  were left out. Members routectl does not read still reach a Chat client as sent, `null` included. A `null` for a
+  required member, or a value of the wrong type, is refused where it was before. A Chat client's own message with
+  `"reasoning_details": null` is accepted too; the provider is sent nothing for it.
 - **A Responses client's own `tool_choice` reaches an `openai-responses` target as written.** A choice of an MCP tool
   was sent as a function the request does not declare, or dropped, and a choice of a hosted tool such as
   `{"type": "web_search"}` was dropped, so a call the client demanded became optional. A choice whose tool is left out
