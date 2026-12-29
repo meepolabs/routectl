@@ -61,7 +61,7 @@
 
 use serde_json::{Map, Value};
 
-use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
+use routectl_core::wire_check::{EditKind, EditSite, WirePath, WireTap, forwards_unknowns};
 use routectl_core::{ChatRequest, ReasoningConfig, RequestProvenance, is_canonical_request_key};
 
 use super::AuthKind;
@@ -84,10 +84,9 @@ use crate::wire_declare::declare;
 /// reasoning object.
 ///
 /// A request that turns reasoning off states an effort of "none" and nothing
-/// beside it: no default summary, and no overlay sub-key except those of a
-/// Responses client, whose own object goes out as it wrote it. Where a repair
-/// replaced that "none" by a level, no default summary is added either, and
-/// where it left "none" out the whole object is left out.
+/// beside it, whoever wrote a sub-key: an upstream may refuse one, and there is
+/// no reasoning for it to shape. The level a repair put in place of that "none"
+/// goes out alone too, and where the repair left "none" out so is the object.
 pub(super) fn apply_reasoning(
     request: &mut ResponsesRequest,
     req: &ChatRequest,
@@ -95,27 +94,19 @@ pub(super) fn apply_reasoning(
 ) {
     let overlay = responses_reasoning_overlay(req);
     let effort = emitted_effort(req).map(str::to_string);
-    if effort
-        .as_deref()
-        .is_some_and(ReasoningConfig::is_off_effort)
-    {
-        let is_responses_client =
-            req.routectl_internal.provenance == RequestProvenance::ResponsesIngress;
-        let mut extra = overlay.filter(|_| is_responses_client).unwrap_or_default();
-        extra.remove("effort");
-        request.reasoning = Some(ResponsesReasoning {
-            effort,
-            summary: None,
-            extra,
-        });
-        return;
-    }
     let is_off_repaired = req.routectl_internal.reasoning_off_repaired;
-    if is_off_repaired && effort.is_none() {
+    let is_off = effort
+        .as_deref()
+        .is_some_and(ReasoningConfig::is_off_effort);
+    if is_off || is_off_repaired {
         if let Some(tap) = tap {
-            let site = EditSite::DialectFieldStrip;
-            declare(tap, site, "/reasoning", EditKind::Remove);
+            declare_left_out(tap, effort.is_some(), overlay.as_ref());
         }
+        request.reasoning = effort.map(|effort| ResponsesReasoning {
+            effort: Some(effort),
+            summary: None,
+            extra: Map::new(),
+        });
         return;
     }
     let (enabled, budget) = req
@@ -141,7 +132,6 @@ pub(super) fn apply_reasoning(
             extra.insert("summary".into(), other);
             None
         }
-        None if is_off_repaired => None,
         None => {
             if let Some(tap) = tap {
                 declare(
@@ -160,6 +150,21 @@ pub(super) fn apply_reasoning(
         summary,
         extra,
     });
+}
+
+/// Declare what a body for a turn without reasoning leaves out: every sub-key
+/// of `overlay` beside an effort that `is_stated`, else the whole object.
+fn declare_left_out(tap: &WireTap, is_stated: bool, overlay: Option<&Map<String, Value>>) {
+    let site = EditSite::DialectFieldStrip;
+    if !is_stated {
+        declare(tap, site, "/reasoning", EditKind::Remove);
+        return;
+    }
+    let sub_keys = overlay.into_iter().flat_map(Map::keys);
+    for key in sub_keys.filter(|key| *key != "effort") {
+        let pointer = WirePath::from_segments(["reasoning", key.as_str()]).pattern();
+        declare(tap, site, pointer, EditKind::Remove);
+    }
 }
 
 /// The `reasoning.effort` the Responses body carries for `req`.

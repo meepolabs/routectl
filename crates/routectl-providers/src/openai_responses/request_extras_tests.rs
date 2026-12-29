@@ -290,10 +290,10 @@ fn reasoning_context_only_still_emits_reasoning_object() {
 }
 
 /// Thinking turned off goes out as `{"effort": "none"}` alone, whatever level,
-/// budget or sub-key sits beside it, and with no default summary. Only what a
-/// Responses client itself wrote beside its own effort is kept.
+/// budget or sub-key sits beside it, whoever wrote it, and with no default
+/// summary.
 #[test]
-fn reasoning_turned_off_is_sent_as_none_with_only_a_responses_clients_own_sub_keys() {
+fn reasoning_turned_off_is_sent_as_none_alone() {
     use routectl_core::RequestProvenance as From;
     let config = |enabled, effort: Option<&str>, max_tokens| ReasoningConfig {
         effort: effort.map(str::to_string),
@@ -366,14 +366,14 @@ fn reasoning_turned_off_is_sent_as_none_with_only_a_responses_clients_own_sub_ke
             config(None, Some("none"), None),
             Some(&summary),
             From::ResponsesIngress,
-            &json!({"effort": "none", "summary": "concise"}),
+            &alone,
         ),
         (
             "a Responses client's context",
             config(None, Some("none"), None),
             Some(&context),
             From::ResponsesIngress,
-            &json!({"effort": "none", "context": "all_turns"}),
+            &alone,
         ),
     ];
     for (name, reasoning, extras, from, want) in rows {

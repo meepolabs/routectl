@@ -98,6 +98,11 @@ async fn a_client_that_turns_thinking_off_reaches_an_openai_format_provider_as_n
             json!({"reasoning": {"effort": "none"}}),
             true,
         ),
+        (
+            Ingress::Responses,
+            json!({"reasoning": {"effort": "none", "summary": "auto", "context": "all_turns"}}),
+            true,
+        ),
         (Ingress::Chat, json!({}), false),
         (Ingress::Anthropic, json!({}), false),
         (Ingress::Responses, json!({}), false),

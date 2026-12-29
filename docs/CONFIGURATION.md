@@ -2116,7 +2116,9 @@ like a `base_url` repoint, while switching an entry between `cloud` and the
 When a client turns thinking off, routectl says so to the provider: an
 `openai-chat` target gets `reasoning_effort: "none"` and an `openai-responses`
 target gets `reasoning: {"effort": "none"}`, on every host, the ChatGPT login and
-Bedrock Mantle included. A client turns thinking off with an effort of `none`,
+Bedrock Mantle included. Nothing goes out beside that `none`: a `summary`, a
+`context` or any other member of a client's `reasoning` object is left out, since
+a provider may refuse it. A client turns thinking off with an effort of `none`,
 with `thinking: {"type": "disabled"}` or `enabled: false`, or with a thinking
 budget of zero. A client that says nothing about thinking still sends nothing.
 A Chat model whose `reasoning_dialect` is not `openai` keeps that dialect's own way.

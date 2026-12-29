@@ -320,6 +320,17 @@ fn site_rows() -> Vec<SiteRow> {
             EditKind::Add,
         ),
         row(
+            "a sub-key beside an effort of none",
+            || ChatRequest {
+                provider_extras: Some(json!({"reasoning": {"context": "all_turns"}})),
+                ..with_effort("none")
+            },
+            || with_effort("none"),
+            EditSite::DialectFieldStrip,
+            "/reasoning/context",
+            EditKind::Remove,
+        ),
+        row(
             "encrypted reasoning include",
             request,
             || ChatRequest {

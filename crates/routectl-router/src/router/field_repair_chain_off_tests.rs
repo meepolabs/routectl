@@ -531,14 +531,12 @@ mod thinking_off {
         );
     }
 
-    /// A Responses client's own summary goes with the "none" it wrote, stays
-    /// beside the level that replaces it, and goes when the setting is refused:
-    /// alone it would ask for thinking again.
+    /// A Responses client's own summary goes out beside neither its "none" nor
+    /// the level that replaces it, and not alone when the setting is refused.
     #[tokio::test]
-    async fn a_responses_clients_summary_follows_its_none() {
-        let summary = |level: &str| Some(json!({"effort": level, "summary": "concise"}));
+    async fn a_responses_clients_summary_is_sent_with_no_attempt_of_its_none() {
         for (respond, after) in [
-            (names_levels as Respond, summary("low")),
+            (names_levels as Respond, Some(json!({"effort": "low"}))),
             (refuses_the_setting, None),
         ] {
             let (lane, toml, egress) = LANES[2];
@@ -550,7 +548,7 @@ mod thinking_off {
             let (_, ok) = on_walk(&router, Walk::Complete, req).await;
 
             assert!(ok, "{lane}");
-            assert_eq!(all_said(&seat), [summary("none"), after], "{lane}");
+            assert_eq!(all_said(&seat), [states(egress, "none"), after], "{lane}");
         }
     }
 

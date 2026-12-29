@@ -115,13 +115,28 @@ fn sent_off(input: &RejectionInput<'_>) -> bool {
     RejectionSite::sent_effort_of(input.site.as_ref()) == SentEffort::Off
 }
 
-/// Whether the rejection names the effort, by its canonical path or by the
-/// member an OpenAI-format body holds it in.
+/// The places a rejection may name the effort by: its canonical path, the member
+/// of either OpenAI-format body, and the object that holds only the effort beside
+/// a "none".
+const EFFORT_PLACES: [&[&str]; 4] = [
+    &["output_config", "effort"],
+    &["reasoning_effort"],
+    &["reasoning", "effort"],
+    &["reasoning"],
+];
+
+/// Whether the rejection names one of [`EFFORT_PLACES`], in its message or its
+/// `error.param`, certain or not.
 fn names_the_effort(input: &RejectionInput<'_>) -> bool {
-    matches!(
-        named_root(input).as_deref(),
-        Some("output_config" | "reasoning_effort" | "reasoning")
-    )
+    let named = localized(input).map(|field| field.identity).or_else(|| {
+        let param = input.err.parsed_body()?.error_param()?;
+        Some(FieldIdentity::folded(param.split('.')))
+    });
+    named.is_some_and(|named| {
+        EFFORT_PLACES
+            .iter()
+            .any(|place| named == FieldIdentity::folded(place.iter().copied()))
+    })
 }
 
 /// The top-level member the rejection names, in its message or its

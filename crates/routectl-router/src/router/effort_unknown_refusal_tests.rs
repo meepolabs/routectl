@@ -302,6 +302,30 @@ async fn only_a_refusal_that_may_be_about_the_none_costs_a_second_request() {
             at("input", Value::Null),
             1,
         ),
+        (
+            "the responses setting, from a chat host",
+            Lane::Chat,
+            at("reasoning.effort", Value::Null),
+            2,
+        ),
+        (
+            "the chat setting, from a responses host",
+            Lane::Responses,
+            at("reasoning_effort", Value::Null),
+            2,
+        ),
+        (
+            "another member of the reasoning object",
+            Lane::Responses,
+            at("reasoning.summary", Value::Null),
+            1,
+        ),
+        (
+            "another member of the reasoning object, coded",
+            Lane::Responses,
+            at("reasoning.context", coded()),
+            1,
+        ),
         ("another status", Lane::Chat, unknown(413), 1),
         (
             "an overlong prompt",
@@ -321,6 +345,74 @@ async fn only_a_refusal_that_may_be_about_the_none_costs_a_second_request() {
         assert!(served.is_err(), "{name}");
         assert_eq!(chain.hits().await, [asked], "{name}");
         assert!(meta.learned_capabilities.is_empty(), "{name}");
+    }
+}
+
+/// A Responses client's turn at `level` with a summary and a context beside it.
+fn reasoning_at(level: &str) -> ChatRequest {
+    let mut req = turning_off(plain(RequestProvenance::ResponsesIngress), effort(level));
+    let beside = json!({"summary": "auto", "context": "all_turns"});
+    req.provider_extras = Some(json!({ "reasoning": beside }));
+    let said = json!({"effort": level, "summary": "auto", "context": "all_turns"});
+    as_sent(req, json!({ "reasoning": said }))
+}
+
+/// A host may refuse the members a Responses client sends beside its effort. A
+/// "none" goes out without them, so such a turn is answered at once; one that
+/// asks for a level carries them.
+#[tokio::test]
+async fn a_none_is_sent_without_the_members_a_host_may_refuse() {
+    for stream in [false, true] {
+        // Arrange
+        let chain = start(&[(Lane::Responses, OPEN)], stream).await;
+        let server = &chain.servers[0];
+        server.reset().await;
+        let ok = success(Lane::Responses, stream);
+        Mock::given(method("POST"))
+            .respond_with(move |sent: &wiremock::Request| {
+                let reasoning = body_of(sent)["reasoning"].clone();
+                ["summary", "context"]
+                    .iter()
+                    .find(|member| reasoning.get(**member).is_some())
+                    .map_or_else(
+                        || ok.clone(),
+                        |member| {
+                            let named = format!("reasoning.{member}");
+                            let message = format!(
+                                "Unsupported parameter: '{named}' is not supported with this model."
+                            );
+                            refusal(400, &message, json!(named), json!("unsupported_parameter"))
+                        },
+                    )
+            })
+            .mount(server)
+            .await;
+
+        // Act
+        let (off, meta) = send(&chain, reasoning_at("none"), stream).await;
+        let (high, _) = send(&chain, reasoning_at("high"), stream).await;
+
+        // Assert
+        assert!(off.is_ok(), "stream={stream}: {off:?}");
+        assert!(
+            high.is_err(),
+            "stream={stream}: control: the host refuses them"
+        );
+        assert!(meta.learned_capabilities.is_empty(), "stream={stream}");
+        let received = chain.servers[0].received_requests().await;
+        let sent: Vec<Value> = received
+            .expect("recording")
+            .iter()
+            .map(|sent| body_of(sent)["reasoning"].clone())
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                json!({"effort": "none"}),
+                json!({"effort": "high", "summary": "auto", "context": "all_turns"}),
+            ],
+            "stream={stream}"
+        );
     }
 }
 
