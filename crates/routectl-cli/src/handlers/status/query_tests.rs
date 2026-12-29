@@ -87,7 +87,7 @@ async fn out_of_vocabulary_bodies_return_a_leak_free_400() {
         r#"{"window":"all","group_by":"upstream"}"#,
         r#"{"window":"all","group_by":"outcome"}"#,
         r#"{"window":"all","group_by":"class"}"#,
-        r#"{"window":"all","group_by":"client"}"#,
+        r#"{"window":"all","group_by":"harness"}"#,
         r#"{"window":"all","group_by":"model","seat":"LEAKMARKER"}"#,
         r#"{"group_by":"model"}"#,
         r#"{"window":"all"}"#,

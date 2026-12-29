@@ -98,6 +98,51 @@ pub(super) struct MergedRead {
     pub timings: TimingSamples,
 }
 
+impl MergedRead {
+    /// The same rows at the base grain: each fine group merged across the
+    /// clients it was split by. The timing values are left out.
+    pub(super) fn across_clients(&self, limit: &ReadLimit) -> Result<Self, QueryError> {
+        let base = |key: &GroupKey| GroupKey {
+            client: None,
+            ..key.clone()
+        };
+        let mut lifetimes = LifetimesByRow::new();
+        for ((key, bucket), from) in &self.lifetimes {
+            limit.check()?;
+            merge_lifetimes(
+                lifetimes.entry((base(key), *bucket)).or_default(),
+                from.clone(),
+            );
+        }
+        let mut classes = ClassesByRow::new();
+        for ((key, bucket), from) in &self.classes {
+            limit.check()?;
+            merge_classes(
+                classes.entry((base(key), *bucket)).or_default(),
+                from.clone(),
+            );
+        }
+        let fine = self
+            .rows
+            .iter()
+            .map(|(row, bucket)| {
+                let mut row = row.clone();
+                row.agg.key.client = None;
+                (row, *bucket)
+            })
+            .collect();
+        merge(
+            vec![SliceRows {
+                fine,
+                lifetimes,
+                classes,
+                timings: TimingSamples::default(),
+            }],
+            limit,
+        )
+    }
+}
+
 /// Read `spec`'s window on `db` (whose read limit is already installed) and on
 /// up to [`SLICES`] - 1 further connections, and merge the slices.
 ///
@@ -291,6 +336,7 @@ impl SliceJob<'_> {
             alias_filter: self.spec.alias_filter.as_deref(),
             provider_filter: self.spec.provider_filter.as_deref(),
             model_filter: self.spec.model_filter.as_deref(),
+            grain: self.spec.group_by.grain(),
             watermark: self.watermark,
             anchor_ms: self.spec.from_ms,
         };
@@ -445,6 +491,7 @@ pub(super) fn merge(slices: Vec<SliceRows>, limit: &ReadLimit) -> Result<MergedR
             &a.provider_kind,
             &a.seat,
             a.source,
+            &a.client,
             a_bucket,
         )
             .cmp(&(
@@ -455,6 +502,7 @@ pub(super) fn merge(slices: Vec<SliceRows>, limit: &ReadLimit) -> Result<MergedR
                 &b.provider_kind,
                 &b.seat,
                 b.source,
+                &b.client,
                 b_bucket,
             ))
     });

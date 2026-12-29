@@ -8,6 +8,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::db::{UsageDb, open};
+use crate::query::aggregate::Grain;
 use crate::query::grouped::{BucketSpec, QueryMetrics, QueryResult, QuerySpec, query_with};
 use crate::query::slices::ReadPlan;
 use crate::query::{AggRow, RowCost, UNATTRIBUTED};
@@ -322,6 +323,7 @@ fn statement_labels(db: &UsageDb, group_by: GroupDim) -> Vec<String> {
         alias_filter: None,
         provider_filter: None,
         model_filter: None,
+        grain: Grain::Base,
         watermark: i64::MAX,
         anchor_ms: 0,
     };
@@ -458,12 +460,16 @@ fn each_bucket_and_group_is_its_own_rows_percentiles() {
 }
 
 #[test]
-fn every_timing_statement_seeks_its_window_through_the_covering_index() {
+fn every_timing_statement_seeks_its_window_and_only_the_clients_leaves_the_covering_index() {
     // Arrange
     let (_dir, db) = open_db();
 
     for group_by in GroupDim::ALL {
         let (unbucketed, bucketed) = statements(group_by);
+        let index = match group_by {
+            GroupDim::Client => "INDEX idx_requests_ts_start",
+            _ => "COVERING INDEX idx_requests_agg",
+        };
         for sql in <[&str; 2]>::from((unbucketed, bucketed)) {
             // Act
             let mut stmt = db
@@ -481,8 +487,9 @@ fn every_timing_statement_seeks_its_window_through_the_covering_index() {
             // Assert
             assert_eq!(
                 plan,
-                ["SEARCH requests USING COVERING INDEX idx_requests_agg \
-                  (ts_start>? AND ts_start<?)"],
+                [format!(
+                    "SEARCH requests USING {index} (ts_start>? AND ts_start<?)"
+                )],
                 "{group_by:?}"
             );
         }

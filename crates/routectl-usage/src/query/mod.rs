@@ -101,6 +101,29 @@ macro_rules! fine_key {
     };
 }
 
+/// The persisted `harness` token of a client no rule recognizes. A macro for
+/// the same reason as [`count_tokens_operation`]; welded to
+/// [`Harness::Other`](crate::record::Harness::Other) at compile time.
+macro_rules! other_client {
+    () => {
+        "other"
+    };
+}
+
+/// One row's client. A row written before the `harness` column existed reads
+/// as the unrecognized client. No index holds `harness`, so a statement that
+/// takes this expression reads the table row.
+macro_rules! client_expr {
+    () => {
+        concat!("COALESCE(harness, '", other_client!(), "')")
+    };
+}
+
+const _: () = assert!(
+    const_str_eq(other_client!(), crate::record::Harness::Other.as_str()),
+    "the client expression must name the persisted token of an unrecognized client"
+);
+
 const _: () = assert!(
     const_str_eq(
         count_tokens_operation!(),
@@ -247,6 +270,10 @@ pub struct GroupKey {
     /// usage to price, and always on [`aggregate`] and [`errors_by_class`],
     /// which do not decide it.
     pub source: Option<CredentialSource>,
+    /// The `requests.harness` token of the client that sent the requests,
+    /// `other` for an unrecognized one. `Some` only on the rows of a
+    /// [`GroupDim::Client`] query, the one read that splits by it.
+    pub client: Option<String>,
 }
 
 /// One aggregate row at the finest cost-relevant granularity:

@@ -843,6 +843,7 @@ fn lifetime_statements_select_exactly_the_rows_with_a_positive_write_total() {
         alias_filter: None,
         provider_filter: None,
         model_filter: None,
+        grain: Grain::Base,
         watermark: i64::MAX,
         anchor_ms: 0,
     };

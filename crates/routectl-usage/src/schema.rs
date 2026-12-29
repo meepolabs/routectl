@@ -402,7 +402,8 @@ macro_rules! forwarded_marker_expr {
 /// Covering index for the grouped read and the windowed aggregates (v24;
 /// without its last four entries at v22): `ts_start` first for the window
 /// range, then everything the aggregate, error-class, cache-write and timing
-/// statements read, so each is answered without visiting the wide table rows.
+/// statements read, so each is answered without visiting the wide table rows;
+/// the statements of the client grouping alone read one column it lacks.
 /// `extra` is held only as the marker it is read for. Reading one more column
 /// silently falls back to a table lookup per row, so tests weld the column set
 /// to the statements and check that their programs read no row.

@@ -4,8 +4,19 @@
     model: 'By model',
     alias: 'By alias',
     provider: 'By provider',
-    seat: 'By seat'
+    seat: 'By seat',
+    client: 'By client'
   };
+
+  // The client token of a request routectl did not recognize the sender of.
+  var OTHER_CLIENT = 'other';
+
+  // A group's name as the table shows it. The server names a client by its
+  // stored token; one this build does not know is shown as sent.
+  function groupName(g) {
+    if (selectedGroupBy !== 'client') { return g.label; }
+    return ownWords(HARNESS_NAMES, g.label) || (g.label === OTHER_CLIENT ? 'Other' : g.label);
+  }
 
   // The height the group section last drew at, held while the section waits
   // for the answer to a new selection, so a loading section never collapses
@@ -13,6 +24,11 @@
   var trafficSectionPx = 0;
 
   var TRAFFIC_READ_FAILED = "Couldn't read traffic from routectl";
+  var TRAFFIC_READ_TIMED_OUT = 'This range took too long to read. Try a shorter one';
+
+  function trafficFailedText() {
+    return SOURCES[QUERY_SOURCE].code === 'query_timeout' ? TRAFFIC_READ_TIMED_OUT : TRAFFIC_READ_FAILED;
+  }
 
   // Latency is read over every request while time to first token
   // (TTFT_POPULATION) is read over streamed successes only, so a failing
@@ -27,7 +43,7 @@
     var stack = tabStack();
     stack.appendChild(trafficControls());
     var section = viewSection(QUERY_SOURCE, buildTrafficGroups, GROUP_BY_TITLES[selectedGroupBy],
-      TRAFFIC_READ_FAILED);
+      trafficFailedText());
     reserveTrafficHeight(section);
     stack.appendChild(section);
     return stack;
@@ -98,7 +114,7 @@
 
   function trafficTable(groups) {
     var tbl = mkTable('traffic-groups', 'Traffic ' + GROUP_BY_TITLES[selectedGroupBy].toLowerCase(), [
-      sortBy(K('Group'), 'group', function (g) { return g.label; }),
+      sortBy(K('Group'), 'group', groupName),
       sortBy(N('Requests'), 'requests', function (g) { return num0(g.metrics.requests); }),
       sortBy(titled(N('Error rate'), ERROR_RATE_METHOD), 'errors', function (g) { return errorRate(g.metrics); }),
       sortBy(N('Input'), 'input', function (g) { return num0(g.metrics.input_tokens); }),
@@ -120,7 +136,7 @@
   function trafficRow(tbl, g, key) {
     var m = g.metrics;
     xrow(tbl, key, [
-      g.label,
+      groupName(g),
       magSpan(m.requests),
       errorRateFigure(m),
       magSpan(m.input_tokens),
@@ -133,7 +149,7 @@
       pairs: trafficPairs(m),
       blocks: [errorClassBlock(m), endedEarlyBlock(m), aliasChainBlock(g),
         costSourcesBlock(m), missingPriceBlock(trafficMissingPrices(m))]
-    });
+    }, null, groupName(g));
   }
 
   function trafficHint(shown, omitted) {

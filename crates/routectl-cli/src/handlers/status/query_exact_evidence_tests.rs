@@ -18,6 +18,8 @@ struct Recorded {
     millions: Option<i64>,
     source: Option<&'static str>,
     seat_group: &'static str,
+    /// The stored client, `None` on a row from before it was recorded.
+    client: Option<&'static str>,
 }
 
 const KEYED: Recorded = Recorded {
@@ -31,6 +33,7 @@ const KEYED: Recorded = Recorded {
     millions: Some(1),
     source: Some("configured_credential"),
     seat_group: "#one",
+    client: None,
 };
 
 const NO_ATTEMPT: Recorded = Recorded {
@@ -55,6 +58,7 @@ const ZERO_ATTEMPTS: [Recorded; 9] = [
     },
     Recorded {
         name: "login",
+        client: Some("codex_cli"),
         seat: Some("anthropic#work"),
         millions: Some(4),
         source: Some("managed_login"),
@@ -63,6 +67,7 @@ const ZERO_ATTEMPTS: [Recorded; 9] = [
     },
     Recorded {
         name: "login, 0 attempts",
+        client: Some("other"),
         seat: Some("anthropic#work"),
         millions: Some(8),
         seat_group: "anthropic#work",
@@ -78,6 +83,7 @@ const ZERO_ATTEMPTS: [Recorded; 9] = [
     },
     Recorded {
         name: "client",
+        client: Some("claude_code"),
         marked: true,
         millions: Some(16),
         source: Some("client_provided"),
@@ -111,6 +117,7 @@ const MARKED_GATEWAY: [Recorded; 2] = [
     },
     Recorded {
         name: "gateway client",
+        client: Some("claude_code"),
         model: "m-gateway",
         provider: "gateway",
         kind: "openai-compat",
@@ -131,9 +138,9 @@ fn recorded_ledger(path: &Path, rows: &[Recorded]) {
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
                  requested_model, alias, model, provider, provider_kind, upstream, seat, \
                  stream, outcome, latency_ms, tool_count, msg_count, attempt_count, \
-                 fallback_count, operation, extra, input_tokens) \
+                 fallback_count, operation, extra, input_tokens, harness) \
                  VALUES (?1, ?1, ?2, 'anthropic', ?3, ?2, ?3, ?4, ?5, 'up', ?6, 0, 'ok', 10, \
-                 0, 1, ?7, 0, 'inference', ?8, ?9)",
+                 0, 1, ?7, 0, 'inference', ?8, ?9, ?10)",
                 rusqlite::params![
                     now - 1_000,
                     row.name,
@@ -144,6 +151,7 @@ fn recorded_ledger(path: &Path, rows: &[Recorded]) {
                     row.attempts,
                     row.marked.then_some(r#"{"credential_source":"forwarded"}"#),
                     row.millions.map(|n| n * MILLION),
+                    row.client,
                 ],
             )
             .expect("insert row");
@@ -228,6 +236,7 @@ async fn assert_reported_exactly(rows: &[Recorded], total_cost: &str) {
             GroupDim::Alias => row.name,
             GroupDim::Provider => row.provider,
             GroupDim::Seat => row.seat_group,
+            GroupDim::Client => row.client.unwrap_or("other"),
         };
         let labels: std::collections::BTreeSet<&str> = rows.iter().map(label).collect();
         let groups: BTreeMap<String, Reported> = labels

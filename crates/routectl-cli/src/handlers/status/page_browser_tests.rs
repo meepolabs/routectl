@@ -95,6 +95,7 @@ struct Populated {
     query_alias: Value,
     query_provider: Value,
     query_seat: Value,
+    query_client: Value,
     query_series: Value,
 }
 
@@ -113,6 +114,7 @@ impl Populated {
             query_alias: query(GroupDim::Alias, None),
             query_provider: query(GroupDim::Provider, None),
             query_seat: query(GroupDim::Seat, None),
+            query_client: query(GroupDim::Client, None),
             query_series: query(GroupDim::Provider, Some(BucketUnit::Hour)),
         }
     }
@@ -126,6 +128,7 @@ impl Populated {
             (Some("alias"), false) => Some(&self.query_alias),
             (Some("provider"), false) => Some(&self.query_provider),
             (Some("seat"), false) => Some(&self.query_seat),
+            (Some("client"), false) => Some(&self.query_client),
             (Some("provider"), true) => Some(&self.query_series),
             _ => None,
         }

@@ -5,7 +5,7 @@
 //! seat, source` -- the kind is part of the grain because reasoning pricing
 //! depends on the structure the row was written under, not on current config,
 //! the seat so a seat grouping reads the persisted column, and the credential
-//! source so no priced row mixes two), with each fine row's cache-write lifetimes and error classes beside it; the fold in this module
+//! source so no priced row mixes two; a client grouping adds the client), with each fine row's cache-write lifetimes and error classes beside it; the fold in this module
 //! prices each fine row through a caller-supplied closure BEFORE the upstream dimension is
 //! discarded, rolls the priced fine rows up to the requested coarse dimension,
 //! and derives the display metrics. Totals are folded from the SAME per-group
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::UsageDb;
 
-use super::aggregate::ClassesByRow;
+use super::aggregate::{ClassesByRow, Grain};
 use super::cache_lifetimes::attach_all;
 use super::deadline::{DeadlineGuard, ReadLimit};
 use super::slices::{MergedRead, ReadPlan, WindowRows, read_merged};
@@ -157,11 +157,20 @@ pub enum GroupDim {
     /// The credential the row was served under: the persisted `seat` column,
     /// or for a row without one, what its credential source says.
     Seat,
+    /// The client that sent the request: the persisted `harness` token, and
+    /// `other` for a row written before that column existed.
+    Client,
 }
 
 impl GroupDim {
     /// Every grouping, in display order.
-    pub const ALL: [Self; 4] = [Self::Model, Self::Alias, Self::Provider, Self::Seat];
+    pub const ALL: [Self; 5] = [
+        Self::Model,
+        Self::Alias,
+        Self::Provider,
+        Self::Seat,
+        Self::Client,
+    ];
 
     /// The wire token for this grouping.
     pub const fn as_str(self) -> &'static str {
@@ -170,12 +179,22 @@ impl GroupDim {
             Self::Alias => "alias",
             Self::Provider => "provider",
             Self::Seat => "seat",
+            Self::Client => "client",
         }
     }
 
     /// The grouping whose token is `token`, or `None` for an unknown token.
     pub fn parse(token: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|dim| dim.as_str() == token)
+    }
+
+    /// The grain the ledger is read at for this grouping. Only the client
+    /// grouping needs a column the base grain leaves out.
+    pub(super) const fn grain(self) -> Grain {
+        match self {
+            Self::Model | Self::Alias | Self::Provider | Self::Seat => Grain::Base,
+            Self::Client => Grain::Client,
+        }
     }
 
     /// The grouping column of `key`, or `(unattributed)` when it is NULL; the
@@ -186,6 +205,7 @@ impl GroupDim {
             Self::Model => key.model.as_deref(),
             Self::Alias => Some(key.alias.as_str()),
             Self::Provider => key.provider.as_deref(),
+            Self::Client => key.client.as_deref(),
             Self::Seat => {
                 return seat_label(key.seat.as_deref(), key.provider.as_deref(), key.source)
                     .into_owned();
@@ -599,6 +619,11 @@ pub(super) fn query_with(
 /// The groups and totals are priced over the whole window and each series
 /// bucket over itself, so the additive counts reconcile by construction and
 /// the priced and ratio figures need not (see [`QueryResult::series`]).
+///
+/// A row's price depends on everything it holds, so splitting the fine rows by
+/// client can price usage the unsplit row could not. The client grouping's
+/// totals and buckets are therefore priced from the rows merged back across
+/// clients, which makes them the figures every other grouping reports.
 fn read_and_fold(
     db: &UsageDb,
     spec: &QuerySpec,
@@ -612,13 +637,24 @@ fn read_and_fold(
     let mut read = read_merged(db, spec, limit, plan)?;
     let ranks =
         std::mem::take(&mut read.timings).finish(spec.bucket.map(|bucket| bucket.count), limit)?;
-    let (groups, buckets) = fold(spec, read, &price, limit)?;
-
-    let mut totals = GroupAcc::default();
-    for acc in groups.values() {
-        limit.check()?;
-        totals.merge(acc);
-    }
+    let (groups, totals, buckets) = match spec.group_by.grain() {
+        Grain::Base => {
+            let (groups, buckets) = fold(spec, spec.bucket, read, &price, limit)?;
+            let totals = sum_groups(&groups, limit)?;
+            (groups, totals, buckets)
+        }
+        Grain::Client => {
+            let (whole, buckets) = fold(
+                spec,
+                spec.bucket,
+                read.across_clients(limit)?,
+                &price,
+                limit,
+            )?;
+            let (groups, _) = fold(spec, None, read, &price, limit)?;
+            (groups, sum_groups(&whole, limit)?, buckets)
+        }
+    };
     let TimingRanks {
         groups: group_ranks,
         totals: total_ranks,
@@ -646,11 +682,24 @@ fn read_and_fold(
     })
 }
 
+/// The window's accumulator: every group's, summed.
+fn sum_groups(
+    groups: &BTreeMap<String, GroupAcc>,
+    limit: &ReadLimit,
+) -> Result<GroupAcc, QueryError> {
+    let mut totals = GroupAcc::default();
+    for acc in groups.values() {
+        limit.check()?;
+        totals.merge(acc);
+    }
+    Ok(totals)
+}
+
 /// The coarse groups by label and, on the series path, the buckets by index.
 type Folded = (BTreeMap<String, GroupAcc>, BTreeMap<i64, GroupAcc>);
 
-/// Fold the merged fine rows into the coarse groups and, on the series path,
-/// the buckets.
+/// Fold the merged fine rows into the coarse groups and, with a `grid`, the
+/// buckets.
 ///
 /// A bucket is priced from its own fine rows. The groups are priced from the
 /// same fine rows merged across their buckets first, so a group's figures are
@@ -666,6 +715,7 @@ type Folded = (BTreeMap<String, GroupAcc>, BTreeMap<i64, GroupAcc>);
 /// fails.
 fn fold(
     spec: &QuerySpec,
+    grid: Option<BucketSpec>,
     read: MergedRead,
     price: &impl Fn(&AggRow) -> RowCost,
     limit: &ReadLimit,
@@ -681,13 +731,13 @@ fn fold(
     let mut buckets: BTreeMap<i64, GroupAcc> = BTreeMap::new();
     for (fine, bucket_ix) in rows {
         limit.check()?;
-        if let Some(bucket) = spec.bucket
+        if let Some(bucket) = grid
             && (bucket_ix < 0 || bucket_ix >= bucket.count as i64)
         {
             return Err(QueryError::InvalidBucket);
         }
         let row_classes = take_classes(&fine.agg.key, bucket_ix, &mut classes);
-        if spec.bucket.is_some() {
+        if grid.is_some() {
             let cost = price(&fine.agg);
             buckets
                 .entry(bucket_ix)

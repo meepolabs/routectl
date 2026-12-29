@@ -5573,7 +5573,7 @@ the command prints a multi-window summary (today / this week / this
 month / all time) as separate blocks. The only trailing windows are
 `--last-24h` and `--last-7d`.
 
-**Breakdown.** `--by model|alias|provider|seat` rolls the rows up to
+**Breakdown.** `--by model|alias|provider|seat|client` rolls the rows up to
 that dimension; omit `--by` to group by model. Every report ends with a
 `total` row. `seat` is the credential each request was served with, as
 recorded with the request and never read from the current config, so
@@ -5587,6 +5587,11 @@ switching, renaming or removing a provider moves no past request:
 - `(unattributed)`, for everything else: a request that was refused or
   dropped before any attempt was recorded, and a request an older version
   recorded without saying which credential served it.
+
+`client` is the program that sent each request, as recognized when the
+request arrived: `claude_code`, `codex_cli`, or `other` for a client routectl
+does not recognize and for a request an older version recorded without a
+client. The dashboard shows them as Claude Code, Codex and Other.
 
 The report reads
 the same grouped query as `/status/query`, so for the same window and
@@ -6231,10 +6236,12 @@ QUERY /status/query
 (`last24h` and `last7d` are the trailing 24 hours and 7 days ending at the
 request, the rest local calendar windows, as for `routectl usage`; a series
 on a trailing window starts its buckets at the window's start); `group_by` is one of
-`model`, `alias`, `provider`, `seat` (`seat` groups by the credential each
+`model`, `alias`, `provider`, `seat`, `client` (`seat` groups by the credential each
 request was served with, by the same rule as `routectl usage --by seat`: the
 recorded seat, `#<entry>`, `(client-provided)` or `(unattributed)`, never
-read from the current config); optional `alias`, `provider` and `model` keys narrow
+read from the current config; `client` groups by the program that sent the
+request, `claude_code`, `codex_cli` or `other`, by the same rule as `routectl usage
+--by client`); optional `alias`, `provider` and `model` keys narrow
 the result to one routing alias, served provider or model. `model` matches the
 model label the `model` grouping shows: the served model, or the requested model
 for a request that was never dispatched. An optional `bucket` key, `hour` or

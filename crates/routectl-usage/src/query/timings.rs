@@ -24,9 +24,9 @@ use super::{CredentialSource, QueryError};
 /// and the credential source where the label depends on them (NULL otherwise),
 /// the bucket index, the TTFT of an eligible row (NULL otherwise) and the
 /// latency, for every inference row of the window. Every column it reads is in
-/// the covering index.
+/// the covering index, except the client grouping's label.
 macro_rules! timings_sql {
-    ($label:literal, $provider:literal, $source:expr, $bucket:literal) => {
+    ($label:expr, $provider:literal, $source:expr, $bucket:literal) => {
         concat!(
             "SELECT ",
             $label,
@@ -50,7 +50,7 @@ WHERE ",
 /// The bucket expression of the series read: the same global grid index the
 /// series aggregate groups on (`?7` the width, `?8` the anchor).
 macro_rules! timings_sql_pair {
-    ($label:literal, $provider:literal, $source:expr) => {
+    ($label:expr, $provider:literal, $source:expr) => {
         (
             timings_sql!($label, $provider, $source, "0"),
             timings_sql!($label, $provider, $source, "(ts_start - ?8) / ?7"),
@@ -69,6 +69,7 @@ pub(super) const fn statements(group_by: GroupDim) -> (&'static str, &'static st
         GroupDim::Alias => timings_sql_pair!("alias", "NULL", "NULL"),
         GroupDim::Provider => timings_sql_pair!("provider", "NULL", "NULL"),
         GroupDim::Seat => timings_sql_pair!("seat", "provider", credential_source_expr!()),
+        GroupDim::Client => timings_sql_pair!(client_expr!(), "NULL", "NULL"),
     }
 }
 

@@ -1982,7 +1982,7 @@ fn cents(text: &str) -> i64 {
 
 /// All four credential sources under one provider name are one $31
 /// figure under every grouping, each priced dollar in it once, and the opened
-/// rows list each source's part. By model, alias and provider the sources are
+/// rows list each source's part. By model, alias, provider and client the sources are
 /// one group, which lists all four in one fixed order; by seat each is a group
 /// of its own, and their figures and lines add up to the same.
 ///
@@ -1996,6 +1996,10 @@ fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping(
         let answer = sourced_answer(FOUR_SOURCES, by, false);
 
         let out = observe_sources(by, &answer);
+        let details_of = |shown: &str| {
+            let sent = if by == "client" { "other" } else { shown };
+            &out["details"][id_key(sent)]["sources"]
+        };
 
         let rows = out["rows"].as_array().expect("rows");
         let total: i64 = rows
@@ -2007,7 +2011,7 @@ fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping(
         let mut lines: std::collections::BTreeMap<String, i64> = Default::default();
         for r in rows {
             let label = r["label"].as_str().expect("a label");
-            let block = &out["details"][id_key(label)]["sources"];
+            let block = details_of(label);
             let listed = if block.is_null() {
                 let shown = r["cost"]["shown"].as_str().expect("a figure");
                 rows_of(&[("Configured credential", shown)])
@@ -2045,7 +2049,7 @@ fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping(
         } else {
             assert_eq!(rows.len(), 1, "by {by}: {out:#}");
             let label = rows[0]["label"].as_str().expect("a label");
-            let block = &out["details"][id_key(label)]["sources"];
+            let block = details_of(label);
             assert_eq!(rows[0]["cost"]["shown"], "$31.00", "by {by}: {out:#}");
             assert_eq!(block["head"], "Cost by credential", "by {by}: {block:#}");
             assert_eq!(tally_rows(block), rows_of(&FOUR_SOURCE_LINES), "by {by}");
@@ -2369,6 +2373,193 @@ fn page_browser_traffic_a_failed_read_says_what_failed_in_plain_words() {
             .as_str()
             .is_some_and(|c| c == "db_unavailable"),
         "{warm:#}"
+    );
+}
+
+/// The served answer of the client grouping over a ledger with rows of every
+/// stored client token, a token this page has no name for, and none.
+fn clients_answer() -> Value {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    use crate::handlers::status::query::fixture::{Seed, query_answer, seed_ledger};
+    let clients: [(Option<&str>, usize); 5] = [
+        (Some("claude_code"), 5),
+        (Some("new_client"), 4),
+        (Some("other"), 1),
+        (None, 2),
+        (Some("codex_cli"), 1),
+    ];
+    let ids: Vec<(String, Option<&str>)> = clients
+        .iter()
+        .flat_map(|&(token, n)| (0..n).map(move |i| (format!("{token:?}-{i}"), token)))
+        .collect();
+    let seeds: Vec<Seed<'_>> = ids
+        .iter()
+        .map(|(id, _)| (id.as_str(), 1, "a", Some("m"), Some("p"), None, "ok", None))
+        .collect();
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let db_path = dir.path().join("usage.db");
+    seed_ledger(&db_path, &seeds, FIXTURE_NOW_MS);
+    let db = routectl_usage::open(&db_path).expect("open the ledger");
+    for (id, token) in &ids {
+        db.conn()
+            .execute(
+                "UPDATE requests SET harness = ?2 WHERE request_id = ?1",
+                rusqlite::params![id, token],
+            )
+            .expect("set the client");
+    }
+    let panel = query_answer(
+        &db_path,
+        routectl_router::Config::default(),
+        br#"{"window":"all","group_by":"client"}"#,
+        FIXTURE_NOW_MS,
+    )
+    .expect("the route takes the body");
+    serde_json::to_value(panel).expect("the query panel serializes")
+}
+
+/// The client grouping names the clients it knows, shows a token it does not
+/// know as sent, and sorts by the names it shows; the picker stays one line
+/// inside the window at every supported size.
+///
+/// Mutation checks: return g.label from groupName -> red; leave the row name
+/// out of trafficRow -> red (the toggles).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_names_each_client_and_shows_an_unknown_one_as_sent() {
+    let answer = clients_answer();
+    for setup in &PANEL_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario(
+                "traffic-names",
+                "traffic?range=all&group=client",
+                &[("routectlTrafficAnswers", json!({ "client": answer }))],
+            ),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+
+        let at = setup.name;
+        let names = ["Claude Code", "new_client", "Other", "Codex"];
+        assert_eq!(out["view"]["title"], "By client", "{at}: {out:#}");
+        assert_eq!(out["view"]["pressed"], "Client", "{at}: {out:#}");
+        assert_eq!(out["view"]["rows"], json!(names), "{at}: {out:#}");
+        assert_eq!(
+            out["toggles"],
+            json!(names.map(|name| format!("Details for {name}"))),
+            "{at}"
+        );
+        assert_eq!(out["sort"], "ascending", "{at}: {out:#}");
+        assert_eq!(
+            out["sorted"],
+            json!(["Claude Code", "Codex", "Other", "new_client"]),
+            "{at}: {out:#}"
+        );
+        let picker = out["picker"].as_array().expect("the picker");
+        let texts: Vec<&str> = picker.iter().filter_map(|b| b["text"].as_str()).collect();
+        assert_eq!(texts, ["Model", "Alias", "Provider", "Seat", "Client"]);
+        for button in picker {
+            assert_eq!(button["box"]["top"], picker[0]["box"]["top"], "{at}");
+            assert!(
+                button["box"]["right"].as_f64() <= out["inner_width"].as_f64(),
+                "{at}: {out:#}"
+            );
+        }
+        assert_eq!(out["page_scrolls_sideways"], false, "{at}");
+    }
+}
+
+/// The answer the route gives in place of `answer` when it reads nothing.
+fn unavailable_answer(answer: &Value, code: &str) -> Value {
+    json!({
+        "schema_version": answer["schema_version"],
+        "as_of": null,
+        "data": null,
+        "unavailable": code,
+    })
+}
+
+/// A client read that ran out of time says so under its own heading, with no
+/// table of another grouping beside it at any repaint; another grouping then
+/// draws its table, and going back says it again. Any other failure keeps the
+/// general sentence, and the retry the card promises draws the table once a
+/// read succeeds. A page the daemon then refuses has stopped for that reason,
+/// and says so with the general sentence.
+///
+/// Mutation checks: pass TRAFFIC_READ_FAILED for every code -> red; pass
+/// TRAFFIC_READ_TIMED_OUT for every code -> red; keep `data` in
+/// resetMovedQuerySources -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_timed_out_client_read_leaves_the_other_groupings_working() {
+    const TIMED_OUT: &str = "This range took too long to read. Try a shorter one";
+    const FAILED: &str = "Couldn't read traffic from routectl";
+    let good = clients_answer();
+    let run = |client: Value, steps: Value, stop: bool| {
+        browser::run_scenario(&traffic_scenario(
+            "traffic-switch-groupings",
+            "traffic",
+            &[
+                ("routectlTrafficAnswers", json!({ "client": client })),
+                ("routectlTrafficSteps", steps),
+                ("routectlTrafficStop", json!(stop)),
+            ],
+        ))
+        .result
+    };
+    let there_and_back = json!([
+        ["client", "card"],
+        ["provider", "table"],
+        ["client", "card"]
+    ]);
+
+    for (code, sentence) in [("query_timeout", TIMED_OUT), ("db_unavailable", FAILED)] {
+        let out = run(
+            unavailable_answer(&good, code),
+            there_and_back.clone(),
+            false,
+        );
+
+        for step in [0, 2] {
+            let view = &out["steps"][step];
+            assert_eq!(view["title"], "By client", "{code}: {out:#}");
+            assert_eq!(view["rows"], Value::Null, "{code}: {out:#}");
+            assert_eq!(view["card"]["lead"], format!("{sentence}; retrying"));
+            assert_eq!(view["card"]["code"], code);
+        }
+        let provider = &out["steps"][1];
+        assert_eq!(provider["title"], "By provider", "{code}: {out:#}");
+        assert_eq!(provider["card"], Value::Null, "{code}: {out:#}");
+        assert!(provider["rows"].as_array().is_some_and(|r| !r.is_empty()));
+        let seen = out["seen"].as_array().expect("the repaints");
+        let of_client = || seen.iter().filter(|s| s["pressed"] == "Client");
+        assert!(of_client().count() > 0, "{code}: no repaint was seen");
+        for view in of_client() {
+            assert_eq!(view["rows"], Value::Null, "{code}: an old table: {view:#}");
+        }
+    }
+
+    let recovered = run(
+        json!([unavailable_answer(&good, "query_timeout"), good]),
+        json!([["client", "card"], ["client", "table"]]),
+        false,
+    );
+    assert_eq!(recovered["steps"][1]["card"], Value::Null, "{recovered:#}");
+    assert_eq!(recovered["steps"][1]["rows"][0], "Claude Code");
+
+    let stopped = run(
+        unavailable_answer(&good, "query_timeout"),
+        json!([["client", "card"]]),
+        true,
+    );
+    assert_eq!(
+        stopped["stopped"]["card"]["lead"],
+        format!("{FAILED}; polling has stopped"),
+        "{stopped:#}"
     );
 }
 

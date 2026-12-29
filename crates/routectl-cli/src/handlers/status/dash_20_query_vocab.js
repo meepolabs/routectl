@@ -154,7 +154,8 @@
     ['model', 'Model'],
     ['alias', 'Alias'],
     ['provider', 'Provider'],
-    ['seat', 'Seat']
+    ['seat', 'Seat'],
+    ['client', 'Client']
   ];
 
   // The fields this page reads from each GET panel, at any depth, envelope
@@ -284,7 +285,13 @@
     {"window":"month","group_by":"seat"},
     {"window":"all","group_by":"seat"},
     {"window":"last24h","group_by":"seat"},
-    {"window":"last7d","group_by":"seat"}
+    {"window":"last7d","group_by":"seat"},
+    {"window":"today","group_by":"client"},
+    {"window":"week","group_by":"client"},
+    {"window":"month","group_by":"client"},
+    {"window":"all","group_by":"client"},
+    {"window":"last24h","group_by":"client"},
+    {"window":"last7d","group_by":"client"}
   ];
 
   // Flatten ONE validated metrics object (see isMetricsShape): every field

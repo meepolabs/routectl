@@ -87,6 +87,25 @@ fn page_browser_a_reload_restores_view_range_group_and_scope() {
     assert_traffic_week_alias_scoped("after reload", &run.result["after"]);
 }
 
+/// The client grouping in the address survives a reload: the picker shows it
+/// pressed, the table is headed by it, and the QUERY asks for it.
+///
+/// Mutation check: drop the `client` pair from GROUP_BYS -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_reload_restores_the_client_grouping() {
+    let run = browser::run_scenario(&url_scenario("url-reload", "traffic?group=client"));
+
+    for side in ["before", "after"] {
+        let report = &run.result[side];
+        assert_eq!(report["hash"], "#traffic?group=client", "{side}");
+        assert_eq!(report["group"], "Client", "{side}: {report:#}");
+        assert!(titles(report).contains(&"By client"), "{side}: {report:#}");
+        let last = queries(report).last().expect("a QUERY was issued");
+        assert_eq!(last["group_by"], "client", "{side}: {last}");
+    }
+}
+
 /// Every address is rewritten to its canonical form: the first of a
 /// duplicate key wins, an unknown key or a value outside its vocabulary is
 /// dropped, keys come back in their fixed order, and an old `#<tab>/<window>`
@@ -107,6 +126,7 @@ fn page_browser_an_address_is_rewritten_canonical() {
         ),
         ("now?group=Alias", "#now"),
         ("now?group=seat", "#now?group=seat"),
+        ("now?group=client", "#now?group=client"),
         ("now?sort=models.cost.desc", "#now"),
         ("now?range=%77eek", "#now?range=week"),
         ("now?range=week%", "#now"),

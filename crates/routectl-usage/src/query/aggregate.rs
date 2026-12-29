@@ -235,7 +235,15 @@ macro_rules! query_agg_select {
     };
 }
 
-/// The FROM and WHERE of both query statements: the grouped read's shared
+/// The subquery column a client-grain statement adds, selected and grouped as
+/// `client` outside it.
+macro_rules! client_column {
+    () => {
+        concat!(", ", client_expr!(), " AS client")
+    };
+}
+
+/// The FROM and WHERE of the query statements: the grouped read's shared
 /// predicate (`read_filters!` in the parent module).
 ///
 /// The subquery decides each row's source before the grouping. A grouped
@@ -243,8 +251,10 @@ macro_rules! query_agg_select {
 /// naming the evidence there would read `extra` from the table row. The
 /// `LIMIT -1` keeps every row and stops SQLite from flattening the subquery
 /// back into the grouped statement.
+///
+/// `$client` is [`client_column`] at the client grain and empty otherwise.
 macro_rules! query_agg_from_where {
-    () => {
+    ($client:expr) => {
         concat!(
             "
 FROM (
@@ -254,7 +264,9 @@ FROM (
         cache_write_5m, cache_write_1h, cache_write_tokens, server_tool_use,
         ",
             credential_source_expr!(),
-            " AS source
+            " AS source",
+            $client,
+            "
     FROM requests AS r
     WHERE ",
             read_filters!(),
@@ -277,7 +289,7 @@ FROM (
 /// which only this statement decides.
 pub const QUERY_AGG_SQL: &str = concat!(
     query_agg_select!(),
-    query_agg_from_where!(),
+    query_agg_from_where!(""),
     agg_group_by!("source")
 );
 
@@ -295,15 +307,50 @@ pub const QUERY_AGG_SQL: &str = concat!(
 pub const SERIES_AGG_SQL: &str = concat!(
     query_agg_select!(),
     ",\n    (ts_start - ?8) / ?7                                AS bucket",
-    query_agg_from_where!(),
+    query_agg_from_where!(""),
     agg_group_by!("source"),
     ", bucket"
 );
+
+/// What a grouped read splits its rows by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Grain {
+    /// The columns of `fine_key!`. Every statement at this grain is answered
+    /// from an index alone.
+    Base,
+    /// The base columns and the client. Every statement at this grain selects
+    /// the client as its LAST column and reads the table row for it.
+    Client,
+}
+
+/// The `(unbucketed, bucketed)` aggregate statements at `grain`.
+pub(super) const fn aggregate_statements(grain: Grain) -> (&'static str, &'static str) {
+    match grain {
+        Grain::Base => (QUERY_AGG_SQL, SERIES_AGG_SQL),
+        Grain::Client => (
+            concat!(
+                query_agg_select!(),
+                ",\n    client",
+                query_agg_from_where!(client_column!()),
+                agg_group_by!("source"),
+                ", client"
+            ),
+            concat!(
+                query_agg_select!(),
+                ",\n    (ts_start - ?8) / ?7 AS bucket,\n    client",
+                query_agg_from_where!(client_column!()),
+                agg_group_by!("source"),
+                ", bucket, client"
+            ),
+        ),
+    }
+}
 
 /// One [`QUERY_AGG_SQL`] row: the shared base aggregate plus the raw
 /// numerators / denominators / maxima the fold turns into display metrics.
 /// Deliberately NOT folded into `AggRow`: that struct is the existing panel's
 /// contract and gains nothing from these columns.
+#[derive(Clone)]
 pub(super) struct FineRow {
     /// The base aggregate, identical in shape to what [`aggregate`] returns.
     pub agg: AggRow,
@@ -352,16 +399,16 @@ pub(super) struct FineRow {
 pub fn aggregate(db: &UsageDb, from_ms: i64, to_ms: i64) -> Result<Vec<AggRow>, QueryError> {
     let mut stmt = db.conn().prepare(AGG_SQL)?;
     let rows = stmt
-        .query_map([from_ms, to_ms], map_agg_row)?
+        .query_map([from_ms, to_ms], |row| map_agg_row(row, Grain::Base))?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
 
 /// Build a [`FineRow`] from a [`QUERY_AGG_SQL`] result row: the base columns
 /// through the shared mapper, then the ten extra columns by ordinal.
-pub(super) fn map_fine_row(row: &Row) -> rusqlite::Result<FineRow> {
+pub(super) fn map_fine_row(row: &Row, grain: Grain) -> rusqlite::Result<FineRow> {
     Ok(FineRow {
-        agg: map_agg_row(row)?,
+        agg: map_agg_row(row, grain)?,
         ttfb_max: row.get(34)?,
         ttft_sum: row.get(35)?,
         ttft_count: row.get(36)?,
@@ -376,11 +423,11 @@ pub(super) fn map_fine_row(row: &Row) -> rusqlite::Result<FineRow> {
 }
 
 /// Build a [`FineRow`] plus its bucket index from a [`SERIES_AGG_SQL`] result
-/// row. That statement is [`QUERY_AGG_SQL`] with ONE trailing column appended,
-/// so the shared mapper reads every column it already knows and only the bucket
-/// index is read here.
-pub(super) fn map_fine_row_bucketed(row: &Row) -> rusqlite::Result<(FineRow, i64)> {
-    let fine = map_fine_row(row)?;
+/// row. That statement is [`QUERY_AGG_SQL`] with the bucket index after its
+/// columns, so the shared mapper reads every column it already knows and only
+/// the bucket index is read here.
+pub(super) fn map_fine_row_bucketed(row: &Row, grain: Grain) -> rusqlite::Result<(FineRow, i64)> {
+    let fine = map_fine_row(row, grain)?;
     let bucket = row.get(44)?;
     Ok((fine, bucket))
 }
@@ -425,8 +472,13 @@ pub(super) const GROUP_KEY_COLUMNS: usize = 7;
 
 /// Read the [`GroupKey`] from the first [`GROUP_KEY_COLUMNS`] columns of a
 /// grain-keyed result row. Every statement whose rows are matched by key reads
-/// it here, so no reader can key on a different column set.
-pub(super) fn read_group_key(row: &Row) -> rusqlite::Result<GroupKey> {
+/// it here, so no reader can key on a different column set. A client-grain row
+/// carries the client in its last column.
+pub(super) fn read_group_key(row: &Row, grain: Grain) -> rusqlite::Result<GroupKey> {
+    let client = match grain {
+        Grain::Base => None,
+        Grain::Client => row.get(row.as_ref().column_count() - 1)?,
+    };
     Ok(GroupKey {
         model: row.get(0)?,
         provider: row.get(1)?,
@@ -435,13 +487,14 @@ pub(super) fn read_group_key(row: &Row) -> rusqlite::Result<GroupKey> {
         provider_kind: row.get(4)?,
         seat: row.get(5)?,
         source: row.get(6)?,
+        client,
     })
 }
 
 /// Build an `AggRow` from a result row. The column order matches `AGG_SQL`.
-fn map_agg_row(row: &Row) -> rusqlite::Result<AggRow> {
+fn map_agg_row(row: &Row, grain: Grain) -> rusqlite::Result<AggRow> {
     Ok(AggRow {
-        key: read_group_key(row)?,
+        key: read_group_key(row, grain)?,
         requests: row.get(7)?,
         ok: row.get(8)?,
         errors: row.get(9)?,
@@ -489,8 +542,11 @@ fn map_agg_row(row: &Row) -> rusqlite::Result<AggRow> {
 /// that splits by it; the unbucketed form selects a constant and adds nothing,
 /// since a constant GROUP BY term would read as a column ordinal. The source is
 /// decided in a subquery for the reason [`query_agg_from_where`] gives.
+///
+/// `$client_column` is [`client_column`] and `$client` its outer name at the
+/// client grain; both are empty otherwise.
 macro_rules! errors_by_class_sql {
-    ($bucket:literal, $group_bucket:literal) => {
+    ($bucket:literal, $group_bucket:literal, $client_column:expr, $client:literal) => {
         concat!(
             "SELECT
     ",
@@ -499,12 +555,16 @@ macro_rules! errors_by_class_sql {
             $bucket,
             " AS bucket,
     COALESCE(resolved_class, 'unclassified')            AS class,
-    COUNT(*)                                            AS count
+    COUNT(*)                                            AS count",
+            $client,
+            "
 FROM (
     SELECT ts_start, model, requested_model, provider, upstream, alias,
         provider_kind, seat, resolved_class, ",
             credential_source_expr!(),
-            " AS source
+            " AS source",
+            $client_column,
+            "
     FROM requests
     WHERE ",
             read_filters!(),
@@ -517,18 +577,35 @@ FROM (
 GROUP BY ",
             fine_key!("source"),
             $group_bucket,
-            ", COALESCE(resolved_class, 'unclassified')"
+            ", COALESCE(resolved_class, 'unclassified')",
+            $client
         )
     };
 }
 
 /// [`errors_by_class_sql`] over the whole window: every row in bucket 0.
-pub const ERRORS_BY_CLASS_SQL: &str = errors_by_class_sql!("0", "");
+pub const ERRORS_BY_CLASS_SQL: &str = errors_by_class_sql!("0", "", "", "");
 
 /// [`ERRORS_BY_CLASS_SQL`] split further by the bucket index the series
 /// aggregate groups on (`?7` is the bucket width, `?8` its anchor).
 pub const ERRORS_BY_CLASS_BUCKETED_SQL: &str =
-    errors_by_class_sql!("(ts_start - ?8) / ?7", ", bucket");
+    errors_by_class_sql!("(ts_start - ?8) / ?7", ", bucket", "", "");
+
+/// The `(unbucketed, bucketed)` error-class statements at `grain`.
+pub(super) const fn error_class_statements(grain: Grain) -> (&'static str, &'static str) {
+    match grain {
+        Grain::Base => (ERRORS_BY_CLASS_SQL, ERRORS_BY_CLASS_BUCKETED_SQL),
+        Grain::Client => (
+            errors_by_class_sql!("0", "", client_column!(), ", client"),
+            errors_by_class_sql!(
+                "(ts_start - ?8) / ?7",
+                ", bucket",
+                client_column!(),
+                ", client"
+            ),
+        ),
+    }
+}
 
 /// [`ERRORS_BY_CLASS_SQL`] at the grain of [`AGG_SQL`], whose rows it is
 /// matched to: its source is constant, which keeps it on the covering error
@@ -552,9 +629,10 @@ GROUP BY ",
     ", COALESCE(resolved_class, 'unclassified')"
 );
 
-/// The window, filters and watermark a statement of the grouped read binds:
-/// the aggregate and both side reads (error classes, cache-write lifetimes)
-/// bind the same values, so they always describe the same rows.
+/// The window, filters and watermark a statement of the grouped read binds, and
+/// the grain it reads them at: the aggregate and both side reads (error
+/// classes, cache-write lifetimes) take the same values, so they always
+/// describe the same rows, split the same way.
 pub(super) struct ReadWindow<'a> {
     pub from_ms: i64,
     pub to_ms: i64,
@@ -562,6 +640,7 @@ pub(super) struct ReadWindow<'a> {
     pub provider_filter: Option<&'a str>,
     /// Restrict to one fine model label (served model, else requested).
     pub model_filter: Option<&'a str>,
+    pub grain: Grain,
     /// The highest rowid the read counts.
     pub watermark: i64,
     /// The bucket grid's anchor; read only by the bucketed statements.
@@ -612,19 +691,21 @@ pub(super) fn read_fine_rows(
     bucket_width_ms: Option<i64>,
     limit: &ReadLimit,
 ) -> Result<Vec<BucketedFineRow>, QueryError> {
+    let grain = window.grain;
+    let (unbucketed, bucketed) = aggregate_statements(grain);
     let mut out = Vec::new();
     match bucket_width_ms {
         None => {
-            let mut stmt = tx.prepare(QUERY_AGG_SQL)?;
-            for row in stmt.query_map(window.params(), map_fine_row)? {
+            let mut stmt = tx.prepare(unbucketed)?;
+            for row in stmt.query_map(window.params(), |row| map_fine_row(row, grain))? {
                 limit.check()?;
                 out.push((row?, 0));
             }
         }
         Some(width_ms) => {
-            let mut stmt = tx.prepare(SERIES_AGG_SQL)?;
+            let mut stmt = tx.prepare(bucketed)?;
             let params = window.bucketed_params(&width_ms);
-            for row in stmt.query_map(params, map_fine_row_bucketed)? {
+            for row in stmt.query_map(params, |row| map_fine_row_bucketed(row, grain))? {
                 limit.check()?;
                 out.push(row?);
             }
@@ -645,10 +726,11 @@ pub(super) fn read_error_classes(
     bucket_width_ms: Option<i64>,
     limit: &ReadLimit,
 ) -> Result<ClassesByRow, QueryError> {
+    let (unbucketed, bucketed) = error_class_statements(window.grain);
     let mut out = ClassesByRow::new();
     let mut fold = |row: &Row<'_>| -> Result<(), QueryError> {
         limit.check()?;
-        let key = read_group_key(row)?;
+        let key = read_group_key(row, window.grain)?;
         let bucket: i64 = row.get(GROUP_KEY_COLUMNS)?;
         let class: String = row.get(GROUP_KEY_COLUMNS + 1)?;
         let count: i64 = row.get(GROUP_KEY_COLUMNS + 2)?;
@@ -657,14 +739,14 @@ pub(super) fn read_error_classes(
     };
     match bucket_width_ms {
         None => {
-            let mut stmt = tx.prepare(ERRORS_BY_CLASS_SQL)?;
+            let mut stmt = tx.prepare(unbucketed)?;
             let mut rows = stmt.query(window.params())?;
             while let Some(row) = rows.next()? {
                 fold(row)?;
             }
         }
         Some(width_ms) => {
-            let mut stmt = tx.prepare(ERRORS_BY_CLASS_BUCKETED_SQL)?;
+            let mut stmt = tx.prepare(bucketed)?;
             let mut rows = stmt.query(window.bucketed_params(&width_ms))?;
             while let Some(row) = rows.next()? {
                 fold(row)?;
@@ -700,6 +782,7 @@ pub fn errors_by_class(
         alias_filter: None,
         provider_filter: None,
         model_filter: None,
+        grain: Grain::Base,
         watermark: i64::MAX,
         anchor_ms: from_ms,
     };
@@ -707,7 +790,7 @@ pub fn errors_by_class(
     let rows = stmt
         .query_map(window.params(), |row| {
             Ok((
-                read_group_key(row)?,
+                read_group_key(row, Grain::Base)?,
                 row.get::<_, String>(GROUP_KEY_COLUMNS + 1)?,
                 row.get::<_, i64>(GROUP_KEY_COLUMNS + 2)?,
             ))

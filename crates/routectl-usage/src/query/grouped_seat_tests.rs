@@ -7,7 +7,7 @@
 fn group_dim_all_lists_every_grouping_in_display_order() {
     let tokens: Vec<&str> = GroupDim::ALL.iter().map(|dim| dim.as_str()).collect();
 
-    assert_eq!(tokens, ["model", "alias", "provider", "seat"]);
+    assert_eq!(tokens, ["model", "alias", "provider", "seat", "client"]);
 }
 
 #[test]
@@ -26,7 +26,7 @@ fn group_dim_token_round_trips_through_parse_and_serde() {
 
 #[test]
 fn group_dim_unknown_token_fails_parse_and_serde() {
-    for token in ["upstream", "Seat", "seats", "", "client"] {
+    for token in ["upstream", "Seat", "seats", "", "harness"] {
         let deserialized = serde_json::from_value::<GroupDim>(serde_json::Value::from(token));
 
         assert_eq!(GroupDim::parse(token), None, "parse({token:?})");
@@ -44,12 +44,14 @@ fn group_dim_label_reads_its_own_key_column() {
         provider_kind: Some("anthropic-api".into()),
         seat: Some("pa#one".into()),
         source: None,
+        client: Some("codex_cli".into()),
     };
     let cases = [
         (GroupDim::Model, "m1"),
         (GroupDim::Alias, "al"),
         (GroupDim::Provider, "pa"),
         (GroupDim::Seat, "pa#one"),
+        (GroupDim::Client, "codex_cli"),
     ];
     for (dim, expected) in cases {
         assert_eq!(dim.label(&key), expected, "{}", dim.as_str());

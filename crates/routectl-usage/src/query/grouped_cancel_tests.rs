@@ -47,6 +47,7 @@ fn whole_window() -> ReadWindow<'static> {
         alias_filter: None,
         provider_filter: None,
         model_filter: None,
+        grain: Grain::Base,
         watermark: i64::MAX,
         anchor_ms: 0,
     }

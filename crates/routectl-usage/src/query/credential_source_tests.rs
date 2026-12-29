@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use super::CredentialSource::{ClientProvided, ConfiguredCredential, ManagedLogin, Unknown};
 use super::*;
 use crate::db::{UsageDb, open};
-use crate::query::aggregate::{BucketedFineRow, ReadWindow, read_fine_rows};
+use crate::query::aggregate::{BucketedFineRow, Grain, ReadWindow, read_fine_rows};
 use crate::query::cache_lifetimes::{LifetimesByRow, attach_all};
 use crate::query::deadline::ReadLimit;
 use crate::query::grouped::query_with;
@@ -124,6 +124,7 @@ fn fine_rows(db: &UsageDb) -> Result<Vec<BucketedFineRow>, QueryError> {
         alias_filter: None,
         provider_filter: None,
         model_filter: None,
+        grain: Grain::Base,
         watermark: i64::MAX,
         anchor_ms: 0,
     };

@@ -661,6 +661,77 @@
     });
   });
 
+  // The pressed grouping beside what stands under it: the section's title, its
+  // table's row names or null, and its failed-read card or null.
+  function groupingSeen() {
+    var pressed = document.querySelector('.gbbtn[aria-pressed="true"]');
+    var section = document.querySelector(SECTION);
+    return {
+      pressed: pressed ? pressed.textContent : null,
+      title: section ? textIn(section, '.card-title') : null,
+      rows: document.getElementById(TABLE) ? rows().map(rowLabel) : null,
+      card: failureCard()
+    };
+  }
+
+  // From the opening grouping to each of `routectlTrafficSteps` in turn, each
+  // `[grouping, what to wait for ('card' or 'table')]`: the view once it has
+  // settled, and every repaint on the way as `seen`. With
+  // `routectlTrafficStop` set, the page is then refused by the daemon and
+  // observed once more.
+  d.scenario('traffic-switch-groupings', function () {
+    var out = { steps: [], seen: [] };
+    var observer = new MutationObserver(function () { out.seen.push(groupingSeen()); });
+    var step = tableShown().then(function () {
+      out.first = groupingSeen();
+      observer.observe(byId('pane-traffic'), { subtree: true, childList: true, attributes: true });
+    });
+    window.routectlTrafficSteps.forEach(function (want) {
+      step = step.then(function () {
+        byId('usage-groupby-k' + want[0]).click();
+        return d.waitUntil(want.join(': '), function () {
+          var s = groupingSeen();
+          return want[1] === 'card' ? !!s.card : !!s.rows;
+        });
+      }).then(function () { out.steps.push(groupingSeen()); });
+    });
+    return step.then(function () {
+      if (!window.routectlTrafficStop) { return null; }
+      window.fetch = function () { return Promise.resolve(new Response('{}', { status: 403 })); };
+      return d.waitUntil('the stopped page', function () {
+        return /^Polling stopped/.test(byId('banner').textContent);
+      }).then(function () { out.stopped = groupingSeen(); });
+    }).then(function () {
+      observer.disconnect();
+      return out;
+    });
+  });
+
+  // The names a grouping's rows show, busiest first and then sorted by name,
+  // with what each row's toggle is called and how the picker fits.
+  d.scenario('traffic-names', function () {
+    var out = {};
+    return tableShown().then(function () {
+      out.view = groupingSeen();
+      out.toggles = rows().map(function (tr) {
+        return tr.querySelector('.exp-btn').getAttribute('aria-label');
+      });
+      out.picker = Array.prototype.map.call(document.querySelectorAll('.gbbtn'), function (b) {
+        return { text: b.textContent, box: box(b) };
+      });
+      out.inner_width = window.innerWidth;
+      out.page_scrolls_sideways = document.documentElement.scrollWidth > window.innerWidth;
+      byId(TABLE + '-sort-kgroup').click();
+      return d.waitUntil('the sort by name', function () {
+        return byId(TABLE + '-sort-kgroup').parentNode.getAttribute('aria-sort') !== null;
+      });
+    }).then(function () {
+      out.sorted = rows().map(rowLabel);
+      out.sort = byId(TABLE + '-sort-kgroup').parentNode.getAttribute('aria-sort');
+      return out;
+    });
+  });
+
   // ---- first-load layout shift ------------------------------------------------
 
   // A layout-shift score over the Traffic pane from the first paint until the

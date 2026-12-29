@@ -25,7 +25,7 @@ use crate::cache_writes::{LEGACY_1H_SECONDS, LEGACY_5M_SECONDS};
 use crate::db::UsageDb;
 
 use super::aggregate::{
-    BucketedFineRow, GROUP_KEY_COLUMNS, ReadWindow, read_fine_rows, read_group_key,
+    BucketedFineRow, GROUP_KEY_COLUMNS, Grain, ReadWindow, read_fine_rows, read_group_key,
 };
 use super::deadline::ReadLimit;
 use super::{AggRow, GroupKey, QueryError};
@@ -69,18 +69,21 @@ macro_rules! write_total_rows {
     };
 }
 
-/// The statement, with the bucket expression as its one parameter: one
-/// result row per ledger row carrying a positive write total, with its fine
-/// group key, bucket, total and raw split. No grouping in SQL: each split is
-/// parsed and folded per row in Rust (see [`fold_row`]).
+/// The statement, with the bucket expression and the trailing client column
+/// (empty at the base grain) as its parameters: one result row per ledger row
+/// carrying a positive write total, with its fine group key, bucket, total and
+/// raw split. No grouping in SQL: each split is parsed and folded per row in
+/// Rust (see [`fold_row`]).
 macro_rules! cache_lifetimes_sql {
-    ($bucket:literal) => {
+    ($bucket:literal, $client:expr) => {
         concat!(
             "SELECT ",
             fine_key!(credential_source_expr!()),
             ", ",
             $bucket,
-            ", cache_write_tokens, cache_write_lifetimes
+            ", cache_write_tokens, cache_write_lifetimes",
+            $client,
+            "
     FROM requests
     WHERE ",
             read_filters!(),
@@ -91,11 +94,22 @@ macro_rules! cache_lifetimes_sql {
     };
 }
 
-pub const CACHE_LIFETIMES_SQL: &str = cache_lifetimes_sql!("0");
+pub const CACHE_LIFETIMES_SQL: &str = cache_lifetimes_sql!("0", "");
 
 /// [`CACHE_LIFETIMES_SQL`] split further by the same bucket index the series
 /// aggregate groups on (`?7` is the bucket width, `?8` its anchor).
-pub const CACHE_LIFETIMES_BUCKETED_SQL: &str = cache_lifetimes_sql!("(ts_start - ?8) / ?7");
+pub const CACHE_LIFETIMES_BUCKETED_SQL: &str = cache_lifetimes_sql!("(ts_start - ?8) / ?7", "");
+
+/// The `(unbucketed, bucketed)` statements at `grain`.
+pub(super) const fn lifetimes_statements(grain: Grain) -> (&'static str, &'static str) {
+    match grain {
+        Grain::Base => (CACHE_LIFETIMES_SQL, CACHE_LIFETIMES_BUCKETED_SQL),
+        Grain::Client => (
+            cache_lifetimes_sql!("0", concat!(", ", client_expr!())),
+            cache_lifetimes_sql!("(ts_start - ?8) / ?7", concat!(", ", client_expr!())),
+        ),
+    }
+}
 
 /// Per-lifetime cache writes of the rows carrying a write total, keyed by fine
 /// group and bucket index. The unbucketed read puts every row in bucket 0.
@@ -111,30 +125,31 @@ pub(super) fn read_lifetimes(
     bucket_width_ms: Option<i64>,
     limit: &ReadLimit,
 ) -> Result<LifetimesByRow, QueryError> {
+    let (unbucketed, bucketed) = lifetimes_statements(window.grain);
     let mut out = LifetimesByRow::new();
     match bucket_width_ms {
         None => {
-            let mut stmt = tx.prepare(CACHE_LIFETIMES_SQL)?;
+            let mut stmt = tx.prepare(unbucketed)?;
             let mut rows = stmt.query(window.params())?;
             while let Some(row) = rows.next()? {
                 limit.check()?;
-                fold_row(row, &mut out)?;
+                fold_row(row, window.grain, &mut out)?;
             }
         }
         Some(width_ms) => {
-            let mut stmt = tx.prepare(CACHE_LIFETIMES_BUCKETED_SQL)?;
+            let mut stmt = tx.prepare(bucketed)?;
             let mut rows = stmt.query(window.bucketed_params(&width_ms))?;
             while let Some(row) = rows.next()? {
                 limit.check()?;
-                fold_row(row, &mut out)?;
+                fold_row(row, window.grain, &mut out)?;
             }
         }
     }
     Ok(out)
 }
 
-fn fold_row(row: &Row<'_>, out: &mut LifetimesByRow) -> rusqlite::Result<()> {
-    let key = read_group_key(row)?;
+fn fold_row(row: &Row<'_>, grain: Grain, out: &mut LifetimesByRow) -> rusqlite::Result<()> {
+    let key = read_group_key(row, grain)?;
     let bucket: i64 = row.get(GROUP_KEY_COLUMNS)?;
     let total: i64 = row.get(GROUP_KEY_COLUMNS + 1)?;
     let split = match row.get_ref(GROUP_KEY_COLUMNS + 2)? {
@@ -365,6 +380,7 @@ pub fn aggregate_with_cache_lifetimes(
         alias_filter: None,
         provider_filter: None,
         model_filter: None,
+        grain: Grain::Base,
         watermark: i64::MAX,
         anchor_ms: from_ms,
     };
