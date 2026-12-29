@@ -301,6 +301,7 @@ pub const fn precreate_restricted(_path: &Path) -> Result<(), OpenError> {
 
 /// Append `suffix` to the file name of `path` (e.g. ".db" -> ".db-wal").
 /// Unlike `with_extension`, this preserves the existing extension.
+#[cfg(any(unix, test))]
 fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);

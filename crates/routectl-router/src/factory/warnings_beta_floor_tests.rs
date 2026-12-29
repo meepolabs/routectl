@@ -184,8 +184,10 @@ fn check(row: &str, config: &Config, expect: &Expect) {
 /// exactly -> red on the upper-case row.
 #[test]
 fn a_withheld_flag_ships_only_where_the_entry_adds_it_back() {
+    #[cfg(feature = "bedrock")]
     const BEDROCK: &str = "cloud = { name = \"aws\", region = \"us-east-1\" }\n\
                            credential = \"aws://chain\"\nauth = \"aws-sigv4\"\n";
+    #[cfg(feature = "bedrock")]
     let bedrock = |format: &str| -> Config {
         toml::from_str(&format!(
             "version = 5\n[providers.p]\nformat = \"{format}\"\n{BEDROCK}"
@@ -222,13 +224,16 @@ fn a_withheld_flag_ships_only_where_the_entry_adds_it_back() {
             true,
         ),
         ("display, api key", config(API_KEY, ""), display, false),
+        #[cfg(feature = "bedrock")]
         (
             "display, converse",
             bedrock("bedrock-converse"),
             display,
             true,
         ),
+        #[cfg(feature = "bedrock")]
         ("display, invoke", bedrock("bedrock-invoke"), display, false),
+        #[cfg(feature = "bedrock")]
         (
             "structured outputs, invoke",
             bedrock("bedrock-invoke"),

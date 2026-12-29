@@ -716,6 +716,15 @@ async fn answering_raw(answer: &'static [u8]) -> std::net::SocketAddr {
     addr
 }
 
+/// Finds no host name, so a lookup fails without asking the machine's resolver.
+struct NoNameFound;
+
+impl reqwest::dns::Resolve for NoNameFound {
+    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(std::future::ready(Err("no such host".into())))
+    }
+}
+
 #[tokio::test]
 async fn an_unsent_request_names_its_reason_in_fixed_words() {
     // Arrange: a bound socket that does not listen refuses connections, and
@@ -762,6 +771,8 @@ async fn an_unsent_request_names_its_reason_in_fixed_words() {
     ];
     let client = reqwest::Client::builder()
         .no_proxy()
+        .dns_resolver(std::sync::Arc::new(NoNameFound))
+        .resolve("localhost", front.addr)
         .timeout(std::time::Duration::from_secs(2))
         .build()
         .unwrap();

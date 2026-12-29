@@ -207,10 +207,14 @@ fn each_removal_is_declared_where_the_client_put_the_tool() {
         "/tools/0",
         EditKind::Remove,
     );
-    let allowed = json!({"type": "allowed_tools", "mode": "auto", "tools": [search()]});
-    let list = req(vec![shell(), ToolDef::Other(search())], allowed);
+    #[cfg(feature = "openai-responses")]
+    let list = req(
+        vec![shell(), ToolDef::Other(search())],
+        json!({"type": "allowed_tools", "mode": "auto", "tools": [search()]}),
+    );
     let forbidden = req(vec![dated()], json!({"type": "none"}));
     let rows = [
+        #[cfg(feature = "openai-responses")]
         (
             "every place",
             IngressDialect::Responses,
@@ -231,6 +235,7 @@ fn each_removal_is_declared_where_the_client_put_the_tool() {
             vec!["/tools/2"],
             None,
         ),
+        #[cfg(feature = "openai-responses")]
         (
             "choice rewritten",
             IngressDialect::Responses,

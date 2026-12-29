@@ -19,6 +19,7 @@ pub fn current_thread<F: std::future::Future>(future: F) -> F::Output {
 /// A multi-thread runtime whose blocking pool has one thread, so a blocking
 /// task spawned last runs only after every blocking task queued before it has
 /// finished.
+#[cfg(unix)]
 pub fn single_blocking_thread_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -31,6 +32,7 @@ pub fn single_blocking_thread_runtime() -> tokio::runtime::Runtime {
 /// Wait until every blocking task already queued on a
 /// [`single_blocking_thread_runtime`] (a dropped provider's jar save among
 /// them) has run.
+#[cfg(unix)]
 pub async fn drain_blocking_pool() {
     tokio::task::spawn_blocking(|| ())
         .await
@@ -39,4 +41,5 @@ pub async fn drain_blocking_pool() {
 
 /// How long a cookie-file probe waits for an event that would already have
 /// happened.
+#[cfg(unix)]
 pub const COOKIE_PROBE_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);

@@ -26,6 +26,7 @@ use common::ScratchJar;
 
 /// The probed entry's credential variable. The build constructs a provider
 /// only when this key is present in the environment; the probes set it.
+#[cfg(unix)]
 const PROBE_KEY: &str = "ROUTECTL_PROBE_REJECT_UNSET_KEY";
 
 /// An openai-responses provider whose codex_version carries a control byte

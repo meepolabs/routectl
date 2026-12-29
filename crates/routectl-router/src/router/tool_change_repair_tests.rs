@@ -325,6 +325,7 @@ async fn a_later_request_on_the_lane_is_stripped_before_dispatch() {
         vec![true, false, false],
         "the second request reaches the upstream once, already stripped",
     );
+    #[cfg(feature = "bedrock")]
     assert_eq!(
         router.shown_refusal_for_tests(LANE, TOOL_CHANGES),
         ("strip", Some("removed")),

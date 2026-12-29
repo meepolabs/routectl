@@ -893,6 +893,7 @@ fn a_leaf_prints_from_the_driver_root_and_not_from_the_private_root() {
 /// directory, and skips files and dangling links.
 /// `xyz`, `xyz-1` and `xyz.q` order differently once a `/` is appended,
 /// so a lookup that sorts `name/` strings would land on the wrong one.
+#[cfg(unix)]
 #[test]
 fn a_concealed_label_names_its_index_in_the_byte_ordered_walk() {
     let tmp = tempfile::tempdir().unwrap();

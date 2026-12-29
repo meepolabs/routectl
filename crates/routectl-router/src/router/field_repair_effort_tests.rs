@@ -195,12 +195,15 @@ fn canonical_on(
 /// The egresses that ship a canonical `minimal`, and the level each ships it
 /// as: `low` on every Anthropic-shape body, `minimal` on the Responses
 /// bodies, which take it.
-const MINIMAL_ON_THE_WIRE: [(EgressKind, &str); 6] = [
+const MINIMAL_ON_THE_WIRE: &[(EgressKind, &str)] = &[
     (EgressKind::AnthropicApi, "low"),
     (EgressKind::AnthropicApiMantle, "low"),
     (EgressKind::BedrockInvoke, "low"),
+    #[cfg(feature = "bedrock")]
     (EgressKind::BedrockConverse, "low"),
+    #[cfg(feature = "openai-responses")]
     (EgressKind::OpenaiResponses, "minimal"),
+    #[cfg(feature = "openai-responses")]
     (EgressKind::OpenaiResponsesMantle, "minimal"),
 ];
 
@@ -216,7 +219,7 @@ fn a_canonical_minimal_reads_as_the_level_its_egress_ships() {
         routectl_core::RequestProvenance::OpenaiIngress,
         routectl_core::RequestProvenance::ResponsesIngress,
     ];
-    for (egress, wire) in MINIMAL_ON_THE_WIRE {
+    for &(egress, wire) in MINIMAL_ON_THE_WIRE {
         for provenance in clients {
             // Arrange
             let req = canonical_on(egress, provenance, "minimal");
@@ -286,7 +289,12 @@ fn a_ranked_rewrite_of_low_moves_a_canonical_minimal_shipped_as_low() {
 /// type stands -> red (`low` goes out).
 #[test]
 fn an_adaptive_rewrite_keeps_an_effort_only_adaptive_thinking_sends() {
-    for egress in [EgressKind::AnthropicApi, EgressKind::BedrockConverse] {
+    const EGRESSES: &[EgressKind] = &[
+        EgressKind::AnthropicApi,
+        #[cfg(feature = "bedrock")]
+        EgressKind::BedrockConverse,
+    ];
+    for &egress in EGRESSES {
         // Arrange
         let mut req = canonical_on(
             egress,
