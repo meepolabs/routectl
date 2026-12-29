@@ -62,6 +62,9 @@ pub(super) struct AccountsPanel {
     history: AccountReadingHistory,
     /// The background usage poll driver's health.
     poll_driver: DriverRow,
+    /// Whether `[usage] poll` is off in the served config, so a running poll
+    /// driver polls nothing. False on a daemon running no usage poll.
+    poll_switched_off: bool,
     /// The background credential refresh driver's health.
     refresh_driver: DriverRow,
     /// The pace rule's counters and its per-pool, per-model seat ranking.
@@ -98,9 +101,10 @@ struct AccountRow {
 /// always present.
 #[derive(Debug, Clone, Serialize)]
 struct CredentialRow {
-    /// `usable`, `unusable`, `parked`, or `not_built` for an account no
-    /// built dispatch target names (its provider failed to build), about
-    /// which the router knows nothing.
+    /// `usable`, `unusable`, `parked`, or `not_built` for an account whose
+    /// every configured model failed to load (its provider did not build),
+    /// about which the router knows nothing. One loaded model is enough for
+    /// the account to read its own state.
     state: &'static str,
     /// The plain-words cause with its age, worded as the needs-attention
     /// list words it; null for `usable` and `not_built`.
@@ -276,6 +280,7 @@ pub(super) fn build_from_sources(sources: AccountSources) -> AccountsPanel {
         corrections_confirmed: readings.corrections_confirmed,
         history,
         poll_driver: map_driver(poll_driver),
+        poll_switched_off: poll.as_ref().is_some_and(|snapshot| snapshot.switched_off),
         refresh_driver: map_driver(refresh_driver),
         placement: placement::map_placement(placement),
     }

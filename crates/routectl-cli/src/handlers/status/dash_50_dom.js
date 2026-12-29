@@ -648,7 +648,8 @@
 
   // The shared sparkline geometry. The vertical scale fits the min/max of
   // EVERY series' present samples with a div-by-zero guard (a flat series
-  // draws a centered line); the horizontal one spans every sample's own
+  // draws a centered line, or the baseline with no fill when every sample is
+  // zero); the horizontal one spans every sample's own
   // timestamp, absent ones included, so a point sits where its bucket starts
   // rather than on an assumed stride.
   function sparkSvg(series, gapMs) {
@@ -672,13 +673,15 @@
       if (s.t > t1) { t1 = s.t; }
     });
     var vspan = max - min, tspan = t1 - t0;
+    var isAllZero = min === 0 && max === 0;
+    var flatY = isAllZero ? H - 2 : H / 2;
     function px(s) {
       var x = tspan > 0 ? (s.t - t0) / tspan * W : W;
-      var y = vspan > 0 ? (H - 2) - ((s.v - min) / vspan) * (H - 4) : H / 2;
+      var y = vspan > 0 ? (H - 2) - ((s.v - min) / vspan) * (H - 4) : flatY;
       return x.toFixed(1) + ',' + y.toFixed(1);
     }
     series.forEach(function (s) {
-      if (s.samples && s.samples.length >= 2) { drawSegments(svg, s, gapMs, px, H); }
+      if (s.samples && s.samples.length >= 2) { drawSegments(svg, s, s.fill && !isAllZero, gapMs, px, H); }
     });
     return svg;
   }
@@ -687,12 +690,12 @@
   // each run optionally backed by the area under it. The area is a polygon
   // closed on the baseline rather than a filled polyline, so a run with a hole
   // beside it fills only its own span.
-  function drawSegments(svg, series, gapMs, px, H) {
+  function drawSegments(svg, series, isFilled, gapMs, px, H) {
     var samples = series.samples;
     var seg = [];
     function flush() {
       if (seg.length >= 2) {
-        if (series.fill) { svg.appendChild(areaPolygon(seg, H)); }
+        if (isFilled) { svg.appendChild(areaPolygon(seg, H)); }
         var pl = document.createElementNS(SVG_NS, 'polyline');
         pl.setAttribute('points', seg.join(' '));
         if (series.b) { pl.setAttribute('class', 'series-b'); }
@@ -744,16 +747,33 @@
     return head;
   }
 
+  // A login's word, one list for every view that names one; null for a state
+  // this build does not know, which each view words for itself.
+  var LOGIN_WORDS = {
+    usable: 'usable',
+    unusable: 'unusable',
+    parked: 'parked',
+    not_built: 'failed to load'
+  };
+  var LOGGED_IN = 'logged in';
+
+  function loginWord(state, isSubscription) {
+    if (state === 'usable' && isSubscription) { return LOGGED_IN; }
+    return Object.prototype.hasOwnProperty.call(LOGIN_WORDS, state) ? LOGIN_WORDS[state] : null;
+  }
+
+  // A login the meter holds no reading for. The meter starts empty with the
+  // daemon, so a reading from before the restart can exist in the ledger.
+  var NO_READING = 'no reading since restart';
+
   // A login's color, one rule for every view that draws one: `usable`;
   // `blocked` (amber) for a known state that is not usable while its pool
   // still has a usable login, or when it is in no pool; `broken` (red) when
   // no login in its pool is usable; `other` (neutral) for a state this build
   // does not know. `poolHasUsable` is null for an account in no pool.
-  var LOGIN_STATES = ['usable', 'unusable', 'parked', 'not_built'];
-
   function loginKind(state, poolHasUsable) {
     if (state === 'usable') { return 'usable'; }
-    if (LOGIN_STATES.indexOf(state) < 0) { return 'other'; }
+    if (loginWord(state, false) === null) { return 'other'; }
     return poolHasUsable === false ? 'broken' : 'blocked';
   }
 

@@ -216,7 +216,7 @@
 
   var ACCOUNTS_FIELDS = [
     'schema_version', 'unavailable', 'as_of', 'data',
-    'accounts', 'refresh_driver', 'poll_driver', 'running',
+    'accounts', 'refresh_driver', 'poll_driver', 'poll_switched_off', 'running',
     'account', 'provider_entry', 'login_label', 'report', 'windows', 'last_accepted', 'poll',
     'pools', 'subscription', 'credential',
     'class', 'length_secs', 'scope', 'used', 'reset_at_ms', 'started', 'source',

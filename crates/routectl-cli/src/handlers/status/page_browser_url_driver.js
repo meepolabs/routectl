@@ -560,3 +560,58 @@
     });
   });
 })(window.routectlDriver);
+
+// ---- scenario: the provider row when the address opens scoped --------------
+//
+// The provider row as the page opened it, after the aggregate card lifted
+// the scope, with the scope set again from a card, and after a range change
+// made while scoped.
+(function (d) {
+  'use strict';
+
+  function row() {
+    var all = document.getElementById('overview-provider-all');
+    if (!all || document.querySelector('#body-now .skeleton')) { return null; }
+    return {
+      hash: location.hash,
+      pressed: all.getAttribute('aria-pressed'),
+      shown: ['.provcard-name', '.provcard-cost', '.provcard-facts'].map(function (s) {
+        return d.shownText(all.querySelector(s));
+      }),
+      titles: ['.provcard-cost', '.provcard-facts'].map(function (s) { return all.querySelector(s).title; }),
+      name: all.computedName,
+      bars: all.querySelectorAll('.sharebar').length,
+      others: Array.prototype.map.call(
+        document.querySelectorAll('#body-now .provcard:not(.provcard--all) .provcard-scope'), function (btn) {
+          return [d.shownText(btn.querySelector('.provcard-name')),
+            d.shownText(btn.querySelector('.provcard-facts')), btn.querySelectorAll('.sharebar').length];
+        })
+    };
+  }
+
+  function after(act) {
+    act();
+    return d.waitFor('/status/query', 1).then(function () {
+      return d.waitUntil('the provider row', row);
+    });
+  }
+
+  d.scenario('url-provider-row-scoped', function () {
+    var out = {};
+    return d.waitUntil('the provider row', row).then(function (seen) {
+      out.opened = seen;
+      return after(function () { document.getElementById('overview-provider-all').click(); });
+    }).then(function (seen) {
+      out.lifted = seen;
+      return after(function () {
+        document.querySelector('#body-now .provcard:not(.provcard--all) .provcard-scope').click();
+      });
+    }).then(function (seen) {
+      out.scoped_again = seen;
+      return after(function () { d.pickWindow('last7d'); });
+    }).then(function (seen) {
+      out.other_range = seen;
+      return out;
+    });
+  });
+})(window.routectlDriver);

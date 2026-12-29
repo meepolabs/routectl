@@ -4,7 +4,7 @@
 // browser test here is `#[ignore]` and runs with
 // `cargo test -p routectl-cli page_browser -- --ignored`.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const URL_DRIVER: &str = include_str!("page_browser_url_driver.js");
 
@@ -1643,6 +1643,85 @@ fn the_url_site_scan_ignores_members_strings_comments_and_the_codec() {
         assert!(
             total >= CODEC_FUNCTIONS.len(),
             "`{name}`: the codec reads went unseen"
+        );
+    }
+}
+
+/// Now opened on a scoped address has read one scope only, so the "All
+/// providers" card shows a dash for each figure, no share and no bar, says
+/// why on hover and aloud, and no other card claims a share. The card still
+/// lifts the scope; once an unscoped answer has landed it holds every
+/// provider's total, also while a scope is set again, until the range moves
+/// to one not read unscoped. The ledger has 3 requests on `seat-1` and 2 on
+/// `seat-2`.
+///
+/// Mutation check: pass `true` for isTotalRead in buildOverviewLive -> red
+/// ("3 req - 100%" for all providers).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_scoped_address_never_shows_its_scope_as_all_providers() {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    use crate::handlers::status::ui_case_fixtures::{CaseSource, UiCase};
+    let rows = [
+        (
+            "now?scope=seat-1",
+            "provider",
+            json!([["seat-1", "3 req", 0]]),
+        ),
+        (
+            "now?model=sonnet",
+            "model",
+            json!([["seat-1", "3 req", 0], ["seat-2", "2 req", 0]]),
+        ),
+        (
+            "now?scope=seat-1&model=sonnet",
+            "provider",
+            json!([["seat-1", "3 req", 0]]),
+        ),
+    ];
+    for (hash, kind, others) in rows {
+        let out = browser::run_case_scenario(
+            &url_scenario("url-provider-row-scoped", hash),
+            browser::CaseServed {
+                source: CaseSource::open(UiCase::FiveSeatPool, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+                now_ms: Some(FIXTURE_NOW_MS),
+            },
+        )
+        .result;
+
+        let why = format!("not read while scoped to one {kind}");
+        let opened = &out["opened"];
+        assert_eq!(opened["hash"], format!("#{hash}"), "{out:#}");
+        assert_eq!(
+            opened["shown"],
+            json!(["All providers", "-", "- req"]),
+            "{out:#}"
+        );
+        assert_eq!(opened["titles"], json!([why, why]), "{out:#}");
+        assert_eq!(opened["name"], format!("All providers {why}"), "{out:#}");
+        assert_eq!(opened["bars"], 0, "{out:#}");
+        assert_eq!(opened["others"], others, "{out:#}");
+        for whole in ["lifted", "scoped_again"] {
+            let seen = &out[whole];
+            assert_eq!(seen["shown"][2], "5 req - 100%", "{whole}: {out:#}");
+            assert_eq!(seen["bars"], 1, "{whole}: {out:#}");
+            assert_eq!(
+                seen["others"],
+                json!([["seat-1", "3 req - 60%", 1], ["seat-2", "2 req - 40%", 1]]),
+                "{whole}: {out:#}"
+            );
+        }
+        assert_eq!(out["lifted"]["hash"], "#now", "{out:#}");
+        assert_eq!(out["scoped_again"]["pressed"], "false", "{out:#}");
+        let moved = &out["other_range"];
+        assert_eq!(
+            moved["shown"],
+            json!(["All providers", "-", "- req"]),
+            "{out:#}"
+        );
+        assert_eq!(
+            moved["titles"][0], "not read while scoped to one provider",
+            "{out:#}"
         );
     }
 }

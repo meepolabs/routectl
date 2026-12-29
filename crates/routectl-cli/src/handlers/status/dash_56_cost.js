@@ -41,6 +41,15 @@
     return fig;
   }
 
+  // The figure's visible word that it leaves something out, for a view with
+  // no other place to say so; null when nothing is missing. What is missing
+  // stays the figure's title and spoken text.
+  var PRICES_MISSING = 'some prices missing';
+
+  function pricesMissingNote(m) {
+    return leftOutText(m) === null ? null : attentionText('span', 'cost-missing', PRICES_MISSING);
+  }
+
   function dollarFigure(usd) {
     return figure(money(usd), null, usd === null ? null : '$');
   }

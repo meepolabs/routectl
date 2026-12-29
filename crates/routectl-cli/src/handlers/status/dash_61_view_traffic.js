@@ -116,12 +116,12 @@
     var tbl = mkTable('traffic-groups', 'Traffic ' + GROUP_BY_TITLES[selectedGroupBy].toLowerCase(), [
       sortBy(K('Group'), 'group', groupName),
       sortBy(N('Requests'), 'requests', function (g) { return num0(g.metrics.requests); }),
+      sortBy(titled(N(COST_LABEL), COST_METHOD), 'cost', function (g) { return estimatedCost(g.metrics); }),
       sortBy(titled(N('Error rate'), ERROR_RATE_METHOD), 'errors', function (g) { return errorRate(g.metrics); }),
       sortBy(N('Input'), 'input', function (g) { return num0(g.metrics.input_tokens); }),
       sortBy(N('Output'), 'output', function (g) { return num0(g.metrics.output_tokens); }),
       sortBy(N('Cache read'), 'cacheread', function (g) { return cacheReadTokens(g.metrics); }),
       sortBy(N('Cache write'), 'cachewrite', function (g) { return cacheWritten(g.metrics); }),
-      sortBy(titled(N(COST_LABEL), COST_METHOD), 'cost', function (g) { return estimatedCost(g.metrics); }),
       sortBy(titled(N('Cache hit'), CACHE_HIT_METHOD), 'cache', function (g) { return g.metrics.cache_hit_pct; })
     ], { expandable: true, sortable: true, rowKey: function (g) { return g.label; } });
     fillRows(tbl, groups, function (g, key) { trafficRow(tbl, g, key); });
@@ -138,12 +138,12 @@
     xrow(tbl, key, [
       groupName(g),
       magSpan(m.requests),
+      estimatedCostFigure(m),
       errorRateFigure(m),
       magSpan(m.input_tokens),
       magSpan(m.output_tokens),
       magSpan(cacheReadTokens(m)),
       magSpan(cacheWritten(m)),
-      estimatedCostFigure(m),
       cacheHitFigure(m.cache_hit_pct)
     ], {
       pairs: trafficPairs(m),

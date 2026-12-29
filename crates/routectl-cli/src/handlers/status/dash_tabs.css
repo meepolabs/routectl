@@ -879,6 +879,7 @@
   color: var(--fg);
   white-space: nowrap;
 }
+.acct-traffic-cost > .cost-missing { display: block; }
 /* The two jobs are two parts of one card, side by side where they fit. */
 .acct-drivers {
   display: grid;

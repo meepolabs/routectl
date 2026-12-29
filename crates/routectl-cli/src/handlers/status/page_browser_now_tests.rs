@@ -865,7 +865,7 @@ fn page_browser_now_every_subscription_account_appears_under_its_pool() {
     assert_eq!(result["link_href"], "#accounts", "{result:#}");
 }
 
-/// A seat the meter has never read says "no reading yet" and draws no meter at
+/// A seat the meter has never read says "no reading since restart" and draws no meter at
 /// all, in a pool of its own when it is in no pool. Positive control: the
 /// read seat beside it draws one bar per window. That seat is logged in, so
 /// its login is the dot alone, its word spoken but not shown, while the
@@ -884,7 +884,7 @@ fn page_browser_now_a_seat_with_no_reading_says_so_never_a_zero_meter() {
     let codex = drawn_seat(&result, "codex");
     let seat = drawn_seat(&result, "anthropic#a");
 
-    assert_eq!(codex["no_reading"], "no reading yet", "{codex:#}");
+    assert_eq!(codex["no_reading"], "no reading since restart", "{codex:#}");
     assert_eq!(codex["bars"], 0, "{codex:#}");
     assert_eq!(codex["meters"], Value::Array(Vec::new()), "{codex:#}");
     assert!(
@@ -1162,4 +1162,153 @@ fn page_browser_now_glance_meter_shows_its_reset_and_hides_a_fresh_age() {
         !str_of(&unstarted["shown"], "shown").contains(':'),
         "no clock time on an unstarted window: {unstarted:#}"
     );
+}
+
+/// Chrome switches that pin the page's color scheme, with whether it is dark.
+const LOGIN_THEMES: [(&str, bool); 2] = [
+    ("--blink-settings=preferredColorScheme=0", true),
+    ("--blink-settings=preferredColorScheme=1", false),
+];
+
+/// A login reads the same word and the same dot color on Now and on
+/// Accounts in every state the daemon sends, alone, in a pool with a usable
+/// login and in a pool with none: "failed to load" takes the color
+/// "unusable" has in the same place. Now shows no word for a usable login
+/// and speaks it. Control: the three places give three different colors.
+///
+/// Mutation checks: word `not_built` apart in glanceLogin or in
+/// acctLoginWord -> red; drop `not_built` from LOGIN_WORDS -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_now_and_accounts_agree_on_every_login_state() {
+    let words = [
+        ("usable", "logged in"),
+        ("unusable", "unusable"),
+        ("parked", "parked"),
+        ("not_built", "failed to load"),
+    ];
+    let places = [
+        ("alone", None),
+        ("mixed", Some("mixed")),
+        ("dead", Some("dead")),
+    ];
+    let mut rows = Vec::new();
+    for (place, pool) in places {
+        for (state, _) in words {
+            if place == "dead" && state == "usable" {
+                continue;
+            }
+            let pools: Vec<&str> = pool.into_iter().collect();
+            rows.push(
+                json!({ "account": format!("{place}-{state}"), "state": state, "pools": pools }),
+            );
+        }
+    }
+    let set = format!("window.routectlLoginRows = {};", json!(rows));
+    let snippets: &'static [&'static str] =
+        Box::leak(vec![&*Box::leak(set.into_boxed_str()), NOW_DRIVER].into_boxed_slice());
+    for (theme, is_dark) in LOGIN_THEMES {
+        let out = browser::run_scenario_with(
+            &browser::Scenario {
+                name: "now-login-words",
+                hash: "now",
+                snippets,
+                budget_ms: NOW_BUDGET_MS,
+            },
+            &[theme],
+        )
+        .result;
+
+        assert_eq!(out["dark"], is_dark, "{out:#}");
+        for row in &rows {
+            let account = row["account"].as_str().expect("an account");
+            let (place, state) = account.split_once('-').expect("place and state");
+            let word = words.iter().find(|(s, _)| *s == state).expect("a word").1;
+            let (now, accounts) = (&out["now"][account], &out["accounts"][account]);
+            assert_eq!(now["word"], word, "Now, {account}: {out:#}");
+            assert_eq!(accounts["word"], word, "Accounts, {account}: {out:#}");
+            assert_eq!(now["dot"], accounts["dot"], "{account}: {out:#}");
+            let shown = if state == "usable" { "" } else { word };
+            assert_eq!(now["shown"], shown, "{account}: {out:#}");
+            if state != "usable" {
+                assert_eq!(
+                    now["dot"],
+                    out["now"][format!("{place}-unusable")]["dot"],
+                    "{account}: {out:#}"
+                );
+            }
+        }
+        let dot = |account: &str| out["now"][account]["dot"].clone();
+        assert_ne!(dot("alone-usable"), dot("alone-not_built"), "{out:#}");
+        assert_ne!(dot("mixed-not_built"), dot("dead-not_built"), "{out:#}");
+    }
+}
+
+/// A login whose reading the daemon took draws its meter; the daemon started
+/// again over the same ledger, which still holds that reading, says there is
+/// no reading since the restart, on Now and Accounts, shown and spoken.
+///
+/// Mutation check: put "no reading yet" back in NO_READING -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_now_and_accounts_say_no_reading_since_restart_over_a_recorded_one() {
+    use crate::handlers::status::DaemonMeta;
+    use crate::handlers::status::accounts::tests::{
+        anthropic_block, land_poll, router_with, state_over,
+    };
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let db_path = dir.path().join("usage.db");
+    routectl_usage::open(&db_path)
+        .expect("open the ledger")
+        .conn()
+        .execute(
+            "INSERT INTO account_readings (ts_ms, account, source, report, window_secs, \
+             length_class, used, started) \
+             VALUES (?1, 'anthropic#work', 'poll', 'windows', 18000, 'short', 0.42, 'yes')",
+            [crate::local_time::unix_ms(time::OffsetDateTime::now_utc())],
+        )
+        .expect("record the reading");
+    let usage = format!("[usage]\ndb_path = \"{}\"\n", db_path.display());
+    let start = || {
+        let seat = (
+            "m",
+            "seat",
+            anthropic_block(),
+            "oauth://anthropic#work".into(),
+        );
+        router_with(&[seat], &usage)
+    };
+    let seen = |router: routectl_router::Router| {
+        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        let _guard = runtime.enter();
+        let swap = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(router));
+        let state = state_over(swap, DaemonMeta::for_test());
+        let scenario = browser::Scenario {
+            name: "now-reading-words",
+            hash: "now",
+            snippets: &[NOW_DRIVER],
+            budget_ms: NOW_BUDGET_MS,
+        };
+        browser::run_live_scenario(&scenario, state, async {})
+            .0
+            .result
+    };
+
+    let before = start();
+    land_poll(&before, "anthropic#work", 42);
+    let (before, after) = (seen(before), seen(start()));
+
+    for view in ["now", "accounts"] {
+        assert_eq!(before[view]["meters"], 1, "control, {view}: {before:#}");
+        assert_eq!(after[view]["meters"], 0, "{view}: {after:#}");
+        for form in ["shown", "spoken"] {
+            let words = str_of(&after[view][form], form);
+            assert!(
+                words.contains("no reading since restart"),
+                "{view}: {after:#}"
+            );
+            let words = str_of(&before[view][form], form);
+            assert!(!words.contains("no reading"), "control, {view}: {before:#}");
+        }
+    }
 }

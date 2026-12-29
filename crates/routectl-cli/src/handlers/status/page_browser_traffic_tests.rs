@@ -288,12 +288,12 @@ fn page_browser_traffic_fourteen_groups_fit_one_screen() {
             "Details",
             "Group",
             "Requests",
+            "Estimated cost",
             "Error rate",
             "Input",
             "Output",
             "Cache read",
             "Cache write",
-            "Estimated cost",
             "Cache hit"
         ]),
         "{out:#}"
@@ -3215,5 +3215,46 @@ fn page_browser_traffic_token_columns_fit_without_page_scroll() {
                 "{at}: the table scrolls inside its card: {out:#}"
             );
         }
+    }
+}
+
+/// The Estimated cost column follows Requests and is inside the table's card
+/// before any sideways scroll at every supported width. Control: at 720 px
+/// and at 1440 px with 200% text the table does overflow, and Cache hit is
+/// out of view.
+///
+/// Mutation check: move the cost column back before Cache hit in
+/// trafficTable and trafficRow -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_cost_is_in_view_without_scrolling() {
+    for setup in &WIDTH_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario("traffic-columns-in-view", "traffic", &[]),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+
+        let at = setup.name;
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(setup.font_px)),
+            "{at}"
+        );
+        assert_eq!(out["scrolled"], 0, "{at}: {out:#}");
+        let columns = out["columns"].as_array().expect("columns");
+        assert_eq!(columns[2]["label"], "Requests", "{at}: {out:#}");
+        assert_eq!(
+            columns[3],
+            json!({ "label": "Estimated cost", "in_view": true }),
+            "{at}: {out:#}"
+        );
+        let last = columns.last().expect("a last column");
+        assert_eq!(last["label"], "Cache hit", "{at}: {out:#}");
+        assert_eq!(last["in_view"], setup.must_fit, "{at}: {out:#}");
+        assert_eq!(out["overflows"], !setup.must_fit, "{at}: {out:#}");
     }
 }

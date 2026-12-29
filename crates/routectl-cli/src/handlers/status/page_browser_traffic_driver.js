@@ -468,7 +468,7 @@
 
   // The token figures as drawn, in column order, each with whether it
   // reads faint.
-  var TOKEN_CELLS = [2, 3, 4, 5];
+  var TOKEN_CELLS = [3, 4, 5, 6];
 
   function tokenCells(cells) {
     return TOKEN_CELLS.map(function (i) {
@@ -484,13 +484,13 @@
 
   function cellObservation(tr) {
     var cells = tr.querySelectorAll('td.num');
-    var rate = cells[1].firstElementChild;
-    var cost = cells[6];
+    var rate = cells[2].firstElementChild;
+    var cost = cells[1];
     return {
       tokens: tokenCells(cells),
       label: rowLabel(tr),
       requests: cells[0].textContent,
-      rate: rate ? rate.textContent : cells[1].textContent,
+      rate: rate ? rate.textContent : cells[2].textContent,
       rate_class: rate ? Array.prototype.filter.call(rate.classList, function (c) {
         return c !== 'mag-zero' && c !== 'changed';
       }) : [],
@@ -539,6 +539,26 @@
         colors: { fg: colorOf('--fg'), warn: colorOf('--warn'), neg: colorOf('--neg') },
         details: details
       };
+    });
+  });
+
+  // Where the figure columns sit in the table's scroller, unscrolled.
+  d.scenario('traffic-columns-in-view', function () {
+    return tableShown().then(function () {
+      var wrap = byId(TABLE + '-wrap');
+      var box = wrap.getBoundingClientRect();
+      var out = {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        overflows: wrap.scrollWidth > wrap.clientWidth,
+        scrolled: wrap.scrollLeft,
+        columns: []
+      };
+      Array.prototype.forEach.call(document.querySelectorAll('#' + TABLE + ' thead th'), function (th) {
+        var r = th.getBoundingClientRect();
+        out.columns.push({ label: th.textContent, in_view: r.left >= box.left && r.right <= box.right });
+      });
+      return out;
     });
   });
 

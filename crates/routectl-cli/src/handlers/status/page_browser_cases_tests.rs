@@ -197,7 +197,7 @@ fn page_browser_case_five_seat_pool_lists_idle_seats_with_their_state() {
     );
     assert_eq!(
         row(&accounts, "seat-4 (s4)")["nowin"],
-        "no reading yet",
+        "no reading since restart",
         "{accounts:#}"
     );
     let unstarted = row(&accounts, "seat-5 (s5)")["resets"].to_string();
@@ -292,7 +292,7 @@ fn page_browser_accounts_a_seat_missing_a_window_reads_a_dash() {
 }
 
 /// In the five-seat pool each seat the ranking holds back names why on its
-/// own row (little room, a stale reading, no reading yet), and the seats
+/// own row (little room, a stale reading, no reading), and the seats
 /// ranked on pace or on windows not yet started draw no placement line.
 ///
 /// Mutation check: make acctHeldBack test the rank alone -> red (the three
@@ -315,7 +315,7 @@ fn page_browser_case_five_seat_pool_names_only_the_held_back_seats() {
     );
     assert_eq!(
         entries("seat-4 (s4)"),
-        json!(["rank 4 of 5 in seats - no usage reading yet"]),
+        json!(["rank 4 of 5 in seats - no reading since restart"]),
         "{accounts:#}"
     );
     for routine in ["seat-1 (s1)", "seat-5 (s5)"] {

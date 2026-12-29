@@ -1,6 +1,7 @@
 //! With `[usage] poll = false` every managed login reads `off` under its
 //! vendor: a poll state of its own, never `polled`, `awaiting_login` or
-//! `not_polled`, and with no sweep state.
+//! `not_polled`, and with no sweep state. The panel says the poll is off
+//! apart from any account, since a config can name none.
 
 use std::sync::Arc;
 
@@ -81,4 +82,32 @@ async fn with_the_poll_off_a_login_awaiting_login_reads_off() {
 
     // Assert
     assert_eq!(row(&json, "anthropic#work")["poll"]["applicability"], "off");
+}
+
+/// The panel follows the served config's switch across a reload, with no
+/// account to read it from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_panel_says_the_poll_is_switched_off_with_no_account_listed() {
+    // Arrange
+    let without_accounts = |poll: bool| {
+        let mut router = router_of(&[]);
+        let mut config = (*router.config).clone();
+        config.usage.poll = poll;
+        router.config = Arc::new(config);
+        router
+    };
+    let swap = Arc::new(ArcSwap::from_pointee(without_accounts(true)));
+    let state = state_with_running_poll(Arc::clone(&swap)).await;
+    let mut seen = Vec::new();
+
+    // Act
+    for poll in [true, false, true] {
+        swap.store(Arc::new(without_accounts(poll)));
+        let json = read_accounts(&state).await;
+        assert_eq!(json["data"]["accounts"], serde_json::json!([]), "{json}");
+        seen.push(json["data"]["poll_switched_off"].clone());
+    }
+
+    // Assert
+    assert_eq!(seen, [false, true, false]);
 }

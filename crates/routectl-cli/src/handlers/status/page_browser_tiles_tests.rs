@@ -452,6 +452,9 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
     ]
 }
 
+/// What a view shows with a figure that leaves something out.
+pub(super) const PRICES_MISSING: &str = "some prices missing";
+
 /// The rows as the drivers read them: `[{name, metrics}]`.
 pub(super) fn cost_rows_json() -> Value {
     cost_rows()
@@ -496,8 +499,9 @@ pub(super) fn cost_scenario(
 /// provider card alike: every credential source's estimate added up, a faint
 /// dash when nothing was priced, and what it leaves out for want of a price
 /// on hover and in the spoken name, never as a word in its place. Whatever
-/// the sources, the tile's label carries the one explanation, the line under
-/// the figure stays empty, and no star or note is left anywhere on Now. A
+/// the sources, the tile's label carries the one explanation, and no star or
+/// note is left anywhere on Now. A figure that leaves something out shows
+/// "some prices missing" under it, and no other figure does. A
 /// card draws no label: its figure has the explanation on hover, before what
 /// it leaves out, and its
 /// button is described by the tile's, and nothing on the card's face says it.
@@ -505,7 +509,8 @@ pub(super) fn cost_scenario(
 /// Mutation checks: estimatedCost summing `cost_usd` and
 /// `equivalent_cost_usd` -> red (configured credential only); the hover
 /// title dropped -> red (unknown-lifetime row); a star appended to the
-/// figure -> red; `tabIndex` dropped in hintLabel -> red (no keyboard stop); the
+/// figure -> red; drop pricesMissingNote in costTile or provCardShell ->
+/// red; `tabIndex` dropped in hintLabel -> red (no keyboard stop); the
 /// `aria-describedby` dropped in provCardShell -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -546,9 +551,16 @@ fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
             );
             let face = text(card, "shown").expect("the card's face");
             assert!(!face.contains("API prices"), "{}: {card:#}", row.name);
+            assert_eq!(
+                face.contains(PRICES_MISSING),
+                row.title.is_some(),
+                "{}: {card:#}",
+                row.name
+            );
         }
         assert_cost_label(&obs["label"], row.name);
-        assert_eq!(text(obs, "sub"), Some(""), "{}: {obs:#}", row.name);
+        let note = row.title.map_or("", |_| PRICES_MISSING);
+        assert_eq!(text(obs, "sub"), Some(note), "{}: {obs:#}", row.name);
         assert_no_old_cost_mark(&obs["old_marks"], row.name);
         for word in ["partial", "subscription", "unpriced"] {
             assert!(
@@ -1227,4 +1239,28 @@ fn page_browser_tiles_unreported_cache_read_hours_break_the_read_line() {
         assert_eq!(xs(&read[1]), hours[4..], "{tile}: {seen:#}");
         assert_eq!(read[1][0].1, SPARK_BASELINE_Y, "{tile}: {seen:#}");
     }
+}
+
+/// A trend line that is zero in every bucket runs along the baseline with
+/// no fill; one at the same value above zero keeps its place at mid-height,
+/// filled, and one with zeros among its values is filled as before.
+///
+/// Mutation checks: draw `H / 2` for an all-zero line in sparkSvg -> red;
+/// pass `s.fill` alone to drawSegments -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_an_all_zero_line_runs_on_the_baseline_unfilled() {
+    let rounds = run("tiles-flat-lines");
+    let heights = |round: usize| {
+        let line = runs(&rounds[round], "a");
+        assert_eq!(line.len(), 1, "{rounds:#?}");
+        line[0].iter().map(|p| p.1).collect::<Vec<f64>>()
+    };
+
+    assert_eq!(heights(0), [SPARK_BASELINE_Y; 6], "{rounds:#?}");
+    assert_eq!(rounds[0]["polygons"], 0, "{rounds:#?}");
+    assert_eq!(heights(1), [12.0; 6], "{rounds:#?}");
+    assert_eq!(rounds[1]["polygons"], 1, "{rounds:#?}");
+    assert_eq!(heights(2)[1], SPARK_BASELINE_Y, "{rounds:#?}");
+    assert_eq!(rounds[2]["polygons"], 1, "{rounds:#?}");
 }

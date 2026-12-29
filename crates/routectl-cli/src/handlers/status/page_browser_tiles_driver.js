@@ -95,6 +95,16 @@
     ]);
   });
 
+  // The fallback count zero in every bucket, then the same above zero in
+  // every bucket, then zero in some.
+  d.scenario('tiles-flat-lines', function () {
+    return acrossRounds('Served by fallback', [
+      { fallback_served: [0, 0, 0, 0, 0, 0] },
+      { fallback_served: [3, 3, 3, 3, 3, 3] },
+      { fallback_served: [0, 0, 3, 0, 0, 0] }
+    ]);
+  });
+
   // Totals and buckets whose mean and median disagree, so a tile reading the
   // mean anywhere shows it: the headline, its note and the sparkline.
   d.scenario('tiles-ttft-p50', function () {

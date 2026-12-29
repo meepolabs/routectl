@@ -2362,3 +2362,37 @@ fn assert_config_figure_columns(config: &Value) {
         );
     }
 }
+
+/// Every view has one level-one heading, "routectl status", hidden from the
+/// eye and first in the page, and no heading under it skips a level, with
+/// every table row opened. Control: every view draws headings of its own.
+///
+/// Mutation check: drop the `h1` in dashboard.html -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_layout_every_view_has_one_page_heading_and_no_skipped_level() {
+    let out = run_in_setup(
+        &DEFAULT_TEXT,
+        "layout-headings",
+        "now",
+        LAYOUT_BUDGET_MS * 3,
+    );
+
+    for (view, _) in VIEWS {
+        let headings = list(&out, view);
+        assert!(headings.len() > 1, "control, {view}: {out:#}");
+        assert_eq!(
+            headings[0],
+            json!({ "level": 1, "text": "routectl status", "hidden": true }),
+            "{view}: {out:#}"
+        );
+        let levels: Vec<u64> = headings
+            .iter()
+            .map(|h| h["level"].as_u64().expect("a level"))
+            .collect();
+        assert_eq!(levels.iter().filter(|l| **l == 1).count(), 1, "{view}");
+        for (pair, heading) in levels.windows(2).zip(&headings[1..]) {
+            assert!(pair[1] <= pair[0] + 1, "{view}: {heading:#} after {pair:?}");
+        }
+    }
+}

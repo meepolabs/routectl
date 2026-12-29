@@ -1497,3 +1497,36 @@
     });
   });
 })(window.routectlDriver);
+
+// ---- scenario: the headings a screen reader walks on every view ------------
+(function (d) {
+  'use strict';
+
+  function headings() {
+    return Array.prototype.filter.call(document.querySelectorAll('h1, h2, h3, h4, h5, h6'), function (h) {
+      return h.getClientRects().length > 0;
+    }).map(function (h) {
+      var r = h.getBoundingClientRect();
+      return { level: Number(h.tagName.slice(1)), text: h.textContent, hidden: r.width <= 1 && r.height <= 1 };
+    });
+  }
+
+  d.scenario('layout-headings', function () {
+    var out = {};
+    var step = Promise.resolve();
+    ['now', 'accounts', 'traffic', 'models', 'config', 'doctor'].forEach(function (view) {
+      step = step.then(function () {
+        document.getElementById('tab-' + view).click();
+        return d.waitUntil('the ' + view + ' view', function () {
+          var body = document.getElementById('body-' + view);
+          return body.querySelector('h2') && !body.querySelector('.skeleton');
+        }, 30000);
+      }).then(function () {
+        Array.prototype.forEach.call(document.querySelectorAll('#body-' + view + ' .exp-btn[aria-expanded="false"]'),
+          function (btn) { btn.click(); });
+        out[view] = headings();
+      });
+    });
+    return step.then(function () { return out; });
+  });
+})(window.routectlDriver);

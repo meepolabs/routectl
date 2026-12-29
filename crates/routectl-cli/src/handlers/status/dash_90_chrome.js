@@ -131,7 +131,7 @@
   var SORT_TABLES = {
     'config-models': ['model', 'provider', 'upstream'],
     'traffic-groups': [
-      'group', 'requests', 'errors', 'input', 'output', 'cacheread', 'cachewrite', 'cost',
+      'group', 'requests', 'cost', 'errors', 'input', 'output', 'cacheread', 'cachewrite',
       'cache'
     ]
   };

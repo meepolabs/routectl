@@ -371,6 +371,15 @@ td.num .unit, th.num .unit {
 /* The figure holds its visually hidden reason, so it is the positioned box
    that keeps that text inside a table that scrolls in its card. */
 .cost-fig { position: relative; }
+/* What a cost figure leaves out, said in words on its own line under it. */
+.cost-missing {
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  letter-spacing: normal;
+  color: var(--faint);
+  white-space: normal;
+}
 
 /* ---- loading skeleton ---- */
 /* Three text lines at the pitch of a table row, so the card the answer

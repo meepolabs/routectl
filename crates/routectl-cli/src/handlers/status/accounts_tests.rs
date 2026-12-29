@@ -186,7 +186,7 @@ fn anthropic_body(percent: u32) -> Vec<u8> {
     .into_bytes()
 }
 
-fn land_poll(router: &Router, account: &str, percent: u32) {
+pub(in crate::handlers::status) fn land_poll(router: &Router, account: &str, percent: u32) {
     let generation = router.acquire_credential_generation(account);
     router
         .observe_polled_usage(

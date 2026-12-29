@@ -849,6 +849,29 @@
 
   // ---- drivers -------------------------------------------------------------
 
+  function neutralColor() {
+    var probe = document.createElement('span');
+    probe.style.backgroundColor = 'var(--faint)';
+    document.body.appendChild(probe);
+    var value = color(probe, 'backgroundColor');
+    probe.remove();
+    return value;
+  }
+
+  // The jobs with no account configured and the poll switched off, its
+  // driver running or not as `window.routectlPollRunning` says.
+  d.scenario('accounts-poll-switched-off', function () {
+    rewriteAccounts(function (data) {
+      data.accounts = [];
+      data.placement = null;
+      data.poll_switched_off = true;
+      data.poll_driver.running = window.routectlPollRunning;
+    });
+    return d.waitForElement('accounts-driver-poll').then(function () {
+      return { refresh: driverSeen('refresh'), poll: driverSeen('poll') };
+    });
+  });
+
   function driverSeen(key) {
     var card = byId('accounts-driver-' + key);
     var state = card.querySelector('.acct-driver-state');
@@ -861,6 +884,7 @@
       sweep_name: d.accessibleName(sweep),
       state: state.textContent,
       stopped_class: card.classList.contains('acct-driver--stopped'),
+      neutral: neutralColor(),
       state_color: color(state, 'color'),
       dot: color(state.querySelector('.acct-state-dot'), 'backgroundColor')
     };

@@ -16,15 +16,6 @@
   var ACCT_HOUR_MS = 3600000;
   var ACCT_DAY_MS = 86400000;
 
-  // The words for each credential state; a token this build does not know
-  // is shown as sent, neutrally.
-  var ACCT_LOGIN_WORDS = {
-    usable: 'usable',
-    unusable: 'unusable',
-    parked: 'parked',
-    not_built: 'not built'
-  };
-
   // The usage poll's applicability, in words, for the states worth a line.
   // Every one is neutral: the needs-attention list, not this line, says
   // when a poll is a problem. An account the poll does not read draws no
@@ -95,26 +86,32 @@
     wrap.appendChild(sectionHead('Background jobs', 'Since restart'));
     var list = document.createElement('div');
     list.className = 'card acct-drivers';
-    list.appendChild(acctDriverBlock('refresh', 'Credential refresh', data.refresh_driver, nowMs));
-    list.appendChild(acctDriverBlock('poll', 'Usage poll', data.poll_driver, nowMs));
+    list.appendChild(acctDriverBlock('refresh', 'Credential refresh', data.refresh_driver, false, nowMs));
+    list.appendChild(acctDriverBlock('poll', 'Usage poll', data.poll_driver,
+      data.poll_switched_off === true, nowMs));
     wrap.appendChild(list);
     return wrap;
   }
 
   // One job in the jobs card. A stopped driver reads amber: nothing keeps
-  // its seats' logins or readings fresh while it is down.
-  function acctDriverBlock(key, name, driver, nowMs) {
-    var running = driver.running === true;
+  // its seats' logins or readings fresh while it is down. A running driver
+  // whose job the config switches off does no work by choice, so it reads
+  // off, neutrally; one that is not running reads stopped whatever the
+  // switch says, as the needs-attention list has it.
+  var ACCT_DRIVER_WORDS = { running: 'Running', off: 'Off', stopped: 'Stopped' };
+
+  function acctDriverBlock(key, name, driver, isSwitchedOff, nowMs) {
+    var state = driver.running !== true ? 'stopped' : (isSwitchedOff ? 'off' : 'running');
     var cardEl = document.createElement('div');
     cardEl.id = 'accounts-driver-' + key;
-    cardEl.className = 'acct-driver acct-driver--' + (running ? 'running' : 'stopped');
+    cardEl.className = 'acct-driver acct-driver--' + state;
     var head = document.createElement('div');
     head.className = 'acct-driver-head';
     head.appendChild(acctText('span', 'acct-driver-name', name));
-    var state = acctText('span', 'acct-driver-state', null);
-    state.appendChild(acctText('span', 'acct-state-dot', null));
-    state.appendChild(document.createTextNode(running ? 'Running' : 'Stopped'));
-    head.appendChild(state);
+    var said = acctText('span', 'acct-driver-state', null);
+    said.appendChild(acctText('span', 'acct-state-dot', null));
+    said.appendChild(document.createTextNode(ACCT_DRIVER_WORDS[state]));
+    head.appendChild(said);
     cardEl.appendChild(head);
     var pairs = [['Last sweep', acctStamp(driver.last_sweep_ms, nowMs), acctSweepsText(driver.sweeps)]];
     if (driver.last_good_sweep_ms !== driver.last_sweep_ms) {
@@ -166,7 +163,7 @@
       cols: acctWindowColumns(rows.map(acctWindowsByKey)),
       nowMs: panelNowMs(rec),
       traffic: acctSeatTraffic(SOURCES[QUERY_SEATS_SOURCE]),
-      places: acctPlacementIndex(rec.data.placement),
+      places: acctPlacementIndex(rec.data.placement, rows),
       usablePools: poolsWithUsableLogin(rows)
     };
     var counts = acctPoolCounts(SOURCES.health);
@@ -580,11 +577,10 @@
     return th;
   }
 
-  function acctLoginWord(state, subscription) {
-    if (state === 'usable' && subscription) { return 'logged in'; }
-    return Object.prototype.hasOwnProperty.call(ACCT_LOGIN_WORDS, state)
-      ? ACCT_LOGIN_WORDS[state]
-      : String(state);
+  // The shared word; a state this build does not know is shown as sent.
+  function acctLoginWord(state, isSubscription) {
+    var word = loginWord(state, isSubscription);
+    return word === null ? String(state) : word;
   }
 
   // The daemon's plain-words cause (a park's already says when it is tried
@@ -673,7 +669,7 @@
   function acctNoWindowText(row) {
     if (row.subscription !== true) { return ACCT_NO_WINDOWS; }
     if (row.report === 'no_windows') { return 'last reading had no usage windows'; }
-    return 'no reading yet';
+    return NO_READING;
   }
 
   // The shared usage meter (usageMeter) in its column: the column head names
@@ -732,8 +728,12 @@
   // A panel without a ranking ranks nothing. A ranking with no seats, or
   // naming one account twice, has no "rank N of M" that reads true, so it
   // is a malformed payload rather than a line drawn twice or not at all.
-  function acctPlacementIndex(placement) {
+  // `isUnread` marks a seat the meter holds nothing for: a ranking also says
+  // `no_reading` of a seat whose windows do not cover the ranked model.
+  function acctPlacementIndex(placement, rows) {
     var byAccount = Object.create(null);
+    var unread = Object.create(null);
+    rows.forEach(function (row) { unread[row.account] = row.report === 'no_reading'; });
     if (placement === undefined || placement === null) { return byAccount; }
     if (!isPlainObject(placement) || !Array.isArray(placement.pools)) {
       throw new Error('accounts payload carries a malformed placement');
@@ -750,7 +750,7 @@
         }
         ranked[seat.account] = true;
         var list = byAccount[seat.account] || (byAccount[seat.account] = []);
-        list.push({ ranking: entry, seat: seat });
+        list.push({ ranking: entry, seat: seat, isUnread: unread[seat.account] === true });
       });
     });
     return byAccount;
@@ -842,6 +842,11 @@
       : 'not ranked';
   }
 
+  function acctReasonText(token, isUnread) {
+    if (token === 'no_reading' && isUnread) { return NO_READING; }
+    return Object.prototype.hasOwnProperty.call(ACCT_REASON_WORDS, token) ? ACCT_REASON_WORDS[token] : token;
+  }
+
   // "rank N of M in <pool>[ for <model>] - <reason>"; an unranked seat says
   // so with its reason and no number.
   function acctPlaceEntry(place, withModel) {
@@ -856,8 +861,7 @@
     }
     line.appendChild(document.createTextNode(' - '));
     var token = String(place.seat.reason);
-    var reason = acctText('span', 'acct-place-reason',
-      Object.prototype.hasOwnProperty.call(ACCT_REASON_WORDS, token) ? ACCT_REASON_WORDS[token] : token);
+    var reason = acctText('span', 'acct-place-reason', acctReasonText(token, place.isUnread));
     reason.title = token;
     line.appendChild(reason);
     return line;
@@ -924,11 +928,14 @@
     return 'no traffic' + through + ' ' + WINDOW_SPAN[selectedWindow];
   }
 
-  // The account's estimated cost, the one figure every view draws.
+  // The account's estimated cost, the one figure every view draws, over the
+  // note that some of its prices are missing.
   function acctCostNode(m) {
     var cost = document.createElement('span');
     cost.className = 'acct-traffic-cost';
     cost.appendChild(estimatedCostFigure(m));
+    var missing = pricesMissingNote(m);
+    if (missing) { cost.appendChild(missing); }
     return cost;
   }
 

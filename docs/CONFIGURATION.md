@@ -7322,10 +7322,13 @@ always present; times are epoch ms and durations ms.
     `parked` (the provider
     refused the credential; the park lapses into a re-test on its own), with
     `until_ms` when it lapses and no `fix`; or `not_built` for an account
-    whose provider failed to build, about which the daemon knows nothing
-    more. An unusable mark outranks a park. `cause` is the plain-words reason
-    with its age ("Not logged in, for 2 h", "Credential refused by the
-    provider, retried in 8 min"), worded by the same function as the
+    whose every configured model failed to load because its provider did not
+    build, about which the daemon knows nothing more (the page reads `failed
+    to load`). One loaded model is enough for the account to carry its own
+    state, and an account no model names has no row at all. An unusable mark
+    outranks a park. `cause` is the plain-words reason with its age ("Not
+    logged in, for 2 h", "Credential refused by the provider, retried in 8
+    min"), worded by the same function as the
     daemon's needs-attention item for the same account. It, `since_ms`,
     `until_ms`, `fix` and `remediation` are null where the state gives
     none; `fix` and `remediation` are never both set.
@@ -7378,6 +7381,10 @@ always present; times are epoch ms and durations ms.
   `last_sweep_ms`, `last_good_sweep_ms`, `sweeps`, `transient` and
   `definitive`, today the same values as `/status/health`
   `usage_poll_driver`.
+- `poll_switched_off`: `true` while `[usage] poll = false` in the served
+  config. The driver keeps running (`poll_driver.running` stays `true`) and
+  polls nothing; the page then reads `Off`. `false` on a daemon running no
+  poll.
 - `refresh_driver`: the background token refresh driver's health, with the
   same keys as `poll_driver` and read from its own counters (today the same
   values as `/status/health` `seat_driver`).

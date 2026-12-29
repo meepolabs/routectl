@@ -205,6 +205,12 @@ banner, no retry signal -- silently mislabeled data.
 - A **sparse series draws gaps as BREAKS, never bridged**: produce traffic
   with an idle stretch in the middle of the window and confirm the sparkline
   and segment charts leave a hole instead of interpolating across it.
+- A trend line that is zero throughout (`Served by fallback` with no fallback)
+  runs along the tile's bottom edge with no fill.
+- Open `#now?scope=<entry>` in a new tab: the `All providers` card shows `-`
+  and `- req` with no share or bar, hovering either reads `not read while
+  scoped to one provider` (a model scope alone reads `one model`), and clicking
+  the card lifts the scope and fills it in.
 - Reload on Accounts: every meter grows from empty to its value once, in
   about a quarter second; on Now the meters and provider share bars do the
   same the first time Now is shown. A refresh that moves nothing, and
@@ -286,7 +292,8 @@ banner, no retry signal -- silently mislabeled data.
   Opening the first model's row shows no sentence about unknown-lifetime
   tokens. The Now `Estimated cost` tile, each provider card and each Accounts
   `Estimated cost` cell read the same way, whichever credential the dollars
-  came from: no figure has a star and no line under a tile or a table
+  came from, and show `some prices missing` beside a figure that leaves
+  something out: no figure has a star and no line under a tile or a table
   explains one. Hover the tile's label and both column heads: each says
   `Estimated at API prices across all credential sources. Actual charges may
   differ.` A provider card has no label: hovering its figure says the same,
@@ -338,8 +345,9 @@ banner, no retry signal -- silently mislabeled data.
   one missing dimension per row (`no configuration key` beside one no key
   prices), then `Set in` and the pricing table. A `Cache write` pair shows only
   for written tokens of unknown lifetime, as `<n> of unknown lifetime
-  (<share>%)`. The Traffic table's columns are Group, Requests, Error rate,
-  Input, Output, Cache read, Cache write, Estimated cost and Cache hit; each token
+  (<share>%)`. The Traffic table's columns are Group, Requests, Estimated
+  cost, Error rate, Input, Output, Cache read, Cache write and Cache hit, the
+  first three in view at 720 px and at 1440 px with 200% text; each token
   column sorts by its number (a `1.2B` row after a `999K` row ascending)
   with an unreported figure last both ways, and at 1024 and 1440 px the
   whole table fits its card. Open `#traffic?sort=traffic-groups.latency.desc`:
@@ -713,8 +721,10 @@ banner, no retry signal -- silently mislabeled data.
   under its bar, every bar in a pool card ending at the same edge, and
   `Stale, <age> ago` only once the reading is stale. In the dark theme
   the stale meter's fill is plainly dimmer than a fresh one beside it; in
-  the light theme the dim is slighter. A seat with no reading yet says
-  `no reading yet`, never a meter at zero. A window the vendor's latest
+  the light theme the dim is slighter. A seat with no reading since the
+  daemon started says `no reading since restart` on Now and Accounts, never a
+  meter at zero, also when `routectl usage` prints an older one: restart the
+  daemon to see it. A window the vendor's latest
   complete report left out while it still binds keeps its meter and reads
   `From an earlier report` in the same neutral mark as `Stale`, never
   amber or red.
@@ -734,7 +744,7 @@ banner, no retry signal -- silently mislabeled data.
   ranked in <pool>`) and the reason in plain words, the raw token in the
   reason's tooltip. In the `five-seat-pool` case `seat-2` reads `little
   room left in a usage window`, `seat-3` `its usage reading is stale` and
-  `seat-4` `no usage reading yet`; `seat-1` and `seat-5` have no line.
+  `seat-4` `no reading since restart`; `seat-1` and `seat-5` have no line.
   When every model of a pool holds the seat back the same way, one line
   says it without naming them and a model that differs gets its own line,
   `... in <pool> for <model>`; when some models rank it on pace, each model
@@ -743,7 +753,8 @@ banner, no retry signal -- silently mislabeled data.
   API-key or cloud entry no pool ranks shows no placement line at all,
   never `rank 0`.
 - Send a few requests through one pool seat. On Accounts that seat's
-  `Requests` and `Estimated cost` columns show its count and `$<n>`. A
+  `Requests` and `Estimated cost` columns show its count and `$<n>`, with
+  `some prices missing` under a figure that leaves something out. A
   configured seat
   that carried nothing reads `no traffic today` across both, never `0`. Send a
   request through an API-key entry: its row shows its own request count and
@@ -760,6 +771,13 @@ banner, no retry signal -- silently mislabeled data.
   minute the last sweep age appears and hovering `Last sweep` reads `1 sweep
   since restart`; `Last clean sweep` shows only when it differs from the last
   sweep. On a daemon with no credential store both read `Stopped` in amber.
+  Set `[usage] poll = false` and reload: the usage poll reads `Off` with a
+  grey dot, also in a config with no login, and the refresh job still reads
+  `Running`.
+- Name a login no one has logged in to in an `openai-responses` provider entry
+  on the Codex host, with one model on it and no alias, and reload: Now and
+  Accounts read `failed to load` for it, in the color an `unusable` login has
+  there. A login no model names is not listed.
 - The top bar (the status line, then the six tabs) stays at the top of the
   window as a view scrolls, at 720, 1024 and 1440 px and at 1440 px with
   200% text; Tab through a long view and no focused element hides under it.

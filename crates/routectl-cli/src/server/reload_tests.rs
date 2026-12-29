@@ -2041,5 +2041,8 @@ mod identity;
 #[path = "reload_model_access_tests.rs"]
 mod model_access;
 
+#[path = "reload_login_state_tests.rs"]
+mod login_state;
+
 #[path = "reload_rejected_login_tests.rs"]
 mod rejected_login;
