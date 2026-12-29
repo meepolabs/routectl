@@ -396,7 +396,6 @@
     if (!fig) { return null; }
     return {
       shown: d.shownText(fig),
-      star: !!fig.querySelector('.cost-star'),
       faint: fig.classList.contains('mag-zero'),
       title: fig.title || null,
       name: d.accessibleName(fig)
@@ -478,8 +477,8 @@
 
   // One answer per row of `window.routectlCostRows` ([{name, metrics}]): the
   // row's cost fields on the labeled seat's group. Every row is read off
-  // the seat's traffic line once its answer lands, with the count of notes
-  // saying what the star means.
+  // the seat's traffic line once its answer lands, with the name of its
+  // column and the earlier cost marks anywhere on the view.
   d.scenario('accounts-traffic-cost-rows', function () {
     var rows = window.routectlCostRows;
     var served = 0;
@@ -496,11 +495,11 @@
         return d.sleep(200);
       }).then(function () {
         var body = byId(BODY);
+        var head = byId(SEAT_TRAFFIC).closest('table').querySelector('thead th:last-child');
         out.push({
           seat: trafficSeen(SEAT_TRAFFIC),
-          star_notes: Array.prototype.filter.call(body.querySelectorAll('*'), function (n) {
-            return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;
-          }).length
+          label: d.metricLabel(head, head),
+          old_marks: d.oldCostMarks(body)
         });
       });
     });

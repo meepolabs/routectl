@@ -263,7 +263,13 @@ fn page_browser_accounts_a_seat_missing_a_window_reads_a_dash() {
 
     assert_eq!(
         out["heads"],
-        json!(["Seat", "5 h used", "7 days used", "Requests", "Cost"]),
+        json!([
+            "Seat",
+            "5 h used",
+            "7 days used",
+            "Requests",
+            "Estimated cost"
+        ]),
         "{out:#}"
     );
     let seats = out["seats"].as_array().expect("seats");
@@ -495,7 +501,7 @@ fn page_browser_case_dense_draws_every_view_without_an_error_card() {
 
 /// On the dense case's Accounts, Traffic and Config tables every column
 /// head draws in the one muted head color, a number head ("Requests",
-/// "Cost", "Rate limit") like a text head beside it, while the figures in
+/// "Estimated cost", "Rate limit") like a text head beside it, while the figures in
 /// the body keep the bright text color. Positive controls: number and text
 /// heads are both drawn, and the head and figure colors differ.
 ///

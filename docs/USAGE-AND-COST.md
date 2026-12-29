@@ -29,9 +29,9 @@ there.
 
 | View | What it shows |
 |---|---|
-| Now | What needs attention. One card for each provider with its cost, its requests and its share of all requests; click a card to limit the figures under it to that provider. Then the figures for the range: Requests, Time to first token, Served by fallback, Busiest hour or day, Tokens, Cache traffic, Cache hit and Est. cost. |
+| Now | What needs attention. One card for each provider with its cost, its requests and its share of all requests; click a card to limit the figures under it to that provider. Then the figures for the range: Requests, Time to first token, Served by fallback, Busiest hour or day, Tokens, Cache traffic, Cache hit and Estimated cost. |
 | Accounts | Every account, by pool: whether its login or key can be used, how much of each usage limit a subscription account has used and when the limit resets, and the requests and cost in the range. |
-| Traffic | One table for the range, grouped by Model, Alias, Provider or Seat. A seat is an account; the config and the commands call it that. The columns are Requests, Error rate, Input, Output, Cache read, Cache write, Cost and Cache hit. Error rate is errors divided by successes plus errors; it reads `-` when there were neither. Requests whose client disconnected or that were cancelled count in Requests but not in Error rate. Click a row to see more, such as how many requests disconnected or were cancelled, which model an alias sent its requests to, how the cost divides by the credential the requests were served with, and which prices are missing. |
+| Traffic | One table for the range, grouped by Model, Alias, Provider or Seat. A seat is an account; the config and the commands call it that. The columns are Requests, Error rate, Input, Output, Cache read, Cache write, Estimated cost and Cache hit. Error rate is errors divided by successes plus errors; it reads `-` when there were neither. Requests whose client disconnected or that were cancelled count in Requests but not in Error rate. Click a row to see more, such as how many requests disconnected or were cancelled, which model an alias sent its requests to, how the cost divides by the credential the requests were served with, and which prices are missing. |
 | Models | Each provider model in your config, with its state and what routectl has learned that it accepts or refuses. |
 | Config | The config in effect: the file it was loaded from, the routectl version that is running, the aliases, the models with their prices, the providers and the retry rules. |
 | Doctor | The findings of the doctor report: what needs fixing first, then the checks that passed, by kind. |
@@ -184,9 +184,10 @@ Here `n/a` says that there is no estimate for a configured credential. The total
 has no price. A row that mixes sources lists each one, as in `$5.00 (+sub ~$12.34, +client ~$4.00)`; the
 command never adds the amounts together, and none of them says who paid.
 
-**On the dashboard** the cost is one estimated figure for all the usage that has a price, whichever credential
-served it. A `*` follows it when part of it is for requests sent with anything but a configured credential, and
-a line reading `* at API prices` under the figures explains the mark. A figure with no `*` is an estimate too.
+**On the dashboard** the cost is one figure for all the usage that has a price, whichever credential served it.
+It is always an estimate at API prices, so it is labeled `Estimated cost`; what you were charged may differ. Hover
+the label, or move to it with the Tab key, to read this on the page. Hover a figure to see what it leaves out for
+want of a price.
 Open a Traffic row to see its figure by credential source, under these names:
 
 | Dashboard | `routectl usage` |

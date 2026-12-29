@@ -278,29 +278,39 @@ banner, no retry signal -- silently mislabeled data.
   copy, give one subscription model some rows with a cache write of unknown
   lifetime and some fully priced rows, give another subscription model only
   rows with a reasoning count and no persisted provider kind, and keep a
-  priced API-key model. On Traffic by model there is one Cost column: the
-  first reads `$<n>*`, its hover saying `leaves out <count> cache-write
+  priced API-key model. On Traffic by model there is one `Estimated cost`
+  column: the first reads `$<n>`, its hover saying `leaves out <count> cache-write
   tokens of unknown lifetime (no price)`; the second reads a faint `-`,
   its hover naming its requests as having no price; the API-key model reads
-  `$<n>` with no star. A screen reader reads a starred figure as `$<n> at
-  API prices` followed by the hover text. `* at API prices` appears once,
-  under the table, and not at all when no figure is starred. Opening the
-  first model's row shows no sentence about unknown-lifetime tokens. The
-  Now Est. cost tile, each provider card and each Accounts `Cost` cell
-  read the same way, with `* at API prices` once per view (on Now, under
-  the tile; on Accounts, under the pools). The star shows when any of the
-  dollars came from a managed login, a client-provided credential or an
-  unknown source; a configured credential's alone have none, and are still
-  an estimate. Forward a client's own credential through a provider: the
+  `$<n>`. A screen reader reads each figure followed by its hover text.
+  Opening the first model's row shows no sentence about unknown-lifetime
+  tokens. The Now `Estimated cost` tile, each provider card and each Accounts
+  `Estimated cost` cell read the same way, whichever credential the dollars
+  came from: no figure has a star and no line under a tile or a table
+  explains one. Hover the tile's label and both column heads: each says
+  `Estimated at API prices across all credential sources. Actual charges may
+  differ.` A provider card has no label: hovering its figure says the same,
+  then what the figure leaves out, and a screen reader reads the tile's label
+  as the card's description.
+- Hints on keyboard focus: Tab to a Now tile label with a hint (`Time to first
+  token (p50)`, `Cache hit`, `Estimated cost`), to the Traffic heads `Error
+  rate`, `Estimated cost` and `Cache hit`, and to the Accounts `Estimated
+  cost` head. Each shows its hover text in a box just above it (below it
+  where the top bar leaves too little room), nothing on the page moves, and
+  the box stays inside the window at 720 px and at 200% text. Escape closes
+  it, leaving the label closes it, and a click with the pointer opens none.
+  It stays open, beside its label, across a refresh and while the page
+  scrolls.
+- Forward a client's own credential through a provider: the
   provider's opened Traffic row lists `Client-provided` under `Cost by
   credential`, with its dollars, or `-` when it has no price, and one line for
-  each other source present; the lines add up to the Cost cell. A row served
+  each other source present; the lines add up to the row's cost. A row served
   by configured credentials alone has no such block. Sort Traffic by cost: a
   row whose total is larger sorts after one whose configured credential's
   part alone is larger.
   Open `#traffic?sort=traffic-groups.equivalent.desc`: the address becomes
   `sort=traffic-groups.cost.desc` and the table is sorted by cost. Check
-  the star and the faint dash at 4.5:1 in both themes.
+  the faint dash at 4.5:1 in both themes.
 - Check the next item at 720, 1024 and 1440 px wide and at 1440 px with
   200% text, in both the dark and the light theme, and once more with the
   OS reduced-motion preference on (no value animates, nothing is lost).
@@ -329,7 +339,7 @@ banner, no retry signal -- silently mislabeled data.
   prices), then `Set in` and the pricing table. A `Cache write` pair shows only
   for written tokens of unknown lifetime, as `<n> of unknown lifetime
   (<share>%)`. The Traffic table's columns are Group, Requests, Error rate,
-  Input, Output, Cache read, Cache write, Cost and Cache hit; each token
+  Input, Output, Cache read, Cache write, Estimated cost and Cache hit; each token
   column sorts by its number (a `1.2B` row after a `999K` row ascending)
   with an unreported figure last both ways, and at 1024 and 1440 px the
   whole table fits its card. Open `#traffic?sort=traffic-groups.latency.desc`:
@@ -733,8 +743,8 @@ banner, no retry signal -- silently mislabeled data.
   API-key or cloud entry no pool ranks shows no placement line at all,
   never `rank 0`.
 - Send a few requests through one pool seat. On Accounts that seat's
-  `Requests` and `Cost` columns show its count and `$<n>*`, with
-  `* at API prices` once under the pools. A configured seat
+  `Requests` and `Estimated cost` columns show its count and `$<n>`. A
+  configured seat
   that carried nothing reads `no traffic today` across both, never `0`. Send a
   request through an API-key entry: its row shows its own request count and
   cost; an API-key or cloud entry that carried nothing reads `no traffic
@@ -878,7 +888,7 @@ banner, no retry signal -- silently mislabeled data.
   `^v` while hovered or Tab-focused, without the column shifting. Tab to an
   unsorted header: the focus ring goes round the label and the `^v` hint
   together, never through the hint; a sorted header's `^` or `v` sits inside
-  its ring the same way. On a numeric column (Traffic REQUESTS, COST, ...)
+  its ring the same way. On a numeric column (Traffic Requests, Estimated cost, ...)
   the mark sits before the label, and the label ends on the same right edge
   as the figures under it, at rest, focused and sorted. The space between
   the mark and the label is the same for the `^v` hint as for a sorted

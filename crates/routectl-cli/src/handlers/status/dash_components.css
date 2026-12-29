@@ -99,6 +99,34 @@ th.num .sort-btn::after {
   right: var(--sort-mark-before);
 }
 
+/* ---- hints ----
+
+   A metric's name with a hint is a keyboard stop, and the positioned box that
+   keeps its visually hidden text inside a scrolling table. The drawn hint is
+   placed by the script from its node's box each time it shows. */
+.hint-label { position: relative; cursor: help; }
+.hint-label:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: var(--sp-half);
+  border-radius: var(--r-xs);
+}
+.focus-hint {
+  inset: auto;
+  top: var(--hint-top, 0);
+  left: var(--hint-left, 0);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(22rem, calc(100vw - 2 * var(--sp-2)));
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: var(--fs-small);
+  pointer-events: none;
+}
+
 /* ---- expandable rows ---- */
 .exp-cell { width: 1.6rem; text-align: center; }
 .exp-btn {
@@ -340,14 +368,9 @@ td.num .unit, th.num .unit {
   margin-left: var(--sp-hair);
 }
 .mag-zero { color: var(--faint); }
-/* An estimated cost: the star marks API-price value, its view says so once.
-   The figure holds its visually hidden reason, so it is the positioned box
+/* The figure holds its visually hidden reason, so it is the positioned box
    that keeps that text inside a table that scrolls in its card. */
 .cost-fig { position: relative; }
-.cost-star {
-  margin-left: var(--sp-hair);
-  color: var(--muted);
-}
 
 /* ---- loading skeleton ---- */
 /* Three text lines at the pitch of a table row, so the card the answer

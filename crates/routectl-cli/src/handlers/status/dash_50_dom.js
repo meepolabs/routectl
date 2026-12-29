@@ -123,6 +123,28 @@
     return span;
   }
 
+  // Give the focusable `node` a hint: its title, so a pointer and a screen
+  // reader have it, which the page also draws beside the node while it holds
+  // keyboard focus (syncHint in dash_90_chrome.js).
+  function setHint(node, text) {
+    node.title = text;
+    node.classList.add('has-hint');
+  }
+
+  // A metric's name with its hint, a keyboard stop of its own for a place
+  // that has no control to carry the hint. The hint is also visually hidden
+  // text, since a name with no role has no description to put it in.
+  function hintLabel(id, label, hint) {
+    var node = document.createElement('span');
+    node.id = id;
+    node.className = 'hint-label';
+    node.tabIndex = 0;
+    setHint(node, hint);
+    node.appendChild(document.createTextNode(label));
+    node.appendChild(srOnlyText(' - ' + hint));
+    return node;
+  }
+
   // A sortable column: `id` names it in the address
   // (`sort=<table>.<id>.<asc|desc>`) and `value(row)` is what it sorts by, a
   // number or a string of one type per column, or null when the row has none.
@@ -175,7 +197,9 @@
 
   // One column header. A sortable one holds a button carrying the
   // `sort-column` action, and the header of the sorted column says which way
-  // through `aria-sort`.
+  // through `aria-sort`. The column's title is the button's hint as well as
+  // the cell's hover, and stays out of the cell's text, which a screen reader
+  // repeats for every figure under it.
   function headerCell(tableId, col, sortable, sort) {
     var th = document.createElement('th');
     th.scope = 'col';
@@ -190,6 +214,7 @@
     btn.id = tableId + '-sort-' + idKey(col.sortId);
     btn.className = 'sort-btn';
     btn.textContent = col.label;
+    if (col.title) { setHint(btn, col.title); }
     setAction(btn, 'sort-column', tableId + '.' + col.sortId);
     if (sort && sort.col === col) {
       th.setAttribute('aria-sort', sort.dir === 'desc' ? 'descending' : 'ascending');

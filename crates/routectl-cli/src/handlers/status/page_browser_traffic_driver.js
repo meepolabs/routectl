@@ -194,8 +194,7 @@
       out.push({
         cost: costFigureSeen(row.querySelector('.cost-fig')),
         sources: detailOf(rowId).sources,
-        detail_shown: !byId(rowId + '-detail').hidden,
-        notes: document.querySelectorAll('#body-traffic .traffic-note').length
+        detail_shown: !byId(rowId + '-detail').hidden
       });
     }
     var step = tableShown().then(function () { return openRow(rowId); }).then(observe);
@@ -461,7 +460,6 @@
     if (!fig) { return null; }
     return {
       shown: d.shownText(fig),
-      star: !!fig.querySelector('.cost-star'),
       faint: fig.classList.contains('mag-zero'),
       title: fig.title || null,
       name: d.accessibleName(fig)
@@ -503,7 +501,7 @@
     };
   }
 
-  // Every row's cells, the column titles, the card's notes, the scope
+  // Every row's cells, the column titles, the earlier cost marks, the scope
   // strip's subline, and the opened detail of each row in
   // `window.routectlTrafficOpen` (row keys).
   d.scenario('traffic-observe', function () {
@@ -529,15 +527,8 @@
           document.querySelectorAll('#' + TABLE + ' thead th[aria-sort]'), function (th) {
             return th.textContent;
           }),
-        notes: Array.prototype.map.call(
-          document.querySelectorAll('#body-traffic .traffic-note'), function (n) {
-            return n.textContent;
-          }),
         visible_text: d.shownText(byId('body-traffic')),
-        star_notes: Array.prototype.filter.call(
-          document.querySelectorAll('#body-traffic *'), function (n) {
-            return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;
-          }).length,
+        old_marks: d.oldCostMarks(byId('body-traffic')),
         card_hint: (function () {
           var hint = document.querySelector(SECTION + ' .ovsection > .card-head .card-hint');
           return hint ? hint.textContent : null;
@@ -548,6 +539,58 @@
         colors: { fg: colorOf('--fg'), warn: colorOf('--warn'), neg: colorOf('--neg') },
         details: details
       };
+    });
+  });
+
+  // ---- a column head's hint --------------------------------------------------
+
+  // Every sortable head by its column id: how it is named and what keyboard
+  // focus on its button shows.
+  d.scenario('traffic-head-hints', function () {
+    return tableShown().then(function () {
+      var out = {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        heads: {}
+      };
+      Array.prototype.forEach.call(document.querySelectorAll('#' + TABLE + ' .sort-btn'), function (btn) {
+        var th = btn.closest('th');
+        out.heads[btn.id.slice((TABLE + '-sort-k').length)] = d.metricLabel(th, th);
+      });
+      return out;
+    });
+  });
+
+  // How far the hint sits above the focused cost head, with the head's top:
+  // at first, after a refresh once something above the table has pushed it
+  // down, then whether the hint is still open once an answer with no rows has
+  // taken the table away.
+  var PUSH_PX = 60;
+  d.scenario('traffic-hint-follows', function () {
+    var hint = document.getElementById('hint');
+    function place() {
+      var top = byId(TABLE + '-sort-kcost').getBoundingClientRect().top;
+      return { open: hint.matches(':popover-open'), head_top: top,
+        gap: top - hint.getBoundingClientRect().bottom };
+    }
+    var out = {};
+    var pushedAt;
+    return tableShown().then(function () {
+      var body = byId('body-traffic');
+      body.closest('.pane').getAnimations().forEach(function (a) { a.finish(); });
+      byId(TABLE + '-sort-kcost').focus();
+      out.first = place();
+      var push = document.createElement('div');
+      push.style.height = PUSH_PX + 'px';
+      body.parentNode.insertBefore(push, body);
+      pushedAt = answersTo.model;
+      return d.waitUntil('the refresh after the push', function () { return answersTo.model > pushedAt; });
+    }).then(function () { return d.sleep(200); }).then(function () {
+      out.pushed = place();
+      return d.waitUntil('the empty answer', function () { return !document.getElementById(TABLE); });
+    }).then(function () {
+      out.open_after = hint.matches(':popover-open');
+      return out;
     });
   });
 

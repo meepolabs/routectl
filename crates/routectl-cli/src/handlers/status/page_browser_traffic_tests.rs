@@ -293,7 +293,7 @@ fn page_browser_traffic_fourteen_groups_fit_one_screen() {
             "Output",
             "Cache read",
             "Cache write",
-            "Cost",
+            "Estimated cost",
             "Cache hit"
         ]),
         "{out:#}"
@@ -1195,34 +1195,20 @@ fn row<'a>(out: &'a Value, label: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("a `{label}` row in {out:#}"))
 }
 
-use super::browser_tiles::{API_PRICE_NOTE, assert_cost_figure, cost_fields, cost_rows};
-
-/// `observe` with the API-price note handed to the driver, so it can count
-/// the times the card says it.
-fn observe_costs(hash: &'static str, answer: Value, open: &[&str]) -> Value {
-    let keys: Vec<String> = open.iter().map(|l| id_key(l)).collect();
-    browser::run_scenario(&traffic_scenario(
-        "traffic-observe",
-        hash,
-        &[
-            ("routectlTrafficAnswers", json!({ "model": answer })),
-            ("routectlTrafficOpen", json!(keys)),
-            ("routectlApiPriceNote", json!(API_PRICE_NOTE)),
-        ],
-    ))
-    .result
-}
+use super::browser_tiles::{
+    COST_LABEL, COST_METHOD, assert_cost_figure, assert_hint_on_focus, assert_no_old_cost_mark,
+    cost_fields, cost_rows,
+};
 
 /// Each Traffic row draws its cost as one estimated figure in one cost
 /// column, by the same table of rows the Now tile is checked against: every
-/// credential source's estimate added up, starred when any of it is from a
-/// source other than a configured credential, a faint dash when nothing was
-/// priced, and the gap on hover, never a word in place of the figure. The card says what the
-/// star means exactly once.
+/// credential source's estimate added up, a faint dash when nothing was
+/// priced, and the gap on hover, never a word in place of the figure. No
+/// star or note is left in the card, the opened rows' hidden text included.
 ///
 /// Mutation checks: estimatedCost summing `cost_usd` and
-/// `equivalent_cost_usd` -> red (configured credential only); the star note
-/// drawn per starred row -> red; leftOutText dropped -> red (the unknown-lifetime title).
+/// `equivalent_cost_usd` -> red (configured credential only); a star
+/// appended to the figure -> red; leftOutText dropped -> red (the unknown-lifetime title).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_cost_is_one_estimated_figure_per_row() {
@@ -1234,12 +1220,12 @@ fn page_browser_traffic_cost_is_one_estimated_figure_per_row() {
         .map(|(label, row)| (label.as_str(), row.metrics.clone()))
         .collect();
 
-    let out = observe_costs("traffic", dense_with(&set), &[]);
+    let out = observe("traffic", dense_with(&set), &[]);
 
     for (label, cost_row) in labels.iter().zip(&rows) {
         assert_cost_figure(&row(&out, label)["cost"], cost_row, label);
     }
-    assert_eq!(out["star_notes"], 1, "{out:#}");
+    assert_no_old_cost_mark(&out["old_marks"], "every row");
     for r in out["rows"].as_array().expect("rows") {
         let cell = r["cost_cell"].as_str().expect("a cost cell");
         for word in ["partial", "subscription", "unpriced"] {
@@ -1248,31 +1234,103 @@ fn page_browser_traffic_cost_is_one_estimated_figure_per_row() {
     }
 }
 
-/// With every row served by a configured credential, the card does not explain
-/// a star it never draws. Positive control: the same table with one
-/// managed-login row draws the note.
+/// A sortable column head with a hint hands it to a pointer (the head's
+/// title), to a screen reader (the button's own title, its description, the
+/// name staying the label) and to the keyboard: focus on the button shows it
+/// beside the head, inside the window, with nothing moving. Error rate,
+/// Estimated cost and Cache hit have one. Control: every other head has none
+/// and shows none.
 ///
-/// Mutation check: trafficNotes always drawing the note -> red.
+/// Mutation checks: drop the setHint call in headerCell -> red; drop the
+/// focusin listener in initHints -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_traffic_the_star_note_shows_only_beside_a_star() {
-    let rows = cost_rows();
-    let priced = &rows[0].metrics;
-    let all_priced: Vec<(String, Value)> = (1..=14)
-        .map(|n| (format!("model-{n:02}"), priced.clone()))
-        .collect();
-    let set: Vec<(&str, Value)> = all_priced
-        .iter()
-        .map(|(l, m)| (l.as_str(), m.clone()))
-        .collect();
+fn page_browser_traffic_a_head_with_a_hint_shows_it_on_keyboard_focus() {
+    let hints = [
+        (
+            "errors",
+            "Error rate",
+            "errors over successes plus errors; disconnects and cancellations are left out",
+        ),
+        ("cost", COST_LABEL, COST_METHOD),
+        (
+            "cache",
+            "Cache hit",
+            "Reported hits and misses, weighted by prompt tokens.",
+        ),
+    ];
+    for setup in &WIDTH_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario(
+                "traffic-head-hints",
+                "traffic",
+                &[("routectlTrafficAnswers", json!({ "model": dense_answer() }))],
+            ),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(setup.font_px)),
+            "{out:#}"
+        );
+        let heads = out["heads"].as_object().expect("heads");
+        assert_eq!(heads.len(), 9, "{out:#}");
+        for (id, head) in heads {
+            let at = format!("{id} at {}", setup.name);
+            let Some((_, label, hint)) = hints.iter().find(|(want, _, _)| want == id) else {
+                assert_eq!(head["title"], Value::Null, "{at}: {head:#}");
+                assert_eq!(head["trigger_title"], Value::Null, "{at}: {head:#}");
+                assert_eq!(head["hint"]["focus_visible"], true, "{at}: {head:#}");
+                assert_eq!(head["hint"]["shown"], false, "{at}: {head:#}");
+                continue;
+            };
+            assert_eq!(head["shown"], *label, "{at}: {head:#}");
+            assert_eq!(head["name"], *label, "{at}: {head:#}");
+            assert_eq!(head["title"], *hint, "{at}: {head:#}");
+            assert_eq!(head["trigger_title"], *hint, "{at}: {head:#}");
+            assert_hint_on_focus(&head["hint"], hint, &at);
+        }
+    }
+}
 
-    let plain = observe_costs("traffic", dense_with(&set), &[]);
-    let mut starred_set = set.clone();
-    starred_set[0].1 = rows[1].metrics.clone();
-    let starred = observe_costs("traffic", dense_with(&starred_set), &[]);
+/// A shown hint stays beside its head when a refresh finds the head lower on
+/// the page, and goes with it when an answer with no rows takes the table
+/// away.
+///
+/// Mutation check: drop the syncHint call in morphPanel -> red (the hint
+/// stays where the head was).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_hint_follows_its_head_and_goes_with_it() {
+    let mut empty = dense_answer();
+    empty["data"]["groups"] = json!([]);
+    let out = browser::run_scenario(&traffic_scenario(
+        "traffic-hint-follows",
+        "traffic",
+        &[(
+            "routectlTrafficAnswers",
+            json!({ "model": [dense_answer(), dense_answer(), empty] }),
+        )],
+    ))
+    .result;
 
-    assert_eq!(plain["star_notes"], 0, "{plain:#}");
-    assert_eq!(starred["star_notes"], 1, "positive control: {starred:#}");
+    let px = |at: &str, key: &str| out[at][key].as_f64().expect("a length");
+    for at in ["first", "pushed"] {
+        assert_eq!(out[at]["open"], true, "{at}: {out:#}");
+    }
+    assert!(
+        px("pushed", "head_top") > px("first", "head_top") + 50.0,
+        "positive control: the head moved: {out:#}"
+    );
+    assert!(
+        (px("pushed", "gap") - px("first", "gap")).abs() <= 1.0,
+        "the hint left its head: {out:#}"
+    );
+    assert_eq!(out["open_after"], false, "{out:#}");
 }
 
 /// Sorting by cost orders by the figure shown: a row whose configured
@@ -1281,7 +1339,7 @@ fn page_browser_traffic_the_star_note_shows_only_beside_a_star() {
 /// both ways.
 ///
 /// Mutation check: the cost column sorting by the configured credential's
-/// part alone -> red (the starred row sorts first ascending).
+/// part alone -> red (`model-01` sorts first ascending).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_sorting_by_cost_orders_by_the_shown_figure() {
@@ -1302,7 +1360,7 @@ fn page_browser_traffic_sorting_by_cost_orders_by_the_shown_figure() {
     set[1].1 = fields(None, None);
     let set: Vec<(&str, Value)> = set.iter().map(|(l, m)| (l.as_str(), m.clone())).collect();
     let order = |hash: &'static str| -> Vec<String> {
-        observe_costs(hash, dense_with(&set), &[])["rows"]
+        observe(hash, dense_with(&set), &[])["rows"]
             .as_array()
             .expect("rows")
             .iter()
@@ -1332,7 +1390,7 @@ fn page_browser_traffic_sorting_by_cost_orders_by_the_shown_figure() {
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_a_saved_api_price_sort_falls_back_to_cost() {
-    let out = observe_costs(
+    let out = observe(
         "traffic?sort=traffic-groups.equivalent.desc",
         dense_answer(),
         &[],
@@ -1346,7 +1404,7 @@ fn page_browser_traffic_a_saved_api_price_sort_falls_back_to_cost() {
         .as_array()
         .expect("titles")
         .iter()
-        .any(|t| t[0] == "Cost");
+        .any(|t| t[0] == COST_LABEL);
     assert!(cost_title, "{out:#}");
 }
 
@@ -1396,7 +1454,7 @@ fn page_browser_traffic_unknown_lifetime_writes_are_named_on_the_cost_hover() {
         ("model-04", writes(0, gap(&[(unknown, None)]))),
     ]);
 
-    let out = observe_costs(
+    let out = observe(
         "traffic",
         answer,
         &["model-01", "model-02", "model-03", "model-04"],
@@ -1480,7 +1538,7 @@ fn page_browser_traffic_a_no_price_line_names_its_pricing_table_once() {
     ]);
     let answer = dense_with(&[("model-01", json!({"missing_prices": missing}))]);
 
-    let out = observe_costs("traffic", answer, &["model-01"]);
+    let out = observe("traffic", answer, &["model-01"]);
 
     let lines = out["details"][id_key("model-01")]["prices"]["lines"]
         .as_array()
@@ -1910,27 +1968,25 @@ fn observe_sources(group_by: &str, answer: &Value) -> Value {
         &[
             ("routectlTrafficAnswers", json!({ group_by: answer })),
             ("routectlTrafficOpen", json!(keys)),
-            ("routectlApiPriceNote", json!(API_PRICE_NOTE)),
         ],
     ))
     .result
 }
 
-/// A dollar text as drawn (`$4.00`, a star allowed), in cents.
+/// A dollar text as drawn (`$4.00`), in cents.
 fn cents(text: &str) -> i64 {
     let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     assert!(text.starts_with('$') && text.contains('.'), "`{text}`");
     digits.parse().expect("cents")
 }
 
-/// All four credential sources under one provider name are one starred $31
+/// All four credential sources under one provider name are one $31
 /// figure under every grouping, each priced dollar in it once, and the opened
 /// rows list each source's part. By model, alias and provider the sources are
 /// one group, which lists all four in one fixed order; by seat each is a group
 /// of its own, and their figures and lines add up to the same.
 ///
-/// Mutation checks: the star drawn for managed logins alone -> red (by seat);
-/// `unknown` left out of the sum -> red; costSourcesBlock left out of
+/// Mutation checks: `unknown` left out of the sum -> red; costSourcesBlock left out of
 /// trafficRow -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -1947,7 +2003,7 @@ fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping(
             .map(|r| cents(r["cost"]["shown"].as_str().expect("a figure")))
             .sum();
         assert_eq!(total, 3_100, "by {by}: {out:#}");
-        assert_eq!(out["star_notes"], 1, "by {by}: {out:#}");
+        assert_no_old_cost_mark(&out["old_marks"], by);
         let mut lines: std::collections::BTreeMap<String, i64> = Default::default();
         for r in rows {
             let label = r["label"].as_str().expect("a label");
@@ -1958,10 +2014,6 @@ fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping(
             } else {
                 tally_rows(block)
             };
-            let is_starred = listed
-                .iter()
-                .any(|(name, _)| name != "Configured credential");
-            assert_eq!(r["cost"]["star"], is_starred, "by {by}: {r:#}");
             for (name, usd) in listed {
                 *lines.entry(name).or_default() += cents(&usd);
             }
@@ -1984,9 +2036,9 @@ fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping(
                 seats,
                 [
                     ("#shared", "$18.00"),
-                    ("(client-provided)", "$4.00*"),
-                    ("(unattributed)", "$8.00*"),
-                    ("anthropic#work", "$1.00*"),
+                    ("(client-provided)", "$4.00"),
+                    ("(unattributed)", "$8.00"),
+                    ("anthropic#work", "$1.00"),
                 ],
                 "{out:#}"
             );
@@ -1994,7 +2046,7 @@ fn page_browser_traffic_cost_holds_every_credential_source_under_every_grouping(
             assert_eq!(rows.len(), 1, "by {by}: {out:#}");
             let label = rows[0]["label"].as_str().expect("a label");
             let block = &out["details"][id_key(label)]["sources"];
-            assert_eq!(rows[0]["cost"]["shown"], "$31.00*", "by {by}: {out:#}");
+            assert_eq!(rows[0]["cost"]["shown"], "$31.00", "by {by}: {out:#}");
             assert_eq!(block["head"], "Cost by credential", "by {by}: {block:#}");
             assert_eq!(tally_rows(block), rows_of(&FOUR_SOURCE_LINES), "by {by}");
         }
@@ -2040,13 +2092,11 @@ fn page_browser_traffic_an_unpriced_client_request_is_named_under_its_provider()
         Value::Null,
         "{out:#}"
     );
-    assert_eq!(out["star_notes"], 0, "{out:#}");
 }
 
 /// An opened row follows its sources from one poll to the next: a source the
 /// page has no name for is listed last under its own token, and once only the
-/// configured credential is left, the list, the star and the note are gone
-/// while the row stays open.
+/// configured credential is left, the list is gone while the row stays open.
 ///
 /// Mutation check: credentialSourceTokens dropping a token it has no name for
 /// -> red.
@@ -2081,7 +2131,7 @@ fn page_browser_traffic_the_source_list_follows_the_next_answer() {
     for obs in seen {
         assert_eq!(obs["detail_shown"], true, "{out:#}");
     }
-    assert_eq!(seen[0]["cost"]["shown"], "$18.00*", "{out:#}");
+    assert_eq!(seen[0]["cost"]["shown"], "$18.00", "{out:#}");
     assert_eq!(
         tally_rows(&seen[0]["sources"]),
         rows_of(&[
@@ -2091,11 +2141,9 @@ fn page_browser_traffic_the_source_list_follows_the_next_answer() {
         ]),
         "{out:#}"
     );
-    assert_eq!(seen[0]["notes"], 1, "{out:#}");
     assert_eq!(seen[1]["cost"]["name"], "$2.00", "{out:#}");
     assert_eq!(seen[1]["sources"], Value::Null, "{out:#}");
-    assert_eq!(seen[1]["notes"], 0, "{out:#}");
-    assert_eq!(seen[2]["cost"]["shown"], "$6.00*", "{out:#}");
+    assert_eq!(seen[2]["cost"]["shown"], "$6.00", "{out:#}");
     assert_eq!(
         tally_rows(&seen[2]["sources"]),
         rows_of(&[
@@ -2123,7 +2171,6 @@ fn page_browser_traffic_timing_population_is_said_once_on_its_labels() {
 
     let latency = "over every request, failures included";
     let ttft = "over streamed successes";
-    assert_eq!(out["notes"], json!([]), "{out:#}");
     let visible = out["visible_text"].as_str().expect("the view's text");
     for population in [latency, ttft] {
         assert!(

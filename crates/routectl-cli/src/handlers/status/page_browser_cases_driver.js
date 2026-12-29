@@ -290,7 +290,7 @@
     }, 30000).then(function () {
       var table = document.querySelector('#body-accounts .acct-pool .acct-table');
       var heads = Array.prototype.map.call(table.querySelectorAll('thead th'), function (th) {
-        return th.textContent;
+        return d.shownText(th);
       });
       return {
         heads: heads,

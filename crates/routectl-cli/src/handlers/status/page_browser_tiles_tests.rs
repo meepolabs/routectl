@@ -185,8 +185,89 @@ fn text<'a>(obs: &'a Value, key: &str) -> Option<&'a str> {
     obs[key].as_str()
 }
 
-/// The note that says what the API-price star means, once per view.
-pub(super) const API_PRICE_NOTE: &str = "* at API prices";
+/// What every view calls the cost figure, and the explanation that name
+/// carries.
+pub(super) const COST_LABEL: &str = "Estimated cost";
+pub(super) const COST_METHOD: &str = "Estimated at API prices across all credential sources. \
+                                      Actual charges may differ.";
+
+/// Keyboard focus on a label or head shows `text` as a hint beside it, wholly
+/// inside the window, with a focus ring and with nothing else on the page
+/// moving; Escape and leaving the label each close it. `seen` is a driver's
+/// `hintOnFocus`.
+pub(super) fn assert_hint_on_focus(seen: &Value, text: &str, at: &str) {
+    assert_eq!(seen["focused"], true, "{at}: {seen:#}");
+    assert_eq!(seen["focus_visible"], true, "{at}: {seen:#}");
+    assert_eq!(seen["outline"], "solid", "{at}: {seen:#}");
+    assert_eq!(seen["before_focus"], false, "{at}: {seen:#}");
+    assert_eq!(seen["shown"], true, "{at}: no hint on focus: {seen:#}");
+    assert_eq!(seen["text"], text, "{at}: {seen:#}");
+    assert_eq!(
+        seen["sizes"]["before"], seen["sizes"]["focused"],
+        "{at}: the hint moved the layout: {seen:#}"
+    );
+    let px = |part: &str, side: &str| seen[part][side].as_f64().expect("a box side");
+    assert!(
+        px("box", "right") - px("box", "left") > 0.0,
+        "{at}: {seen:#}"
+    );
+    assert!(px("box", "left") >= 0.0, "{at}: {seen:#}");
+    assert!(
+        px("box", "right") <= px("window", "width"),
+        "{at}: {seen:#}"
+    );
+    assert!(
+        px("box", "bottom") <= px("window", "height"),
+        "{at}: {seen:#}"
+    );
+    assert!(px("box", "top") >= px("window", "top"), "{at}: {seen:#}");
+    let below = px("box", "top") - px("node_box", "bottom");
+    let above = px("node_box", "top") - px("box", "bottom");
+    assert!(
+        (0.0..=HINT_REACH_PX).contains(&below) || (0.0..=HINT_REACH_PX).contains(&above),
+        "{at}: the hint is not beside its label: {seen:#}"
+    );
+    assert!(
+        px("box", "left") < px("node_box", "right") && px("box", "right") > px("node_box", "left"),
+        "{at}: the hint is not beside its label: {seen:#}"
+    );
+    assert_eq!(seen["after_escape"], false, "{at}: {seen:#}");
+    assert_eq!(seen["shown_again"], true, "{at}: {seen:#}");
+    assert_eq!(seen["after_blur"], false, "{at}: {seen:#}");
+}
+
+/// The furthest a hint sits from its label: its gap, at doubled text too.
+const HINT_REACH_PX: f64 = 12.0;
+
+/// The metric's name on a view with no sort button on it: the label as shown,
+/// its explanation on hover, in the accessible name and on keyboard focus.
+pub(super) fn assert_cost_label(label: &Value, at: &str) {
+    assert_eq!(label["shown"], COST_LABEL, "{at}: {label:#}");
+    assert_eq!(label["title"], COST_METHOD, "{at}: {label:#}");
+    assert_eq!(
+        label["name"],
+        format!("{COST_LABEL} - {COST_METHOD}"),
+        "{at}: {label:#}"
+    );
+    assert_hint_on_focus(&label["hint"], COST_METHOD, at);
+}
+
+/// No figure carries a star and no note explains one, in visible or spoken
+/// text or a title. Positive control: the same search finds each earlier
+/// form planted alone in a copy of the view.
+pub(super) fn assert_no_old_cost_mark(marks: &Value, at: &str) {
+    let planted = marks["planted"].as_array().expect("planted controls");
+    assert_eq!(planted.len(), 4, "{at}: {marks:#}");
+    let found = marks["found"].as_array().expect("marks found").len();
+    for (i, count) in planted.iter().enumerate() {
+        assert_eq!(
+            count.as_u64(),
+            Some(found as u64 + 1),
+            "{at}: positive control {i}: {marks:#}"
+        );
+    }
+    assert_eq!(marks["found"], json!([]), "{at}: {marks:#}");
+}
 
 /// One row of the estimated-cost table every view is checked against: the
 /// cost fields a metric set carries, the figure a sighted reader sees, the
@@ -196,7 +277,6 @@ pub(super) struct CostRow {
     pub(super) name: &'static str,
     pub(super) metrics: Value,
     pub(super) shown: &'static str,
-    pub(super) star: bool,
     pub(super) faint: bool,
     pub(super) spoken: &'static str,
     pub(super) title: Option<&'static str>,
@@ -242,7 +322,7 @@ pub(super) fn cost_fields(
 
 /// The estimated-cost rows: each source alone and mixed, a source the page
 /// has no name for, a source whose requests cost
-/// nothing, managed-login traffic whose cache writes of unknown
+/// nothing beside a priced one, every source costing nothing, managed-login traffic whose cache writes of unknown
 /// lifetime have no price or that sits beside requests with no price at all,
 /// a client-provided request with no price beside a priced one, and nothing
 /// priced.
@@ -253,11 +333,10 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
         "input",
         Some("models.pt-codex-sol.pricing.input_per_mtok"),
     )];
-    let priced = |name, sources: &[(&str, Option<f64>)], shown, star, spoken| CostRow {
+    let priced = |name, sources: &[(&str, Option<f64>)], shown, spoken| CostRow {
         name,
         metrics: cost_fields(sources, &[], 0),
         shown,
-        star,
         faint: false,
         spoken,
         title: None,
@@ -267,30 +346,21 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
             "configured credential only",
             &[("configured_credential", Some(12.5))],
             "$12.50",
-            false,
             "$12.50",
         ),
         priced(
             "managed login only",
             &[("managed_login", Some(40.25))],
-            "$40.25*",
-            true,
-            "$40.25 at API prices",
+            "$40.25",
+            "$40.25",
         ),
         priced(
             "client-provided only",
             &[("client_provided", Some(4.0))],
-            "$4.00*",
-            true,
-            "$4.00 at API prices",
+            "$4.00",
+            "$4.00",
         ),
-        priced(
-            "unknown only",
-            &[("unknown", Some(8.0))],
-            "$8.00*",
-            true,
-            "$8.00 at API prices",
-        ),
+        priced("unknown only", &[("unknown", Some(8.0))], "$8.00", "$8.00"),
         priced(
             "every source",
             &[
@@ -299,9 +369,8 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
                 ("client_provided", Some(4.0)),
                 ("unknown", Some(8.0)),
             ],
-            "$31.00*",
-            true,
-            "$31.00 at API prices",
+            "$31.00",
+            "$31.00",
         ),
         priced(
             "a source the page has no name for",
@@ -309,9 +378,8 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
                 ("configured_credential", Some(2.0)),
                 ("later_source", Some(16.0)),
             ],
-            "$18.00*",
-            true,
-            "$18.00 at API prices",
+            "$18.00",
+            "$18.00",
         ),
         priced(
             "a client-provided request that used nothing",
@@ -320,9 +388,23 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
                 ("client_provided", Some(0.0)),
             ],
             "$3.00",
-            false,
             "$3.00",
         ),
+        CostRow {
+            name: "usage that cost nothing",
+            metrics: cost_fields(
+                &[
+                    ("configured_credential", Some(0.0)),
+                    ("managed_login", Some(0.0)),
+                ],
+                &[],
+                0,
+            ),
+            shown: "$0.00",
+            faint: true,
+            spoken: "$0.00",
+            title: None,
+        },
         CostRow {
             name: "managed login with unknown-lifetime writes",
             metrics: cost_fields(
@@ -330,20 +412,18 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
                 &[("opus", unknown, None)],
                 501_100,
             ),
-            shown: "$617.54*",
-            star: true,
+            shown: "$617.54",
             faint: false,
-            spoken: "$617.54 at API prices (leaves out 501.1K cache-write tokens of unknown \
+            spoken: "$617.54 (leaves out 501.1K cache-write tokens of unknown \
                      lifetime (no price))",
             title: Some("leaves out 501.1K cache-write tokens of unknown lifetime (no price)"),
         },
         CostRow {
             name: "managed login with unpriced requests",
             metrics: cost_fields(&[("managed_login", Some(13.21))], &passthrough, 0),
-            shown: "$13.21*",
-            star: true,
+            shown: "$13.21",
             faint: false,
-            spoken: "$13.21 at API prices (leaves out pt-codex-sol requests (no price))",
+            spoken: "$13.21 (leaves out pt-codex-sol requests (no price))",
             title: Some("leaves out pt-codex-sol requests (no price)"),
         },
         CostRow {
@@ -357,7 +437,6 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
                 0,
             ),
             shown: "$2.50",
-            star: false,
             faint: false,
             spoken: "$2.50 (leaves out pt-codex-sol requests (no price))",
             title: Some("leaves out pt-codex-sol requests (no price)"),
@@ -366,7 +445,6 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
             name: "nothing priced",
             metrics: cost_fields(&[("managed_login", None)], &passthrough, 0),
             shown: "-",
-            star: false,
             faint: true,
             spoken: "- (leaves out pt-codex-sol requests (no price))",
             title: Some("leaves out pt-codex-sol requests (no price)"),
@@ -386,7 +464,6 @@ pub(super) fn cost_rows_json() -> Value {
 pub(super) fn assert_cost_figure(seen: &Value, row: &CostRow, at: &str) {
     let name = row.name;
     assert_eq!(seen["shown"], row.shown, "{name} on {at}: {seen:#}");
-    assert_eq!(seen["star"], row.star, "{name} on {at}: {seen:#}");
     assert_eq!(seen["faint"], row.faint, "{name} on {at}: {seen:#}");
     assert_eq!(seen["name"], row.spoken, "{name} on {at}: {seen:#}");
     assert_eq!(
@@ -396,19 +473,14 @@ pub(super) fn assert_cost_figure(seen: &Value, row: &CostRow, at: &str) {
     );
 }
 
-/// A run of `scenario` on `hash` with the cost rows and the star's note set
-/// on the page first.
+/// A run of `scenario` on `hash` with the cost rows set on the page first.
 pub(super) fn cost_scenario(
     name: &'static str,
     hash: &'static str,
     driver: &'static str,
     budget_ms: u64,
 ) -> Value {
-    let set = format!(
-        "window.routectlCostRows = {};\nwindow.routectlApiPriceNote = {};\n",
-        cost_rows_json(),
-        json!(API_PRICE_NOTE)
-    );
+    let set = format!("window.routectlCostRows = {};\n", cost_rows_json());
     let snippets: &'static [&'static str] =
         Box::leak(vec![&*Box::leak(set.into_boxed_str()), driver].into_boxed_slice());
     browser::run_scenario(&browser::Scenario {
@@ -421,17 +493,20 @@ pub(super) fn cost_scenario(
 }
 
 /// Now draws every cost as one estimated figure, on the tile and on each
-/// provider card alike: every credential source's estimate added up, starred
-/// when any of it is from a source other than a configured credential, a
-/// faint dash when nothing was priced, and what it leaves out for want of a
-/// price on hover and in the spoken name, never as a word in its place. The tile's note says what
-/// the star means, and Now says it exactly once whenever a star is drawn.
+/// provider card alike: every credential source's estimate added up, a faint
+/// dash when nothing was priced, and what it leaves out for want of a price
+/// on hover and in the spoken name, never as a word in its place. Whatever
+/// the sources, the tile's label carries the one explanation, the line under
+/// the figure stays empty, and no star or note is left anywhere on Now. A
+/// card draws no label: its figure has the explanation on hover, before what
+/// it leaves out, and its
+/// button is described by the tile's, and nothing on the card's face says it.
 ///
 /// Mutation checks: estimatedCost summing `cost_usd` and
-/// `equivalent_cost_usd` -> red (configured credential only); the star drawn
-/// for managed logins alone -> red (client-provided only); the hover
-/// title dropped -> red (unknown-lifetime row); the API-price note left on
-/// the tile when nothing is starred -> red (the first row counts one note).
+/// `equivalent_cost_usd` -> red (configured credential only); the hover
+/// title dropped -> red (unknown-lifetime row); a star appended to the
+/// figure -> red; `tabIndex` dropped in hintLabel -> red (no keyboard stop); the
+/// `aria-describedby` dropped in provCardShell -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
@@ -454,12 +529,27 @@ fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
             "the aggregate and a provider card: {obs:#}"
         );
         for card in cards {
-            assert_cost_figure(&card["cost"], row, card["id"].as_str().unwrap_or("a card"));
+            let hover = row.title.map_or_else(
+                || COST_METHOD.to_owned(),
+                |gap| format!("{COST_METHOD}\n{gap}"),
+            );
+            assert_eq!(card["cost"]["title"], hover, "{}: {card:#}", row.name);
+            let mut figure = card["cost"].clone();
+            figure["title"] = json!(row.title);
+            assert_cost_figure(&figure, row, card["id"].as_str().unwrap_or("a card"));
+            assert_eq!(card["enabled"], true, "{}: {card:#}", row.name);
+            assert_eq!(
+                card["described"],
+                format!("{COST_LABEL} - {COST_METHOD}"),
+                "{}: {card:#}",
+                row.name
+            );
+            let face = text(card, "shown").expect("the card's face");
+            assert!(!face.contains("API prices"), "{}: {card:#}", row.name);
         }
-        let explained = usize::from(row.star);
-        assert_eq!(obs["star_notes"], explained, "{}: {obs:#}", row.name);
-        let sub = text(obs, "sub").unwrap_or_default();
-        assert_eq!(sub == API_PRICE_NOTE, row.star, "{}: {obs:#}", row.name);
+        assert_cost_label(&obs["label"], row.name);
+        assert_eq!(text(obs, "sub"), Some(""), "{}: {obs:#}", row.name);
+        assert_no_old_cost_mark(&obs["old_marks"], row.name);
         for word in ["partial", "subscription", "unpriced"] {
             assert!(
                 !obs.to_string().contains(word),
@@ -472,10 +562,9 @@ fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
 
 /// Now over a ledger holding all four credential sources under one provider
 /// name, read by the route in day-wide buckets: the tile and the provider's
-/// card each hold every priced dollar once, with one star explained once.
+/// card each hold every priced dollar once.
 ///
-/// Mutation check: the star drawn for managed logins alone, or `unknown` left
-/// out of the sum -> red.
+/// Mutation check: `unknown` left out of the sum -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_tiles_cost_holds_every_credential_source_once() {
@@ -484,10 +573,7 @@ fn page_browser_tiles_cost_holds_every_credential_source_once() {
         "provider",
         true,
     );
-    let set = format!(
-        "window.routectlCostAnswer = {answer};\nwindow.routectlApiPriceNote = {};",
-        json!(API_PRICE_NOTE)
-    );
+    let set = format!("window.routectlCostAnswer = {answer};");
     let snippets: &'static [&'static str] =
         Box::leak(vec![&*Box::leak(set.into_boxed_str()), TILES_DRIVER].into_boxed_slice());
 
@@ -499,15 +585,15 @@ fn page_browser_tiles_cost_holds_every_credential_source_once() {
     })
     .result;
 
-    assert_eq!(out["tile"]["shown"], "$31.00*", "{out:#}");
+    assert_eq!(out["tile"]["shown"], "$31.00", "{out:#}");
     let cards: Vec<&Value> = out["cards"]
         .as_array()
         .expect("cards")
         .iter()
         .map(|card| &card["cost"]["shown"])
         .collect();
-    assert_eq!(cards, ["$31.00*", "$31.00*"], "all, then the one provider");
-    assert_eq!(out["star_notes"], 1, "{out:#}");
+    assert_eq!(cards, ["$31.00", "$31.00"], "all, then the one provider");
+    assert_no_old_cost_mark(&out["old_marks"], "every source");
 }
 
 /// With nothing ever routed (the series answer's `earliest_ms` null), Now
@@ -609,45 +695,37 @@ fn page_browser_tiles_cache_hit_tile_shows_each_row_of_the_shared_table() {
     }
 }
 
-/// Scoped to a provider whose cost is priced, the tile carries no star while
-/// the unscoped provider cards above it do: the tile's note still says once
-/// what the star on those cards means.
+/// The tile's label shows its explanation on keyboard focus at every
+/// supported width and at doubled text, inside the window and with nothing
+/// moving.
 ///
-/// Mutation check: costTile ignoring the cards above (`explained` read from
-/// its own figure only) -> red (no note).
+/// Mutation check: draw the hint in flow (`position: static` on `.focus-hint`) ->
+/// red (it is not beside its label).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_tiles_the_star_note_follows_a_starred_card_above_a_plain_tile() {
-    let rows = cost_rows();
-    let priced = &rows[0];
-    let subscription = &rows[1];
+fn page_browser_tiles_the_cost_label_shows_its_hint_at_every_size() {
     let set = format!(
-        "window.routectlCostRounds = {};\nwindow.routectlApiPriceNote = {};\n",
-        json!([{"totals": priced.metrics, "groups": [subscription.metrics]}]),
-        json!(API_PRICE_NOTE)
+        "window.routectlCostRounds = {};\n",
+        json!([{"totals": cost_rows()[0].metrics, "groups": [cost_rows()[1].metrics]}])
     );
     let snippets: &'static [&'static str] =
         Box::leak(vec![&*Box::leak(set.into_boxed_str()), TILES_DRIVER].into_boxed_slice());
-
-    let out = browser::run_scenario(&browser::Scenario {
-        name: "tiles-cost-rounds",
-        hash: "now",
-        snippets,
-        budget_ms: TILES_BUDGET_MS,
-    })
-    .result;
-
-    let obs = &out[0];
-    assert_cost_figure(&obs["tile"], priced, "the tile");
-    let starred = obs["cards"]
-        .as_array()
-        .expect("cards")
-        .iter()
-        .filter(|c| c["cost"]["star"] == true)
-        .count();
-    assert!(starred >= 1, "positive control: a card is starred: {obs:#}");
-    assert_eq!(text(obs, "sub"), Some(API_PRICE_NOTE), "{obs:#}");
-    assert_eq!(obs["star_notes"], 1, "{obs:#}");
+    for (width, font_px) in [(720_u32, 16_u32), (1024, 16), (1440, 16), (1440, 32)] {
+        let window = format!("--window-size={width},900");
+        let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &browser::Scenario {
+                name: "tiles-cost-rounds",
+                hash: "now",
+                snippets,
+                budget_ms: TILES_BUDGET_MS,
+            },
+            &[&window],
+            &preferences,
+        )
+        .result;
+        assert_cost_label(&out[0]["label"], &format!("{width} px, {font_px} px text"));
+    }
 }
 
 /// The line under each Now tile is data, or nothing, never a sentence about

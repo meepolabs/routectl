@@ -88,6 +88,7 @@ const BUILT_IN_MEMBERS: &[&str] = &[
     "now",
     "parse",
     // DOM, events, location, URLSearchParams, AbortController
+    "abbr",
     "add",
     "append",
     "closest",
@@ -105,6 +106,7 @@ const BUILT_IN_MEMBERS: &[&str] = &[
     "abort",
     "observe",
     "height",
+    "width",
     "bottom",
     "right",
     "matches",

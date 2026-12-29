@@ -153,6 +153,12 @@
   </main>
 
   <!--
+    The hint of the control that holds keyboard focus (dash_90_chrome.js).
+    Hidden from a screen reader, which reads the same text off the control.
+  -->
+  <div class="focus-hint" id="hint" popover="manual" aria-hidden="true"></div>
+
+  <!--
     The report of one problem, outside the views so that no refresh rewrites
     it. The script writes its text when it opens and when the option changes
     (dash_85_report.js); the link has no address until then.

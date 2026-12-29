@@ -283,6 +283,7 @@
     });
     settleEntrances(parent);
     restoreScroll(parent, scroll);
+    syncHint();
   }
 
   // The morph's per-node veto: carry a kept disclosure's open state and mark a

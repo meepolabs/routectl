@@ -14,11 +14,6 @@
   font-size: var(--fs-small);
   opacity: 0.85;
 }
-.traffic-note {
-  margin: var(--sp-3) 0 0;
-  font-size: var(--fs-small);
-  color: var(--faint);
-}
 .traffic-lines {
   display: flex;
   flex-direction: column;

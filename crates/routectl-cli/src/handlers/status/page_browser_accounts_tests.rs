@@ -820,17 +820,20 @@ fn page_browser_accounts_a_payload_not_grouped_by_seat_is_never_read_as_traffic(
 }
 
 /// Each account's traffic cells draw its cost as the one estimated figure,
-/// by the same table of rows the Now tile is checked against, and the view
-/// says what the star means once, only while a line carries it.
+/// by the same table of rows the Now tile is checked against. Whatever the
+/// sources, the column's head carries the one explanation and no star or
+/// note is left anywhere on the view.
 ///
 /// Mutation checks: estimatedCost summing `cost_usd` and
-/// `equivalent_cost_usd` -> red (configured credential only);
-/// acctApiPriceNote drawn unconditionally -> red (the first row counts one
-/// note).
+/// `equivalent_cost_usd` -> red (configured credential only); a star
+/// appended to the figure -> red; the cost head built without its title ->
+/// red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_traffic_cost_is_one_estimated_figure() {
-    use super::browser_tiles::{assert_cost_figure, cost_rows, cost_scenario};
+    use super::browser_tiles::{
+        assert_cost_figure, assert_cost_label, assert_no_old_cost_mark, cost_rows, cost_scenario,
+    };
     let rows = cost_rows();
 
     let out = cost_scenario(
@@ -844,23 +847,22 @@ fn page_browser_accounts_traffic_cost_is_one_estimated_figure() {
     assert_eq!(seen.len(), rows.len(), "{out:#}");
     for (row, obs) in rows.iter().zip(seen) {
         assert_cost_figure(&obs["seat"]["cost"], row, "the seat line");
-        let notes = obs["star_notes"].as_u64().expect("a count");
-        assert_eq!(notes, u64::from(row.star), "{}: {obs:#}", row.name);
+        assert_cost_label(&obs["label"], row.name);
+        assert_no_old_cost_mark(&obs["old_marks"], row.name);
     }
 }
 
-/// A configured credential's line keeps its dollar figure with no star,
-/// beside a managed login's starred one.
+/// A configured credential's line and a managed login's read alike, each a
+/// plain dollar figure.
 ///
 /// Mutation check: drop the `$` mark in estimatedCostFigure -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_accounts_traffic_cost_marks_only_api_price_value() {
+fn page_browser_accounts_traffic_cost_reads_alike_for_every_credential() {
     let out = accounts_scenario("accounts-traffic");
 
-    assert_eq!(out["seat"]["cost"]["shown"], "$1.23*", "{out:#}");
+    assert_eq!(out["seat"]["cost"]["shown"], "$1.23", "{out:#}");
     assert_eq!(out["api_key"]["cost"]["shown"], "$0.500", "{out:#}");
-    assert_eq!(out["api_key"]["cost"]["star"], false, "{out:#}");
     assert_eq!(out["compat"]["cost"]["shown"], "$0.250", "{out:#}");
 }
 

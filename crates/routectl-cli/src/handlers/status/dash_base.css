@@ -122,7 +122,7 @@
   --col-acct-seat-min: 8rem;
   --col-window: 9rem;
   --col-acct-req: 4.5rem;
-  --col-acct-cost: 5.5rem;
+  --col-acct-cost: 6.5rem;
   /* The key column of every detail panel: wide enough for the longest
      short key on one line, so values share one left edge. */
   --col-detail-key: 9rem;

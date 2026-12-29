@@ -211,6 +211,110 @@
     return name;
   }
 
+  // Texts of an earlier cost form, a star on a figure and the note that
+  // explained it, that `root` holds: in its text (hidden text included) and
+  // in every title and aria label or description under it.
+  var OLD_COST_MARK = /\$[\d.,]+[KMB]?\s*(?:\*|at API prices)|\*\s*at API prices/g;
+
+  function oldCostMarksIn(root) {
+    var texts = [root.textContent];
+    Array.prototype.forEach.call(root.querySelectorAll('*'), function (n) {
+      ['title', 'aria-label', 'aria-description'].forEach(function (name) {
+        if (n.hasAttribute(name)) { texts.push(n.getAttribute(name)); }
+      });
+    });
+    return texts.reduce(function (out, text) { return out.concat(text.match(OLD_COST_MARK) || []); }, []);
+  }
+
+  // The earlier marks found under `root`, and how many the same search finds
+  // in a copy of `root` for each form planted in it alone: a starred figure,
+  // a figure's hidden words, the note under the figures and a title.
+  function oldCostMarks(root) {
+    function planted(html, title) {
+      var copy = root.cloneNode(true);
+      var node = document.createElement('p');
+      html.forEach(function (text) {
+        var part = document.createElement('span');
+        part.textContent = text;
+        node.appendChild(part);
+      });
+      if (title) { node.title = title; }
+      copy.appendChild(node);
+      return oldCostMarksIn(copy).length;
+    }
+    return {
+      found: oldCostMarksIn(root),
+      planted: [
+        planted(['$', '40.25', '*'], null),
+        planted(['$', '40.25', ' at API prices'], null),
+        planted(['* at API prices'], null),
+        planted([], '* at API prices')
+      ]
+    };
+  }
+
+  function boxOf(node) {
+    var r = node.getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+  }
+
+  // What keyboard focus on `node` shows: the page's hint, its text and box,
+  // and whether `host` (the box that must hold still) or the page's size
+  // changed with it; then the hint after Escape, after focus comes back, and
+  // after focus leaves.
+  function hintOnFocus(node, host) {
+    function shown() {
+      var hint = document.getElementById('hint');
+      return !!hint && hint.matches(':popover-open') && getComputedStyle(hint).visibility === 'visible';
+    }
+    function sizes() {
+      var root = document.documentElement;
+      var b = boxOf(host);
+      return [b.right - b.left, b.bottom - b.top, root.scrollWidth, root.scrollHeight];
+    }
+    // A pane still sliding in measures its boxes a fraction off.
+    node.closest('.pane').getAnimations().forEach(function (a) { a.finish(); });
+    var before = sizes();
+    var out = { before_focus: shown() };
+    node.focus();
+    out.focused = document.activeElement === node;
+    out.focus_visible = node.matches(':focus-visible');
+    out.outline = getComputedStyle(node).outlineStyle;
+    out.shown = shown();
+    var hint = document.getElementById('hint');
+    out.text = hint ? hint.textContent : null;
+    out.box = hint ? boxOf(hint) : null;
+    out.node_box = boxOf(node);
+    out.window = {
+      top: document.getElementById('topbar').getBoundingClientRect().bottom,
+      width: document.documentElement.clientWidth,
+      height: window.innerHeight
+    };
+    out.sizes = { before: before, focused: sizes() };
+    node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    out.after_escape = shown();
+    node.blur();
+    node.focus();
+    out.shown_again = shown();
+    node.blur();
+    out.after_blur = shown();
+    return out;
+  }
+
+  // How the metric is named: `node`'s shown text, its accessible name, the
+  // title a pointer finds on it, and what focus on its trigger shows.
+  function metricLabel(node, host) {
+    var titled = node.closest('[title]') || node.querySelector('[title]');
+    var trigger = node.querySelector('button, [tabindex="0"]');
+    return {
+      shown: shownText(node),
+      name: accessibleName(node),
+      title: titled ? titled.title : null,
+      trigger_title: trigger ? trigger.title || null : null,
+      hint: trigger ? hintOnFocus(trigger, host) : null
+    };
+  }
+
   // The type of a figure's leading `~` beside the type of its numeral (the
   // figure's own text). Null for no figure or no `~`.
   function approxType(fig) {
@@ -292,6 +396,8 @@
     shownText: shownText,
     spokenMark: spokenMark,
     accessibleName: accessibleName,
+    oldCostMarks: oldCostMarks,
+    metricLabel: metricLabel,
     barEdges: barEdges,
     approxType: approxType,
     rangeButton: rangeButton,

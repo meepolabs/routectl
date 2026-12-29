@@ -236,7 +236,7 @@
 (function (d) {
   'use strict';
 
-  var COST_TILE = 'Est. cost';
+  var COST_TILE = 'Estimated cost';
 
   function textOr(node, selector) {
     var found = node.querySelector(selector);
@@ -268,42 +268,55 @@
   function costTile() {
     var tiles = document.querySelectorAll('#body-now .kpi');
     for (var i = 0; i < tiles.length; i++) {
-      if (textOr(tiles[i], '.kpi-label') === COST_TILE) { return tiles[i]; }
+      if (d.shownText(tiles[i].querySelector('.kpi-label')) === COST_TILE) { return tiles[i]; }
     }
     return null;
   }
 
   // What one estimated-cost figure shows and says: its visible text, whether
-  // it carries the API-price star and is faint, its hover title and the name
-  // a screen reader is handed.
+  // it is faint, its hover title and the name a screen reader is handed.
   function costFigureSeen(fig) {
     if (!fig) { return null; }
     return {
       shown: d.shownText(fig),
-      star: !!fig.querySelector('.cost-star'),
       faint: fig.classList.contains('mag-zero'),
       title: fig.title || null,
       name: d.accessibleName(fig)
     };
   }
 
-  // The cost tile's figure and note, every drawn provider card's figure, and
-  // how many times Now says what the star means.
+  // The text `aria-describedby` hands a screen reader for `node`.
+  function describedBy(node) {
+    var ids = (node.getAttribute('aria-describedby') || '').split(' ').filter(Boolean);
+    return ids.map(function (id) {
+      var target = document.getElementById(id);
+      return target ? d.accessibleName(target) : null;
+    }).join(' ');
+  }
+
+  // The cost tile's label, figure and note, every drawn provider card's
+  // figure with how its explanation reaches it, and the earlier cost marks
+  // anywhere on Now.
   function costObservation() {
     var tile = costTile();
     if (!tile) { throw new Error('no ' + COST_TILE + ' tile'); }
     var body = document.getElementById('body-now');
     return {
+      label: d.metricLabel(tile.querySelector('.kpi-label'), tile),
       tile: costFigureSeen(tile.querySelector('.kpi-value .cost-fig')),
       sub: textOr(tile, '.kpi-sub'),
       cards: Array.prototype.map.call(
         body.querySelectorAll('.provcard-scope[aria-pressed]'),
         function (btn) {
-          return { id: btn.id, cost: costFigureSeen(btn.querySelector('.provcard-cost .cost-fig')) };
+          return {
+            id: btn.id,
+            cost: costFigureSeen(btn.querySelector('.provcard-cost .cost-fig')),
+            enabled: !btn.disabled,
+            described: describedBy(btn),
+            shown: d.shownText(btn)
+          };
         }),
-      star_notes: Array.prototype.filter.call(body.querySelectorAll('*'), function (n) {
-        return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;
-      }).length
+      old_marks: d.oldCostMarks(body)
     };
   }
 

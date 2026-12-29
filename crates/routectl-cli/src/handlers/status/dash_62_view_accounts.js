@@ -176,7 +176,6 @@
     });
     var loose = rows.filter(function (row) { return !row.pools.length; });
     if (loose.length) { wrap.appendChild(acctLooseGroup(loose, ctx)); }
-    if (hasApiPriceStar(wrap)) { wrap.appendChild(acctApiPriceNote()); }
     return wrap;
   }
 
@@ -184,14 +183,6 @@
   function acctPoolsHint(rows) {
     var shared = rows.some(function (row) { return Array.isArray(row.pools) && row.pools.length > 1; });
     return shared ? 'Listed under each of its pools' : null;
-  }
-
-  // The one note under the pools that explains the API-price star on any
-  // traffic figure above it.
-  function acctApiPriceNote() {
-    var note = acctText('p', 'footnote', API_PRICE_NOTE);
-    note.id = 'accounts-api-price-note';
-    return note;
   }
 
   // The shape every row must have before any of it is drawn: a row missing
@@ -296,7 +287,7 @@
     cap.textContent = caption;
     t.appendChild(cap);
     t.appendChild(acctColumns(Math.max(cols.length, 1)));
-    t.appendChild(acctTableHead(seatHead, cols));
+    t.appendChild(acctTableHead(groupId, seatHead, cols));
     var span = 1 + Math.max(cols.length, 1) + ACCT_TRAFFIC_COLS;
     rows.forEach(function (row, i) {
       var id = pool === null
@@ -329,7 +320,7 @@
   // The head: the account, each window named by its length with "used",
   // said here once for every figure under it, then the traffic. A table
   // whose accounts report no window has one column for the words saying so.
-  function acctTableHead(seatHead, cols) {
+  function acctTableHead(groupId, seatHead, cols) {
     var thead = document.createElement('thead');
     var tr = document.createElement('tr');
     tr.appendChild(acctHeadCell(seatHead, null));
@@ -338,9 +329,18 @@
       tr.appendChild(acctHeadCell(acctColumnHead(col.sample), null));
     });
     tr.appendChild(acctHeadCell('Requests', 'num'));
-    tr.appendChild(acctHeadCell('Cost', 'num'));
+    tr.appendChild(acctCostHead(groupId));
     thead.appendChild(tr);
     return thead;
+  }
+
+  // The cost head with its hint. The hint is hidden text in the cell, so
+  // `abbr` keeps it out of what a screen reader repeats for each figure.
+  function acctCostHead(groupId) {
+    var th = acctHeadCell('', 'num');
+    th.abbr = COST_LABEL;
+    th.appendChild(hintLabel(groupId + '-cost-head', COST_LABEL, COST_METHOD));
+    return th;
   }
 
   function acctHeadCell(text, cls) {

@@ -84,9 +84,7 @@
     });
     var body = markRefreshUnit(document.createElement('div'), 'traffic-card');
     body.className = 'card';
-    var table = trafficTable(ranked);
-    body.appendChild(tableScroll(table));
-    if (hasApiPriceStar(table.t)) { body.appendChild(apiPriceNote()); }
+    body.appendChild(tableScroll(trafficTable(ranked)));
     return trafficSection(trafficHint(ranked.length, view.groups.length - live.length), body);
   }
 
@@ -98,15 +96,6 @@
     return wrap;
   }
 
-  // The API-price star's one explanation, drawn only when a cell carries
-  // the star.
-  function apiPriceNote() {
-    var line = document.createElement('p');
-    line.className = 'traffic-note';
-    line.textContent = API_PRICE_NOTE;
-    return line;
-  }
-
   function trafficTable(groups) {
     var tbl = mkTable('traffic-groups', 'Traffic ' + GROUP_BY_TITLES[selectedGroupBy].toLowerCase(), [
       sortBy(K('Group'), 'group', function (g) { return g.label; }),
@@ -116,7 +105,7 @@
       sortBy(N('Output'), 'output', function (g) { return num0(g.metrics.output_tokens); }),
       sortBy(N('Cache read'), 'cacheread', function (g) { return cacheReadTokens(g.metrics); }),
       sortBy(N('Cache write'), 'cachewrite', function (g) { return cacheWritten(g.metrics); }),
-      sortBy(N('Cost'), 'cost', function (g) { return estimatedCost(g.metrics).usd; }),
+      sortBy(titled(N(COST_LABEL), COST_METHOD), 'cost', function (g) { return estimatedCost(g.metrics); }),
       sortBy(titled(N('Cache hit'), CACHE_HIT_METHOD), 'cache', function (g) { return g.metrics.cache_hit_pct; })
     ], { expandable: true, sortable: true, rowKey: function (g) { return g.label; } });
     fillRows(tbl, groups, function (g, key) { trafficRow(tbl, g, key); });
@@ -253,7 +242,7 @@
 
   // The cost's dollars by the credential each request was served with, one row
   // per source present, `-` for one with no price; null when a configured
-  // credential served everything, as the Cost column then says it all.
+  // credential served everything, as the cost column then says it all.
   function costSourcesBlock(m) {
     var sources = m.credential_sources;
     var tokens = credentialSourceTokens(sources);

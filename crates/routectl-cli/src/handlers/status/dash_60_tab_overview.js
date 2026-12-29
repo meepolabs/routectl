@@ -243,9 +243,8 @@
     }
     var row = providerRowWindow === selectedWindow ? providerRowView : null;
     var stack = tabStack();
-    var providers = providerRowSection(row || view);
-    stack.appendChild(providers);
-    stack.appendChild(kpiSection(view, hasApiPriceStar(providers)));
+    stack.appendChild(providerRowSection(row || view));
+    stack.appendChild(kpiSection(view));
     return stack;
   }
 
@@ -453,7 +452,9 @@
 
   // The shared card face: name, cost, the design's two facts (requests and the
   // share of traffic they are) and the share bar, all inside the card's scope
-  // button.
+  // button. The cost has no label here, so its figure's hover says how it is
+  // estimated before what it leaves out, and the cost tile's label describes
+  // the button.
   function provCardShell(label, m, name, reqFact, share) {
     var scoped = selectedProvider === label;
     var cardEl = document.createElement('div');
@@ -473,7 +474,9 @@
 
     var cost = document.createElement('span');
     cost.className = 'provcard-cost';
-    cost.appendChild(estimatedCostFigure(m));
+    var fig = estimatedCostFigure(m);
+    fig.title = fig.title ? COST_METHOD + '\n' + fig.title : COST_METHOD;
+    cost.appendChild(fig);
     btn.appendChild(cost);
 
     var facts = document.createElement('span');
@@ -484,6 +487,7 @@
     btn.appendChild(shareBar(share));
     if (label === null || isScopeLabel(label)) {
       setAction(btn, 'provider-scope', label);
+      btn.setAttribute('aria-describedby', tileLabelId(COST_LABEL));
     } else {
       btn.disabled = true;
       btn.title = 'requests that never reached a provider - not a scope';
@@ -544,7 +548,7 @@
   // are the figures the scope moves: a label further up the page would leave the
   // reader to remember which block it governs. The heading names the scope,
   // so it carries no hint.
-  function kpiSection(view, isStarredAbove) {
+  function kpiSection(view) {
     var t = view.totals;
     var series = view.series;
     var gap = num0(series.bucket_ms) * SERIES_GAP_FACTOR;
@@ -562,7 +566,7 @@
       tokensTile(t, series, gap),
       cacheTrafficTile(t, series, gap),
       cacheHitTile(t, series, gap),
-      costTile(t, series, gap, isStarredAbove)
+      costTile(t, series, gap)
     ].forEach(function (tile) { grid.appendChild(tile); });
     wrap.appendChild(grid);
     return wrap;
@@ -713,27 +717,23 @@
     return t.cache_hit_pct === 0 ? 'no cache hits yet' : '';
   }
 
-  // A tile label whose method is its title and visually hidden text, so the
-  // method reaches a keyboard and a screen reader as well as a pointer.
+  // A tile label whose method is its hint, so the method reaches a keyboard
+  // and a screen reader as well as a pointer.
   function methodLabel(label, method) {
-    var node = document.createElement('span');
-    node.className = 'kpi-method';
-    node.title = method;
-    node.appendChild(document.createTextNode(label));
-    node.appendChild(srOnlyText(' - ' + method));
-    return node;
+    return hintLabel(tileLabelId(label), label, method);
+  }
+
+  function tileLabelId(label) {
+    return 'overview-tile-' + idKey(label);
   }
 
   // The window's estimated cost, its trend drawn over the same figure per
-  // bucket. The tile's note is the one place Now explains the API-price star,
-  // whether the star is on this figure or on a provider card above it.
-  function costTile(t, series, gap, isStarredAbove) {
-    var fig = estimatedCostFigure(t);
-    var explained = isStarredAbove || estimatedCost(t).atApiPrices;
-    return kpiTile('Est. cost',
-      fig,
-      subNote(explained ? API_PRICE_NOTE : '', false),
-      sparkArea(bucketSamples(series, function (m) { return estimatedCost(m).usd; }), gap));
+  // bucket.
+  function costTile(t, series, gap) {
+    return kpiTile(methodLabel(COST_LABEL, COST_METHOD),
+      estimatedCostFigure(t),
+      subNote('', false),
+      sparkArea(bucketSamples(series, estimatedCost), gap));
   }
 
   function kpiTile(label, valueNode, subNode, sparkNode) {
