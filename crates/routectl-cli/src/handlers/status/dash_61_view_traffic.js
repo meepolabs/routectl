@@ -24,10 +24,10 @@
   var trafficSectionPx = 0;
 
   var TRAFFIC_READ_FAILED = "Couldn't read traffic from routectl";
-  var TRAFFIC_READ_TIMED_OUT = 'This range took too long to read. Try a shorter one';
+  var TRAFFIC_READ_TIMED_OUT = 'This range took too long to read; retrying. Try a shorter one';
 
-  function trafficFailedText() {
-    return SOURCES[QUERY_SOURCE].code === 'query_timeout' ? TRAFFIC_READ_TIMED_OUT : TRAFFIC_READ_FAILED;
+  function trafficRetryingText() {
+    return SOURCES[QUERY_SOURCE].code === 'query_timeout' ? TRAFFIC_READ_TIMED_OUT : null;
   }
 
   // Latency is read over every request while time to first token
@@ -43,7 +43,7 @@
     var stack = tabStack();
     stack.appendChild(trafficControls());
     var section = viewSection(QUERY_SOURCE, buildTrafficGroups, GROUP_BY_TITLES[selectedGroupBy],
-      trafficFailedText());
+      TRAFFIC_READ_FAILED, trafficRetryingText());
     reserveTrafficHeight(section);
     stack.appendChild(section);
     return stack;
@@ -114,7 +114,7 @@
 
   function trafficTable(groups) {
     var tbl = mkTable('traffic-groups', 'Traffic ' + GROUP_BY_TITLES[selectedGroupBy].toLowerCase(), [
-      sortBy(K('Group'), 'group', groupName),
+      sortBy(groupColumn('Group'), 'group', groupName),
       sortBy(N('Requests'), 'requests', function (g) { return num0(g.metrics.requests); }),
       sortBy(titled(N(COST_LABEL), COST_METHOD), 'cost', function (g) { return estimatedCost(g.metrics); }),
       sortBy(titled(N('Error rate'), ERROR_RATE_METHOD), 'errors', function (g) { return errorRate(g.metrics); }),
@@ -126,6 +126,12 @@
     ], { expandable: true, sortable: true, rowKey: function (g) { return g.label; } });
     fillRows(tbl, groups, function (g, key) { trafficRow(tbl, g, key); });
     return tbl;
+  }
+
+  // A client's name is a word; every other grouping's is an identifier the
+  // operator copies.
+  function groupColumn(label) {
+    return selectedGroupBy === 'client' ? R(label) : K(label);
   }
 
   function titled(col, title) {

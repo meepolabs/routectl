@@ -96,8 +96,9 @@
   // One job in the jobs card. A stopped driver reads amber: nothing keeps
   // its seats' logins or readings fresh while it is down. A running driver
   // whose job the config switches off does no work by choice, so it reads
-  // off, neutrally; one that is not running reads stopped whatever the
-  // switch says, as the needs-attention list has it.
+  // off, neutrally, with no counts: its loop still counts sweeps that ask
+  // nothing. One that is not running reads stopped, with its counts, whatever
+  // the switch says, as the needs-attention list has it.
   var ACCT_DRIVER_WORDS = { running: 'Running', off: 'Off', stopped: 'Stopped' };
 
   function acctDriverBlock(key, name, driver, isSwitchedOff, nowMs) {
@@ -113,6 +114,7 @@
     said.appendChild(document.createTextNode(ACCT_DRIVER_WORDS[state]));
     head.appendChild(said);
     cardEl.appendChild(head);
+    if (state === 'off') { return cardEl; }
     var pairs = [['Last sweep', acctStamp(driver.last_sweep_ms, nowMs), acctSweepsText(driver.sweeps)]];
     if (driver.last_good_sweep_ms !== driver.last_sweep_ms) {
       pairs.push(['Last clean sweep', acctStamp(driver.last_good_sweep_ms, nowMs)]);
@@ -584,11 +586,11 @@
   }
 
   // The daemon's plain-words cause (a park's already says when it is tried
-  // again), then when it began. An unbuilt account has no router state
-  // at all, which is said rather than left blank.
+  // again), then when it began. The daemon sends no cause for an account
+  // that was not loaded, so the line says where the cause is.
   function acctCauseText(cred, nowMs) {
     if (cred.state === 'not_built') {
-      return 'provider failed to build; no router state';
+      return 'not loaded at the last start or reload; routectl\'s log says why';
     }
     var parts = [];
     if (cred.cause) { parts.push(String(cred.cause)); }
@@ -929,7 +931,7 @@
   }
 
   // The account's estimated cost, the one figure every view draws, over the
-  // note that some of its prices are missing.
+  // note on prices it is missing.
   function acctCostNode(m) {
     var cost = document.createElement('span');
     cost.className = 'acct-traffic-cost';

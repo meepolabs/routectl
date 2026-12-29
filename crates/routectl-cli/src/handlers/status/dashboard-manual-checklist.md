@@ -208,9 +208,11 @@ banner, no retry signal -- silently mislabeled data.
 - A trend line that is zero throughout (`Served by fallback` with no fallback)
   runs along the tile's bottom edge with no fill.
 - Open `#now?scope=<entry>` in a new tab: the `All providers` card shows `-`
-  and `- req` with no share or bar, hovering either reads `not read while
+  and `not read while scoped` with no share or bar, hovering either reads `not read while
   scoped to one provider` (a model scope alone reads `one model`), and clicking
-  the card lifts the scope and fills it in.
+  the card lifts the scope and fills it in. The card is highlighted only while
+  nothing is scoped: a provider scope highlights that provider's card, and
+  `#now?model=<name>` alone highlights none.
 - Reload on Accounts: every meter grows from empty to its value once, in
   about a quarter second; on Now the meters and provider share bars do the
   same the first time Now is shown. A refresh that moves nothing, and
@@ -292,18 +294,20 @@ banner, no retry signal -- silently mislabeled data.
   Opening the first model's row shows no sentence about unknown-lifetime
   tokens. The Now `Estimated cost` tile, each provider card and each Accounts
   `Estimated cost` cell read the same way, whichever credential the dollars
-  came from, and show `some prices missing` beside a figure that leaves
-  something out: no figure has a star and no line under a tile or a table
+  came from, and show `some prices missing` beside a dollar figure that leaves
+  something out and `no price` beside a `-` that does: no figure has a star and no line under a tile or a table
   explains one. Hover the tile's label and both column heads: each says
   `Estimated at API prices across all credential sources. Actual charges may
-  differ.` A provider card has no label: hovering its figure says the same,
+  differ.` On the Now tile a second line of that text names what the figure
+  leaves out. A provider card has no label: hovering its figure says the same,
   then what the figure leaves out, and a screen reader reads the tile's label
   as the card's description.
 - Hints on keyboard focus: Tab to a Now tile label with a hint (`Time to first
   token (p50)`, `Cache hit`, `Estimated cost`), to the Traffic heads `Error
   rate`, `Estimated cost` and `Cache hit`, and to the Accounts `Estimated
   cost` head. Each shows its hover text in a box just above it (below it
-  where the top bar leaves too little room), nothing on the page moves, and
+  where the top bar leaves too little room), the Now cost label's with what
+  its figure leaves out on a second line, nothing on the page moves, and
   the box stays inside the window at 720 px and at 200% text. Escape closes
   it, leaving the label closes it, and a click with the pointer opens none.
   It stays open, beside its label, across a refresh and while the page
@@ -757,8 +761,8 @@ banner, no retry signal -- silently mislabeled data.
   never `rank 0`.
 - Send a few requests through one pool seat. On Accounts that seat's
   `Requests` and `Estimated cost` columns show its count and `$<n>`, with
-  `some prices missing` under a figure that leaves something out. A
-  configured seat
+  `some prices missing` under a dollar figure that leaves something out and
+  `no price` under a `-` that does. A configured seat
   that carried nothing reads `no traffic today` across both, never `0`. Send a
   request through an API-key entry: its row shows its own request count and
   cost; an API-key or cloud entry that carried nothing reads `no traffic
@@ -775,12 +779,13 @@ banner, no retry signal -- silently mislabeled data.
   since restart`; `Last clean sweep` shows only when it differs from the last
   sweep. On a daemon with no credential store both read `Stopped` in amber.
   Set `[usage] poll = false` and reload: the usage poll reads `Off` with a
-  grey dot, also in a config with no login, and the refresh job still reads
-  `Running`.
+  grey dot and no rows under it, also in a config with no login and also after
+  the first minute, and the refresh job still reads `Running`.
 - Name a login no one has logged in to in an `openai-responses` provider entry
   on the Codex host, with one model on it and no alias, and reload: Now and
   Accounts read `failed to load` for it, in the color an `unusable` login has
-  there. A login no model names is not listed.
+  there, and Accounts says under it `not loaded at the last start or reload;
+  routectl's log says why`. A login no model names is not listed.
 - The top bar (the status line, then the six tabs) stays at the top of the
   window as a view scrolls, at 720, 1024 and 1440 px and at 1440 px with
   200% text; Tab through a long view and no focused element hides under it.

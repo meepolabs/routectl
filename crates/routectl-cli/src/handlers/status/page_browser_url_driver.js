@@ -574,7 +574,8 @@
     if (!all || document.querySelector('#body-now .skeleton')) { return null; }
     return {
       hash: location.hash,
-      pressed: all.getAttribute('aria-pressed'),
+      pressed: pressedCards('aria-pressed'),
+      marked: pressedCards('class'),
       shown: ['.provcard-name', '.provcard-cost', '.provcard-facts'].map(function (s) {
         return d.shownText(all.querySelector(s));
       }),
@@ -587,6 +588,16 @@
             d.shownText(btn.querySelector('.provcard-facts')), btn.querySelectorAll('.sharebar').length];
         })
     };
+  }
+
+  // The names on the cards a screen reader is told are pressed, or on the
+  // cards drawn as the current choice.
+  function pressedCards(by) {
+    var cards = document.querySelectorAll(by === 'class'
+      ? '#body-now .provcard--on' : '#body-now .provcard:has(> [aria-pressed="true"])');
+    return Array.prototype.map.call(cards, function (card) {
+      return d.shownText(card.querySelector('.provcard-name'));
+    });
   }
 
   function after(act) {

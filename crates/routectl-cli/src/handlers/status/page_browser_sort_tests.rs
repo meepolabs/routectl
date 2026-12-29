@@ -416,6 +416,13 @@ fn assert_numeric_label_on_figures_edge(setup: &str, out: &Value) {
                 "{setup} {at}: the label ends at {label}, its figures at {figure}: {out:#}"
             );
         }
+        for line in o["line_rights"].as_array().expect("the label's lines") {
+            let line = line.as_f64().expect("a line's end");
+            assert!(
+                (line - label).abs() <= ALIGN_SLACK,
+                "{setup} {at}: a line of the label ends at {line}, not {label}: {out:#}"
+            );
+        }
         assert_eq!(
             o["header_width"], out["rest"]["header_width"],
             "{setup} {at}: the header changed width: {out:#}"
@@ -552,6 +559,35 @@ fn page_browser_a_numeric_sort_header_keeps_one_mark_gap() {
         uneven.is_empty(),
         "(setup, sorted state, hint gap px, sorted gap px) that differ: {uneven:?}"
     );
+}
+
+/// The Traffic cost header, whose label runs over two lines at 720 px, keeps
+/// every line on its figures' right edge and its mark inside its focus ring
+/// and its cell, in every state. Control: at 1440 px it is one line.
+///
+/// Mutation check: drop `text-align` from `.sort-btn` -> red at 720 px (the
+/// shorter line is centered).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_wrapped_sort_header_keeps_its_figures_edge() {
+    const BY_COST: &str = "window.routectlSortColumn = 'cost';";
+    for (width, lines) in [(720_u32, 2_usize), (1440, 1)] {
+        let mut scenario = sort_scenario("sort-hint-box-numeric", "traffic");
+        scenario.snippets = Box::leak([&[BY_COST], scenario.snippets].concat().into_boxed_slice());
+        let window = format!("--window-size={width},900");
+
+        let out = browser::run_scenario_with(&scenario, &[&window]).result;
+
+        for state in ["rest", "focused", "pressed", "pressed_focused"] {
+            let drawn = out[state]["line_rights"].as_array().map(Vec::len);
+            assert_eq!(drawn, Some(lines), "{width} {state}: {out:#}");
+        }
+        assert_numeric_label_on_figures_edge(&width.to_string(), &out);
+        for at in ["focused", "pressed_focused"] {
+            assert_mark_inside_ring(&format!("{width} {at}"), &out[at], &out);
+            assert_mark_inside_cell(&format!("{width} {at}"), &out[at], &out);
+        }
+    }
 }
 
 // ---- source check: the sort registry and the sortable columns ---------------

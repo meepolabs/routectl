@@ -2578,10 +2578,12 @@ fn clients_answer() -> Value {
 
 /// The client grouping names the clients it knows, shows a token it does not
 /// know as sent, and sorts by the names it shows; the picker stays one line
-/// inside the window at every supported size.
+/// inside the window at every supported size. A client's name is a word, not
+/// an identifier to copy, so it is in the sans.
 ///
 /// Mutation checks: return g.label from groupName -> red; leave the row name
-/// out of trafficRow -> red (the toggles).
+/// out of trafficRow -> red (the toggles); build the Group column with K for
+/// every grouping -> red (monospace).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_names_each_client_and_shows_an_unknown_one_as_sent() {
@@ -2606,6 +2608,7 @@ fn page_browser_traffic_names_each_client_and_shows_an_unknown_one_as_sent() {
         assert_eq!(out["view"]["title"], "By client", "{at}: {out:#}");
         assert_eq!(out["view"]["pressed"], "Client", "{at}: {out:#}");
         assert_eq!(out["view"]["rows"], json!(names), "{at}: {out:#}");
+        assert_eq!(out["view"]["monospace"], json!([]), "{at}: {out:#}");
         assert_eq!(
             out["toggles"],
             json!(names.map(|name| format!("Details for {name}"))),
@@ -2648,13 +2651,13 @@ fn unavailable_answer(answer: &Value, code: &str) -> Value {
 /// read succeeds. A page the daemon then refuses has stopped for that reason,
 /// and says so with the general sentence.
 ///
-/// Mutation checks: pass TRAFFIC_READ_FAILED for every code -> red; pass
-/// TRAFFIC_READ_TIMED_OUT for every code -> red; keep `data` in
+/// Mutation checks: return null from trafficRetryingText for every code ->
+/// red; return TRAFFIC_READ_TIMED_OUT for every code -> red; keep `data` in
 /// resetMovedQuerySources -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_a_timed_out_client_read_leaves_the_other_groupings_working() {
-    const TIMED_OUT: &str = "This range took too long to read. Try a shorter one";
+    const TIMED_OUT: &str = "This range took too long to read; retrying. Try a shorter one";
     const FAILED: &str = "Couldn't read traffic from routectl";
     let good = clients_answer();
     let run = |client: Value, steps: Value, stop: bool| {
@@ -2675,7 +2678,8 @@ fn page_browser_traffic_a_timed_out_client_read_leaves_the_other_groupings_worki
         ["client", "card"]
     ]);
 
-    for (code, sentence) in [("query_timeout", TIMED_OUT), ("db_unavailable", FAILED)] {
+    let failed = format!("{FAILED}; retrying");
+    for (code, sentence) in [("query_timeout", TIMED_OUT), ("db_unavailable", &failed)] {
         let out = run(
             unavailable_answer(&good, code),
             there_and_back.clone(),
@@ -2686,13 +2690,17 @@ fn page_browser_traffic_a_timed_out_client_read_leaves_the_other_groupings_worki
             let view = &out["steps"][step];
             assert_eq!(view["title"], "By client", "{code}: {out:#}");
             assert_eq!(view["rows"], Value::Null, "{code}: {out:#}");
-            assert_eq!(view["card"]["lead"], format!("{sentence}; retrying"));
+            assert_eq!(view["card"]["lead"], sentence);
             assert_eq!(view["card"]["code"], code);
         }
         let provider = &out["steps"][1];
         assert_eq!(provider["title"], "By provider", "{code}: {out:#}");
         assert_eq!(provider["card"], Value::Null, "{code}: {out:#}");
         assert!(provider["rows"].as_array().is_some_and(|r| !r.is_empty()));
+        assert_eq!(
+            provider["monospace"], provider["rows"],
+            "{code}: provider names are identifiers: {out:#}"
+        );
         let seen = out["seen"].as_array().expect("the repaints");
         let of_client = || seen.iter().filter(|s| s["pressed"] == "Client");
         assert!(of_client().count() > 0, "{code}: no repaint was seen");
@@ -2708,6 +2716,8 @@ fn page_browser_traffic_a_timed_out_client_read_leaves_the_other_groupings_worki
     );
     assert_eq!(recovered["steps"][1]["card"], Value::Null, "{recovered:#}");
     assert_eq!(recovered["steps"][1]["rows"][0], "Claude Code");
+    assert_eq!(recovered["first"]["monospace"], recovered["first"]["rows"]);
+    assert_eq!(recovered["steps"][1]["monospace"], json!([]));
 
     let stopped = run(
         unavailable_answer(&good, "query_timeout"),
@@ -3374,6 +3384,93 @@ fn page_browser_traffic_token_columns_fit_without_page_scroll() {
             );
         }
     }
+}
+
+/// The names a day's traffic is grouped under: `(provider, seat, model)`,
+/// the last request gone before a model was picked.
+const GROUPED_ROWS: [(Option<&str>, Option<&str>, Option<&str>); 6] = [
+    (Some("seat-a"), Some("anthropic#a"), Some("sonnet")),
+    (Some("seat-b"), Some("anthropic#b"), Some("haiku")),
+    (Some("relay"), None, Some("qwen")),
+    (Some("bed-east"), None, Some("bed")),
+    (Some("keyed"), None, Some("glm")),
+    (None, None, None),
+];
+
+/// The route's answer by `group_by` over `GROUPED_ROWS`, every group given
+/// `ended` disconnected requests.
+fn grouped_answer(group_by: &str, ended: i64) -> Value {
+    let ids: Vec<String> = (0..GROUPED_ROWS.len())
+        .map(|i| format!("row-{i}"))
+        .collect();
+    let seeds: Vec<crate::handlers::status::query::fixture::Seed<'_>> = ids
+        .iter()
+        .zip(GROUPED_ROWS)
+        .map(|(id, (provider, seat, model))| {
+            let outcome = model.map_or("client_disconnect", |_| "ok");
+            (id.as_str(), 1, "fast", model, provider, seat, outcome, None)
+        })
+        .collect();
+    let mut answer = served_answer(
+        crate::handlers::status::panel_fixtures::fixture_config(),
+        &seeds,
+        &json!({"window": "today", "group_by": group_by}),
+    );
+    for g in answer["data"]["groups"].as_array_mut().expect("groups") {
+        g["metrics"]["client_disconnect_total"] = json!(ended);
+    }
+    answer
+}
+
+/// By every grouping, with ordinary names and early endings, the whole table
+/// fits its card at 1024 and 1440 px, and the page never scrolls sideways.
+/// The headings make the room: the cost heading runs over two lines where the
+/// table is short of width and stays on one at 1440 px. Control: at 720 px the
+/// table is wider than its card, with the cost column in view.
+///
+/// Mutation check: drop `white-space` from `#traffic-groups thead th` ->
+/// red by provider and by seat at 1024 px.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_every_grouping_fits_its_card() {
+    let mut too_wide = Vec::new();
+    for dim in routectl_usage::GroupDim::ALL {
+        let by = dim.as_str();
+        for ended in [0, 128, 12_800] {
+            let answer = grouped_answer(by, ended);
+            let hash: &'static str = Box::leak(format!("traffic?group={by}").into_boxed_str());
+            for setup in &WIDTH_SETUPS {
+                let out = browser::run_scenario_in_profile(
+                    &traffic_scenario(
+                        "traffic-dense",
+                        hash,
+                        &[("routectlTrafficAnswers", json!({ by: answer }))],
+                    ),
+                    &[setup.window],
+                    &json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } }),
+                )
+                .result;
+
+                let at = format!("by {by}, {ended} ended early, {}", setup.name);
+                let table = out["table_width"].as_f64().expect("a table width");
+                let wrap = out["wrap_width"].as_f64().expect("a scroller width");
+                let lines = out["cost_head_lines"].as_u64().expect("lines");
+                eprintln!("WIDTH {at}: table {table} px in a {wrap} px card, heading {lines}");
+                assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+                assert_eq!(out["cost_head_seen"], true, "{at}: {out:#}");
+                if setup.must_fit && table > wrap {
+                    too_wide.push(format!("{at}: {table} of {wrap} px"));
+                }
+                if setup.window.contains("=1440,") && setup.font_px == 16 {
+                    assert_eq!(lines, 1, "{at}: {out:#}");
+                }
+                if setup.window.contains("=720,") {
+                    assert!(table > wrap, "control: {at}: {out:#}");
+                }
+            }
+        }
+    }
+    assert!(too_wide.is_empty(), "{too_wide:#?}");
 }
 
 /// The Estimated cost column follows Requests and is inside the table's card

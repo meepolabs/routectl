@@ -284,6 +284,8 @@
     var hint = document.getElementById('hint');
     out.text = hint ? hint.textContent : null;
     out.box = hint ? boxOf(hint) : null;
+    out.lines_kept = hint ? /^(pre|pre-line|pre-wrap)$/.test(getComputedStyle(hint).whiteSpace) : null;
+    out.text_overflows = hint ? hint.scrollWidth > hint.clientWidth : null;
     out.node_box = boxOf(node);
     out.window = {
       top: document.getElementById('topbar').getBoundingClientRect().bottom,
@@ -301,6 +303,14 @@
     return out;
   }
 
+  // The text of the nodes `aria-describedby` names on `node`, null for none.
+  function describedText(node) {
+    var ids = (node.getAttribute('aria-describedby') || '').split(' ').filter(Boolean);
+    return ids.length ? ids.map(function (id) {
+      return document.getElementById(id).textContent;
+    }).join(' ') : null;
+  }
+
   // How the metric is named: `node`'s shown text, its accessible name, the
   // title a pointer finds on it, and what focus on its trigger shows.
   function metricLabel(node, host) {
@@ -311,6 +321,8 @@
       name: accessibleName(node),
       title: titled ? titled.title : null,
       trigger_title: trigger ? trigger.title || null : null,
+      trigger_name: trigger ? trigger.computedName : null,
+      trigger_description: trigger ? describedText(trigger) : null,
       hint: trigger ? hintOnFocus(trigger, host) : null
     };
   }

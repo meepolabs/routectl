@@ -240,6 +240,7 @@
     return {
       label_left: text.left,
       label_right: text.right,
+      line_rights: Array.prototype.map.call(label.getClientRects(), function (r) { return r.right; }),
       content: after.content,
       button: { left: b.left, right: b.right, width: b.width },
       ring: { left: b.left - ring, right: b.right + ring, style: cs.outlineStyle },
@@ -273,15 +274,18 @@
     var table = th.closest('table');
     return Array.prototype.map.call(table.querySelectorAll('tbody tr.exp-row'), function (tr) {
       var range = document.createRange();
+      var figure = tr.children[col].querySelector('.cost-fig');
+      if (figure) { return figure.getBoundingClientRect().right; }
       range.selectNodeContents(tr.children[col]);
       return range.getBoundingClientRect().right;
     });
   }
 
-  // The Traffic table's right-aligned REQUESTS header beside its figures:
-  // at rest, keyboard-focused, then sorted (by a click) at rest and focused.
+  // One right-aligned header of the Traffic table, REQUESTS or the one
+  // `window.routectlSortColumn` names, beside its figures: at rest,
+  // keyboard-focused, then sorted (by a click) at rest and focused.
   d.scenario('sort-hint-box-numeric', function () {
-    var id = 'traffic-groups-sort-krequests';
+    var id = 'traffic-groups-sort-k' + (window.routectlSortColumn || 'requests');
     function btn() { return byId(id); }
     function geometry() {
       var out = markGeometry(btn());

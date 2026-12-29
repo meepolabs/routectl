@@ -442,10 +442,11 @@
     return card;
   }
 
-  // The leading card before any unscoped read: a dash for each figure, said
-  // aloud and on hover as why, and still the way out of the scope.
+  // The leading card before any unscoped read: a dash for the cost and why in
+  // place of the requests, the reason in full aloud and on hover, and still
+  // the way out of the scope.
   function unreadAggregateCard() {
-    var card = provCardShell(null, null, 'All providers', '- req', null);
+    var card = provCardShell(null, null, 'All providers', 'not read while scoped', null);
     card.classList.add('provcard--all');
     var cost = card.querySelector('.provcard-cost');
     var facts = card.querySelector('.provcard-facts');
@@ -480,9 +481,10 @@
   // button. The cost has no label here, so its figure's hover says how it is
   // estimated before what it leaves out, and the cost tile's label describes
   // the button. Null `m` is a cost not read; null `share` is a share of a
-  // total not read, which draws neither a percentage nor a bar.
+  // total not read, which draws neither a percentage nor a bar. The aggregate
+  // card (null `label`) is the current choice only while nothing is scoped.
   function provCardShell(label, m, name, reqFact, share) {
-    var scoped = selectedProvider === label;
+    var scoped = label === null ? !hasQueryScope() : selectedProvider === label;
     var cardEl = document.createElement('div');
     cardEl.className = 'provcard' + (scoped ? ' provcard--on' : '');
 
@@ -760,9 +762,9 @@
   }
 
   // A tile label whose method is its hint, so the method reaches a keyboard
-  // and a screen reader as well as a pointer.
-  function methodLabel(label, method) {
-    return hintLabel(tileLabelId(label), label, method);
+  // and a screen reader as well as a pointer. `drawnOnly` as in hintLabel.
+  function methodLabel(label, method, drawnOnly) {
+    return hintLabel(tileLabelId(label), label, method, drawnOnly);
   }
 
   function tileLabelId(label) {
@@ -770,9 +772,10 @@
   }
 
   // The window's estimated cost, its trend drawn over the same figure per
-  // bucket.
+  // bucket. The label's hint also names what the figure leaves out, for a
+  // keyboard, which the figure's title does not reach.
   function costTile(t, series, gap) {
-    return kpiTile(methodLabel(COST_LABEL, COST_METHOD),
+    return kpiTile(methodLabel(COST_LABEL, COST_METHOD, leftOutText(t)),
       estimatedCostFigure(t),
       pricesMissingNote(t) || subNote('', false),
       sparkArea(bucketSamples(series, estimatedCost), gap));

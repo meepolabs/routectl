@@ -14,6 +14,9 @@
   font-size: var(--fs-small);
   opacity: 0.85;
 }
+/* A head of two words takes a second line where the table is short of room,
+   before the table scrolls inside its card. */
+#traffic-groups thead th { vertical-align: bottom; white-space: normal; }
 .traffic-lines {
   display: flex;
   flex-direction: column;

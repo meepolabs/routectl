@@ -202,6 +202,8 @@ pub(super) fn assert_hint_on_focus(seen: &Value, text: &str, at: &str) {
     assert_eq!(seen["before_focus"], false, "{at}: {seen:#}");
     assert_eq!(seen["shown"], true, "{at}: no hint on focus: {seen:#}");
     assert_eq!(seen["text"], text, "{at}: {seen:#}");
+    assert_eq!(seen["lines_kept"], true, "{at}: {seen:#}");
+    assert_eq!(seen["text_overflows"], false, "{at}: {seen:#}");
     assert_eq!(
         seen["sizes"]["before"], seen["sizes"]["focused"],
         "{at}: the hint moved the layout: {seen:#}"
@@ -242,14 +244,34 @@ const HINT_REACH_PX: f64 = 12.0;
 /// The metric's name on a view with no sort button on it: the label as shown,
 /// its explanation on hover, in the accessible name and on keyboard focus.
 pub(super) fn assert_cost_label(label: &Value, at: &str) {
+    assert_cost_label_hint(label, None, at);
+}
+
+/// [`assert_cost_label`] where the label sits over the one figure that leaves
+/// out `gap`: the hover and the focus hint name it on a line of its own. What
+/// a screen reader is handed does not, in the text or on focus, since the
+/// figure's own name says it: the focused label is the metric's name,
+/// described by the explanation alone.
+fn assert_cost_label_hint(label: &Value, gap: Option<&str>, at: &str) {
+    let hint = cost_hint(gap);
     assert_eq!(label["shown"], COST_LABEL, "{at}: {label:#}");
-    assert_eq!(label["title"], COST_METHOD, "{at}: {label:#}");
+    assert_eq!(label["title"], hint, "{at}: {label:#}");
     assert_eq!(
         label["name"],
         format!("{COST_LABEL} - {COST_METHOD}"),
         "{at}: {label:#}"
     );
-    assert_hint_on_focus(&label["hint"], COST_METHOD, at);
+    assert_eq!(label["trigger_name"], COST_LABEL, "{at}: {label:#}");
+    assert_eq!(label["trigger_description"], COST_METHOD, "{at}: {label:#}");
+    assert_hint_on_focus(&label["hint"], &hint, at);
+}
+
+/// The explanation of an estimated cost, then what its figure leaves out.
+fn cost_hint(gap: Option<&str>) -> String {
+    gap.map_or_else(
+        || COST_METHOD.to_owned(),
+        |gap| format!("{COST_METHOD}\n{gap}"),
+    )
 }
 
 /// No figure carries a star and no note explains one, in visible or spoken
@@ -324,8 +346,8 @@ pub(super) fn cost_fields(
 /// has no name for, a source whose requests cost
 /// nothing beside a priced one, every source costing nothing, managed-login traffic whose cache writes of unknown
 /// lifetime have no price or that sits beside requests with no price at all,
-/// a client-provided request with no price beside a priced one, and nothing
-/// priced.
+/// a client-provided request with no price beside a priced one, nothing
+/// priced, and no traffic.
 pub(super) fn cost_rows() -> Vec<CostRow> {
     let unknown = crate::commands::usage::UNKNOWN_LIFETIME_LABEL;
     let passthrough = [(
@@ -449,11 +471,44 @@ pub(super) fn cost_rows() -> Vec<CostRow> {
             spoken: "- (leaves out pt-codex-sol requests (no price))",
             title: Some("leaves out pt-codex-sol requests (no price)"),
         },
+        CostRow {
+            name: "no traffic",
+            metrics: cost_fields(&[], &[], 0),
+            shown: "-",
+            faint: true,
+            spoken: "-",
+            title: None,
+        },
     ]
 }
 
-/// What a view shows with a figure that leaves something out.
-pub(super) const PRICES_MISSING: &str = "some prices missing";
+/// The words a view shows with a figure that leaves something out: beside
+/// dollars, and where nothing had a price.
+const PRICE_NOTES: [&str; 2] = ["some prices missing", "no price"];
+
+impl CostRow {
+    /// The word this row's figure stands over, empty for one that is whole.
+    fn note(&self) -> &'static str {
+        match (self.title, self.shown) {
+            (None, _) => "",
+            (Some(_), "-") => PRICE_NOTES[1],
+            (Some(_), _) => PRICE_NOTES[0],
+        }
+    }
+
+    /// `text`, what is drawn around the figure, holds this row's word and not
+    /// the other one.
+    pub(super) fn assert_note(&self, text: &str, seen: &Value) {
+        for word in PRICE_NOTES {
+            assert_eq!(
+                text.contains(word),
+                self.note() == word,
+                "{}: `{word}`: {seen:#}",
+                self.name
+            );
+        }
+    }
+}
 
 /// The rows as the drivers read them: `[{name, metrics}]`.
 pub(super) fn cost_rows_json() -> Value {
@@ -499,9 +554,11 @@ pub(super) fn cost_scenario(
 /// provider card alike: every credential source's estimate added up, a faint
 /// dash when nothing was priced, and what it leaves out for want of a price
 /// on hover and in the spoken name, never as a word in its place. Whatever
-/// the sources, the tile's label carries the one explanation, and no star or
-/// note is left anywhere on Now. A figure that leaves something out shows
-/// "some prices missing" under it, and no other figure does. A
+/// the sources, the tile's label carries the one explanation, and with it, on
+/// hover and on keyboard focus, what the tile's figure leaves out; no star or
+/// note is left anywhere on Now. A dollar figure that leaves something out
+/// shows "some prices missing" under it, a dash that does "no price", and no
+/// other figure shows either. A
 /// card draws no label: its figure has the explanation on hover, before what
 /// it leaves out, and its
 /// button is described by the tile's, and nothing on the card's face says it.
@@ -511,7 +568,10 @@ pub(super) fn cost_scenario(
 /// title dropped -> red (unknown-lifetime row); a star appended to the
 /// figure -> red; drop pricesMissingNote in costTile or provCardShell ->
 /// red; `tabIndex` dropped in hintLabel -> red (no keyboard stop); the
-/// `aria-describedby` dropped in provCardShell -> red.
+/// `aria-describedby` dropped in provCardShell -> red; one word for both in
+/// pricesMissingNote -> red; the gap left out of
+/// costTile's label -> red; the gap added to the label's hidden text -> red;
+/// `aria-labelledby` or `aria-describedby` dropped in hintLabel -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
@@ -534,11 +594,12 @@ fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
             "the aggregate and a provider card: {obs:#}"
         );
         for card in cards {
-            let hover = row.title.map_or_else(
-                || COST_METHOD.to_owned(),
-                |gap| format!("{COST_METHOD}\n{gap}"),
+            assert_eq!(
+                card["cost"]["title"],
+                cost_hint(row.title),
+                "{}: {card:#}",
+                row.name
             );
-            assert_eq!(card["cost"]["title"], hover, "{}: {card:#}", row.name);
             let mut figure = card["cost"].clone();
             figure["title"] = json!(row.title);
             assert_cost_figure(&figure, row, card["id"].as_str().unwrap_or("a card"));
@@ -551,16 +612,10 @@ fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
             );
             let face = text(card, "shown").expect("the card's face");
             assert!(!face.contains("API prices"), "{}: {card:#}", row.name);
-            assert_eq!(
-                face.contains(PRICES_MISSING),
-                row.title.is_some(),
-                "{}: {card:#}",
-                row.name
-            );
+            row.assert_note(face, card);
         }
-        assert_cost_label(&obs["label"], row.name);
-        let note = row.title.map_or("", |_| PRICES_MISSING);
-        assert_eq!(text(obs, "sub"), Some(note), "{}: {obs:#}", row.name);
+        assert_cost_label_hint(&obs["label"], row.title, row.name);
+        assert_eq!(text(obs, "sub"), Some(row.note()), "{}: {obs:#}", row.name);
         assert_no_old_cost_mark(&obs["old_marks"], row.name);
         for word in ["partial", "subscription", "unpriced"] {
             assert!(
@@ -709,17 +764,26 @@ fn page_browser_tiles_cache_hit_tile_shows_each_row_of_the_shared_table() {
 
 /// The tile's label shows its explanation on keyboard focus at every
 /// supported width and at doubled text, inside the window and with nothing
-/// moving.
+/// moving, with a model name wider than the hint wrapped inside it.
 ///
-/// Mutation check: draw the hint in flow (`position: static` on `.focus-hint`) ->
-/// red (it is not beside its label).
+/// Mutation checks: draw the hint in flow (`position: static` on `.focus-hint`) ->
+/// red (it is not beside its label); drop its `overflow-wrap` -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_tiles_the_cost_label_shows_its_hint_at_every_size() {
+    let long_name = "long_model_name_".repeat(5);
     let set = format!(
         "window.routectlCostRounds = {};\n",
-        json!([{"totals": cost_rows()[0].metrics, "groups": [cost_rows()[1].metrics]}])
+        json!([{
+            "totals": cost_fields(
+                &[("configured_credential", Some(12.5))],
+                &[(&long_name, "input", None)],
+                0,
+            ),
+            "groups": [cost_rows()[1].metrics],
+        }])
     );
+    let gap = format!("leaves out {long_name} requests (no price)");
     let snippets: &'static [&'static str] =
         Box::leak(vec![&*Box::leak(set.into_boxed_str()), TILES_DRIVER].into_boxed_slice());
     for (width, font_px) in [(720_u32, 16_u32), (1024, 16), (1440, 16), (1440, 32)] {
@@ -736,7 +800,8 @@ fn page_browser_tiles_the_cost_label_shows_its_hint_at_every_size() {
             &preferences,
         )
         .result;
-        assert_cost_label(&out[0]["label"], &format!("{width} px, {font_px} px text"));
+        let at = format!("{width} px, {font_px} px text");
+        assert_cost_label_hint(&out[0]["label"], Some(&gap), &at);
     }
 }
 

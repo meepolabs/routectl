@@ -1648,15 +1648,19 @@ fn the_url_site_scan_ignores_members_strings_comments_and_the_codec() {
 }
 
 /// Now opened on a scoped address has read one scope only, so the "All
-/// providers" card shows a dash for each figure, no share and no bar, says
-/// why on hover and aloud, and no other card claims a share. The card still
+/// providers" card shows a dash for the cost and "not read while scoped" for
+/// the requests, no share and no bar, says which scope on hover and once
+/// aloud, and no other card claims a share. The card still
 /// lifts the scope; once an unscoped answer has landed it holds every
 /// provider's total, also while a scope is set again, until the range moves
 /// to one not read unscoped. The ledger has 3 requests on `seat-1` and 2 on
-/// `seat-2`.
+/// `seat-2`. The card is pressed, drawn and spoken, only while nothing is
+/// scoped: under a provider scope that provider's card is, with or without a
+/// model, and under a model scope alone no card is.
 ///
-/// Mutation check: pass `true` for isTotalRead in buildOverviewLive -> red
-/// ("3 req - 100%" for all providers).
+/// Mutation checks: pass `true` for isTotalRead in buildOverviewLive -> red
+/// ("3 req - 100%" for all providers); press the aggregate card whenever no
+/// provider is scoped in provCardShell -> red (the model scope).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_scoped_address_never_shows_its_scope_as_all_providers() {
@@ -1667,19 +1671,22 @@ fn page_browser_a_scoped_address_never_shows_its_scope_as_all_providers() {
             "now?scope=seat-1",
             "provider",
             json!([["seat-1", "3 req", 0]]),
+            json!(["seat-1"]),
         ),
         (
             "now?model=sonnet",
             "model",
             json!([["seat-1", "3 req", 0], ["seat-2", "2 req", 0]]),
+            json!([]),
         ),
         (
             "now?scope=seat-1&model=sonnet",
             "provider",
             json!([["seat-1", "3 req", 0]]),
+            json!(["seat-1"]),
         ),
     ];
-    for (hash, kind, others) in rows {
+    for (hash, kind, others, pressed) in rows {
         let out = browser::run_case_scenario(
             &url_scenario("url-provider-row-scoped", hash),
             browser::CaseServed {
@@ -1694,13 +1701,23 @@ fn page_browser_a_scoped_address_never_shows_its_scope_as_all_providers() {
         assert_eq!(opened["hash"], format!("#{hash}"), "{out:#}");
         assert_eq!(
             opened["shown"],
-            json!(["All providers", "-", "- req"]),
+            json!(["All providers", "-", "not read while scoped"]),
             "{out:#}"
         );
         assert_eq!(opened["titles"], json!([why, why]), "{out:#}");
         assert_eq!(opened["name"], format!("All providers {why}"), "{out:#}");
         assert_eq!(opened["bars"], 0, "{out:#}");
         assert_eq!(opened["others"], others, "{out:#}");
+        let pressed_at = [
+            ("opened", pressed),
+            ("lifted", json!(["All providers"])),
+            ("scoped_again", json!(["seat-1"])),
+            ("other_range", json!(["seat-1"])),
+        ];
+        for (step, cards) in pressed_at {
+            assert_eq!(out[step]["pressed"], cards, "`{hash}` {step}: {out:#}");
+            assert_eq!(out[step]["marked"], cards, "`{hash}` {step}: {out:#}");
+        }
         for whole in ["lifted", "scoped_again"] {
             let seen = &out[whole];
             assert_eq!(seen["shown"][2], "5 req - 100%", "{whole}: {out:#}");
@@ -1712,11 +1729,10 @@ fn page_browser_a_scoped_address_never_shows_its_scope_as_all_providers() {
             );
         }
         assert_eq!(out["lifted"]["hash"], "#now", "{out:#}");
-        assert_eq!(out["scoped_again"]["pressed"], "false", "{out:#}");
         let moved = &out["other_range"];
         assert_eq!(
             moved["shown"],
-            json!(["All providers", "-", "- req"]),
+            json!(["All providers", "-", "not read while scoped"]),
             "{out:#}"
         );
         assert_eq!(

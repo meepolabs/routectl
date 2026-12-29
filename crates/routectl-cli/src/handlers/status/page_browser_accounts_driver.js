@@ -859,13 +859,17 @@
   }
 
   // The jobs with no account configured and the poll switched off, its
-  // driver running or not as `window.routectlPollRunning` says.
+  // driver running or not as `window.routectlPollRunning` says, after two
+  // sweeps, the last one not clean.
   d.scenario('accounts-poll-switched-off', function () {
     rewriteAccounts(function (data) {
       data.accounts = [];
       data.placement = null;
       data.poll_switched_off = true;
       data.poll_driver.running = window.routectlPollRunning;
+      data.poll_driver.sweeps = 2;
+      data.poll_driver.last_sweep_ms = data.refresh_driver.last_sweep_ms;
+      data.poll_driver.last_good_sweep_ms = data.poll_driver.last_sweep_ms - 60000;
     });
     return d.waitForElement('accounts-driver-poll').then(function () {
       return { refresh: driverSeen('refresh'), poll: driverSeen('poll') };
@@ -880,7 +884,8 @@
       keys: Array.prototype.map.call(card.querySelectorAll('.deflist dt'), function (dt) {
         return d.shownText(dt);
       }),
-      sweep_title: sweep.title || null,
+      shown: d.shownText(card),
+      sweep_title: sweep ? sweep.title || null : null,
       sweep_name: d.accessibleName(sweep),
       state: state.textContent,
       stopped_class: card.classList.contains('acct-driver--stopped'),

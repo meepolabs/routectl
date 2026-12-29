@@ -224,6 +224,23 @@
 
   // ---- a dense table fits one screen ----------------------------------------
 
+  // How many lines a head's label runs over.
+  function headLines(btn) {
+    var range = document.createRange();
+    range.selectNodeContents(btn);
+    var tops = [];
+    Array.prototype.forEach.call(range.getClientRects(), function (r) {
+      if (tops.indexOf(Math.round(r.top)) < 0) { tops.push(Math.round(r.top)); }
+    });
+    return tops.length;
+  }
+
+  function inView(node, scroller) {
+    var r = node.getBoundingClientRect();
+    var box = scroller.getBoundingClientRect();
+    return r.left >= box.left && r.right <= box.right;
+  }
+
   d.scenario('traffic-dense', function () {
     return tableShown().then(function () {
       var all = rows();
@@ -242,7 +259,11 @@
         page_scrolls: document.documentElement.scrollHeight > window.innerHeight,
         page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth,
         root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
-        table_width: byId(TABLE).scrollWidth,
+        cost_head_lines: headLines(byId(TABLE + '-sort-kcost')),
+        cost_head_seen: inView(byId(TABLE + '-sort-kcost'), byId(TABLE + '-wrap')),
+        // The scroller's own reach, its side padding included, which is what
+        // decides whether it scrolls.
+        table_width: byId(TABLE + '-wrap').scrollWidth,
         wrap_width: byId(TABLE + '-wrap').clientWidth
       };
     });
@@ -754,6 +775,9 @@
       pressed: pressed ? pressed.textContent : null,
       title: section ? textIn(section, '.card-title') : null,
       rows: document.getElementById(TABLE) ? rows().map(rowLabel) : null,
+      monospace: document.getElementById(TABLE) ? rows().filter(function (tr) {
+        return /monospace/.test(getComputedStyle(tr.querySelector('th')).fontFamily);
+      }).map(rowLabel) : null,
       card: failureCard()
     };
   }

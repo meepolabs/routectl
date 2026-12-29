@@ -42,12 +42,15 @@
   }
 
   // The figure's visible word that it leaves something out, for a view with
-  // no other place to say so; null when nothing is missing. What is missing
+  // no other place to say so: one word beside a dollar figure, another where
+  // everything was left out; null when nothing is missing. What is missing
   // stays the figure's title and spoken text.
   var PRICES_MISSING = 'some prices missing';
+  var NO_PRICE = 'no price';
 
   function pricesMissingNote(m) {
-    return leftOutText(m) === null ? null : attentionText('span', 'cost-missing', PRICES_MISSING);
+    if (leftOutText(m) === null) { return null; }
+    return attentionText('span', 'cost-missing', estimatedCost(m) === null ? NO_PRICE : PRICES_MISSING);
   }
 
   function dollarFigure(usd) {

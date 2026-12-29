@@ -87,8 +87,8 @@ fn page_browser_accounts_lists_every_credential_by_pool() {
 
 /// A logged-out seat says so in plain words with the daemon's cause, and its
 /// fix is the daemon's command in a focusable code element; a parked login
-/// shows the daemon's park cause, and an unbuilt cloud entry says it has no
-/// router state rather than nothing.
+/// shows the daemon's park cause, and a cloud entry that was not loaded says
+/// so and where the reason is, rather than nothing.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_row_shows_the_login_cause_and_a_focusable_fix() {
@@ -114,7 +114,7 @@ fn page_browser_accounts_row_shows_the_login_cause_and_a_focusable_fix() {
     assert_eq!(out["codex_cause"], codex["credential"]["cause"], "{out:#}");
     assert_eq!(out["api_key_login"], "usable", "{out:#}");
     assert_eq!(
-        out["cloud_cause"], "provider failed to build; no router state",
+        out["cloud_cause"], "not loaded at the last start or reload; routectl's log says why",
         "{out:#}"
     );
 }
@@ -822,20 +822,20 @@ fn page_browser_accounts_a_payload_not_grouped_by_seat_is_never_read_as_traffic(
 /// Each account's traffic cells draw its cost as the one estimated figure,
 /// by the same table of rows the Now tile is checked against. Whatever the
 /// sources, the column's head carries the one explanation and no star or
-/// note is left anywhere on the view. A figure that leaves something out
-/// shows "some prices missing" with it, and no other figure does.
+/// note is left anywhere on the view. A dollar figure that leaves something
+/// out shows "some prices missing" with it, a dash that does "no price", and
+/// no other figure shows either.
 ///
 /// Mutation checks: estimatedCost summing `cost_usd` and
 /// `equivalent_cost_usd` -> red (configured credential only); a star
 /// appended to the figure -> red; drop pricesMissingNote in acctCostNode ->
-/// red; the cost head built without its title ->
-/// red.
+/// red; one word for both in pricesMissingNote -> red; the cost head built
+/// without its title -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_traffic_cost_is_one_estimated_figure() {
     use super::browser_tiles::{
-        PRICES_MISSING, assert_cost_figure, assert_cost_label, assert_no_old_cost_mark, cost_rows,
-        cost_scenario,
+        assert_cost_figure, assert_cost_label, assert_no_old_cost_mark, cost_rows, cost_scenario,
     };
     let rows = cost_rows();
 
@@ -851,12 +851,7 @@ fn page_browser_accounts_traffic_cost_is_one_estimated_figure() {
     for (row, obs) in rows.iter().zip(seen) {
         assert_cost_figure(&obs["seat"]["cost"], row, "the seat line");
         let cells = text(&obs["seat"]["text"], "the traffic cells");
-        assert_eq!(
-            cells.contains(PRICES_MISSING),
-            row.title.is_some(),
-            "{}: {obs:#}",
-            row.name
-        );
+        row.assert_note(cells, &obs["seat"]);
         assert_cost_label(&obs["label"], row.name);
         assert_no_old_cost_mark(&obs["old_marks"], row.name);
     }
@@ -1232,11 +1227,13 @@ fn page_browser_accounts_a_window_reported_twice_is_a_malformed_payload() {
 /// A running poll driver whose poll the config switches off reads "Off" in
 /// the neutral color, with no account configured to say so; one that is not
 /// running still reads "Stopped" in amber. The refresh driver beside it
-/// keeps its own state (control).
+/// keeps its own state (control). With sweeps already counted, the job that
+/// is off shows its name and "Off" alone; the stopped one keeps its rows.
 ///
 /// Mutation checks: pass `false` for the switch in accountsDriverSection ->
 /// red ("Running"); test the switch before `running` in acctDriverBlock ->
-/// red (the stopped driver reads "Off").
+/// red (the stopped driver reads "Off"); draw the rows in every state ->
+/// red (the job that is off lists its last sweep).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_a_switched_off_poll_reads_off_and_a_stopped_one_stopped() {
@@ -1269,6 +1266,21 @@ fn page_browser_accounts_a_switched_off_poll_reads_off_and_a_stopped_one_stopped
         );
         assert_eq!(off["refresh"]["state"], "Running", "{off:#}");
         assert_ne!(off["refresh"]["dot"], off["poll"]["neutral"], "{off:#}");
+        assert_eq!(off["poll"]["shown"], "Usage pollOff", "{off:#}");
+        assert_eq!(
+            stopped["poll"]["keys"],
+            json!([
+                "Last sweep",
+                "Last clean sweep",
+                "Retryable failures",
+                "Permanent failures"
+            ]),
+            "{stopped:#}"
+        );
+        assert_eq!(
+            stopped["poll"]["sweep_title"], "2 sweeps since restart",
+            "{stopped:#}"
+        );
         assert_eq!(stopped["poll"]["state"], "Stopped", "{stopped:#}");
         assert_eq!(stopped["poll"]["stopped_class"], true, "{stopped:#}");
         assert_ne!(stopped["poll"]["dot"], off["poll"]["dot"], "{stopped:#}");

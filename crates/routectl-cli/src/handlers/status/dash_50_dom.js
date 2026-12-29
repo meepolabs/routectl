@@ -133,15 +133,28 @@
 
   // A metric's name with its hint, a keyboard stop of its own for a place
   // that has no control to carry the hint. The hint is also visually hidden
-  // text, since a name with no role has no description to put it in.
-  function hintLabel(id, label, hint) {
+  // text, for a reader moving through the page's text. On focus the node is
+  // a group named by the label and described by the hint: with neither, its
+  // title alone would be read as its name. `drawnOnly`, when given, is a
+  // second line of the title that a screen reader is not handed here, because
+  // the text beside the label already says it.
+  function hintLabel(id, label, hint, drawnOnly) {
     var node = document.createElement('span');
     node.id = id;
     node.className = 'hint-label';
     node.tabIndex = 0;
-    setHint(node, hint);
-    node.appendChild(document.createTextNode(label));
-    node.appendChild(srOnlyText(' - ' + hint));
+    node.setAttribute('role', 'group');
+    setHint(node, drawnOnly ? hint + '\n' + drawnOnly : hint);
+    var name = document.createElement('span');
+    name.id = id + '-name';
+    name.textContent = label;
+    node.appendChild(name);
+    node.appendChild(srOnlyText(' - '));
+    var said = srOnlyText(hint);
+    said.id = id + '-hint';
+    node.appendChild(said);
+    node.setAttribute('aria-labelledby', name.id);
+    node.setAttribute('aria-describedby', said.id);
     return node;
   }
 

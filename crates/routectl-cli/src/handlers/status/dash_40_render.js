@@ -424,8 +424,8 @@
   }
 
   // safeSection's node, and whether it is a card drawn in the builder's place.
-  function guardedContent(rec, build, failedText) {
-    var pending = stateCard(rec, failedText);
+  function guardedContent(rec, build, failedText, retryingText) {
+    var pending = stateCard(rec, failedText, retryingText);
     if (pending) { return { node: pending, isCard: true }; }
     try {
       var node = build(rec);
@@ -454,7 +454,8 @@
   // draws in its place (a state card or a builder fault) still says which
   // reading is missing; a successful build draws its own head instead.
   // A section that passes `failedText` leads its failed-read card with that
-  // plain sentence, the technical code under it.
+  // plain sentence, the technical code under it; `retryingText` is as in
+  // stateCard.
   //
   // A section whose source has had no answer yet, under another such
   // section, is built hidden: the loading card above cannot know the height
@@ -463,7 +464,7 @@
   // state of its own is drawn.
   var SECTION_SOURCE_ATTR = 'data-source';
 
-  function viewSection(name, build, title, failedText) {
+  function viewSection(name, build, title, failedText, retryingText) {
     var rec = SOURCES[name];
     var wrap = document.createElement('div');
     wrap.className = 'view-section';
@@ -477,7 +478,7 @@
     }
     if (rec.state === 'stale') { wrap.classList.add('section--stale'); }
     if (PENDING_SOURCES[name]) { wrap.classList.add('section--pending'); }
-    var content = guardedContent(rec, build, failedText);
+    var content = guardedContent(rec, build, failedText, retryingText);
     if (title && content.isCard) { wrap.appendChild(sectionHead(title, null)); }
     wrap.appendChild(content.node);
     return wrap;
@@ -528,14 +529,15 @@
   // source is live. Every buildX starts by consulting this, so no tab has to
   // reinvent its loading / empty / failure shapes. `failedText`, when given,
   // leads the card of a read that failed; without it the card leads with
-  // FAILED_READ_TEXT.
-  function stateCard(rec, failedText) {
+  // FAILED_READ_TEXT. `retryingText`, when given, is the whole lead of that
+  // card while the page still retries.
+  function stateCard(rec, failedText, retryingText) {
     var state = rec.state;
     if (state === 'loading') { return skeletonCard(); }
-    if (state === 'unavailable') { return failedReadCard(failedText, rec, rec.code); }
+    if (state === 'unavailable') { return failedReadCard(failedText, retryingText, rec, rec.code); }
     if (state === 'incompatible') { return incompatibleCard(rec.code); }
     if (state === 'invalid_payload') { return invalidPayloadCard(); }
-    if (state === 'dead') { return failedReadCard(failedText, rec, 'transport failure'); }
+    if (state === 'dead') { return failedReadCard(failedText, retryingText, rec, 'transport failure'); }
     return null;
   }
 
@@ -557,8 +559,9 @@
   // faint second line. A failing read backs off rather than keeping the 5 s
   // cadence, so the card promises a retry, not its interval; a page that
   // stopped polling promises none.
-  function failedReadCard(failedText, rec, code) {
-    var lead = (failedText || FAILED_READ_TEXT) + (terminal ? '; polling has stopped' : '; retrying');
+  function failedReadCard(failedText, retryingText, rec, code) {
+    var failed = failedText || FAILED_READ_TEXT;
+    var lead = terminal ? failed + '; polling has stopped' : (retryingText || failed + '; retrying');
     if (rec.liveAt) { lead += ' - last good read ' + clockText(rec.liveAt.getTime(), Date.now()); }
     var codeLine = document.createElement('span');
     codeLine.className = 'unavailable-code';

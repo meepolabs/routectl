@@ -69,6 +69,7 @@ td.wrap {
   position: relative;
   font: inherit;
   color: inherit;
+  text-align: inherit;
   letter-spacing: inherit;
   text-transform: inherit;
   background: none;
@@ -124,6 +125,8 @@ th.num .sort-btn::after {
   background: var(--surface-2);
   color: var(--fg);
   font-size: var(--fs-small);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
   pointer-events: none;
 }
 
