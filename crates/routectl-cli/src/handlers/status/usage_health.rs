@@ -75,9 +75,10 @@ impl UsageHealthView {
 /// The live request-row loss counters, process-lifetime and monotonic (they
 /// reset only on restart). Reported apart because they reach the ledger
 /// differently: the writer records every full-queue drop as a `ledger_gaps` row,
-/// so `dropped_full` already marks the window it landed in; a closed-channel drop
-/// or a failed write leaves no row behind, so only these live counters say a
-/// window may be missing rows.
+/// so `dropped_full` already marks the window it landed in. A closed-channel drop
+/// leaves no row behind. A failed request insert gets a gap row only once writing
+/// works again, and `write_errors` counts other failed writes too, so it cannot
+/// say whether every lost request row has been recorded.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct LedgerHealth {
     /// Request rows the full writer channel refused.
@@ -89,8 +90,9 @@ pub(super) struct LedgerHealth {
 }
 
 impl LedgerHealth {
-    /// Whether this process lost request rows that no `ledger_gaps` row records.
-    /// Such a loss is not tied to a time, so it marks every window incomplete.
+    /// Whether this process may have lost request rows that no `ledger_gaps` row
+    /// records. These counters carry no time, so they mark every window
+    /// incomplete.
     const fn has_unrecorded_loss(&self) -> bool {
         self.dropped_closed > 0 || self.write_errors > 0
     }
@@ -116,9 +118,10 @@ pub(super) struct AccountReadingHistory {
 /// One window's ledger observation totals and whether its rows are complete.
 ///
 /// `complete` is false when a `ledger_gaps` row falls inside the window or when
-/// the live counters show a loss no gap row records. A closed-channel drop from
-/// an EARLIER process is not visible here at all: nothing was left to write it
-/// down, so such a window can read complete while missing rows.
+/// the live counters show a loss no gap row may record. A closed-channel drop
+/// from an EARLIER process, or a failed insert it stopped before recording, is
+/// not visible here at all, so such a window can read complete while missing
+/// rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub(super) struct WindowObservation {
     /// Inclusive lower bound of the window, epoch-ms.

@@ -1734,9 +1734,17 @@ recorded and appends one `ledger_gaps` row (`cause = queue_full`,
 rows to a full queue stays marked incomplete across a restart. Closed-channel
 drops are not written to `ledger_gaps`: there is no writer left to write
 them, so they are visible only on the live `dropped_closed` counter of the
-process that dropped them, and are lost if that process then exits. A gap
-insert that fails counts as a write error and is retried with the full
-difference on the next message.
+process that dropped them, and are lost if that process then exits.
+
+A request row whose insert fails (a lock held past the 5-second busy
+timeout, for example) is dropped and never retried. The writer counts such
+rows per UTC quarter of an hour and, once a write lands again or as it
+stops, appends one `ledger_gaps` row per quarter with `cause = write_error`,
+`dropped` = the rows lost in it and `ts_ms` = the first of those losses, so
+the window the rows were lost in stays marked. Failed capability, account
+reading and address writes add no gap row. A gap insert that fails counts as
+a write error and is retried later with the full count. A count still
+pending when the process exits is lost.
 
 `/status/usage` and `/status/doctor` read these together. Both carry an
 `observation` block for a window (the requested one on `/status/usage`,
@@ -1744,12 +1752,13 @@ today on `/status/doctor`) with the window's `ledger_gaps` rows and a
 `complete` flag, and the doctor panel carries the three live counters as
 `ledger_health {dropped_full, dropped_closed, write_errors}`. `complete` is
 false when a gap row falls inside the window, or when the live
-`dropped_closed` or `write_errors` counter is nonzero: neither loss is
-written down with a time, so either one marks every window incomplete until
-the process restarts. `dropped_full` alone does not, because its gap row
-already marks the window it landed in. The residual: closed-channel drops
-and failed writes of a process that has since exited are not recorded
-anywhere, so a window they touched can read `complete` while missing rows.
+`dropped_closed` or `write_errors` counter is nonzero: neither counter says
+when a row was lost or whether a gap row already covers it, so either one
+marks every window incomplete until the process restarts. `dropped_full`
+alone does not, because its gap row already marks the window it landed in.
+The residual: closed-channel drops, and failed inserts a process had not
+recorded before it exited, are not recorded anywhere, so a window they
+touched can read `complete` while missing rows.
 
 A request that ends without an answer the client received writes one of two
 non-upstream outcomes. `client_disconnect` means routectl saw the client
@@ -3539,7 +3548,7 @@ not ready to use.
 | WARN | `routectl_usage::writer` | `speculative measurement clear stopped -- continuing at the next start`; field `error` | The background clear of old `would_trim_*` values hit an error and stopped for this process; usage recording goes on. Fix the fault in `error` (disk, corruption) and restart. A locked database does not cause this line. |
 | ERROR | `routectl_usage::writer` | `usage writer insert affected unexpected row count` | Should never fire: file a bug with `rows`. |
 | ERROR | `routectl_usage::writer` | `capability boundary batch failed; no row committed` | A capability boundary was not persisted: inspect `error` (disk full, lock, corruption). |
-| ERROR | `routectl_usage::writer` | `usage writer degraded -- dropping rows it cannot persist` (on the healthy-to-degraded edge) | Usage rows are being dropped: fix the DB fault in `error`. |
+| ERROR | `routectl_usage::writer` | `usage writer degraded -- dropping rows it cannot persist` (on the healthy-to-degraded edge) | Usage rows are being dropped: fix the DB fault in `error`. Lost request rows are recorded as a `write_error` row in `ledger_gaps` once writing works again. |
 | ERROR | `routectl_usage::writer` | `usage writer still degraded` (every 1024 errors) | The same DB fault is still active: fix it. |
 | WARN | `routectl_usage::handle` | `usage channel full -- dropping record` (first, then every 1024) | The writer is behind capture: check disk latency. The lost rows are recorded as a `queue_full` row in `ledger_gaps`. |
 | WARN | `routectl_usage::handle` | `usage writer channel closed -- dropping record` (first, then every 1024) | The writer is gone and these rows are not recorded anywhere durable: outside shutdown, look for an earlier writer ERROR. |

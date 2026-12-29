@@ -18,6 +18,7 @@ fn state_over(conn: Connection) -> WriterState {
     WriterState {
         conn: Some(conn),
         degraded: false,
+        last_write_landed: false,
         boundary_generation: 0,
         purge_floors: fresh_purge_floors(),
         gaps: GapTracker::default(),

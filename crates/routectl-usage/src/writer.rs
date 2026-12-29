@@ -594,11 +594,11 @@ fn drain(
             }
             WriterCommand::AddressesChanged => {}
         }
-        state.persist_ledger_gaps(counters);
+        state.persist_ledger_gaps(state.last_write_landed, counters);
     }
-    // Drops counted after the last message (a burst right before shutdown)
-    // would otherwise never reach a gap row.
-    state.persist_ledger_gaps(counters);
+    // The last chance for losses still pending: a burst of drops right before
+    // shutdown, or failed inserts no later write followed.
+    state.persist_ledger_gaps(true, counters);
     state.store_addresses(counters);
 }
 
@@ -741,6 +741,9 @@ fn purge_floor_key(event: &CapabilityEvent) -> PurgeFloorKey {
 pub(crate) struct WriterState {
     conn: Option<Connection>,
     degraded: bool,
+    /// The last write tried landed. Unlike `degraded`, this turns on a row that
+    /// landed even while an address store keeps failing.
+    last_write_landed: bool,
     /// Per-key purge floors: the newest incarnation each key was cleared at.
     ///
     /// NEVER evicted (see `fresh_purge_floors`) and updated ONLY after a
@@ -755,7 +758,7 @@ pub(crate) struct WriterState {
     /// was still in flight when the boundary landed. Starts at zero: before any
     /// boundary commits, nothing is stale.
     boundary_generation: u64,
-    /// Queue-full drops already recorded as `ledger_gaps` rows.
+    /// Lost request rows not yet recorded as `ledger_gaps` rows.
     gaps: GapTracker,
     /// The last [`Self::store_addresses`] failed. No capability row may land
     /// then: the next start could not tell which address it was learned at.
@@ -848,6 +851,7 @@ impl WriterState {
                 Self {
                     conn: Some(conn),
                     degraded: false,
+                    last_write_landed: false,
                     boundary_generation: 0,
                     purge_floors: fresh_purge_floors(),
                     gaps: GapTracker::default(),
@@ -864,6 +868,7 @@ impl WriterState {
                 Self {
                     conn: None,
                     degraded: true,
+                    last_write_landed: false,
                     boundary_generation: 0,
                     purge_floors: fresh_purge_floors(),
                     gaps: GapTracker::default(),
@@ -961,7 +966,8 @@ impl WriterState {
     /// insert (1 row) bumps `persisted`; an `INSERT OR IGNORE` no-op (0
     /// rows -- duplicate request_id) is healthy but not counted. A write
     /// error (or a missing connection) drops the row, counts the error,
-    /// and -- on the healthy->degraded edge -- logs once at ERROR.
+    /// and -- on the healthy->degraded edge -- logs once at ERROR. The row is
+    /// never retried; one a write error lost is counted for `ledger_gaps`.
     fn persist(&mut self, record: &UsageRecord, counters: &Arc<UsageCounters>) {
         let Some(conn) = self.conn.as_ref() else {
             self.record_failure(None, counters);
@@ -993,7 +999,10 @@ impl WriterState {
                     "usage writer insert affected unexpected row count"
                 );
             }
-            Err(err) => self.record_failure(Some(err), counters),
+            Err(err) => {
+                self.gaps.record_lost_write(now_epoch_ms());
+                self.record_failure(Some(err), counters);
+            }
         }
     }
 
@@ -1215,18 +1224,20 @@ impl WriterState {
         *floor = (*floor).max(incarnation);
     }
 
-    /// Record queue-full request drops counted since the last gap row as one
-    /// new `ledger_gaps` row. Without a connection there is nowhere to write
-    /// it; the drops stay pending and `write_errors` already marks the
-    /// window incomplete. A failed insert is a write failure like any other
-    /// and leaves the drops pending for the next check.
-    fn persist_ledger_gaps(&mut self, counters: &Arc<UsageCounters>) {
+    /// Record the request rows lost since the last gap row, to a full queue or
+    /// to a failed insert, as new `ledger_gaps` rows; see
+    /// [`GapTracker::persist_new_losses`] for `can_write`. Without a
+    /// connection there is nowhere to write them; the losses stay pending and
+    /// `write_errors` already marks the window incomplete. A failed gap insert
+    /// is a write failure like any other and leaves the losses pending for a
+    /// later check.
+    fn persist_ledger_gaps(&mut self, can_write: bool, counters: &Arc<UsageCounters>) {
         let Some(conn) = self.conn.as_ref() else {
             return;
         };
         match self
             .gaps
-            .persist_new_drops(conn, counters.dropped_full(), now_epoch_ms())
+            .persist_new_losses(conn, counters.dropped_full(), now_epoch_ms(), can_write)
         {
             Ok(None) => {}
             Ok(Some(_)) => self.mark_healthy(),
@@ -1255,6 +1266,7 @@ impl WriterState {
     /// healthy->degraded transition exactly once on its leading edge.
     fn record_failure(&mut self, err: Option<rusqlite::Error>, counters: &Arc<UsageCounters>) {
         let prior = counters.incr_write_errors();
+        self.last_write_landed = false;
         if !self.degraded {
             self.degraded = true;
             tracing::error!(
@@ -1271,9 +1283,11 @@ impl WriterState {
         }
     }
 
-    /// Log the degraded->healthy recovery edge exactly once. A row that landed
-    /// is no recovery while an address change still cannot be stored.
+    /// Note a write that landed and log the degraded->healthy recovery edge
+    /// exactly once. A row that landed is no recovery while an address change
+    /// still cannot be stored.
     fn mark_healthy(&mut self) {
+        self.last_write_landed = true;
         if self.degraded && !self.is_address_store_failing {
             self.degraded = false;
             tracing::info!(
@@ -1458,6 +1472,10 @@ INSERT OR IGNORE INTO requests (
 #[cfg(test)]
 #[path = "writer_address_tests.rs"]
 mod address_tests;
+
+#[cfg(test)]
+#[path = "writer_gap_tests.rs"]
+mod gap_tests;
 
 #[cfg(test)]
 #[path = "writer_history_tests.rs"]

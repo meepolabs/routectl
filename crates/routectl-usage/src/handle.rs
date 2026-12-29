@@ -31,9 +31,9 @@ pub struct UsageCounters {
     dropped_full: AtomicU64,
     /// Records the channel refused because it was CLOSED: the writer is gone
     /// (shutting down, or never started). Kept apart from `dropped_full`
-    /// because full is load and closed is teardown, and only full drops are
-    /// later persisted as gap rows: a closed channel has no writer left to
-    /// persist anything.
+    /// because full is load and closed is teardown, and a closed drop is never
+    /// persisted as a gap row: a closed channel has no writer left to persist
+    /// anything.
     dropped_closed: AtomicU64,
     persisted: AtomicU64,
     write_errors: AtomicU64,

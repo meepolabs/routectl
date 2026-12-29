@@ -535,13 +535,17 @@ pub const CREATE_CAPABILITY_EVENTS_TS_INDEX: &str =
 
 /// DDL for the `ledger_gaps` table (v18).
 ///
-/// One row per writer check that found new request rows lost to a full
-/// queue: `ts_ms` is when the writer recorded the gap (epoch-millis), `cause`
-/// names why the rows were dropped, and `dropped` is how many were lost since
-/// the previous gap row. The writer checks after every message, so sustained
-/// saturation writes close to one row per processed message. A time window
-/// containing a gap row is incomplete. Carries counts only, never request
-/// content.
+/// Request rows the ledger lost: `cause` names why and `dropped` is how many.
+/// Carries counts only, never request content. A time window containing a gap
+/// row is incomplete.
+///
+/// - `queue_full`: the writer's queue was full. One row per writer check that
+///   found new drops, `ts_ms` (epoch-millis) being when the writer recorded
+///   them. The writer checks after every message, so sustained saturation
+///   writes close to one row per processed message.
+/// - `write_error`: the insert failed. One row per UTC quarter of an hour that
+///   lost rows, written once writing works again, `ts_ms` being the first loss
+///   it counts.
 pub const CREATE_LEDGER_GAPS_TABLE: &str = "\
 CREATE TABLE IF NOT EXISTS ledger_gaps (
     ts_ms   INTEGER NOT NULL,

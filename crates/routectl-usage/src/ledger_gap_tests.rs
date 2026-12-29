@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
 
-use super::{GapTracker, QUEUE_FULL_CAUSE};
+use super::{GapTracker, QUEUE_FULL_CAUSE, WRITE_ERROR_CAUSE};
 use crate::handle::{UsageCounters, UsageHandle};
 use crate::record::UsageRecord;
 use crate::schema::CREATE_LEDGER_GAPS_TABLE;
@@ -204,24 +204,135 @@ fn gap_row_survives_a_writer_restart_on_the_same_file() {
     assert_eq!(gap_rows(&path), expected);
 }
 
-#[test]
-fn failed_gap_insert_keeps_the_drops_pending_for_the_next_check() {
-    // Arrange: no ledger_gaps table yet, so the first insert fails.
+type GapRow = (i64, String, i64);
+
+fn conn_with_table() -> Connection {
     let conn = Connection::open_in_memory().expect("in-memory db");
-    let mut tracker = GapTracker::default();
-    assert!(tracker.persist_new_drops(&conn, 4, 1).is_err());
     conn.execute_batch(CREATE_LEDGER_GAPS_TABLE)
         .expect("create table");
+    conn
+}
+
+fn stamped_rows(conn: &Connection) -> Vec<GapRow> {
+    conn.prepare("SELECT ts_ms, cause, dropped FROM ledger_gaps ORDER BY rowid")
+        .expect("prepare")
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows")
+}
+
+fn lost(ts_ms: i64, dropped: i64) -> GapRow {
+    (ts_ms, WRITE_ERROR_CAUSE.to_string(), dropped)
+}
+
+fn full(ts_ms: i64, dropped: i64) -> GapRow {
+    (ts_ms, QUEUE_FULL_CAUSE.to_string(), dropped)
+}
+
+/// 2026-01-02T00:00:00Z.
+const MIDNIGHT_MS: i64 = 1_767_312_000_000;
+const QUARTER_MS: i64 = 900_000;
+
+#[test]
+fn failed_inserts_are_stamped_with_the_first_loss_of_their_quarter_hour() {
+    let cases: [(&str, Vec<i64>, Vec<GapRow>); 3] = [
+        (
+            "one quarter",
+            vec![MIDNIGHT_MS + 7, MIDNIGHT_MS + QUARTER_MS - 1],
+            vec![lost(MIDNIGHT_MS + 7, 2)],
+        ),
+        (
+            "either side of midnight",
+            vec![MIDNIGHT_MS - 5, MIDNIGHT_MS - 1, MIDNIGHT_MS],
+            vec![lost(MIDNIGHT_MS - 5, 2), lost(MIDNIGHT_MS, 1)],
+        ),
+        (
+            "either side of a midnight at a three-quarter-hour offset",
+            vec![
+                MIDNIGHT_MS + QUARTER_MS - 1,
+                MIDNIGHT_MS + QUARTER_MS,
+                MIDNIGHT_MS + QUARTER_MS + 1,
+            ],
+            vec![
+                lost(MIDNIGHT_MS + QUARTER_MS - 1, 1),
+                lost(MIDNIGHT_MS + QUARTER_MS, 2),
+            ],
+        ),
+    ];
+    for (name, losses, want) in cases {
+        // Arrange
+        let conn = conn_with_table();
+        let mut tracker = GapTracker::default();
+        for at in &losses {
+            tracker.record_lost_write(*at);
+        }
+
+        // Act: recorded a day later.
+        let recorded = tracker
+            .persist_new_losses(&conn, 0, MIDNIGHT_MS + 86_400_000, true)
+            .expect("insert");
+
+        // Assert
+        assert_eq!(recorded, Some(losses.len() as u64), "{name}");
+        assert_eq!(stamped_rows(&conn), want, "{name}");
+    }
+}
+
+#[test]
+fn a_failed_gap_write_keeps_every_loss_pending_and_counts_none_twice() {
+    // Arrange: the table refuses the last of the three rows, so the two
+    // before it are inserted and have to be rolled back.
+    let conn = conn_with_table();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON ledger_gaps WHEN NEW.dropped = 1
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .expect("trigger");
+    let mut tracker = GapTracker::default();
+    tracker.record_lost_write(10);
+    tracker.record_lost_write(11);
+    tracker.record_lost_write(QUARTER_MS);
 
     // Act
-    let recorded = tracker.persist_new_drops(&conn, 6, 2).expect("insert");
-    let repeat = tracker.persist_new_drops(&conn, 6, 3).expect("no-op");
+    let refused = tracker.persist_new_losses(&conn, 4, 1, true);
+    let after_refusal = stamped_rows(&conn);
+    conn.execute_batch("DROP TRIGGER refuse").expect("drop");
+    let recorded = tracker
+        .persist_new_losses(&conn, 6, 2, true)
+        .expect("insert");
+    let repeat = tracker
+        .persist_new_losses(&conn, 6, 3, true)
+        .expect("no-op");
 
-    // Assert: the retry carries every drop, the failed attempt included.
-    assert_eq!(recorded, Some(6));
+    // Assert: the retry carries every loss, the refused attempt included.
+    assert!(refused.is_err());
+    assert_eq!(after_refusal, []);
+    assert_eq!(recorded, Some(9));
     assert_eq!(repeat, None);
-    let dropped: i64 = conn
-        .query_row("SELECT SUM(dropped) FROM ledger_gaps", [], |r| r.get(0))
-        .expect("sum");
-    assert_eq!(dropped, 6);
+    assert_eq!(
+        stamped_rows(&conn),
+        [full(2, 6), lost(10, 2), lost(QUARTER_MS, 1)]
+    );
+}
+
+#[test]
+fn failed_inserts_alone_wait_until_writing_works() {
+    // Arrange
+    let conn = conn_with_table();
+    let mut tracker = GapTracker::default();
+    tracker.record_lost_write(10);
+
+    // Act
+    let waiting = tracker
+        .persist_new_losses(&conn, 0, 20, false)
+        .expect("no-op");
+    let with_new_drops = tracker
+        .persist_new_losses(&conn, 3, 30, false)
+        .expect("insert");
+
+    // Assert: new queue-full drops are attempted anyway, and carry them along.
+    assert_eq!(waiting, None);
+    assert_eq!(with_new_drops, Some(4));
+    assert_eq!(stamped_rows(&conn), [full(30, 3), lost(10, 1)]);
 }

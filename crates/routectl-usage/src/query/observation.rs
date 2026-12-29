@@ -14,7 +14,8 @@ use super::QueryError;
 /// column existed (NULL) contributes 0 to it.
 ///
 /// The gap fields come from `ledger_gaps`. A nonzero `gap_rows` means request
-/// rows were lost to a full queue, so every count here is a lower bound.
+/// rows were lost to a full queue or a failed insert, so every count here is a
+/// lower bound.
 /// Plain data; the caller decides how to display it and which live counters
 /// to combine with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -44,8 +45,9 @@ pub struct ObservationTotals {
     /// Summed `excluded_probe_run`: targets passed over because a probe-run
     /// exclusion covered them.
     pub excluded_probe_run: i64,
-    /// `ledger_gaps` rows recorded inside the window: one per writer check
-    /// that found new drops, not one per drop episode.
+    /// `ledger_gaps` rows whose `ts_ms` is inside the window. They do not
+    /// count loss episodes: a full queue adds one per writer check that found
+    /// new drops, failed inserts one per quarter of an hour that lost rows.
     pub gap_rows: i64,
     /// Summed `ledger_gaps.dropped` over those rows: request rows lost.
     pub gap_dropped: i64,
@@ -102,10 +104,12 @@ FROM
 /// Observation totals for requests whose `ts_start` is in `[from_ms, to_ms)`,
 /// and gap rows whose `ts_ms` is in the same half-open window.
 ///
-/// A gap row's `ts_ms` is when the writer RECORDED the drops, not when the
-/// lost requests started, so a drop just before `from_ms` that the writer
-/// recorded inside the window marks this window incomplete rather than the
-/// earlier one.
+/// A gap row's `ts_ms` is never when the lost requests started. For a full
+/// queue it is when the writer RECORDED the drops, so a drop just before
+/// `from_ms` that the writer recorded inside the window marks this window
+/// incomplete rather than the earlier one. For failed inserts it is when the
+/// first of the counted rows was lost, however much later the gap row was
+/// written.
 pub fn observation_totals(
     db: &UsageDb,
     from_ms: i64,
