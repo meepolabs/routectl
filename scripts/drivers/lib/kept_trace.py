@@ -13,11 +13,15 @@ stays in the run's landing root and nothing publishes it.
 
 The daemon redacts credentials in its trace. This checks that: when the kept
 text holds a credential the run holds (its ROUTECTL_DRIVER_* keys and tokens,
-and what the credential file behind --aws-config holds), as is or JSON- or
-percent-escaped, or the AWS credential cannot be read to look for it, the
+and what the credential file behind --aws-config holds) in one of the
+spellings() below, or the AWS credential cannot be read to look for it, the
 file holds one line saying the trace was dropped, and why. An account id is
 no credential and the daemon's header trace shows it, so it is masked and the
 trace stays.
+
+Not searched: a value in base64, one that a log line cut short, and any other
+escaped form than those of spellings(). For these the daemon's own redaction
+and the file's mode are what there is.
 
 Exit: 0 written (a dropped trace included), 1 it could not be written, 2 usage.
 """
@@ -60,13 +64,17 @@ def aws_secrets(config: str) -> list[str]:
 
 
 def spellings(value: str) -> list[bytes]:
-    """`value` as is, JSON-escaped and percent-escaped."""
+    """`value` as is, JSON-escaped (`/` plain or as `\\/`) and percent-escaped
+    (hex digits in either case)."""
     # Not at module level: the wire-watch runner imports this module and must
     # load no network module, and urllib counts as one there.
     import urllib.parse
 
     raw = os.fsencode(value)
-    return [raw, json.dumps(value)[1:-1].encode("ascii"), urllib.parse.quote(raw, safe="").encode("ascii")]
+    in_json = json.dumps(value)[1:-1]
+    percent = urllib.parse.quote(raw, safe="")
+    lower = re.sub("%..", lambda escape: escape[0].lower(), percent)
+    return [raw, *(form.encode("ascii") for form in (in_json, in_json.replace("/", "\\/"), percent, lower))]
 
 
 def held_values() -> tuple[list[str], list[str]]:

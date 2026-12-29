@@ -13,6 +13,12 @@ router never logged (a stream refused after its head was sent). So a handler
 line counts only when an attempt was sent (`outgoing request body`) since
 the request's last router line.
 
+One router line is no report of the attempt sent before it. A 429 is held
+back, and when a later target serves the request it is logged then, as a
+`fallback to next` without `error=`. The later target's attempt was already
+sent and can still be refused in its stream, so a router line without `error=`
+is passed over.
+
 An error of the same type can also be a reply that was cut off, which is no
 refusal and carries free text. Only text in the closed wording of a
 `ReplyDefect` is taken; test_refused_replies.py checks that wording against
@@ -62,47 +68,40 @@ FAULT = re.compile(
     + r"|(?:incomplete|invalid) JSON at line \d+ column \d+"
 )
 
-_QUOTED = r'"((?:[^"\\]|\\.)*)"'
-_WHOLE_ERROR = re.compile(r"(?:NormalizeResponse\(" + _QUOTED + r", |Streaming\()" + _QUOTED + r"\)")
-_UPSTREAM_DEFECT = re.compile(r"Upstream \{ .*, reply_defect: (.*) \}")
-_ROUTER_ERROR = re.compile(r"provider=.*? error=(.*)")
-_STREAM_REASON = re.compile(r'kind="rejected_chunk" reason=(.*?) detail=')
-_DETAIL = re.compile(r"provider=.*? detail=(.*)")
+# Every line is matched whole, field by field, in the order it is logged. Text
+# a provider chose is only ever in a quoted value, passed over as one unit, or
+# in a defect's path, which reaches to the fields the daemon writes after it.
+_QUOTED = r'"(?:[^"\\]|\\.)*"'
+_UNQUOTED = r'[^"]*?'
+_ERROR = (
+    rf"(?:(?:NormalizeResponse\({_QUOTED}, |Streaming\()(?P<quoted>{_QUOTED})\)"
+    rf'|Upstream \{{ (?:[^"]|{_QUOTED})*?, reply_defect: (?P<bare>.*) \}})'
+)
+_WALKED_ON = rf"provider={_QUOTED} model={_UNQUOTED} state_key={_UNQUOTED} error={_ERROR}"
+_FIELDS = {
+    WALKED_ON_MESSAGE: _WALKED_ON,
+    EXHAUSTED_MESSAGE: _WALKED_ON
+    + rf" returned_class={_QUOTED} returned_status=\S+ returned_from={_QUOTED}(?: refusal={_QUOTED})?",
+    STREAM_FAILED_MESSAGE: r'kind="rejected_chunk" reason=(?P<bare>.*) detail=upstream stream error(?: \(HTTP 0\))?'
+    + rf" class=StreamErrorClass \{{ anthropic_type: {_QUOTED}, openai_type: {_QUOTED}, openai_code: {_QUOTED} \}}",
+    NOT_NORMALIZED_MESSAGE: rf"provider={_UNQUOTED} detail=(?P<bare>.*)",
+    SANITIZED_MESSAGE: r'(?:kind="rejected_chunk"'
+    + rf"|provider={_UNQUOTED} status=\d+ upstream_type=(?:None|Some\({_QUOTED}\))) reason=(?P<bare>.*)",
+}
 # The request span is the outermost, so the first id on the line is its own.
 _REQUEST_ID = re.compile(r"request_id=([A-Za-z0-9._:-]+)")
 
 
-def _reason(text: str) -> str | None:
-    """`text` when it reads as a ReplyDefect: its last `: ` ends the path."""
-    return text if FAULT.fullmatch(text.rsplit(": ", 1)[-1]) else None
-
-
-def _error_reason(error: str) -> str | None:
-    whole = _WHOLE_ERROR.fullmatch(error)
-    if whole is not None:
-        return _reason(re.sub(r'\\(["\\])', r"\1", whole.group(2)))
-    upstream = _UPSTREAM_DEFECT.fullmatch(error)
-    return None if upstream is None else _reason(upstream.group(1))
-
-
-def router_reason(rest: str) -> str | None:
-    fields = _ROUTER_ERROR.match(rest)
-    if fields is None:
+def refusal_reason(message: str, fields: str) -> str | None:
+    """The ReplyDefect in the fields logged after `message`, if they hold one.
+    Its last `: ` ends the path."""
+    found = re.fullmatch(_FIELDS[message], fields)
+    if found is None:
         return None
-    return _error_reason(fields.group(1).rsplit(" returned_class=", 1)[0])
-
-
-def handler_reason(message: str, fields: str) -> str | None:
-    if message == STREAM_FAILED_MESSAGE:
-        found = _STREAM_REASON.match(fields)
-        return None if found is None else _reason(found.group(1))
-    if message == NOT_NORMALIZED_MESSAGE:
-        found = _DETAIL.match(fields)
-        return None if found is None else _reason(found.group(1))
-    # The upstream's own type comes before the reason and can spell one; its
-    # closing quote then keeps the text from reading as a fault.
-    _, found_reason, text = (" " + fields).rpartition(" reason=")
-    return _reason(text) if found_reason else None
+    text = found["bare"]
+    if text is None:
+        text = re.sub(r'\\(["\\])', r"\1", found["quoted"][1:-1])
+    return text if FAULT.fullmatch(text.rsplit(": ", 1)[-1]) else None
 
 
 def bounded(reason: str) -> str:
@@ -130,14 +129,14 @@ class RefusedReplies:
             self._unreported.add(request)
         elif target == ROUTER_TARGET:
             for message in (WALKED_ON_MESSAGE, EXHAUSTED_MESSAGE):
-                if rest.startswith(message):
+                if rest.startswith(message) and " error=" in rest:
                     self._unreported.discard(request)
-                    self._count(router_reason(rest[len(message):]))
+                    self._count(refusal_reason(message, rest[len(message):]))
         else:
             for message in (STREAM_FAILED_MESSAGE, NOT_NORMALIZED_MESSAGE, SANITIZED_MESSAGE):
                 if rest.startswith(message) and request in self._unreported:
                     self._unreported.discard(request)
-                    self._count(handler_reason(message, rest[len(message):]))
+                    self._count(refusal_reason(message, rest[len(message):]))
 
     def _count(self, reason: str | None) -> None:
         if reason is not None:

@@ -77,6 +77,7 @@ from test_evidence import _rust_struct_fields  # noqa: E402
 from report_cells import CellPlan, plant  # noqa: E402
 
 import cells_record  # noqa: E402
+import kept_trace  # noqa: E402  (drivers/lib is on the path through evidence)
 import classify  # noqa: E402
 import evidence  # noqa: E402
 import matrix  # noqa: E402
@@ -1333,6 +1334,10 @@ class PublishTests(RunCase):
 
     def test_publishes_three_files(self) -> None:
         led = rc.build_run(self.run_dir, [plant("clean-control"), plant("request-leg-plant")])
+        kept = b"a kept trace line\n"
+        for entry in led.entries:
+            kept_trace.write_private(os.path.join(self.run_dir, "cells", entry.spec.id, evidence.EVIDENCE_DIRNAME,
+                                                  kept_trace.KEPT_NAME), kept)
 
         done = subprocess.run([sys.executable, "-I", os.path.join(rc.WIRE_WATCH, "report.py"),
                                "--report-dir", self.run_dir], capture_output=True, text=True, check=False)
@@ -1341,6 +1346,8 @@ class PublishTests(RunCase):
         published = done.stdout.strip()
         self.assertRegex(os.path.basename(published), r"^report-\d{8}T\d{6}Z$")
         self.assertEqual(sorted(os.listdir(published)), ["cells.jsonl", "report.md", "run.json"])
+        for name in os.listdir(published):
+            self.assertNotIn(kept.strip(), self.read(os.path.join(published, name)), name)
         cells = cells_record.load(self.read(os.path.join(published, "cells.jsonl")).decode("ascii"))
         self.assertEqual([r.id for r in cells.records], [e.spec.id for e in led.entries])
 

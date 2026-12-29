@@ -3841,6 +3841,8 @@ for lane_mode in "anthropic-api base-url" "anthropic-api.front-proxy front-proxy
         "$([ -n "$kept" ] && [ -e "$kept/daemon-xdg/routectl/credentials.json" ] && echo yes || echo no)"
     check "$lane: the kept workspace still holds the copied config (control)" "yes" \
         "$([ -n "$kept" ] && [ -f "$kept/daemon-xdg/routectl/config.toml" ] && echo yes || echo no)"
+    check "$lane: no file of the kept workspace holds the token" "" \
+        "$([ -n "$kept" ] && grep -rlF -- "$SELFTEST_CELL_TOKEN" "$kept")"
     check "$lane: the token value appears nowhere in the runner's output" "0" \
         "$(grep -cF -- "$SELFTEST_CELL_TOKEN" "$work/runner.log" || true)"
     # The login file lives in the daemon's config root only: the driven
@@ -3913,6 +3915,119 @@ env -u ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT STUB_LOGIN_REPORT="$work/login.txt" 
 check "a static-credential lane runs without an expiry" "0" "$rc"
 check "a static-credential lane boots with no login file" "no" "$(login_get "$work" present)"
 rm -rf "$work"
+
+# --- Case 22: cleanup finishes whatever fails in it ----------------------
+# The usage wait and both evidence writers fail, so cleanup has messages to
+# write before and after it stops the daemon, and its stderr takes none of
+# them: a full device, a closed descriptor, a pipe nobody reads.
+# The daemon is still stopped, the login file still goes and the exit code is
+# still the run's, after a signal, a clean run and a failed driver. stderr is
+# replaced at the start of cleanup in this case's own copy of the runner,
+# located by content, so that nothing before cleanup is changed by it.
+break_cleanup_stderr() {
+    python3 -I - "$1" "$2" <<'BREAK'
+import sys
+path, redirect = sys.argv[1:]
+text = open(path).read()
+anchor = "cleanup() {\n  local rc=$?\n"
+if text.count(anchor) != 1:
+    sys.exit("cleanup anchor not found exactly once")
+open(path, "w").write(text.replace(anchor, anchor + "  exec " + redirect + "\n  sleep 0.2\n"))
+BREAK
+}
+for stderr_case in "full:2>/dev/full" "closed:2>&-" "broken pipe:2> >(exit 0)"; do
+    for end in signal:143 clean:0 failed-driver:4; do
+        label="cleanup with stderr ${stderr_case%%:*}, ${end%%:*}"
+        work="$(make_work)"
+        rc=0
+        break_cleanup_stderr "$work/repo/scripts/capture_driver.sh" "${stderr_case#*:}" || rc=$?
+        check "$label: the anchor was found" "0" "$rc"
+        printf 'import sys\nsys.exit(sys.argv[1] in ("settle", "finalize"))\n' >"$work/repo/scripts/drivers/lib/cell_evidence.py"
+        printf 'import sys\nsys.exit(1)\n' >"$work/repo/scripts/drivers/lib/kept_trace.py"
+        case "$end" in
+            signal:*) stop_with=TERM probe_exit="" ;;
+            clean:*) stop_with="" probe_exit="" ;;
+            *) stop_with="" probe_exit=3 ;;
+        esac
+        port_c="$(free_port)"
+        rc=0
+        PROBE_SIGNAL_RUNNER="$stop_with" PROBE_EXIT="$probe_exit" STUB_LOGIN_REPORT="$work/login.txt" RUNNER_BOUND=60 \
+        ROUTECTL_DRIVER_PORT_MIN="$port_c" ROUTECTL_DRIVER_PORT_MAX="$port_c" \
+            runner_run "$work" --lane anthropic-api --case driver-selftest-18 || rc=$?
+        check "$label: the exit code is the run's" "${end#*:}" "$rc"
+        check "$label: the login file existed (control)" "yes" "$(login_get "$work" present)"
+        check "$label: the workspace and its login file are gone" "" "$(ls -A "$work/runs")"
+        check "$label: no daemon is left" "no" "$(alive_pid "$work/stub.pid")"
+        [ "$(alive_pid "$work/stub.pid")" = no ] || kill -9 "$(cat "$work/stub.pid")" 2>/dev/null
+        rm -rf "$work"
+    done
+done
+
+# --- Case 23: a run stopped while it lists its environment leaves no copy -
+# The listing holds the provider credentials. The `env` first on PATH writes
+# it, stops the runner and stays, so the runner ends with the listing on disk;
+# the workspace it is in goes with the run, and the temp dir holds nothing. A
+# workspace kept by --keep holds neither the listing nor the names read from it.
+for keep in "" --keep; do
+label="a run stopped while it lists its environment${keep:+, $keep}"
+work="$(make_work)"
+mkdir "$work/tmp" "$work/shim"
+cat >"$work/shim/env" <<'SHIM'
+#!/usr/bin/env bash
+[ "$1" = -0 ] || exec /usr/bin/env "$@"
+/usr/bin/env -0
+readlink /proc/self/fd/1 >"$LISTING_PATH_FILE"
+grep -czF "$ROUTECTL_DRIVER_ANTHROPIC_API_KEY" "$(readlink /proc/$$/fd/1)" >"$LISTING_PATH_FILE.held"
+kill -s TERM "$(ps -o ppid= -p "$PPID" | tr -d ' ')"
+sleep 2
+SHIM
+chmod +x "$work/shim/env"
+port_c="$(free_port)"
+rc=0
+PATH="$work/shim:$PATH" TMPDIR="$work/tmp" LISTING_PATH_FILE="$work/listing" RUNNER_BOUND=60 \
+ROUTECTL_DRIVER_PORT_MIN="$port_c" ROUTECTL_DRIVER_PORT_MAX="$port_c" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-18 $keep || rc=$?
+check "$label: exits 143" "143" "$rc"
+check "$label: the listing was on disk and held the token (control)" "1" "$(cat "$work/listing.held" 2>/dev/null)"
+check "$label: the temp dir holds nothing afterwards" "" "$(ls -A "$work/tmp")"
+if [ -z "$keep" ]; then
+    check "$label: the workspace is gone, the listing with it" "" "$(ls -A "$work/runs")"
+else
+    check "$label: the workspace is kept (control)" "1" "$(find "$work/runs" -name client-home | wc -l)"
+    check "$label: the listing and the names file are gone" "" "$(find "$work/runs" -name 'env-*')"
+    check "$label: no kept file holds the token" "" "$(grep -rlF -- "$SELFTEST_CELL_TOKEN" "$work/runs")"
+fi
+rm -rf "$work"
+done
+
+# --- Case 24: a login file that cannot be removed fails a clean run -------
+# The driver takes the write permission off the login file's directory. A run
+# that would exit 0 exits 1; a failed or stopped run keeps its own code.
+for end in clean:1 failed-driver:4 signal:143; do
+    label="a login file that stays, ${end%%:*}"
+    work="$(make_work)"
+    cat >"$work/bin/locking-driver" <<'LOCK'
+#!/usr/bin/env bash
+chmod 500 "$ROUTECTL_DRIVER_RUN/daemon-xdg/routectl"
+exec "$(dirname "$0")/probe-driver"
+LOCK
+    chmod +x "$work/bin/locking-driver"
+    case "$end" in
+        signal:*) stop_with=TERM probe_exit="" ;;
+        clean:*) stop_with="" probe_exit="" ;;
+        *) stop_with="" probe_exit=3 ;;
+    esac
+    port_c="$(free_port)"
+    rc=0
+    PROBE_SIGNAL_RUNNER="$stop_with" PROBE_EXIT="$probe_exit" RUNNER_DRIVER="$work/bin/locking-driver" RUNNER_BOUND=60 \
+    ROUTECTL_DRIVER_PORT_MIN="$port_c" ROUTECTL_DRIVER_PORT_MAX="$port_c" \
+        runner_run "$work" --lane anthropic-api --case driver-selftest-18 || rc=$?
+    check "$label: the file could not be removed (control)" "1" \
+        "$(find "$work/runs" -name credentials.json | wc -l)"
+    check "$label: exits ${end#*:}" "${end#*:}" "$rc"
+    chmod -R u+w "$work/runs"
+    rm -rf "$work"
+done
 
 if [ "$fails" -gt 0 ]; then
     echo "capture_driver self-test: $fails failure(s)"

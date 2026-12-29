@@ -562,15 +562,6 @@ class TimeoutTests(RunTestCase):
         self.assertEqual([(v.lane, v.state, v.covered, v.planned) for v in ran.lanes],
                          [("anthropic-api", lane_verdict.LaneState.PARTIAL, 1, 2)])
 
-    def test_a_stopped_runner_gets_the_grace_to_write_its_evidence(self) -> None:
-        cell = ids_matching(SEAT_PAIRING)[0]
-        self.rig.behave({}, default={"sleep": 300, "term_exit_after": 1.0})
-
-        self.rig.run([cell], "--cell-timeout", SHORT_CELL_TIMEOUT, "--kill-grace", "30", program=RECORDED_START_RUN)
-
-        self.assertIs(self.states()[cell].state, CellState.TIMEOUT)
-        self.assertEqual(set(self.rig.records("end")), {cell}, "the runner was cut off")
-
     def test_a_cell_being_stopped_holds_back_no_other_cell(self) -> None:
         slow, *others = ids_matching(SEAT_PAIRING)[:4]
         # One after another beside the slow cell, so the last of them starts

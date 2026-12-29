@@ -1970,7 +1970,7 @@ run_container_legs() {
     docker rm -f "$stop_name" >/dev/null 2>&1 || true
 
     # --- exit codes propagate VERBATIM -------------------------------
-    # The runner distinguishes nine outcomes (0 and 2-9) and callers act on
+    # The runner distinguishes ten outcomes (0-9) and callers act on
     # the number. A wrapper that collapsed them to 1 would make the whole
     # contract unobservable through the container.
     root="$(new_scratch nolanding)"

@@ -840,7 +840,8 @@ class WriterBoundTests(EvidenceTestCase):
                 handle.write(
                     "2026-08-25T10:00:00.000000Z  WARN request{request_id=r}: "
                     + styled(self.writer.refused_replies.ROUTER_TARGET)
-                    + f' fallback to next provider="p" error=Streaming("{"m" * 400}{n:02d}: missing")\n'
+                    + ' fallback to next provider="p" model=m state_key=s '
+                    + f'error=Streaming("{"m" * 400}{n:02d}: missing")\n'
                 )
         argv = finalize_argv(
             cell.dir, trace,

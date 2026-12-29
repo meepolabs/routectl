@@ -712,8 +712,8 @@ it, and how many replies. A refusal is there whether or not another target then
 answered the request, and changes no result: such a cell is `PASS` when all else
 is clean, and a refusal that reached the client still shows as the request error
 it was. Reasons past the writer's 16 rows are one row, `further reasons, not
-listed`. The section counts the cells that ran and whose evidence does not say,
-such as a run made before the writer recorded refusals.
+listed`. A cell whose evidence does not say, such as one of a run made before
+the writer recorded refusals, is not listed.
 
 `## Counts shown only` has one row per count of `usage.json` `totals` and
 `observation` that decides nothing and is not a token column, always all of

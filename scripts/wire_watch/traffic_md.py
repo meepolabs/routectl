@@ -68,6 +68,7 @@ REFUSED_INTRO = (
     "Provider replies routectl could not accept, per cell and reason: the member at fault and what is wrong with it, "
     "never a value of the reply. Shown only: no outcome or coverage changes with them",
     "A refusal is listed whether or not another target then answered the request",
+    "A cell whose evidence does not say is not listed",
 )
 # Past every escaped form of a reason the evidence writer lets through, so the
 # end of the text, which says what is wrong, is never cut.
@@ -185,9 +186,7 @@ def _refused_row(result: CellResult, refused: RefusedReply) -> Md:
 
 def refused_replies_section(results: Sequence[CellResult]) -> List[Md]:
     rows = [_refused_row(r, refused) for r in results for refused in r.refused_replies or ()]
-    silent = sum(1 for r in results if ledger.ran(r.entry) and r.refused_replies is None)
     lines = _intro(REFUSED_HEADING, REFUSED_INTRO)
-    lines += [cat(lit("Cells that ran and whose evidence does not say: "), num(silent)), lit("")]
     return lines + (_table(REFUSED_HEADINGS, rows) if rows else [lit("- none"), lit("")])
 
 

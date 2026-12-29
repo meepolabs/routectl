@@ -10,9 +10,8 @@ fetched by the runner itself while the daemon is still up.
 Modes:
   extract-lines <kind> <trace>   print what one extractor reads out of a
                                  trace, one record per line (self-test seam;
-                                 kind is fidelity, ingress, errors or
-                                 refused), or with kind requests the
-                                 request-row count
+                                 kind is fidelity, ingress or errors), or
+                                 with kind requests the request-row count
   settle --trace T --url BASE --cap-seconds N
                                  poll BASE/status/usage?window=all until its
                                  request total equals the trace's count of
@@ -830,8 +829,6 @@ def extract_lines(kind: str, trace: str) -> None:
         out = read.tokens
     elif kind == "errors":
         out = [json.dumps(row, sort_keys=True) for row in scrub_excerpts(read.rows, _trace_dir(trace))]
-    elif kind == "refused":
-        out = [json.dumps(row, sort_keys=True) for row in scrub_upstream_text(read, _trace_dir(trace))[1]]
     else:
         raise ValueError("unknown extractor " + kind)
     sys.stdout.write(_lines(out))

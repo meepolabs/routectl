@@ -203,6 +203,9 @@
 #      "This driver" is the scripts/drivers/<name>.sh the command after
 #      `--` runs (directly or behind `env NAME=VALUE ...`), and the run
 #      record must name the same driver; anything else is checked
+#   1  the run would have exited 0, but a file that holds a credential could
+#      not be removed from the run workspace; also a step of this script that
+#      failed and has no code of its own. stderr says which
 #   2  usage error (unknown flag, missing lane config, no driver command,
 #      a mode/config mismatch, an expected-ingress dialect outside the
 #      vocabulary, or a `--out` this script refuses to write to)
@@ -785,10 +788,11 @@ take_snapshots() {
 }
 
 # A run stopped by a signal. The driven client can ignore SIGTERM, so every
-# process group it started gets SIGTERM, a short grace, then SIGKILL (a
-# driver can put its client in a session of its own); only then are the
-# snapshots taken, because the daemon finishes the client's open requests
-# once their connections close. The caps are shorter than on the normal
+# process group still descended from it gets SIGTERM, a short grace, then
+# SIGKILL (a driver can put its client in a session of its own). A process
+# that detached itself is not found; in a cell it ends with the cell. Only
+# then are the snapshots taken, because the daemon finishes the client's open
+# requests once their connections close. The caps are shorter than on the normal
 # path: with the daemon stop, the evidence write and the kept trace they
 # must all fit the grace the caller allows before SIGKILL
 # (test_run.py in scripts/wire_watch/tests adds them up).
@@ -946,10 +950,16 @@ stop_daemon() {
 # same as its first trap change on the EXIT path, and a re-entry that still
 # got through returns at once. Every step it runs is time-bounded, so ignoring
 # signals cannot wedge the runner.
+#
+# No failed step ends it early, a message that cannot be written to stderr
+# included: that is what `set +e` and the ignored PIPE are for. The exit code is
+# the run's own, with two exceptions: 9 for a daemon that is still alive, and 1
+# in place of 0 when a file that holds a credential could not be removed.
 CLEANUP_STARTED=0
 cleanup() {
   local rc=$?
-  trap '' INT TERM HUP
+  set +e
+  trap '' INT TERM HUP PIPE
   [ "$CLEANUP_STARTED" = 0 ] || return 0
   CLEANUP_STARTED=1
   [ $# -eq 0 ] || rc="$1"
@@ -966,8 +976,9 @@ cleanup() {
   [ $# -eq 0 ] || keep_stopped_trace
   # The login file holds a live access token, so it never outlives the run,
   # not even in a workspace kept for debugging. SIGKILL skips this trap;
-  # see THE CELL LOGIN for what that leaves on a host run.
-  rm -f "$CELL_LOGIN"
+  # see THE CELL LOGIN for what that leaves on a host run. The same goes for
+  # the environment listings of a run stopped while it made them.
+  rm -f "$CELL_LOGIN" "$RUN"/env-dump.* "$RUN"/env-names.* || [ "$rc" != 0 ] || rc=1
   if [ "$KEEP" = 1 ]; then
     echo "capture_driver: run workspace kept at $RUN" >&2
   else
@@ -1294,10 +1305,12 @@ is_upstream_credential_name() {
 # it cannot represent as a variable (one carrying `-` or `.`) yet still
 # passes it to every child, so a shell-side `unset` cannot reach it. The
 # removal is therefore `env -u` at exec time, which works on any name. A
-# failed enumeration stops the driver rather than running it unstripped.
+# failed enumeration stops the driver rather than running it unstripped. The
+# dump holds the credentials, so it is made in the workspace, where cleanup
+# removes it even under --keep, and is gone before the client starts.
 upstream_credential_unset_args() {
   local entry name dump
-  dump="$(mktemp)" || return 1
+  dump="$(mktemp "$RUN/env-dump.XXXXXX")" || return 1
   if ! env -0 >"$dump"; then
     rm -f "$dump"
     return 1
@@ -1320,15 +1333,15 @@ upstream_credential_unset_args() {
 driver_rc=0
 (
   trap - INT QUIT
-  cd "$RUN_WORK"
   credential_unsets=()
-  unset_list="$(mktemp)" || die "could not enumerate the driver environment; refusing to drive with upstream credentials in reach" 4
+  unset_list="$(mktemp "$RUN/env-names.XXXXXX")" || die "could not enumerate the driver environment; refusing to drive with upstream credentials in reach" 4
   upstream_credential_unset_args >"$unset_list" ||
     { rm -f "$unset_list"; die "could not enumerate the driver environment; refusing to drive with upstream credentials in reach" 4; }
   while IFS= read -r -d '' name; do
     credential_unsets+=(-u "$name")
   done <"$unset_list"
   rm -f "$unset_list"
+  cd "$RUN_WORK"
   # The proxy carriers exist only in front-proxy mode: a base-url driver
   # that saw them could route through a listener this run never started,
   # and the drivers' own mode check treats their presence as intent. The

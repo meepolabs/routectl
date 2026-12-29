@@ -922,7 +922,9 @@ What each run then does, in order:
    a warning, when no committed script has that name).
 
 A cleanup trap runs on every exit path, so an interrupted or failed run
-never leaves a daemon holding its port. Exit codes: 2 usage, 3 unhealthy
+never leaves a daemon holding its port. Exit codes: 1 a file that holds a
+credential could not be removed after a run that would have exited 0, or a step
+without a code of its own failed (stderr says which), 2 usage, 3 unhealthy
 daemon, 4 driver failure, 5 rig refusal, 6 no free port, 7 the rig ran
 clean but landed no fixture, 8 (front-proxy only) the daemon is healthy
 but its MITM listener never became ready, 9 the daemon was still alive
@@ -975,16 +977,20 @@ runner itself).
 | `stopped_trace.log` | last, and only when a signal stopped the run | the end of the daemon's trace, at most 16 MiB from a line start, mode 0600 (below) |
 
 A signal (a caller's time limit, `--max-seconds`, Ctrl-C) ends the driven client
-first, with every process group it started: SIGTERM, 2 s, SIGKILL. The runner
-waits for the client in the background, because bash holds a trap back until a
-foreground command ends. The snapshots are then taken as on any run, with
+first, with every process group still descended from it: SIGTERM, 2 s, SIGKILL. A
+process that detached itself is not found; in a cell the container's end ends it.
+The runner waits for the client in the background, because bash holds a trap back
+until a foreground command ends. The snapshots are then taken as on any run, with
 shorter caps, so a stopped run leaves the same files, and its `usage.json` counts
 when the daemon settles in time. `stopped_trace.log` holds the request and reply
 bodies of the run's prompts. The daemon redacts credentials in its trace, and the
 writer (`scripts/drivers/lib/kept_trace.py`) checks it: when the text holds a key
-or token the run holds, as is or JSON- or percent-escaped, the file is one line
-that says the trace was dropped. An account id is masked instead. A run that
-ends by itself keeps no trace.
+or token the run holds, the file is one line that says the trace was dropped.
+Five spellings are searched for: the value as is, JSON-escaped with `/` plain or
+as `\/`, and percent-escaped (`/` included) with upper or lower case hex digits.
+Any other form is not, such as base64, another choice of escaped characters, or a
+value a log line cut short. An account id is masked instead. A run that ends by
+itself keeps no trace.
 
 Each snapshot fetch is bounded (10 s, 8 MiB) and lands through a temp file,
 so a snapshot is either the whole 200 body or absent. Serving
@@ -1047,7 +1053,9 @@ lower one.
   any other value as an unknown layout (cell incomplete), never as empty.
 - `driver_rc` / `rig_rc` -- the driver command's and the capture rig's own
   exit codes; `null` when that step never ran (a driver failure has
-  `rig_rc: null`). `exit` is this runner's exit code.
+  `rig_rc: null`). `exit` is this runner's exit code as it stood before the
+  credential files were removed: when that fails on a run with `exit` 0, the
+  runner itself exits 1.
 - `rig_skipped` -- empty, or why the capture rig did not run on a run whose
   trace shows only the expected dialect:
   `pattern-not-applicable:<pattern>/<dialect>/<driver>`, for a case whose
@@ -1942,7 +1950,7 @@ provider:
 - `--user` carries the host uid/gid, so the fixture lands owned by you. A
   root-owned fixture could not be promoted or scrubbed without sudo.
 
-**The wrapper's exit code is the runner's, verbatim.** 0 and 2 through 9
+**The wrapper's exit code is the runner's, verbatim.** 0 through 9
 mean exactly what they mean on the host path, so a caller reads one contract
 either way. The wrapper's own refusals occupy a disjoint range, one code
 each, and every one of them fires before docker is consulted at all -- so a

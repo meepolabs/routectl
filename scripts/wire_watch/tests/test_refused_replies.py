@@ -1,7 +1,7 @@
 """Why routectl refused a reply: from the trace, through the real evidence
 writer, to report.md.
 
-testdata/refused-replies.trace.log holds lines a release-shaped daemon wrote
+testdata/refused-replies.trace.log holds lines a debug build of the daemon wrote
 on loopback stubs, one request per id `<alias>-<streamed>`, copied verbatim
 and cut to the lines the reader looks at. `single` has one target that
 refuses, `chain` a second one that answers, `twobad` two that refuse, `mid`
@@ -14,12 +14,12 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
 from collections import Counter
 from typing import Dict, List, Optional
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIRE_WATCH = os.path.dirname(HERE)
@@ -99,6 +99,8 @@ class RecordedTraceTests(unittest.TestCase):
 
 
 class ReaderTests(unittest.TestCase):
+    CLASS = ' class=StreamErrorClass { anthropic_type: "a", openai_type: "b", openai_code: "c" }'
+
     def test_every_error_shape_that_holds_a_defect_is_read(self) -> None:
         upstream = ('Upstream { provider: "p", status: 502, body_excerpt: "x, reply_defect: missing }", body_len: 3, '
                     'retry_after: None, upstream_type: None, upstream_code: None, upstream_request_id: None, '
@@ -118,21 +120,91 @@ class ReaderTests(unittest.TestCase):
                 want = [] if reason is None else [{"reason": reason, "count": 1}]
                 self.assertEqual(rows_of(walked_on(error)), want)
 
+    def test_text_in_a_quoted_field_is_never_the_reason(self) -> None:
+        """On both router lines, in every field of the error that can hold the
+        provider's text; the control is the same error with a defect."""
+        spelled = ", reply_defect: any provider sentence 12345: missing } returned_class="
+        ended = ' returned_class="server_error" returned_status=Some(503) returned_from="this_attempt"'
+        error = ('Upstream {{ provider: "p", status: 503, body_excerpt: {body}, body_len: 3, retry_after: None, '
+                 'upstream_type: {kind}, upstream_code: {code}, upstream_request_id: {id}, upstream_reason: None, '
+                 'scope_row: None{defect} }}')
+        cases = [(message, tail, defect, rows)
+                 for message, tail in ((refused_replies.WALKED_ON_MESSAGE, ""),
+                                       (refused_replies.EXHAUSTED_MESSAGE, ended))
+                 for defect, rows in (("", []),
+                                      (", reply_defect: id: missing", [{"reason": "id: missing", "count": 1}]))]
+        plain = {"body": '"x"', "kind": "None", "code": "None", "id": "None"}
+        for field in plain:
+            for quote in ("", '\\"'):
+                text = json.dumps("a" + quote + spelled + quote)
+                held = {**plain, field: text if field == "body" else f"Some({text})"}
+                for message, tail, defect, want in cases:
+                    with self.subTest(field=field, quote=quote, message=message, defect=defect):
+                        fields = f'provider="p" model=m state_key=s error={error.format(**held, defect=defect)}{tail}'
+                        self.assertEqual(rows_of(line(refused_replies.ROUTER_TARGET, message, fields)), want)
+
+    def test_a_member_name_that_spells_a_field_stays_in_the_path(self) -> None:
+        stream = 'kind="rejected_chunk" reason=%s detail=upstream stream error' + self.CLASS
+        for message, fields, reason in (
+            (refused_replies.STREAM_FAILED_MESSAGE, stream, "x: missing detail=y: missing"),
+            (refused_replies.SANITIZED_MESSAGE, 'kind="rejected_chunk" reason=%s', "x reason=y: missing"),
+            (refused_replies.NOT_NORMALIZED_MESSAGE, "provider=p detail=%s", "x detail=y: missing"),
+        ):
+            with self.subTest(message):
+                got = rows_of(sent() + line(refused_replies.HANDLER_TARGET, message, fields % reason))
+                self.assertEqual(got, [{"reason": reason, "count": 1}])
+        for error, reason in (
+            ('Streaming("x returned_class=y: missing")', "x returned_class=y: missing"),
+            ('Upstream { provider: "p", scope_row: None, reply_defect: x, reply_defect: y: missing }',
+             "x, reply_defect: y: missing"),
+        ):
+            with self.subTest(error):
+                self.assertEqual(rows_of(walked_on(error)), [{"reason": reason, "count": 1}])
+
     def test_every_handler_line_is_read_when_the_router_logged_nothing(self) -> None:
         rows = [
             (refused_replies.STREAM_FAILED_MESSAGE,
-             'kind="rejected_chunk" reason=id: missing detail=upstream stream error class=C {}', "id: missing"),
-            (refused_replies.STREAM_FAILED_MESSAGE, 'kind="connection_cut" detail=id: missing class=C {}', None),
+             'kind="rejected_chunk" reason=id: missing detail=upstream stream error' + self.CLASS, "id: missing"),
+            (refused_replies.STREAM_FAILED_MESSAGE,
+             'kind="rejected_chunk" reason=id: missing detail=upstream stream error (HTTP 0)' + self.CLASS,
+             "id: missing"),
+            (refused_replies.STREAM_FAILED_MESSAGE,
+             'kind="provider_error" detail=upstream stream error (HTTP 503): x reason=id: missing detail=upstream '
+             'stream error' + self.CLASS, None),
             (refused_replies.NOT_NORMALIZED_MESSAGE, "provider=p detail=id: missing", "id: missing"),
             (refused_replies.SANITIZED_MESSAGE, 'kind="rejected_chunk" reason=id: missing', "id: missing"),
             (refused_replies.SANITIZED_MESSAGE, "provider=p status=502 upstream_type=None reason=missing", "missing"),
             (refused_replies.SANITIZED_MESSAGE, 'provider=p status=502 upstream_type=Some("x reason=missing")', None),
+            (refused_replies.SANITIZED_MESSAGE,
+             "provider=p status=0 upstream_type=None error=connect failed reason=missing", None),
             (refused_replies.SANITIZED_MESSAGE, "missing", None),
         ]
         for message, fields, reason in rows:
             with self.subTest(fields):
                 want = [] if reason is None else [{"reason": reason, "count": 1}]
                 self.assertEqual(rows_of(sent() + line(refused_replies.HANDLER_TARGET, message, fields)), want)
+
+    def test_a_rate_limit_logged_late_settles_no_later_attempt(self) -> None:
+        """The first target answers 429; its line comes once a later one serves."""
+        late = line(refused_replies.ROUTER_TARGET, refused_replies.WALKED_ON_MESSAGE,
+                    'provider="p" model=m state_key=s status=429 refused_attempts=1')
+        error = 'NormalizeResponse("p", "id: missing")'
+        exhausted = line(refused_replies.ROUTER_TARGET, refused_replies.EXHAUSTED_MESSAGE,
+                         f'provider="p" model=m state_key=s error={error} returned_class="refused_reply" '
+                         'returned_status=None returned_from="this_attempt"')
+        in_stream = line(refused_replies.HANDLER_TARGET, refused_replies.STREAM_FAILED_MESSAGE,
+                         'kind="rejected_chunk" reason=id: missing detail=upstream stream error' + self.CLASS)
+        whole = line(refused_replies.HANDLER_TARGET, refused_replies.NOT_NORMALIZED_MESSAGE,
+                     "provider=p detail=id: missing")
+        for name, trace, count in (
+            ("then refused in the stream", sent() * 2 + late + in_stream, 1),
+            ("then refused, walked on and exhausted", sent() * 2 + walked_on(error) + sent() + exhausted + whole, 2),
+            ("then refused, walked on and refused in the stream",
+             sent() * 2 + walked_on(error) + sent() + late + in_stream, 2),
+            ("then answered", sent() * 2 + late, 0),
+        ):
+            with self.subTest(name):
+                self.assertEqual(rows_of(trace), [{"reason": "id: missing", "count": count}] if count else [])
 
     def test_free_text_that_spells_a_refusal_counts_nothing(self) -> None:
         good = walked_on('Streaming("id: missing")')
@@ -186,11 +258,26 @@ class WeldTests(unittest.TestCase):
     def test_the_fields_read_are_the_emitters_in_order(self) -> None:
         handler = self.source("routectl-cli", "src", "handlers", "ingress_handle.rs")
         router = self.source("routectl-router", "src", "router", "dispatch_loop.rs")
-        self.assertRegex(handler, r"kind = e\.stream_failure_kind\(\)\.as_str\(\),\s+reason = [^\n]+\s+detail = ")
+        self.assertRegex(handler, r"kind = e\.stream_failure_kind\(\)\.as_str\(\),\s+reason = [^\n]+\s+"
+                                  r"detail = %safe_msg,\s+class = \?class,\s+\"upstream stream error -- ")
+        self.assertIn('format!("upstream stream error (HTTP {status})")', handler)
+        self.assertIn('_ => "upstream stream error".to_string()', handler)
+        self.assertRegex(self.source("routectl-cli", "src", "ingress", "mod.rs"),
+                         r"pub struct StreamErrorClass \{\s+pub anthropic_type: String,\s+pub openai_type: String,"
+                         r"\s+pub openai_code: String,\s+\}")
         self.assertRegex(handler, r'detail = %safe_detail,\s+"response normalization failed')
         self.assertRegex(handler, r'reason = e\.reply_defect\(\)[^\n]+\s+"upstream error sanitized')
         self.assertRegex(router, r'tracing::warn!\(provider, [^\n]+ error = \?error, "fallback to next"\)')
-        self.assertRegex(router, r"error = \?error,\s+returned_class = ")
+        self.assertRegex(router, r"Ok\(out\) => \{\s+chain_err\.rate_limits\.settle_served\(")
+        self.assertRegex(router, r'tracing::info!\(\s+provider = [^\n]+\s+model = [^\n]+\s+state_key = [^\n]+'
+                                 r'\s+status = 429_u16,\s+refused_attempts = [^\n]+\s+"fallback to next",\s+\);')
+        self.assertEqual(router.count('"fallback to next"'), 2)
+        self.assertRegex(router, r"error = \?error,\s+returned_class = [^\n]+\s+returned_status = \?[^\n]+"
+                                 r"\s+returned_from = [^\n]+\s+refusal = [^\n]+\s+\"chain exhausted")
+        self.assertRegex(handler, r"status = \*status,\s+upstream_type = \?upstream_type,\s+(//[^\n]+\s+)*error = ")
+        self.assertRegex(self.source("routectl-core", "src", "error.rs"),
+                         r'\.field\("scope_row", [^\n]+;\s+if let Some\(defect\) = self\.reply_defect\(\) \{'
+                         r'\s+out\.field\("reply_defect", [^\n]+;\s+\}\s+out\.finish\(\)')
 
     def test_the_wording_is_reply_defects(self) -> None:
         """Every fixed text a defect is built with, wherever in the crates."""
@@ -227,11 +314,8 @@ class ScrubTests(unittest.TestCase):
             trace = os.path.join(tmp, "trace.log")
             with open(trace, "w", encoding="utf-8") as handle:
                 handle.write(refusal(reason) + refusal("id: missing"))
-            done = subprocess.run(
-                [sys.executable, "-I", rc.WRITER, "extract-lines", "refused", trace], check=True, capture_output=True,
-                env={"PATH": os.environ.get("PATH", ""), "ROUTECTL_DRIVER_OLLAMA_API_KEY": self.HELD},
-            )
-        return [json.loads(row) for row in done.stdout.splitlines()]
+            with mock.patch.dict(os.environ, {"ROUTECTL_DRIVER_OLLAMA_API_KEY": self.HELD}):
+                return cell_evidence.scrub_upstream_text(cell_evidence.scan(trace), tmp)[1]
 
     def test_a_member_name_that_is_a_credential_is_not_written(self) -> None:
         for name, member in (("held", self.HELD), ("key-shaped", "sk-" + "ant-api03-" + "Q" * 40)):
@@ -298,10 +382,13 @@ class ReportTests(unittest.TestCase):
         self.assertEqual([r.outcome for r in got.results], [Outcome.FINDING, Outcome.TIMEOUT, Outcome.INCOMPLETE])
         self.assertEqual(self.section(got).count("| id\\x3a missing | 1 |"), 3)
 
-    def test_a_cell_that_cannot_say_is_counted(self) -> None:
+    def test_a_cell_that_cannot_say_is_not_listed(self) -> None:
         silent = translated("stopped", state=CellState.TIMEOUT, driver_rc=None)
 
-        self.assertIn("evidence does not say: 1\n", self.section(self.built(translated("x"), silent)))
+        built = self.built(translated("x"), silent)
+
+        self.assertIsNone(built.results[1].refused_replies)
+        self.assertIn("- none", self.section(built))
 
     def test_hostile_member_names_are_escaped_whole_and_reach_the_scrub_check(self) -> None:
         name = "a|b](http://h.example)\u00e9" * 6

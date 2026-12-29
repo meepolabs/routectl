@@ -84,7 +84,8 @@ class KeptTraceTests(unittest.TestCase):
         self.assertLessEqual(scratch_size.charge(os.stat(self.kept)), scratch_size.KEPT_TRACE_MAX_CHARGE)
 
     def test_a_held_credential_drops_the_trace_in_every_form(self) -> None:
-        forms = {"raw": KEY, "json": json.dumps(KEY)[1:-1], "percent": "made%2Fup%20%22value%22%2B0123"}
+        forms = {"raw": KEY, "json": json.dumps(KEY)[1:-1], "json, slash escaped": r'made\/up \"value\"+0123',
+                 "percent": "made%2Fup%20%22value%22%2B0123", "percent, lowercase": "made%2fup%20%22value%22%2b0123"}
         for name, form in forms.items():
             with self.subTest(name):
                 done = self.keep(b"a\nx " + form.encode() + b" y\n", HELD)

@@ -275,7 +275,7 @@
 # differently; that cost is smaller than a mount flag reaching docker
 # because it sat after the driver separator.
 #
-# Exit codes 0 and 2-9 are the runner's, propagated verbatim. 2 doubles as
+# Exit codes 0-9 are the runner's, propagated verbatim. 2 doubles as
 # this script's own usage error, which is the same class of fault; a bad
 # --max-seconds or --tmp-size is one, refused before docker is consulted.
 #
