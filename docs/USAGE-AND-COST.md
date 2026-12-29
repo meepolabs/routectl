@@ -159,6 +159,9 @@ total     37    0  89.9K   12.6K      265.7K   81%  $0.387 partial
 - **An unknown price is shown as unknown, never as zero.** The command prints `n/a`. The dashboard prints
   `-` and names what it left out when you point at the figure. `partial` means that the row holds usage
   with no price, and that its amounts leave that usage out.
+- **A refused reply is not counted when another model answered.** When routectl cannot accept a provider's
+  reply and the next model answers, the request's tokens and cost are those of the model that answered. The
+  provider may still bill you for the refused reply, so its bill can be higher than the figure here.
 
 `routectl doctor` lists the prices in effect, in USD for each million tokens, and which ones are missing:
 
