@@ -26,6 +26,7 @@
 //! overruns it collapses to [`ProbeOutcome::Unreachable`] rather than
 //! hanging the command.
 
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,6 +39,7 @@ use routectl_core::ProbeOutcome;
 use routectl_router::{Config, Finding, ProviderEntry, Status, build_provider, overall_exit};
 
 use crate::commands::doctor::unknown_provider_sentence;
+use crate::commands::parse_error_redaction::redact_config_load_error;
 use crate::commands::rerun::{
     SeatSurface, chosen_config_path, no_exact_login_sentence, seat_login_command, seat_login_hint,
 };
@@ -247,13 +249,21 @@ fn map_local_probe(probe: LocalProbe) -> ProbeOutcome {
 }
 
 /// Run `provider probe` against `config_path` and render the report.
-/// Read-only and infallible in posture: a load failure degrades to
-/// defaults. Returns the process exit code (nonzero iff any provider probe
-/// failed). A `<name>` that is not configured is an actionable error.
+/// Read-only. Returns the process exit code: nonzero when any provider probe
+/// failed, when the config file is there but does not load, or when `<name>`
+/// is not configured. No config file at all reads as no providers.
 pub async fn run(config_path: &Path, name: Option<String>, json: bool) -> i32 {
-    let config = crate::server::load_effective_config_unvalidated(config_path)
-        .map(|loaded| loaded.config)
-        .unwrap_or_default();
+    let config = match load_config_or_default(config_path) {
+        Ok(config) => config,
+        Err(load_error) => {
+            if json {
+                println!("{:#}", load_failure_json(&load_error));
+            } else {
+                eprintln!("error: {load_error}");
+            }
+            return 1;
+        }
+    };
 
     let target = match select_target(config, name.as_deref()) {
         Ok(target) => target,
@@ -286,6 +296,23 @@ pub async fn run(config_path: &Path, name: Option<String>, json: bool) -> i32 {
     }
 
     overall_exit(&to_findings(&results))
+}
+
+/// The config at `config_path`, not validated, or the defaults when nothing is
+/// at that path. The error is redacted and safe to print.
+fn load_config_or_default(config_path: &Path) -> Result<Config, String> {
+    match crate::server::load_effective_config_unvalidated(config_path) {
+        Ok(loaded) => Ok(loaded.config),
+        Err(_) if is_absent(config_path) => Ok(Config::default()),
+        Err(e) => Err(redact_config_load_error(&e)),
+    }
+}
+
+/// Whether nothing is at `path` itself. A link whose target is missing, or a
+/// path that cannot be inspected, is not absent.
+fn is_absent(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
 }
 
 /// Narrow `config` to the requested provider, or keep it whole when no
@@ -505,6 +532,23 @@ fn report_json(results: &[(String, ProbeOutcome)]) -> serde_json::Value {
             .map(|(name, outcome)| serde_json::json!({ "name": name, "outcome": outcome }))
             .collect::<Vec<_>>(),
     })
+}
+
+/// The `--json` report for a config that does not load: no providers, and the
+/// failure as the finding doctor's version section reports it as.
+fn load_failure_json(load_error: &str) -> serde_json::Value {
+    let finding = Finding {
+        section: "version",
+        name: "config schema".to_string(),
+        status: Status::Fail,
+        detail: format!("config could not be loaded: {load_error}"),
+        remediation: Some(
+            "resolve the config error above, then re-run `routectl provider probe`".to_string(),
+        ),
+    };
+    let mut report = report_json(&[]);
+    report["findings"] = serde_json::json!([finding]);
+    report
 }
 
 #[cfg(test)]

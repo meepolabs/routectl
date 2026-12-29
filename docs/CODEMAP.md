@@ -11167,6 +11167,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `[server.auth].tokens`: each source startup refuses fails check at the same
   entry, usable tokens and auth-off pass, a FIFO token is refused without
   blocking, and no failing line carries the ref, value, variable name or file path
+- `tests/probe_config_load.rs` -- real-binary pins of `provider probe` over a
+  config file that is there but does not load: the redacted error on stderr, or
+  as one finding in `--json`, exit 1, no config value on either stream; no file
+  and a file that only fails validation keep the normal report
 - `tests/provider_add.rs` -- integration floor for `provider add`: drives the
   REAL command into a temp current-version config for each credential shape (`env://`,
   managed `file://`, `oauth://`, `forwarded`) and asserts the

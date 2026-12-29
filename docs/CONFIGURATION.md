@@ -5904,6 +5904,14 @@ not promised to stay the same before 1.0; the
 `provider probe <name>` with an unconfigured name
 is a separate usage error that also exits nonzero.
 
+`provider probe` exits 1 without probing anything when the config file is
+there but does not load: it cannot be read, is not valid TOML, has a wrong
+type or an unknown or retired key, or has a `version` this build does not
+read. This holds with a `<name>` too. The error goes to stderr, or into the
+report with `--json`, and never shows the rejected value. With no config file
+there are no providers to probe: the command prints `no providers configured`
+and exits 0.
+
 ### `--json` is UNSTABLE pre-1.0
 
 Both commands take `--json` for a machine-readable report, and both
@@ -5925,6 +5933,26 @@ durable integration on the exact JSON shape.
   "providers": [
     { "name": "anthropic", "outcome": "Reachable" },
     { "name": "compat", "outcome": { "AuthFailed": "not logged in" } }
+  ]
+}
+```
+
+When the config file does not load, `providers` is empty and the report also
+carries `findings`, with one entry of the shape `doctor --json` uses. The
+field is absent otherwise:
+
+```json
+{
+  "schema_version": 1,
+  "providers": [],
+  "findings": [
+    {
+      "section": "version",
+      "name": "config schema",
+      "status": "Fail",
+      "detail": "config could not be loaded: the config file could not be read",
+      "remediation": "resolve the config error above, then re-run `routectl provider probe`"
+    }
   ]
 }
 ```
@@ -6387,6 +6415,9 @@ Outcome-to-status summary:
 | no free endpoint / cannot verify | WARN | 0 |
 | auth failed (not logged in / expired) | FAIL | nonzero |
 | unreachable (network / store / deadline) | FAIL | nonzero |
+
+A config file that does not load exits 1 before any provider is probed; see
+[Exit codes](#exit-codes).
 
 ### `routectl doctor` -- the health battery
 
