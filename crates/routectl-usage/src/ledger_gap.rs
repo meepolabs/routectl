@@ -19,17 +19,6 @@ pub const QUEUE_FULL_CAUSE: &str = "queue_full";
 /// `ledger_gaps.cause` for request rows whose insert failed.
 pub const WRITE_ERROR_CAUSE: &str = "write_error";
 
-/// Failed inserts are counted per UTC quarter of an hour. Time zone offsets in
-/// use today are whole quarters, so local midnight falls on a bucket edge.
-const LOSS_BUCKET_MS: i64 = 15 * 60 * 1000;
-
-/// The failed inserts of one bucket.
-#[derive(Debug)]
-struct LostWrites {
-    first_ms: i64,
-    dropped: u64,
-}
-
 /// The writer's in-memory view of which losses `ledger_gaps` does not hold
 /// yet.
 ///
@@ -39,27 +28,25 @@ struct LostWrites {
 #[derive(Debug, Default)]
 pub struct GapTracker {
     persisted_full: u64,
-    /// Failed inserts no gap row carries yet, by bucket number.
-    lost_writes: BTreeMap<i64, LostWrites>,
+    /// Failed inserts no gap row carries yet: how many, by when their requests
+    /// started. Holds at most one entry per lost request.
+    lost_writes: BTreeMap<i64, u64>,
 }
 
 impl GapTracker {
-    /// Count one request row whose insert failed at `now_ms`.
-    pub fn record_lost_write(&mut self, now_ms: i64) {
-        self.lost_writes
-            .entry(now_ms.div_euclid(LOSS_BUCKET_MS))
-            .or_insert(LostWrites {
-                first_ms: now_ms,
-                dropped: 0,
-            })
-            .dropped += 1;
+    /// Count one request row whose insert failed, for a request that started
+    /// at `ts_start`.
+    pub fn record_lost_write(&mut self, ts_start: i64) {
+        *self.lost_writes.entry(ts_start).or_default() += 1;
     }
 
     /// Append the gap rows for every loss not yet recorded, in one
     /// transaction: one `queue_full` row stamped `now_ms` for the drops
-    /// counted since the last one, and one `write_error` row per bucket
-    /// stamped with the bucket's first loss. Returns the number of lost
-    /// request rows they carry, or `None` when nothing was attempted.
+    /// counted since the last one, and one `write_error` row per
+    /// distinct start among the failed inserts, stamped with that start, so a
+    /// window holds the row exactly when it would have held the lost requests.
+    /// Returns the number of lost request rows they carry, or `None` when
+    /// nothing was attempted.
     ///
     /// Failed inserts alone are attempted only when `can_write`: a database
     /// that still refuses writes can hold each attempt for the whole busy
@@ -84,9 +71,9 @@ impl GapTracker {
         if new_full > 0 {
             insert_gap(&tx, now_ms, QUEUE_FULL_CAUSE, new_full)?;
         }
-        for lost in self.lost_writes.values() {
-            insert_gap(&tx, lost.first_ms, WRITE_ERROR_CAUSE, lost.dropped)?;
-            recorded += lost.dropped;
+        for (&ts_start, &dropped) in &self.lost_writes {
+            insert_gap(&tx, ts_start, WRITE_ERROR_CAUSE, dropped)?;
+            recorded += dropped;
         }
         tx.commit()?;
         self.persisted_full = dropped_full;

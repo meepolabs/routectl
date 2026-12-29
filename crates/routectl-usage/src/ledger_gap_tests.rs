@@ -230,51 +230,36 @@ fn full(ts_ms: i64, dropped: i64) -> GapRow {
     (ts_ms, QUEUE_FULL_CAUSE.to_string(), dropped)
 }
 
-/// 2026-01-02T00:00:00Z.
-const MIDNIGHT_MS: i64 = 1_767_312_000_000;
-const QUARTER_MS: i64 = 900_000;
-
 #[test]
-fn failed_inserts_are_stamped_with_the_first_loss_of_their_quarter_hour() {
+fn each_distinct_start_of_the_failed_inserts_gets_one_row_with_its_count() {
     let cases: [(&str, Vec<i64>, Vec<GapRow>); 3] = [
         (
-            "one quarter",
-            vec![MIDNIGHT_MS + 7, MIDNIGHT_MS + QUARTER_MS - 1],
-            vec![lost(MIDNIGHT_MS + 7, 2)],
+            "two starts one millisecond apart",
+            vec![1_000, 1_001],
+            vec![lost(1_000, 1), lost(1_001, 1)],
         ),
+        ("equal starts", vec![1_000, 1_000], vec![lost(1_000, 2)]),
         (
-            "either side of midnight",
-            vec![MIDNIGHT_MS - 5, MIDNIGHT_MS - 1, MIDNIGHT_MS],
-            vec![lost(MIDNIGHT_MS - 5, 2), lost(MIDNIGHT_MS, 1)],
-        ),
-        (
-            "either side of a midnight at a three-quarter-hour offset",
-            vec![
-                MIDNIGHT_MS + QUARTER_MS - 1,
-                MIDNIGHT_MS + QUARTER_MS,
-                MIDNIGHT_MS + QUARTER_MS + 1,
-            ],
-            vec![
-                lost(MIDNIGHT_MS + QUARTER_MS - 1, 1),
-                lost(MIDNIGHT_MS + QUARTER_MS, 2),
-            ],
+            "lost out of start order",
+            vec![1_007, 1_900, 1_100, 1_007],
+            vec![lost(1_007, 2), lost(1_100, 1), lost(1_900, 1)],
         ),
     ];
-    for (name, losses, want) in cases {
+    for (name, starts, want) in cases {
         // Arrange
         let conn = conn_with_table();
         let mut tracker = GapTracker::default();
-        for at in &losses {
-            tracker.record_lost_write(*at);
+        for ts_start in &starts {
+            tracker.record_lost_write(*ts_start);
         }
 
         // Act: recorded a day later.
         let recorded = tracker
-            .persist_new_losses(&conn, 0, MIDNIGHT_MS + 86_400_000, true)
+            .persist_new_losses(&conn, 0, 86_400_000, true)
             .expect("insert");
 
         // Assert
-        assert_eq!(recorded, Some(losses.len() as u64), "{name}");
+        assert_eq!(recorded, Some(starts.len() as u64), "{name}");
         assert_eq!(stamped_rows(&conn), want, "{name}");
     }
 }
@@ -291,8 +276,8 @@ fn a_failed_gap_write_keeps_every_loss_pending_and_counts_none_twice() {
     .expect("trigger");
     let mut tracker = GapTracker::default();
     tracker.record_lost_write(10);
+    tracker.record_lost_write(10);
     tracker.record_lost_write(11);
-    tracker.record_lost_write(QUARTER_MS);
 
     // Act
     let refused = tracker.persist_new_losses(&conn, 4, 1, true);
@@ -310,10 +295,7 @@ fn a_failed_gap_write_keeps_every_loss_pending_and_counts_none_twice() {
     assert_eq!(after_refusal, []);
     assert_eq!(recorded, Some(9));
     assert_eq!(repeat, None);
-    assert_eq!(
-        stamped_rows(&conn),
-        [full(2, 6), lost(10, 2), lost(QUARTER_MS, 1)]
-    );
+    assert_eq!(stamped_rows(&conn), [full(2, 6), lost(10, 2), lost(11, 1)]);
 }
 
 #[test]

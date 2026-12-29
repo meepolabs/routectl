@@ -967,7 +967,8 @@ impl WriterState {
     /// rows -- duplicate request_id) is healthy but not counted. A write
     /// error (or a missing connection) drops the row, counts the error,
     /// and -- on the healthy->degraded edge -- logs once at ERROR. The row is
-    /// never retried; one a write error lost is counted for `ledger_gaps`.
+    /// never retried; one a write error lost is counted for `ledger_gaps`
+    /// under the time its request started.
     fn persist(&mut self, record: &UsageRecord, counters: &Arc<UsageCounters>) {
         let Some(conn) = self.conn.as_ref() else {
             self.record_failure(None, counters);
@@ -1000,7 +1001,7 @@ impl WriterState {
                 );
             }
             Err(err) => {
-                self.gaps.record_lost_write(now_epoch_ms());
+                self.gaps.record_lost_write(record.ts_start);
                 self.record_failure(Some(err), counters);
             }
         }

@@ -1738,13 +1738,13 @@ process that dropped them, and are lost if that process then exits.
 
 A request row whose insert fails (a lock held past the 5-second busy
 timeout, for example) is dropped and never retried. The writer counts such
-rows per UTC quarter of an hour and, once a write lands again or as it
-stops, appends one `ledger_gaps` row per quarter with `cause = write_error`,
-`dropped` = the rows lost in it and `ts_ms` = the first of those losses, so
-the window the rows were lost in stays marked. Failed capability, account
-reading and address writes add no gap row. A gap insert that fails counts as
-a write error and is retried later with the full count. A count still
-pending when the process exits is lost.
+rows by when their requests started and, once a write lands again or as it
+stops, appends one `ledger_gaps` row for each distinct start with
+`cause = write_error`, `dropped` = the rows lost with that start and `ts_ms` =
+the start itself, so exactly the windows that would have held a lost request
+are marked. Failed capability, account reading and address writes add no gap
+row. A gap insert that fails counts as a write error and is retried later with
+the full count. A count still pending when the process exits is lost.
 
 `/status/usage` and `/status/doctor` read these together. Both carry an
 `observation` block for a window (the requested one on `/status/usage`,
@@ -3548,7 +3548,7 @@ not ready to use.
 | WARN | `routectl_usage::writer` | `speculative measurement clear stopped -- continuing at the next start`; field `error` | The background clear of old `would_trim_*` values hit an error and stopped for this process; usage recording goes on. Fix the fault in `error` (disk, corruption) and restart. A locked database does not cause this line. |
 | ERROR | `routectl_usage::writer` | `usage writer insert affected unexpected row count` | Should never fire: file a bug with `rows`. |
 | ERROR | `routectl_usage::writer` | `capability boundary batch failed; no row committed` | A capability boundary was not persisted: inspect `error` (disk full, lock, corruption). |
-| ERROR | `routectl_usage::writer` | `usage writer degraded -- dropping rows it cannot persist` (on the healthy-to-degraded edge) | Usage rows are being dropped: fix the DB fault in `error`. Lost request rows are recorded as a `write_error` row in `ledger_gaps` once writing works again. |
+| ERROR | `routectl_usage::writer` | `usage writer degraded -- dropping rows it cannot persist` (on the healthy-to-degraded edge) | Usage rows are being dropped: fix the DB fault in `error`. Lost request rows are recorded as `write_error` rows in `ledger_gaps` once writing works again. |
 | ERROR | `routectl_usage::writer` | `usage writer still degraded` (every 1024 errors) | The same DB fault is still active: fix it. |
 | WARN | `routectl_usage::handle` | `usage channel full -- dropping record` (first, then every 1024) | The writer is behind capture: check disk latency. The lost rows are recorded as a `queue_full` row in `ledger_gaps`. |
 | WARN | `routectl_usage::handle` | `usage writer channel closed -- dropping record` (first, then every 1024) | The writer is gone and these rows are not recorded anywhere durable: outside shutdown, look for an earlier writer ERROR. |

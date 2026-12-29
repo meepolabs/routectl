@@ -14,9 +14,16 @@ use crate::query::observation_totals;
 /// Above the real busy timeout, with room for a loaded machine.
 const BOUND: Duration = Duration::from_secs(30);
 
+const DAY_MS: i64 = 86_400_000;
+
 fn record(id: &str) -> UsageRecord {
+    record_started(id, 0)
+}
+
+fn record_started(id: &str, ts_start: i64) -> UsageRecord {
     UsageRecord {
         request_id: id.to_string(),
+        ts_start,
         ..UsageRecord::default()
     }
 }
@@ -193,6 +200,12 @@ impl Rig {
             .begin_addresses([("p1".to_string(), "b".to_string())].into(), 0);
     }
 
+    /// Reopen the ledger with nothing carried over in memory.
+    fn restart(&mut self) {
+        self.counters = Arc::new(UsageCounters::default());
+        self.state = WriterState::over(crate::db::open(&self.path), &self.counters);
+    }
+
     /// Handle `messages`, then stop.
     fn run(&mut self, messages: Vec<WriterMessage>) {
         let (sender, mut receiver) = mpsc::channel(messages.len().max(1));
@@ -206,9 +219,10 @@ impl Rig {
 
 /// The whole path at the real busy timeout: a second connection holds the
 /// lock until an insert gives up, lets go, and the count is still there after
-/// a restart. Without the lock the same steps record nothing.
+/// a restart. The request started just before midnight and its write failed
+/// after it. Without the lock the same steps record nothing.
 #[test]
-fn a_row_lost_to_a_held_lock_marks_its_window_incomplete_after_a_restart() {
+fn a_row_lost_to_a_held_lock_marks_the_day_it_started_in_after_a_restart() {
     for (name, is_locked, want_gaps, want_ids) in [
         (
             "locked",
@@ -226,7 +240,7 @@ fn a_row_lost_to_a_held_lock_marks_its_window_incomplete_after_a_restart() {
         // Arrange
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("usage.db");
-        let from_ms = now_epoch_ms();
+        let midnight_ms = now_epoch_ms().div_euclid(DAY_MS) * DAY_MS;
         let (handle, writer) = UsageWriter::start(path.clone(), 8, 0);
         handle.try_send(record("before"));
         wait_until("the first row", || handle.counters().persisted() == 1);
@@ -234,7 +248,7 @@ fn a_row_lost_to_a_held_lock_marks_its_window_incomplete_after_a_restart() {
         // Act: lose a row, let go, write on.
         let held = is_locked.then(|| lock(&path));
         let sent = Instant::now();
-        handle.try_send(record("during"));
+        handle.try_send(record_started("during", midnight_ms - 1));
         wait_until("the row to be handled", || {
             handle.counters().persisted() + handle.counters().write_errors() == 2
         });
@@ -244,8 +258,6 @@ fn a_row_lost_to_a_held_lock_marks_its_window_incomplete_after_a_restart() {
                 "premise: the insert waited out the busy timeout"
             );
         }
-        let lost_by_ms = now_epoch_ms();
-        std::thread::sleep(Duration::from_millis(20));
         drop(held);
         handle.try_send(record("after"));
         wait_until("the writer to write on", || {
@@ -259,14 +271,88 @@ fn a_row_lost_to_a_held_lock_marks_its_window_incomplete_after_a_restart() {
         drop(handle);
         assert_eq!(writer.shutdown(), ShutdownOutcome::Drained, "{name}");
 
-        // Assert: the window ends when the row was lost, before the gap row
-        // was written.
+        // Assert
         assert_eq!(gap_rows(&path), want_gaps, "{name}");
         assert_eq!(request_ids(&path), want_ids, "{name}");
         let db = crate::db::open_readonly(&path).expect("read open");
-        let totals = observation_totals(&db, from_ms, lost_by_ms + 1).expect("totals");
-        assert_eq!(totals.has_gap(), is_locked, "{name}");
-        assert_eq!(totals.gap_dropped, i64::from(is_locked), "{name}");
+        let day_started = observation_totals(&db, midnight_ms - DAY_MS, midnight_ms);
+        let day_failed = observation_totals(&db, midnight_ms, now_epoch_ms() + 1);
+        assert_eq!(
+            day_started.expect("totals").gap_dropped,
+            i64::from(is_locked),
+            "{name}"
+        );
+        assert!(!day_failed.expect("totals").has_gap(), "{name}");
+    }
+}
+
+/// A ledger that lost one request per start in `starts` to a held lock,
+/// recorded them once a write landed, and was then reopened.
+fn restarted_after_losing(starts: &[i64]) -> Rig {
+    let mut rig = Rig::new();
+    let held = lock(&rig.path);
+    rig.run(
+        starts
+            .iter()
+            .enumerate()
+            .map(|(i, at)| {
+                WriterMessage::request(Box::new(record_started(&format!("lost-{i}"), *at)))
+            })
+            .collect(),
+    );
+    drop(held);
+    rig.run(vec![request("landed")]);
+    assert_eq!(request_ids(&rig.path), ["landed"], "premise: all lost");
+    rig.restart();
+    rig
+}
+
+fn gap_dropped(rig: &Rig, from_ms: i64, to_ms: i64) -> i64 {
+    let db = crate::db::open_readonly(&rig.path).expect("read open");
+    let totals = observation_totals(&db, from_ms, to_ms).expect("totals");
+    assert_eq!(totals.has_gap(), totals.gap_dropped > 0);
+    totals.gap_dropped
+}
+
+#[test]
+fn a_trailing_window_starting_between_two_losses_reads_incomplete_after_a_restart() {
+    // Arrange: the window ends at a `now` one day after a point between them.
+    let first_ms = 20_000 * DAY_MS;
+    let from_ms = first_ms + 1_000;
+
+    // Act
+    let rig = restarted_after_losing(&[first_ms, first_ms + 2_000]);
+
+    // Assert
+    assert_eq!(gap_dropped(&rig, from_ms, from_ms + DAY_MS), 1);
+}
+
+#[test]
+fn a_report_that_ends_before_a_later_loss_still_reads_incomplete_for_the_earlier_one() {
+    // Arrange: the report took its end before the later request started; both
+    // losses reach the ledger in one flush.
+    let report_end_ms = 2_000;
+
+    // Act
+    let rig = restarted_after_losing(&[1_000, 3_000]);
+
+    // Assert
+    assert_eq!(gap_dropped(&rig, 0, report_end_ms), 1);
+}
+
+#[test]
+fn a_window_counts_a_loss_at_its_first_millisecond_and_not_one_at_its_end() {
+    // Arrange: one loss on each edge of the window `[1_000, 2_000)`.
+    let rig = restarted_after_losing(&[1_000, 2_000]);
+
+    for (name, from_ms, to_ms, want) in [
+        ("the window before", 0, 1_000, 0),
+        ("the window", 1_000, 2_000, 1),
+        ("the window after", 2_000, 3_000, 1),
+        ("the one after that", 3_000, 4_000, 0),
+    ] {
+        // Act and assert
+        assert_eq!(gap_dropped(&rig, from_ms, to_ms), want, "{name}");
     }
 }
 

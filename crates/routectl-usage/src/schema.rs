@@ -544,9 +544,9 @@ pub const CREATE_CAPABILITY_EVENTS_TS_INDEX: &str =
 ///   found new drops, `ts_ms` (epoch-millis) being when the writer recorded
 ///   them. The writer checks after every message, so sustained saturation
 ///   writes close to one row per processed message.
-/// - `write_error`: the insert failed. One row per UTC quarter of an hour that
-///   lost rows, written once writing works again, `ts_ms` being the first loss
-///   it counts.
+/// - `write_error`: the insert failed. One row per distinct `ts_start` among
+///   the lost rows, written once writing works again, `ts_ms` being that
+///   `ts_start`. A later loss with the same start adds another row.
 pub const CREATE_LEDGER_GAPS_TABLE: &str = "\
 CREATE TABLE IF NOT EXISTS ledger_gaps (
     ts_ms   INTEGER NOT NULL,
