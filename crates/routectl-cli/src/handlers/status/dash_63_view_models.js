@@ -139,14 +139,32 @@
     return label;
   }
 
-  // One model's list item: its upstream id, its state, and its lane count.
+  // One model's list item: its upstream id, its state, and its second line.
   function modelsListRow(group, ctx) {
-    var n = group.lanes.length;
     return {
       name: modelsUpstream(group),
       side: modelsGroupState(group, ctx),
-      sub: document.createTextNode(n + phrase(n, ' lane', ' lanes'))
+      sub: modelsListSub(group)
     };
+  }
+
+  // The lane count, and at the line's end whether any capability of any lane
+  // is restricted, apart from the state above it.
+  function modelsListSub(group) {
+    var n = group.lanes.length;
+    var line = document.createElement('span');
+    line.className = 'models-sub';
+    line.appendChild(attentionText('span', 'models-sub-lanes', n + phrase(n, ' lane', ' lanes')));
+    if (group.lanes.some(modelsIsRestricted)) {
+      line.appendChild(attentionText('span', 'models-restrictions', 'Restrictions'));
+    }
+    return line;
+  }
+
+  // The panel decides it: a cell whose nicknames differ carries no single
+  // action to read it from.
+  function modelsIsRestricted(row) {
+    return row.capabilities.some(function (cell) { return cell.restricted === true; });
   }
 
   function modelsUpstream(group) {

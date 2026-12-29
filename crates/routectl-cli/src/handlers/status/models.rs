@@ -158,6 +158,11 @@ struct CapabilityCell {
     /// only after a rejection, when dispatch does not carry the `action` out on
     /// this lane, and when the nicknames differ.
     refusal_effect: Option<&'static str>,
+    /// Whether the policy in force restricts the capability on this lane for at
+    /// least one of its nicknames, whichever tier decides it: the lane is dropped
+    /// or tried later, or the capability is left out or changed before sending.
+    /// False where dispatch does not carry the `action` out on this lane.
+    restricted: bool,
     /// The output ceiling the resident learned entry names, in tokens;
     /// `None` when its verdict writes no ceiling or no entry backs the cell.
     ceiling: Option<u32>,
@@ -437,6 +442,7 @@ fn capability_cell(cell: &ResolvedCell) -> CapabilityCell {
         evidence: cell.shown.and_then(|s| s.evidence),
         action: cell.action,
         refusal_effect: cell.refusal_effect.map(RefusalEffect::as_str),
+        restricted: cell.is_restricted,
         ceiling: ceiling.map(|c| c.tokens),
         ceiling_usable: ceiling.map(|c| c.usable),
     }
@@ -513,6 +519,10 @@ pub(super) mod fixture;
 #[cfg(test)]
 #[path = "models_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "models_restricted_tests.rs"]
+mod restricted_tests;
 
 #[cfg(test)]
 #[path = "doctor_models_count_tests.rs"]

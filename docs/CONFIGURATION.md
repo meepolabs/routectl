@@ -7565,8 +7565,8 @@ database read and no doctor gather.
     matrix's own token: `pending`, `advisory`, `authoritative` or
     `verified` for a learned cell, otherwise null), `label` (the
     capability's plain-language name, for example `Output limit`;
-    `capability` stays the technical key), `refusal_effect`, and `ceiling` /
-    `ceiling_usable` as on the matrix cell. Both are resolved the
+    `capability` stays the technical key), `refusal_effect`, `restricted`, and
+    `ceiling` / `ceiling_usable` as on the matrix cell. Both are resolved the
     way dispatch resolves them, so an override that outranks a learned
     negative removes it from `refusals`.
   - `refusal_effect`, on each `capabilities` cell: what the learned refusal
@@ -7592,6 +7592,16 @@ database read and no doctor gather.
     `Refused` row reads `Normally removed before sending`, `Normally changed
     before sending`, `May use fallback when requested` or `Due for a re-test`,
     and null shows no note. An output limit keeps its own note until it is due.
+  - `restricted`, on each `capabilities` cell: whether the policy in force
+    restricts the capability for at least one nickname on the lane, whichever
+    tier decides it (an `unsupported` override and the shipped default
+    included). True when the lane is dropped or tried later for a request that
+    carries the capability, or when the capability is left out or changed
+    before sending. False for a suspicion, a refusal due for a re-test, a
+    repair made only after a rejection, a learned entry while learning is off,
+    and a rule that requests on this lane never meet. The dashboard's Models
+    list shows `Restrictions` on a model with such a cell on any lane, beside
+    its state.
   - `transit`: `checked` (responses the wire check compared), `changed`
     (those with at least one changed field) and `top_paths` (`path` and
     `count`: the 16 most changed paths, most first, then one `other` entry

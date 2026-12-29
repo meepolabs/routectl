@@ -29,12 +29,13 @@ use routectl_providers::anthropic_api::is_hosted_search_type;
 use serde_json::json;
 
 use crate::beta_capability::{beta_flag_of, refuses_beta_bag_key};
-use crate::capability_precedence::LearnedInput;
+use crate::capability_precedence::{LearnedInput, Resolution, Routing};
 use crate::capability_strip::ADVISOR;
 use crate::config::Config;
 use crate::factory::egress_ships_withheld_flag;
 use crate::feature_keys::{
-    FORCED_TOOL_CHOICE, FREEFORM_TOOL, SearchDelivery, TOOL_CHANGES, request_can_yield,
+    FORCED_TOOL_CHOICE, FREEFORM_TOOL, SearchDelivery, TOOL_CHANGES, hosted_search_keys,
+    request_can_yield,
 };
 use crate::field_capability::capability_key_is_field_verdict;
 use crate::field_verdict::{FieldVerdictKey, Lifecycle};
@@ -347,6 +348,72 @@ fn resolution_holds(config: &Config, lane: &StateKey, capability_key: &str) -> b
         return own_codex_login(entry).is_some();
     }
     request_can_yield(capability_key) && lane_sends(egress, lane.upstream(), capability_key)
+}
+
+/// Whether dispatch carries out on `lane` what `resolution` decides for
+/// `capability_key`, for a cell decided by a tier other than the learned one: an
+/// operator override, the lane's representability or the shipped seed. A learned
+/// refusal has its own answer, [`Resolution::refusal_effect`].
+///
+/// - A `field:` key: a request can carry it to the chain filter, which reads the
+///   unscoped table.
+/// - An override that drops the target: the filter drops it whether or not the
+///   lane is sent the capability, unless the turn runs without what the lane
+///   leaves out.
+/// - Anything else: the rule a learned refusal is held to (`resolution_holds`).
+///
+/// Limits:
+///
+/// - It answers for the lane, not for one request, so it says what normally
+///   happens.
+/// - It sees no chain. A lane that leaves freeform tools out answers no for
+///   them, although the filter drops it while another usable target of the chain
+///   is sent them.
+/// - A beta flag the egress can add back answers no, although a request that
+///   gives it no reason to goes out without the flag.
+/// - It does not say whether `resolution` restricts anything: a capability sent
+///   as asked may answer yes.
+/// - A provider entry `config` does not hold answers no.
+#[must_use]
+pub fn dispatch_carries_out(
+    config: &Config,
+    lane: &StateKey,
+    capability_key: &str,
+    resolution: &Resolution,
+) -> bool {
+    let Some(entry) = config.providers.get(lane.provider_entry()) else {
+        return false;
+    };
+    if capability_key_is_field_verdict(capability_key) {
+        return FieldRepairTable::default()
+            .names_row(capability_key)
+            .is_some();
+    }
+    let wire = LaneWire {
+        egress: Some(entry.egress_kind()),
+        upstream: lane.upstream(),
+    };
+    resolution_holds(config, lane, capability_key)
+        || (resolution.routing() == Routing::Drop && must_support(wire, capability_key))
+}
+
+/// Whether the chain filter holds a target on `wire` to the capability behind
+/// `key` for a request that uses it, in at least one form clients send it in. A
+/// dated search type has no second form: with another date the filter reads it
+/// as a tool of its own, not as that search.
+fn must_support(wire: LaneWire<'_>, key: &str) -> bool {
+    let forms = match key {
+        FORCED_TOOL_CHOICE => vec![forced_call()],
+        FREEFORM_TOOL => vec![responses_tool(key)],
+        _ => vec![anthropic_tool(key), responses_tool(key)],
+    };
+    let uses_it =
+        |req: &&ChatRequest| !is_hosted_search_type(key) || hosted_search_keys(req).contains(&key);
+    request_can_yield(key)
+        && forms
+            .iter()
+            .filter(uses_it)
+            .any(|req| wire.left_out(req, key).is_none())
 }
 
 /// Whether bodies of the Anthropic format, with what routectl does not model in

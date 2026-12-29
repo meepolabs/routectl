@@ -985,19 +985,18 @@ impl<'r> RequestFacts<'r> {
         }
     }
 
-    fn search_delivery(&self, target: &DispatchTarget, feature: &str) -> Option<SearchDelivery> {
-        target.search_delivery(self.req?, feature)
-    }
-
     /// Whether `target` must support `feature` to serve the request. A
     /// freeform tool it leaves out, or a choice left out with one, is not
     /// needed unless another target of the chain would send it.
     fn needs(&self, target: &DispatchTarget, feature: &str) -> bool {
-        self.search_delivery(target, feature) != Some(SearchDelivery::Withheld)
-            && (self.freeform_sent.contains(&feature)
-                || !self.req.is_some_and(|req| {
-                    target.withholds_freeform(req, feature) && target.loses_freeform_tool(req)
-                }))
+        match self
+            .req
+            .and_then(|req| target.wire().left_out(req, feature))
+        {
+            None => true,
+            Some(LeftOut::Search) => false,
+            Some(LeftOut::Freeform) => self.freeform_sent.contains(&feature),
+        }
     }
 
     /// Whether the request offers nothing but web search and `target` is not
@@ -1015,6 +1014,17 @@ impl<'r> RequestFacts<'r> {
         self.req
             .is_some_and(|req| target.withholds_freeform(req, feature))
     }
+}
+
+/// What a lane's body leaves out of a request that then runs without it, so the
+/// target need not support it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LeftOut {
+    /// A hosted web search.
+    Search,
+    /// A freeform tool, or a choice lost with one. The target must support it
+    /// all the same while another target of the chain would send it.
+    Freeform,
 }
 
 /// The wire one lane's requests go out on, for what is decided before a body
@@ -1065,6 +1075,21 @@ impl LaneWire<'_> {
         )
     }
 
+    /// What the lane's body leaves out of `req` that `feature` stands for, where
+    /// the turn runs without it; `None` when the target must support `feature`.
+    pub(super) fn left_out(self, req: &ChatRequest, feature: &str) -> Option<LeftOut> {
+        if self.search_delivery(req, feature) == Some(SearchDelivery::Withheld) {
+            return Some(LeftOut::Search);
+        }
+        (self.withholds_freeform(req, feature) && self.loses_freeform_tool(req))
+            .then_some(LeftOut::Freeform)
+    }
+
+    /// Whether the lane's body leaves out a freeform tool.
+    fn loses_freeform_tool(self, req: &ChatRequest) -> bool {
+        FreeformLoss::of(req, true, |td| self.carries_tool(req, td)).tools
+    }
+
     /// Whether the lane's format can state that no tool may be called.
     pub(super) fn can_forbid_calls(self) -> bool {
         self.egress
@@ -1098,11 +1123,6 @@ impl DispatchTarget {
     /// [`LaneWire::withholds_freeform`] on this target.
     pub(super) fn withholds_freeform(&self, req: &ChatRequest, feature: &str) -> bool {
         self.wire().withholds_freeform(req, feature)
-    }
-
-    /// Whether this target's body leaves out a freeform tool.
-    fn loses_freeform_tool(&self, req: &ChatRequest) -> bool {
-        FreeformLoss::of(req, true, |td| self.wire().carries_tool(req, td)).tools
     }
 }
 

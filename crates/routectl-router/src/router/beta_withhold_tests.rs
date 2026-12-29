@@ -15,10 +15,14 @@ use serde_json::json;
 
 use super::super::{DispatchTarget, Router};
 use crate::beta_capability::beta_capability_key;
+use crate::capability_precedence::CellContext;
 use crate::config::{Config, OverrideEntry, ProviderEntry};
 use crate::learned_capability::{EntryVerdict, ExportedEntry, ProbeClaim};
+use crate::override_registry::OverrideVerdict;
 use crate::resolved::ResolvedModel;
 use crate::router::class_observe::DispatchSurface;
+use crate::router::dispatch_carries_out;
+use crate::state_key::StateKey;
 
 const BEDROCK: &str = "bedrock";
 
@@ -435,6 +439,47 @@ fn a_learned_refusal_shows_removed_only_where_the_flag_is_withheld() {
         assert_eq!(shown, ("withhold", effect), "{entry}");
         assert_eq!(!out.is_empty(), effect.is_some(), "{entry}: {out:?}");
     }
+}
+
+/// An `unsupported` override of a flag on an own-credential entry and on a
+/// forwarded one: said to be carried out only where the flag is withheld. An
+/// entry the config does not hold carries nothing out.
+///
+/// Mutation check: drop the forwarded test from `resolution_holds` -> red on
+/// the forwarded entry.
+#[test]
+fn a_flag_override_is_carried_out_only_where_the_flag_is_withheld() {
+    use crate::capability_precedence::{Stage, resolve_operator};
+    let flag = key("fx-unknown");
+    let ctx = CellContext::new(&flag, &crate::config::CapabilityConfig::default(), None, "");
+    let Stage::Decided(withhold) = resolve_operator(false, Some(OverrideVerdict::RouteAway), ctx)
+    else {
+        panic!("premise: an override decides the cell");
+    };
+    for (entry, is_withheld) in [("bed", true), ("fw", false)] {
+        // Arrange
+        let router = router(&format!(
+            "[capability.overrides.{entry}]\nunsupported = [\"{flag}\"]\n"
+        ));
+        let target = target_on(&router, entry);
+        let lane = StateKey::parse(&lane_of(&target)).expect("a lane key");
+
+        // Act
+        let out = withheld(&router, &target, &["fx-unknown"]);
+        let is_told = dispatch_carries_out(&router.config, &lane, &flag, &withhold);
+
+        // Assert
+        assert_eq!(!out.is_empty(), is_withheld, "{entry}: {out:?}");
+        assert_eq!(is_told, is_withheld, "{entry}");
+    }
+    let gone = StateKey::parse("gone#anthropic.claude-test-v1:0").expect("a lane key");
+    let router = router("");
+    assert!(!dispatch_carries_out(
+        &router.config,
+        &gone,
+        &flag,
+        &withhold
+    ));
 }
 
 /// The `bed` router with one installed model `m` whose provider records.

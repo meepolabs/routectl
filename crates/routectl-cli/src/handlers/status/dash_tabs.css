@@ -192,6 +192,17 @@
 .models-state-lane { padding-left: var(--sp-3); }
 .models-lane-name { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
 .models-upstream { font-family: var(--font-mono); }
+/* A list item's second line: the lane count, and under the state the word
+   that some capability is restricted, in the text colors alone. */
+.models-sub {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--sp-3);
+}
+.models-sub-lanes,
+.models-restrictions { white-space: nowrap; }
+.models-restrictions { color: var(--muted); }
 /* A piece of an id or a field path, cut by the page after a dot, colon,
    slash or underscore: it moves to a new line whole, never split at a
    hyphen inside it. */

@@ -473,7 +473,7 @@
         id: btn.id,
         upstream: textIn(btn, '.models-upstream'),
         name: btn.computedName,
-        lane_count: textIn(btn, '.lp-sub'),
+        lane_count: textIn(btn, '.models-sub-lanes'),
         state: d.shownText(side),
         state_lines: Array.prototype.map.call(side.querySelectorAll('.models-state'), function (n) {
           return d.shownText(n);
@@ -1659,6 +1659,61 @@
       });
       return step;
     }).then(function () { return { views: views }; });
+  });
+
+  // Each list item's state and second line as shown, spoken and laid out.
+  function restrictionsView() {
+    return {
+      root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+      inner_width: window.innerWidth,
+      page_scrolls_sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      scroll_y: window.scrollY,
+      focused: activeItem(),
+      items: itemButtons().map(function (btn) {
+        var mark = btn.querySelector('.models-restrictions');
+        var lanes = btn.querySelector('.models-sub-lanes');
+        return {
+          upstream: textIn(btn, '.models-upstream'),
+          name: btn.computedName,
+          state: d.shownText(btn.querySelector('.lp-side')),
+          state_spoken: d.accessibleName(btn.querySelector('.lp-side')),
+          lane_count: lanes.textContent,
+          sub_spoken: d.accessibleName(btn.querySelector('.lp-sub')),
+          described_by_sub: btn.getAttribute('aria-describedby').split(' ')
+            .indexOf(btn.querySelector('.lp-sub').id) >= 0,
+          mark: mark ? mark.textContent : null,
+          mark_color: mark ? getComputedStyle(mark).color : null,
+          mark_lines: mark ? linesOf(mark) : 0,
+          mark_box: mark ? box(mark) : null,
+          lanes_box: box(lanes),
+          side_box: box(btn.querySelector('.lp-side')),
+          box: box(btn)
+        };
+      })
+    };
+  }
+
+  // The evidence model picked and its item focused, the list read; then each
+  // later built round served in turn and read once the page has drawn it.
+  d.scenario('models-restrictions', function () {
+    var probe = document.createElement('span');
+    probe.style.color = 'var(--muted)';
+    document.body.appendChild(probe);
+    var muted = getComputedStyle(probe).color;
+    probe.remove();
+    var views = [];
+    return settled().then(function () { return pick(opts.evidenceModel); }).then(function () {
+      itemOf(opts.evidenceModel).focus();
+      views.push(restrictionsView());
+      var step = Promise.resolve();
+      opts.builtRounds.slice(1).forEach(function () {
+        step = step.then(function () {
+          builtRound += 1;
+          return d.waitFor('/status', 2);
+        }).then(function () { views.push(restrictionsView()); });
+      });
+      return step;
+    }).then(function () { return { views: views, muted: muted }; });
   });
 
   // ---- focus through a refresh that drops an item --------------------------

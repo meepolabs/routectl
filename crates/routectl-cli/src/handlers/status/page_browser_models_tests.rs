@@ -4862,3 +4862,161 @@ fn page_browser_models_a_learned_cell_without_force_reads_the_default_withhold()
         );
     }
 }
+
+// ---- the Restrictions mark in the list -------------------------------------
+
+/// The rows of one refresh: no override, `entries` resident, and the seat lane
+/// healthy, so the sonnet model's two lanes both are.
+fn rows_with_a_healthy_seat(
+    entries: &[routectl_router::LearnedRegistryEntry],
+    now: std::time::Instant,
+) -> Value {
+    let mut config = crate::handlers::status::panel_fixtures::fixture_config();
+    config.capability.overrides.clear();
+    let mut rows = built_rows_over(config, entries, now);
+    let seat = rows
+        .as_array_mut()
+        .expect("rows")
+        .iter_mut()
+        .find(|row| row["lane"] == SEAT_LANE)
+        .expect("the seat lane");
+    seat["state"] = json!("ok");
+    seat["cause_key"] = Value::Null;
+    seat["since_ms"] = Value::Null;
+    rows
+}
+
+/// The list says `Restrictions` on a model with a restricted capability on any
+/// lane, beside its health, across refreshes that add and remove it, at every
+/// supported size. A refusal on the second of two healthy lanes reads `OK` and
+/// `Restrictions`; a broken model keeps its own state words beside the mark; a
+/// suspicion alone, and a capability whose nicknames differ, mark nothing. The
+/// Bedrock model, restricted by the shipped default, is marked throughout.
+///
+/// The mark is one muted word on the lane count's own line, ending where the
+/// state ends, read after the lane count as the item's description and never as
+/// its name. No item moves or changes size as it comes and goes.
+///
+/// Mutation checks: read `cell.action !== 'none'` in modelsIsRestricted -> red
+/// (the glm and sonnet rows are marked at once); `every` for `some` in
+/// modelsListSub -> red (sonnet's one restricted lane).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_the_list_marks_restrictions_beside_the_health_state() {
+    // Arrange
+    let now = std::time::Instant::now();
+    let glm_model = "glm-5";
+    let free = rows_with_a_healthy_seat(&[], now);
+    let restricted = rows_with_a_healthy_seat(
+        &[
+            learned_negative(SEAT_LANE, "web_search", Grade::Explicit, now),
+            learned_negative(GLM_LANE, "forced_tool_choice", Grade::Explicit, now),
+        ],
+        now,
+    );
+    let suspected = rows_with_a_healthy_seat(
+        &[
+            learned_negative(SEAT_LANE, "web_search", Grade::Pending, now),
+            learned_negative(GLM_LANE, "forced_tool_choice", Grade::Advisory, now),
+        ],
+        now,
+    );
+    let split = json!([{
+        "capability": "split_flag", "verdict": "mixed", "supported": null,
+        "layer": null, "action": "mixed"
+    }]);
+    let input: &'static str = Box::leak(
+        format!(
+            "window.routectlModels = {{ builtRounds: {}, evidenceModel: {}, extraCapabilities: {split} }};",
+            Value::from(vec![free, restricted, suspected]),
+            json!(SONNET_MODEL)
+        )
+        .into_boxed_str(),
+    );
+
+    for setup in [&FLOOR, &MIDDLE_SCREEN, &DEFAULT_TEXT, &TEXT_200] {
+        let at = setup.name;
+        let window = format!("--window-size={},987", setup.width);
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+
+        // Act
+        let out = browser::run_scenario_in_profile(
+            &browser::Scenario {
+                name: "models-restrictions",
+                hash: "models",
+                snippets: Box::leak(vec![input, MODELS_DRIVER].into_boxed_slice()),
+                budget_ms: MODELS_BUDGET_MS,
+            },
+            &[&window],
+            &preferences,
+        )
+        .result;
+
+        // Assert
+        let views = out["views"].as_array().expect("views");
+        assert_eq!(views.len(), 3, "{at}: {out:#}");
+        let item = |view: usize, upstream: &str| -> &Value {
+            views[view]["items"]
+                .as_array()
+                .expect("items")
+                .iter()
+                .find(|item| item["upstream"] == upstream)
+                .unwrap_or_else(|| panic!("{at}: no `{upstream}`: {out:#}"))
+        };
+        assert_eq!(item(1, SONNET_MODEL)["state"], "OK", "{at}: {out:#}");
+        assert_ne!(item(1, glm_model)["state"], "OK", "{at}: premise");
+        for (upstream, marked) in [
+            (SONNET_MODEL, [false, true, false]),
+            (glm_model, [false, true, false]),
+            (BED_MODEL, [true, true, true]),
+        ] {
+            let first = item(0, upstream);
+            for (round, is_marked) in marked.into_iter().enumerate() {
+                let now = item(round, upstream);
+                let at = format!("{at}, {upstream}, round {round}: {now:#}");
+                let lanes = now["lane_count"].as_str().expect("a lane count");
+                let (mark, spoken) = if is_marked {
+                    (json!("Restrictions"), format!("{lanes} Restrictions"))
+                } else {
+                    (Value::Null, lanes.to_owned())
+                };
+                assert_eq!(now["mark"], mark, "{at}");
+                assert_eq!(now["sub_spoken"], spoken, "{at}");
+                assert_eq!(now["described_by_sub"], true, "{at}");
+                let name = now["name"].as_str().expect("an accessible name");
+                assert!(!name.is_empty() && !name.contains("Restrictions"), "{at}");
+                for same in [
+                    "name",
+                    "state",
+                    "state_spoken",
+                    "lane_count",
+                    "box",
+                    "side_box",
+                    "lanes_box",
+                ] {
+                    assert_eq!(now[same], first[same], "{at}: {same} moved");
+                }
+                if is_marked {
+                    let (word, count) = (&now["mark_box"], &now["lanes_box"]);
+                    assert_eq!(now["mark_color"], out["muted"], "{at}");
+                    assert_eq!(now["mark_lines"], 1, "{at}");
+                    assert!((edge(word, "top") - edge(count, "top")).abs() < 1.0, "{at}");
+                    assert!(edge(word, "left") > edge(count, "right"), "{at}");
+                    let end = edge(&now["side_box"], "right");
+                    assert!((edge(word, "right") - end).abs() < 1.0, "{at}");
+                }
+            }
+        }
+        for view in views {
+            assert_eq!(
+                view["root_font_px"].as_f64(),
+                Some(f64::from(setup.font_px)),
+                "{at}"
+            );
+            assert_eq!(view["page_scrolls_sideways"], false, "{at}: {view:#}");
+            assert_eq!(view["scroll_y"], views[0]["scroll_y"], "{at}: {view:#}");
+            assert_eq!(view["focused"], format!("item {SONNET_MODEL}"), "{at}");
+        }
+    }
+}
