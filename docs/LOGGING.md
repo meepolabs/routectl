@@ -968,10 +968,38 @@ WARN routectl_router::router::dispatch_loop
   "fallback to next"
 ```
 
-The Messages reader skips an event of a known type with a wrong member instead
-of ending the stream, with a DEBUG line. Two other shapes are tolerated without
-a line: a wrong member in the final body of a Responses stream, whose finish
-reason and usage are then lost, and a value of the wrong type in a Chat stream
+### Why part of a reply was lost
+
+Two readers do not refuse a reply for a wrong member and go on without what it
+held: the Messages stream reader (anthropic-api and Bedrock Invoke), for an event,
+a content block or a delta of a known type, and the Responses stream reader, for
+the body of the event that ends the stream. Each logs one WARN on
+`routectl_providers::reply_read`:
+
+```
+WARN routectl_providers::reply_read
+  provider=claude event_type="content_block_delta"
+  reason=delta.text: expected string, found null
+  "upstream stream event has a wrong member; what it held may be lost"
+```
+
+`event_type` is the upstream event and `reason` the same text as for a refused
+reply, with the path starting at the event. A reply logs the same `event_type`
+and `reason` once, however often the provider sends it, and at most 16 such lines
+in all.
+
+| Event | What is lost |
+|---|---|
+| A Messages event with a wrong member of its own | The event is skipped. |
+| `content_block_start` or `content_block_delta` with a wrong member in its `content_block` or `delta` | Only a Messages client may still get the block or the delta, as the provider sent it. |
+| `response.completed`, `response.incomplete` | What the body says: the finish reason and the usage. |
+| `response.failed`, `response.cancelled` | The provider's error. The client gets a general one. |
+
+For a Messages event a DEBUG line on `routectl_providers::anthropic_api::types_sse`
+also has the parser's own text. That text can quote a value of the reply; what
+looks like a credential is redacted in it.
+
+One shape is tolerated without a line: a value of the wrong type in a Chat stream
 read for `<think>` tags, which counts as absent.
 
 ### Missing stream terminals
@@ -3393,6 +3421,7 @@ not ready to use.
 | WARN | `routectl_providers::anthropic_api::tools` | `Responses hosted-MCP tool withheld`, `Responses hosted web search tool withheld`, `tool_choice with type="function" but missing name` | The MCP tool cannot run on this lane: route that client to a Responses-capable provider. The web search line means the turn ran without web search (anthropic-api, Bedrock Invoke, and Bedrock Converse for a request whose builtins ride its field bag); it names counts only. A malformed `tool_choice` will 400: fix the client. |
 | WARN | `routectl_providers::anthropic_api::{cloak,cloak::identity}` | `cloak system relocation refused; failing the request`, `cloak system relocation: dropping client system blocks ...` | Client system content was refused or lost under cloak: review the cloak config (`strict_mode`) and the client shape. |
 | WARN | `routectl_providers::anthropic_api::client` | `anthropic-api oauth 4xx beta decision context` (status 400 only), `anthropic-api 4xx on a body carrying mid-conversation system ...` (any 4xx but 429), `anthropic subscription billing flipped to overage` (on transition) | The 4xx companions say which beta or which system turn the upstream rejected: adjust the alias or model. Overage: the seat is now billed as overage; rebalance or pause it. |
+| WARN | `routectl_providers::reply_read` | `upstream stream event has a wrong member; what it held may be lost` (fields `provider`, `event_type`, `reason`) | The provider changed the shape of a reply, and the client got the reply without that part. See [Why part of a reply was lost](#why-part-of-a-reply-was-lost); report the `reason`. |
 | WARN | `routectl_providers::anthropic_api::{sse_unknown,sse_opaque}` | `anthropic SSE: content-block index mismatch ...`, `... opaque-capture cap exceeded ...` (block and stream), `anthropic SSE: carried event over the opaque-capture caps; ending the stream` (target `routectl_providers::anthropic_api::sse_carriage`), `failed to re-serialize opaque ...` | Index mismatch: an upstream protocol violation, report it with the provider. Cap exceeded: forward-compat content past the cap is lost to the client; check for runaway server-tool output. Carried event over the caps: the stream ended with an error for the same reason. Re-serialize: file a bug. |
 | WARN | `routectl_providers::anthropic_api::output_schema` | `output_config.format.schema carries an additionalProperties value other than false ...` | The upstream will reject the caller's schema: fix it at the logged `paths`. |
 | WARN / ERROR | `routectl_providers::anthropic_api::context_management` | `thinking-cache entry exceeds per-entry byte cap` (WARN); `thinking cache RwLock poisoned; recovered` (ERROR) | WARN: the next turn misses the thinking cache; the 1 MiB entry cap is fixed, so the request completes without the cached thinking. ERROR: a thread panicked holding the lock; find the earlier panic and file a bug. |

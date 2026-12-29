@@ -36,7 +36,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
-use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -282,6 +281,7 @@ pub struct ResponsesStreamState {
     /// Where the text sent so far stands, for a Chat client that gets the
     /// sources of it.
     pub(super) sources: Option<crate::hosted_search::ChatSources>,
+    tolerated: crate::reply_read::ToleratedDefects,
 }
 
 impl ResponsesStreamState {
@@ -1019,8 +1019,7 @@ impl ResponsesStreamState {
         // Guard: a `response.completed` event with no `response` field
         // is a malformed payload. Treat it as an upstream error so
         // callers see an explicit failure rather than a silent empty-
-        // output completion. `unwrap_or_default_resp` used to paper over
-        // this; the explicit check makes the contract observable.
+        // output completion.
         let resp_value = match event.response.clone() {
             Some(v) => v,
             None => {
@@ -1039,7 +1038,9 @@ impl ResponsesStreamState {
             sources.extend(self.sources_chunk(idx, item, true));
         }
         let unsettled_items = self.flush_unsettled_passthrough(provider_id, &resp_value);
-        let mut resp = ResponsesResponse::deserialize(&resp_value).unwrap_or_default_resp();
+        let mut resp = self
+            .read_terminal_body(provider_id, &event.kind, &resp_value)
+            .unwrap_or_default();
         let response_members = std::mem::take(&mut resp.extras);
 
         // `has_function_call` decides whether a `completed` status
@@ -1122,6 +1123,22 @@ impl ResponsesStreamState {
             opaque_events: Vec::new(),
         });
         Ok(chunks)
+    }
+
+    /// The `response` of a terminal event. None, with a WARN, when a member
+    /// of it does not read: the reply then ends without what the body says.
+    fn read_terminal_body(
+        &mut self,
+        provider_id: &str,
+        event_type: &str,
+        body: &Value,
+    ) -> Option<ResponsesResponse> {
+        routectl_core::read_reply(body)
+            .map_err(|defect| {
+                self.tolerated
+                    .warn(provider_id, event_type, &defect.within("response"));
+            })
+            .ok()
     }
 
     /// The terminal chunk's carrier: the usage provenance when it carries
@@ -1534,8 +1551,8 @@ impl ResponsesStreamState {
         // path lifts a codex usage-limit reset hint via
         // `upstream_error_from_failed`; this bare fallback has no
         // structured error object, so retry_after stays None.
-        if let Some(resp_value) = event.response.clone()
-            && let Ok(resp) = serde_json::from_value::<ResponsesResponse>(resp_value)
+        if let Some(body) = event.response.as_ref()
+            && let Some(resp) = self.read_terminal_body(provider_id, &event.kind, body)
         {
             return upstream_error_from_failed(provider_id, &resp);
         }
@@ -1553,8 +1570,8 @@ impl ResponsesStreamState {
         // normal terminal chunk with finish_reason="error" -- that was
         // inconsistent with how complete() treats cancellation (Err),
         // and hid the event from callers who gate retries on Err.
-        if let Some(resp_value) = event.response.clone()
-            && let Ok(resp) = serde_json::from_value::<ResponsesResponse>(resp_value)
+        if let Some(body) = event.response.as_ref()
+            && let Some(resp) = self.read_terminal_body(provider_id, &event.kind, body)
         {
             return upstream_error_from_failed(provider_id, &resp);
         }
@@ -1966,31 +1983,6 @@ fn has_refusal_part(output: &[super::response_types::ResponseOutputItem]) -> boo
                 ))
         )
     })
-}
-
-/// Extension trait for `serde_json::Result<ResponsesResponse>` so the
-/// completed-event handler can produce a default body on parse failure
-/// without ever panicking. Default body has status=None which falls
-/// through map_finish_reason to None.
-trait UnwrapOrDefaultResp {
-    fn unwrap_or_default_resp(self) -> ResponsesResponse;
-}
-
-impl UnwrapOrDefaultResp for serde_json::Result<ResponsesResponse> {
-    fn unwrap_or_default_resp(self) -> ResponsesResponse {
-        self.unwrap_or(ResponsesResponse {
-            id: String::new(),
-            _object: None,
-            created_at: 0,
-            status: None,
-            error: None,
-            incomplete_details: None,
-            model: String::new(),
-            output: Vec::new(),
-            usage: None,
-            extras: serde_json::Map::new(),
-        })
-    }
 }
 
 #[path = "sse_carriage.rs"]

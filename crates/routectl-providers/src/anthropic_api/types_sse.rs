@@ -20,13 +20,18 @@
 //!   migration.
 //!
 //! Pattern: the public enum is `#[derive(Debug)]` plus a custom
-//! `Deserialize` impl. A private `Known*` mirror enum drives serde's
-//! built-in tagged-union dispatch on the happy path; unknown tags
-//! fall to `Other(Value)`. We deliberately do NOT use serde's
-//! `#[serde(other)]` unit-variant catchall here -- it loses the
-//! `type` tag and the rest of the payload, both of which the SSE
-//! state machine needs.
+//! `Deserialize` impl that dispatches on the `type` tag and reads each
+//! known type through its own payload struct; unknown tags fall to
+//! `Other(Value)`. A tagged serde enum would lose which member of a
+//! known type did not read, and its `#[serde(other)]` catchall the
+//! `type` tag and the rest of the payload, which the SSE state machine
+//! needs.
+//!
+//! A known type that does not read lands in `Malformed`, never in an
+//! error: an error would end the stream.
 
+use routectl_core::ReplyDefect;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
@@ -70,105 +75,117 @@ pub enum SseEvent {
     /// Forward-compat. Unknown top-level event types land here
     /// verbatim. Read `value.get("type")` for the wire tag.
     Other(Value),
+    /// An event of a known type that does not read as that type.
+    Malformed {
+        raw: Value,
+        defect: ReplyDefect,
+    },
 }
 
-/// The top-level event types the stream parser models.
-const KNOWN_EVENT_TYPES: &[&str] = &[
-    "message_start",
-    "content_block_start",
-    "content_block_delta",
-    "content_block_stop",
-    "message_delta",
-    "message_stop",
-    "ping",
-    "error",
-];
+impl SseEvent {
+    /// The wire type of this event and what is wrong with it, when it, its
+    /// content block or its delta is of a known type and does not read.
+    pub(super) fn defect(&self) -> Option<(&str, &ReplyDefect)> {
+        match self {
+            Self::Malformed { raw, defect } => Some((wire_type(raw)?, defect)),
+            Self::ContentBlockStart {
+                content_block: SseContentBlockStart::Malformed { defect, .. },
+                ..
+            } => Some(("content_block_start", defect)),
+            Self::ContentBlockDelta {
+                delta: SseDelta::Malformed { defect, .. },
+                ..
+            } => Some(("content_block_delta", defect)),
+            _ => None,
+        }
+    }
+}
 
-/// Whether `event_type` names a top-level event the parser models. An
-/// `Other` event of a modeled type is a malformed one, not a new one.
-pub fn is_known_event_type(event_type: &str) -> bool {
-    KNOWN_EVENT_TYPES.contains(&event_type)
+fn wire_type(raw: &Value) -> Option<&str> {
+    raw.get("type").and_then(Value::as_str)
+}
+
+/// Read `raw`, a `part` of the stream whose type is known, as that type.
+fn read_known<T: DeserializeOwned>(part: &'static str, raw: &Value) -> Result<T, ReplyDefect> {
+    T::deserialize(raw).map_err(|e| {
+        tracing::debug!(
+            wire_type = wire_type(raw),
+            error = %routectl_core::upstream_text_for_log(&e.to_string()),
+            "anthropic SSE {part}: known tag failed typed deserialize; preserving raw Value",
+        );
+        ReplyDefect::in_value::<T>(raw)
+    })
+}
+
+#[derive(Deserialize)]
+struct MessageStartPayload {
+    message: SseMessage,
+}
+
+#[derive(Deserialize)]
+struct ContentBlockStartPayload {
+    index: u32,
+    content_block: SseContentBlockStart,
+}
+
+#[derive(Deserialize)]
+struct ContentBlockDeltaPayload {
+    index: u32,
+    delta: SseDelta,
+}
+
+#[derive(Deserialize)]
+struct ContentBlockStopPayload {
+    index: u32,
+}
+
+#[derive(Deserialize)]
+struct MessageDeltaPayload {
+    delta: SseMessageDelta,
+    usage: Option<SseDeltaUsage>,
+}
+
+#[derive(Deserialize)]
+struct ErrorPayload {
+    error: Value,
 }
 
 impl<'de> Deserialize<'de> for SseEvent {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        // Private mirror that drives serde's built-in tagged-union
-        // dispatch. Mirror exists only because adding `Other(Value)`
-        // to the public enum forces a custom impl; the mirror absorbs
-        // the happy path so we don't hand-roll per-variant field
-        // extraction.
-        #[derive(Deserialize)]
-        #[serde(tag = "type", rename_all = "snake_case")]
-        enum Known {
-            MessageStart {
-                message: SseMessage,
-            },
-            ContentBlockStart {
-                index: u32,
-                content_block: SseContentBlockStart,
-            },
-            ContentBlockDelta {
-                index: u32,
-                delta: SseDelta,
-            },
-            ContentBlockStop {
-                index: u32,
-            },
-            MessageDelta {
-                delta: SseMessageDelta,
-                usage: Option<SseDeltaUsage>,
-            },
-            MessageStop,
-            Ping,
-            Error {
-                error: Value,
-            },
-        }
-
-        let v: Value = Value::deserialize(de)?;
-        let is_known = v
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(is_known_event_type);
-        if !is_known {
-            return Ok(Self::Other(v));
-        }
-        let known: Known = match serde_json::from_value(v.clone()) {
-            Ok(known) => known,
-            Err(e) => {
-                // Known tag, malformed payload: soft-fall to Other rather
-                // than hard-error. A hard error propagates as
-                // Error::Streaming and tears down the rest of the stream.
-                let wire_type = v.get("type").and_then(|t| t.as_str());
-                tracing::debug!(
-                    wire_type,
-                    error = %routectl_core::upstream_text_for_log(&e.to_string()),
-                    "anthropic SSE event: known tag failed typed deserialize; \
-                     preserving raw Value as Other",
-                );
-                return Ok(Self::Other(v));
+        const EVENT: &str = "event";
+        let raw = Value::deserialize(de)?;
+        let known = match wire_type(&raw) {
+            Some("message_start") => read_known(EVENT, &raw)
+                .map(|MessageStartPayload { message }| Self::MessageStart { message }),
+            Some("content_block_start") => {
+                read_known(EVENT, &raw).map(|p: ContentBlockStartPayload| Self::ContentBlockStart {
+                    index: p.index,
+                    content_block: p.content_block,
+                })
             }
+            Some("content_block_delta") => {
+                read_known(EVENT, &raw).map(|p: ContentBlockDeltaPayload| Self::ContentBlockDelta {
+                    index: p.index,
+                    delta: p.delta,
+                })
+            }
+            Some("content_block_stop") => read_known(EVENT, &raw)
+                .map(|ContentBlockStopPayload { index }| Self::ContentBlockStop { index }),
+            Some("message_delta") => {
+                read_known(EVENT, &raw).map(|p: MessageDeltaPayload| Self::MessageDelta {
+                    delta: p.delta,
+                    usage: p.usage,
+                    extras: unmodeled(&raw, MESSAGE_DELTA_EVENT_KEYS),
+                })
+            }
+            Some("message_stop") => Ok(Self::MessageStop),
+            Some("ping") => Ok(Self::Ping),
+            Some("error") => {
+                read_known(EVENT, &raw).map(|ErrorPayload { error }| Self::Error { error })
+            }
+            _ => return Ok(Self::Other(raw)),
         };
-        Ok(match known {
-            Known::MessageStart { message } => Self::MessageStart { message },
-            Known::ContentBlockStart {
-                index,
-                content_block,
-            } => Self::ContentBlockStart {
-                index,
-                content_block,
-            },
-            Known::ContentBlockDelta { index, delta } => Self::ContentBlockDelta { index, delta },
-            Known::ContentBlockStop { index } => Self::ContentBlockStop { index },
-            Known::MessageDelta { delta, usage } => Self::MessageDelta {
-                delta,
-                usage,
-                extras: unmodeled(&v, MESSAGE_DELTA_EVENT_KEYS),
-            },
-            Known::MessageStop => Self::MessageStop,
-            Known::Ping => Self::Ping,
-            Known::Error { error } => Self::Error { error },
-        })
+        Ok(known.unwrap_or_else(|defect| Self::Malformed { raw, defect }))
     }
 }
 
@@ -220,73 +237,71 @@ pub enum SseContentBlockStart {
     /// Forward-compat. Unknown `content_block.type` tags land here
     /// verbatim (full block Value, including `type`).
     Other(Value),
+    /// A block of a known type that does not read as that type; `defect`
+    /// is placed from the event.
+    Malformed { raw: Value, defect: ReplyDefect },
+}
+
+#[derive(Deserialize)]
+struct TextStartPayload {
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct ThinkingStartPayload {
+    thinking: String,
+}
+
+#[derive(Deserialize)]
+struct ToolUseStartPayload {
+    id: String,
+    name: String,
+    #[serde(default)]
+    input: Value,
+}
+
+#[derive(Deserialize)]
+struct RedactedThinkingStartPayload {
+    data: String,
 }
 
 impl<'de> Deserialize<'de> for SseContentBlockStart {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(tag = "type", rename_all = "snake_case")]
-        enum Known {
-            Text {
-                text: String,
-            },
-            Thinking {
-                thinking: String,
-            },
-            ToolUse {
-                id: String,
-                name: String,
-                #[serde(default)]
-                input: Value,
-            },
-            RedactedThinking {
-                data: String,
-            },
-        }
-
-        const KNOWN_TAGS: &[&str] = &["text", "thinking", "tool_use", "redacted_thinking"];
-
-        let v: Value = Value::deserialize(de)?;
-        let is_known = v
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|t| KNOWN_TAGS.contains(&t));
-        if !is_known {
-            return Ok(Self::Other(v));
-        }
-        let known: Known = match serde_json::from_value(v.clone()) {
-            Ok(known) => known,
-            Err(e) => {
-                let wire_type = v.get("type").and_then(|t| t.as_str());
-                tracing::debug!(
-                    wire_type,
-                    error = %routectl_core::upstream_text_for_log(&e.to_string()),
-                    "anthropic SSE content_block: known tag failed typed deserialize; \
-                     preserving raw Value as Other",
-                );
-                return Ok(Self::Other(v));
+        const CONTENT_BLOCK: &str = "content_block";
+        let raw = Value::deserialize(de)?;
+        let known = match wire_type(&raw) {
+            Some("text") => read_known(CONTENT_BLOCK, &raw).map(|p: TextStartPayload| Self::Text {
+                text: p.text,
+                extras: unmodeled(&raw, TEXT_START_KEYS),
+            }),
+            Some("thinking") => {
+                read_known(CONTENT_BLOCK, &raw).map(|p: ThinkingStartPayload| Self::Thinking {
+                    thinking: p.thinking,
+                    extras: unmodeled(&raw, THINKING_START_KEYS),
+                })
             }
+            Some("tool_use") => {
+                read_known(CONTENT_BLOCK, &raw).map(|p: ToolUseStartPayload| Self::ToolUse {
+                    id: p.id,
+                    name: p.name,
+                    input: p.input,
+                    extras: unmodeled(&raw, TOOL_USE_START_KEYS),
+                })
+            }
+            Some("redacted_thinking") => {
+                read_known(CONTENT_BLOCK, &raw).map(|p: RedactedThinkingStartPayload| {
+                    Self::RedactedThinking {
+                        data: p.data,
+                        extras: unmodeled(&raw, REDACTED_THINKING_START_KEYS),
+                    }
+                })
+            }
+            _ => return Ok(Self::Other(raw)),
         };
-        Ok(match known {
-            Known::Text { text } => Self::Text {
-                text,
-                extras: unmodeled(&v, TEXT_START_KEYS),
-            },
-            Known::Thinking { thinking } => Self::Thinking {
-                thinking,
-                extras: unmodeled(&v, THINKING_START_KEYS),
-            },
-            Known::ToolUse { id, name, input } => Self::ToolUse {
-                id,
-                name,
-                input,
-                extras: unmodeled(&v, TOOL_USE_START_KEYS),
-            },
-            Known::RedactedThinking { data } => Self::RedactedThinking {
-                data,
-                extras: unmodeled(&v, REDACTED_THINKING_START_KEYS),
-            },
-        })
+        Ok(known.unwrap_or_else(|defect| Self::Malformed {
+            raw,
+            defect: defect.within(CONTENT_BLOCK),
+        }))
     }
 }
 
@@ -348,11 +363,32 @@ pub enum SseDelta {
     /// Forward-compat. Unknown `delta.type` tags land here verbatim
     /// (full delta Value, including `type`).
     Other(Value),
+    /// A delta of a known type that does not read as that type; `defect`
+    /// is placed from the event.
+    Malformed {
+        raw: Value,
+        defect: ReplyDefect,
+    },
+}
+
+#[derive(Deserialize)]
+struct TextDeltaPayload {
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct SignatureDeltaPayload {
+    signature: String,
+}
+
+#[derive(Deserialize)]
+struct InputJsonDeltaPayload {
+    partial_json: String,
 }
 
 /// The typed shape of a `thinking_delta`, its other members beside.
 #[derive(Deserialize)]
-struct KnownThinkingDelta {
+struct ThinkingDeltaPayload {
     thinking: String,
     #[serde(flatten)]
     members: Map<String, Value>,
@@ -360,56 +396,36 @@ struct KnownThinkingDelta {
 
 impl<'de> Deserialize<'de> for SseDelta {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(tag = "type", rename_all = "snake_case")]
-        #[allow(clippy::enum_variant_names)] // wire shape: every variant is a `*Delta`
-        enum Known {
-            TextDelta { text: String },
-            ThinkingDelta(KnownThinkingDelta),
-            SignatureDelta { signature: String },
-            InputJsonDelta { partial_json: String },
-        }
-
-        const KNOWN_TAGS: &[&str] = &[
-            "text_delta",
-            "thinking_delta",
-            "signature_delta",
-            "input_json_delta",
-        ];
-
-        let v: Value = Value::deserialize(de)?;
-        let is_known = v
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|t| KNOWN_TAGS.contains(&t));
-        if !is_known {
-            return Ok(Self::Other(v));
-        }
-        let known: Known = match serde_json::from_value(v.clone()) {
-            Ok(known) => known,
-            Err(e) => {
-                let wire_type = v.get("type").and_then(|t| t.as_str());
-                tracing::debug!(
-                    wire_type,
-                    error = %routectl_core::upstream_text_for_log(&e.to_string()),
-                    "anthropic SSE delta: known tag failed typed deserialize; \
-                     preserving raw Value as Other",
-                );
-                return Ok(Self::Other(v));
+        const DELTA: &str = "delta";
+        let raw = Value::deserialize(de)?;
+        let known = match wire_type(&raw) {
+            Some("text_delta") => {
+                read_known(DELTA, &raw).map(|TextDeltaPayload { text }| Self::TextDelta { text })
             }
-        };
-        Ok(match known {
-            Known::TextDelta { text } => Self::TextDelta { text },
-            Known::ThinkingDelta(KnownThinkingDelta {
-                thinking,
-                mut members,
-            }) => {
+            Some("thinking_delta") => read_known(DELTA, &raw).map(|p: ThinkingDeltaPayload| {
+                let mut members = p.members;
                 members.retain(|key, _| !THINKING_DELTA_KEYS.contains(&key.as_str()));
-                Self::ThinkingDelta { thinking, members }
+                Self::ThinkingDelta {
+                    thinking: p.thinking,
+                    members,
+                }
+            }),
+            Some("signature_delta") => {
+                read_known(DELTA, &raw).map(|p: SignatureDeltaPayload| Self::SignatureDelta {
+                    signature: p.signature,
+                })
             }
-            Known::SignatureDelta { signature } => Self::SignatureDelta { signature },
-            Known::InputJsonDelta { partial_json } => Self::InputJsonDelta { partial_json },
-        })
+            Some("input_json_delta") => {
+                read_known(DELTA, &raw).map(|p: InputJsonDeltaPayload| Self::InputJsonDelta {
+                    partial_json: p.partial_json,
+                })
+            }
+            _ => return Ok(Self::Other(raw)),
+        };
+        Ok(known.unwrap_or_else(|defect| Self::Malformed {
+            raw,
+            defect: defect.within(DELTA),
+        }))
     }
 }
 
@@ -651,86 +667,85 @@ mod tests {
         }
     }
 
-    // -----------------------------------------------------------------
-    // Soft-fallback: a KNOWN tag whose payload fails to deserialize into
-    // the typed mirror must land in Other(Value) (full Value preserved),
-    // NOT hard-error -- a hard error propagates as Error::Streaming and
-    // tears down the rest of the stream.
-    // -----------------------------------------------------------------
-
-    /// `content_block_delta` is a known SseEvent tag, but here its
-    /// nested `delta` is missing the required `text` field for
-    /// `text_delta`. The whole event must soft-fall to
-    /// `SseEvent::Other` with the raw Value preserved.
+    /// A known event, block or delta that does not read keeps its raw value
+    /// and says which member is at fault, placed from the event.
     #[test]
-    fn sse_event_known_tag_malformed_payload_soft_falls_to_other() {
-        // Arrange: known event tag, but `index` is the wrong type
-        // (string, not u32) so the typed mirror fails to deserialize.
-        let raw = json!({
-            "type": "content_block_delta",
-            "index": "not-a-number",
-            "delta": {"type": "text_delta", "text": "hi"},
-        });
-
-        // Act
-        let parsed: SseEvent = serde_json::from_value(raw.clone())
-            .expect("known-tag malformed payload must NOT hard-error");
-
-        // Assert
-        match parsed {
-            SseEvent::Other(v) => {
-                assert_eq!(
-                    v.get("type").and_then(Value::as_str),
-                    Some("content_block_delta"),
-                );
-                assert_eq!(v, raw, "Other must hold the full wire Value verbatim");
-            }
-            other => panic!("expected SseEvent::Other on malformed known tag, got: {other:?}"),
-        }
-    }
-
-    /// `tool_use` is a known content_block tag, but here `id` is the
-    /// wrong type (number, not string). Must soft-fall to
-    /// `SseContentBlockStart::Other`.
-    #[test]
-    fn sse_content_block_start_known_tag_malformed_payload_soft_falls_to_other() {
-        // Arrange
-        let raw = json!({"type": "tool_use", "id": 42, "name": "calc"});
-
-        // Act
-        let parsed: SseContentBlockStart = serde_json::from_value(raw.clone())
-            .expect("known-tag malformed payload must NOT hard-error");
-
-        // Assert
-        match parsed {
-            SseContentBlockStart::Other(v) => {
-                assert_eq!(v.get("type").and_then(Value::as_str), Some("tool_use"));
-                assert_eq!(v, raw, "Other must hold the full wire Value verbatim");
-            }
-            other => panic!(
-                "expected SseContentBlockStart::Other on malformed known tag, got: {other:?}"
+    fn a_known_type_that_does_not_read_is_malformed_and_never_an_error() {
+        let start = |block: Value| json!({"type": "content_block_start", "index": 0, "content_block": block});
+        let delta =
+            |delta: Value| json!({"type": "content_block_delta", "index": 0, "delta": delta});
+        let rows = [
+            (json!({"type": "message_start"}), "message: missing"),
+            (
+                json!({"type": "message_start", "message": {
+                    "id": "m", "model": "m", "x": "zq",
+                    "usage": {"input_tokens": "zq", "output_tokens": 1}}}),
+                "message.usage.input_tokens: expected u32, found string",
             ),
-        }
-    }
+            (
+                json!({"type": "content_block_start", "index": -1, "content_block": {"type": "new"}}),
+                "index: expected u32, found negative integer out of range",
+            ),
+            (
+                json!({"type": "content_block_delta", "index": "zq",
+                       "delta": {"type": "text_delta", "text": "zq"}}),
+                "index: expected u32, found string",
+            ),
+            (json!({"type": "content_block_stop"}), "index: missing"),
+            (
+                json!({"type": "message_delta", "delta": {"stop_reason": ["zq"]}}),
+                "delta.stop_reason: expected string, found array",
+            ),
+            (json!({"type": "error"}), "error: missing"),
+            (
+                start(json!({"type": "text", "text": null})),
+                "content_block.text: expected string, found null",
+            ),
+            (
+                start(json!({"type": "thinking"})),
+                "content_block.thinking: missing",
+            ),
+            (
+                start(json!({"type": "tool_use", "id": 42, "name": "zq"})),
+                "content_block.id: expected string, found integer",
+            ),
+            (
+                start(json!({"type": "redacted_thinking", "data": true})),
+                "content_block.data: expected string, found boolean",
+            ),
+            (delta(json!({"type": "text_delta"})), "delta.text: missing"),
+            (
+                delta(json!({"type": "thinking_delta", "thinking": {"zq": 1}, "zq": 1})),
+                "delta.thinking: expected string, found object",
+            ),
+            (
+                delta(json!({"type": "signature_delta", "signature": 1.5})),
+                "delta.signature: expected string, found decimal",
+            ),
+            (
+                delta(json!({"type": "input_json_delta", "partial_json": {}})),
+                "delta.partial_json: expected string, found object",
+            ),
+        ];
+        for (wire, reason) in rows {
+            let parsed: SseEvent = serde_json::from_value(wire.clone()).expect("not an error");
 
-    /// `text_delta` is a known delta tag, but its required `text` field
-    /// is absent. Must soft-fall to `SseDelta::Other`.
-    #[test]
-    fn sse_delta_known_tag_malformed_payload_soft_falls_to_other() {
-        // Arrange: missing the required `text` field.
-        let raw = json!({"type": "text_delta"});
-
-        // Act
-        let parsed: SseDelta = serde_json::from_value(raw.clone())
-            .expect("known-tag malformed payload must NOT hard-error");
-
-        // Assert
-        match parsed {
-            SseDelta::Other(v) => {
-                assert_eq!(v.get("type").and_then(Value::as_str), Some("text_delta"));
-                assert_eq!(v, raw, "Other must hold the full wire Value verbatim");
-            }
-            other => panic!("expected SseDelta::Other on malformed known tag, got: {other:?}"),
+            let (event_type, defect) = parsed.defect().expect("a defect");
+            assert_eq!(defect.to_string(), reason, "{wire}");
+            assert_eq!(event_type, wire["type"], "{wire}");
+            let (raw, sent) = match &parsed {
+                SseEvent::Malformed { raw, .. } => (raw, &wire),
+                SseEvent::ContentBlockStart {
+                    content_block: SseContentBlockStart::Malformed { raw, .. },
+                    ..
+                } => (raw, &wire["content_block"]),
+                SseEvent::ContentBlockDelta {
+                    delta: SseDelta::Malformed { raw, .. },
+                    ..
+                } => (raw, &wire["delta"]),
+                other => panic!("not malformed: {other:?}"),
+            };
+            assert_eq!(raw, sent, "the raw value is kept whole");
         }
     }
 
@@ -746,7 +761,7 @@ mod tests {
 
         let events = routectl_testkit::capture_events(|| {
             let parsed: SseEvent = serde_json::from_value(raw.clone()).expect("must not error");
-            assert!(matches!(parsed, SseEvent::Other(_)), "{parsed:?}");
+            assert!(matches!(parsed, SseEvent::Malformed { .. }), "{parsed:?}");
         });
 
         let line = events

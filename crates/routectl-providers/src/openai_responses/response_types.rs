@@ -36,7 +36,7 @@ use serde_json::{Map, Value};
 /// "I see a complete response" wire object across two structs; we keep
 /// the one-shot path on a single struct to match Anthropic/Bedrock
 /// patterns).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ResponsesResponse {
     #[serde(default)]
     pub(crate) id: String,

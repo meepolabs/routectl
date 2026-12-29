@@ -23,7 +23,7 @@ use crate::ingress::openai::OpenAiIngress;
 use crate::ingress::{ErrorEnvelopeShape, IngressAdapter, StreamErrorClass};
 
 /// A value of the reply. No log line at INFO or above may hold it.
-const MARKER: &str = "zq-reply-value";
+pub(super) const MARKER: &str = "zq-reply-value";
 const STREAM_FAILED: &str = "upstream stream error -- emitting terminal error event";
 /// Longer than the handler holds the head back, so it is sent before the
 /// provider answers.
@@ -41,11 +41,11 @@ const TARGETS: [&str; 6] = [
     "gemini",
 ];
 
-fn event(data: &str) -> Vec<u8> {
+pub(super) fn event(data: &str) -> Vec<u8> {
     format!("data: {data}\n\n").into_bytes()
 }
 
-fn invoke_frame(data: &str) -> Vec<u8> {
+pub(super) fn invoke_frame(data: &str) -> Vec<u8> {
     let bytes = base64::engine::general_purpose::STANDARD.encode(data);
     converse_frame("chunk", &json!({ "bytes": bytes }))
 }
@@ -232,7 +232,7 @@ fn whole(target: &str, body: &Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(body)
 }
 
-fn streaming(target: &str, wire: Vec<u8>) -> ResponseTemplate {
+pub(super) fn streaming(target: &str, wire: Vec<u8>) -> ResponseTemplate {
     let kind = match target {
         "invoke" | "converse" => "application/vnd.amazon.eventstream",
         _ => "text/event-stream",
@@ -240,11 +240,11 @@ fn streaming(target: &str, wire: Vec<u8>) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_raw(wire, kind)
 }
 
-struct Outcome {
-    status: u16,
-    body: Vec<u8>,
+pub(super) struct Outcome {
+    pub(super) status: u16,
+    pub(super) body: Vec<u8>,
     /// Every line at INFO or above.
-    lines: Vec<CapturedEvent>,
+    pub(super) lines: Vec<CapturedEvent>,
     debug_lines: Vec<CapturedEvent>,
 }
 
@@ -256,7 +256,7 @@ impl Outcome {
         said[0]
     }
 
-    fn quoting(&self) -> Vec<&CapturedEvent> {
+    pub(super) fn quoting(&self) -> Vec<&CapturedEvent> {
         quoting(&self.lines)
     }
 }
@@ -280,7 +280,7 @@ fn by_level(events: Vec<CapturedEvent>) -> (Vec<CapturedEvent>, Vec<CapturedEven
 }
 
 /// A Messages client asking `target`, which answers `reply`.
-async fn ask(target: &'static str, reply: ResponseTemplate, streamed: bool) -> Outcome {
+pub(super) async fn ask(target: &'static str, reply: ResponseTemplate, streamed: bool) -> Outcome {
     ask_as(AnthropicIngress, json_headers(), target, reply, streamed).await
 }
 

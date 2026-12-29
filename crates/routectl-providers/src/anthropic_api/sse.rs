@@ -22,7 +22,6 @@ use super::sse_carriage::{
 };
 use super::sse_opaque::{MAX_OPAQUE_BYTES_PER_BLOCK, MAX_OPAQUE_DELTAS_PER_BLOCK, OpaqueCapture};
 use super::types::{SseDeltaUsage, SseEvent};
-use super::types_sse::is_known_event_type;
 
 /// Which kind of content block is currently open. Every variant
 /// carries the upstream `index` from its `content_block_start` so the
@@ -265,6 +264,7 @@ pub struct SseState {
     /// The reply's web searches and citations, for a client that gets them in
     /// a form of its own; `None` for any other client.
     searches: Option<crate::hosted_search::ClaudeSearches>,
+    tolerated: crate::reply_read::ToleratedDefects,
 }
 
 /// Input-side usage captured once from `message_start`, carried forward
@@ -445,6 +445,9 @@ impl SseState {
         provider_id: &str,
         event: SseEvent,
     ) -> Result<Option<ChatChunk>> {
+        if let Some((event_type, defect)) = event.defect() {
+            self.tolerated.warn(provider_id, event_type, defect);
+        }
         self.event_carriage.clear();
         let emitted = self.dispatch_event(provider_id, event)?;
         let carried = std::mem::take(&mut self.event_carriage);
@@ -628,7 +631,8 @@ impl SseState {
                             upstream_meta: None,
                         }));
                     }
-                    SseContentBlockStart::Other(value) => {
+                    SseContentBlockStart::Other(value)
+                    | SseContentBlockStart::Malformed { raw: value, .. } => {
                         // Open an Unknown block and seed opaque capture
                         // with the start payload. The matching Anthropic
                         // ingress reconstructs the block from
@@ -706,7 +710,7 @@ impl SseState {
                         }
                         Ok(Some(self.make_tool_delta_chunk(partial_json)))
                     }
-                    SseDelta::Other(delta) => {
+                    SseDelta::Other(delta) | SseDelta::Malformed { raw: delta, .. } => {
                         if let Some(searches) = &mut self.searches
                             && let Some(citation) = delta.get("citation")
                         {
@@ -1093,12 +1097,10 @@ impl SseState {
                 ))
             }
             // An event of a type this parser does not model rides whole
-            // on its own chunk for a client of this dialect. A modeled type
-            // that failed its typed parse is malformed, not new, and is
-            // sink-drained like any event no client could take.
+            // on its own chunk for a client of this dialect.
             SseEvent::Other(v) => {
                 let event_type = v.get("type").and_then(|t| t.as_str()).unwrap_or("?");
-                if self.carries_unmodeled && !is_known_event_type(event_type) {
+                if self.carries_unmodeled {
                     let event_type = event_type.to_owned();
                     self.carry_unknown_event(provider_id, event_type, v)?;
                     return Ok(None);
@@ -1110,6 +1112,9 @@ impl SseState {
                 );
                 Ok(None)
             }
+            // A modeled type that does not read is malformed, not new: no
+            // client could take it.
+            SseEvent::Malformed { .. } => Ok(None),
         }
     }
 
