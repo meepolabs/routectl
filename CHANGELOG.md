@@ -12,6 +12,16 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Added
 
+- **Reasoning from Chat providers on the default dialect is shown.** When a provider left on the default
+  `reasoning_dialect` sends `reasoning_content` or `reasoning`, Messages clients now get it as thinking and Responses
+  clients as a reasoning item, before the answer, whole and streamed. Text the provider also sends in
+  `reasoning_details` is not repeated, unless it comes in a signed entry after the plain text was already streamed. Chat
+  clients get the same reply as before. See "Reasoning on the default dialect" in `docs/CONFIGURATION.md`.
+- **The log says which part of a streamed reply was lost.** When an event of a Messages stream, or the event that ends
+  a Responses stream, has a member of the wrong type, routectl goes on without what it held. It now logs one warning
+  per reply and defect with the provider, the event type, the member, and the type expected and found. The warning
+  holds no value of the reply, and what the client receives is unchanged. See "Why part of a reply was lost" in
+  `docs/LOGGING.md`.
 - **Codex's web search works on Claude models.** A Responses client's hosted web search is sent to an
   `anthropic-messages` target, with an API key or a Claude login, as Claude's own search, and each search of the reply
   comes back as one search item in its place between the text, whole and streamed. Until now the tool was left out.
@@ -100,6 +110,31 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **Breaking: a key that does not exist in `[retry]` is refused.** Such a key used to load and leave the default in
+  effect; every other table with a fixed set of keys already refused one. The refusal names the table and, when the key
+  is made of lower-case letters and `_` (at most 40 characters), the key, never the value. It applies at startup and to
+  every config command; a refused reload keeps the previous config serving. Before you update, check the keys of your
+  `[retry]` table against `docs/CONFIGURATION.md`, because the daemon does not start with an unknown one. The open
+  tables (`payload_extras`, `header_extras`, and the names you give to entries) stay open.
+- **`config set`, `init` and `provider add` report a config that does not parse as `config check` does.** They name the
+  line, the table and the valid keys, and show no value from the file.
+- **Turning thinking off now reaches OpenAI-format providers.** When a client turns thinking off (an effort of `none`,
+  disabled thinking, or a budget of zero), routectl sends `reasoning_effort: "none"` to an `openai-chat` target and
+  `reasoning: {"effort": "none"}` to an `openai-responses` one, the ChatGPT login and Bedrock Mantle included. Until now
+  the setting was left out, so a reasoning model thought at its default level. Nothing goes out beside that `none`: a
+  `summary` or `context` of the client's is left out, as before. A client that says nothing about thinking still sends
+  nothing, and a Chat model whose `reasoning_dialect` is not `openai` keeps its own way.
+  - A model that refuses `none` is asked again with the lowest level it lists, or without the setting when it refuses
+    the setting. That costs one extra call once per provider entry and upstream model, and on every such turn for a
+    server on this machine.
+  - A refusal in words routectl does not know costs one extra call on every such turn: the request is sent again without
+    the setting, nothing is remembered, and a warning names the setting once per provider entry and model.
+  - See "Thinking turned off on an OpenAI-format provider" in `docs/CONFIGURATION.md`.
+- **Plain reasoning in the history no longer goes to a Chat provider on the default dialect.** This applies to Messages
+  and Responses clients and to all unsigned reasoning text in their history, wherever it came from. A provider that
+  takes no reasoning in a message used to refuse such a request. For a model that wants its reasoning back, set
+  `history_reasoning = "preserve"`. A turn with signed, encrypted or summary reasoning goes out as before, and so does a
+  Chat client's history.
 - **A reply routectl refuses moves on to the next model.** When a provider answers with something routectl cannot read, a
   body that is not JSON or a member of the wrong type, the next model of the chain answers, as long as nothing has
   reached the client. The same model is not asked again, and its circuit breaker does not count it. Until now a whole
@@ -552,6 +587,25 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Fixed
 
+- **An assistant turn with nothing left for Claude is left out.** A turn that held only reasoning a Claude provider is
+  not sent, such as a Responses client's own reasoning item, went out as one empty text block, which Claude refuses.
+  This covers the Claude API with a key or a login, Bedrock Mantle and Bedrock Invoke. Two cases still go out as before:
+  a turn the client itself sent empty, and an emptied turn right after a system turn that a Messages client placed in
+  the conversation (with a key, on Mantle and on Invoke).
+- **A cache write a provider reports as zero stays zero.** In a stream from an Anthropic-format provider or Bedrock
+  Invoke, a stated zero could read as "not reported". The usage database now stores the zero, and clients can receive it
+  where the member was missing: `cache_creation_input_tokens: 0` in Messages and Chat usage, and
+  `prompt_tokens_details.cache_write_tokens: 0` in Chat usage that already has that object. A count the provider does
+  not report stays absent, prompt totals are unchanged, and rows already stored are not changed.
+- **`provider probe` reports a config that does not load.** When the config file is there but cannot be read or parsed,
+  or has a retired key or a version this build does not read, the command prints the error and exits 1, also when a
+  provider is named. With `--json` the report carries it in `findings`. It used to print `no providers configured` and
+  exit 0. With no config file nothing changes.
+- **Prompt redaction covers web search places and cited text.** With `ROUTECTL_LOG_REDACT_PROMPTS=1`, TRACE bodies hide
+  `user_location`, every member of `web_search_options` but `search_context_size` and `type`, and `cited_text`,
+  `encrypted_index` and `citation` wherever they stand. A Bedrock stream frame that does not decode is logged as a byte
+  count. With the switch on or off, the outgoing body of a token count on a Bedrock Invoke entry shows the request it
+  carries only as `<redacted len=N>`.
 - **A whole Messages reply whose thinking has no signature is accepted.** routectl leaves the signature out for a model
   that does not sign, and the `anthropic-messages` and Bedrock Invoke providers of a routectl in front of it then failed
   the whole reply after the model had answered; streams worked. The reply now arrives as it does in a stream: Messages
