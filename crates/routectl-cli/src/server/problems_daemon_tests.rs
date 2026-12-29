@@ -236,36 +236,6 @@ async fn a_change_and_a_broken_stream_are_two_rows_of_one_outline() {
     assert_eq!(rows[0]["outline"], rows[1]["outline"]);
 }
 
-/// An unreadable stream is given up for the next target before anything is
-/// sent, so what the request ends in is the next target's failure.
-#[tokio::test]
-async fn an_unreadable_first_attempt_is_not_listed_when_the_next_one_ends_the_request() {
-    let client = Client::Responses;
-    let wire = client.lossy_wire();
-    let alone = Rig::start(&[Target::new(wire, Answer::UnreadableFirst)]).await;
-    alone.send(client, "r", &client.lossy_body(true)).await;
-    let control = listed(&alone.panel_with(2).await);
-    assert!(control.iter().any(|row| row.0 == UNREADABLE), "{control:?}");
-
-    for last in [Answer::Status(503, "{}".into()), Answer::ResetFirst] {
-        let name = format!("{last:?}");
-        let rig = Rig::start(&[
-            Target::new(wire, Answer::UnreadableFirst),
-            Target::new(wire, last),
-        ])
-        .await;
-
-        rig.send(client, "r", &client.lossy_body(true)).await;
-
-        assert_eq!(rig.calls(), [1, 1], "{name}: the walk went on");
-        assert_eq!(
-            listed(&rig.panel_with(1).await),
-            [limit_row(client, true)],
-            "{name}"
-        );
-    }
-}
-
 #[tokio::test]
 async fn a_row_names_a_listed_model_and_a_known_client_and_nothing_else() {
     let rows = [

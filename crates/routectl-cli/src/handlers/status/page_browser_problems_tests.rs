@@ -139,6 +139,11 @@ fn page_browser_problems_lists_both_groups() {
         .collect();
     let said = |needle: &str| notes.iter().filter(|n| n.contains(needle)).count();
     assert_eq!(said("a sample of the requests"), 1, "{notes:?}");
+    assert_eq!(
+        notes.iter().filter(|n| **n == EACH_REPLY).count(),
+        1,
+        "{notes:?}"
+    );
     let removed = "3 older entries were removed to make room.";
     assert_eq!(said(removed), 1, "{notes:?}");
     let undescribed = "For 1 request, no reproduction details could be made.";
@@ -148,6 +153,29 @@ fn page_browser_problems_lists_both_groups() {
 /// What the section holds, said under its title.
 const SCOPE: &str = "Errors of routectl's own. Provider outages, rate limits and refused logins \
                      are not listed here.";
+
+/// What a count of replies routectl could not read means.
+const EACH_REPLY: &str = "A reply routectl could not read is counted each time, also when \
+                          another model then answered the request.";
+
+/// A list without a reply routectl could not read says nothing of how those
+/// are counted.
+///
+/// Mutation checks: push the note without looking at the rows -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_problems_only_an_unreadable_reply_explains_its_count() {
+    let mut panel = populated_panel();
+    let rows = panel["data"]["problems"].as_array_mut().expect("rows");
+    rows.retain(|row| row["kind"] != "reply_unreadable");
+    assert_eq!(rows.len(), 3, "the other kinds stay");
+
+    let out = problems_scenario("problems-list", "doctor", &panel);
+
+    let notes = out["notes"].to_string();
+    assert!(notes.contains("a sample of the requests"), "{notes}");
+    assert!(!notes.contains(EACH_REPLY), "{notes}");
+}
 
 /// Large counts read short in the table and the notes, as on the other views,
 /// and exact in the report.

@@ -24,7 +24,7 @@ pub const MAX_ROWS: usize = 64;
 pub enum ProblemKind {
     /// The request ended in an error of routectl's own.
     InternalError,
-    /// The request ended because routectl could not read the reply.
+    /// Routectl could not read a reply, whatever the request then ended in.
     ReplyUnreadable,
     /// Routectl could not write a good reply in the client's format.
     ReplyNotRendered,
@@ -162,7 +162,7 @@ pub struct Ended {
     pub epoch_ms: i64,
 }
 
-/// One request that ended with something to list.
+/// One request with something to list.
 #[derive(Debug, Clone)]
 pub struct Sighting {
     /// When it ended.
@@ -171,7 +171,7 @@ pub struct Sighting {
     pub client_format: IngressDialect,
     /// Whether the client asked for a stream.
     pub streamed: bool,
-    /// What was seen, each once.
+    /// What was seen, each kind and provider format once.
     pub found: Vec<Found>,
     /// The model it was handed to.
     pub model: ModelNote,
@@ -183,28 +183,32 @@ pub struct Sighting {
     pub outline: Result<Arc<RequestOutline>, NoOutline>,
 }
 
-/// One thing a request ended with.
+/// One thing a request is listed for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     /// What it is.
     pub kind: ProblemKind,
     /// The provider format it was seen in.
     pub provider_format: Option<&'static str>,
+    /// How often the request showed it: the replies for
+    /// [`ProblemKind::ReplyUnreadable`], and 1 for any other kind.
+    pub count: u64,
     /// Masked places of an unexplained change; empty for any other kind.
     pub paths: Vec<WirePattern>,
 }
 
 /// One row: a key, how often it was seen, and what the newest request that
-/// ended with it was.
+/// showed it was.
 #[derive(Debug, Clone)]
 pub struct Row {
     /// What the row counts.
     pub key: RowKey,
-    /// Requests that ended with it.
+    /// The replies for [`ProblemKind::ReplyUnreadable`], of which one request
+    /// can have several, and the requests that showed any other kind.
     pub count: u64,
-    /// When the first of them ended, epoch milliseconds.
+    /// When the first request that showed it ended, epoch milliseconds.
     pub first_seen_ms: i64,
-    /// When the last of them ended.
+    /// When the last such request ended.
     pub last: Ended,
     /// Of the last one.
     pub model: ModelNote,
@@ -281,6 +285,7 @@ impl ProblemStore {
         for Found {
             kind,
             provider_format,
+            count,
             paths,
         } in found
         {
@@ -292,7 +297,7 @@ impl ProblemStore {
             };
             state.add(Row {
                 key,
-                count: 1,
+                count,
                 first_seen_ms: ended.epoch_ms,
                 last: ended,
                 model,
@@ -348,7 +353,8 @@ impl State {
 }
 
 impl Row {
-    /// Add `seen`, one more request with the same key.
+    /// Add the count of `seen`, one more request with the same key. What it
+    /// counts depends on the kind: see [`Row::count`].
     fn merge(&mut self, seen: Self) {
         self.count = self.count.saturating_add(seen.count);
         self.first_seen_ms = self.first_seen_ms.min(seen.first_seen_ms);

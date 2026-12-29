@@ -930,6 +930,15 @@ impl Error {
         }
     }
 
+    /// Whether the provider sent something routectl could not accept, whatever
+    /// became of the reply. Says what happened, for an account of it;
+    /// [`Error::is_refused_reply`] decides how a request goes on. They differ
+    /// on [`Error::upstream_cut_after_refusal`]: its last frame was refused,
+    /// and the stream is still handled as one that was cut.
+    pub fn is_unreadable_reply(&self) -> bool {
+        self.is_refused_reply() || self.reply_defect().is_some()
+    }
+
     /// How a stream that ended in this error failed.
     pub fn stream_failure_kind(&self) -> StreamFailureKind {
         if self.reply_defect().is_some() {

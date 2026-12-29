@@ -199,6 +199,12 @@ fn unreadable_rows() -> Vec<Row> {
             frame("contentBlockDelta", "{\"contentBlockIndex\":"),
             unreadable,
         ),
+        row(
+            "converse frame",
+            Lane::Converse,
+            corrupted(frame("messageStop", r#"{"stopReason":"end_turn"}"#)),
+            unreadable,
+        ),
     ]
 }
 
@@ -279,12 +285,20 @@ fn other_rows() -> Vec<Row> {
     ]
 }
 
-/// How a stream that ends in the error of `items` failed.
-fn kind_of_end(items: &[Result<ChatChunk>]) -> StreamFailureKind {
+/// The error the stream of `items` ends in.
+fn end_of(items: &[Result<ChatChunk>]) -> &Error {
     let Some(Err(error)) = items.last() else {
         panic!("the stream ends in an error: {items:?}");
     };
-    error.stream_failure_kind()
+    error
+}
+
+/// `error` failed as `kind`, and only a refused chunk is an unreadable reply: a
+/// stream that was cut is not.
+fn assert_failed_as(error: &Error, kind: StreamFailureKind, case: &str) {
+    assert_eq!(error.stream_failure_kind(), kind, "{case}");
+    let is_unreadable = kind == StreamFailureKind::RejectedChunk;
+    assert_eq!(error.is_unreadable_reply(), is_unreadable, "{case}");
 }
 
 async fn noted_after(row: Row) -> (Option<ReplyReadFailure>, Vec<Result<ChatChunk>>) {
@@ -308,11 +322,7 @@ async fn an_event_that_does_not_parse_is_noted_on_every_lane() {
         let (noted, items) = noted_after(row).await;
 
         assert_eq!(noted, expected, "{name}");
-        assert_eq!(
-            kind_of_end(&items),
-            StreamFailureKind::RejectedChunk,
-            "{name}"
-        );
+        assert_failed_as(end_of(&items), StreamFailureKind::RejectedChunk, name);
     }
 }
 
@@ -333,7 +343,7 @@ async fn a_cut_a_stop_and_a_provider_error_are_not_unreadable() {
         } else {
             StreamFailureKind::Other
         };
-        assert_eq!(kind_of_end(&items), kind, "{name}");
+        assert_failed_as(end_of(&items), kind, name);
     }
 }
 
@@ -365,6 +375,8 @@ async fn a_whole_answer_read_from_a_responses_stream_notes_what_does_not_parse()
             "{name}: {answer:?}"
         );
         assert_eq!(slot.snapshot().reply_read_failure, expected, "{name}");
+        let error = answer.expect_err("matched above");
+        assert_eq!(error.is_unreadable_reply(), expected.is_some(), "{name}");
     }
 }
 
@@ -422,7 +434,13 @@ async fn a_whole_reply_notes_a_connection_lost_and_a_body_that_is_not_json_apart
 
             let answer = provider_at(lane, &server.uri()).await.complete(req).await;
 
+            let is_unreadable = answer.as_ref().is_err_and(Error::is_unreadable_reply);
             assert!(answer.is_err(), "{lane:?} {name}");
+            assert_eq!(
+                is_unreadable,
+                expected == ReplyReadFailure::Unreadable,
+                "{lane:?} {name}"
+            );
             // A body the class already names needs no note of its own.
             let noted = slot.snapshot().reply_read_failure;
             let named_by_class = matches!(answer, Err(Error::NormalizeResponse(..)));
@@ -527,7 +545,7 @@ async fn a_stream_that_stops_in_an_unfinished_line_is_never_whole() {
             let items = drain(lane.open(request(&slot), body).await).await;
 
             assert!(!text_of(&items).is_empty(), "{lane:?}, {name}: the text");
-            assert_eq!(kind_of_end(&items), failure, "{lane:?}, {name}");
+            assert_failed_as(end_of(&items), failure, &format!("{lane:?}, {name}"));
         }
     }
 }
@@ -548,8 +566,7 @@ async fn a_whole_answer_is_never_made_of_a_responses_stream_that_did_not_finish(
 
         let answer = provider.complete(request(&slot)).await;
 
-        let error = answer.expect_err(name);
-        assert_eq!(error.stream_failure_kind(), failure, "{name}");
+        assert_failed_as(&answer.expect_err(name), failure, name);
     }
 }
 
@@ -575,11 +592,8 @@ async fn a_byte_that_is_not_utf8_ends_the_stream_wherever_it_is() {
             let items = drain(lane.open(request(&slot), body).await).await;
 
             assert!(!text_of(&items).is_empty(), "{lane:?}, {name}: the text");
-            assert_eq!(
-                kind_of_end(&items),
-                StreamFailureKind::RejectedChunk,
-                "{lane:?}, {name}"
-            );
+            let case = format!("{lane:?}, {name}");
+            assert_failed_as(end_of(&items), StreamFailureKind::RejectedChunk, &case);
         }
     }
 }
@@ -624,11 +638,8 @@ async fn a_first_line_that_is_not_utf8_is_a_refused_chunk() {
         let items = drain(lane.open(request(&slot), BAD_BYTES.to_vec()).await).await;
 
         assert_eq!(items.len(), 1, "{lane:?}: {items:?}");
-        assert_eq!(
-            kind_of_end(&items),
-            StreamFailureKind::RejectedChunk,
-            "{lane:?}"
-        );
+        let case = format!("{lane:?}");
+        assert_failed_as(end_of(&items), StreamFailureKind::RejectedChunk, &case);
     }
 }
 
@@ -720,11 +731,11 @@ async fn a_stream_with_bare_carriage_returns_and_no_closing_event_is_cut() {
             let items = drain(provider.stream(request(&slot)).await.expect("a stream")).await;
 
             let cut = StreamFailureKind::ConnectionCut;
-            assert_eq!(kind_of_end(&items), cut, "{lane:?}, {} splits", at.len());
+            let case = format!("{lane:?}, {} splits", at.len());
+            assert_failed_as(end_of(&items), cut, &case);
             if lane == Lane::Responses {
                 let answer = provider.complete(request(&slot)).await;
-                let error = answer.expect_err("a whole answer");
-                assert_eq!(error.stream_failure_kind(), cut, "{} splits", at.len());
+                assert_failed_as(&answer.expect_err("a whole answer"), cut, &case);
             }
         }
     }

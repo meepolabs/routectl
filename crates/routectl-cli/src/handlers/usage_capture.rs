@@ -1195,8 +1195,7 @@ impl UsageCapture {
         }
         let class = error_class_of(e);
         self.record.error_class = Some(class.to_string());
-        let is_unanswered = matches!(e, Error::Upstream { status: 0, .. });
-        self.failure = FinalFailure::of_class(class, is_unanswered);
+        self.failure = FinalFailure::of_class(class);
         if let Some(reason) = e.upstream_reason() {
             self.stamp_extra("upstream_reason", reason.as_str());
         }
@@ -1211,6 +1210,17 @@ impl UsageCapture {
         }
     }
 
+    /// [`Self::observe_error`] for the error a stream ends in after its first
+    /// content. The dispatch walk has handed that stream over and does not see
+    /// its end, so an unreadable reply is counted here; the walk counts every
+    /// other one.
+    pub(crate) fn observe_mid_stream_error(&mut self, e: &Error) {
+        self.observe_error(e);
+        if e.is_unreadable_reply() {
+            self.observation.note_unreadable_reply();
+        }
+    }
+
     /// [`Self::observe_error`] for a good reply routectl could not write in
     /// the client's format, whatever the variant of `e`.
     pub(crate) fn observe_render_failure(&mut self, e: &Error) {
@@ -1220,7 +1230,7 @@ impl UsageCapture {
 
     /// Whether a request that ends well now may be listed.
     pub(super) fn may_report(&self) -> bool {
-        self.report_seed.is_some() && self.observation.has_losses()
+        self.report_seed.is_some() && self.observation.has_findings()
     }
 
     /// The report of a finished request that is listed, for a caller that

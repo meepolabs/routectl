@@ -74,7 +74,10 @@ standalone release tags; their changes are folded into the 0.4.0 and
   ended in an error of routectl's own, the replies it could not read or could not write in the client's format, the
   changes its wire check cannot explain, and what a provider's format has no place for. Each row has a count, times,
   the formats, the model if the shipped price table lists it, and an outline of a request that showed it: its settings,
-  tools and message shapes without any of its content. A provider's outages, refusals and cut streams are not listed.
+  tools and message shapes without any of its content. A provider's outages, refusals and cut streams are not listed,
+  except a stream that closed right after a part routectl could not read.
+  A reply routectl could not read is counted each time under the format that sent it, also when another model then
+  answered the request, so a provider that keeps sending such replies shows without reading the log.
   The list is kept in memory, is gone after a restart and writes no log line. See "Problems and known limits on
   `/status/problems`" in `docs/CONFIGURATION.md`.
 - **Report a problem from the dashboard.** The Doctor tab lists the problems above in plain words, with "Known limits"
@@ -85,8 +88,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   listed itself" in `docs/TROUBLESHOOTING.md`.
 - **The usage database tells a reply routectl could not write from a stream the provider broke off.** Such a row now
   has `render` as `extra.stream_stage`; until now it had none. For Rust users, `ObservationSnapshot` gains
-  `wire_changes`, `last_egress`, `reply_read_failure` and `tried_model` (a `TriedModel`), and
-  `routectl_core::wire_check` gains `WireChange` and `WirePattern`.
+  `wire_changes`, `last_egress`, `reply_read_failure`, `unreadable_replies` and `tried_model` (a `TriedModel`),
+  `Error` gains `is_unreadable_reply`, and `routectl_core::wire_check` gains `WireChange` and `WirePattern`.
 - **A warning when a Responses provider streams something routectl cannot place.** A tool call or text that arrives only
   at the end of a stream, text that belongs to no open message, and a finished call that names a different call
   each log one warning per reply and are named on the usage row. Replies are unchanged. See "Responses stream

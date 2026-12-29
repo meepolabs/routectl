@@ -8,9 +8,9 @@ use routectl_core::{ChatRequest, Error, RefusalReason, RequestObservation};
 
 use super::{DispatchTarget, Router};
 
-/// Where a request's local refusals are counted: the lane's ingress side
-/// and the request's observation slot. Built once per walk, before any
-/// attempt edits the request.
+/// Where a request's local refusals and unreadable replies are counted: the
+/// lane's ingress side and the request's observation slot. Built once per
+/// walk, before any attempt edits the request.
 #[derive(Debug, Clone, Default)]
 pub(super) struct RefusalOrigin {
     ingress: Option<IngressDialect>,
@@ -23,6 +23,16 @@ impl RefusalOrigin {
         Self {
             ingress: ingress_dialect_of(req),
             observation: req.routectl_internal.observation.clone(),
+        }
+    }
+
+    /// Count the current attempt's reply on the request's slot when `err` says
+    /// routectl could not accept it.
+    pub(super) fn note_unreadable_reply(&self, err: &Error) {
+        if let Some(observation) = &self.observation
+            && err.is_unreadable_reply()
+        {
+            observation.note_unreadable_reply();
         }
     }
 }

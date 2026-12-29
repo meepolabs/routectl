@@ -257,6 +257,34 @@ fn the_last_read_failure_wins_and_the_next_attempt_forgets_only_that() {
     assert_eq!(cleared.wire_changes.len(), 1);
 }
 
+#[test]
+fn an_unreadable_reply_counts_for_the_surface_of_its_attempt_and_stays() {
+    let slot = RequestObservation::new();
+    let surfaces = [
+        Some(EgressKind::Gemini),
+        Some(EgressKind::OpenaiCompat),
+        Some(EgressKind::Gemini),
+        None,
+    ];
+    assert!(!slot.has_findings());
+
+    for egress in surfaces {
+        slot.begin_attempt(egress, "m1");
+        slot.note_unreadable_reply();
+    }
+    slot.begin_attempt(Some(EgressKind::AnthropicApi), "m1");
+
+    assert!(slot.has_findings());
+    assert_eq!(
+        slot.snapshot().unreadable_replies,
+        [
+            (Some(EgressKind::Gemini), 2),
+            (Some(EgressKind::OpenaiCompat), 1),
+            (None, 1),
+        ]
+    );
+}
+
 fn finding(keys: &[&str], class: PathClass) -> Finding {
     Finding {
         path: WirePath::from_segments(keys.iter().copied()),

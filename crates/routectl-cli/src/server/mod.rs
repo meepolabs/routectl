@@ -339,6 +339,10 @@ mod problems_daemon_tests;
 mod problems_model_tests;
 
 #[cfg(test)]
+#[path = "problems_refused_tests.rs"]
+mod problems_refused_tests;
+
+#[cfg(test)]
 #[path = "problems_secrets_tests.rs"]
 mod problems_secrets_tests;
 

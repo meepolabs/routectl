@@ -456,7 +456,8 @@ impl Router {
     }
 
     /// Observability seam at the router's class-decision point. Bumps the
-    /// fail-closed-unknown / feature-unsupported counters, emits the stable
+    /// fail-closed-unknown / feature-unsupported counters, counts a reply
+    /// routectl could not accept on the request's slot, emits the stable
     /// FeatureUnsupported event when applicable, and emits exactly one
     /// class-decision event (DEBUG, or WARN on an Unknown-classified
     /// upstream outcome). Called from BOTH dispatch error arms with only
@@ -481,6 +482,7 @@ impl Router {
         if let Some(reason) = err.refusal_reason() {
             self.count_local_refusal(refusal_origin, target, reason);
         }
+        refusal_origin.note_unreadable_reply(err);
         let facts = upstream_facts(err);
         let model = target.nickname.as_deref().unwrap_or("");
         match &cf.class {

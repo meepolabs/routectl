@@ -28,6 +28,7 @@ fn sighting(base: Instant, secs: u64, kinds: &[ProblemKind]) -> Sighting {
             .map(|kind| Found {
                 kind: *kind,
                 provider_format: Some("lane"),
+                count: 1,
                 paths: Vec::new(),
             })
             .collect(),

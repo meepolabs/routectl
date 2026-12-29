@@ -468,6 +468,8 @@ fn a_refused_reply_is_its_own_class_and_a_cut_one_is_a_network_error() {
     for (name, err, class) in rows {
         assert_eq!(classify(&err, None).class, class, "{name}");
         assert_eq!(err.is_refused_reply(), class == RefusedReply, "{name}");
+        let is_unreadable = class == RefusedReply || name == "status 0, cut after a refused frame";
+        assert_eq!(err.is_unreadable_reply(), is_unreadable, "{name}");
     }
 }
 

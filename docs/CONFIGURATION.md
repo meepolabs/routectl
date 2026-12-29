@@ -7671,9 +7671,10 @@ row; see [Report a problem routectl listed itself](TROUBLESHOOTING.md#report-a-p
   runs on and when the daemon started.
 - `problems`, newest first. `kind` is one of:
   - `internal_error`: the request ended in an error of routectl's own;
-  - `reply_unreadable`: the request ended because routectl could not read the
-    provider's reply, whole or streamed. A connection that broke off does not
-    count;
+  - `reply_unreadable`: routectl could not read a provider's reply, whole or
+    streamed. Every such reply counts, also when another target then answered
+    the request. A connection that broke off does not count, unless the stream
+    closed right after a part routectl could not read;
   - `reply_not_rendered`: the reply was good and routectl could not write it in
     the client's format;
   - `unexplained_change/<request or response>/<class>`: the wire check found a
@@ -7690,15 +7691,21 @@ row; see [Report a problem routectl listed itself](TROUBLESHOOTING.md#report-a-p
   parse.
 
 A provider's outages, refusals, rate limits and cut streams are not listed, and
-neither are refused requests, token counts, probes or clients that leave. An
-attempt that failed before another target answered is not listed as an error;
-what it lost or changed is.
+neither are refused requests, token counts or probes. A cut stream is listed
+after all when it closed right after a part routectl could not read. A client
+that leaves is not listed for leaving, but a reply routectl could not read
+before that still is. An attempt that failed before another target answered is
+listed only when routectl could not read its reply; what it lost or changed is
+listed too.
 
 Each row counts one kind for one `provider_format`, `client_format` and
 `streamed`. `id` names the row for as long as it exists. The rest describes the
 last request of the row:
 
-- `count`, `first_seen_ms`, `last_seen_ms`;
+- `count`: the replies for `reply_unreadable`, so one request can add more than
+  one, and the requests for every other kind;
+- `first_seen_ms`, `last_seen_ms`: when the first and the last of those requests
+  ended;
 - `model`: its upstream id when the price table shipped with routectl lists
   exactly that id, else `custom model`; null when the request was handed to
   targets of more than one model (`fell_back` is then true) or to none. A target

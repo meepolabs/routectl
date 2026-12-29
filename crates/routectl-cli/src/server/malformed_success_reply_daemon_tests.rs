@@ -52,7 +52,7 @@ const SECOND_COUNT: u64 = 43;
 const MAX_ATTEMPTS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lane {
+pub(super) enum Lane {
     Chat,
     Anthropic,
     Invoke,
@@ -62,7 +62,7 @@ enum Lane {
 }
 
 impl Lane {
-    const EVERY: [Self; 6] = [
+    pub(super) const EVERY: [Self; 6] = [
         Self::Chat,
         Self::Anthropic,
         Self::Invoke,
@@ -75,7 +75,7 @@ impl Lane {
     const ALL: [Self; 4] = [Self::Chat, Self::Anthropic, Self::Invoke, Self::Converse];
     const COUNTING: [Self; 3] = [Self::Anthropic, Self::Invoke, Self::Converse];
 
-    fn provider_toml(self) -> String {
+    pub(super) fn provider_toml(self) -> String {
         let key = crate::test_secret::file_ref(&key());
         let aws = format!(
             "cloud = {{ name = \"aws\", region = \"{REGION}\" }}\n\
@@ -102,7 +102,7 @@ impl Lane {
         }
     }
 
-    async fn provider(self, id: &str, origin: &str) -> Arc<dyn Provider> {
+    pub(super) async fn provider(self, id: &str, origin: &str) -> Arc<dyn Provider> {
         match self {
             Self::Chat => Arc::new(OpenAiCompatProvider::new(OpenAiCompatConfig::new(
                 id,

@@ -1165,7 +1165,7 @@ async fn drive_stream<A: IngressAdapter>(
                 let class = crate::ingress::StreamErrorClass::from_error(&e);
                 log_stream_failure(&e, &safe_msg, &class);
                 client_check.finish(StreamExit::UpstreamError);
-                capture.observe_error(&e);
+                capture.observe_mid_stream_error(&e);
                 capture.mark_stream_stage(StreamStage::MidStream);
                 capture.finalize(Outcome::UpstreamError);
                 evidence.end(StreamExit::UpstreamError);

@@ -15,14 +15,19 @@ use super::problems_rig_tests::{
 use super::problems_secrets_tests::{assert_no_new_mark, assert_shown, listed_now, markers};
 
 /// An event in the frame Bedrock streams it in.
-fn frame(event: &Value) -> Vec<u8> {
-    use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
+pub(super) fn frame(event: &Value) -> Vec<u8> {
     use base64::Engine as _;
     let bytes = base64::engine::general_purpose::STANDARD.encode(event.to_string());
+    frame_of("chunk", &json!({"bytes": bytes}).to_string())
+}
+
+/// A Bedrock frame of type `event_type` around `payload`.
+pub(super) fn frame_of(event_type: &str, payload: &str) -> Vec<u8> {
+    use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
     let text = |value: &str| HeaderValue::String(value.to_owned().into());
-    let message = Message::new(json!({"bytes": bytes}).to_string().into_bytes())
+    let message = Message::new(payload.to_owned().into_bytes())
         .add_header(Header::new(":message-type", text("event")))
-        .add_header(Header::new(":event-type", text("chunk")));
+        .add_header(Header::new(":event-type", text(event_type)));
     let mut frame = Vec::new();
     aws_smithy_eventstream::frame::write_message_to(&message, &mut frame).expect("a frame");
     frame

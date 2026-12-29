@@ -42,19 +42,12 @@ const fn variant_of(error: &Error) -> &'static str {
     }
 }
 
-/// The kinds listed with no note about the reply, a note of lost bytes, and
-/// one of unreadable bytes.
-type Listed = [&'static [ProblemKind]; 3];
+const NEVER: &[ProblemKind] = &[];
+const ALWAYS: &[ProblemKind] = &[ProblemKind::InternalError];
 
-const NEVER: Listed = [&[]; 3];
-const ALWAYS: Listed = [&[ProblemKind::InternalError]; 3];
-const UNREADABLE: &[ProblemKind] = &[ProblemKind::ReplyUnreadable];
-const WHEN_UNREADABLE: Listed = [&[], &[], UNREADABLE];
-const UNLESS_LOST: Listed = [UNREADABLE, &[], UNREADABLE];
-
-/// Every variant of [`Error`], its class in the usage row and what is listed.
-/// `Upstream` stands here twice: only its status 0 is no answer.
-fn endings() -> Vec<(&'static str, Error, &'static str, Listed)> {
+/// Every variant of [`Error`], its class in the usage row and what is listed
+/// for a request that ends in it.
+fn endings() -> Vec<(&'static str, Error, &'static str, &'static [ProblemKind])> {
     let m = || "m".to_owned();
     let reason = RefusalReason::Unparseable;
     let local = Error::LocalRefusal {
@@ -79,14 +72,9 @@ fn endings() -> Vec<(&'static str, Error, &'static str, Listed)> {
     let no_answer = Error::upstream("p", 0, "m");
     vec![
         ("Upstream", refused, "upstream", NEVER),
-        ("Upstream", no_answer, "upstream", WHEN_UNREADABLE),
+        ("Upstream", no_answer, "upstream", NEVER),
         ("NormalizeRequest", request, "normalize_request", NEVER),
-        (
-            "NormalizeResponse",
-            reply,
-            "normalize_response",
-            UNLESS_LOST,
-        ),
+        ("NormalizeResponse", reply, "normalize_response", NEVER),
         (
             "UnknownProvider",
             Error::UnknownProvider(m()),
@@ -110,12 +98,7 @@ fn endings() -> Vec<(&'static str, Error, &'static str, Listed)> {
             NEVER,
         ),
         ("LocalRefusal", local, "local_refusal", NEVER),
-        (
-            "Streaming",
-            Error::streaming(m()),
-            "streaming",
-            WHEN_UNREADABLE,
-        ),
+        ("Streaming", Error::streaming(m()), "streaming", NEVER),
         (
             "NotImplemented",
             Error::NotImplemented(m(), m()),
@@ -139,17 +122,18 @@ fn endings() -> Vec<(&'static str, Error, &'static str, Listed)> {
     ]
 }
 
-/// What the capture of a request that ended in `error` lists.
-fn listed(error: &Error, read: Option<ReplyReadFailure>, usage: &UsageHandle) -> Vec<ProblemKind> {
+/// What the capture of a request that ended in `error` lists, after `unreadable`
+/// replies routectl could not read.
+fn listed(error: &Error, unreadable: u64, usage: &UsageHandle) -> Vec<(ProblemKind, u64)> {
     let mut req = ChatRequest::default();
     req.routectl_internal.ingress_wire = Some(wire(8));
     let (record, usage) = (UsageRecord::default(), usage.clone());
     let (unread, problems) = (Arc::default(), Arc::default());
     let mut capture =
         UsageCapture::for_request(record, usage, String::new(), &mut req, unread, problems);
-    if let Some(read) = read {
-        let slot = req.routectl_internal.observation.as_ref().expect("a slot");
-        slot.note_reply_read_failure(read);
+    let slot = req.routectl_internal.observation.as_ref().expect("a slot");
+    for _ in 0..unreadable {
+        slot.note_unreadable_reply();
     }
     capture.observe_error(error);
     capture.finalize(Outcome::UpstreamError);
@@ -159,7 +143,7 @@ fn listed(error: &Error, read: Option<ReplyReadFailure>, usage: &UsageHandle) ->
     found
         .into_iter()
         .flatten()
-        .map(|found| found.kind)
+        .map(|found| (found.kind, found.count))
         .collect()
 }
 
@@ -167,21 +151,13 @@ fn listed(error: &Error, read: Option<ReplyReadFailure>, usage: &UsageHandle) ->
 fn every_error_has_one_class_and_what_is_listed_follows_it() {
     let dir = crate::test_usage_dir::usage_dir();
     let (usage, _writer) = UsageWriter::start(dir.join("usage.db"), CHANNEL_CAPACITY, 0);
-    let notes = [
-        None,
-        Some(ReplyReadFailure::Interrupted),
-        Some(ReplyReadFailure::Unreadable),
-    ];
     for (variant, error, class, expected) in endings() {
         assert_eq!(variant_of(&error), variant);
         assert_eq!(error_class_of(&error), class, "{variant}");
-        for (note, expected) in notes.into_iter().zip(expected) {
-            assert_eq!(
-                listed(&error, note, &usage),
-                expected,
-                "{error:?}, {note:?}"
-            );
-        }
+        let mut expected: Vec<_> = expected.iter().map(|kind| (*kind, 1)).collect();
+        assert_eq!(listed(&error, 0, &usage), expected, "{error:?}");
+        expected.push((ProblemKind::ReplyUnreadable, 2));
+        assert_eq!(listed(&error, 2, &usage), expected, "{error:?}, after two");
     }
 }
 

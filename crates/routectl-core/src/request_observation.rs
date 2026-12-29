@@ -221,6 +221,9 @@ pub struct ObservationSnapshot {
     /// Why the reply of the last provider call could not be read to its end,
     /// if it could not. Says nothing about how the request ended.
     pub reply_read_failure: Option<ReplyReadFailure>,
+    /// How many replies routectl could not accept, by the wire surface that
+    /// sent them, over all provider calls of the request.
+    pub unreadable_replies: Vec<(Option<EgressKind>, u64)>,
     /// Whether the request is routectl's own probe traffic.
     pub probe: bool,
 }
@@ -241,6 +244,7 @@ struct State {
     tried_model: TriedModel,
     last_egress: Option<EgressKind>,
     reply_read_failure: Option<ReplyReadFailure>,
+    unreadable_replies: Vec<(Option<EgressKind>, u64)>,
     probe: bool,
 }
 
@@ -294,11 +298,30 @@ impl RequestObservation {
         });
     }
 
-    /// Whether the request lost content or was changed without a declared edit
-    /// so far. Copies nothing, unlike [`Self::snapshot`].
+    /// Count one reply of the current attempt that is an
+    /// [`Error::is_unreadable_reply`](crate::Error::is_unreadable_reply), for
+    /// the wire surface [`Self::begin_attempt`] named.
+    pub fn note_unreadable_reply(&self) {
+        self.with_state(|s| {
+            let egress = s.last_egress;
+            let counted = s.unreadable_replies.iter_mut().find(|(e, _)| *e == egress);
+            match counted {
+                Some((_, count)) => *count = count.saturating_add(1),
+                None => s.unreadable_replies.push((egress, 1)),
+            }
+        });
+    }
+
+    /// Whether the request lost content, was changed without a declared edit
+    /// or got a reply routectl could not accept so far. Copies nothing, unlike
+    /// [`Self::snapshot`].
     #[must_use]
-    pub fn has_losses(&self) -> bool {
-        self.with_state(|s| !s.translation_drops.is_empty() || !s.wire_changes.is_empty())
+    pub fn has_findings(&self) -> bool {
+        self.with_state(|s| {
+            !s.translation_drops.is_empty()
+                || !s.wire_changes.is_empty()
+                || !s.unreadable_replies.is_empty()
+        })
     }
 
     /// Count one local refusal.
@@ -373,6 +396,7 @@ impl RequestObservation {
             tried_model: s.tried_model.clone(),
             last_egress: s.last_egress,
             reply_read_failure: s.reply_read_failure,
+            unreadable_replies: s.unreadable_replies.clone(),
             probe: s.probe,
         })
     }

@@ -15,7 +15,7 @@ use axum::response::Response;
 use http_body::{Frame, SizeHint};
 use parking_lot::Mutex;
 use routectl_core::wire_check::{IngressDialect, IngressWire, MAX_OUTLINE_BODY_LEN, outline};
-use routectl_core::{ObservationSnapshot, ReplyReadFailure, TriedModel};
+use routectl_core::{ObservationSnapshot, TriedModel};
 use routectl_usage::{Harness, UsageRecord};
 
 use super::usage_capture::epoch_ms_now;
@@ -73,62 +73,55 @@ impl ReportSeed {
 }
 
 /// How a request that ended in an error failed, as far as the list cares: read
-/// from the class the usage row records, so the two never tell it apart.
+/// from the class the usage row records, so the two never tell it apart. A
+/// reply routectl could not read is no such failure: each one is counted on the
+/// request's slot where it is met.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FinalFailure {
     /// The error class `internal`.
     Internal,
-    /// The error class `normalize_response`: a whole reply that did not
-    /// arrive or did not parse.
-    ReplyRefused,
-    /// An error without a status from the provider: what a reply that cannot
-    /// be read ends in, and an outage too.
-    NoStatus,
     /// Routectl could not write the reply in the client's format.
     NotRendered,
 }
 
 impl FinalFailure {
     /// What an error of `class` ([`error_class_of`]) says; none for a class that
-    /// is never listed. `is_unanswered` when the provider gave no status, which
-    /// the class does not tell: a provider's own status rules a read failure
-    /// out, since a walk can return an earlier target's refusal after a later
-    /// reply broke.
+    /// is never listed.
     ///
     /// [`error_class_of`]: super::usage_capture::error_class_of
-    pub(super) fn of_class(class: &str, is_unanswered: bool) -> Option<Self> {
-        match class {
-            "internal" => Some(Self::Internal),
-            "normalize_response" => Some(Self::ReplyRefused),
-            "streaming" => Some(Self::NoStatus),
-            "upstream" if is_unanswered => Some(Self::NoStatus),
-            _ => None,
-        }
+    pub(super) fn of_class(class: &str) -> Option<Self> {
+        (class == "internal").then_some(Self::Internal)
     }
 }
 
-/// Everything the request ended with that is listed, each kind once.
+/// Everything of the request that is listed: what it ended in, and what
+/// happened to it on the way, on every target it was handed to.
 fn found_in(snapshot: &ObservationSnapshot, failure: Option<FinalFailure>) -> Vec<Found> {
-    let failed = match (failure, snapshot.reply_read_failure) {
-        (Some(FinalFailure::NotRendered), _) => Some(ProblemKind::ReplyNotRendered),
-        (Some(FinalFailure::Internal), _) => Some(ProblemKind::InternalError),
-        (Some(FinalFailure::ReplyRefused), None | Some(ReplyReadFailure::Unreadable))
-        | (Some(FinalFailure::NoStatus), Some(ReplyReadFailure::Unreadable)) => {
-            Some(ProblemKind::ReplyUnreadable)
-        }
-        _ => None,
-    };
-    let failed = failed.map(|kind| Found {
-        kind,
+    let failed = failure.map(|failure| Found {
+        kind: match failure {
+            FinalFailure::Internal => ProblemKind::InternalError,
+            FinalFailure::NotRendered => ProblemKind::ReplyNotRendered,
+        },
         provider_format: snapshot.last_egress.map(|egress| egress.label()),
+        count: 1,
         paths: Vec::new(),
     });
+    let unreadable = snapshot
+        .unreadable_replies
+        .iter()
+        .map(|(egress, count)| Found {
+            kind: ProblemKind::ReplyUnreadable,
+            provider_format: egress.map(|egress| egress.label()),
+            count: *count,
+            paths: Vec::new(),
+        });
     let changed = snapshot.wire_changes.iter().map(|change| Found {
         kind: ProblemKind::UnexplainedChange {
             leg: change.leg(),
             class: change.class(),
         },
         provider_format: Some(change.lane().egress().label()),
+        count: 1,
         paths: change.patterns().to_vec(),
     });
     let lost = snapshot
@@ -137,9 +130,15 @@ fn found_in(snapshot: &ObservationSnapshot, failure: Option<FinalFailure>) -> Ve
         .map(|(lane, class)| Found {
             kind: ProblemKind::KnownLimit { lane, class },
             provider_format: Some(lane),
+            count: 1,
             paths: Vec::new(),
         });
-    failed.into_iter().chain(changed).chain(lost).collect()
+    failed
+        .into_iter()
+        .chain(unreadable)
+        .chain(changed)
+        .chain(lost)
+        .collect()
 }
 
 /// A finished request that is to be listed. Dropping it outlines the body

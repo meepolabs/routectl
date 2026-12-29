@@ -44,6 +44,7 @@ fn sighting(
         found: vec![Found {
             kind,
             provider_format,
+            count: 1,
             paths: Vec::new(),
         }],
         model: ModelNote::Listed("claude-fable-5"),

@@ -110,19 +110,32 @@ async fn every_way_a_listed_request_ends() {
     for client in Client::ALL {
         for streamed in [false, true] {
             let lossy = client.lossy_body(streamed);
-            rows.push(("served", client, lossy.clone(), healthy(client), "200"));
+            rows.push((
+                "served",
+                client,
+                lossy.clone(),
+                vec![healthy(client)],
+                "200",
+            ));
             let refused = Target::new(client.lossy_wire(), down());
-            rows.push(("refused", client, lossy, refused, "503"));
+            rows.push(("refused", client, lossy, vec![refused], "503"));
             rows.push((
                 "unreadable",
                 client,
                 client.body(streamed),
-                chat(Answer::Unreadable),
+                vec![chat(Answer::Unreadable)],
                 if streamed { "200" } else { "502" },
+            ));
+            rows.push((
+                "unreadable, then served",
+                client,
+                client.body(streamed),
+                vec![chat(Answer::UnreadableFirst), healthy(client)],
+                "200",
             ));
         }
         let late = Target::new(client.lossy_wire(), Answer::Late(503));
-        rows.push(("late", client, client.lossy_body(true), late, "200"));
+        rows.push(("late", client, client.lossy_body(true), vec![late], "200"));
     }
     for client in [Client::Messages, Client::Chat] {
         let body = client.body(true);
@@ -130,13 +143,13 @@ async fn every_way_a_listed_request_ends() {
             "not rendered",
             client,
             body,
-            chat(Answer::Unrenderable),
+            vec![chat(Answer::Unrenderable)],
             "200",
         ));
     }
-    for (name, client, body, target, status) in rows {
+    for (name, client, body, targets, status) in rows {
         let case = format!("{name} {client:?} stream={}", body["stream"]);
-        let rig = Rig::start(&[target]).await;
+        let rig = Rig::start(&targets).await;
 
         let mut order = Order::of(&rig.store, &rig.daemon.base_url, client.route(), &body).await;
 

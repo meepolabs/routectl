@@ -219,6 +219,10 @@
       notes.push('routectl looks for changes it cannot explain in a sample of the requests, so ' +
         'their counts are lower than what happened.');
     }
+    if (data.problems.some(function (row) { return row.kind === 'reply_unreadable'; })) {
+      notes.push('A reply routectl could not read is counted each time, also when another model ' +
+        'then answered the request.');
+    }
     var dropped = num0(data.kinds_dropped);
     if (dropped > 0) {
       notes.push(humanCount(dropped) + phrase(dropped, ' older entry was', ' older entries were') +

@@ -28,6 +28,7 @@ fn sighting(secs: u64, kind: ProblemKind) -> Sighting {
         found: vec![Found {
             kind,
             provider_format: Some("openai-compat"),
+            count: 1,
             paths: Vec::new(),
         }],
         model: ModelNote::Listed("claude-fable-5"),
