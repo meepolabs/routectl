@@ -30,8 +30,9 @@ use uuid::Uuid;
 use routectl_core::{
     CacheCreation, ChatRequest, ChatResponse, Choice, ContentPart, Error, KnownContentPart,
     Message, MessageContent, MessageItemKey, MessageItemKeys, ReasoningDetail, ReasoningDetailKind,
-    RequestObservation, ResponsesEnvelope, ResponsesItemMembers, Result, Role, UpstreamMeta, Usage,
-    parse_cache_lifetime_member, sanitize_for_log,
+    RequestObservation, ResponsesEnvelope, ResponsesItemMembers, ResponsesMessageItem,
+    ResponsesMessagePart, Result, Role, UpstreamMeta, Usage, parse_cache_lifetime_member,
+    sanitize_for_log,
     wire_check::{IngressDialect, WireTap},
 };
 
@@ -39,6 +40,7 @@ use super::empty_optional::EmptyOptionalFilter;
 use super::response_types::{
     IncompleteDetails, OUTPUT_TEXT_PART_KEYS, ReasoningContent, ReasoningSummary,
     ResponseOutputItem, ResponsesOutputContent, ResponsesResponse, ResponsesUsage,
+    carry_annotations,
 };
 use super::{AuthKind, client_carries_unmodeled_items, lane_format_tag};
 
@@ -208,7 +210,7 @@ fn translate_filtered(
 
     let upstream_meta = Some(complete_meta(
         first_message_item_id(&body.output),
-        sole_output_text_part(&body.output),
+        message_items(&body.output),
         body.extras,
         output_item_members(&body.output),
     ));
@@ -232,20 +234,20 @@ fn translate_filtered(
 }
 
 /// The carrier of a complete response: tagged as parsed from a Responses
-/// body, with an envelope only when there is an item id, an unmodeled
+/// body, with an envelope only when there is a message item, an unmodeled
 /// top-level member or an unmodeled output item member to carry.
 fn complete_meta(
     message_item_id: Option<String>,
-    message_part: Option<(MessageItemKey, u32)>,
+    message_items: Vec<ResponsesMessageItem>,
     extras: serde_json::Map<String, Value>,
     item_members: ResponsesItemMembers,
 ) -> UpstreamMeta {
-    let meta = if message_item_id.is_none() && extras.is_empty() && item_members.is_empty() {
+    let meta = if message_items.is_empty() && extras.is_empty() && item_members.is_empty() {
         UpstreamMeta::default()
     } else {
         let mut envelope = ResponsesEnvelope::default();
         envelope.message_item_id = message_item_id;
-        envelope.message_part = message_part;
+        envelope.message_items = message_items;
         envelope.extras = extras;
         envelope.item_members = item_members;
         UpstreamMeta::from_responses_envelope(envelope)
@@ -255,21 +257,27 @@ fn complete_meta(
 
 /// The unmodeled members of every `message`, `function_call` and
 /// `reasoning` output item that has any, keyed by the identity the render
-/// emits the item under: a message or reasoning item by its `id`, a call by
-/// its `call_id`.
+/// emits the item under: a message item by its [`MessageItemKey`], a reasoning
+/// item by its `id`, a call by its `call_id`.
 fn output_item_members(output: &[ResponseOutputItem]) -> ResponsesItemMembers {
     let mut item_members = ResponsesItemMembers::default();
     let mut message_keys = MessageItemKeys::default();
     for item in output {
-        if let ResponseOutputItem::Message { id, content, .. } = item {
-            let key = message_keys.next(id);
-            item_members
-                .message_parts
-                .extend(output_text_part_members(&key, content));
-        }
         let (by_identity, identity, members) = match item {
-            ResponseOutputItem::Message { id, members, .. } => {
-                (&mut item_members.message, id, members)
+            ResponseOutputItem::Message {
+                id,
+                content,
+                members,
+                ..
+            } => {
+                let key = message_keys.next(id);
+                item_members
+                    .message_parts
+                    .extend(output_text_part_members(&key, content));
+                if !members.is_empty() {
+                    item_members.insert_message(&key, members.clone());
+                }
+                continue;
             }
             ResponseOutputItem::FunctionCall {
                 call_id, members, ..
@@ -295,42 +303,52 @@ fn output_text_part_members<'a>(
     content: &'a [ResponsesOutputContent],
 ) -> impl Iterator<Item = ((MessageItemKey, u32), serde_json::Map<String, Value>)> + 'a {
     content.iter().enumerate().filter_map(move |(index, part)| {
-        let ResponsesOutputContent::OutputText { members, .. } = part else {
+        let ResponsesOutputContent::OutputText {
+            members,
+            annotations,
+            ..
+        } = part
+        else {
             return None;
         };
         let mut members = members.clone();
         members.retain(|name, _| !OUTPUT_TEXT_PART_KEYS.contains(&name.as_str()));
+        carry_annotations(&mut members, annotations);
         let index = u32::try_from(index).ok()?;
         (!members.is_empty()).then(|| ((key.clone(), index), members))
     })
 }
 
-/// The identity of the answer's only `output_text` part: its message
-/// item's key and its position in that item's `content`. `None` when the
-/// answer has no such part or several, whose text the render joins into
-/// one part, under the first message item, that none of their members
-/// describes.
-fn sole_output_text_part(output: &[ResponseOutputItem]) -> Option<(MessageItemKey, u32)> {
+/// Every `message` output item with the parts [`walk_output`] puts into the
+/// canonical content.
+fn message_items(output: &[ResponseOutputItem]) -> Vec<ResponsesMessageItem> {
     let mut message_keys = MessageItemKeys::default();
-    let mut parts = output.iter().flat_map(|item| {
-        let ResponseOutputItem::Message { id, content, .. } = item else {
-            return Vec::new();
-        };
-        let key = message_keys.next(id);
-        content
-            .iter()
-            .enumerate()
-            .filter(|(_, part)| matches!(part, ResponsesOutputContent::OutputText { .. }))
-            .filter_map(|(index, _)| Some((key.clone(), u32::try_from(index).ok()?)))
-            .collect()
-    });
-    let sole = parts.next()?;
-    parts.next().is_none().then_some(sole)
+    output
+        .iter()
+        .filter_map(|item| {
+            let ResponseOutputItem::Message { id, content, .. } = item else {
+                return None;
+            };
+            let mut message = ResponsesMessageItem::new(message_keys.next(id), id);
+            message.parts = (0..)
+                .zip(content)
+                .filter_map(|(index, part)| match part {
+                    ResponsesOutputContent::OutputText { text, .. } => {
+                        Some((index, ResponsesMessagePart::Text { len: text.len() }))
+                    }
+                    ResponsesOutputContent::Refusal { .. } => {
+                        Some((index, ResponsesMessagePart::Refusal))
+                    }
+                    ResponsesOutputContent::Other => None,
+                })
+                .collect();
+            Some(message)
+        })
+        .collect()
 }
 
 /// The id of the first `message` output item, when the upstream sent a
-/// non-empty one. The render emits a single message item, so the first
-/// one's id is the one it echoes.
+/// non-empty one.
 fn first_message_item_id(output: &[ResponseOutputItem]) -> Option<String> {
     output.iter().find_map(|item| match item {
         ResponseOutputItem::Message { id, .. } if !id.is_empty() => Some(id.clone()),

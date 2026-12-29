@@ -3302,6 +3302,13 @@ fn compared_checks(snapshot: &WireCheckSnapshot) -> u64 {
         .sum()
 }
 
+/// The undeclared findings of `case`, once every leg of it was compared.
+pub(super) async fn undeclared(case: Case) -> Vec<String> {
+    let walked = Box::pin(walk_all(vec![case])).await;
+    assert!(walked.incomplete.is_empty(), "{:?}", walked.incomplete);
+    walked.unexplained()
+}
+
 /// Send `case` through the ingress against its own mock upstream and return
 /// what the check recorded, once the response is over.
 async fn walk(case: Case) -> (Case, WireCheckSnapshot) {
@@ -5288,27 +5295,23 @@ async fn a_responses_client_gets_the_output_text_logprobs() {
     }
 }
 
-/// Two message items each keep their own text and logprobs on a stream,
-/// whatever their ids: none, the same one, an empty one, or two distinct
-/// ones. A complete answer renders one message item under the first id the
-/// upstream sent, joining the text, and the joined part takes neither
-/// item's logprobs: they describe only part of its text.
+/// Two message items each keep their own text and logprobs, whole and
+/// streamed, whatever their ids: none, the same one, an empty one, or two
+/// distinct ones.
 #[tokio::test]
 async fn each_message_item_keeps_its_own_output_text_logprobs() {
     let input = json!([{"type": "message", "role": "user",
                         "content": [{"type": "input_text", "text": "hi"}]}]);
-    let plain = |text: &str| json!({"type": "output_text", "text": text, "annotations": []});
     let (m1, m2, none) = (json!("m1"), json!("m2"), Value::Null);
-    // (row, the two item ids, the ids a stream client gets them under, the
-    // id of the complete answer's one item)
+    // (row, the two item ids, the ids the client gets them under)
     let rows = [
-        ("distinct ids", [Some("m1"), Some("m2")], [&m1, &m2], &m1),
-        ("first without an id", [None, Some("m2")], [&none, &m2], &m2),
-        ("no ids", [None, None], [&none, &none], &none),
-        ("duplicate id", [Some("m1"), Some("m1")], [&m1, &m1], &m1),
-        ("empty ids", [Some(""), Some("")], [&none, &none], &none),
+        ("distinct ids", [Some("m1"), Some("m2")], [&m1, &m2]),
+        ("first without an id", [None, Some("m2")], [&none, &m2]),
+        ("no ids", [None, None], [&none, &none]),
+        ("duplicate id", [Some("m1"), Some("m1")], [&m1, &m1]),
+        ("empty ids", [Some(""), Some("")], [&none, &none]),
     ];
-    for (row, ids, client_ids, complete_id) in rows {
+    for (row, ids, client_ids) in rows {
         let items = [(ids[0], "a", -1), (ids[1], "b", -2)];
         for streamed in [true, false] {
             // Arrange
@@ -5328,14 +5331,10 @@ async fn each_message_item_keeps_its_own_output_text_logprobs() {
             let (_swap, client) = serve(&probe).await;
 
             // Assert
-            let expected = if streamed {
-                vec![
-                    (client_ids[0].clone(), output_text_with_logprobs("a", -1)),
-                    (client_ids[1].clone(), output_text_with_logprobs("b", -2)),
-                ]
-            } else {
-                vec![(complete_id.clone(), plain("ab"))]
-            };
+            let expected = [
+                (client_ids[0].clone(), output_text_with_logprobs("a", -1)),
+                (client_ids[1].clone(), output_text_with_logprobs("b", -2)),
+            ];
             assert_eq!(
                 client_output_text_parts(&client, streamed),
                 expected,

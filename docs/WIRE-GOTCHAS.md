@@ -335,6 +335,19 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   search, still go out. Only on Claude's own API
   (`crates/routectl-providers/src/hosted_search.rs`).
 
+- **A Responses reply keeps its message items, parts and `annotations` for a
+  Responses client.** Positions in `annotations` count from the start of their
+  own part, so parts are never joined, whole or streamed. A live
+  `response.output_text.annotation.added` event is re-stamped with the
+  `content_index` its part has at the client, and waits until that part is
+  open. A part with no text is left out of an answer that is text alone, with
+  the live events for its sources, and so is an item with nothing in it: a
+  stream opens a part at its first text, and a Claude target refuses empty
+  text when the client sends the reply back. Other clients get the text alone.
+  The client sends non-empty `annotations` back with its next request; they are
+  forwarded on `openai-responses`, not on Bedrock Mantle, and to no provider of
+  another format.
+
 - **A search result needs Claude's own encrypted copy.** Claude refuses a
   request whose history holds a `web_search_tool_result` it cannot decrypt.
   A search that ran at OpenAI has no such copy, so the blocks routectl makes

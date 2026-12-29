@@ -292,7 +292,7 @@ const SHOWN: [Shown; 17] = [
         true,
         Plant::Name,
         "/output/*/NAME",
-        &["/4/item/id", "/4/item/type"],
+        &["/4/item/type"],
     ),
     (
         &[Wire::Responses],

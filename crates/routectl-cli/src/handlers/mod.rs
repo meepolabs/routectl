@@ -23,6 +23,9 @@ pub mod stream_evidence_settle;
 pub mod usage_capture;
 
 #[cfg(test)]
+#[path = "annotation_history_e2e_tests.rs"]
+mod annotation_history_e2e_tests;
+#[cfg(test)]
 #[path = "cached_thinking_after_search_e2e_tests.rs"]
 mod cached_thinking_after_search_e2e_tests;
 #[cfg(test)]
@@ -103,6 +106,9 @@ mod reply_ending_e2e_tests;
 #[cfg(test)]
 #[path = "reply_lane_content_e2e_tests.rs"]
 mod reply_lane_content_e2e_tests;
+#[cfg(test)]
+#[path = "reply_message_items_e2e_tests.rs"]
+mod reply_message_items_e2e_tests;
 #[cfg(test)]
 #[path = "reply_reader_parity_e2e_tests.rs"]
 mod reply_reader_parity_e2e_tests;

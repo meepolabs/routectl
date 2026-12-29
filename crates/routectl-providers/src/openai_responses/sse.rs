@@ -68,7 +68,8 @@ use super::response::{
 };
 use super::response_types::{
     OUTPUT_FUNCTION_CALL_ITEM_KEYS, OUTPUT_MESSAGE_ITEM_KEYS, ResponsesResponse,
-    ResponsesStreamEvent, item_members, output_text_part_members, reasoning_item_members,
+    ResponsesStreamEvent, item_members, output_text_members, output_text_part_members,
+    reasoning_item_members,
 };
 use super::{AuthKind, lane_format_tag};
 
@@ -363,6 +364,7 @@ impl ResponsesStreamState {
             "response.output_item.added" => Ok(self.handle_item_added(provider_id, &event)),
             "response.output_text.delta" => Ok(self.handle_text_delta(provider_id, &event)),
             "response.output_text.done" => Ok(Vec::new()),
+            "response.content_part.done" => Ok(self.handle_part_done(&event)),
             "response.refusal.delta" => Ok(self.handle_refusal_delta(&event)),
             "response.refusal.done" => Ok(self.handle_refusal_done(&event)),
             "response.reasoning_summary_text.delta" => {
@@ -500,13 +502,14 @@ impl ResponsesStreamState {
             return Vec::new();
         }
 
-        let carrier = self.item_members_chunk(item, ItemEvent::Added);
+        let message_key = (item_type == "message").then(|| self.message_keys.next(&item_id));
+        let carrier = self.item_members_chunk(item, message_key.as_ref(), ItemEvent::Added);
+        if let Some(key) = message_key {
+            self.note_message(idx, &item_id, &key);
+            self.blocks.insert(idx, BlockState::Text { item_id, key });
+            return carrier.into_iter().collect();
+        }
         match item_type {
-            "message" => {
-                let key = self.message_keys.next(&item_id);
-                self.note_message(idx, &item_id, &key);
-                self.blocks.insert(idx, BlockState::Text { item_id, key });
-            }
             "reasoning" => {
                 let detail_index = self.next_detail_index;
                 self.next_detail_index += 1;
@@ -927,9 +930,14 @@ impl ResponsesStreamState {
             )
         ) && let Some(item) = event.item.as_ref()
         {
-            chunks.extend(self.item_members_chunk(item, ItemEvent::Done));
-            if let Some(BlockState::Text { key, .. }) = self.blocks.get(&idx) {
-                chunks.extend(self.part_members_chunk(key, item));
+            let message_key = match self.blocks.get(&idx) {
+                Some(BlockState::Text { key, .. }) => Some(key),
+                _ => None,
+            };
+            chunks.extend(self.item_members_chunk(item, message_key, ItemEvent::Done));
+            if let Some(key) = message_key {
+                let parts = item.get("content").map(output_text_part_members);
+                chunks.extend(self.part_members_chunk(key, parts.unwrap_or_default()));
             }
         }
         self.blocks.remove(&idx);
@@ -938,10 +946,16 @@ impl ResponsesStreamState {
 
     /// The chunk carrying the unmodeled members a `message`,
     /// `function_call` or `reasoning` item has on this item event, keyed by
-    /// the identity the Responses render emits the item under. `None` for
+    /// the identity the Responses render emits the item under, a message item
+    /// by its `message_key`. `None` for
     /// any other item, an item with no such member, or a client of another
     /// dialect, which has nowhere to put them.
-    fn item_members_chunk(&self, item: &Value, event: ItemEvent) -> Option<ChatChunk> {
+    fn item_members_chunk(
+        &self,
+        item: &Value,
+        message_key: Option<&MessageItemKey>,
+        event: ItemEvent,
+    ) -> Option<ChatChunk> {
         if !self.carries_unmodeled() {
             return None;
         }
@@ -952,28 +966,24 @@ impl ResponsesStreamState {
                 .to_string()
         };
         let mut by_item = ResponsesItemMembers::default();
-        let (by_identity, identity, members) = match item_type_of(item) {
-            "message" => (
-                &mut by_item.message,
-                identity("id"),
-                item_members(item, OUTPUT_MESSAGE_ITEM_KEYS),
-            ),
-            "function_call" => (
-                &mut by_item.function_call,
-                identity("call_id"),
-                item_members(item, OUTPUT_FUNCTION_CALL_ITEM_KEYS),
-            ),
-            "reasoning" => (
-                &mut by_item.reasoning,
-                identity("id"),
-                reasoning_item_members(item),
-            ),
+        let owned = match item_type_of(item) {
+            "message" => item_members(item, OUTPUT_MESSAGE_ITEM_KEYS),
+            "function_call" => item_members(item, OUTPUT_FUNCTION_CALL_ITEM_KEYS),
+            "reasoning" => reasoning_item_members(item),
             _ => return None,
         };
-        if members.is_empty() {
+        if owned.is_empty() {
             return None;
         }
-        by_identity.insert(identity, members);
+        match item_type_of(item) {
+            "message" => by_item.insert_message(message_key?, owned),
+            "function_call" => {
+                by_item.function_call.insert(identity("call_id"), owned);
+            }
+            _ => {
+                by_item.reasoning.insert(identity("id"), owned);
+            }
+        }
         let mut envelope = ResponsesEnvelope::default();
         match event {
             ItemEvent::Added => envelope.added_item_members = by_item,
@@ -987,15 +997,30 @@ impl ResponsesStreamState {
         )
     }
 
-    /// The chunk carrying the members of the finished `message` item's
-    /// `output_text` parts, under the item's `key`. `None` when no part has
-    /// one, or for a client of another dialect.
-    fn part_members_chunk(&self, key: &MessageItemKey, item: &Value) -> Option<ChatChunk> {
-        if !self.carries_unmodeled() {
-            return None;
+    /// Carry the members of a finished `output_text` part at once: the render
+    /// closes the part when the next one opens, before the item's done event.
+    fn handle_part_done(&self, event: &ResponsesStreamEvent) -> Vec<ChatChunk> {
+        let block = event.output_index.and_then(|index| self.blocks.get(&index));
+        let (Some(BlockState::Text { key, .. }), Some(part)) = (block, &event.part) else {
+            return Vec::new();
+        };
+        let members = output_text_members(part);
+        if members.is_empty() {
+            return Vec::new();
         }
-        let parts = output_text_part_members(item.get("content")?);
-        if parts.is_empty() {
+        let parts = vec![(event.content_index.unwrap_or(0), members)];
+        self.part_members_chunk(key, parts).into_iter().collect()
+    }
+
+    /// The chunk carrying the members of the `output_text` `parts` of the
+    /// message item keyed `key`, by position. `None` without one, or for a
+    /// client of another dialect.
+    fn part_members_chunk(
+        &self,
+        key: &MessageItemKey,
+        parts: Vec<(u32, serde_json::Map<String, Value>)>,
+    ) -> Option<ChatChunk> {
+        if parts.is_empty() || !self.carries_unmodeled() {
             return None;
         }
         let mut envelope = ResponsesEnvelope::default();

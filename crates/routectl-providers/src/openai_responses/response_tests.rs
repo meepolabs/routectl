@@ -596,18 +596,9 @@ fn translate_carries_the_first_message_item_id() {
 }
 
 #[test]
-fn translate_carries_no_envelope_without_a_message_item_id_or_member() {
+fn translate_carries_no_envelope_without_a_message_item_or_member() {
     let rows = [
-        (
-            "message without id",
-            json!([{"type": "message", "role": "assistant",
-                    "content": [{"type": "output_text", "text": "a"}]}]),
-        ),
-        (
-            "message with empty id",
-            json!([{"type": "message", "id": "", "role": "assistant",
-                    "content": [{"type": "output_text", "text": "a"}]}]),
-        ),
+        ("no item", json!([])),
         (
             "function call with only typed members",
             json!([{"type": "function_call", "call_id": "call_1",
@@ -1014,9 +1005,9 @@ fn translate_carries_output_text_part_members_under_each_items_own_key() {
     }
 }
 
-/// A part's `type`, `text` and `annotations` are the render's own and are
-/// never carried; a part with nothing else carries nothing, and a part
-/// after a refusal keeps its own index.
+/// A part's `type` and `text` are the render's own and are never carried, nor
+/// is an empty `annotations` list; a part with nothing else carries nothing,
+/// and a part after a refusal keeps its own index.
 #[test]
 fn translate_never_carries_the_typed_output_text_names() {
     // Arrange
@@ -1034,79 +1025,57 @@ fn translate_never_carries_the_typed_output_text_names() {
     // Assert
     assert_eq!(
         carried,
-        [(
-            (MessageItemKey::Id("msg_1".into()), 2),
-            json!({"logprobs": []})
-        )]
+        [
+            (
+                (MessageItemKey::Id("msg_1".into()), 0),
+                json!({"annotations": [{"k": 1}]})
+            ),
+            (
+                (MessageItemKey::Id("msg_1".into()), 2),
+                json!({"logprobs": []})
+            )
+        ]
     );
 }
 
-/// The answer's text is one upstream part only when the body has exactly
-/// one `output_text` part; that part is named, by its item's key and its
-/// position. With several, the render joins their text and no part is.
+/// Each message item is named with its own key, id and parts, a text part by
+/// its length in bytes and any part by its position in the item.
 #[test]
-fn translate_names_the_answer_part_only_when_there_is_exactly_one() {
-    let text = |text: &str| json!({"type": "output_text", "text": text, "logprobs": []});
-    let message = |id: Option<&str>, content: Value| {
-        let mut item = json!({"type": "message", "role": "assistant", "content": content});
-        if let Some(id) = id {
-            item["id"] = json!(id);
-        }
-        item
-    };
-    let refusal = json!({"type": "refusal", "refusal": "no"});
-    let rows = [
-        (
-            "one part",
-            vec![message(Some("msg_1"), json!([text("a")]))],
-            Some((MessageItemKey::Id("msg_1".into()), 0)),
-        ),
-        (
-            "one part after a refusal",
-            vec![message(Some("msg_1"), json!([refusal.clone(), text("a")]))],
-            Some((MessageItemKey::Id("msg_1".into()), 1)),
-        ),
-        (
-            "one part in an item without an id",
-            vec![message(None, json!([text("a")]))],
-            Some((MessageItemKey::Ordinal(0), 0)),
-        ),
-        (
-            "one part in the second item",
-            vec![
-                message(Some("msg_1"), json!([refusal])),
-                message(Some("msg_2"), json!([text("a")])),
-            ],
-            Some((MessageItemKey::Id("msg_2".into()), 0)),
-        ),
-        (
-            "an empty part",
-            vec![message(Some("msg_1"), json!([text("")]))],
-            Some((MessageItemKey::Id("msg_1".into()), 0)),
-        ),
-        (
-            "two parts of one item",
-            vec![message(Some("msg_1"), json!([text("a"), text("b")]))],
-            None,
-        ),
-        (
-            "two items",
-            vec![
-                message(Some("msg_1"), json!([text("a")])),
-                message(Some("msg_2"), json!([text("b")])),
-            ],
-            None,
-        ),
-    ];
-    for (row, output, expected) in rows {
-        // Arrange
-        let body = json!({"id": "resp_01", "status": "completed", "model": "m",
-                          "output": output});
+fn translate_names_every_message_item_with_its_parts() {
+    // Arrange
+    let text = |text: &str| json!({"type": "output_text", "text": text});
+    let body = json!({"id": "resp_01", "status": "completed", "model": "m", "output": [
+        {"type": "message", "id": "msg_1", "role": "assistant", "content": [
+            text("caf\u{e9}"), {"type": "zz_part"}, {"type": "refusal", "refusal": "no"}, text("")]},
+        {"type": "reasoning", "id": "rs_1", "summary": []},
+        {"type": "message", "id": "msg_1", "role": "assistant", "content": [text("b")]},
+        {"type": "message", "role": "assistant", "content": []}]});
 
-        // Act
-        let meta = parse(body).upstream_meta.expect("carrier");
+    // Act
+    let meta = parse(body).upstream_meta.expect("carrier");
 
-        // Assert
-        assert_eq!(meta.responses_message_part(), expected.as_ref(), "{row}");
-    }
+    // Assert
+    let items = meta.openai_responses.expect("envelope").message_items;
+    let named: Vec<_> = items
+        .into_iter()
+        .map(|item| (item.key, item.id, item.parts))
+        .collect();
+    let text = |len| ResponsesMessagePart::Text { len };
+    let id = || Some("msg_1".to_owned());
+    assert_eq!(
+        named,
+        [
+            (
+                MessageItemKey::Id("msg_1".into()),
+                id(),
+                vec![
+                    (0, text(5)),
+                    (2, ResponsesMessagePart::Refusal),
+                    (3, text(0))
+                ]
+            ),
+            (MessageItemKey::Ordinal(1), id(), vec![(0, text(1))]),
+            (MessageItemKey::Ordinal(2), None, vec![]),
+        ]
+    );
 }

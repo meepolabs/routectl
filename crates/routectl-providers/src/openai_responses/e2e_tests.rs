@@ -838,7 +838,10 @@ async fn complete_carries_no_codex_quota_without_codex_headers() {
         "no x-codex- family means no quota family on the carrier"
     );
     let mut envelope = routectl_core::ResponsesEnvelope::of_message_item_id("msg_1".into());
-    envelope.message_part = Some((routectl_core::MessageItemKey::Id("msg_1".into()), 0));
+    let key = routectl_core::MessageItemKey::Id("msg_1".into());
+    let mut item = routectl_core::ResponsesMessageItem::new(key, "msg_1");
+    item.parts = vec![(0, routectl_core::ResponsesMessagePart::Text { len: 4 })];
+    envelope.message_items = vec![item];
     assert_eq!(
         meta,
         routectl_core::UpstreamMeta::from_responses_envelope(envelope)

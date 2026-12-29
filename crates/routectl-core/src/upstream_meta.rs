@@ -253,8 +253,8 @@ impl UpstreamMeta {
             .and_then(|envelope| envelope.message_item_id.as_deref())
     }
 
-    /// The upstream OpenAI Responses `output_text` part a chunk's or
-    /// response's text is, if carried: see [`ResponsesEnvelope::message_part`].
+    /// The upstream OpenAI Responses `output_text` part a chunk's text is, if
+    /// carried: see [`ResponsesEnvelope::message_part`].
     pub fn responses_message_part(&self) -> Option<&(MessageItemKey, u32)> {
         self.openai_responses
             .as_ref()
@@ -599,10 +599,11 @@ pub struct ResponsesEnvelope {
     /// `content`. On a stream it rides on the first text chunk of each part
     /// and holds until the next one, so two message items stay apart
     /// whatever their ids. A chunk carrying refusal text names its
-    /// `refusal` part here the same way. On a complete response it is set only when the
-    /// answer's text is exactly this one part, the one case where the
-    /// part's members describe the text the render emits.
+    /// `refusal` part here the same way. Stream only.
     pub message_part: Option<(MessageItemKey, u32)>,
+    /// Every `message` output item of a complete response, in order, for the
+    /// Responses render alone to split the canonical content back into.
+    pub message_items: Vec<ResponsesMessageItem>,
     /// The raw `created_at` of the response, in epoch seconds.
     pub created_at: Option<i64>,
     /// Top-level response members canonical does not model, for the
@@ -640,7 +641,13 @@ impl ResponsesEnvelope {
     pub fn merge(self, other: Self) -> Self {
         let mut extras = other.extras;
         extras.extend(self.extras);
+        let message_items = if self.message_items.is_empty() {
+            other.message_items
+        } else {
+            self.message_items
+        };
         Self {
+            message_items,
             message_item_id: self.message_item_id.or(other.message_item_id),
             message_part: self.message_part.or(other.message_part),
             created_at: self.created_at.or(other.created_at),
@@ -651,14 +658,56 @@ impl ResponsesEnvelope {
     }
 }
 
+/// One `message` output item of a complete response: which parts of the
+/// canonical content are its own. It holds none of their text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResponsesMessageItem {
+    /// The key its parts' members are carried under.
+    pub key: MessageItemKey,
+    /// The item's `id`, when it has a non-empty one.
+    pub id: Option<String>,
+    /// Each content part the canonical content holds, in order, with its
+    /// position in the item's `content`.
+    pub parts: Vec<(u32, ResponsesMessagePart)>,
+}
+
+impl ResponsesMessageItem {
+    /// The item keyed `key` whose `id` is `id` (empty: none), without parts.
+    pub fn new(key: MessageItemKey, id: &str) -> Self {
+        Self {
+            key,
+            id: (!id.is_empty()).then(|| id.to_owned()),
+            parts: Vec::new(),
+        }
+    }
+}
+
+/// What a content part of a [`ResponsesMessageItem`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResponsesMessagePart {
+    /// An `output_text` part: the next `len` bytes of the content's text.
+    Text {
+        /// The length of its text in bytes.
+        len: usize,
+    },
+    /// A `refusal` part: the content's next refusal.
+    Refusal,
+}
+
 /// The members of Responses output items canonical does not model, each
 /// item's members keyed by the wire identity the render emits it under.
 /// Read only by the Responses render.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct ResponsesItemMembers {
-    /// `message` item members, keyed by the item `id`.
+    /// `message` item members, keyed by the item `id`, for an item whose
+    /// [`MessageItemKey`] is its id.
     pub message: BTreeMap<String, Map<String, Value>>,
+    /// The members of every other `message` item, keyed by its
+    /// [`MessageItemKey::Ordinal`].
+    pub message_by_ordinal: BTreeMap<u32, Map<String, Value>>,
     /// `function_call` item members, keyed by the item `call_id`.
     pub function_call: BTreeMap<String, Map<String, Value>>,
     /// `reasoning` item members, keyed by the item `id`.
@@ -669,9 +718,32 @@ pub struct ResponsesItemMembers {
 }
 
 impl ResponsesItemMembers {
+    /// Carry `members` for the `message` item keyed `key`.
+    pub fn insert_message(&mut self, key: &MessageItemKey, members: Map<String, Value>) {
+        match key {
+            MessageItemKey::Id(id) => self.message.insert(id.clone(), members),
+            MessageItemKey::Ordinal(at) => self.message_by_ordinal.insert(*at, members),
+        };
+    }
+
+    /// The members of the `message` item keyed `key`, or of one known by its
+    /// `id` alone (none: the empty id).
+    pub fn message_members(
+        &self,
+        key: Option<&MessageItemKey>,
+        id: Option<&str>,
+    ) -> Option<&Map<String, Value>> {
+        match key {
+            Some(MessageItemKey::Id(id)) => self.message.get(id),
+            Some(MessageItemKey::Ordinal(at)) => self.message_by_ordinal.get(at),
+            None => self.message.get(id.unwrap_or_default()),
+        }
+    }
+
     /// True when no item or part carries a member.
     pub fn is_empty(&self) -> bool {
         self.message.is_empty()
+            && self.message_by_ordinal.is_empty()
             && self.function_call.is_empty()
             && self.reasoning.is_empty()
             && self.message_parts.is_empty()
@@ -683,6 +755,8 @@ impl ResponsesItemMembers {
     pub fn merge(self, other: Self) -> Self {
         let mut message = other.message;
         message.extend(self.message);
+        let mut message_by_ordinal = other.message_by_ordinal;
+        message_by_ordinal.extend(self.message_by_ordinal);
         let mut function_call = other.function_call;
         function_call.extend(self.function_call);
         let mut reasoning = other.reasoning;
@@ -691,6 +765,7 @@ impl ResponsesItemMembers {
         message_parts.extend(self.message_parts);
         Self {
             message,
+            message_by_ordinal,
             function_call,
             reasoning,
             message_parts,
@@ -720,8 +795,8 @@ const MAX_KEY_ID_BYTES: usize = 256;
 /// Hands out the [`MessageItemKey`] of each `message` output item of one
 /// response, in the order the items appear. The parser walks the items
 /// through one of these and sends each key on with the item's text
-/// ([`ResponsesEnvelope::message_part`]), so a render never derives a key
-/// itself.
+/// ([`ResponsesEnvelope::message_part`]). A render that walks the carried
+/// `output_item.added` events of a stream through another gets the same keys.
 #[derive(Debug, Clone, Default)]
 pub struct MessageItemKeys {
     seen: std::collections::BTreeSet<String>,
@@ -955,6 +1030,31 @@ mod tests {
             merged.message_parts[&(MessageItemKey::Ordinal(1), 0)]["logprobs"],
             3
         );
+    }
+
+    /// An item with its own id and one without keep their members apart, in a
+    /// merge too, where `self` wins an item both carry.
+    #[test]
+    fn message_members_are_found_under_the_items_own_key() {
+        // Arrange
+        let (named, unnamed) = (MessageItemKey::Id("m".into()), MessageItemKey::Ordinal(1));
+        let carrying = |key: &MessageItemKey, phase: &str| {
+            let mut members = ResponsesItemMembers::default();
+            members.insert_message(key, object(serde_json::json!({"phase": phase})));
+            members
+        };
+        let older = carrying(&named, "b").merge(carrying(&unnamed, "old"));
+
+        // Act
+        let merged = carrying(&unnamed, "a").merge(older);
+
+        // Assert
+        let phase = |key, id| merged.message_members(key, id).map(|m| m["phase"].clone());
+        assert_eq!(phase(Some(&unnamed), Some("m")), Some("a".into()));
+        assert_eq!(phase(Some(&named), None), Some("b".into()));
+        assert_eq!(phase(None, Some("m")), Some("b".into()));
+        assert_eq!(phase(Some(&MessageItemKey::Ordinal(2)), Some("m")), None);
+        assert!(!carrying(&unnamed, "a").is_empty());
     }
 
     /// A fingerprint-only carrier can be built in a const context.

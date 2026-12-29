@@ -55,7 +55,8 @@
 //!
 //! A response parsed from a Responses upstream also carries the members
 //! canonical does not model: top-level members and `message` /
-//! `function_call` output item members on the envelope, and usage members
+//! `function_call` output item members on the envelope with those of the
+//! message items' parts (`annotations` included), and usage members
 //! (each details object whole) on the usage. Only this render emits them,
 //! after every typed key, and a typed key always wins, even when the render
 //! omits its value.
@@ -72,9 +73,9 @@ use serde_json::{Map, Value, json};
 
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect, WirePath};
 use routectl_core::{
-    ChatResponse, ContentPart, KnownContentPart, Message, MessageContent, MessageItemKey,
-    ReasoningDetail, ReasoningDetailKind, ResponsesItemMembers, Result, renders_reasoning_format,
-    renders_unknowns, shown_reasoning_text,
+    ChatResponse, ContentPart, KnownContentPart, Message, MessageContent, ReasoningDetail,
+    ReasoningDetailKind, ResponsesItemMembers, ResponsesMessageItem, ResponsesMessagePart, Result,
+    renders_reasoning_format, renders_unknowns, shown_reasoning_text,
 };
 
 use routectl_providers::openai_responses::{
@@ -110,17 +111,13 @@ pub(super) fn render_responses_response_declared(
         .as_ref()
         .and_then(|meta| meta.responses_message_item_id())
         .map(str::to_string);
-    let message_part = resp
-        .upstream_meta
-        .as_ref()
-        .and_then(|meta| meta.responses_message_part())
-        .cloned();
     let carries_unknowns = renders_unknowns(IngressDialect::Responses, resp.upstream_meta.as_ref());
     let envelope = resp
         .upstream_meta
         .as_ref()
         .and_then(|meta| meta.openai_responses.as_ref())
         .filter(|_| carries_unknowns);
+    let message_items = envelope.map_or(&[][..], |envelope| &envelope.message_items);
     let no_item_members = ResponsesItemMembers::default();
     let item_members = envelope.map_or(&no_item_members, |envelope| &envelope.item_members);
     let mut body = Map::new();
@@ -146,7 +143,7 @@ pub(super) fn render_responses_response_declared(
                 &c.message,
                 is_converted,
                 message_item_id.as_deref(),
-                message_part.as_ref(),
+                message_items,
                 item_members,
                 tool_namespaces,
                 edits,
@@ -208,8 +205,8 @@ const RESERVED_USAGE: &[&str] = &[
 const RESERVED_MESSAGE_ITEM: &[&str] = OUTPUT_MESSAGE_ITEM_KEYS;
 
 /// `output_text` part names this render owns: what [`output_text_block`]
-/// writes, the same list the egress leaves out of the part's carried
-/// members.
+/// writes. Of these the egress carries only non-empty `annotations`, which
+/// fill a list the render left empty.
 pub(super) const RESERVED_OUTPUT_TEXT_PART: &[&str] = OUTPUT_TEXT_PART_KEYS;
 
 const MESSAGE: &str = "message";
@@ -378,14 +375,14 @@ const REFUSED: &str = "refusal";
 /// then one top-level item per forward-compat Other part, then one
 /// function_call item per tool_call. With `in_order`, for a reply whose
 /// searches or citations were converted from another format, a new message
-/// item starts after each unmodeled item instead. The message item carries
-/// `message_item_id` when the upstream supplied one, and its text part the
-/// members of `message_part`, the one upstream part its text is, if any.
+/// item starts after each unmodeled item instead. With `message_items`, those
+/// of a Responses upstream, there is one message item for each. Otherwise the
+/// one message item carries `message_item_id` when the upstream supplied one.
 fn build_output(
     msg: &Message,
     in_order: bool,
     message_item_id: Option<&str>,
-    message_part: Option<&(MessageItemKey, u32)>,
+    message_items: &[ResponsesMessageItem],
     item_members: &ResponsesItemMembers,
     tool_namespaces: &BTreeMap<String, String>,
     edits: &mut ResponseEdits,
@@ -407,15 +404,19 @@ fn build_output(
             }
             output.push(item);
         }
-    } else if let Some(message_item) =
-        build_message_item(&msg.content, msg.refusal.as_deref(), message_item_id)
-    {
-        declare_message_item_status(output.len(), edits);
-        output.push(with_message_members(
-            message_item,
-            item_members,
-            message_part,
-        ));
+    } else {
+        let items = split_message_items(msg, message_items, item_members).unwrap_or_else(|| {
+            let item = build_message_item(&msg.content, msg.refusal.as_deref(), message_item_id);
+            item.map(|item| {
+                with_message_members(item, item_members.message_members(None, message_item_id))
+            })
+            .into_iter()
+            .collect()
+        });
+        for item in items {
+            declare_message_item_status(output.len(), edits);
+            output.push(item);
+        }
     }
 
     if !in_order {
@@ -433,51 +434,74 @@ fn build_output(
     output
 }
 
-/// `item`, a `message` output item, with the members `item_members` carries
-/// for its `id` (an absent id is the empty key) added after its own. Its
-/// `output_text` part takes the members carried for `source`, the one
-/// upstream part its text is, when it is the item's only `output_text` part
-/// and sits at that part's position. A part whose text joins several
-/// upstream parts has no `source` and takes none.
-pub(super) fn with_message_members(
-    item: Value,
+/// The content of `msg` as the upstream's message `items`, each with its own
+/// id, parts and carried members. `None` when there are none, or when they do
+/// not account for exactly this content. An item with no part, and an empty
+/// part of an answer that is text alone, are left out, as a stream leaves them
+/// out: the client sends back what it gets, and Claude refuses empty text.
+fn split_message_items(
+    msg: &Message,
+    items: &[ResponsesMessageItem],
     item_members: &ResponsesItemMembers,
-    source: Option<&(MessageItemKey, u32)>,
-) -> Value {
-    let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
-    let members = item_members.message.get(id);
-    let mut item = with_members(item, members, RESERVED_MESSAGE_ITEM);
-    let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) else {
-        return item;
-    };
-    let mut text_parts = content
-        .iter()
-        .enumerate()
-        .filter(|(_, part)| is_output_text(part))
-        .map(|(index, _)| index);
-    if let Some(at) = text_parts.next().filter(|_| text_parts.next().is_none()) {
-        content[at] = with_part_members(std::mem::take(&mut content[at]), at, item_members, source);
+) -> Option<Vec<Value>> {
+    if items.is_empty() || msg.refusal.is_some() {
+        return None;
     }
-    item
+    let is_text_alone = matches!(msg.content, MessageContent::Text(_));
+    let blocks = build_content_blocks(&msg.content);
+    let (texts, refusals): (Vec<_>, Vec<_>) = blocks.into_iter().partition(is_output_text);
+    let text: String = texts
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    let mut text = text.as_str();
+    let mut refusals = refusals.into_iter();
+    let mut split = Vec::with_capacity(items.len());
+    for item in items {
+        let mut content = Vec::with_capacity(item.parts.len());
+        for (index, part) in &item.parts {
+            content.push(match part {
+                ResponsesMessagePart::Text { len: 0 } if is_text_alone => continue,
+                ResponsesMessagePart::Text { len } => {
+                    let (own, rest) = text.split_at_checked(*len)?;
+                    text = rest;
+                    let members = item_members.message_parts.get(&(item.key.clone(), *index));
+                    with_part_members(output_text_block(own, Vec::new()), members)
+                }
+                ResponsesMessagePart::Refusal => refusals.next()?,
+                _ => return None,
+            });
+        }
+        if content.is_empty() {
+            continue;
+        }
+        let id = item.id.as_deref();
+        split.push(with_message_members(
+            message_item(id, "completed", content),
+            item_members.message_members(Some(&item.key), id),
+        ));
+    }
+    (text.is_empty() && refusals.next().is_none()).then_some(split)
 }
 
-/// `part`, an `output_text` part at position `at` of its item whose text is
-/// exactly the upstream part `source`, with the members `item_members`
-/// carries for that part added after its own. Unchanged without a source,
-/// for any other part type, or when `source` sat at another position.
-pub(super) fn with_part_members(
-    part: Value,
-    at: usize,
-    item_members: &ResponsesItemMembers,
-    source: Option<&(MessageItemKey, u32)>,
-) -> Value {
-    let Some(source) = source.filter(|(_, index)| {
-        is_output_text(&part) && u32::try_from(at).is_ok_and(|at| at == *index)
-    }) else {
-        return part;
-    };
-    let members = item_members.message_parts.get(source);
-    with_members(part, members, RESERVED_OUTPUT_TEXT_PART)
+/// `item`, a `message` output item, with the `members` carried for it added
+/// after its own.
+pub(super) fn with_message_members(item: Value, members: Option<&Map<String, Value>>) -> Value {
+    with_members(item, members, RESERVED_MESSAGE_ITEM)
+}
+
+/// `part`, an `output_text` part whose text is exactly one upstream part, with
+/// the `members` carried for that part added after its own. Carried
+/// `annotations` fill only an empty list: converted citations win.
+pub(super) fn with_part_members(part: Value, members: Option<&Map<String, Value>>) -> Value {
+    let mut part = with_members(part, members, RESERVED_OUTPUT_TEXT_PART);
+    let carried = members.and_then(|members| members.get(ANNOTATIONS));
+    if let (Some(carried @ Value::Array(_)), Some(own)) = (carried, part.get_mut(ANNOTATIONS))
+        && own.as_array().is_some_and(Vec::is_empty)
+    {
+        own.clone_from(carried);
+    }
+    part
 }
 
 fn is_output_text(part: &Value) -> bool {

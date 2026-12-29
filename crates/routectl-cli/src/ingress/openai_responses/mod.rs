@@ -235,25 +235,6 @@ struct MessageSource {
     after_searches: usize,
 }
 
-impl MessageSource {
-    /// The one upstream `output_text` part `part` of this item is, when it
-    /// is exactly one. Only then do that part's carried members describe
-    /// the text; a text joined from several parts takes none.
-    fn upstream_part(&self, part: &StreamedPart) -> Option<(routectl_core::MessageItemKey, u32)> {
-        match (&self.key, part.kind, part.upstream.as_slice()) {
-            (Some(key), PartKind::Text, [index]) => Some((key.clone(), *index)),
-            _ => None,
-        }
-    }
-
-    /// [`Self::upstream_part`] of the only text part among `parts`.
-    fn sole_part(&self, parts: &[StreamedPart]) -> Option<(routectl_core::MessageItemKey, u32)> {
-        let mut texts = parts.iter().filter(|part| part.kind == PartKind::Text);
-        let sole = texts.next().filter(|_| texts.next().is_none())?;
-        self.upstream_part(sole)
-    }
-}
-
 /// What a message item's content part holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PartKind {
@@ -261,15 +242,15 @@ enum PartKind {
     Refusal,
 }
 
-/// One content part streamed for a message item, with the upstream parts
-/// its text came from.
+/// One content part streamed for a message item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StreamedPart {
     kind: PartKind,
     text: String,
     /// The length of `text` in characters, kept as it grows.
     chars: usize,
-    upstream: Vec<u32>,
+    /// The position of the upstream part it is, when the parser named it.
+    upstream: Option<u32>,
     /// The citations of its text, for a reply whose citations were converted.
     annotations: Vec<Value>,
 }
@@ -279,6 +260,9 @@ struct StreamedPart {
 struct MessageText {
     source: MessageSource,
     parts: Vec<StreamedPart>,
+    /// Each upstream position text or refusals came from, and whether it came
+    /// back after another part: none of its pieces is then the whole part.
+    positions: BTreeMap<u32, bool>,
 }
 
 /// Buffered function-call item under construction across argument

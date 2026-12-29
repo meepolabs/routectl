@@ -143,8 +143,8 @@ pub use tool_pairing::{ToolPairingDefect, ToolPairingError, validate_tool_pairin
 pub use translation_report::{TranslationKey, TranslationReason, TranslationReport};
 pub use upstream_meta::{
     AnthropicUnifiedQuota, CodexQuota, MessageItemKey, MessageItemKeys, OpenAiChatEnvelope,
-    OpeningUsage, OpeningUsageOrigin, ResponsesEnvelope, ResponsesItemMembers, UpstreamMeta,
-    UsageInputSource, renders_unknowns,
+    OpeningUsage, OpeningUsageOrigin, ResponsesEnvelope, ResponsesItemMembers,
+    ResponsesMessageItem, ResponsesMessagePart, UpstreamMeta, UsageInputSource, renders_unknowns,
 };
 pub use upstream_reason::UpstreamReason;
 pub use upstream_scrub::{

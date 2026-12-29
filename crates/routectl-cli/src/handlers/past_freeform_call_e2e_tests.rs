@@ -360,6 +360,14 @@ impl Gateway {
         all
     }
 
+    /// The body of the one request the first upstream received, as sent.
+    pub(super) async fn received_text(&self) -> String {
+        let requests = self.upstreams[0].received_requests().await;
+        let requests = requests.expect("recording is on");
+        assert_eq!(requests.len(), 1);
+        String::from_utf8(requests[0].body.clone()).expect("a UTF-8 body")
+    }
+
     async fn contacts(&self) -> Vec<usize> {
         self.received().await.iter().map(Vec::len).collect()
     }
