@@ -78,6 +78,15 @@
     });
   }
 
+  // A closed row's Requests cell: the figure alone, then each line under it.
+  function requestsFigure(tr) {
+    return tr.querySelector('td.num').firstElementChild;
+  }
+
+  function endedLines(tr) {
+    return Array.prototype.slice.call(tr.querySelector('td.num').children, 1);
+  }
+
   function textIn(node, selector) {
     var found = node.querySelector(selector);
     return found ? found.textContent : null;
@@ -251,7 +260,7 @@
       same_sort_button: sortBtn === document.getElementById(sortBtn.id),
       aria_sort: sortBtn.parentNode.getAttribute('aria-sort'),
       order: live.map(rowLabel),
-      requests: live.map(function (tr) { return parseInt(tr.querySelector('td.num').textContent, 10); }),
+      requests: live.map(function (tr) { return parseInt(requestsFigure(tr).textContent, 10); }),
       figure: cellTexts(row).join(' | '),
       hash: location.hash
     };
@@ -387,7 +396,7 @@
       return {
         label: rowLabel(row),
         wanted: label,
-        requests: parseInt(row.querySelector('td.num').textContent, 10),
+        requests: parseInt(requestsFigure(row).textContent, 10),
         root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
         detail: detailOf(rowId)
       };
@@ -489,7 +498,7 @@
     return {
       tokens: tokenCells(cells),
       label: rowLabel(tr),
-      requests: cells[0].textContent,
+      requests: requestsFigure(tr).textContent,
       rate: rate ? rate.textContent : cells[2].textContent,
       rate_class: rate ? Array.prototype.filter.call(rate.classList, function (c) {
         return c !== 'mag-zero' && c !== 'changed';
@@ -561,6 +570,61 @@
       return out;
     });
   });
+
+  // ---- the lines under a closed row's Requests figure -------------------------
+
+  // Every closed row as drawn, then the first row of
+  // `window.routectlTrafficOpen` opened from its focused toggle (what a
+  // keyboard Enter does).
+  d.scenario('traffic-ended-lines', function () {
+    var rowId = TABLE + '-' + window.routectlTrafficOpen[0];
+    return tableShown().then(function () {
+      var out = {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth,
+        overflows: byId(TABLE + '-wrap').scrollWidth > byId(TABLE + '-wrap').clientWidth,
+        faint: colorOf('--faint'),
+        head_right: contentRight(document.querySelector('#' + TABLE + ' thead th.num')),
+        rows: rows().map(function (tr) {
+          return {
+            label: rowLabel(tr),
+            cell_right: contentRight(tr.querySelector('td.num')),
+            name_box: textBox(tr.querySelector('th')),
+            spoken: d.accessibleName(tr.querySelector('td.num')),
+            figure_box: box(requestsFigure(tr)),
+            lines: endedLines(tr).map(function (line) {
+              return { text: line.textContent, box: textBox(line), color: getComputedStyle(line).color };
+            }),
+            toggle_name: byId(tr.id + '-toggle').computedName,
+            closed: byId(tr.id + '-detail').hidden
+          };
+        })
+      };
+      var toggle = byId(rowId + '-toggle');
+      toggle.focus();
+      toggle.click();
+      out.opened = {
+        focused: document.activeElement === toggle,
+        expanded: toggle.getAttribute('aria-expanded'),
+        ended: detailOf(rowId).ended,
+        lines: endedLines(byId(rowId)).map(function (line) { return line.textContent; })
+      };
+      return out;
+    });
+  });
+
+  // Where the text of `node` is drawn, not the node's own box.
+  function textBox(node) {
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    return box(range);
+  }
+
+  // The right edge of what `cell` can hold, inside its padding.
+  function contentRight(cell) {
+    return cell.getBoundingClientRect().right - parseFloat(getComputedStyle(cell).paddingRight);
+  }
 
   // ---- a column head's hint --------------------------------------------------
 

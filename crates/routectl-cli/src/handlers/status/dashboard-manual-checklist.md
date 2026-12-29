@@ -332,11 +332,14 @@ banner, no retry signal -- silently mislabeled data.
   right-aligned in one column. A row with requests whose client disconnected
   or that were cancelled lists each count on its own line under `Ended early`
   (`Client disconnected`, then `Cancelled`); a row with neither leaves the
-  block out. Those requests count in Requests and not in Error rate, whose
+  block out. The closed row has the same counts under its Requests figure, one
+  muted line per kind (`1 disconnected`, then `2 cancelled`), and only the
+  figure when both are zero; Now's Requests tile has the same lines under its
+  error line. Those requests count in Requests and not in Error rate, whose
   header says so on hover; a group with no success and no error reads a faint
   `-` there and sorts last both ways. On Now, the line under Requests says
-  `no errors` only when something succeeded, and `all cancelled or
-  disconnected` when nothing succeeded or failed. An opened Traffic row lists `TTFT p50`, `TTFT p90`,
+  `no errors` only when something succeeded, and is left out when nothing
+  succeeded or failed. An opened Traffic row lists `TTFT p50`, `TTFT p90`,
   `TTFT p99`, `Latency p50`, `Latency p90` and `Latency p99`, one per line,
   leaving out a percentile never observed, each value with a spaced unit
   (`350 ms`, `1.2 s`); hovering a `TTFT` key shows `over streamed successes`

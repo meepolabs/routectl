@@ -615,14 +615,24 @@
   function requestsTile(t, reqSpark, gap) {
     return kpiTile('Requests',
       magSpan(t.requests),
-      subNote(requestsNote(t), num0(t.errors) > 0),
+      requestsLines(t),
       sparkline(reqSpark, gap));
   }
 
+  function requestsLines(t) {
+    var lines = document.createDocumentFragment();
+    var note = requestsNote(t);
+    if (note !== null) { lines.appendChild(subNote(note, num0(t.errors) > 0)); }
+    lines.appendChild(earlyEndingLines(t));
+    return lines;
+  }
+
+  // Null when nothing succeeded or failed: the early endings are then every
+  // request the figure counts.
   function requestsNote(t) {
     var errs = num0(t.errors);
     if (errs > 0) { return humanCount(errs) + phrase(errs, ' error', ' errors'); }
-    return num0(t.ok) > 0 ? 'no errors' : 'all cancelled or disconnected';
+    return num0(t.ok) > 0 ? 'no errors' : null;
   }
 
   // Time to first token at p50 over streamed successes, each bucket's own p50

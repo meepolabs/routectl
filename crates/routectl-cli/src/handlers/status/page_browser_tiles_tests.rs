@@ -841,7 +841,7 @@ fn page_browser_tiles_the_fallback_count_follows_the_scope_and_the_range() {
     }
     assert_eq!(
         text(&out["last24h_scoped"], "requests_sub"),
-        Some("all cancelled or disconnected"),
+        Some("2 cancelled"),
         "{out:#}"
     );
     assert_eq!(
@@ -941,6 +941,9 @@ fn page_browser_tiles_the_busiest_day_reads_as_day_and_month() {
     assert_eq!(run_one("tiles-busiest-day"), "4 Mar");
 }
 
+/// A disconnect before a model was picked, as `outcomes_series` takes it.
+const UNDISPATCHED: &str = "client_disconnect before a model";
+
 /// The bucketed answer the Now tiles read, over a ledger whose requests ended
 /// as `outcomes` says.
 fn outcomes_series(outcomes: &[&str]) -> Value {
@@ -949,14 +952,19 @@ fn outcomes_series(outcomes: &[&str]) -> Value {
         .iter()
         .zip(outcomes)
         .map(|(id, outcome)| {
+            let has_model = *outcome != UNDISPATCHED;
             (
                 id.as_str(),
                 1,
                 "fast",
-                Some("sonnet"),
-                Some("anthropic"),
+                has_model.then_some("sonnet"),
+                has_model.then_some("anthropic"),
                 None,
-                *outcome,
+                if has_model {
+                    *outcome
+                } else {
+                    "client_disconnect"
+                },
                 (*outcome == "upstream_error").then_some("rate-limited"),
             )
         })
@@ -968,29 +976,37 @@ fn outcomes_series(outcomes: &[&str]) -> Value {
     )
 }
 
-/// The Requests tile counts every arrival, and the line under it counts the
-/// failures. It says "no errors" only when something succeeded: a window
-/// whose requests were all cancelled or disconnected says that instead, and
-/// not in the failure color.
+/// The Requests tile counts every arrival. Under it, one line each: the
+/// failures, in the failure color, or "no errors" once something succeeded;
+/// then the disconnects and the cancellations, each only when there were any,
+/// in the plain color of a note, a disconnect counted once whether or not a
+/// model had been picked. A window whose requests all ended early has only
+/// those lines. The windows follow one another by refresh.
 ///
 /// Mutation checks: requestsNote testing `t.requests` for `t.ok` -> red (the
-/// last window reads "no errors"); drop `phrase` -> red ("1 errors").
+/// last windows read "no errors"); drop `phrase` -> red ("1 errors");
+/// requestsLines leaving out earlyEndingLines -> red; earlyEndings adding
+/// `client_disconnect_pre_dispatch` -> red (3 for 2).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_tiles_requests_say_no_errors_only_after_a_success() {
-    let cases: [(&[&str], &str, bool); 4] = [
-        (&["ok", "upstream_error", "cancelled"], "1 error", true),
-        (&["upstream_error", "upstream_error"], "2 errors", true),
+fn page_browser_tiles_requests_count_failures_and_early_endings_apart() {
+    let cases: [(&[&str], &[&str]); 7] = [
+        (&["ok", "ok"], &["no errors"]),
         (
-            &["ok", "cancelled", "client_disconnect"],
-            "no errors",
-            false,
+            &["upstream_error", "cancelled", "cancelled"],
+            &["1 error", "2 cancelled"],
+        ),
+        (&["upstream_error", "upstream_error"], &["2 errors"]),
+        (
+            &["ok", "cancelled", "client_disconnect", UNDISPATCHED],
+            &["no errors", "2 disconnected", "1 cancelled"],
         ),
         (
-            &["cancelled", "client_disconnect"],
-            "all cancelled or disconnected",
-            false,
+            &["cancelled", "cancelled", UNDISPATCHED],
+            &["1 disconnected", "2 cancelled"],
         ),
+        (&["cancelled"], &["1 cancelled"]),
+        (&["ok"], &["no errors"]),
     ];
     let answers: Vec<Value> = cases.iter().map(|c| outcomes_series(c.0)).collect();
     let set = format!("window.routectlRequestAnswers = {};", json!(answers));
@@ -1001,16 +1017,33 @@ fn page_browser_tiles_requests_say_no_errors_only_after_a_success() {
         name: "tiles-requests-line",
         hash: "now",
         snippets,
-        budget_ms: TILES_BUDGET_MS,
+        budget_ms: TILES_BUDGET_MS * 2,
     })
     .result;
 
     let rounds = out.as_array().expect("one observation per window");
     assert_eq!(rounds.len(), cases.len(), "{out:#}");
-    for ((outcomes, line, failing), seen) in cases.iter().zip(rounds) {
+    for ((outcomes, want), seen) in cases.iter().zip(rounds) {
         assert_eq!(seen["value"], outcomes.len().to_string(), "{outcomes:?}");
-        assert_eq!(seen["sub"], *line, "{outcomes:?}: {seen:#}");
-        assert_eq!(seen["failing"], *failing, "{outcomes:?}: {seen:#}");
+        let lines = seen["lines"].as_array().expect("lines");
+        let texts: Vec<&str> = lines
+            .iter()
+            .map(|l| l["text"].as_str().expect("a line's text"))
+            .collect();
+        assert_eq!(texts, *want, "{outcomes:?}: {seen:#}");
+        assert!(
+            lines.is_sorted_by(|a, b| a["top"].as_f64() < b["top"].as_f64()),
+            "one per line: {outcomes:?}: {seen:#}"
+        );
+        for (line, text) in lines.iter().zip(&texts) {
+            let failing = text.contains("error") && *text != "no errors";
+            assert_eq!(line["failing"], failing, "{outcomes:?}: {seen:#}");
+            assert_eq!(
+                line["color"] == seen["note_color"],
+                !failing,
+                "{outcomes:?}: {seen:#}"
+            );
+        }
     }
 }
 

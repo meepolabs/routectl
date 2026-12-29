@@ -915,19 +915,24 @@ mod tests {
     ///
     /// Mutation check: drop `cancelled_total` from `QUERY_METRICS` -> red.
     #[test]
-    fn the_opened_row_reads_both_ended_early_counts() {
+    fn every_requests_figure_reads_the_same_two_ended_early_counts() {
         let metrics = string_array("QUERY_METRICS");
-        let block = function_body("endedEarlyBlock");
+        let kinds = function_body("earlyEndings");
 
         for count in ["client_disconnect_total", "cancelled_total"] {
             assert!(metrics.contains(&count.to_string()), "{count}: {metrics:?}");
-            assert!(block.contains(&format!("m.{count}")), "{count}: {block}");
+            assert!(kinds.contains(&format!("m.{count}")), "{count}: {kinds}");
         }
-        assert!(!block.contains("pre_dispatch"), "{block}");
-        assert!(
-            function_body("trafficRow").contains("endedEarlyBlock(m)"),
-            "the opened row draws the block"
-        );
+        assert!(!kinds.contains("pre_dispatch"), "{kinds}");
+        for (caller, call) in [
+            ("endedEarlyBlock", "earlyEndings(m)"),
+            ("earlyEndingLines", "earlyEndings(m)"),
+            ("trafficRow", "endedEarlyBlock(m)"),
+            ("requestsFigure", "earlyEndingLines(m)"),
+            ("requestsLines", "earlyEndingLines(t)"),
+        ] {
+            assert!(function_body(caller).contains(call), "{caller}: {call}");
+        }
     }
 
     /// The amounts the page reads from a credential source's entry are fields
@@ -990,17 +995,14 @@ mod tests {
     }
 
     /// "no errors" is said only after a success; a window with neither a
-    /// success nor a failure names what its requests were.
+    /// success nor a failure has no such note.
     ///
     /// Mutation check: drop the `t.ok` test -> red.
     #[test]
     fn the_requests_tile_says_no_errors_only_after_a_success() {
         let note = compact(&function_body("requestsNote"));
 
-        assert!(
-            note.contains("num0(t.ok)>0?'noerrors':'allcancelledordisconnected'"),
-            "{note}"
-        );
+        assert!(note.contains("num0(t.ok)>0?'noerrors':null"), "{note}");
     }
 
     /// The billed cache-read sum is 0 both when a provider reported zero and

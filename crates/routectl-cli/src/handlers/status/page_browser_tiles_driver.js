@@ -178,7 +178,7 @@
     return step.then(function () { return out; });
   }
 
-  // The line under the Requests tile, per answer of
+  // The lines under the Requests tile, per answer of
   // `window.routectlRequestAnswers`.
   d.scenario('tiles-requests-line', function () {
     return acrossAnswers(window.routectlRequestAnswers, 'Requests', function () {
@@ -186,8 +186,15 @@
       var sub = tile.querySelector('.kpi-sub');
       return {
         value: tile.querySelector('.kpi-value').textContent,
-        sub: sub.textContent,
-        failing: !!sub.querySelector('.neg')
+        lines: Array.prototype.map.call(sub.children, function (line) {
+          return {
+            text: line.textContent,
+            failing: line.classList.contains('neg'),
+            top: line.getBoundingClientRect().top,
+            color: getComputedStyle(line).color
+          };
+        }),
+        note_color: getComputedStyle(sub).color
       };
     });
   });
@@ -560,7 +567,9 @@
   var TOTALS = {
     'today': { requests: 100, ok: 100, errors: 0, fallback_served: 0 },
     'today anthropic': { requests: 100, ok: 100, errors: 0, fallback_served: 15 },
-    'last24h anthropic': { requests: 2, ok: 0, errors: 0, fallback_served: 0 },
+    'last24h anthropic': {
+      requests: 2, ok: 0, errors: 0, fallback_served: 0, client_disconnect_total: 0, cancelled_total: 2
+    },
     'week anthropic': { requests: 0, ok: 0, errors: 0, fallback_served: 0 }
   };
 

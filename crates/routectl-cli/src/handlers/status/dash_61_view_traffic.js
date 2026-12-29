@@ -137,7 +137,7 @@
     var m = g.metrics;
     xrow(tbl, key, [
       groupName(g),
-      magSpan(m.requests),
+      requestsFigure(m),
       estimatedCostFigure(m),
       errorRateFigure(m),
       magSpan(m.input_tokens),
@@ -164,6 +164,15 @@
   }
 
   // ---- traffic: row figures --------------------------------------------
+
+  // Every request, then the ones that ended early, which the error rate
+  // leaves out.
+  function requestsFigure(m) {
+    var cell = document.createDocumentFragment();
+    cell.appendChild(magSpan(m.requests));
+    cell.appendChild(earlyEndingLines(m));
+    return cell;
+  }
 
   // The share of failures among the requests that succeeded or failed; null
   // when there were neither, which is not a rate of zero.
@@ -240,18 +249,34 @@
     return { label: 'Errors', node: tally, cls: 'traffic-errors' };
   }
 
-  // The requests the error rate leaves out, one row per kind with any; null
-  // when there were none. Disconnects before a model was picked are already
-  // part of the disconnect count.
+  // The requests the error rate leaves out, one entry per kind with any: its
+  // name in an opened row, its word after a count, its count. Disconnects
+  // before a model was picked are already part of the disconnect count.
+  function earlyEndings(m) {
+    return [
+      { name: 'Client disconnected', word: 'disconnected', count: num0(m.client_disconnect_total) },
+      { name: 'Cancelled', word: 'cancelled', count: num0(m.cancelled_total) }
+    ].filter(function (kind) { return kind.count > 0; });
+  }
+
+  // One line per kind for under a Requests figure; empty when there were none.
+  function earlyEndingLines(m) {
+    var lines = document.createDocumentFragment();
+    earlyEndings(m).forEach(function (kind) {
+      var line = document.createElement('span');
+      line.className = 'ended-line';
+      line.textContent = humanCount(kind.count) + ' ' + kind.word;
+      lines.appendChild(line);
+    });
+    return lines;
+  }
+
   function endedEarlyBlock(m) {
-    var kinds = [
-      ['Client disconnected', num0(m.client_disconnect_total)],
-      ['Cancelled', num0(m.cancelled_total)]
-    ].filter(function (kind) { return kind[1] > 0; });
+    var kinds = earlyEndings(m);
     if (!kinds.length) { return null; }
     var tally = tallyList();
     kinds.forEach(function (kind) {
-      tally.appendChild(tallyRow(kind[0], countCell(humanCount(kind[1]))));
+      tally.appendChild(tallyRow(kind.name, countCell(humanCount(kind.count))));
     });
     return { label: 'Ended early', node: tally, cls: 'traffic-ended' };
   }

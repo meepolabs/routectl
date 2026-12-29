@@ -1604,15 +1604,15 @@ fn page_browser_traffic_error_rate_is_a_plain_figure_at_every_share() {
     }
 }
 
-/// One group of the outcomes ledger: its label, whether its requests reached
-/// a model (one that did not is listed under the name it asked for) and how
-/// many ended each way.
+/// One group of the outcomes ledger: its label and how many of its requests
+/// ended each way. The first `undispatched` of the `disconnected` left before
+/// a model was picked, so they are listed under the name they asked for.
 struct OutcomeGroup {
     label: &'static str,
-    has_model: bool,
     ok: usize,
     errors: usize,
     disconnected: usize,
+    undispatched: usize,
     cancelled: usize,
     rate: &'static str,
 }
@@ -1621,63 +1621,85 @@ impl OutcomeGroup {
     fn requests(&self) -> usize {
         self.ok + self.errors + self.disconnected + self.cancelled
     }
+
+    /// The lines a closed row draws under its Requests figure.
+    fn ended_lines(&self) -> Vec<String> {
+        [
+            (self.disconnected, "disconnected"),
+            (self.cancelled, "cancelled"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, word)| format!("{n} {word}"))
+        .collect()
+    }
 }
 
-/// `busy` is `steady` with cancellations and disconnects added. The last two
-/// groups hold no success and no failure; the last one's requests all left
-/// before a model was picked, so both of its disconnect counts are set.
-const OUTCOME_GROUPS: [OutcomeGroup; 6] = [
+/// `busy` is `steady` with cancellations and disconnects added, some of them
+/// before a model was picked. `lone` has one failure and nothing else that
+/// settled. The last two groups hold no success and no failure; the last
+/// one's requests all left before a model was picked.
+const OUTCOME_GROUPS: [OutcomeGroup; 7] = [
     OutcomeGroup {
         label: "clean",
-        has_model: true,
         ok: 8,
         errors: 0,
         disconnected: 0,
+        undispatched: 0,
         cancelled: 0,
         rate: "0%",
     },
     OutcomeGroup {
         label: "steady",
-        has_model: true,
         ok: 9,
         errors: 1,
         disconnected: 0,
+        undispatched: 0,
         cancelled: 0,
         rate: "10.0%",
     },
     OutcomeGroup {
         label: "busy",
-        has_model: true,
         ok: 9,
         errors: 1,
         disconnected: 11,
+        undispatched: 4,
         cancelled: 10,
         rate: "10.0%",
     },
     OutcomeGroup {
         label: "failing",
-        has_model: true,
         ok: 1,
         errors: 3,
         disconnected: 0,
+        undispatched: 0,
         cancelled: 1,
         rate: "75.0%",
     },
     OutcomeGroup {
+        label: "lone",
+        ok: 0,
+        errors: 1,
+        disconnected: 0,
+        undispatched: 0,
+        cancelled: 2,
+        rate: "100.0%",
+    },
+    OutcomeGroup {
         label: "withdrawn",
-        has_model: true,
         ok: 0,
         errors: 0,
         disconnected: 0,
+        undispatched: 0,
         cancelled: 3,
         rate: "-",
     },
     OutcomeGroup {
         label: "abandoned",
-        has_model: false,
         ok: 0,
         errors: 0,
         disconnected: 2,
+        undispatched: 2,
         cancelled: 0,
         rate: "-",
     },
@@ -1692,35 +1714,37 @@ const SLICED_SPAN_MS: i64 = 7 * 86_400_000;
 
 /// The all-time answer by model over a ledger holding `OUTCOME_GROUPS`.
 fn outcomes_answer() -> Value {
-    let rows: Vec<(String, i64, &OutcomeGroup, &str)> = OUTCOME_GROUPS
+    let rows: Vec<(String, i64, &OutcomeGroup, &str, bool)> = OUTCOME_GROUPS
         .iter()
         .flat_map(|g| {
             let outcomes = [
-                ("ok", g.ok),
-                ("upstream_error", g.errors),
-                ("client_disconnect", g.disconnected),
-                ("cancelled", g.cancelled),
+                ("ok", true, g.ok),
+                ("upstream_error", true, g.errors),
+                ("client_disconnect", false, g.undispatched),
+                ("client_disconnect", true, g.disconnected - g.undispatched),
+                ("cancelled", true, g.cancelled),
             ];
             outcomes
                 .into_iter()
-                .flat_map(|(outcome, n)| std::iter::repeat_n(outcome, n))
+                .flat_map(|(outcome, has_model, n)| std::iter::repeat_n((outcome, has_model), n))
                 .enumerate()
-                .map(move |(i, outcome)| {
+                .map(move |(i, (outcome, has_model))| {
                     let hours_ago = 1 + i * OUTCOME_SPREAD_HOURS / g.requests();
                     let id = format!("{}-{i}", g.label);
-                    (id, i64::try_from(hours_ago).expect("hours"), g, outcome)
+                    let hours_ago = i64::try_from(hours_ago).expect("hours");
+                    (id, hours_ago, g, outcome, has_model)
                 })
         })
         .collect();
     let seeds: Vec<crate::handlers::status::query::fixture::Seed<'_>> = rows
         .iter()
-        .map(|(id, hours_ago, g, outcome)| {
+        .map(|(id, hours_ago, g, outcome, has_model)| {
             (
                 id.as_str(),
                 *hours_ago,
                 g.label,
-                g.has_model.then_some(g.label),
-                g.has_model.then_some("anthropic"),
+                has_model.then_some(g.label),
+                has_model.then_some("anthropic"),
                 None,
                 *outcome,
                 (*outcome == "upstream_error").then_some("rate-limited"),
@@ -1761,6 +1785,15 @@ fn page_browser_traffic_error_rate_leaves_out_requests_that_ended_early() {
     assert_eq!(
         early["client_disconnect_pre_dispatch"], early["client_disconnect_total"],
         "positive control: every disconnect here came before a model: {early:#}"
+    );
+    let mixed = &group(&answer, "busy")["metrics"];
+    assert_eq!(
+        (
+            &mixed["client_disconnect_pre_dispatch"],
+            &mixed["client_disconnect_total"]
+        ),
+        (&json!(4), &json!(11)),
+        "positive control: disconnects before and after a model: {mixed:#}"
     );
     let labels: Vec<&str> = OUTCOME_GROUPS.iter().map(|g| g.label).collect();
 
@@ -1806,6 +1839,131 @@ fn page_browser_traffic_error_rate_leaves_out_requests_that_ended_early() {
     );
 }
 
+/// A closed row counts the requests that ended early under its Requests
+/// figure: one line per kind with any, in the opened row's order, each
+/// disconnect once whether or not a model had been picked, in the faint color
+/// of a note and right-aligned under the figure and the column's head. A row
+/// with neither draws its figure alone. At every supported size the page
+/// never scrolls sideways, the lines add no scroll inside the card where the
+/// table fits, and the row opens from its focused toggle to the
+/// same counts under their full names, its lines staying.
+///
+/// Mutation checks: requestsFigure returning the figure alone -> red; its
+/// lines drawn for a zero count -> red (`steady`); earlyEndings reading
+/// `client_disconnect_pre_dispatch` -> red (`busy`); `.ended-line` losing
+/// `display: block` -> red (two kinds on one line); its negative margin
+/// dropped -> red at 1024 px (the table scrolls in its card).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_closed_row_counts_the_requests_that_ended_early() {
+    let answer = outcomes_answer();
+    for setup in &WIDTH_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario(
+                "traffic-ended-lines",
+                "traffic?range=all&sort=traffic-groups.requests.desc",
+                &[
+                    ("routectlTrafficAnswers", json!({ "model": answer })),
+                    ("routectlTrafficOpen", json!([id_key("busy")])),
+                ],
+            ),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+        let at = setup.name;
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(setup.font_px)),
+            "{at}: {out:#}"
+        );
+        assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+        assert_eq!(out["overflows"], !setup.must_fit, "{at}: {out:#}");
+        let drawn = out["rows"].as_array().expect("rows");
+        let requests: Vec<usize> = drawn
+            .iter()
+            .map(|r| {
+                let g = OUTCOME_GROUPS.iter().find(|g| r["label"] == g.label);
+                g.expect("a known group").requests()
+            })
+            .collect();
+        assert_eq!(requests.len(), OUTCOME_GROUPS.len(), "{at}: {out:#}");
+        assert!(
+            requests.is_sorted_by(|a, b| a >= b),
+            "{at}: sorted by requests: {requests:?}"
+        );
+        for g in &OUTCOME_GROUPS {
+            assert_ended_lines(row(&out, g.label), g, &out, at);
+        }
+        let opened = &out["opened"];
+        assert_eq!(opened["focused"], true, "{at}: {opened:#}");
+        assert_eq!(opened["expanded"], "true", "{at}: {opened:#}");
+        assert_eq!(
+            tally_rows(&opened["ended"]),
+            rows_of(&[("Client disconnected", "11"), ("Cancelled", "10")]),
+            "{at}: {opened:#}"
+        );
+        assert_eq!(
+            opened["lines"],
+            json!(["11 disconnected", "10 cancelled"]),
+            "{at}: {opened:#}"
+        );
+    }
+}
+
+/// One closed row of `traffic-ended-lines` against its group.
+fn assert_ended_lines(r: &Value, g: &OutcomeGroup, out: &Value, at: &str) {
+    let at = format!("`{}` at {at}", g.label);
+    assert_eq!(r["closed"], true, "{at}: {r:#}");
+    assert_eq!(
+        r["toggle_name"],
+        format!("Details for {}", g.label),
+        "{at}: {r:#}"
+    );
+    let lines = r["lines"].as_array().expect("lines");
+    let texts: Vec<&str> = lines
+        .iter()
+        .map(|l| l["text"].as_str().expect("a line's text"))
+        .collect();
+    assert_eq!(texts, g.ended_lines(), "{at}: {r:#}");
+    let spoken: Vec<String> = std::iter::once(g.requests().to_string())
+        .chain(g.ended_lines())
+        .collect();
+    assert_eq!(r["spoken"], spoken.join(" "), "{at}: {r:#}");
+    let edge = box_edge_of(&r["cell_right"]);
+    assert!(
+        (edge - box_edge_of(&out["head_right"])).abs() <= 1.0,
+        "{at}: {r:#}"
+    );
+    assert!(
+        (box_edge(&r["figure_box"], "right") - edge).abs() <= 1.0,
+        "{at}: the figure is right-aligned: {r:#}"
+    );
+    let mut above = box_edge(&r["figure_box"], "bottom");
+    for line in lines {
+        assert!(
+            (box_edge(&line["box"], "right") - edge).abs() <= 1.0,
+            "{at}: the line is right-aligned: {r:#}"
+        );
+        assert!(
+            box_edge(&line["box"], "top") >= above - 1.0,
+            "{at}: one kind per line: {r:#}"
+        );
+        assert!(
+            box_edge(&line["box"], "top") >= box_edge(&r["name_box"], "bottom") - 1.0,
+            "{at}: the line is clear of the row's name: {r:#}"
+        );
+        above = box_edge(&line["box"], "bottom");
+        assert_eq!(line["color"], out["faint"], "{at}: {r:#}");
+    }
+}
+
+fn box_edge_of(edge: &Value) -> f64 {
+    edge.as_f64().expect("an edge")
+}
+
 /// Sorted by error rate, a group with no rate comes last ascending and
 /// descending alike, never among the zero rates.
 ///
@@ -1818,8 +1976,8 @@ fn page_browser_traffic_a_group_with_no_error_rate_sorts_last_both_ways() {
     let unrated = ["abandoned", "withdrawn"];
 
     for (dir, rated) in [
-        ("asc", ["clean", "busy", "steady", "failing"]),
-        ("desc", ["failing", "busy", "steady", "clean"]),
+        ("asc", ["clean", "busy", "steady", "failing", "lone"]),
+        ("desc", ["lone", "failing", "busy", "steady", "clean"]),
     ] {
         let hash: &'static str = Box::leak(
             format!("traffic?range=all&sort=traffic-groups.errors.{dir}").into_boxed_str(),
