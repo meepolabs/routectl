@@ -296,9 +296,9 @@ pub(super) fn unknown_effort_variant(message: &str) -> Option<Attribution<'_>> {
 /// `error.param` names the effort field reads as on openai-compat, plus the
 /// refused level and the listed levels when the message is one of the
 /// captured value refusals. Any other `error.param` localizes only when the
-/// message is exactly the unsupported-parameter or unknown-parameter template
-/// naming that same parameter; a bare `error.param`, the code alone, or a
-/// template with no or another `error.param` localizes nothing.
+/// message is exactly a template [`unsupported_parameter`] reads, naming that
+/// same parameter; a bare `error.param`, the code alone, or a template with no
+/// or another `error.param` localizes nothing.
 pub(super) fn localize_responses(parsed: &ParsedErrorBody) -> Option<Attribution<'_>> {
     let param = parsed.error_param()?;
     if param != RESPONSES_EFFORT_PARAM {

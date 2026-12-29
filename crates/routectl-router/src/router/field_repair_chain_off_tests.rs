@@ -375,6 +375,113 @@ mod thinking_off {
         }
     }
 
+    /// A wording that refuses a parameter: the text before its name, the text
+    /// after it, and the code it is sent with.
+    type Wording = (&'static str, &'static str, Option<&'static str>);
+
+    const FIELD_REFUSALS: [Wording; 3] = [
+        (
+            "Unsupported parameter: '",
+            "' is not supported with this model.",
+            Some("unsupported_parameter"),
+        ),
+        ("Unknown parameter: '", "'.", Some("unknown_parameter")),
+        ("Unrecognized request argument supplied: ", "", None),
+    ];
+
+    /// What `error.param` names beside a refusal of the effort.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Param {
+        Effort,
+        Null,
+        Another,
+    }
+
+    thread_local! {
+        /// The wording and the `error.param` [`refuses_in_wording`] answers with.
+        static WORDING: std::cell::Cell<(Wording, Param)> =
+            const { std::cell::Cell::new((FIELD_REFUSALS[0], Param::Effort)) };
+    }
+
+    /// Refuse any effort the body states.
+    fn refuses_in_wording(body: &serde_json::Value, _: usize) -> Option<Error> {
+        effort_of(body)?;
+        let ((lead_in, close, code), param) = WORDING.get();
+        let named = param_of(body);
+        let param = match param {
+            Param::Effort => json!(named),
+            Param::Null => json!(null),
+            Param::Another => json!("top_p"),
+        };
+        let code = code.filter(|_| param == json!(named));
+        Some(openai_refusal(
+            &format!("{lead_in}{named}{close}"),
+            &param,
+            code,
+        ))
+    }
+
+    /// Each wording that refuses the effort does the same to a "none" and to a
+    /// level, on every lane and for every client. A "none" is left out and the
+    /// refusal remembered; without an `error.param` a Responses lane reads no
+    /// field, so nothing is remembered there. Where `error.param` names another
+    /// member, and for a level, the refusal reaches the client.
+    ///
+    /// Mutation check: drop any one template from `unsupported_parameter` ->
+    /// red on that wording.
+    #[tokio::test]
+    async fn a_refused_effort_is_answered_alike_in_every_wording() {
+        for (lane, toml, egress) in LANES {
+            let is_chat = matches!(egress, Egress::OpenAiCompat);
+            for wording in FIELD_REFUSALS {
+                for param in [Param::Effort, Param::Null, Param::Another] {
+                    for (client, mut off) in clients() {
+                        if client == "responses" {
+                            off.provider_extras =
+                                Some(json!({"reasoning": {"summary": "concise"}}));
+                        }
+                        let high = asking_for("high", off.clone());
+                        for (level, req) in [("none", off), ("high", high)] {
+                            // Arrange
+                            let label =
+                                format!("{level} of {client} on {lane}, {}, {param:?}", wording.0);
+                            WORDING.set((wording, param));
+                            let seat = ChainSeat::new(egress, refuses_in_wording);
+                            let router = chain_router(&[(toml, &seat)], ONE_ATTEMPT);
+
+                            // Act
+                            let (first, ok) = on_walk(&router, Walk::Complete, req.clone()).await;
+                            acknowledge_meta(&router, &first);
+                            let (_, next_ok) = on_walk(&router, Walk::Complete, req).await;
+
+                            // Assert
+                            let is_answered = level == "none" && param != Param::Another;
+                            let is_learned = is_answered && (is_chat || param == Param::Effort);
+                            assert_eq!([ok, next_ok], [is_answered; 2], "{label}");
+                            let sent: Vec<_> = seat.bodies().iter().map(effort_of).collect();
+                            let stated = Some(level.to_string());
+                            let expected = match (is_answered, is_learned) {
+                                (false, _) => vec![stated.clone(), stated],
+                                (true, true) => vec![stated, None, None],
+                                (true, false) => vec![stated.clone(), None, stated, None],
+                            };
+                            assert_eq!(sent, expected, "{label}");
+                            if level == "none" {
+                                assert_eq!(all_said(&seat)[0], states(egress, "none"), "{label}");
+                            }
+                            let learned = if is_learned {
+                                vec![(key(OFF_PATH), Some(VerdictValue::Shape("omit")))]
+                            } else {
+                                vec![]
+                            };
+                            assert_eq!(verdicts(&first), learned, "{label}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     thread_local! {
         /// What [`planted`] refuses "none" with.
         static REFUSAL: std::cell::RefCell<Option<(&'static str, serde_json::Value, Option<&'static str>)>> =

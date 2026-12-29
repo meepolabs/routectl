@@ -547,3 +547,56 @@ async fn a_provider_that_names_another_member_each_time_ends_with_the_repairs() 
         assert_eq!(seat.calls(), usize::from(REPAIRS_PER_REQUEST) + 1, "{name}");
     }
 }
+
+/// The client's own member goes and is learned alike in each of the three
+/// wordings that refuse one; where the message and `error.param` name different
+/// members, neither goes.
+///
+/// Mutation check: drop any one template from `unsupported_parameter` -> red.
+#[tokio::test]
+async fn a_refused_member_is_answered_alike_in_every_wording() {
+    let own = json!({"zz_top": 1, "zz_own": 2});
+    let wordings: [(&'static str, &'static str); 3] = [
+        (
+            "Unsupported parameter: 'zz_top' is not supported with this model.",
+            "unsupported_parameter",
+        ),
+        ("Unknown parameter: 'zz_top'.", "unknown_parameter"),
+        (
+            "Unrecognized request argument supplied: zz_top",
+            "invalid_request_error",
+        ),
+    ];
+    for format in [CHAT, RESPONSES] {
+        for (message, code) in wordings {
+            for (param, agrees) in [("zz_top", true), ("zz_own", false)] {
+                // The code alone refuses what `error.param` names on Chat.
+                let code = if agrees {
+                    code
+                } else {
+                    "invalid_request_error"
+                };
+                let name = format!("{} {message} param {param}", format.name);
+                let seat = Refusing::new(format, move |body| {
+                    at(body, "zz_top").map(|_| openai_error(message, param, code))
+                });
+                let router = router_of(format, "", &seat);
+
+                let first = turn(&router, request(format.client, &own), false).await;
+                let second = turn(&router, request(format.client, &own), false).await;
+
+                assert_eq!([first.served, second.served], [agrees; 2], "{name}");
+                let sent = Some(json!(1));
+                let expected = if agrees {
+                    vec![sent, None, None]
+                } else {
+                    vec![sent.clone(), sent]
+                };
+                assert_eq!(seat.sent_at("zz_top"), expected, "{name}");
+                assert!(seat.sent_at("zz_own").iter().all(Option::is_some), "{name}");
+                let learned = if agrees { vec![key("zz_top")] } else { vec![] };
+                assert_eq!(first.learned(), learned, "{name}");
+            }
+        }
+    }
+}

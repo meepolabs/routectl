@@ -32,9 +32,9 @@
 //! [`effort`] reads the effort value lists: `Supported levels`, the serde
 //! variant list, and on openai-responses `Supported values are`, where
 //! `error.param == reasoning.effort` localizes onto `output_config.effort`.
-//! Any other openai-responses `error.param` localizes only by an exact
-//! unsupported-parameter or unknown-parameter template naming the same
-//! parameter.
+//! Any other openai-responses `error.param` localizes only by one of the
+//! exact templates that refuse a parameter ([`unsupported_parameter`])
+//! naming the same parameter.
 
 use std::fmt;
 

@@ -20,12 +20,12 @@ use super::zero_detection_tests::{
 
 const ANNOTATION_ADDED: &str = "response.output_text.annotation.added";
 
-fn source(name: &str, start: usize, end: usize) -> Value {
+pub(super) fn source(name: &str, start: usize, end: usize) -> Value {
     json!({"type": "url_citation", "url": format!("https://example.com/{name}"),
            "title": "caf\u{e9}", "start_index": start, "end_index": end})
 }
 
-fn text(text: &str, annotations: Value) -> Value {
+pub(super) fn text(text: &str, annotations: Value) -> Value {
     json!({"type": "output_text", "text": text, "annotations": annotations})
 }
 
@@ -37,7 +37,7 @@ fn refusal(text: &str) -> Value {
     json!({"type": "refusal", "refusal": text})
 }
 
-fn message(id: Option<&str>, content: Vec<Value>) -> Value {
+pub(super) fn message(id: Option<&str>, content: Vec<Value>) -> Value {
     let mut item = json!({"type": "message", "role": "assistant", "status": "completed",
                           "content": content});
     if let Some(id) = id {
@@ -56,7 +56,7 @@ fn reasoning() -> Value {
            "summary": [{"type": "summary_text", "text": "plan"}]})
 }
 
-fn body(output: &[Value]) -> Value {
+pub(super) fn body(output: &[Value]) -> Value {
     json!({"id": "resp_1", "object": "response", "created_at": 1, "status": "completed",
            "error": null, "incomplete_details": null, "model": "m", "output": output,
            "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}})
@@ -64,7 +64,7 @@ fn body(output: &[Value]) -> Value {
 
 /// Which events of a stream name the sources of a part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Named {
+pub(super) enum Named {
     Everywhere,
     Live,
     /// The closing events of the item, and not the part's own.
@@ -72,7 +72,7 @@ enum Named {
 }
 
 /// The events that stream `item` at `at`, as OpenAI sends them.
-fn item_events(at: usize, item: &Value, named: Named) -> Vec<Value> {
+pub(super) fn item_events(at: usize, item: &Value, named: Named) -> Vec<Value> {
     let on = |mut event: Value| {
         event["output_index"] = json!(at);
         if event.get("item").is_none() && item.get("id").is_some() {
@@ -204,7 +204,7 @@ fn asked(client: Ingress, streamed: bool, items: &[Value]) -> Case {
     asked_of(client, streamed, streamed_as(items, Named::Everywhere))
 }
 
-fn asked_of(client: Ingress, streamed: bool, upstream: ResponseTemplate) -> Case {
+pub(super) fn asked_of(client: Ingress, streamed: bool, upstream: ResponseTemplate) -> Case {
     case(
         "message items",
         client,
@@ -218,7 +218,7 @@ fn asked_of(client: Ingress, streamed: bool, upstream: ResponseTemplate) -> Case
 /// `output_index`, after checking that every event about a part names one that
 /// is open or was, and that the closing events hold what was streamed, each
 /// source named in an event of its own included.
-fn assembled(events: &[Value]) -> Vec<Value> {
+pub(super) fn assembled(events: &[Value]) -> Vec<Value> {
     let mut texts: BTreeMap<(u64, u64), String> = BTreeMap::new();
     let mut done: BTreeMap<u64, Value> = BTreeMap::new();
     let mut parts_done: BTreeMap<(u64, u64), Value> = BTreeMap::new();

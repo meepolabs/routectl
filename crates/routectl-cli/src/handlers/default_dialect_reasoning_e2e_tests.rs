@@ -25,7 +25,12 @@ fn weather_call() -> Value {
 }
 
 /// A reply that is `deltas` when streamed, and `message` when whole.
-fn reply(streamed: bool, message: Value, deltas: &[Value], finish: &str) -> ResponseTemplate {
+pub(super) fn reply(
+    streamed: bool,
+    message: Value,
+    deltas: &[Value],
+    finish: &str,
+) -> ResponseTemplate {
     if !streamed {
         let mut message = message;
         message["role"] = json!("assistant");

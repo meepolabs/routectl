@@ -80,6 +80,9 @@ mod past_freeform_call_e2e_tests;
 #[path = "paused_reply_e2e_tests.rs"]
 mod paused_reply_e2e_tests;
 #[cfg(test)]
+#[path = "reasoned_items_e2e_tests.rs"]
+mod reasoned_items_e2e_tests;
+#[cfg(test)]
 #[path = "refusal_reply_e2e_tests.rs"]
 mod refusal_reply_e2e_tests;
 #[cfg(test)]
