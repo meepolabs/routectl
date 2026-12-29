@@ -24,7 +24,7 @@ const UNREPORTED_COLUMNS: [&str; 10] = [
 /// sessions `s-0`/`s-1`/`s-2` on models `m`/`a`/`b`. Every row fills every
 /// advisory column. `s-0` carries the caller's own markers (so its lane is
 /// evaluated by the cache-ignore block), `s-1` an emitted marker and `s-2` the
-/// K skip decision.
+/// skip decision only older versions wrote.
 fn seed_dense_detail_ledger(db: &UsageDb) {
     let base = unix_ms(fixed_now()) - 3_600_000;
     for i in 0..12_i64 {
@@ -32,7 +32,7 @@ fn seed_dense_detail_ledger(db: &UsageDb) {
         let decision = match lane {
             0 => routectl_core::cache_decision::CALLER_SUPPLIED,
             1 => routectl_core::cache_decision::AUTO_EMITTED,
-            _ => K_SUPPRESSION_TOKEN,
+            _ => routectl_core::cache_decision::AUTO_SKIPPED_K_BELOW_BREAK_EVEN,
         };
         let reduction = if i % 2 == 0 {
             "applied"
@@ -93,18 +93,6 @@ fn detail_output(db: &mut UsageDb, window: WindowFlag) -> String {
     .expect("usage output builds")
 }
 
-/// `out` with each per-process session reference replaced by a fixed word.
-#[cfg(unix)]
-fn with_fixed_session_refs(out: &str) -> String {
-    let mut parts = out.split(" session=");
-    let mut fixed = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        fixed.push_str(" session=REF");
-        fixed.push_str(&part[16..]);
-    }
-    fixed
-}
-
 #[test]
 fn detail_prints_nothing_for_recorded_trim_and_shadow_values() {
     // Arrange
@@ -143,7 +131,7 @@ fn detail_prints_every_other_block_in_order_over_a_dense_ledger() {
     seed_dense_detail_ledger(&db);
 
     // Act
-    let out = with_fixed_session_refs(&detail_output(&mut db, WindowFlag::All));
+    let out = detail_output(&mut db, WindowFlag::All);
     let blocks: Vec<&str> = out
         .lines()
         .skip_while(|l| !l.starts_with("latency:"))
@@ -164,16 +152,6 @@ fn detail_prints_every_other_block_in_order_over_a_dense_ledger() {
              window",
             "cache-breakpoints: front 4/12 emitted  |  terminal 4/12 emitted",
             "  prefix-epoch: 12 classified, stable=4 rewritten=4 reseeded=4",
-            "k-suppressed sessions: 1 (session, provider_kind, model) triples with a recorded \
-             below-break-even skip decision (a marker might not have been sent anyway; no saving \
-             is implied)",
-            "  session=REF kind=anthropic-api model=b reqs=4 first=2026-06-11 13:30:02 \
-             last=2026-06-11 13:30:11",
-            "  scope: the session reference is salted per process -- it groups rows within THIS \
-             report only, and never matches a serve-log session hash or another usage run",
-            "  validity: sessions seen, not a rate -- a ratio or cost claim needs the service's \
-             usage-channel dropped_full / dropped_closed / write_errors counters flat across the \
-             window",
             "cache hit 2%",
             "client disconnects: 0 (0 pre-dispatch)",
             "cancelled: 0",
@@ -185,4 +163,36 @@ fn detail_prints_every_other_block_in_order_over_a_dense_ledger() {
         ]
     );
     assert!(!out.contains("withheld"), "{out}");
+}
+
+#[test]
+fn a_legacy_skip_row_counts_as_a_cache_decision_and_gets_no_section_of_its_own() {
+    // Arrange: a third of the ledger holds the skip decision only older
+    // versions wrote, each row with a session, a provider kind and a model.
+    let (_dir, _path, mut db) = temp_db();
+    seed_dense_detail_ledger(&db);
+    let legacy: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM requests WHERE cache_front_decision = ?1 \
+             AND cache_terminal_decision = ?1 AND session_id IS NOT NULL \
+             AND provider_kind IS NOT NULL AND model IS NOT NULL",
+            [routectl_core::cache_decision::AUTO_SKIPPED_K_BELOW_BREAK_EVEN],
+            |r| r.get(0),
+        )
+        .expect("count legacy rows");
+    assert_eq!(legacy, 4, "the ledger must hold legacy skip rows");
+
+    // Act
+    let out = detail_output(&mut db, WindowFlag::All);
+
+    // Assert: 12 decided includes the 4 legacy rows, and neither the blocks
+    // nor the legend names them.
+    assert!(
+        out.contains("cache-breakpoints: front 4/12 emitted  |  terminal 4/12 emitted"),
+        "{out}"
+    );
+    for word in ["suppressed", "below-break-even", "session="] {
+        assert!(!out.contains(word), "{word:?} in: {out}");
+    }
 }

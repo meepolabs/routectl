@@ -74,7 +74,7 @@ fn utc_resolves_every_civil_time_once() {
 fn an_unrepresentable_instant_is_none_and_formats_as_raw_milliseconds() {
     let zone = LocalZone::utc();
     assert!(zone.at_unix_ms(i64::MAX).is_none());
-    assert_eq!(format_seconds(&zone, i64::MAX), i64::MAX.to_string());
+    assert_eq!(format_minutes(&zone, i64::MAX), i64::MAX.to_string());
     assert_eq!(format_minutes(&zone, i64::MIN), i64::MIN.to_string());
 }
 

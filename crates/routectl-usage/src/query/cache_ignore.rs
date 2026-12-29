@@ -19,7 +19,7 @@ use super::QueryError;
 /// `routectl_core::cache_decision::CALLER_SUPPLIED` and
 /// `routectl_core::provider_kind::config::{ANTHROPIC_API, BEDROCK}`,
 /// duplicated rather than imported because this crate is a leaf and must not
-/// depend on core (the same posture as `cache_decision`'s mirrored tokens).
+/// depend on core (the same posture as `cache_decision`'s mirrored token).
 /// Agreement with the emitting spelling is pinned by a behavioral round-trip
 /// test in routectl-cli, the only crate that sees both sides: it writes rows
 /// carrying the core constants and asserts this query counts them.

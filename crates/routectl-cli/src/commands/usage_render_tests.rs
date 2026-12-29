@@ -1720,7 +1720,7 @@ fn the_walk_line_says_lower_bound_only_when_the_window_has_a_gap() {
 /// A fixed +05:30 zone with no DST.
 const PLUS_0530_TZ: &str = "<+0530>-5:30";
 
-/// `(name, epoch ms, suppression text, minute text)` under
+/// `(name, epoch ms, seconds text, minute text)` under
 /// `test_tz::eastern()`.
 /// Rows were recorded from the formatter these renderers used before.
 const EASTERN_LOCAL_TEXT: &[(&str, i64, &str, &str)] = &[
@@ -1817,7 +1817,7 @@ const EASTERN_LOCAL_TEXT: &[(&str, i64, &str, &str)] = &[
     ),
 ];
 
-/// `(name, epoch ms, suppression text, minute text)` under [`PLUS_0530_TZ`].
+/// `(name, epoch ms, seconds text, minute text)` under [`PLUS_0530_TZ`].
 const PLUS_0530_LOCAL_TEXT: &[(&str, i64, &str, &str)] = &[
     (
         "winter",
@@ -1841,7 +1841,7 @@ const PLUS_0530_LOCAL_TEXT: &[(&str, i64, &str, &str)] = &[
 ];
 
 #[test]
-fn local_suppression_and_reset_text_is_pinned_per_zone() {
+fn local_seconds_and_reset_text_is_pinned_per_zone() {
     for (tz, rows) in [
         (crate::test_tz::eastern(), EASTERN_LOCAL_TEXT),
         (PLUS_0530_TZ.to_string(), PLUS_0530_LOCAL_TEXT),
@@ -1849,15 +1849,20 @@ fn local_suppression_and_reset_text_is_pinned_per_zone() {
         crate::test_tz::in_zone(
             &tz,
             module_path!(),
-            "local_suppression_and_reset_text_is_pinned_per_zone",
+            "local_seconds_and_reset_text_is_pinned_per_zone",
             || {
                 for (name, ms, seconds_text, minute_text) in rows {
+                    let is_raw_fallback = *minute_text == ms.to_string();
                     assert_eq!(
-                        format_suppression_ts(&LocalZone::load(), *ms),
-                        *seconds_text,
+                        local_time::local_text(
+                            &LocalZone::load(),
+                            ms.div_euclid(1000),
+                            local_time::TextLayout::Seconds,
+                        )
+                        .as_deref(),
+                        (!is_raw_fallback).then_some(*seconds_text),
                         "{tz} {name}"
                     );
-                    let is_raw_fallback = *minute_text == ms.to_string();
                     if ms.rem_euclid(1000) == 0 && !is_raw_fallback {
                         assert_eq!(
                             format_reset(&LocalZone::load(), ms / 1000),

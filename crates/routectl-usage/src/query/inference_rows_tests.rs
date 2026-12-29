@@ -130,12 +130,6 @@ const INFERENCE_READERS: &[(&str, Reader)] = &[
             cache_decision_summary(db, WINDOW_FROM, WINDOW_TO).expect("read")
         )
     }),
-    ("suppressed_sessions", |db| {
-        format!(
-            "{:?}",
-            suppressed_sessions(db, WINDOW_FROM, WINDOW_TO).expect("read")
-        )
-    }),
     ("reduction_summary", |db| {
         format!(
             "{:?}",

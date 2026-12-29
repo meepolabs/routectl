@@ -28,9 +28,8 @@ use routectl_router::{AccountIdentities, Config, PriceDimension};
 use routectl_usage::{
     AggRow, BucketSpec, CacheDecisionSummary, CredentialSource, GroupDim, ObservationTotals,
     OpenError, QueryError, QueryMetrics, QuerySpec, QuotaSnapshot, Rates, ReductionSummary,
-    RowCost, SUPPRESSED_SESSION_CAP, SuppressedSessions, UsageDb, cache_decision_summary,
-    estimate_cost_tokens, latest_quota_by_seat, observation_totals, open_readonly, query,
-    reduction_summary, suppressed_sessions,
+    RowCost, UsageDb, cache_decision_summary, estimate_cost_tokens, latest_quota_by_seat,
+    observation_totals, open_readonly, query, reduction_summary,
 };
 
 use crate::commands::doctor::attention::span;
@@ -513,10 +512,6 @@ pub struct WindowReport {
     /// emitted counts plus the prefix-epoch breakdown; only populated and
     /// surfaced under `--detail`).
     pub cache_decision: CacheDecisionSummary,
-    /// The window's K-suppressed `(session, provider_kind, model)` triples,
-    /// bounded and newest-first (only populated and surfaced under `--detail`).
-    /// History only: older versions wrote these decisions, this one never does.
-    pub suppressed_sessions: SuppressedSessions,
     /// The window's ledger observation totals: the dispatch walk counts that
     /// the walk line prints, and the gap fields that make them a lower bound.
     pub observation: ObservationTotals,
@@ -991,7 +986,6 @@ pub fn build_window_report(
         quota: configured_quota(config, latest_quota_by_seat(db)?),
         reduction: diagnostics.reduction,
         cache_decision: diagnostics.cache_decision,
-        suppressed_sessions: diagnostics.suppressed_sessions,
         observation: observation_totals(db, bounds.from_ms, bounds.to_ms)?,
     })
 }
@@ -1018,7 +1012,6 @@ fn configured_quota(config: &Config, snapshots: Vec<QuotaSnapshot>) -> Vec<Quota
 struct DetailDiagnostics {
     reduction: ReductionSummary,
     cache_decision: CacheDecisionSummary,
-    suppressed_sessions: SuppressedSessions,
 }
 
 /// Read the `--detail` window summaries.
@@ -1027,7 +1020,6 @@ fn detail_diagnostics(db: &UsageDb, bounds: WindowBounds) -> Result<DetailDiagno
     Ok(DetailDiagnostics {
         reduction: reduction_summary(db, from_ms, to_ms)?,
         cache_decision: cache_decision_summary(db, from_ms, to_ms)?,
-        suppressed_sessions: suppressed_sessions(db, from_ms, to_ms)?,
     })
 }
 
@@ -1279,7 +1271,6 @@ pub fn render_report(report: &WindowReport, zone: &LocalZone) -> String {
         out.push_str(&render_latency_summary(report));
         out.push_str(&render_reduction(report));
         out.push_str(&render_cache_decisions(report));
-        out.push_str(&render_suppressed_sessions(report, zone));
     }
     for q in &report.quota {
         out.push_str(&render_quota(q, zone, report.now_ms));
@@ -1396,82 +1387,6 @@ fn render_cache_decisions(report: &WindowReport) -> String {
     out
 }
 
-/// Format a `ts_start` epoch-ms as a local timestamp, to the second: an
-/// operator reading the finder is correlating with service logs and with a
-/// kill-switch flip, so the seconds matter and the date must be unambiguous.
-/// Falls back to the raw millisecond value when the instant is not
-/// representable locally, so the row still identifies its window position.
-fn format_suppression_ts(zone: &LocalZone, ts_ms: i64) -> String {
-    local_time::format_seconds(zone, ts_ms)
-}
-
-/// The K-suppression finder's validity caveat. Same shape and the same three
-/// counters as [`REDUCTION_VALIDITY_NOTE`]: the finder reports what the ledger
-/// recorded, and a window the usage channel dropped records in under-reports
-/// both the triple list and each count by an unknown amount.
-const SUPPRESSED_SESSIONS_VALIDITY_NOTE: &str = "  validity: sessions seen, not a rate -- \
-a ratio or cost claim needs the service's usage-channel dropped_full / \
-dropped_closed / write_errors counters flat across the window\n";
-
-/// The session-reference scope caveat, printed alongside the finder rows so
-/// an operator does not try to match a reference against a serve log or a
-/// second `usage` run. The digests are salted per process on purpose (see
-/// `routectl_usage`'s session-reference module), so they group only within
-/// the report that printed them.
-const SUPPRESSED_SESSIONS_SCOPE_NOTE: &str = "  scope: the session reference is \
-salted per process -- it groups rows within THIS report only, and never matches \
-a serve-log session hash or another usage run\n";
-
-/// The K-suppressed-session finder block: one line per
-/// `(session, provider_kind, model)` triple with a recorded below-break-even
-/// skip decision, newest suppression first, plus the drop-counter validity
-/// caveat. Emitted only under `--detail`, and only when the window carries at
-/// least one suppression, so an ordinary window stays uncluttered.
-///
-/// The header claims a decision, not a withheld marker or a saving: older
-/// versions decided before the target's marker support was checked, so a row
-/// can name a target that would have received no marker anyway. No current
-/// version writes such a row.
-///
-/// `session` renders the opaque per-process reference, never the raw
-/// client-supplied session key. It is scoped to THIS report: the reference
-/// is salted per process, so it does not match the router's session hash in
-/// a serve log, nor the same session's reference in another `usage` run.
-/// Grouping is within one report only, deliberately -- a cross-surface join
-/// would need a persistent shared secret the digest construction forbids.
-fn render_suppressed_sessions(report: &WindowReport, zone: &LocalZone) -> String {
-    let found = &report.suppressed_sessions;
-    if found.rows.is_empty() {
-        return String::new();
-    }
-    let mut out = format!(
-        "k-suppressed sessions: {} (session, provider_kind, model) triples with a \
-         recorded below-break-even skip decision (a marker might not have been sent \
-         anyway; no saving is implied)\n",
-        found.rows.len(),
-    );
-    for row in &found.rows {
-        out.push_str(&format!(
-            "  session={:016x} kind={} model={} reqs={} first={} last={}\n",
-            row.session_ref,
-            render_operator_text(&row.provider_kind),
-            render_operator_text(&row.model),
-            row.suppressed_requests,
-            format_suppression_ts(zone, row.first_suppressed_ms),
-            format_suppression_ts(zone, row.last_suppressed_ms),
-        ));
-    }
-    if found.truncated {
-        out.push_str(&format!(
-            "  ... more triples than the {SUPPRESSED_SESSION_CAP}-row cap; \
-             showing the newest by last suppression\n",
-        ));
-    }
-    out.push_str(SUPPRESSED_SESSIONS_SCOPE_NOTE);
-    out.push_str(SUPPRESSED_SESSIONS_VALIDITY_NOTE);
-    out
-}
-
 /// One quota line for one seat. An absent `status` renders as `unknown`
 /// (codex sends no status token); the other unreported fields -- `seat`
 /// (pre-seat history, forwarded client credentials), `utilization`,
@@ -1584,8 +1499,7 @@ const LEGEND: &str = concat!(
     "                a latency line (window TTFT p50/p90/p99, throughput, streaming share),\n",
     "                an end-to-end latency line (p50/p90/p99 over every request),\n",
     "                a reduction line (lossless-minifier outcomes actually applied; counts, not rates),\n",
-    "                and a cache-breakpoint line (per-region injection decisions + prefix-epoch events),\n",
-    "                and a k-suppressed-session finder (triples with a recorded below-break-even skip decision)",
+    "                and a cache-breakpoint line (per-region injection decisions + prefix-epoch events)",
 );
 
 // --- entry point --------------------------------------------------------

@@ -9,7 +9,7 @@
 //! the emitted spelling and any reader's expectation meet on one literal.
 //!
 //! These tokens are a FROZEN CONTRACT: every one is written verbatim to a
-//! ledger column and read back by the operator-facing finders, so a
+//! ledger column and read back by the operator-facing reports, so a
 //! renamed token silently re-classifies every historical row. Add new
 //! tokens; never rename or repurpose an existing one.
 //!

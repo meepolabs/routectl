@@ -5716,19 +5716,10 @@ the ledger recorded a gap inside the window (request rows dropped before
 they were written), the line ends with a `lower bound` clause naming the
 gap rows and dropped rows: every count on it is then a minimum.
 
-The `--detail` reduction and k-suppressed-session blocks end with a
-`validity:` note: they report counts seen, and a ratio or cost claim needs
-the running service's usage-channel `dropped_full`, `dropped_closed`
-and `write_errors` counters flat across the window.
-
-A k-suppressed-session line comes only from rows written by an older
-version. That version had an opt-in setting (since retired) that skipped
-the cache markers for a session, provider kind and model whose measured
-reuse was below a break-even figure, and the line records that decision.
-It was made before routectl checked whether the target takes a marker, so
-some of these requests might have carried none anyway: the block claims
-neither that a marker would have been sent nor that skipping it saved
-money. This version never makes that decision and adds no such row.
+The `--detail` reduction block ends with a `validity:` note: it reports
+counts seen, and a ratio or cost claim needs the running service's
+usage-channel `dropped_full`, `dropped_closed` and `write_errors` counters
+flat across the window.
 
 `--detail` also ends the output with one `cache-ignore:` block, the same
 report the daemon logs and `routectl doctor` shows in its `cache`

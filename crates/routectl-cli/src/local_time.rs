@@ -290,13 +290,6 @@ pub fn local_text(zone: &LocalZone, unix_s: i64, layout: TextLayout) -> Option<S
     calendar_text(unix_s, zone.offset_at(unix_s), layout)
 }
 
-/// `YYYY-MM-DD HH:MM:SS` local, or the raw milliseconds when the instant is
-/// outside the printable calendar.
-pub fn format_seconds(zone: &LocalZone, unix_ms: i64) -> String {
-    local_text(zone, unix_ms.div_euclid(1000), TextLayout::Seconds)
-        .unwrap_or_else(|| unix_ms.to_string())
-}
-
 /// `YYYY-MM-DD HH:MM` local, or the raw milliseconds when the instant is
 /// outside the printable calendar.
 pub fn format_minutes(zone: &LocalZone, unix_ms: i64) -> String {

@@ -137,7 +137,6 @@ mod deadline;
 mod grouped;
 mod observation;
 mod reduction;
-mod session_ref;
 mod slices;
 mod stream_extra;
 mod timings;
@@ -145,10 +144,7 @@ mod timings;
 pub use aggregate::{
     QuotaSnapshot, aggregate, earliest_ts_start, errors_by_class, latest_quota_by_seat,
 };
-pub use cache_decision::{
-    CacheDecisionSummary, SUPPRESSED_SESSION_CAP, SuppressedSessionRow, SuppressedSessions,
-    cache_decision_summary, suppressed_sessions,
-};
+pub use cache_decision::{CacheDecisionSummary, cache_decision_summary};
 pub use cache_ignore::{
     CACHE_IGNORE_LANE_CAP, CacheIgnoreLane, CacheIgnoreLanes, CacheIgnoreRule, cache_ignore_lanes,
 };
