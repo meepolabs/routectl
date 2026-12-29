@@ -24,7 +24,7 @@
   var TTFT_POPULATION = 'over streamed successes';
 
   // How the cache hit share is computed, said on its tile and its column.
-  var CACHE_HIT_METHOD = 'weighted by prompt tokens, over requests that reported a cache read';
+  var CACHE_HIT_METHOD = 'Reported hits and misses, weighted by prompt tokens.';
 
   // Whether the overflow list under the provider row is open. View state only:
   // it survives the per-poll rebuild and reaches no fetch.
@@ -720,7 +720,7 @@
     node.className = 'kpi-method';
     node.title = method;
     node.appendChild(document.createTextNode(label));
-    node.appendChild(srOnlyText(' (' + method + ')'));
+    node.appendChild(srOnlyText(' - ' + method));
     return node;
   }
 

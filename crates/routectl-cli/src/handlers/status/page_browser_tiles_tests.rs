@@ -144,7 +144,7 @@ fn page_browser_tiles_the_timing_tile_leads_with_the_p50() {
     );
     assert_eq!(
         out["label_name"].as_str().map(str::to_lowercase).as_deref(),
-        Some("time to first token (p50) (median over streamed successes)"),
+        Some("time to first token (p50) - median over streamed successes"),
         "{out:#}"
     );
     assert_eq!(out["sub"], TTFT_P90_LINE, "{out:#}");
@@ -691,14 +691,14 @@ fn page_browser_tiles_lines_under_the_figures_are_data_or_nothing() {
     assert_eq!(line(hidden, "Time to first token (p50)"), "", "{hidden:#}");
     assert_eq!(line(shown, "Cache hit"), "no cache hits yet", "{shown:#}");
     assert_eq!(line(hidden, "Cache hit"), "", "{hidden:#}");
-    let method = "weighted by prompt tokens, over requests that reported a cache read";
+    let method = "Reported hits and misses, weighted by prompt tokens.";
     assert_eq!(shown["cache_hit"]["title"], method, "{shown:#}");
     assert_eq!(
         shown["cache_hit"]["spoken"]
             .as_str()
             .map(str::to_lowercase)
             .as_deref(),
-        Some(format!("cache hit ({method})").as_str()),
+        Some(format!("cache hit - {method}").to_lowercase().as_str()),
         "{shown:#}"
     );
     assert!(

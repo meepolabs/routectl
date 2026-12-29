@@ -2173,7 +2173,7 @@ fn page_browser_traffic_timing_population_is_said_once_on_its_labels() {
         .clone();
     assert_eq!(
         cache_hit,
-        "weighted by prompt tokens, over requests that reported a cache read"
+        "Reported hits and misses, weighted by prompt tokens."
     );
 }
 
