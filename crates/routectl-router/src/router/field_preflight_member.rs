@@ -47,8 +47,8 @@ impl Router {
         let now = Instant::now();
         let mut paths: std::collections::BTreeSet<String> =
             config_value::dotted_paths(req).into_iter().collect();
-        if fidelity_dialect(target, req).is_some() {
-            paths.extend(super::field_repair::carried_member_paths(req));
+        if let Some(wire) = fidelity_dialect(target, req) {
+            paths.extend(super::field_repair::carried_member_paths(req, wire));
         }
         paths
             .into_iter()
@@ -83,8 +83,12 @@ impl Router {
             generation: self.registry_generation(),
             now: Instant::now(),
         })?;
-        let (adopted, pointer) = super::field_repair::without_carried_member(planned, &member.path)
-            .ok_or(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION)?;
+        let (adopted, pointer) = super::field_repair::without_carried_member(
+            planned,
+            &member.path,
+            fidelity_dialect(target, planned),
+        )
+        .ok_or(FIELD_PREFLIGHT_AMBIGUOUS_MUTATION)?;
         Ok(MemberEdit {
             adopted,
             pointer,

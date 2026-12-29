@@ -33,7 +33,7 @@ mod config_value {
             .is_some()
     }
 
-    async fn await_row(daemon: &Daemon, db_path: &std::path::Path) {
+    pub(super) async fn await_row(daemon: &Daemon, db_path: &std::path::Path) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             let rows: i64 = routectl_usage::open_readonly(db_path)

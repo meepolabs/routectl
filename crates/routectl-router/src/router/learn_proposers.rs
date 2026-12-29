@@ -12,6 +12,7 @@ use crate::capability_matcher::resolve_requested_capability;
 use crate::capability_strip::strippable_keys;
 
 use super::class_observe::upstream_facts;
+use super::edit_declare::fidelity_dialect;
 use super::field_repair::{MemberOwner, carries_member, class_can_name_a_field, rejected_field};
 use super::learn_engine::{
     LeftOut, Proposal, Proposer, Reading, RejectionInput, RejectionSite, SentEffort,
@@ -246,7 +247,9 @@ pub(super) fn carries_refused_member(
         let parsed = err.parsed_body();
         refused_member(target.provider_kind?, target.egress_kind, status, parsed)
     };
-    refused().is_some_and(|path| carries_member(attempt_req, &path))
+    fidelity_dialect(target, attempt_req)
+        .zip(refused())
+        .is_some_and(|(wire, path)| carries_member(attempt_req, &path, wire))
 }
 
 /// Proposes withholding the `anthropic-beta` flags a beta rejection names,

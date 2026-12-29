@@ -1373,6 +1373,13 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   as it reads `"Unsupported parameter: ..."`, and only when a `param` that is
   there names the same path (`the_unknown_parameter_template_names_its_member`).
   It is taken at its word, also where the host objects to something else.
+  A client sends past replies back as history, so a refused member there would
+  fail every later turn: `Carrier::position` in `field_repair_step_member.rs`
+  names a member of a message item `input.<name>` and one of its parts
+  `input.content.<name>`, and it is left out like any other member the client
+  sent. Known limits: a refusal of a value inside a member (code `invalid_value`
+  on `input[1].content[0].annotations[0].type`) leaves the member in, and a
+  member of a `function_call` or `reasoning` item is not repaired.
 
 - **OpenAI Responses `instructions` field must always serialize.** The
   chatgpt-oauth backend returns HTTP 400 `{"detail":"Instructions are

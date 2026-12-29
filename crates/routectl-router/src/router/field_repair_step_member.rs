@@ -21,8 +21,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use routectl_core::capability::SignalTier;
-use routectl_core::wire_check::{EditKind, EditSite, WirePath};
-use routectl_core::{ChatRequest, ContentPart, MessageContent, SystemContent, ToolDef};
+use routectl_core::wire_check::{EditKind, EditSite, IngressDialect, WirePath};
+use routectl_core::{
+    ChatRequest, ContentPart, Message, MessageContent, Role, SystemContent, ToolDef,
+};
 use routectl_providers::openai_compat::PARALLEL_TOOL_CALLS_KEY;
 use serde_json::{Map, Value};
 
@@ -36,8 +38,8 @@ use super::super::super::repair_budget::RepairBudget;
 use super::super::{FIELD_ACTION_DROP_REPAIR, FIELD_ACTION_LOSSY_DROP_REPAIR, FieldRepairHandle};
 use super::{FieldRepairPlan, PastValue, SettledStep};
 
-/// Where a node carrier sits in a canonical request, as the index-free
-/// segments of the wire path its members are emitted under.
+/// Where a node carrier sits in a canonical request. [`Carrier::position`] is
+/// the index-free segments of the wire path its members are emitted under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Carrier {
     /// The client's top-level `provider_extras` keys.
@@ -61,34 +63,27 @@ impl Carrier {
         Self::SystemBlock,
     ];
 
-    const fn position(self) -> &'static [&'static str] {
-        match self {
-            Self::TopLevel => &[],
-            Self::Message => &["messages"],
-            Self::Part => &["messages", "content"],
-            Self::Tool => &["tools"],
-            Self::SystemBlock => &["system"],
-        }
-    }
-
-    /// The wire pointer pattern a removal of `key` from every carrier of
-    /// this kind is declared under.
-    fn pointer(self, key: &str) -> String {
-        match self {
-            Self::TopLevel => format!("/{key}"),
-            Self::Message => format!("/messages/*/{key}"),
-            Self::Part => format!("/messages/*/content/*/{key}"),
-            Self::Tool => format!("/tools/*/{key}"),
-            Self::SystemBlock => format!("/system/*/{key}"),
-        }
+    /// The position in a body of the format `wire`, or `None` when that format
+    /// has no such node.
+    const fn position(self, wire: IngressDialect) -> Option<&'static [&'static str]> {
+        Some(match (self, wire) {
+            (Self::TopLevel, _) => &[],
+            (Self::Message, IngressDialect::Responses) => &["input"],
+            (Self::Part, IngressDialect::Responses) => &["input", "content"],
+            (Self::SystemBlock, IngressDialect::Responses) => return None,
+            (Self::Message, _) => &["messages"],
+            (Self::Part, _) => &["messages", "content"],
+            (Self::Tool, _) => &["tools"],
+            (Self::SystemBlock, _) => &["system"],
+        })
     }
 }
 
-/// Whether the member `key` of a carrier at `position` is exactly the member
-/// `path` names: the same segments, in order, and nothing more or less.
-fn names_member(path: &[&str], position: &[&str], key: &str) -> bool {
-    let member: Vec<&str> = position.iter().copied().chain([key]).collect();
-    member.as_slice() == path
+/// The wire pointer pattern a removal of `key` from every carrier at `position`
+/// is declared under: each segment of a position names a list.
+fn pointer(position: &[&str], key: &str) -> String {
+    let lists: String = position.iter().map(|list| format!("/{list}/*")).collect();
+    format!("{lists}/{key}")
 }
 
 /// Whether `key` in a carrier of `kind` is a member the client sent
@@ -98,8 +93,14 @@ fn is_client_member(kind: Carrier, key: &str) -> bool {
     kind != Carrier::TopLevel || !routectl_core::is_canonical_request_key(key)
 }
 
-/// The carrier maps of `kind` in `req`.
-fn carriers(req: &ChatRequest, kind: Carrier) -> Vec<&Map<String, Value>> {
+/// Whether the content parts of `message` sit at the part position of `wire`: a
+/// Responses body holds those of a tool's output under `output` instead.
+fn holds_parts(message: &Message, wire: IngressDialect) -> bool {
+    wire != IngressDialect::Responses || !matches!(message.role, Role::Tool)
+}
+
+/// The carrier maps of `kind` in `req`, sent in the format `wire`.
+fn carriers(req: &ChatRequest, kind: Carrier, wire: IngressDialect) -> Vec<&Map<String, Value>> {
     match kind {
         Carrier::TopLevel => req
             .provider_extras
@@ -111,6 +112,7 @@ fn carriers(req: &ChatRequest, kind: Carrier) -> Vec<&Map<String, Value>> {
         Carrier::Part => req
             .messages
             .iter()
+            .filter(|message| holds_parts(message, wire))
             .filter_map(|message| match &message.content {
                 MessageContent::Parts(parts) => Some(parts),
                 _ => None,
@@ -144,6 +146,7 @@ fn carriers(req: &ChatRequest, kind: Carrier) -> Vec<&Map<String, Value>> {
 fn for_each_carrier_mut(
     req: &mut ChatRequest,
     kind: Carrier,
+    wire: IngressDialect,
     mut remove: impl FnMut(&mut Map<String, Value>),
 ) {
     match kind {
@@ -158,7 +161,10 @@ fn for_each_carrier_mut(
             }
         }
         Carrier::Part => {
-            for message in Arc::make_mut(&mut req.messages) {
+            for message in Arc::make_mut(&mut req.messages)
+                .iter_mut()
+                .filter(|message| holds_parts(message, wire))
+            {
                 if let MessageContent::Parts(parts) = &mut message.content {
                     for part in parts {
                         if let ContentPart::Known(known) = part {
@@ -215,31 +221,36 @@ const fn part_extras_mut(part: &mut routectl_core::KnownContentPart) -> &mut Map
     }
 }
 
-/// The carrier kind holding the member `path` names in `req`, or `None`
-/// when no carrier holds exactly that member.
-fn carried_member(req: &ChatRequest, path: &[&str]) -> Option<Carrier> {
+/// The carrier kind holding the member `path` names in `req`, sent in the format
+/// `wire`, or `None` when no carrier holds exactly that member.
+fn carried_member(req: &ChatRequest, path: &[&str], wire: IngressDialect) -> Option<Carrier> {
+    let (key, position) = path.split_last()?;
     Carrier::ALL.into_iter().find(|&kind| {
-        carriers(req, kind).into_iter().any(|map| {
-            map.keys()
-                .any(|key| is_client_member(kind, key) && names_member(path, kind.position(), key))
-        })
+        kind.position(wire) == Some(position)
+            && is_client_member(kind, key)
+            && carriers(req, kind, wire)
+                .into_iter()
+                .any(|map| map.contains_key(*key))
     })
 }
 
-/// Whether a carrier of `req` holds exactly the member `path` names.
-pub(in crate::router) fn carries_member(req: &ChatRequest, path: &RawPath) -> bool {
+/// Whether a carrier of `req`, sent in the format `wire`, holds exactly the member
+/// `path` names.
+pub(in crate::router) fn carries_member(
+    req: &ChatRequest,
+    path: &RawPath,
+    wire: IngressDialect,
+) -> bool {
     let segments: Vec<&str> = path.segments().collect();
-    carried_member(req, &segments).is_some()
+    carried_member(req, &segments, wire).is_some()
 }
 
-/// Remove the member `path` names from every carrier of `kind` in `req`,
-/// returning how many carriers held it.
-fn remove_member(req: &mut ChatRequest, kind: Carrier, path: &[&str]) -> usize {
+/// Remove the member `key` from every carrier of `kind` in `req`, returning how
+/// many carriers held it.
+fn remove_member(req: &mut ChatRequest, kind: Carrier, wire: IngressDialect, key: &str) -> usize {
     let mut removed = 0;
-    for_each_carrier_mut(req, kind, |map| {
-        let before = map.len();
-        map.retain(|key, _| !names_member(path, kind.position(), key));
-        removed += before - map.len();
+    for_each_carrier_mut(req, kind, wire, |map| {
+        removed += usize::from(map.remove(key).is_some());
     });
     removed
 }
@@ -259,7 +270,8 @@ enum MemberPlace {
     /// A setting of the operator's `payload_extras`, at any depth, with
     /// whatever the client set under it.
     Config,
-    Carried(Carrier),
+    /// A client's member, in a body of the format.
+    Carried(Carrier, IngressDialect),
 }
 
 impl MemberPlace {
@@ -281,48 +293,52 @@ impl MemberPlace {
                 };
                 taken.then(|| WirePath::from_segments(path.iter().copied()).pattern())
             }
-            Self::Carried(kind) => {
-                (remove_member(req, kind, path) > 0).then(|| kind.pointer(path[path.len() - 1]))
+            Self::Carried(kind, wire) => {
+                let (key, position) = path.split_last()?;
+                (remove_member(req, kind, wire, key) > 0).then(|| pointer(position, key))
             }
         }
     }
 }
 
-/// The carrier kind whose members sit at exactly `segments`: a carrier
-/// position plus one client member key that the capability strip does not
-/// own. A structural answer, so it holds for a persisted path whatever a
+/// The carrier kind whose members sit at exactly `segments` in a body of the
+/// format `wire`: a carrier position plus one client member key that the
+/// capability strip does not own. A structural answer, so it holds for a persisted path whatever a
 /// request carries.
-fn member_carrier(segments: &[&str]) -> Option<Carrier> {
+fn member_carrier(segments: &[&str], wire: IngressDialect) -> Option<Carrier> {
     let (key, position) = segments.split_last()?;
     if crate::capability_strip::strippable_keys().any(|owned| owned == *key) {
         return None;
     }
     Carrier::ALL
         .into_iter()
-        .find(|&kind| kind.position() == position && is_client_member(kind, key))
+        .find(|&kind| kind.position(wire) == Some(position) && is_client_member(kind, key))
 }
 
 /// Whether the index-free dotted `path` names a carried client member the
-/// generic arm can remove: the paths its verdicts are keyed on.
+/// generic arm can remove in some format: the paths its verdicts are keyed on.
 pub(in crate::router) fn is_carried_member_path(path: &str) -> bool {
     let segments: Vec<&str> = path.split('.').collect();
-    member_carrier(&segments).is_some()
+    IngressDialect::ALL
+        .into_iter()
+        .any(|wire| member_carrier(&segments, wire).is_some())
 }
 
 /// The index-free dotted paths of every client member `req` carries in a
-/// carrier, each once, in sorted order.
-pub(in crate::router) fn carried_member_paths(req: &ChatRequest) -> Vec<String> {
+/// carrier, as a body of the format `wire` places it, each once, in sorted order.
+pub(in crate::router) fn carried_member_paths(
+    req: &ChatRequest,
+    wire: IngressDialect,
+) -> Vec<String> {
     let mut paths = std::collections::BTreeSet::new();
     for kind in Carrier::ALL {
-        for map in carriers(req, kind) {
-            for key in map.keys().filter(|key| is_client_member(kind, key)) {
-                let segments: Vec<&str> = kind
-                    .position()
-                    .iter()
-                    .copied()
-                    .chain([key.as_str()])
-                    .collect();
-                if member_carrier(&segments).is_some() {
+        let Some(position) = kind.position(wire) else {
+            continue;
+        };
+        for map in carriers(req, kind, wire) {
+            for key in map.keys() {
+                let segments: Vec<&str> = position.iter().copied().chain([key.as_str()]).collect();
+                if member_carrier(&segments, wire).is_some() {
                     paths.insert(segments.join("."));
                 }
             }
@@ -331,23 +347,25 @@ pub(in crate::router) fn carried_member_paths(req: &ChatRequest) -> Vec<String> 
     paths.into_iter().collect()
 }
 
-/// A clone of `req` without the member `path` names, a config setting or a
-/// member of any carrier at that exact position, with the wire pointer pattern
+/// A clone of `req` without the member `path` names, a config setting or, on a
+/// lane that sends the client's format `wire`, a member of any carrier at that
+/// exact position, with the wire pointer pattern
 /// the removal is declared under. `None` when no carrier held it, or it is still carried after.
 pub(in crate::router) fn without_carried_member(
     req: &ChatRequest,
     path: &str,
+    wire: Option<IngressDialect>,
 ) -> Option<(ChatRequest, String)> {
     let segments: Vec<&str> = path.split('.').collect();
     let place = if config_value::sets(req, &segments) {
         MemberPlace::Config
     } else {
-        MemberPlace::Carried(member_carrier(&segments)?)
+        let wire = wire?;
+        MemberPlace::Carried(member_carrier(&segments, wire)?, wire)
     };
     let mut scratch = req.clone();
     let pointer = place.take(&mut scratch, &segments)?;
-    carried_member(&scratch, &segments)
-        .is_none()
+    wire.is_none_or(|wire| carried_member(&scratch, &segments, wire).is_none())
         .then_some((scratch, pointer))
 }
 
@@ -374,9 +392,12 @@ fn states_one_call(req: &ChatRequest) -> bool {
 /// Whether `req` carries any member the generic arm could be asked to
 /// remove: a client top-level extras key or a non-empty node carrier.
 pub(in crate::router) fn carries_unmodeled_members(req: &ChatRequest) -> bool {
-    Carrier::ALL
-        .into_iter()
-        .any(|kind| carriers(req, kind).into_iter().any(|map| !map.is_empty()))
+    // Chat holds the parts of every message at one position, so this reads all.
+    Carrier::ALL.into_iter().any(|kind| {
+        carriers(req, kind, IngressDialect::Chat)
+            .into_iter()
+            .any(|map| !map.is_empty())
+    })
 }
 
 /// One applied member removal awaiting settlement.
@@ -454,8 +475,8 @@ impl<'a> FieldRepairPlan<'a> {
         let place = match owner {
             MemberOwner::Config => MemberPlace::Config,
             MemberOwner::Client => {
-                self.wire?;
-                MemberPlace::Carried(carried_member(attempt_req, &segments)?)
+                let wire = self.wire?;
+                MemberPlace::Carried(carried_member(attempt_req, &segments, wire)?, wire)
             }
         };
         let dotted = segments.join(".");

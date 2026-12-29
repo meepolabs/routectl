@@ -1661,4 +1661,5 @@ mod config_value {
 
     include!("field_repair_config_place_tests.rs");
     include!("field_repair_unknown_parameter_tests.rs");
+    include!("field_repair_input_member_tests.rs");
 }
