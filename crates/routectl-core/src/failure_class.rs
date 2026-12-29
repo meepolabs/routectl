@@ -51,12 +51,18 @@ pub enum FailureClass {
     /// answered: a status-0 error built by [`Error::attempt_deadline`].
     Timeout,
     /// Transport-level failure with no HTTP status (status 0) or a
-    /// streaming transport error. A status-0 error is this class unless it
-    /// carries the attempt-deadline marker, whatever its text.
+    /// streaming transport error. A status-0 error is this class, whatever
+    /// its text, unless it carries the attempt-deadline marker or is an
+    /// [`Error::is_refused_reply`].
     NetworkError,
     /// Upstream signalled temporary overload (HTTP 529, or 503 with an
     /// overloaded token).
     Overloaded,
+    /// The provider answered and routectl could not accept the reply
+    /// ([`Error::is_refused_reply`]). Asking the same target again would
+    /// most likely repeat it, and it says nothing about the seat's health.
+    /// A reply whose bytes were cut is [`FailureClass::NetworkError`].
+    RefusedReply,
     /// A requested capability is not supported by the upstream.
     FeatureUnsupported {
         /// The upstream token that identified the unsupported capability.
@@ -72,7 +78,7 @@ impl FailureClass {
     /// `errors_by_class` JSON keys, and the `[retry.classes]` config
     /// keys. Each token matches the kebab-case `serde` rename of the
     /// config-facing failure class exactly (a tripwire test pins that
-    /// agreement).
+    /// agreement), except `refused-reply`, which has no config key.
     ///
     /// `Unknown` returns `None`, which downstream readers store as NULL and
     /// render as "unclassified". A new `#[non_exhaustive]` variant is a
@@ -90,6 +96,7 @@ impl FailureClass {
             Self::Timeout => Some("timeout"),
             Self::NetworkError => Some("network-error"),
             Self::Overloaded => Some("overloaded"),
+            Self::RefusedReply => Some("refused-reply"),
             Self::FeatureUnsupported { .. } => Some("feature-unsupported"),
             Self::Unknown => None,
         }
@@ -158,11 +165,11 @@ impl LastOutcome {
     /// Collapses the taxonomy into HTTP families: the client-error classes
     /// (`Auth`, `BadRequest`, `ContentPolicy`, `ContextWindow`,
     /// `FeatureUnsupported`) become [`Http4xx`]; the server-side classes
-    /// (`ServerError`, `Overloaded`) and the unclassified catch-all
-    /// (`Unknown`) become [`Http5xx`], the conservative server-side
-    /// default. Never returns [`Ok`] or [`CircuitOpen`]. A new
-    /// `#[non_exhaustive]` variant is a compile error here until it is
-    /// mapped to its closest family.
+    /// (`ServerError`, `Overloaded`), a reply routectl refused
+    /// (`RefusedReply`) and the unclassified catch-all (`Unknown`) become
+    /// [`Http5xx`], the conservative server-side default. Never returns
+    /// [`Ok`] or [`CircuitOpen`]. A new `#[non_exhaustive]` variant is a
+    /// compile error here until it is mapped to its closest family.
     ///
     /// [`Http4xx`]: LastOutcome::Http4xx
     /// [`Http5xx`]: LastOutcome::Http5xx
@@ -179,7 +186,9 @@ impl LastOutcome {
             | FailureClass::ContentPolicy
             | FailureClass::ContextWindow
             | FailureClass::FeatureUnsupported { .. } => Self::Http4xx,
-            FailureClass::ServerError | FailureClass::Overloaded => Self::Http5xx,
+            FailureClass::ServerError | FailureClass::Overloaded | FailureClass::RefusedReply => {
+                Self::Http5xx
+            }
             FailureClass::Unknown => Self::Http5xx,
         }
     }
@@ -541,9 +550,11 @@ pub use replay::ReplayAttempt;
 /// yields a value without panicking. `provider_kind` is the config `kind`
 /// string (e.g. `"anthropic-api"`, `"openai-compat"`, `"bedrock"`); pass
 /// `None` to use the union token table. Returns [`FailureClass::Timeout`]
-/// only for a status-0 error built by [`Error::attempt_deadline`] (matched
-/// by variant); every other status-0 error is [`FailureClass::NetworkError`],
-/// and a nonzero status classifies by that status whatever it carries.
+/// only for a status-0 error built by [`Error::attempt_deadline`], and
+/// [`FailureClass::RefusedReply`] only for an [`Error::is_refused_reply`]
+/// (both matched by variant); every other status-0 error is
+/// [`FailureClass::NetworkError`], and a nonzero status classifies by that
+/// status whatever it carries.
 ///
 /// Equivalent to [`classify_with_attempt`] with [`ReplayAttempt::none`]:
 /// a caller that did not replay reasoning artifacts cannot have hit a
@@ -567,6 +578,7 @@ pub fn classify_with_attempt(
     attempt: ReplayAttempt,
 ) -> ClassifiedFailure {
     match err {
+        _ if err.is_refused_reply() => by_variant(FailureClass::RefusedReply),
         Error::Upstream { status: 0, .. } if err.is_attempt_deadline() => {
             by_variant(FailureClass::Timeout)
         }
@@ -583,7 +595,9 @@ pub fn classify_with_attempt(
             provider_kind,
             attempt,
         ),
-        Error::Streaming(_) => by_variant(FailureClass::NetworkError),
+        Error::Streaming(_) | Error::NormalizeResponse(..) => {
+            by_variant(FailureClass::NetworkError)
+        }
         Error::Auth(_) | Error::Credential { .. } => by_variant(FailureClass::Auth),
         _ => by_variant(
             err.refusal_reason()

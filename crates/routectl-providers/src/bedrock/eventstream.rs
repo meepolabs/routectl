@@ -1051,6 +1051,30 @@ mod tests {
         assert_ends_with_one_missing_terminal(&items);
     }
 
+    /// A close after a frame that could not be read is still a cut stream for
+    /// routing, and names the frame's fault.
+    #[tokio::test]
+    async fn invoke_stream_cut_after_an_unreadable_frame_is_a_network_error() {
+        use routectl_core::failure_class::{FailureClass, classify};
+
+        let mut wire = Vec::new();
+        let unreadable = make_frame("chunk", r#"{"other":1}"#);
+        aws_smithy_eventstream::frame::write_message_to(&unreadable, &mut wire).expect("encode");
+        let byte_stream = futures::stream::iter(vec![Ok(Bytes::from(wire))]);
+
+        let items: Vec<_> = invoke_stream("test-bedrock".to_string(), byte_stream)
+            .collect()
+            .await;
+
+        assert_ends_with_one_missing_terminal(&items);
+        let err = items[0].as_ref().expect_err("the only item");
+        assert_eq!(classify(err, None).class, FailureClass::NetworkError);
+        assert_eq!(
+            err.reply_defect().map(ToString::to_string).as_deref(),
+            Some("unreadable last frame")
+        );
+    }
+
     /// Positive control for the rows above: the same stream closed by
     /// `message_stop` ends without an error.
     #[tokio::test]

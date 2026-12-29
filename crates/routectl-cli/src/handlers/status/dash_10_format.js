@@ -312,6 +312,7 @@
       timeout: { label: 'timeout' },
       'network-error': { label: 'network error' },
       overloaded: { label: 'overloaded' },
+      'refused-reply': { label: 'refused reply', title: 'refused-reply - routectl could not accept what the provider sent' },
       'feature-unsupported': { label: 'feature unsupported' },
       unclassified: { label: 'unclassified', title: 'errors with no resolved failure class' }
     }

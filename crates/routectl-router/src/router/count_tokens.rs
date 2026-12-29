@@ -345,6 +345,8 @@ impl Router {
     ///   status-0 timeout error a completion gives, debited like a 5xx, then
     ///   advance to the NEXT capable seat. The walk keys on its own deadline
     ///   expiring, never on status 0, which a refused connection also carries.
+    /// - A reply routectl refused -> advance to the NEXT capable seat, with
+    ///   no debit. A cut reply is a health error, below.
     /// - Any OTHER fallbackable HEALTH error (429 / 5xx / status-0) ->
     ///   debit-or-park and propagate (NO walk -- health fallback stays
     ///   reserved for the messages path).
@@ -358,8 +360,9 @@ impl Router {
     /// `2 * chain.len() + REPAIRS_PER_REQUEST` -- the repair term is added
     /// once for the whole walk, not once per seat. When no capable seat
     /// serves a count, the error of a dialed seat is returned (a timeout, a
-    /// 401 or 400 the walk recovered from whose second attempt was refused
-    /// before dialing, or a wire 501 a refusal followed), else the refusal;
+    /// refused reply, a 401 or 400 the walk recovered from whose second
+    /// attempt was refused before dialing, or a wire 501 a refusal followed),
+    /// else the refusal;
     /// failing both (none capable, or every capable seat returned a
     /// capability error), this returns `Error::NotImplemented` naming the
     /// alias -- the handler maps that to a stable 501.

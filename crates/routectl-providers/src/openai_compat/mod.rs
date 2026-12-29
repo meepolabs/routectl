@@ -50,9 +50,10 @@ use tracing::debug;
 
 use routectl_core::wire_check::{EgressKind, captures_stream_unknowns};
 use routectl_core::{
-    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, Provider, ReplyReadFailure, Result,
-    StaticToken, TokenSource, UpstreamBody, debug_upstream_error_body, sanitize_for_log,
-    trace_outgoing_body, trace_upstream_success_body, upstream_message_or_excerpt,
+    AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, Provider, ReplyFault,
+    ReplyReadFailure, Result, StaticToken, TokenSource, UpstreamBody, debug_upstream_error_body,
+    sanitize_for_log, trace_outgoing_body, trace_upstream_success_body,
+    upstream_message_or_excerpt,
 };
 
 use sse::ThinkTagAccumulator;
@@ -590,7 +591,7 @@ impl Provider for OpenAiCompatProvider {
                 .map_err(|e| {
                     let slot = req.routectl_internal.observation.as_ref();
                     crate::reply_read::note(slot, ReplyReadFailure::Interrupted);
-                    Error::normalize_response(&self.cfg.id, e.to_string())
+                    Error::normalize_response(&self.cfg.id, ReplyFault::cut(e.to_string()))
                 })?;
         if hit_cap {
             // An unreadable 2xx body is an invalid upstream response: a

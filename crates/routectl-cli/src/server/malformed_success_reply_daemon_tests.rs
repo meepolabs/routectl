@@ -1,10 +1,10 @@
 //! What a client gets when an upstream answers a success status with a body
 //! routectl cannot use, end to end: a real daemon, real HTTP into every
-//! ingress, real Chat, Anthropic and Bedrock egresses dialing raw loopback
+//! ingress, real egresses of every provider format dialing raw loopback
 //! origins, and the ledger rows read back after a graceful stop.
 //!
-//! Every lane chains to a second target that always answers, so its call
-//! count shows whether the request fell back.
+//! A lane either chains to a second target that always answers, whose call
+//! count shows whether the request fell back, or is the only target.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use futures::future::join_all;
 use routectl_auth::{MemoryStore, SecretStore};
 use routectl_core::failure_class::LastOutcome;
 use routectl_core::{Provider, StaticToken};
@@ -21,7 +22,11 @@ use routectl_providers::anthropic_api::{
 use routectl_providers::bedrock::{
     BedrockApiShape, BedrockConfig, BedrockCreds, BedrockProvider, auth,
 };
+use routectl_providers::gemini::{GeminiConfig, GeminiProvider};
 use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
+use routectl_providers::openai_responses::{
+    AuthKind as ResponsesAuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
+};
 use routectl_router::{CURRENT_CONFIG_VERSION, Config, ResolvedModel, Router, parse_config};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -43,6 +48,8 @@ const REPLY_MARKER: &str = "zq-reply-marker";
 /// The message every client reads for a reply routectl could not use.
 const UNUSABLE_REPLY: &str = "upstream response could not be processed";
 const FIRST_COUNT: u64 = 42;
+const SECOND_COUNT: u64 = 43;
+const MAX_ATTEMPTS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
@@ -50,9 +57,21 @@ enum Lane {
     Anthropic,
     Invoke,
     Converse,
+    Responses,
+    Gemini,
 }
 
 impl Lane {
+    const EVERY: [Self; 6] = [
+        Self::Chat,
+        Self::Anthropic,
+        Self::Invoke,
+        Self::Converse,
+        Self::Responses,
+        Self::Gemini,
+    ];
+    /// The lanes whose whole reply is one JSON body the client's error calls
+    /// unprocessable.
     const ALL: [Self; 4] = [Self::Chat, Self::Anthropic, Self::Invoke, Self::Converse];
     const COUNTING: [Self; 3] = [Self::Anthropic, Self::Invoke, Self::Converse];
 
@@ -72,6 +91,14 @@ impl Lane {
             ),
             Self::Invoke => format!("format = \"bedrock-invoke\"\n{aws}"),
             Self::Converse => format!("format = \"bedrock-converse\"\n{aws}"),
+            Self::Responses => format!(
+                "format = \"openai-responses\"\nbase_url = \"http://127.0.0.1:9\"\n\
+                 credential = \"{key}\"\nauth = \"bearer\"\n"
+            ),
+            Self::Gemini => format!(
+                "format = \"gemini\"\nbase_url = \"http://127.0.0.1:9\"\n\
+                 credential = \"{key}\"\nauth = \"x-goog-api-key\"\n"
+            ),
         }
     }
 
@@ -87,7 +114,42 @@ impl Lane {
             Self::Converse => {
                 Arc::new(bedrock_provider(id, BedrockApiShape::Converse, origin).await)
             }
+            Self::Responses => {
+                let mut cfg = OpenAiResponsesConfig::new(id, key());
+                cfg.auth_kind = ResponsesAuthKind::ApiKey;
+                cfg.base_url = origin.into();
+                cfg.persist_cookie_jar = false;
+                let scratch = tempfile::tempdir().expect("cookie scratch");
+                let jar = scratch.path().join("cookies.json");
+                Arc::new(OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+                    cfg, jar,
+                ))
+            }
+            Self::Gemini => {
+                let mut cfg = GeminiConfig::new(id, key());
+                cfg.base_url = origin.into();
+                Arc::new(GeminiProvider::new(cfg))
+            }
         }
+    }
+
+    /// [`Reply::malformed`] on this lane's wire: a Responses provider answers
+    /// a whole request with an event stream.
+    fn malformed_reply(self) -> Reply {
+        match self {
+            Self::Responses => Reply::whole(200, format!("data: {}\n\n", Reply::malformed().body)),
+            _ => Reply::malformed(),
+        }
+    }
+
+    /// [`Reply::cut`] on this lane's wire. The connection of a Responses
+    /// provider closes inside an event.
+    fn cut_reply(self) -> Reply {
+        let mut reply = Reply::cut();
+        if self == Self::Responses {
+            reply.body.insert_str(0, "data: ");
+        }
+        reply
     }
 
     /// A well-formed whole reply on this lane's wire, carrying `text`.
@@ -112,6 +174,7 @@ impl Lane {
                 "usage": {"inputTokens": 3, "outputTokens": 1, "totalTokens": 4},
                 "metrics": {"latencyMs": 1}
             }),
+            Self::Responses | Self::Gemini => unreachable!("only their bad replies are asked for"),
         }
         .to_string()
     }
@@ -119,7 +182,7 @@ impl Lane {
     fn intact_count(self) -> String {
         match self {
             Self::Invoke | Self::Converse => json!({"inputTokens": FIRST_COUNT}),
-            Self::Chat | Self::Anthropic => json!({"input_tokens": FIRST_COUNT}),
+            _ => json!({"input_tokens": FIRST_COUNT}),
         }
         .to_string()
     }
@@ -341,7 +404,8 @@ struct LedgerRow {
     fallbacks: i64,
 }
 
-/// A served chain of `lane` then an Anthropic target that always answers.
+/// A served chain of a lane, then an Anthropic target that always answers
+/// unless the lane is alone.
 struct Rig {
     first: Origin,
     second: Origin,
@@ -362,10 +426,26 @@ struct Answer {
 
 impl Rig {
     async fn start(lane: Lane, reply: Reply) -> Self {
+        let second = Lane::Anthropic.intact_reply(SECOND_TEXT);
+        Self::serving(lane, reply, second, &[FIRST, SECOND]).await
+    }
+
+    /// As [`Self::start`], the second target answering a token count.
+    async fn counting(lane: Lane, reply: Reply) -> Self {
+        let second = json!({"input_tokens": SECOND_COUNT}).to_string();
+        Self::serving(lane, reply, second, &[FIRST, SECOND]).await
+    }
+
+    /// `lane` as the only target of the alias.
+    async fn alone(lane: Lane, reply: Reply) -> Self {
+        let second = Lane::Anthropic.intact_reply(SECOND_TEXT);
+        Self::serving(lane, reply, second, &[FIRST]).await
+    }
+
+    async fn serving(lane: Lane, reply: Reply, second: String, chain: &[&str]) -> Self {
         let first = Origin::start(reply).await;
-        let second =
-            Origin::start(Reply::whole(200, Lane::Anthropic.intact_reply(SECOND_TEXT))).await;
-        let mut config = chain_config(lane);
+        let second = Origin::start(Reply::whole(200, second)).await;
+        let mut config = chain_config(lane, chain);
         let usage_dir = isolate_usage_db(&mut config);
         let mut router = Router::new(Arc::new(config.clone()));
         router.install_resolved_models(BTreeMap::from([
@@ -480,15 +560,15 @@ fn ledger_row(db_path: &std::path::Path, request_id: &str) -> LedgerRow {
 
 /// Retries are allowed and immediate, so a failure routectl treats as
 /// transient shows up as extra calls to the first target.
-fn chain_config(lane: Lane) -> Config {
+fn chain_config(lane: Lane, chain: &[&str]) -> Config {
     let text = format!(
         "version = {CURRENT_CONFIG_VERSION}\n\n\
-         [retry]\nmax_attempts = 3\ninitial_backoff_ms = 0\njitter_ms = 0\n\n\
+         [retry]\nmax_attempts = {MAX_ATTEMPTS}\ninitial_backoff_ms = 0\njitter_ms = 0\n\n\
          [providers.{FIRST}]\n{}\n\
          [providers.{SECOND}]\n{}\n\
          [models.{FIRST}]\nprovider = \"{FIRST}\"\nupstream = \"{MODEL_ID}\"\n\n\
          [models.{SECOND}]\nprovider = \"{SECOND}\"\nupstream = \"{MODEL_ID}\"\n\n\
-         [aliases]\n{ALIAS} = [\"{FIRST}\", \"{SECOND}\"]\n",
+         [aliases]\n{ALIAS} = {chain:?}\n",
         lane.provider_toml(),
         Lane::Anthropic.provider_toml(),
     );
@@ -543,102 +623,218 @@ async fn serve(
     (base_url, router, stop, handle)
 }
 
-/// `lane` answers `reply` to each of `clients`: each reads a 502 naming no
-/// reply content, the problem list holds a reply that came whole and none that
-/// was cut or answers a token count, the request is neither retried nor sent to the second
-/// target, the first target's breaker records nothing, and the ledger files
-/// it as a reply that could not be used.
-async fn assert_502_without_fallback(lane: Lane, reply: Reply, clients: &[Client]) {
-    let rig = Rig::start(lane, reply.clone()).await;
-    for (sent, client) in clients.iter().enumerate() {
-        let answer = rig.send(*client).await;
+/// The lane answers `reply` and is the only target: each of `clients` reads a
+/// 502 naming no reply content, after `attempts` calls, and the ledger files
+/// the failure under `class`. The problem list holds a reply that came whole
+/// and none that was cut or answers a token count.
+async fn assert_502_alone(
+    lane: Lane,
+    reply: &Reply,
+    client: Client,
+    (class, attempts, debited): (&str, usize, Option<LastOutcome>),
+) {
+    let case = format!("{lane:?} to {client:?}: {reply:?}");
+    let rig = Rig::alone(lane, reply.clone()).await;
+
+    let answer = rig.send(client).await;
+
+    assert_eq!(rig.calls(), (attempts, 0), "{case}");
+    assert_eq!(
+        (answer.status, answer.body),
+        (502, client.unusable_reply_error()),
+        "{case}"
+    );
+    assert_eq!(rig.first_seat_outcome(), debited, "{case}: breaker");
+    let problems = Arc::clone(&rig.problems);
+    assert_eq!(
+        rig.stop_and_read(&[client]).await,
+        [failed_row(class, attempts)],
+        "{case}"
+    );
+    // The daemon has stopped, so nothing is on its way to the list.
+    let kinds: Vec<_> = problems
+        .snapshot()
+        .rows
+        .into_iter()
+        .map(|row| row.key.kind)
+        .collect();
+    let is_listed = reply.is_whole() && client != Client::CountTokens;
+    let expected = if is_listed {
+        vec![ProblemKind::ReplyUnreadable]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(kinds, expected, "{case}");
+}
+
+/// Every pair of one of `lanes` and a client of a reply.
+fn to_each_client(lanes: &[Lane]) -> impl Iterator<Item = (Lane, Client)> {
+    lanes
+        .iter()
+        .flat_map(|lane| Client::REPLIES.map(|client| (*lane, client)))
+}
+
+fn failed_row(class: &str, attempts: usize) -> LedgerRow {
+    LedgerRow {
+        outcome: "upstream_error".into(),
+        http_status: None,
+        error_class: Some("normalize_response".into()),
+        resolved_class: Some(class.into()),
+        attempts: i64::try_from(attempts).expect("a small count"),
+        fallbacks: 0,
+    }
+}
+
+/// The lane answers `reply` first in a chain: the second target serves
+/// `client` after `attempts` calls to the first, whose breaker then holds
+/// `debited`.
+async fn assert_the_second_target_serves(
+    lane: Lane,
+    reply: Reply,
+    client: Client,
+    (attempts, debited): (usize, Option<LastOutcome>),
+) {
+    let case = format!("{lane:?} to {client:?}: {reply:?}");
+    let rig = Rig::start(lane, reply).await;
+
+    let answer = rig.send(client).await;
+
+    assert_eq!(answer.status, 200, "{case}: {}", answer.body);
+    assert!(
+        answer.body.to_string().contains(SECOND_TEXT),
+        "{case}: {}",
+        answer.body
+    );
+    assert_eq!(rig.calls(), (attempts, 1), "{case}");
+    assert_eq!(rig.first_seat_outcome(), debited, "{case}: breaker");
+    assert_eq!(
+        rig.stop_and_read(&[client]).await,
+        [LedgerRow {
+            outcome: "ok".into(),
+            http_status: Some(200),
+            error_class: None,
+            resolved_class: None,
+            attempts: i64::try_from(attempts + 1).expect("a small count"),
+            fallbacks: 1,
+        }],
+        "{case}"
+    );
+}
+
+/// The retries of one target are allowed here, and a refused reply takes none.
+#[tokio::test]
+async fn a_refused_whole_reply_is_answered_by_the_next_target_after_one_call() {
+    let cases = to_each_client(&Lane::EVERY).map(|(lane, client)| {
+        assert_the_second_target_serves(lane, lane.malformed_reply(), client, (1, None))
+    });
+    join_all(cases).await;
+}
+
+#[tokio::test]
+async fn a_cut_whole_reply_is_retried_debited_and_then_answered_by_the_next_target() {
+    let debited = Some(LastOutcome::TransportError);
+    let cases = to_each_client(&Lane::EVERY).map(|(lane, client)| {
+        assert_the_second_target_serves(lane, lane.cut_reply(), client, (MAX_ATTEMPTS, debited))
+    });
+    join_all(cases).await;
+}
+
+#[tokio::test]
+async fn a_refused_whole_reply_without_a_next_target_is_a_502() {
+    let reply = Reply::malformed();
+    let cases = to_each_client(&Lane::ALL)
+        .map(|(lane, client)| assert_502_alone(lane, &reply, client, ("refused-reply", 1, None)));
+    join_all(cases).await;
+}
+
+#[tokio::test]
+async fn a_cut_whole_reply_without_a_next_target_is_a_502() {
+    let debited = Some(LastOutcome::TransportError);
+    let reply = Reply::cut();
+    let cases = to_each_client(&Lane::ALL).map(|(lane, client)| {
+        assert_502_alone(
+            lane,
+            &reply,
+            client,
+            ("network-error", MAX_ATTEMPTS, debited),
+        )
+    });
+    join_all(cases).await;
+}
+
+#[tokio::test]
+async fn a_token_count_without_a_next_target_is_a_502() {
+    let debited = Some(LastOutcome::TransportError);
+    for lane in Lane::COUNTING {
+        let refused = ("refused-reply", 1, None);
+        assert_502_alone(lane, &Reply::malformed(), Client::CountTokens, refused).await;
+        let cut = ("network-error", 1, debited);
+        assert_502_alone(lane, &Reply::cut(), Client::CountTokens, cut).await;
+    }
+}
+
+#[tokio::test]
+async fn a_refused_token_count_is_answered_by_the_next_target_after_one_call() {
+    for lane in Lane::COUNTING {
+        let rig = Rig::counting(lane, Reply::malformed()).await;
+
+        let answer = rig.send(Client::CountTokens).await;
 
         assert_eq!(
-            rig.calls(),
-            (sent + 1, 0),
-            "{lane:?} to {client:?}: calls to the first and second target"
+            (answer.status, &answer.body["input_tokens"]),
+            (200, &json!(SECOND_COUNT)),
+            "{lane:?}"
         );
+        assert_eq!(rig.calls(), (1, 1), "{lane:?}");
+        assert_eq!(rig.first_seat_outcome(), None, "{lane:?}: no debit");
+    }
+}
+
+/// A cut count is a network error, which ends a token count.
+#[tokio::test]
+async fn a_cut_token_count_is_debited_and_ends_the_count() {
+    for lane in Lane::COUNTING {
+        let rig = Rig::counting(lane, Reply::cut()).await;
+
+        let answer = rig.send(Client::CountTokens).await;
+
         assert_eq!(
             (answer.status, answer.body),
-            (502, client.unusable_reply_error()),
-            "{lane:?} to {client:?}: {reply:?}"
+            (502, Client::CountTokens.unusable_reply_error()),
+            "{lane:?}"
         );
-    }
-    assert_eq!(rig.first_seat_outcome(), None, "{lane:?}: no breaker debit");
-    let problems = Arc::clone(&rig.problems);
-    for (client, row) in clients.iter().zip(rig.stop_and_read(clients).await) {
+        assert_eq!(rig.calls(), (1, 0), "{lane:?}");
         assert_eq!(
-            row,
-            LedgerRow {
-                outcome: "upstream_error".into(),
-                http_status: None,
-                error_class: Some("normalize_response".into()),
-                resolved_class: None,
-                attempts: 1,
-                fallbacks: 0,
-            },
-            "{lane:?} to {client:?}: ledger row"
+            rig.first_seat_outcome(),
+            Some(LastOutcome::TransportError),
+            "{lane:?}"
         );
     }
-    // The daemon has stopped, so nothing is on its way to the list.
-    let rows = problems.snapshot().rows;
-    let is_listed = reply.is_whole() && *clients != [Client::CountTokens];
-    let expected = if is_listed { clients.len() } else { 0 };
-    assert_eq!(rows.len(), expected, "{lane:?} {reply:?}: {rows:?}");
-    for row in rows {
-        assert_eq!(row.key.kind, ProblemKind::ReplyUnreadable, "{lane:?}");
-    }
 }
 
+/// `/status/usage` counts the failure under the class the ledger names.
 #[tokio::test]
-async fn a_malformed_chat_reply_is_a_502_without_fallback() {
-    assert_502_without_fallback(Lane::Chat, Reply::malformed(), &Client::REPLIES).await;
-}
+async fn the_usage_panel_counts_a_refused_reply_under_its_class() {
+    let rig = Rig::alone(Lane::Chat, Reply::malformed()).await;
+    rig.send(Client::Messages).await;
 
-#[tokio::test]
-async fn a_malformed_anthropic_reply_is_a_502_without_fallback() {
-    assert_502_without_fallback(Lane::Anthropic, Reply::malformed(), &Client::REPLIES).await;
-}
+    let deadline = Instant::now() + WAIT;
+    let classes = loop {
+        let panel: Value = reqwest::get(format!("{}/status/usage?window=all", rig.base_url))
+            .await
+            .expect("the panel answers")
+            .json()
+            .await
+            .expect("a JSON panel");
+        let totals = &panel["data"]["totals"];
+        if totals["errors"] == json!(1) {
+            break totals["errors_by_class"].clone();
+        }
+        assert!(Instant::now() < deadline, "the row never landed: {panel}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
 
-#[tokio::test]
-async fn a_malformed_bedrock_invoke_reply_is_a_502_without_fallback() {
-    assert_502_without_fallback(Lane::Invoke, Reply::malformed(), &Client::REPLIES).await;
-}
-
-#[tokio::test]
-async fn a_malformed_bedrock_converse_reply_is_a_502_without_fallback() {
-    assert_502_without_fallback(Lane::Converse, Reply::malformed(), &Client::REPLIES).await;
-}
-
-#[tokio::test]
-async fn a_chat_reply_cut_mid_body_is_a_502_without_fallback() {
-    assert_502_without_fallback(Lane::Chat, Reply::cut(), &Client::REPLIES).await;
-}
-
-#[tokio::test]
-async fn an_anthropic_reply_cut_mid_body_is_a_502_without_fallback() {
-    assert_502_without_fallback(Lane::Anthropic, Reply::cut(), &Client::REPLIES).await;
-}
-
-#[tokio::test]
-async fn a_bedrock_reply_cut_mid_body_is_a_502_without_fallback() {
-    for lane in [Lane::Invoke, Lane::Converse] {
-        assert_502_without_fallback(lane, Reply::cut(), &Client::REPLIES).await;
-    }
-}
-
-#[tokio::test]
-async fn a_malformed_token_count_is_a_502() {
-    for lane in Lane::COUNTING {
-        assert_502_without_fallback(lane, Reply::malformed(), &[Client::CountTokens]).await;
-    }
-}
-
-#[tokio::test]
-async fn a_token_count_cut_mid_body_is_a_502() {
-    for lane in Lane::COUNTING {
-        assert_502_without_fallback(lane, Reply::cut(), &[Client::CountTokens]).await;
-    }
+    assert_eq!(classes, json!({"refused-reply": 1}));
 }
 
 #[tokio::test]
@@ -708,7 +904,7 @@ async fn an_unusable_reply_is_logged_without_its_content() {
     for lane in Lane::ALL {
         for reply in [Reply::malformed(), Reply::cut()] {
             let ((), events) = routectl_testkit::with_capture(async {
-                let rig = Rig::start(lane, reply.clone()).await;
+                let rig = Rig::alone(lane, reply.clone()).await;
                 rig.send(Client::Messages).await;
             })
             .await;
@@ -728,5 +924,37 @@ async fn an_unusable_reply_is_logged_without_its_content() {
                 .collect();
             assert!(quoting.is_empty(), "{lane:?}: {quoting:?}");
         }
+    }
+}
+
+/// A refusal another target then answered is still in the log, at WARN, with
+/// its reason and none of its content.
+#[tokio::test]
+async fn a_refusal_the_next_target_answered_is_logged_with_its_reason() {
+    for lane in Lane::EVERY {
+        let ((), events) = routectl_testkit::with_capture(async {
+            let rig = Rig::start(lane, lane.malformed_reply()).await;
+            assert_eq!(rig.send(Client::Messages).await.status, 200, "{lane:?}");
+        })
+        .await;
+
+        let walked: Vec<_> = events
+            .iter()
+            .filter(|e| e.message == "fallback to next")
+            .collect();
+        assert_eq!(walked.len(), 1, "{lane:?}: {walked:?}");
+        assert_eq!(walked[0].level, tracing::Level::WARN, "{lane:?}");
+        assert!(
+            walked[0]
+                .field("error")
+                .is_some_and(|e| e.contains("incomplete JSON at line 1 column")),
+            "{lane:?}: {walked:?}"
+        );
+        let quoting: Vec<_> = events
+            .iter()
+            .filter(|e| e.level <= tracing::Level::INFO)
+            .filter(|e| format!("{e:?}").contains(REPLY_MARKER))
+            .collect();
+        assert!(quoting.is_empty(), "{lane:?}: {quoting:?}");
     }
 }

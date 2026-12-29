@@ -2761,6 +2761,10 @@ chain target it would hit the same way, for the rest of that request:
   message is the bare `Error`, with no `Retry-After` and no
   `anthropic-ratelimit-*` header) excludes its endpoint and debits its
   seat once.
+- A reply routectl received and could not accept (a body that is not JSON,
+  a member missing or of the wrong type) excludes the failed seat: it is
+  not asked again, and the next target answers. See
+  [A reply routectl refuses](#a-reply-routectl-refuses).
 - Everything else (5xx, an unrecognized 429, 529, a network error, a
   timeout) is the failed seat's alone: it may be retried within the
   request-wide count, and the walk does not dial that seat again.
@@ -2780,8 +2784,8 @@ most about the request, ranked by failure class, highest first:
 2. `bad-request`, `content-policy`
 3. every other class: `feature-unsupported` (a refused reasoning
    replay included), `auth`, `rate-limited`, `overloaded`,
-   `server-error`, `network-error`, `timeout`, and an unclassified
-   error
+   `server-error`, `network-error`, `timeout`, `refused-reply`, and an
+   unclassified error
 
 A higher rank wins whatever the order; on an equal rank the later
 error wins, so a walk that met only outages returns its last error.
@@ -2831,8 +2835,9 @@ Every attempt is still logged; see the exhausted-chain WARN in
 [LOGGING.md](LOGGING.md).
 
 Every upstream failure classifies into one of ten config-facing
-classes (`crates/routectl-router/src/class_policy.rs`), or into no class
-at all (unknown). Each class resolves to a `(retry_cap, falls_back)`
+classes (`crates/routectl-router/src/class_policy.rs`), into
+`refused-reply`, which has no config key, or into no class at all
+(unknown). Each class resolves to a `(retry_cap, falls_back)`
 pair via `RetryPolicy::resolved_class`, and separately either debits
 the per-seat circuit breaker's health accounting or does not -- a fixed
 set, independent of the retry/fallback decision:
@@ -2849,6 +2854,7 @@ set, independent of the retry/fallback decision:
 | `content-policy` | 0 | yes | no |
 | `context-window` | 0 | yes | no |
 | `feature-unsupported` | 0 (reserved -- see below) | yes | no |
+| `refused-reply` (not nameable) | 0 | yes | no |
 | unknown (not nameable) | 0 | no | no |
 
 `timeout` is a router-imposed attempt deadline: a completion or token
@@ -2915,6 +2921,32 @@ including any `[retry.classes]` count) then only narrows it. A chain
 entry with no provider at all is walked past before any attempt,
 independent of class.
 
+#### A reply routectl refuses
+
+When a provider answers with a success status and routectl cannot accept the
+reply, the request moves on to the next target without asking the same one
+again. The rule is the same for every provider format, for a whole reply and for
+a stream, as long as nothing of the answer has reached the client. After that
+the stream ends with an error, as it does for any other failure. The breaker of
+the target is left alone: one bad reply does not say that the account cannot be
+reached.
+
+- A reply whose bytes stopped before its end is not refused. It is a
+  `network-error`, for a whole reply too: retried, then answered by the next
+  target, and counted by the breaker.
+- A reply over routectl's size limit is a `server-error`, as before.
+- On a token count, a refused reply moves on to the next target that can count.
+  A cut one is a network error, which debits the breaker and ends the count.
+- With no next target the client gets HTTP 502, or a stream that has started
+  ends with an error event.
+- `[retry.classes]` has no key for it, since the same target is never asked
+  again.
+
+The log names what was wrong with the reply, also when another target answered:
+see [Why a reply was refused](LOGGING.md#why-a-reply-was-refused). The usage
+database has `refused-reply` in `resolved_class` when the request failed with it,
+and `/status/usage` counts it under that name in `errors_by_class`.
+
 ### Honoring upstream resets (`max_honored_retry_after_ms`)
 
 When an upstream rate-limits or overloads (429/503/529) and tells
@@ -2959,8 +2991,9 @@ built-in class: a debiting class
 (rate-limit, server error, timeout, network error, overload) takes the
 ordinary debit or parks on a large reset as above, a non-debiting class
 (auth, bad request, content policy, context window, unsupported
-feature) takes none, and a probe stream keeps its exceptions (its 429
-or 529 leaves the breaker untouched, and it never parks).
+feature, a refused reply) takes none, and a probe stream keeps its
+exceptions (its 429 or 529 leaves the breaker untouched, and it never
+parks).
 
 Completions additionally fold a reset at or below 5 seconds into the
 next same-provider retry sleep (it never blocks the request thread
@@ -7850,7 +7883,7 @@ from the client's request, the provider entry and the model entry; see
 | Capability | Status | Note |
 |---|---|---|
 | `/v1/messages` (sync + streaming) | works | full forward + headers union |
-| `/v1/messages/count_tokens` | works | sent to the first target in the chain that can count tokens (Anthropic-family targets only). It moves to the next such target when one cannot count, answers 501, or times out. A 429, a 5xx or a network failure is returned and does not move on |
+| `/v1/messages/count_tokens` | works | sent to the first target in the chain that can count tokens (Anthropic-family targets only). It moves to the next such target when one cannot count, answers 501, times out, or sends a reply routectl refuses. A 429, a 5xx or a network failure, a reply cut off before its end included, is returned and does not move on |
 | `/v1/models` (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`) | works | glob alias keys and `default` skipped |
 | OAuth refresh on 401 | works | an upstream 401 forces one token refresh and one retry; a login with no refresh token that the upstream names invalid is set aside instead; the background seat driver also refreshes a due login; a refused refresh token names the seat in its error and needs a fresh login of that seat (`routectl login anthropic --label <label>`, or `routectl login anthropic` for the default seat) |
 | `WebSearch` tool on Bedrock | learned per provider | not checked against Bedrock for this release. When a Bedrock provider rejects claude-code's `web_search_<v>` tool, the router learns the rejection after the first miss for that provider and model and tries it last for later requests that only search. A search offered beside other tools is left out there instead. Optionally declare `unsupported = ["web_search"]` under `[capability.overrides.<bedrock-provider>]` to skip even that first miss (see "Per-provider capability filter" above) |

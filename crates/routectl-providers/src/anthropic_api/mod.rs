@@ -21,7 +21,7 @@ use routectl_core::identity::anthropic::is_anthropic_api_host;
 use routectl_core::wire_check::{EditKind, EditSite, EgressKind, captures_stream_unknowns};
 use routectl_core::{
     AuthRecovery, ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider,
-    ReplyReadFailure, Result, TokenCount, debug_upstream_error_body, sanitize_for_log,
+    ReplyFault, ReplyReadFailure, Result, TokenCount, debug_upstream_error_body, sanitize_for_log,
     trace_outgoing_body, trace_upstream_success_body, upstream_text_for_log,
 };
 
@@ -464,7 +464,7 @@ impl Provider for AnthropicApiProvider {
                 .map_err(|e| {
                     let slot = req.routectl_internal.observation.as_ref();
                     crate::reply_read::note(slot, ReplyReadFailure::Interrupted);
-                    Error::normalize_response(&self.cfg.id, e.to_string())
+                    Error::normalize_response(&self.cfg.id, ReplyFault::cut(e.to_string()))
                 })?;
         if hit_cap {
             crate::http_client::warn_body_cap(
@@ -1038,7 +1038,9 @@ impl Provider for AnthropicApiProvider {
         let (body_bytes, hit_cap) =
             crate::http_client::read_body_capped(resp, crate::http_client::MAX_RESPONSE_BODY_BYTES)
                 .await
-                .map_err(|e| Error::normalize_response(&self.cfg.id, e.to_string()))?;
+                .map_err(|e| {
+                    Error::normalize_response(&self.cfg.id, ReplyFault::cut(e.to_string()))
+                })?;
         if hit_cap {
             crate::http_client::warn_body_cap(
                 &self.cfg.id,

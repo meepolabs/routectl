@@ -182,6 +182,14 @@ fn each_scope_source_sets_its_scope_retry_and_exclusion() {
             Target,
         ),
         (
+            "refused reply",
+            Error::normalize_response("p", "x"),
+            FailureClass::RefusedReply,
+            FailureScope::Target,
+            false,
+            Target,
+        ),
+        (
             "unrecognized 429",
             Error::upstream("p", 429, "rate limited"),
             FailureClass::RateLimited,
@@ -513,12 +521,14 @@ fn an_unknown_class_is_terminal() {
 
 /// Only a completion retries the same target. A health error walks on
 /// the message surfaces; a count walks on one only when the attempt's own
-/// deadline fired, and otherwise ends the request.
+/// deadline fired, and otherwise ends the request. A refused reply is no
+/// health error and walks on every surface.
 #[test]
 fn surfaces_retry_and_walk_by_their_own_rules() {
     let cfg = seats();
     let server = Error::upstream("p", 500, "x");
     let network = Error::upstream("p", 0, "timed out");
+    let refused = Error::normalize_response("p", "x");
     let policy = RetryPolicy::default();
     let rows = [
         (
@@ -563,6 +573,15 @@ fn surfaces_retry_and_walk_by_their_own_rules() {
             &network,
             FailureClass::Timeout,
             true,
+            false,
+            Next::Walk,
+        ),
+        (
+            "count_tokens refused reply",
+            DispatchSurface::CountTokens,
+            &refused,
+            FailureClass::RefusedReply,
+            false,
             false,
             Next::Walk,
         ),

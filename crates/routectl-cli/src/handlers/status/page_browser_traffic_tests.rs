@@ -574,7 +574,8 @@ fn every_error_class() -> Value {
     json!({
         "rate-limited": 11, "auth": 10, "bad-request": 9, "content-policy": 8,
         "context-window": 7, "server-error": 6, "timeout": 5, "network-error": 4,
-        "overloaded": 3, "feature-unsupported": 2, "unclassified": 1,
+        "overloaded": 3, "feature-unsupported": 2, "refused-reply": 1,
+        "unclassified": 1,
     })
 }
 
@@ -595,7 +596,7 @@ fn page_browser_traffic_every_detail_value_sits_beside_its_label() {
             "cache_write_present": 1,
             "cache_write_tokens": 2_000_000,
             "cache_write_unknown_tokens": 1_234_567,
-            "errors": 66,
+            "errors": 67,
             "errors_by_class": every_error_class(),
         }),
     )]);
@@ -2189,7 +2190,7 @@ fn page_browser_traffic_detail_lists_one_error_class_per_row() {
     let classes = every_error_class();
     let answer = dense_with(&[(
         "model-01",
-        json!({"errors": 66, "errors_by_class": classes.clone()}),
+        json!({"errors": 67, "errors_by_class": classes.clone()}),
     )]);
 
     let out = observe("traffic", answer, &["model-01"]);

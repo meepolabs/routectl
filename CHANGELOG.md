@@ -100,6 +100,17 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **A reply routectl refuses moves on to the next model.** When a provider answers with something routectl cannot read, a
+  body that is not JSON or a member of the wrong type, the next model of the chain answers, as long as nothing has
+  reached the client. The same model is not asked again, and its circuit breaker does not count it. Until now a whole
+  reply of this kind ended the request on most provider formats, and on the others it was retried and counted as a
+  network failure. A whole reply that was cut off is now a network failure on every format: retried, answered by the
+  next model and counted by the breaker. On a token count a refused reply moves on, and a cut one still ends the count,
+  now counted by the breaker. The log keeps the reason, the usage database and `/status/usage` call the failure
+  `refused-reply`, and a request with a single target gets the error it got before. When every model of a chain failed,
+  the client gets the error that says the most about the request, as for any other failure. See "A reply routectl
+  refuses" in `docs/CONFIGURATION.md`. For Rust users, `FailureClass` gains `RefusedReply` and `Error` gains
+  `is_refused_reply` and `upstream_cut_after_refusal`.
 - **The log says why a reply was refused, and no longer quotes it.** The warning for a stream that failed after it
   started now has a `kind` (a refused chunk, a cut connection, an error the provider reported, or another cause) and,
   for a refused chunk, a `reason`: the member and what was wrong with it, such as
@@ -633,9 +644,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
 - **An unusable reply from an Anthropic or Bedrock provider is now an HTTP 502.** When a provider answered with
   a success status but the body was not valid JSON, or the connection closed before the whole body arrived,
   the client got the error message under HTTP 200. Whole replies and token counts now fail with 502 and the
-  message `upstream response could not be processed`, as OpenAI-compatible providers already did. The request
-  is not sent to a fallback, as before. A Gemini Cloud Code sign-up step answered with a success status other
-  than 200 is also a 502 now.
+  message `upstream response could not be processed`, as OpenAI-compatible providers already did, when no other
+  model answers. A Gemini Cloud Code sign-up step answered with a success status other than 200 is also a 502
+  now.
 - **A client's request for one tool call at a time reaches Chat and Responses providers.** A Messages client writes it
   as `disable_parallel_tool_use` in `tool_choice`, a Chat or Responses client as `parallel_tool_calls: false`. Routed to
   a provider of another format it used to be lost, and a Responses provider was even told `parallel_tool_calls: true`.

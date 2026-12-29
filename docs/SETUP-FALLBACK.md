@@ -109,6 +109,7 @@ failure.
 |---|---|
 | The provider answers with a rate limit (status 429), a server error or an overload (500, 502, 503, 529). | Tries the same entry again a limited number of times (see below), then moves on. |
 | No answer comes back: the connection fails, or the attempt runs out of time. | The same. |
+| The provider's reply arrives, but routectl cannot read it. | Moves on, without asking the same entry again. |
 | The provider refuses the credential (401, 403). | Moves on. After a 401 it first tries the entry once more. |
 | The provider refuses the request (400, 404, 408, 409, 413, 422). | Moves on. After a 400 or 422 it also skips every later entry at the same provider address, with the exceptions in the note below. |
 | A streamed reply fails before its first content. | Moves on. |
@@ -156,7 +157,7 @@ failure.
 - **A request that carries the header `x-routectl-disable-fallbacks: 1`.** It ends with the error of the
   first entry. Send the header to test the first entry of a chain by itself.
 - **A token count request** (`/v1/messages/count_tokens`). It returns the error of the first entry, unless
-  that attempt ran out of time.
+  that attempt ran out of time or routectl could not read the reply.
 - **An availability check.** By default routectl treats a request whose `max_tokens` is 1 as a check, not
   as work. When a check fails at the provider, it returns that error and is not moved to another model
   entry.

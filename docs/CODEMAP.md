@@ -256,8 +256,8 @@ license.
   error type is the defect; `read_reply`; `ReplyFault`, the text of
   `Error::Streaming` / `NormalizeResponse` with its known cause, whose Debug
   shows the defect in place of the text; `StreamFailureKind`, the `kind` of the
-  stream-error log line. Read through `Error::reply_defect` and
-  `Error::stream_failure_kind`
+  stream-error log line. Read through `Error::reply_defect`,
+  `Error::is_refused_reply` and `Error::stream_failure_kind`
 - `src/source_walk_tests.rs` -- (test-only) the shared production source
   walk: `production_files` (every file a non-test build of a shipped crate
   compiles, from its roots and kept `mod` declarations) and `is_test_only`
@@ -600,11 +600,11 @@ license.
   `MAX_ERROR_BODY_BYTES`; the upstream-authored text of `Upstream`,
   `Streaming`, `Auth` and `NormalizeResponse` renders through the upstream
   scrub in Display and Debug (the fields stay raw), and Debug shows a carried
-  `ReplyDefect` in place of the text; `upstream_cut` / `upstream_rejected` /
-  `stream_cut` / `stream_rejected` build an error that knows its cause
+  `ReplyDefect` in place of the text; `upstream_cut` /
+  `upstream_cut_after_refusal` / `upstream_rejected` / `stream_cut` / `stream_rejected` build an error that knows its cause
 - `src/failure_class.rs` -- coarse, stable failure-classification leaf:
   `#[non_exhaustive] FailureClass`
-  (RateLimited/Auth/BadRequest/ContentPolicy/ContextWindow/ServerError/Timeout/NetworkError/Overloaded/`FeatureUnsupported{capability}`/Unknown)
+  (RateLimited/Auth/BadRequest/ContentPolicy/ContextWindow/ServerError/Timeout/NetworkError/Overloaded/RefusedReply/`FeatureUnsupported{capability}`/Unknown)
   + `ClassifiedFailure{class, matched_by}` (`MatchedBy`
   Variant/Status/UpstreamType); total `classify(&Error, provider_kind:
   Option<&str>)` is status-driven -- the numeric upstream status picks the
@@ -615,25 +615,27 @@ license.
   unrecognized kind) keyed by the config family token; reads only the
   structured `Error::Upstream` fields, zero config / router / provider
   coupling; returns `Timeout` only for a status-0 error built by
-  `Error::attempt_deadline` (by variant), every other status 0 being
-  `NetworkError`. Non-`Upstream` variants classify by
-  variant alone (`Streaming` -> `NetworkError`, `Auth` / `Credential` -> `Auth`), a
+  `Error::attempt_deadline` (by variant) and `RefusedReply` only for
+  `Error::is_refused_reply`, every other status 0 being
+  `NetworkError`. Other non-`Upstream` variants classify by
+  variant alone (`Streaming` / `NormalizeResponse` -> `NetworkError`, `Auth` / `Credential` -> `Auth`), a
   reason-bearing error by `RefusalReason::failure_class`, anything else ->
   `Unknown`. `FailureClass::class_token(&self) -> Option<&'static
   str>` is THE single kebab-token vocabulary source
-  (`rate-limited`/`auth`/`bad-request`/`content-policy`/`context-window`/`server-error`/`timeout`/`network-error`/`overloaded`/`feature-unsupported`;
+  (`rate-limited`/`auth`/`bad-request`/`content-policy`/`context-window`/`server-error`/`timeout`/`network-error`/`overloaded`/`refused-reply`/`feature-unsupported`;
   `Unknown` -> `None` = "unclassified") shared by the ledger `resolved_class`
   column, the `/status` `errors_by_class` JSON keys, and the `[retry.classes]`
   config tokens -- the config handler (`handlers/status/config.rs`) delegates
   to it, and a tripwire test in `class_policy.rs`
-  pins it to `ConfigFailureClass`'s serde kebab output. `LastOutcome` (serde
+  pins it to `ConfigFailureClass`'s serde kebab output (`refused-reply` has no
+  config key). `LastOutcome` (serde
   snake_case
   `ok`/`rate_limited`/`timeout`/`transport_error`/`http_4xx`/`http_5xx`/`circuit_open`)
   is the thin derived per-target outcome wrapper co-located to prevent a
   second drifting taxonomy, and `wire_token` is the one `const fn` spelling
   of those tokens for hand-built wire fields: `from_failure_class(&FailureClass)` collapses the
   taxonomy into HTTP families (client-error classes -> `Http4xx`,
-  `ServerError`/`Overloaded`/`Unknown` -> `Http5xx`,
+  `ServerError`/`Overloaded`/`RefusedReply`/`Unknown` -> `Http5xx`,
   `RateLimited`/`Timeout`/`NetworkError` direct), never producing `Ok`
   (success) or `CircuitOpen` (both DTO-derived at the health panel).
   `classify_with_attempt(&Error, provider_kind, ReplayAttempt)` is the
@@ -7280,9 +7282,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/server/responses_store_daemon_tests.rs` -- assembled-daemon `store` and
   `include` members in the body an openai-responses upstream receives, per
   ingress, auth surface and config layer; declared from `server/mod.rs`
-- `src/server/malformed_success_reply_daemon_tests.rs` -- assembled-daemon 502
-  without fallback for a success status with an unusable body, from Chat,
-  Anthropic and Bedrock upstreams, and which of them the problem list holds;
+- `src/server/malformed_success_reply_daemon_tests.rs` -- a success status with
+  an unusable body through the assembled daemon, from every provider format: a
+  refused one and a cut one, with and without a next target (calls, breaker,
+  client error, ledger row, log), and which of them the problem list holds;
   declared from `server/mod.rs`
 - `src/server/capability_boundary.rs` -- `boundary_batch`, the rows that move
   the capability replay boundary (fresh tombstone, seed-clear rows, survivor
@@ -7959,7 +7962,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   bytes, routing and ledger row
 - `src/handlers/rejected_reply_log_e2e_tests.rs` -- what the log and a client
   get of a reply routectl cannot accept, per provider format, streamed and
-  whole: the member and the mismatch, and no value of the reply
+  whole: the member and the mismatch, no value of the reply, and the next
+  target's answer while nothing has reached the client
 - `src/handlers/reply_block_order_e2e_tests.rs` -- the order of the content
   blocks a Messages client gets, whole and streamed, and the next upstream's
   body when that reply comes back as history

@@ -1468,6 +1468,7 @@ mod tests {
             FailureClass::NetworkError,
             FailureClass::Overloaded,
             FailureClass::Timeout,
+            FailureClass::RefusedReply,
             FailureClass::Unknown,
         ] {
             let got = resolve_requested_capability(

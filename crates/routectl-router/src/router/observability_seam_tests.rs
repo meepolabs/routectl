@@ -267,6 +267,7 @@ async fn generic_bad_request_emits_single_debug_decision() {
 fn label_helpers_map_stable_tokens() {
     assert_eq!(class_label(&FailureClass::RateLimited), "rate_limited");
     assert_eq!(class_label(&FailureClass::Unknown), "unknown");
+    assert_eq!(class_label(&FailureClass::RefusedReply), "refused_reply");
     assert_eq!(
         class_label(&FailureClass::FeatureUnsupported {
             capability: "x".into()

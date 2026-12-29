@@ -19,7 +19,7 @@ use routectl_providers::openai_compat::{
 use routectl_providers::openai_responses::{
     AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
 };
-use routectl_router::{Config, ResolvedModel, RetryPolicy, Router};
+use routectl_router::{AliasValue, Config, ResolvedModel, Router};
 use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -170,6 +170,32 @@ impl Session {
         replies: impl IntoIterator<Item = (&'static str, ResponseTemplate)>,
         policy: Option<routectl_router::HistoryReasoning>,
     ) -> Self {
+        let mut config = Config::default();
+        config.retry.max_attempts = 1;
+        Self::configured(replies, policy, config).await
+    }
+
+    /// The targets of `replies` as one fallback chain under the alias
+    /// `alias`, with the default retries and no wait between them.
+    pub(super) async fn chained<const N: usize>(
+        alias: &str,
+        replies: [(&'static str, ResponseTemplate); N],
+    ) -> Self {
+        let chain = replies.iter().map(|(target, _)| (*target).to_string());
+        let mut config = Config::default();
+        config
+            .aliases
+            .insert(alias.into(), AliasValue::Chain(chain.collect()));
+        config.retry.initial_backoff_ms = 0;
+        config.retry.jitter_ms = 0;
+        Self::configured(replies, None, config).await
+    }
+
+    async fn configured(
+        replies: impl IntoIterator<Item = (&'static str, ResponseTemplate)>,
+        policy: Option<routectl_router::HistoryReasoning>,
+        config: Config,
+    ) -> Self {
         let mut upstreams = BTreeMap::new();
         let mut models = BTreeMap::new();
         for (target, reply) in replies {
@@ -184,12 +210,7 @@ impl Session {
             models.insert(target.to_string(), Arc::new(model));
             upstreams.insert(target, server);
         }
-        let mut retry = RetryPolicy::default();
-        retry.max_attempts = 1;
-        let mut router = Router::new(Arc::new(Config {
-            retry,
-            ..Default::default()
-        }));
+        let mut router = Router::new(Arc::new(config));
         router.install_resolved_models(models);
         let swap = Arc::new(arc_swap::ArcSwap::from_pointee(router));
         Self {
@@ -288,6 +309,15 @@ impl Session {
             .await
             .expect("client body");
         (status, client.to_vec())
+    }
+
+    /// How many requests `target`'s upstream received.
+    pub(super) async fn calls(&self, target: &str) -> usize {
+        self.upstreams[target]
+            .received_requests()
+            .await
+            .expect("recording on")
+            .len()
     }
 
     /// The one body `target`'s upstream received.

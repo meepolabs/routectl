@@ -906,11 +906,14 @@ words for every provider format:
   | `other` | anything else, such as a limit of routectl's own |
 
 - A whole reply: the ERROR `response normalization failed; suppressed in HTTP
-  response`, in `detail`. Two cases log the WARN `upstream error sanitized in
-  HTTP response` instead, in `reason`: a Gemini body that is not JSON, and a
-  Responses reply with an event that is not JSON or without its `response`. A
-  reply that was cut has no reason. The transport's error is in that ERROR, or
-  for Gemini and Responses in the `error` of the router's WARN named below.
+  response`, in `detail`, when the client gets the failure. When another target
+  answers instead, the reason is in the `error` of the router's WARN `fallback to
+  next`, for a whole reply as for a first chunk. Two cases log the WARN
+  `upstream error sanitized in HTTP response` instead, in `reason`: a Gemini body
+  that is not JSON, and a Responses reply with an event that is not JSON or
+  without its `response`. A reply that was cut has no reason, and its class is
+  `network_error`. The transport's error is in that ERROR, or for Gemini and
+  Responses in the `error` of the router's WARN named below.
 - A stream refused at its first chunk, before the client has the response head:
   the WARN `upstream error sanitized in HTTP response`, in `reason`, or the ERROR
   above for a Chat chunk that is JSON of the wrong shape.
@@ -932,15 +935,27 @@ ends in `*` when the fault is somewhere inside the member before it, such as
 `output[0].content[0].*: expected array, found string`: the parts of some
 replies are read as a unit, and which member failed is not known. A member name
 is cleaned and cut at 64 characters, since the provider may have chosen it. The
-text holds no value, so `ROUTECTL_LOG_REDACT_PROMPTS` leaves it readable. A
-refused first chunk that another target may still answer has its reason in the
-`error` of the router's `fallback to next` or `chain exhausted` WARN. When it is
-also the failure the client gets, the request logs one of the lines above too,
-so one failure can have two lines. The Messages reader skips an event of a known
-type with a wrong member instead of ending the stream, with a DEBUG line. Two
-other shapes are tolerated without a line: a wrong member in the final body of a
-Responses stream, whose finish reason and usage are then lost, and a value of
-the wrong type in a Chat stream read for `<think>` tags, which counts as absent.
+text holds no value, so `ROUTECTL_LOG_REDACT_PROMPTS` leaves it readable.
+
+A refused reply has the class `refused_reply` (`refused-reply` in the usage
+database), and the request moves on to the next target: see
+[A reply routectl refuses](CONFIGURATION.md#a-reply-routectl-refuses). The reason
+is then in the `error` of the router's WARN `fallback to next`, or of `chain
+exhausted` when no target is left. In that case the request logs one of the
+lines above too, so one failure can have two lines.
+
+```
+WARN routectl_router::router::dispatch_loop
+  provider=claude model=sonnet state_key=sonnet
+  error=NormalizeResponse("claude", "content[1].signature: expected string, found null")
+  "fallback to next"
+```
+
+The Messages reader skips an event of a known type with a wrong member instead
+of ending the stream, with a DEBUG line. Two other shapes are tolerated without
+a line: a wrong member in the final body of a Responses stream, whose finish
+reason and usage are then lost, and a value of the wrong type in a Chat stream
+read for `<think>` tags, which counts as absent.
 
 ### Missing stream terminals
 
@@ -3018,9 +3033,10 @@ negative lapses and its re-probe succeeds.
 
 Emitted once when a `count_tokens` seat reaches its class/debit
 settle point -- an upstream health error (rate-limit / server / timeout /
-network / overload). Most such errors end the count; an attempt whose
-`request_timeout_ms` expired walks on to the next capable seat and still
-emits this event for the seat that timed out. The messages path emits a class-decision
+network / overload) or a reply routectl refused. Most such errors end the
+count; an attempt whose `request_timeout_ms` expired, or whose reply was
+refused, walks on to the next capable seat and still emits this event for the
+seat that failed. The messages path emits a class-decision
 event at every error arm; the token-count path was otherwise silent, so
 this event makes a `count_tokens` breaker debit or park triageable. A
 clean count (the happy path) and a capability walk (a wire-501 that
@@ -3032,10 +3048,10 @@ advances to the next capable seat) do NOT emit it. Safe dimensions only
 | `event` | string | Always `count_tokens`. |
 | `state_key` | string | The seat's session/target key. |
 | `provider` | string | The provider name the seat dispatched to. |
-| `status` | integer | The upstream HTTP status, or `0` when the error carries no upstream HTTP failure status. A router deadline (`timeout`) and a transport failure (`network_error`) are the common causes; others include a local response-normalization error. `effective_class` tells them apart. |
+| `status` | integer | The upstream HTTP status, or `0` when the error carries no upstream HTTP failure status. A router deadline (`timeout`) and a transport failure (`network_error`) are the common causes; others include a reply routectl refused (`refused_reply`). `effective_class` tells them apart. |
 | `upstream_type` | string | The upstream error `type` token, or empty. |
 | `upstream_code` | string | The upstream error `code` token, or empty. |
-| `effective_class` | string | The failure class (`rate_limited`, `server_error`, `timeout`, `network_error`, `overloaded`, `bad_request`, `unknown`, ...). An expired `request_timeout_ms` is `timeout`; a transport failure is `network_error`. Both log `status=0`, which other classes can also carry. |
+| `effective_class` | string | The failure class (`rate_limited`, `server_error`, `timeout`, `network_error`, `overloaded`, `refused_reply`, `bad_request`, `unknown`, ...). An expired `request_timeout_ms` is `timeout`; a transport failure is `network_error`. Both log `status=0`, which other classes can also carry. |
 | `matched_by` | string | How the native class was decided (`variant`, `status`, `upstream_type`). |
 | `debit` | bool | `true` when the class-based rule debited or parked the seat's circuit breaker: a threshold-gated debit for a debiting class, or a park when a non-probe request carried an upstream reset hint longer than 5 seconds. A probe's 429 or 529 is excluded whatever its hint and logs `false`, as does a non-debiting class; the slot is then released without a health debit. A native 400 or 422 logs `false`. |
 
@@ -3301,7 +3317,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | WARN | `routectl_cli::handlers::ingress_handle` | `upstream stream error -- emitting terminal error event` | An upstream stream failed after the response head (overload and the like); the client got a terminal error event. `kind` says how it failed and `reason` what was wrong with a chunk routectl refused ([Why a reply was refused](#why-a-reply-was-refused)): for `rejected_chunk`, file a bug with `reason`; otherwise, if one provider repeats, check its status and capacity. |
 | ERROR | `routectl_cli::handlers::ingress_handle` | `{auth,config,internal,I/O,JSON} error suppressed in HTTP response` | A routectl-side failure was hidden from the client behind a generic error. Auth: re-login or fix the provider credential. Config: fix config.toml per the error. I/O: check the disk or filesystem. Internal or JSON: file a bug with the `request_id`. |
 | WARN | `routectl_cli::handlers::ingress_handle` | `credential error suppressed in HTTP response` (every request while the condition lasts); fields `error`, `reason` (`credential-expired` / `credential-invalid`), `parked_until_ms` | routectl already knows the credential is unusable and the request failed on that: an OAuth login can no longer refresh, or every account the request could use is parked after a credential rejection. The client gets a fixed message with the `reason` token. Log in again or fix the credential; the `seat credential rejected; parking the seat` WARN names the account. |
-| ERROR / WARN | `routectl_cli::handlers::ingress_handle` | `request normalization failed; suppressed`, `response normalization failed; suppressed`, `unknown provider suppressed in HTTP response` (ERROR); `capability not implemented; suppressed`, `local refusal before egress sanitized` (WARN) | Normalization failures are translation bugs or an upstream shape routectl does not know: file a bug with `detail`. `response normalization failed` is also logged for a cut or invalid reply from the provider, so it is not always a bug to report: if one provider repeats, check its status first. Unknown provider: routing names an unconfigured provider, fix the config. Capability or local refusal: the request has no legal shape on that egress, route the alias or client to a capable provider; `rc_request_refused_local_total{lane,reason}` and the `wire_check.local_refusals` rows in `/status/health` name the refusing lane and reason. |
+| ERROR / WARN | `routectl_cli::handlers::ingress_handle` | `request normalization failed; suppressed`, `response normalization failed; suppressed`, `unknown provider suppressed in HTTP response` (ERROR); `capability not implemented; suppressed`, `local refusal before egress sanitized` (WARN) | Normalization failures are translation bugs or an upstream shape routectl does not know: file a bug with `detail`. A refused reply that another target answered is not here but in the WARN `fallback to next`. `response normalization failed` is also logged for a cut or invalid reply from the provider, so it is not always a bug to report: if one provider repeats, check its status first. Unknown provider: routing names an unconfigured provider, fix the config. Capability or local refusal: the request has no legal shape on that egress, route the alias or client to a capable provider; `rc_request_refused_local_total{lane,reason}` and the `wire_check.local_refusals` rows in `/status/health` name the refusing lane and reason. |
 | ERROR | `routectl_cli::handlers::ingress_handle` | `ingress chunk render failed` | An ingress renderer bug ended a stream with a terminal error: file a bug. |
 | WARN | `routectl_cli::handlers::control` | `capability purge refused ...`, `capability purge superseded ...`, `capability purge could not persist its clear ...` | The purge did not happen. A non-loopback caller or a foreign authority means the control route is exposed or a browser page reached it: check the listen address and find the caller. Busy, stale registry, shutting down, or superseded: retry. Could not persist: check usage-writer health (`outcome`). |
 | ERROR / WARN | `routectl_cli::handlers::usage_capture` | `capability events carried no registry generation` (ERROR); `cache_auto_outcome` (WARN, at most once per 24 hours for each provider and model) | ERROR: an internal invariant broke and capability learning for that request is lost; file a bug. WARN: 20 requests within an hour wrote a cache entry through an auto-emitted breakpoint and read none; `unread_writes` and `unread_tokens` say how large it is. The `cache_auto_outcome` section says which setting stops which marker. |
@@ -3396,7 +3412,7 @@ not ready to use.
 | WARN | `routectl_router::router::seat_transitions` | `seat_unusable` event (once per transition) | A seat's credential became unusable; see "Seat transition lines" for the fields and the fix. |
 | WARN | `routectl_router::router::credential_park` | `seat credential rejected; parking the seat` (once per park); fields `account`, `reason`, `parked_for_secs` | The upstream rejected the credential of `account` (the OAuth seat `provider#label`, or `#<provider entry>` for any other credential) for `reason`; every model on that account is skipped for `parked_for_secs`, then each re-tests once and the first success lifts the park for all of them. Re-login or fix the credential. A credentials reload lifts the park of each OAuth seat whose stored record it added, removed or changed, and no other; routectl's own token refresh changes no record, so it lifts nothing. An accepted config reload, including the config half of a SIGHUP, lifts the `#<provider entry>` account of each `[providers]` entry it added, removed or changed, and no OAuth seat; an unchanged entry keeps its park, so a secret rotated behind an unchanged ref (a new env var value or key file content) waits for the park's re-test. A config reload never clears the unusable mark of an account the new build kept as a placeholder seat; a reload whose new router builds any target (a pool seat or a direct model) on an account the previous router held as a placeholder also resets that account at commit, unless the account was marked again since the reload carried its state over; a successful token refresh in between does not count as a mark. A reload changes no park or mark until it commits: a credentials reload that rebuilds the router lifts parks only once the rebuilt router is published, so a failed rebuild keeps every park and placeholder mark; a rejected or failed reload lifts nothing, marks no new placeholder seat, and keeps a park written while it was in flight. A reload that lifts parks logs `reload cleared credential parks; parked seats will be retried` (INFO, fields `source` = `credentials` or `config`, `cleared`). |
 | WARN | `routectl_router::router::dispatch_loop` | `upstream error` (one per attempt an upstream refused with status 429, when no later chain entry or account served the request; every surface); fields `provider`, `model`, `state_key`, `status`, `error`, `refused_ms_ago` (milliseconds between the refusal and this line) | The upstream rate-limited `provider`: wait, raise its quota, or add a fallback target. The lines come just before `chain exhausted` when the chain ran out, and are the request's own report of the 429 on every other end. |
-| WARN | `routectl_router::router::dispatch_loop` | `fallback to next` (not for a 429, which is an INFO line once a later target served; completions and streams on a fallbackable error or a refusal raised before dialing; token counts only when the attempt's `request_timeout_ms` expired, when a later chain entry is still to be tried); fields `provider`, `model`, `state_key`, `error` (only the refusal's name, such as `"tool-pairing"`, when the router itself refused) | An upstream failed, or cannot carry the request, and the request moved on: investigate `provider` if it persists. |
+| WARN | `routectl_router::router::dispatch_loop` | `fallback to next` (not for a 429, which is an INFO line once a later target served; completions and streams on a fallbackable error or a refusal raised before dialing; token counts only when the attempt's `request_timeout_ms` expired or its reply was refused, when a later chain entry is still to be tried); fields `provider`, `model`, `state_key`, `error` (only the refusal's name, such as `"tool-pairing"`, when the router itself refused) | An upstream failed, or cannot carry the request, and the request moved on: investigate `provider` if it persists. |
 | WARN | `routectl_router::router::dispatch_loop` | `chain exhausted; no fallback target available; request will fail` (the same surfaces and fields as `fallback to next`, on the last target the request tries: the chain's last entry, or an earlier one when every later entry is skipped, for instance after a context window exceeded on the same upstream model id; plus `returned_class` (a class label such as `context_window`), `returned_status` (`Some(<status>)` or `None`), `returned_from` (`this_attempt` or `earlier_attempt`) and, when a target was refused before dialing, `refusal` (the name of the last such refusal, such as `unrepresentable` or `unknown-provider`). A refusal raised before dialing that ends the request logs this line too when an earlier dialed error is returned instead, on token counts as well. A token count that a breaker, a rate limit or an unusable login ends logs `count_tokens gate blocked` instead. When the returned error is the `credential_unusable` of a login that answered 401 and whose refresh token was refused, `returned_class` is `auth` and `returned_status` is `None`) | The request failed with no fallback left. `error` is that target's error; the request returns the error `returned_*` names, chosen by the ranking in [CONFIGURATION.md](CONFIGURATION.md#same-target-retry-counts-retryclasses), which may be an earlier target's. Every earlier attempt has its own `fallback to next` line, or an `upstream error` line for a 429; a 501 a token count moved past, and a 401 or 400 routectl recovered from, have DEBUG or repair lines only. Check `provider` health, or add a fallback target. |
 | WARN | `routectl_router::router::dispatch_loop` | `forwarded-token upstream auth failure surfaced verbatim`, `forwarded target has no captured client bearer; refusing` (every surface) | The client's forwarded credential was rejected or absent: the client must re-authenticate, or fix the forwarded-credential config. |
 | WARN | `routectl_router::router::dispatch` | `unknown failure classification on upstream outcome (fail-closed)` | An upstream `status` / `upstream_type` is unclassified: file a bug. |

@@ -91,10 +91,11 @@ pub fn missing_terminal(lane: &str, provider_id: &str) -> Error {
 }
 
 /// [`missing_terminal`] for a stream whose last frame could not be read for
-/// `defect`, so the terminal event may have been in it.
+/// `defect`, so the terminal event may have been in it. It stays a cut stream:
+/// nothing shows that the reply had its end.
 #[cfg(feature = "bedrock")]
 pub fn unread_terminal(lane: &str, provider_id: &str, defect: routectl_core::ReplyDefect) -> Error {
-    Error::upstream_rejected(provider_id, missing_terminal_text(lane), defect)
+    Error::upstream_cut_after_refusal(provider_id, missing_terminal_text(lane), defect)
 }
 
 fn missing_terminal_text(lane: &str) -> String {

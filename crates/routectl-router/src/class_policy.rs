@@ -5,7 +5,8 @@
 //!
 //! [`ConfigFailureClass`] is the closed, operator-nameable subset of the
 //! canonical (`#[non_exhaustive]`) [`FailureClass`]: it omits `Unknown`
-//! (an operator never targets the unclassified bucket) and it flattens
+//! (an operator never targets the unclassified bucket) and `RefusedReply`
+//! (the same target is never asked again for one), and it flattens
 //! `FeatureUnsupported`'s upstream `capability` token away, since the
 //! config surface names a class, not a specific upstream capability.
 
@@ -68,7 +69,7 @@ impl ConfigFailureClass {
     }
 
     /// Map a canonical [`FailureClass`] back to its config-facing class.
-    /// Returns `None` for `Unknown` and for any future
+    /// Returns `None` for `Unknown`, `RefusedReply` and any future
     /// (`#[non_exhaustive]`) variant this closed set does not name.
     #[must_use]
     pub const fn from_failure_class(class: &FailureClass) -> Option<Self> {
@@ -83,7 +84,7 @@ impl ConfigFailureClass {
             FailureClass::NetworkError => Some(Self::NetworkError),
             FailureClass::Overloaded => Some(Self::Overloaded),
             FailureClass::FeatureUnsupported { .. } => Some(Self::FeatureUnsupported),
-            FailureClass::Unknown => None,
+            FailureClass::RefusedReply | FailureClass::Unknown => None,
             _ => None,
         }
     }
@@ -132,6 +133,7 @@ const fn baked_class_defaults(policy: &RetryPolicy, class: &FailureClass) -> (u3
         | FailureClass::BadRequest
         | FailureClass::ContentPolicy
         | FailureClass::ContextWindow
+        | FailureClass::RefusedReply
         | FailureClass::FeatureUnsupported { .. } => (0, true),
         FailureClass::Unknown => (0, false),
         _ => (0, false),
@@ -177,6 +179,7 @@ mod tests {
             FailureClass::Timeout,
             FailureClass::NetworkError,
             FailureClass::Overloaded,
+            FailureClass::RefusedReply,
             FailureClass::FeatureUnsupported {
                 capability: "some_upstream_token".to_string(),
             },
@@ -213,7 +216,14 @@ mod tests {
 
     #[test]
     fn deserialize_rejects_typo_key() {
-        for typo in ["rate_limited", "ratelimited", "bad_request", "unknown", ""] {
+        for typo in [
+            "rate_limited",
+            "ratelimited",
+            "bad_request",
+            "refused-reply",
+            "unknown",
+            "",
+        ] {
             // Arrange
             let json = format!("\"{typo}\"");
 
@@ -330,11 +340,10 @@ mod tests {
     }
 
     #[test]
-    fn from_failure_class_returns_none_for_unknown() {
-        assert_eq!(
-            ConfigFailureClass::from_failure_class(&FailureClass::Unknown),
-            None
-        );
+    fn from_failure_class_returns_none_for_the_classes_without_a_config_key() {
+        for class in [FailureClass::Unknown, FailureClass::RefusedReply] {
+            assert_eq!(ConfigFailureClass::from_failure_class(&class), None);
+        }
     }
 
     #[test]
@@ -379,6 +388,7 @@ mod tests {
             | FailureClass::BadRequest
             | FailureClass::ContentPolicy
             | FailureClass::ContextWindow
+            | FailureClass::RefusedReply
             | FailureClass::FeatureUnsupported { .. } => (0, true),
             FailureClass::Unknown => (0, false),
             _ => (0, false),
@@ -492,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_has_no_config_class_so_it_stays_terminal() {
+    fn classes_without_a_config_key_keep_their_row_under_any_count() {
         // Arrange: counts on every nameable class.
         let mut policy = RetryPolicy::default();
         for (cfg_class, _key) in all_kebab_pairs() {
@@ -501,6 +511,10 @@ mod tests {
 
         // Act + Assert
         assert_eq!(policy.resolved_class(&FailureClass::Unknown), (0, false));
+        assert_eq!(
+            policy.resolved_class(&FailureClass::RefusedReply),
+            (0, true)
+        );
     }
 
     // --- Config deserialize boundary ---

@@ -90,8 +90,8 @@ pub fn lift_nested_status_tokens(v: &Value) -> (Option<String>, Option<String>) 
 /// breaker, retries/fallbacks) like any other upstream protocol failure.
 ///
 /// Otherwise the buffered bytes are parsed once. A body that is not JSON is
-/// `Error::NormalizeResponse`: the client gets a 502, and the request is
-/// neither retried nor sent to a fallback.
+/// `Error::NormalizeResponse`: the reply is refused, so the request moves on
+/// to the next target, and the client gets a 502 when there is none.
 #[cfg(feature = "anthropic-api")]
 pub fn map_success_body(
     provider_id: &str,

@@ -249,6 +249,14 @@ fn the_ways_a_stream_fails_are_told_apart() {
         ),
         (Error::stream_cut("t"), "connection_cut"),
         (Error::upstream_cut("p", "t"), "connection_cut"),
+        (
+            Error::normalize_response("p", ReplyFault::cut("t")),
+            "connection_cut",
+        ),
+        (
+            Error::upstream_cut_after_refusal("p", "t", defect()),
+            "rejected_chunk",
+        ),
         (Error::upstream("p", 0, "t"), "provider_error"),
         (Error::upstream("p", 529, "t"), "provider_error"),
         (Error::unreachable("p", "t"), "other"),
@@ -260,19 +268,23 @@ fn the_ways_a_stream_fails_are_told_apart() {
     }
 }
 
-/// What routing and the client envelope read is that of the plain error.
+/// The client envelope reads the plain error, and only the logs the defect.
 #[test]
-fn a_known_cause_changes_neither_the_text_nor_the_class() {
-    let class = |e: &Error| crate::failure_class::classify(e, None).class;
+fn a_known_cause_does_not_change_the_text() {
     let defect = || ReplyDefect::whole("bad");
     let plain = Error::upstream("p", 0, "t");
     for error in [
         Error::upstream_cut("p", "t"),
         Error::upstream_rejected("p", "t", defect()),
+        Error::upstream_cut_after_refusal("p", "t", defect()),
     ] {
         assert_eq!(error.to_string(), plain.to_string());
-        assert_eq!(format!("{error:?}"), format!("{plain:?}"));
-        assert_eq!(class(&error), class(&plain));
+        let logged = format!("{error:?}");
+        assert_eq!(
+            logged.contains("reply_defect: bad"),
+            error.reply_defect().is_some(),
+            "{logged}"
+        );
     }
     let plain = Error::streaming("t");
     for error in [
@@ -280,6 +292,5 @@ fn a_known_cause_changes_neither_the_text_nor_the_class() {
         Error::stream_rejected("t", defect()),
     ] {
         assert_eq!(error.to_string(), plain.to_string());
-        assert_eq!(class(&error), class(&plain));
     }
 }

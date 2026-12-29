@@ -3322,6 +3322,7 @@ mod table_tests {
             FailureClass::Timeout,
             FailureClass::NetworkError,
             FailureClass::Overloaded,
+            FailureClass::RefusedReply,
             FailureClass::Unknown,
             unsupported("unsupported_country_region_territory"),
             unsupported("reasoning_replay"),

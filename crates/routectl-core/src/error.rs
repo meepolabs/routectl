@@ -94,7 +94,8 @@ pub enum Error {
     NormalizeRequest(String, String, RefusalReason),
 
     /// Upstream response could not be normalized back to canonical shape
-    /// for the named provider. Its Debug shows the carried
+    /// for the named provider, or its bytes stopped before its end
+    /// ([`ReplyFault::cut`]). Its Debug shows the carried
     /// [`Error::reply_defect`] in place of the text.
     #[error(
         "provider `{}`: response normalization failed: {}",
@@ -261,7 +262,8 @@ pub enum Error {
 /// matcher read the carried parse ([`Error::parsed_body`]), never this
 /// rendering. From `extras` it
 /// renders the request id and the typed reason (as its stable token), never
-/// the parsed body. A carried [`RefusalReason`] also renders as its stable
+/// the parsed body, and the [`Error::reply_defect`] where it carries one. A
+/// carried [`RefusalReason`] also renders as its stable
 /// token.
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -274,22 +276,26 @@ impl fmt::Debug for Error {
                 upstream_type,
                 upstream_code,
                 extras,
-            } => f
-                .debug_struct("Upstream")
-                .field("provider", provider)
-                .field("status", status)
-                .field("body_excerpt", &body_debug_excerpt(body))
-                .field("body_len", &body.len())
-                .field("retry_after", retry_after)
-                .field("upstream_type", upstream_type)
-                .field("upstream_code", upstream_code)
-                .field("upstream_request_id", &extras.request_id())
-                .field(
-                    "upstream_reason",
-                    &extras.reason().map(UpstreamReason::as_str),
-                )
-                .field("scope_row", &extras.scope_row().map(ScopeRow::as_str))
-                .finish(),
+            } => {
+                let mut out = f.debug_struct("Upstream");
+                out.field("provider", provider)
+                    .field("status", status)
+                    .field("body_excerpt", &body_debug_excerpt(body))
+                    .field("body_len", &body.len())
+                    .field("retry_after", retry_after)
+                    .field("upstream_type", upstream_type)
+                    .field("upstream_code", upstream_code)
+                    .field("upstream_request_id", &extras.request_id())
+                    .field(
+                        "upstream_reason",
+                        &extras.reason().map(UpstreamReason::as_str),
+                    )
+                    .field("scope_row", &extras.scope_row().map(ScopeRow::as_str));
+                if let Some(defect) = self.reply_defect() {
+                    out.field("reply_defect", &format_args!("{defect}"));
+                }
+                out.finish()
+            }
             Self::NormalizeRequest(a, b, reason) => f
                 .debug_tuple("NormalizeRequest")
                 .field(a)
@@ -378,6 +384,8 @@ enum NoAnswer {
     Cut,
     /// The reply was read and refused.
     Rejected(Box<ReplyDefect>),
+    /// The stream closed before its end, after a frame that was refused.
+    CutAfterRefusal(Box<ReplyDefect>),
 }
 
 struct UpstreamExtrasInner {
@@ -642,10 +650,21 @@ impl Error {
         Self::unanswered(provider, body, NoAnswer::Cut)
     }
 
+    /// Construct the status-0 `Upstream` error for a stream that closed before
+    /// its end and whose last frame was refused for `defect`. Classifies as
+    /// [`Error::upstream_cut`] does; the logs name `defect`.
+    pub fn upstream_cut_after_refusal(
+        provider: impl Into<String>,
+        body: impl Into<String>,
+        defect: ReplyDefect,
+    ) -> Self {
+        Self::unanswered(provider, body, NoAnswer::CutAfterRefusal(Box::new(defect)))
+    }
+
     /// Construct the status-0 `Upstream` error for a reply routectl read and
-    /// refused for `defect`. Renders, classifies and maps to a client exactly
-    /// as [`Error::upstream`] with status 0 does, so `body` must quote no
-    /// value of the reply.
+    /// refused for `defect`. Renders and maps to a client exactly as
+    /// [`Error::upstream`] with status 0 does, so `body` must quote no value
+    /// of the reply; it is an [`Error::is_refused_reply`].
     pub fn upstream_rejected(
         provider: impl Into<String>,
         body: impl Into<String>,
@@ -857,7 +876,9 @@ impl Error {
     }
 
     /// Construct a `NormalizeResponse` error for the named provider. Give a
-    /// [`ReplyDefect`] for a reply that was read and refused.
+    /// [`ReplyDefect`] for a reply that was read and refused, and
+    /// [`ReplyFault::cut`] for one whose bytes stopped before its end. Any
+    /// other text is a refusal too, of a cause only the text tells.
     pub fn normalize_response(provider: impl Into<String>, fault: impl Into<ReplyFault>) -> Self {
         Self::NormalizeResponse(provider.into(), fault.into())
     }
@@ -886,10 +907,26 @@ impl Error {
         match self {
             Self::Streaming(fault) | Self::NormalizeResponse(_, fault) => fault.defect(),
             Self::Upstream { extras, .. } => match extras.no_answer() {
-                Some(NoAnswer::Rejected(defect)) => Some(defect),
+                Some(NoAnswer::Rejected(defect) | NoAnswer::CutAfterRefusal(defect)) => {
+                    Some(defect)
+                }
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// Whether the provider's reply arrived and routectl could not accept it.
+    /// `false` for a reply that was cut, a limit of routectl's own, and an
+    /// error the provider reported.
+    pub fn is_refused_reply(&self) -> bool {
+        match self {
+            Self::NormalizeResponse(_, fault) => !fault.is_cut(),
+            Self::Streaming(fault) => fault.defect().is_some(),
+            Self::Upstream { extras, .. } => {
+                matches!(extras.no_answer(), Some(NoAnswer::Rejected(_)))
+            }
+            _ => false,
         }
     }
 
@@ -899,7 +936,9 @@ impl Error {
             return StreamFailureKind::RejectedChunk;
         }
         match self {
-            Self::Streaming(fault) if fault.is_cut() => StreamFailureKind::ConnectionCut,
+            Self::Streaming(fault) | Self::NormalizeResponse(_, fault) if fault.is_cut() => {
+                StreamFailureKind::ConnectionCut
+            }
             Self::Upstream { extras, .. } => match extras.no_answer() {
                 None => StreamFailureKind::ProviderError,
                 Some(NoAnswer::Cut) => StreamFailureKind::ConnectionCut,

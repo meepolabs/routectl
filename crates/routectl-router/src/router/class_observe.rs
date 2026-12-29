@@ -42,7 +42,8 @@ impl DispatchSurface {
     /// Whether a fallbackable upstream health error (429, 5xx, status 0)
     /// walks to the next target or ends the request. Health fallback is
     /// reserved for the message surfaces; an attempt whose deadline expired
-    /// walks on every surface regardless of this row.
+    /// or whose reply was refused walks on every surface regardless of this
+    /// row.
     pub(super) const fn health_error_walks(self) -> bool {
         match self {
             Self::Complete | Self::Stream => true,
@@ -185,6 +186,7 @@ pub(super) const fn class_label(class: &FailureClass) -> &'static str {
         FailureClass::Timeout => "timeout",
         FailureClass::NetworkError => "network_error",
         FailureClass::Overloaded => "overloaded",
+        FailureClass::RefusedReply => "refused_reply",
         FailureClass::FeatureUnsupported { .. } => "feature_unsupported",
         FailureClass::Unknown => "unknown",
         _ => "unknown",

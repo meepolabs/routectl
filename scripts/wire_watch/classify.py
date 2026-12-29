@@ -180,7 +180,7 @@ REFUSAL_REASONS = (
 # label the ledger query gives a request with no class.
 REQUEST_ERROR_CLASSES = (
     "rate-limited", "auth", "bad-request", "content-policy", "context-window", "server-error", "timeout",
-    "network-error", "overloaded", "feature-unsupported", "unclassified",
+    "network-error", "overloaded", "refused-reply", "feature-unsupported", "unclassified",
 )
 CHECK_CLEAN = "clean"
 CHECK_LOSS = "loss"

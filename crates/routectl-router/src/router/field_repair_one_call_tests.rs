@@ -73,6 +73,18 @@ mod one_call {
         Some(refuse_field(body, 0).unwrap_or_else(unavailable))
     }
 
+    fn unusable_reply() -> Error {
+        Error::normalize_response("chain-seat", routectl_core::ReplyDefect::at("a", "missing"))
+    }
+
+    fn unusable_reply_always(_: &serde_json::Value, _: usize) -> Option<Error> {
+        Some(unusable_reply())
+    }
+
+    fn refuse_then_unusable_reply(body: &serde_json::Value, _: usize) -> Option<Error> {
+        Some(refuse_field(body, 0).unwrap_or_else(unusable_reply))
+    }
+
     /// `from`'s request offering one tool, saying `parallel` about several
     /// calls in its own form when it says anything.
     fn request(from: From, parallel: Option<bool>) -> ChatRequest {
@@ -232,8 +244,12 @@ mod one_call {
     /// choice in its own format, and a retry that failed teaches nothing.
     #[tokio::test]
     async fn a_failed_repaired_retry_learns_nothing_and_the_next_target_gets_the_choice() {
-        for from in CLIENTS {
-            let chat = chat_seat(refuse_then_unavailable);
+        let failed_retries = [refuse_then_unavailable, refuse_then_unusable_reply];
+        for (from, answer) in CLIENTS
+            .into_iter()
+            .flat_map(|from| failed_retries.map(|answer| (from, answer)))
+        {
+            let chat = chat_seat(answer);
             let anthropic = ChainSeat::new(Egress::Anthropic, accept);
             let router = chain_router(
                 &[
@@ -258,6 +274,26 @@ mod one_call {
             assert_eq!(fallback["tools"].as_array().map(Vec::len), Some(1));
             assert!(verdicts(&done.meta).is_empty(), "{from:?}");
             assert_eq!(router.field_verdicts().snapshot_len(), 0, "{from:?}");
+        }
+    }
+
+    /// A reply routectl could not accept is no answer about the field: a due
+    /// retest it ends keeps the verdict.
+    #[tokio::test]
+    async fn an_unusable_reply_to_a_retest_leaves_the_verdict() {
+        for from in CLIENTS {
+            let seat = chat_seat(unusable_reply_always);
+            let router = chat_router(&seat, "");
+            plant(&router, true);
+
+            let done = send(&router, request(from, Some(false))).await;
+
+            assert!(done.result.is_err(), "{from:?}");
+            assert_eq!(seat.bodies()[0][FIELD], json!(false), "{from:?}: premise");
+            assert_eq!(seat.calls(), 1, "{from:?}");
+            assert!(done.meta.cleared_capabilities.is_empty(), "{from:?}");
+            assert!(verdicts(&done.meta).is_empty(), "{from:?}");
+            assert_eq!(router.field_verdicts().snapshot_len(), 1, "{from:?}: kept");
         }
     }
 

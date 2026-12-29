@@ -7,7 +7,8 @@
 //! 1. `ContextWindow`
 //! 2. `BadRequest`, `ContentPolicy`
 //! 3. every other class (`FeatureUnsupported`, `Auth`, `RateLimited`,
-//!    `Overloaded`, `ServerError`, `NetworkError`, `Timeout`, `Unknown`)
+//!    `Overloaded`, `ServerError`, `NetworkError`, `Timeout`,
+//!    `RefusedReply`, `Unknown`)
 //! 4. an upstream's refusal of the target's model for the account that asked,
 //!    or its answer that it cannot count tokens
 //! 5. a refusal raised before dialing a target, whatever its class
@@ -66,6 +67,7 @@ pub(super) const fn rank_failure(class: &FailureClass) -> u8 {
         | FailureClass::ServerError
         | FailureClass::NetworkError
         | FailureClass::Timeout
+        | FailureClass::RefusedReply
         | FailureClass::Unknown => TARGET_TIER,
         _ => TARGET_TIER,
     }

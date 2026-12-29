@@ -659,3 +659,101 @@ async fn the_client_of_a_refused_first_chunk_reads_the_text_of_the_read() {
         assert_eq!(error["error"]["message"], message, "{target}");
     }
 }
+
+const NEXT: &str = "refusing-anthropic-api";
+
+/// A Messages client asking a chain of `target`, which answers `reply`, and
+/// then a target whose reply has text. The outcome, and the calls each took.
+async fn ask_chain(
+    target: &'static str,
+    reply: ResponseTemplate,
+    streamed: bool,
+) -> (Outcome, [usize; 2]) {
+    let frames = messages_frames(
+        &[json!({"type": "text", "text": "next"})],
+        ("end_turn", Value::Null),
+    );
+    let next = if streamed {
+        let wire = frames.iter().flat_map(|f| event(&f.to_string())).collect();
+        streaming(NEXT, wire)
+    } else {
+        let text = [json!({"type": "text", "text": "next"})];
+        whole(NEXT, &messages_body(&text, ("end_turn", Value::Null)))
+    };
+    let session = Session::chained("chain", [(target, reply), (NEXT, next)]).await;
+    let body = json!({"model": "chain", "max_tokens": 64, "stream": streamed,
+                      "messages": [{"role": "user", "content": "hi"}]});
+    let ((status, body), events) = with_capture(Box::pin(session.answer_to(
+        json_headers(),
+        &body,
+        AnthropicIngress,
+    )))
+    .await;
+    let (lines, debug_lines) = by_level(events);
+    let calls = [session.calls(target).await, session.calls(NEXT).await];
+    let outcome = Outcome {
+        status,
+        body,
+        lines,
+        debug_lines,
+    };
+    (outcome, calls)
+}
+
+fn assert_the_next_target_answered(
+    target: &str,
+    reason: &str,
+    (outcome, calls): &(Outcome, [usize; 2]),
+) {
+    let body = String::from_utf8_lossy(&outcome.body);
+    assert_eq!(outcome.status, 200, "{target}: {body}");
+    assert!(body.contains("next"), "{target}: {body}");
+    assert!(!body.contains("error"), "{target}: {body}");
+    assert_eq!(*calls, [1, 1], "{target}");
+    let line = outcome.line("fallback to next");
+    assert_eq!(line.level, tracing::Level::WARN, "{target}");
+    assert!(
+        line.field("error").is_some_and(|e| e.contains(reason)),
+        "{target}: {line:?}"
+    );
+    assert!(outcome.quoting().is_empty(), "{:?}", outcome.quoting());
+}
+
+#[tokio::test]
+async fn a_refused_whole_reply_is_answered_by_the_next_target_and_logged() {
+    for (target, body, reason) in bad_replies() {
+        let answered = ask_chain(target, whole(target, &body), false).await;
+
+        assert_the_next_target_answered(target, reason, &answered);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_first_chunk_is_answered_by_the_next_target_and_logged() {
+    for target in TARGETS {
+        let (chunk, reason) = bad_chunk(target);
+
+        let answered = ask_chain(target, streaming(target, chunk), true).await;
+
+        assert_the_next_target_answered(target, reason, &answered);
+    }
+}
+
+/// Once the client has some of the answer, no other target may continue it.
+#[tokio::test]
+async fn a_chunk_refused_after_content_ends_the_stream_without_the_next_target() {
+    for target in TARGETS {
+        let (chunk, _) = bad_chunk(target);
+        let wire = [opening(target), chunk].concat();
+
+        let (outcome, calls) = ask_chain(target, streaming(target, wire), true).await;
+
+        assert_eq!(calls, [1, 0], "{target}");
+        let events = event_payloads(&outcome.body);
+        assert_eq!(
+            events.last().map(|e| &e["type"]),
+            Some(&json!("error")),
+            "{target}"
+        );
+    }
+}

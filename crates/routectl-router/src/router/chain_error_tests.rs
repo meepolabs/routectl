@@ -41,6 +41,7 @@ fn rank_table_tiers_every_class() {
         (FailureClass::ServerError, 2),
         (FailureClass::NetworkError, 2),
         (FailureClass::Timeout, 2),
+        (FailureClass::RefusedReply, 2),
         (FailureClass::Unknown, 2),
     ];
     for (class, tier) in rows {

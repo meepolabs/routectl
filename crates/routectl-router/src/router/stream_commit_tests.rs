@@ -269,6 +269,11 @@ async fn committed_frame_settles_by_class() {
                 Error::Streaming("connection reset".into()),
             )
         },
+        frame_row(
+            "closed / refused chunk records nothing",
+            Breaker::Closed,
+            Error::stream_rejected("bad chunk", routectl_core::ReplyDefect::whole("bad")),
+        ),
         FrameRow {
             failures: 2,
             last: LastOutcome::Http5xx,

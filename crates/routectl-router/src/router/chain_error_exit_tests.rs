@@ -588,7 +588,7 @@ pub(super) fn ending_refusals() -> Vec<(Surface, Leg, &'static str)> {
 #[tokio::test(start_paused = true)]
 async fn a_refusal_that_ends_the_walk_returns_the_earlier_dialed_error() {
     for (surface, ending, token) in ending_refusals() {
-        // A token count ends on a dialed 503, so only its timeout walks on.
+        // A token count ends on a dialed 503; its timeout walks on.
         let earlier: &[(Leg, &str, &str)] = if surface == Surface::Count {
             &[(TIMES_OUT, "upstream 0", "Some(0)")]
         } else {
@@ -635,20 +635,44 @@ async fn a_refusal_that_ends_the_walk_is_returned_when_nothing_was_dialed() {
     }
 }
 
-/// An unreadable reply ends the request with its own error, whatever an
-/// earlier target answered: it was dialed, so no ranking applies.
+/// A dialed failure of no known class ends the request with its own error,
+/// whatever an earlier target answered: no ranking applies.
 #[tokio::test]
 async fn a_dialed_failure_that_ends_the_walk_is_returned_over_an_earlier_error() {
-    const UNREADABLE: Leg = dialed(&[Step::Fails(|| {
-        Error::normalize_response("scripted", "unreadable")
-    })]);
+    const UNCLASSED: Leg = dialed(&[Step::Fails(|| Error::upstream("scripted", 302, "moved"))]);
     for surface in MESSAGE_SURFACES {
-        let legs = [OUTAGE, UNREADABLE, SERVES];
+        let legs = [OUTAGE, UNCLASSED, SERVES];
 
         let out = walk(&legs, surface, plain_request(), 1, false).await;
 
-        assert!(out.returned.contains("NormalizeResponse"), "{surface:?}");
+        assert_eq!(out.returned, "upstream 302", "{surface:?}");
         assert_eq!(out.calls, [1, 1, 0], "{surface:?}");
+    }
+}
+
+/// A refused reply takes one call and moves on, on every surface, unless the
+/// caller asked for no fallback.
+#[tokio::test]
+async fn a_refused_reply_walks_to_the_next_target_after_one_call() {
+    const REFUSED: Leg = dialed(&[Step::Fails(|| {
+        Error::normalize_response("scripted", routectl_core::ReplyDefect::at("a.b", "missing"))
+    })]);
+    for surface in [Surface::Complete, Surface::Stream, Surface::Count] {
+        let out = walk(&[REFUSED, SERVES], surface, plain_request(), 3, false).await;
+
+        assert_eq!(out.returned, "served", "{surface:?}");
+        assert_eq!(out.calls, [1, 1], "{surface:?}");
+        assert_eq!(
+            out.walked_past(),
+            [("t0", r#"NormalizeResponse("scripted", "a.b: missing")"#)],
+            "{surface:?}"
+        );
+    }
+    for surface in MESSAGE_SURFACES {
+        let out = walk(&[REFUSED, SERVES], surface, plain_request(), 3, true).await;
+
+        assert!(out.returned.contains("NormalizeResponse"), "{surface:?}");
+        assert_eq!(out.calls, [1, 0], "{surface:?}: no fallback asked for");
     }
 }
 

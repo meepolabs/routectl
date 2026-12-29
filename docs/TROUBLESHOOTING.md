@@ -131,6 +131,8 @@ status recorded. The failure class tells the causes apart. The common ones are:
 - `network-error`: usually the connection failed. The network is down, or the provider's address is wrong.
 - `timeout`: routectl's own deadline ran out first (`request_timeout_ms`, or `stream_first_byte_timeout_ms`
   for a stream). The provider may be overloaded, or the deadline too short for the request.
+- `refused-reply`: the provider answered, and routectl could not accept the reply. The log says what was wrong
+  with it: see [Why a reply was refused](LOGGING.md#why-a-reply-was-refused).
 
 `network-error` does not always mean the connection failed: an OpenAI Responses provider that answers HTTP 200
 and then reports the response `failed` or `cancelled` is also recorded at status 0 and classifies `network-error`.

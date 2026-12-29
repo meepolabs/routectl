@@ -101,7 +101,7 @@ impl Provider for ScriptedProvider {
     async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
         match self.behavior {
             Behavior::Succeed => Ok(Self::ok_response(req)),
-            Behavior::FailTerminal => Err(Error::normalize_response(&self.id, "terminal")),
+            Behavior::FailTerminal => Err(Error::Internal("terminal".into())),
             Behavior::FailFallbackable => Err(Error::upstream(&self.id, 500, "boom")),
             Behavior::SucceedAfter(delay) => {
                 tokio::time::sleep(delay).await;

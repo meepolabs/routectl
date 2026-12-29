@@ -263,7 +263,8 @@ impl Disposition {
 /// later chain entry, whatever the failure; it takes the shared debit rule
 /// ([`breaker_outcome`]), which spares only its native 429 or 529.
 /// `disable_fallbacks` ends the request at the first failure. Outside a
-/// completion or stream, only an attempt whose deadline fired walks on.
+/// completion or stream, only an attempt whose deadline fired or whose reply
+/// was refused walks on.
 pub(super) fn decide(
     failure: &Failure<'_>,
     policy: &RetryPolicy,
@@ -399,7 +400,9 @@ fn exclusions_for(failure: &Failure<'_>, scope: FailureScope) -> Vec<Exclusion> 
 /// past by the dispatch walk before it dials, not decided here.
 fn next_step(failure: &Failure<'_>, policy: &RetryPolicy) -> Next {
     let fallback = policy.resolved_class(failure.class).1;
-    let surface_walks = failure.deadline_fired || failure.surface.health_error_walks();
+    let surface_walks = failure.deadline_fired
+        || matches!(failure.class, FailureClass::RefusedReply)
+        || failure.surface.health_error_walks();
     if fallback && surface_walks && !failure.disable_fallbacks {
         Next::Walk
     } else {

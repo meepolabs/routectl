@@ -3239,8 +3239,8 @@ async fn warm_render_first_byte_is_message_start_with_estimate_no_duplicate() {
     );
 }
 
-/// A reply refused after the early frame ends the walk, so the stream's own
-/// line is the only one that says why.
+/// A walk that may not fall back logs nothing of a refused reply, so the
+/// stream's own line says why.
 #[tokio::test]
 async fn warm_render_logs_why_a_first_chunk_was_refused() {
     use crate::ingress::anthropic::AnthropicIngress;
