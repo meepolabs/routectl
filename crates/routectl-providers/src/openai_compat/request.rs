@@ -29,7 +29,7 @@ use routectl_core::{
 use super::HistoryReasoning;
 use super::dialect::ReasoningDialect;
 use super::dialects::HistoryReplay;
-use super::dialects::util::strip_history_reasoning;
+use super::dialects::util::{strip_history_reasoning, strip_plain_history_reasoning};
 use crate::allowed_tools::{ListConversion, convert_list};
 use crate::managed_keys::{
     ClientExtras, Dialect, ForeignDialectExtraTally, MatchingIngress, client_extras_for,
@@ -231,7 +231,9 @@ pub(super) fn normalize_for_upstream(
     // `reasoning_content` (deepseek/vllm) or keep as typed details
     // (openrouter). Running history_reasoning before wire_lift would
     // make both modes blind to anything cc echoed as content blocks.
-    let assistant_turns = super::wire_lift::assistant_turns(obj);
+    let keeps_back_plain = history_reasoning == HistoryReasoning::Auto
+        && dialect.keeps_back_plain_reasoning(req.routectl_internal.provenance);
+    let assistant_turns = super::wire_lift::assistant_turns(obj, keeps_back_plain);
     super::wire_lift::lift_all(id, obj, req)?;
 
     let wire_messages = obj
@@ -242,6 +244,9 @@ pub(super) fn normalize_for_upstream(
     if resolved_strip {
         strip_history_reasoning(id, obj, &replay)?;
     } else {
+        if keeps_back_plain {
+            strip_plain_history_reasoning(id, obj, &replay)?;
+        }
         dyn_dialect.preserve_history_reasoning(id, obj, &replay)?;
     }
     count_history_reasoning_strip(&replay);

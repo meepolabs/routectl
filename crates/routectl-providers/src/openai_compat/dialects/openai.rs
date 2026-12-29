@@ -1,24 +1,32 @@
-//! Vanilla OpenAI: `reasoning.effort` -> top-level `reasoning_effort`,
+//! The default dialect: `reasoning.effort` -> top-level `reasoning_effort`,
 //! "none" for a client that turned reasoning off, and ids served the modern
 //! chat shape drop sampling params and send `max_tokens` as
 //! `max_completion_tokens` (see `uses_modern_chat_shape`).
-//! Reasoning is not surfaced in the response body, so no response/chunk
-//! lifting is needed.
+//!
+//! OpenAI itself sends no reasoning text, but other hosts left on this
+//! dialect do, under `reasoning_content` or `reasoning`. It is lifted into
+//! `reasoning_details` for a Messages or Responses client, the only place
+//! their formats show it from; a Chat client gets the host's own members (see
+//! `ReasoningDialect::for_reply`). What such a client sends back of it stays
+//! here unless `history_reasoning = "preserve"` (see
+//! `ReasoningDialect::keeps_back_plain_reasoning`).
 
 use std::borrow::Cow;
 
 use serde_json::Value;
 
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
-use routectl_core::{ChatRequest, Result};
+use routectl_core::{ChatRequest, Message, RequestProvenance, Result};
 
 use super::super::dialect::ReasoningDialect;
-use super::Dialect;
-use super::util::{drop_sampling_params, insert_reasoning_effort};
+use super::util::{
+    drop_sampling_params, insert_reasoning_effort, lift_reasoning_runs, lift_unshown_reasoning,
+};
+use super::{Dialect, StreamedReasoning};
 use crate::effort::openai_effort;
 use crate::model_profile::uses_modern_chat_shape;
 
-/// Vanilla OpenAI reasoning dialect (see module docs).
+/// The default reasoning dialect (see module docs).
 pub struct OpenAiDialect;
 /// Shared instance of [`OpenAiDialect`].
 pub static OPENAI: OpenAiDialect = OpenAiDialect;
@@ -26,6 +34,29 @@ pub static OPENAI: OpenAiDialect = OpenAiDialect;
 impl Dialect for OpenAiDialect {
     fn format_tag(&self) -> &'static str {
         ReasoningDialect::OpenAi.format_tag()
+    }
+
+    fn lifts_reasoning_content(&self) -> bool {
+        true
+    }
+
+    fn apply_response(
+        &self,
+        _id: &str,
+        msg: &mut Message,
+        client: RequestProvenance,
+    ) -> Result<()> {
+        lift_unshown_reasoning(msg, self.format_tag(), client);
+        Ok(())
+    }
+
+    fn apply_chunk(
+        &self,
+        id: &str,
+        val: &mut Value,
+        reasoning: &mut StreamedReasoning,
+    ) -> Result<()> {
+        lift_reasoning_runs(id, val, self.format_tag(), reasoning)
     }
 
     fn apply_request(

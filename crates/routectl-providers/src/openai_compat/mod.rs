@@ -7,17 +7,18 @@
 //! Reasoning normalization overview:
 //!   - `normalize_request`: strip/translate per dialect before sending upstream.
 //!   - `normalize_response`: lift provider-specific reasoning fields into
-//!     `reasoning_details` (DeepSeek `reasoning_content`, vLLM same, `<think>`
-//!     tags for RawThinkTag).
-//!   - `stream`: owns a `ThinkTagAccumulator` for RawThinkTag state; all other
-//!     dialects delegate to the stateless `parse_event`.
+//!     `reasoning_details` (`reasoning_content` or `reasoning` on DeepSeek and
+//!     vLLM, and on the default dialect for a Messages or Responses client;
+//!     `<think>` tags for RawThinkTag).
+//!   - `stream`: owns a `ThinkTagAccumulator` for RawThinkTag state and a
+//!     `StreamedReasoning` for the lifts of every other dialect.
 //!
 //! NOTE on `stream` statefulness:
 //!   The `<think>` tag state machine needs to track whether we are inside or
-//!   outside a tag across multiple SSE chunks. The stateless `parse_event`
-//!   handles the stateless dialects (DeepSeek, vLLM, OpenAI, etc.); the
-//!   stateful `ThinkTagAccumulator` lives inside `stream()` as a local
-//!   variable captured by the stream future for RawThinkTag.
+//!   outside a tag across multiple SSE chunks, and the default dialect which
+//!   reasoning it already showed. Both states live inside `stream()` as local
+//!   variables captured by the stream future. `parse_event` is the entry point
+//!   for one event alone.
 
 mod carriers;
 pub mod dialect;
@@ -179,7 +180,8 @@ impl OpenAiCompatConfig {
 pub enum HistoryReasoning {
     /// Use the dialect's default. DeepSeek and Vllm strip; OpenRouter
     /// replays as `reasoning_details`; the others replay under the Chat
-    /// client's own key.
+    /// client's own key. The default dialect strips the plain, unsigned
+    /// reasoning of a Messages or Responses client.
     #[default]
     Auto,
     /// Force-strip reasoning fields from outgoing assistant messages.
@@ -374,6 +376,12 @@ impl OpenAiCompatProvider {
             .map_or(self.cfg.reasoning_dialect, ReasoningDialect::from)
     }
 
+    /// The dialect the reply to `req` is read with.
+    fn reply_dialect_for(&self, req: &ChatRequest) -> ReasoningDialect {
+        self.dialect_for(req)
+            .for_reply(req.routectl_internal.provenance)
+    }
+
     /// Same fallback contract as `dialect_for` but for the history-
     /// reasoning policy.
     fn history_reasoning_for(&self, req: &ChatRequest) -> HistoryReasoning {
@@ -520,7 +528,9 @@ impl Provider for OpenAiCompatProvider {
         // fall back to the config-side default. Streaming callers
         // route through `stream()` which captures the per-request
         // dialect into the SSE state machine via `dialect_for(req)`.
-        response::normalize(&self.cfg.id, raw, self.cfg.reasoning_dialect)
+        let caller = routectl_core::RequestProvenance::Library;
+        let dialect = self.cfg.reasoning_dialect.for_reply(caller);
+        response::normalize(&self.cfg.id, raw, dialect)
     }
 
     #[tracing::instrument(skip_all, fields(provider = %self.cfg.id, model = %sanitize_for_log(&req.model), lane = tracing::field::Empty, auth_mode = tracing::field::Empty, region = tracing::field::Empty))]
@@ -641,9 +651,10 @@ impl Provider for OpenAiCompatProvider {
         // DeepSeek-dialect model lifts reasoning_content even though
         // the trait-level `normalize_response` only sees the
         // config-side default.
-        let dialect = self.dialect_for(&req);
+        let dialect = self.reply_dialect_for(&req);
         response::declare_response_lifts(crate::wire_declare::tap(&req), &raw, dialect, false);
-        let mut chat_resp = response::normalize(&self.cfg.id, raw, dialect)?;
+        let client = req.routectl_internal.provenance;
+        let mut chat_resp = response::normalize_for_client(&self.cfg.id, raw, dialect, client)?;
         response::apply_stop_sequence_heuristic(&mut chat_resp, req.stop.as_deref());
         chat_resp.routectl_provider = Some(self.cfg.id.clone());
         Ok(chat_resp)
@@ -708,7 +719,7 @@ impl Provider for OpenAiCompatProvider {
         crate::header_trace::upstream(PROVIDER_KIND, &self.cfg.id, resp.headers());
 
         let provider_id = self.cfg.id.clone();
-        let dialect = self.dialect_for(&req);
+        let dialect = self.reply_dialect_for(&req);
         // Capture the request stop list for the openai-compat stop-sequence
         // heuristic (see `response::apply_stop_sequence_heuristic`). Cloned
         // up front because `req` doesn't survive into the async_stream
@@ -725,14 +736,14 @@ impl Provider for OpenAiCompatProvider {
         let captures =
             captures_stream_unknowns(req.routectl_internal.provenance, self.egress_kind());
 
+        let client = req.routectl_internal.provenance;
+
         let out = async_stream::stream! {
             let mut think_acc = ThinkTagAccumulator::new().capturing(captures);
-            // Per-stream, monotonically incrementing reasoning detail
-            // index for the stateless dialects (DeepSeek/Vllm). Threaded
-            // into `parse_event` so successive streamed reasoning deltas
-            // carry distinct `index` values instead of collapsing onto 0.
-            // RawThinkTag threads its own counter inside ThinkTagAccumulator.
-            let mut reasoning_index: u32 = 0;
+            // What the reasoning lifts share across the stream's chunks,
+            // threaded into the event parse. RawThinkTag keeps its own
+            // counter inside ThinkTagAccumulator.
+            let mut reasoning = dialects::StreamedReasoning::for_client(client);
             // Per-stream synthesizer for missing streamed tool-call ids.
             // Applied to every emitted chunk (both the stateless
             // parse_event path and the RawThinkTag process path) so an
@@ -814,7 +825,7 @@ impl Provider for OpenAiCompatProvider {
                         &provider_id,
                         &data,
                         dialect,
-                        &mut reasoning_index,
+                        &mut reasoning,
                         captures,
                     )
                 };
@@ -891,6 +902,11 @@ impl Provider for OpenAiCompatProvider {
                             }
                         }
                         had_output = true;
+                        if dialect == ReasoningDialect::OpenAi
+                            && let Some(opening) = sse::take_leading_reasoning(&mut chunk)
+                        {
+                            yield Ok(opening);
+                        }
                         yield Ok(chunk);
                     }
                     Err(e) => {

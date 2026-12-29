@@ -258,12 +258,18 @@ fn rewrite_message(
 /// One assistant turn of the wire array [`lift`] receives.
 pub struct AssistantTurn {
     index: usize,
-    had_blocks: bool,
+    held_something: bool,
 }
 
 /// The assistant turns of `obj`, in order. Taken right before the lifts, for
-/// [`remove_emptied_turns`].
-pub fn assistant_turns(obj: &Map<String, Value>) -> Vec<AssistantTurn> {
+/// [`remove_emptied_turns`]. `counts_reasoning` says that a turn which came
+/// with `reasoning_details` alone held something too.
+pub fn assistant_turns(obj: &Map<String, Value>, counts_reasoning: bool) -> Vec<AssistantTurn> {
+    let has_entries = |msg: &Value, key: &str| {
+        msg[key]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty())
+    };
     let messages = obj.get("messages").and_then(Value::as_array);
     messages
         .into_iter()
@@ -272,15 +278,14 @@ pub fn assistant_turns(obj: &Map<String, Value>) -> Vec<AssistantTurn> {
         .filter(|(_, msg)| is_assistant(msg))
         .map(|(index, msg)| AssistantTurn {
             index,
-            had_blocks: msg["content"]
-                .as_array()
-                .is_some_and(|parts| !parts.is_empty()),
+            held_something: has_entries(msg, "content")
+                || (counts_reasoning && has_entries(msg, "reasoning_details")),
         })
         .collect()
 }
 
-/// Remove each assistant turn of a request from another wire that came with
-/// blocks and has none left, nor anything else for the target to read. Runs
+/// Remove each assistant turn of a request from another wire that held
+/// something and has no content left, nor anything else for the target to read. Runs
 /// after the reasoning step: a turn whose reasoning was stripped has none
 /// left. A request written for this wire keeps every turn.
 ///
@@ -311,7 +316,7 @@ pub fn remove_emptied_turns(
         // TRANSLATION-DROP: structural -- a turn with nothing left to read is
         // removed; the loss is its blocks and reasoning, already counted where
         // they were dropped.
-        if !turn.had_blocks || !has_nothing_to_read(msg) {
+        if !turn.held_something || !has_nothing_to_read(msg) {
             return true;
         }
         if let Some(tap) = tap {

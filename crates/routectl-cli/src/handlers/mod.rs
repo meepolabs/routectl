@@ -47,6 +47,12 @@ mod codex_search_history_e2e_tests;
 #[path = "converted_search_e2e_tests.rs"]
 mod converted_search_e2e_tests;
 #[cfg(test)]
+#[path = "default_dialect_next_turn_e2e_tests.rs"]
+mod default_dialect_next_turn_e2e_tests;
+#[cfg(test)]
+#[path = "default_dialect_reasoning_e2e_tests.rs"]
+mod default_dialect_reasoning_e2e_tests;
+#[cfg(test)]
 #[path = "emptied_turn_e2e_tests.rs"]
 mod emptied_turn_e2e_tests;
 #[cfg(test)]

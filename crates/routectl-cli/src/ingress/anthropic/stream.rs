@@ -404,7 +404,7 @@ fn emit_delta_events(
                 // content_block_start pair.
                 let detail_index = d.index.unwrap_or(0);
                 let idx = ensure_block(state, OpenBlockKind::Thinking { detail_index }, events);
-                let text = d.payload.get("text").and_then(|v| v.as_str());
+                let text = super::shown_text(d);
                 push_thinking_delta(state, idx, text.unwrap_or_default(), events, edits);
                 if let Some(sig) = d.payload.get("signature").and_then(|v| v.as_str()) {
                     push_block_delta(
@@ -455,7 +455,7 @@ fn emit_delta_events(
                 // non-stream renderer's Summary arm.
                 let detail_index = d.index.unwrap_or(0);
                 let idx = ensure_block(state, OpenBlockKind::Thinking { detail_index }, events);
-                let text = d.payload.get("text").and_then(|v| v.as_str());
+                let text = super::shown_text(d);
                 push_thinking_delta(state, idx, text.unwrap_or_default(), events, edits);
             }
         }

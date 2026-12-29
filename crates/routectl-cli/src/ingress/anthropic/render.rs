@@ -166,11 +166,7 @@ fn build_content_array(
     for d in &details {
         match &d.kind {
             routectl_core::ReasoningDetailKind::Text => {
-                let text = d
-                    .payload
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
+                let text = super::shown_text(d).unwrap_or_default();
                 blocks.push(thinking_block_with_optional_signature(
                     text,
                     d.payload.get("signature"),
@@ -196,11 +192,7 @@ fn build_content_array(
             // present, and contribute nothing otherwise.
             routectl_core::ReasoningDetailKind::Summary
             | routectl_core::ReasoningDetailKind::Other(_) => {
-                let text = d
-                    .payload
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
+                let text = super::shown_text(d).unwrap_or_default();
                 if !text.is_empty() {
                     blocks.push(thinking_block_with_optional_signature(
                         text,

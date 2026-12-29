@@ -58,6 +58,7 @@ const EXPECTED_SEED_MARKERS: &[(&str, &str, SeedTag)] = &[
         AcceptanceSeed,
     ),
     (PROVIDERS, "openai_compat/dialects/util.rs", AcceptanceSeed),
+    (PROVIDERS, "openai_compat/dialects/util.rs", AcceptanceSeed),
     (
         PROVIDERS,
         "openai_compat/wire_lift/tool_result.rs",

@@ -22,12 +22,11 @@
 
 use serde_json::{Map, Value, json};
 
-use routectl_core::{ChatRequest, ReasoningDetail, ReasoningDetailKind, reasoning_envelope};
+use routectl_core::{
+    ANTHROPIC_CLAUDE_V1, ChatRequest, ReasoningDetail, ReasoningDetailKind,
+    is_redacted_claude_thinking, reasoning_envelope, signed_claude_thinking,
+};
 use routectl_providers::translation_drop_metrics::record_translation_drop;
-
-/// The format tag of reasoning produced by an Anthropic-format lane, and the
-/// scheme its envelope names.
-const ANTHROPIC_FORMAT: &str = "anthropic-claude-v1";
 
 /// Drop class for Claude thinking left out of a request because it stood
 /// after a web search of its turn.
@@ -99,12 +98,12 @@ pub(super) fn note_thinking_after_search(req: &ChatRequest) {
 
 /// Whether `d` came from an Anthropic-format lane.
 pub(super) fn is_claude(d: &ReasoningDetail) -> bool {
-    d.format.as_deref() == Some(ANTHROPIC_FORMAT)
+    d.format.as_deref() == Some(ANTHROPIC_CLAUDE_V1)
 }
 
 /// Whether `d` is a Claude `redacted_thinking` block.
 pub(super) fn is_claude_redacted(d: &ReasoningDetail) -> bool {
-    is_claude(d) && matches!(d.kind, ReasoningDetailKind::Encrypted)
+    is_redacted_claude_thinking(&d.kind, d.format.as_deref())
 }
 
 /// Whether the Claude items of a reply whose details are `details` render:
@@ -116,15 +115,7 @@ pub(super) fn renders(details: &[ReasoningDetail]) -> bool {
 /// The `reasoning` item a Claude thinking detail renders as, or `None` for
 /// anything else: a redacted block, or a thinking block with no signature.
 pub(super) fn item(d: &ReasoningDetail) -> Option<Value> {
-    if !is_claude(d) || !matches!(d.kind, ReasoningDetailKind::Text) {
-        return None;
-    }
-    let signature = d
-        .payload
-        .get("signature")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())?;
-    let text = d.payload.get("text").and_then(Value::as_str).unwrap_or("");
+    let (text, signature) = signed_claude_thinking(&d.kind, d.format.as_deref(), &d.payload)?;
     let summary: Vec<Value> = if text.is_empty() {
         Vec::new()
     } else {
@@ -138,7 +129,11 @@ pub(super) fn item(d: &ReasoningDetail) -> Option<Value> {
     obj.insert("summary".into(), Value::Array(summary));
     obj.insert(
         "encrypted_content".into(),
-        Value::String(reasoning_envelope::wrap(ANTHROPIC_FORMAT, None, signature)),
+        Value::String(reasoning_envelope::wrap(
+            ANTHROPIC_CLAUDE_V1,
+            None,
+            signature,
+        )),
     );
     Some(Value::Object(obj))
 }
@@ -161,7 +156,7 @@ pub(super) fn item_text(item: &Value) -> &str {
 pub(super) fn restore(item: &Value, id: Option<String>) -> Option<ReasoningDetail> {
     let envelope = item.get("encrypted_content").and_then(Value::as_str)?;
     let (scheme, _, signature) = reasoning_envelope::unwrap(envelope)?;
-    if scheme != ANTHROPIC_FORMAT {
+    if scheme != ANTHROPIC_CLAUDE_V1 {
         return None;
     }
     let text: String = item
@@ -174,7 +169,7 @@ pub(super) fn restore(item: &Value, id: Option<String>) -> Option<ReasoningDetai
     Some(ReasoningDetail {
         kind: ReasoningDetailKind::Text,
         id,
-        format: Some(ANTHROPIC_FORMAT.to_string()),
+        format: Some(ANTHROPIC_CLAUDE_V1.to_string()),
         index: None,
         payload: json!({"text": text, "signature": signature}),
     })

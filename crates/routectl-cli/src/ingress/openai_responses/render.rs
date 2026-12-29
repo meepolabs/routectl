@@ -69,8 +69,8 @@ use serde_json::{Map, Value, json};
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect, WirePath};
 use routectl_core::{
     ChatResponse, ContentPart, KnownContentPart, Message, MessageContent, MessageItemKey,
-    ReasoningDetail, ReasoningDetailKind, ResponsesItemMembers, Result, is_responses_family,
-    renders_unknowns,
+    ReasoningDetail, ReasoningDetailKind, ResponsesItemMembers, Result, renders_reasoning_format,
+    renders_unknowns, shown_reasoning_text,
 };
 
 use routectl_providers::openai_responses::{
@@ -839,7 +839,7 @@ fn build_reasoning_items(details: &[ReasoningDetail]) -> Vec<Value> {
             }
             continue;
         }
-        if !is_responses_family(d.format.as_deref()) {
+        if !renders_reasoning_format(IngressDialect::Responses, d.format.as_deref()) {
             continue;
         }
         let key = d.id.clone();
@@ -862,18 +862,25 @@ fn build_reasoning_items(details: &[ReasoningDetail]) -> Vec<Value> {
         .collect()
 }
 
+/// The text of `d`, of the Responses family, that a Responses client is shown
+/// in a reasoning item. Claude details render through `claude_reasoning`.
+pub(super) fn shown_text(d: &ReasoningDetail) -> Option<&str> {
+    let client = IngressDialect::Responses;
+    shown_reasoning_text(client, &d.kind, d.format.as_deref(), &d.payload, false)
+}
+
 pub(super) fn accumulate_reasoning_detail(group: &mut ReasoningItemBuilder, d: &ReasoningDetail) {
     let part = ReasoningPartKey::of(d);
     let joins = part.is_some() && part == group.last_part;
     match d.kind {
         ReasoningDetailKind::Summary => {
-            if let Some(text) = d.payload.get("text").and_then(Value::as_str) {
+            if let Some(text) = shown_text(d) {
                 push_part(&mut group.summary, "summary_text", text, joins);
                 group.last_part = part;
             }
         }
         ReasoningDetailKind::Text => {
-            if let Some(text) = d.payload.get("text").and_then(Value::as_str) {
+            if let Some(text) = shown_text(d) {
                 push_part(&mut group.content, "reasoning_text", text, joins);
                 group.last_part = part;
             }

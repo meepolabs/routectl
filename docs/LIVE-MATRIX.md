@@ -92,7 +92,9 @@ during testing across multiple OpenAI-compatible upstreams:
   *after* the SSE `[DONE]` terminator. Routectl stops parsing at
   `[DONE]` so the trailer doesn't fail chunk deserialization.
 - **DeepSeek-style `reasoning_content`**: the `deepseek` dialect lifts
-  this into `reasoning_details[format="deepseek-v1"]`.
+  this into `reasoning_details[format="deepseek-v1"]`. The default `openai`
+  dialect lifts it for Messages and Responses clients
+  (`format="openai-responses-v1"`); a Chat client gets it as `reasoning`.
 
 ## opencode-go (`reasoning_dialect = "deepseek"` for DeepSeek; "openai" otherwise)
 

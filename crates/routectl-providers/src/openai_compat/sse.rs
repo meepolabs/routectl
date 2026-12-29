@@ -20,6 +20,7 @@ use routectl_core::{
 };
 
 use super::dialect::ReasoningDialect;
+use super::dialects::StreamedReasoning;
 use super::util::build_reasoning_detail;
 
 // ---------------------------------------------------------------------------
@@ -312,14 +313,19 @@ fn set_tool_call_id(tool_call: &mut Value, id: &str) {
 ///
 /// `reasoning_index` is a per-stream, monotonically incrementing counter
 /// owned by the streaming caller (see `stream()`); dialects that lift
-/// streamed reasoning thread it into each emitted detail's `index`.
+/// streamed reasoning thread it into each emitted detail's `index`. It is
+/// all this entry point carries between calls, so on the default dialect a
+/// run of reasoning is joined into one block only by `stream()`.
 pub fn parse_event(
     id: &str,
     raw: &str,
     dialect: ReasoningDialect,
     reasoning_index: &mut u32,
 ) -> Result<Option<ChatChunk>> {
-    parse_event_capturing(id, raw, dialect, reasoning_index, true)
+    let mut reasoning = StreamedReasoning::starting_at(*reasoning_index);
+    let parsed = parse_event_capturing(id, raw, dialect, &mut reasoning, true);
+    *reasoning_index = reasoning.next_index();
+    parsed
 }
 
 /// [`parse_event`], keeping the chunk, choice and usage members canonical
@@ -328,7 +334,7 @@ pub(crate) fn parse_event_capturing(
     id: &str,
     raw: &str,
     dialect: ReasoningDialect,
-    reasoning_index: &mut u32,
+    reasoning: &mut StreamedReasoning,
     captures: bool,
 ) -> Result<Option<ChatChunk>> {
     let trimmed = raw.trim();
@@ -365,7 +371,7 @@ pub(crate) fn parse_event_capturing(
     let usage_members = if captures { usage_members } else { Map::new() };
     let refused = keep_refusal_text(&mut val);
 
-    apply_chunk_dialect(id, &mut val, dialect, reasoning_index)?;
+    apply_chunk_dialect(id, &mut val, dialect, reasoning)?;
 
     let fingerprint = system_fingerprint_of(&val);
     let chunk: ChatChunk =
@@ -593,6 +599,45 @@ impl StreamedFingerprint {
     }
 }
 
+/// The typed reasoning of every choice of `chunk` that also holds a part of
+/// its answer, taken out into a chunk to send first: a stream render writes a
+/// delta's answer before its reasoning, and the model reasoned before it
+/// answered. `None` when no choice holds both.
+pub(crate) fn take_leading_reasoning(chunk: &mut ChatChunk) -> Option<ChatChunk> {
+    let holds = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.is_empty());
+    let leading: Vec<ChunkChoice> = chunk
+        .choices
+        .iter_mut()
+        .filter(|choice| {
+            let delta = &choice.delta;
+            let answers = holds(&delta.content)
+                || holds(&delta.refusal)
+                || delta
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|calls| !calls.is_empty());
+            answers && !delta.reasoning_details.is_empty()
+        })
+        .map(|choice| ChunkChoice {
+            index: choice.index,
+            delta: ChunkDelta {
+                role: choice.delta.role.take(),
+                reasoning: choice.delta.reasoning.take(),
+                reasoning_details: std::mem::take(&mut choice.delta.reasoning_details),
+                ..ChunkDelta::default()
+            },
+            finish_reason: None,
+            matched_stop_sequence: None,
+        })
+        .collect();
+    (!leading.is_empty()).then(|| ChatChunk {
+        id: chunk.id.clone(),
+        model: chunk.model.clone(),
+        choices: leading,
+        ..ChatChunk::default()
+    })
+}
+
 /// An OpenAI-compatible usage object is the event's own report of the
 /// request's input, never a value carried over from an earlier event, so a
 /// chunk whose usage carries a prompt count is marked as reporting it.
@@ -771,9 +816,9 @@ fn apply_chunk_dialect(
     id: &str,
     val: &mut Value,
     dialect: ReasoningDialect,
-    reasoning_index: &mut u32,
+    reasoning: &mut StreamedReasoning,
 ) -> Result<()> {
-    dialect.as_dyn().apply_chunk(id, val, reasoning_index)
+    dialect.as_dyn().apply_chunk(id, val, reasoning)
 }
 
 // ---------------------------------------------------------------------------

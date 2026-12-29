@@ -7,7 +7,7 @@
 //! (`ThinkTagAccumulator` in `sse.rs`) because tags can span chunks,
 //! so this dialect's `apply_chunk` is a no-op.
 
-use routectl_core::{Message, Result};
+use routectl_core::{Message, RequestProvenance, Result};
 
 use super::super::dialect::ReasoningDialect;
 use super::Dialect;
@@ -23,7 +23,12 @@ impl Dialect for RawThinkTagDialect {
         ReasoningDialect::RawThinkTag.format_tag()
     }
 
-    fn apply_response(&self, id: &str, msg: &mut Message) -> Result<()> {
+    fn apply_response(
+        &self,
+        id: &str,
+        msg: &mut Message,
+        _client: RequestProvenance,
+    ) -> Result<()> {
         lift_think_tags(id, msg, self.format_tag())
     }
 }

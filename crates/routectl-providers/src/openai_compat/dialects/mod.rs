@@ -24,9 +24,13 @@ use std::cell::Cell;
 use serde_json::Value;
 
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
-use routectl_core::{ChatReasoningKey, ChatRequest, Message, Result};
+use routectl_core::{ChatReasoningKey, ChatRequest, Message, RequestProvenance, Result};
 
 use super::dialect::ReasoningDialect;
+
+mod streamed_reasoning;
+pub use streamed_reasoning::StreamedReasoning;
+pub(in crate::openai_compat) use streamed_reasoning::unshown_plain;
 
 /// Per-dialect normalization hooks. All methods take `&self` and mutate
 /// their inputs by reference, so impls can be zero-sized statics.
@@ -100,9 +104,10 @@ pub trait Dialect: Send + Sync {
 
     /// Mutate the deserialized response message in place: lift
     /// reasoning fields into `reasoning_details`, strip embedded
-    /// `<think>` tags from content, etc.
-    fn apply_response(&self, id: &str, msg: &mut Message) -> Result<()> {
-        let _ = (id, msg);
+    /// `<think>` tags from content, etc. `client` is the caller the reply
+    /// goes to, for a lift that depends on what it is shown.
+    fn apply_response(&self, id: &str, msg: &mut Message, client: RequestProvenance) -> Result<()> {
+        let _ = (id, msg, client);
         Ok(())
     }
 
@@ -110,13 +115,15 @@ pub trait Dialect: Send + Sync {
     /// chunk after generic shape coalescing but before final
     /// deserialization into `ChatChunk`.
     ///
-    /// `reasoning_index` is a per-stream, monotonically incrementing
-    /// counter owned by the streaming caller. Dialects that lift
-    /// streamed reasoning into `reasoning_details` thread it into the
-    /// detail's `index` so successive deltas stay distinct; dialects
-    /// that emit no reasoning leave it untouched.
-    fn apply_chunk(&self, id: &str, val: &mut Value, reasoning_index: &mut u32) -> Result<()> {
-        let _ = (id, val, reasoning_index);
+    /// `reasoning` is what the stream's lifts share, owned by the streaming
+    /// caller. Dialects that emit no reasoning leave it untouched.
+    fn apply_chunk(
+        &self,
+        id: &str,
+        val: &mut Value,
+        reasoning: &mut StreamedReasoning,
+    ) -> Result<()> {
+        let _ = (id, val, reasoning);
         Ok(())
     }
 }
@@ -271,6 +278,11 @@ mod tests {
             let tag = variant.as_dyn().format_tag();
             assert!(!tag.is_empty(), "{variant:?} has empty format_tag");
             assert_eq!(tag, variant.format_tag(), "trait/enum tags must agree");
+            assert_eq!(
+                variant.as_dyn().lifts_reasoning_content(),
+                variant.lifts_reasoning_content(),
+                "{variant:?}: trait/enum lifts must agree"
+            );
         }
     }
 }

@@ -155,6 +155,8 @@ stream_first_byte_timeout_ms = 180000   # 3 min, all NIM-routed models benefit
 
 Need different timeouts on different routes? Split into separate `[providers.X]` entries.
 
+**Reasoning is shown, and not sent back.** On `reasoning_dialect = "openai"` (the default), the reasoning a NIM model returns is shown to Messages and Responses clients, and the plain, unsigned reasoning such a client sends back stays out of the next request. For a model that wants it back, set `history_reasoning = "preserve"`: it goes out as `reasoning_details`. See [CONFIGURATION.md](CONFIGURATION.md#reasoning-on-the-default-dialect).
+
 **One reasoning key per replayed turn.** NIM reads `reasoning` as an alias of `reasoning_content` and rejects a message carrying both as a duplicate field, so routectl sends each prior assistant turn's reasoning under one key: a turn the Chat client wrote under both keys goes out under `reasoning_content` alone.
 
 ### Anthropic (api.anthropic.com)

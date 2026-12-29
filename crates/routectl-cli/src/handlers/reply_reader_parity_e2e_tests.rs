@@ -355,10 +355,15 @@ impl Held {
     }
 
     fn of_responses((items, finish, usage): (Vec<Value>, Value, Value)) -> Self {
+        let (reasoning, answer): (Vec<Value>, Vec<Value>) = items
+            .iter()
+            .cloned()
+            .partition(|item| item["type"] == "reasoning");
         Self {
-            thinking: joined(&items, "/summary/0/text"),
+            thinking: joined(&reasoning, "/summary/0/text")
+                + &joined(&reasoning, "/content/0/text"),
             signatures: members(&items, "encrypted_content"),
-            text: joined(&items, "/content/0/text"),
+            text: joined(&answer, "/content/0/text"),
             calls: items
                 .iter()
                 .filter(|item| item["type"] == "function_call")

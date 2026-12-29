@@ -16,14 +16,14 @@ use std::borrow::Cow;
 use serde_json::Value;
 
 use routectl_core::wire_check::{EditKind, EditSite};
-use routectl_core::{ChatRequest, Message, Result};
+use routectl_core::{ChatRequest, Message, RequestProvenance, Result};
 
 use super::super::dialect::ReasoningDialect;
 use super::util::{
     derive_reasoning_effort, drop_sampling_params, insert_reasoning_effort,
     lift_delta_reasoning_content, lift_reasoning_content_field, preserve_history_reasoning_content,
 };
-use super::{Dialect, HistoryReplay};
+use super::{Dialect, HistoryReplay, StreamedReasoning};
 use crate::effort::wire_effort;
 use crate::model_profile::uses_modern_chat_shape;
 
@@ -89,13 +89,23 @@ impl Dialect for DeepSeekDialect {
         Ok(())
     }
 
-    fn apply_response(&self, _id: &str, msg: &mut Message) -> Result<()> {
+    fn apply_response(
+        &self,
+        _id: &str,
+        msg: &mut Message,
+        _client: RequestProvenance,
+    ) -> Result<()> {
         lift_reasoning_content_field(msg, self.format_tag());
         Ok(())
     }
 
-    fn apply_chunk(&self, id: &str, val: &mut Value, reasoning_index: &mut u32) -> Result<()> {
-        lift_delta_reasoning_content(id, val, self.format_tag(), reasoning_index)
+    fn apply_chunk(
+        &self,
+        id: &str,
+        val: &mut Value,
+        reasoning: &mut StreamedReasoning,
+    ) -> Result<()> {
+        lift_delta_reasoning_content(id, val, self.format_tag(), reasoning)
     }
 }
 

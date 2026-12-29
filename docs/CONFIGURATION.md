@@ -3735,6 +3735,27 @@ An id outside the rule that refuses a sampling parameter is handled by
 learned field repair instead; see
 [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#openai--o-series--gpt-5).
 
+### Reasoning on the default dialect
+
+A provider left on `openai` that sends reasoning text, under
+`reasoning_content` or `reasoning`, has it shown to Messages clients (as
+thinking) and Responses clients (as a reasoning item), before the answer. A
+Chat client gets it under `reasoning`. When the provider sends the same text
+both plain and in `reasoning_details` of its own, it is shown once; text that
+only one of them holds is shown too. An entry that is signed or holds anything
+but plain text is never cut, so its text can appear beside the plain text. A
+provider that sends no reasoning is not affected.
+
+By default the provider does not get that reasoning back on the next turn, not
+even in the turn of a tool call: a host that takes no reasoning in a message
+would refuse the whole request, and no retry repairs that. The rule covers all
+plain, unsigned reasoning in the history of a Messages or Responses client,
+wherever it came from. A turn that holds signed or encrypted reasoning, or a
+reasoning summary, goes out with it. For a host that
+wants its reasoning back, set `history_reasoning = "preserve"` on the model: it
+goes out as `reasoning_details` (see
+[history_reasoning](#history_reasoning-reasoning-echo-back)).
+
 ## history_reasoning (reasoning echo-back)
 
 `history_reasoning` on `[models.X]` controls whether routectl echoes a
@@ -3782,15 +3803,19 @@ follows the client and the dialect:
   back under `reasoning_content`; a turn sent under both `reasoning` and
   `reasoning_content` goes back under `reasoning_content` alone, since an
   upstream that reads one as an alias of the other rejects a message
-  carrying both. A request with no Chat client key (another ingress, a
-  library caller) keeps `reasoning`.
+  carrying both. A library caller's request keeps `reasoning`. The
+  reasoning of a Messages or Responses client goes out as
+  `reasoning_details`; on `openai` under `auto`, a turn's plain, unsigned
+  reasoning does not go out.
 - `openrouter`: `reasoning_details`, under `auto` too. Plain-text
   reasoning goes out as one `reasoning.text` entry; an array the client
   sent goes out as it came.
 - `deepseek`, `vllm` (under `preserve`): `reasoning_content`.
 
 The `auto` default strips on `deepseek` and `vllm`, and `strip` strips on
-every dialect. A request whose history loses reasoning that way counts
+every dialect. On `openai`, `auto` strips the plain, unsigned reasoning of a
+Messages or Responses client; a turn with any other reasoning in it, and a
+Chat client's history, keep theirs. A request whose history loses reasoning that way counts
 once as the `history_reasoning_stripped` drop class on the
 `openai-compat` lane (see [LOGGING.md](LOGGING.md)). Each rename and strip
 is declared to the wire check, so it is not reported as a change in

@@ -10,11 +10,14 @@ use regex::Regex;
 use serde_json::Value;
 
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
-use routectl_core::{ChatReasoningKey, ChatRequest, Error, Message, MessageContent, Result};
+use routectl_core::{
+    ChatReasoningKey, ChatRequest, Error, Message, MessageContent, ReasoningDetail,
+    RequestProvenance, Result,
+};
 
-use super::HistoryReplay;
+use super::{HistoryReplay, StreamedReasoning, unshown_plain};
 
-use crate::openai_compat::util::build_reasoning_detail;
+use crate::openai_compat::util::{build_reasoning_detail, reasoning_detail_with_id};
 
 /// Whether reasoning is "on for wire purposes" -- the single predicate that
 /// gates BOTH the vLLM `chat_template_kwargs.enable_thinking` flag and the
@@ -122,6 +125,26 @@ pub(super) fn lift_reasoning_content_field(msg: &mut Message, format_tag: &str) 
     msg.reasoning_details.push(detail);
 }
 
+/// [`lift_reasoning_content_field`], without the text the host's own
+/// `reasoning_details` already show `client`.
+pub(super) fn lift_unshown_reasoning(
+    msg: &mut Message,
+    format_tag: &str,
+    client: RequestProvenance,
+) {
+    let Some(plain) = msg.reasoning.take() else {
+        return;
+    };
+    let unshown = unshown_plain(&plain, &msg.reasoning_details, client);
+    if unshown.is_empty() {
+        return;
+    }
+    let last = msg.reasoning_details.iter().filter_map(|d| d.index).max();
+    let after_host = last.map_or(msg.reasoning_details.len() as u32, |i| i.saturating_add(1));
+    let detail = build_reasoning_detail(unshown, format_tag, after_host);
+    msg.reasoning_details.push(detail);
+}
+
 /// Strip `<think>...</think>` blocks from `msg.content`, lifting their
 /// contents into a typed `reasoning_details` entry tagged `format_tag`.
 /// No-op when content has no think tags or is non-text.
@@ -161,56 +184,95 @@ fn think_tag_regex() -> &'static Regex {
     })
 }
 
-/// Wrap `delta.reasoning` (a coalesced string) into a typed
-/// `reasoning_details` array entry on the chunk's first choice's delta.
-/// Leaves `delta.reasoning` intact for legacy-compat clients.
+/// Wrap `delta.reasoning` (a coalesced string) of every choice into a typed
+/// `reasoning_details` entry. Leaves `delta.reasoning` intact for
+/// legacy-compat clients.
 ///
-/// `reasoning_index` is a per-stream, monotonically incrementing counter
-/// owned by the streaming caller. Each emitted detail takes the current
-/// value and then advances it, so successive streamed reasoning deltas
-/// carry distinct `index` values (0, 1, 2, ...) rather than collapsing
-/// onto index 0. Downstream consumers key on this index for ordering and
-/// block identity.
+/// Each delta becomes a block of its own, with an id of its own and the
+/// stream's next index, so successive deltas carry distinct `index` values
+/// (0, 1, 2, ...) rather than collapsing onto index 0. Downstream consumers
+/// key on this index for ordering and block identity.
 pub(super) fn lift_delta_reasoning_content(
     id: &str,
     val: &mut Value,
     format_tag: &str,
-    reasoning_index: &mut u32,
+    reasoning: &mut StreamedReasoning,
 ) -> Result<()> {
-    // A usage-only terminal frame (stream_options.include_usage) carries
-    // no `choices` key. Pass it through untouched rather than aborting the
-    // whole stream with a missing-choices error.
-    let Some(choices) = val.get_mut("choices").and_then(|v| v.as_array_mut()) else {
-        return Ok(());
-    };
-
-    for choice in choices.iter_mut() {
-        let delta = match choice.get_mut("delta").and_then(|v| v.as_object_mut()) {
-            Some(d) => d,
-            None => continue,
-        };
-
-        let rc = match delta.get("reasoning") {
-            Some(Value::String(s)) if !s.is_empty() => s.clone(),
-            _ => continue,
-        };
-
-        let detail = build_reasoning_detail(&rc, format_tag, *reasoning_index);
-        // saturating_add so a multi-day-running stream (4B+ reasoning
-        // chunks) wraps to a no-op rather than panicking on overflow,
-        // mirroring ThinkTagAccumulator's chunk_index contract.
-        *reasoning_index = reasoning_index.saturating_add(1);
-        let detail_val = serde_json::to_value(detail)
-            .map_err(|e| Error::streaming(format!("provider `{id}`: detail serialize: {e}")))?;
-
-        let details = delta.entry("reasoning_details").or_insert(Value::Null);
-        if details.is_null() {
-            *details = Value::Array(Vec::new());
+    for (_, delta) in choice_deltas(val) {
+        if let Some(text) = plain_reasoning(delta) {
+            let detail = build_reasoning_detail(text, format_tag, reasoning.take_index());
+            push_detail(id, delta, detail)?;
         }
-        // Any other type stays as sent, for the typed read to refuse.
-        if let Some(details) = details.as_array_mut() {
-            details.push(detail_val);
+    }
+    Ok(())
+}
+
+/// [`lift_delta_reasoning_content`], with the deltas of one unbroken run of
+/// reasoning under one id and index, and text that the host sends both plain
+/// and in `reasoning_details` of its own shown once.
+pub(super) fn lift_reasoning_runs(
+    id: &str,
+    val: &mut Value,
+    format_tag: &str,
+    reasoning: &mut StreamedReasoning,
+) -> Result<()> {
+    for (choice, delta) in choice_deltas(val) {
+        reasoning.dedupe_details(choice, delta, format_tag);
+        let text = plain_reasoning(delta).unwrap_or("");
+        if let Some((text, run_id, index)) = reasoning.lift(choice, text) {
+            let detail = reasoning_detail_with_id(run_id, &text, format_tag, index);
+            push_detail(id, delta, detail)?;
         }
+        if carries_answer(delta) {
+            reasoning.end_run(choice);
+        }
+    }
+    Ok(())
+}
+
+/// The index and delta of each choice of a chunk. None for a usage-only
+/// frame (`stream_options.include_usage`), which carries no `choices` key and
+/// passes through untouched.
+fn choice_deltas(
+    val: &mut Value,
+) -> impl Iterator<Item = (u32, &mut serde_json::Map<String, Value>)> {
+    let choices = val.get_mut("choices").and_then(Value::as_array_mut);
+    choices.into_iter().flatten().filter_map(|choice| {
+        let index = choice.get("index").and_then(Value::as_u64).unwrap_or(0);
+        let delta = choice.get_mut("delta")?.as_object_mut()?;
+        Some((u32::try_from(index).unwrap_or(u32::MAX), delta))
+    })
+}
+
+/// The non-empty text of `delta.reasoning`.
+fn plain_reasoning(delta: &serde_json::Map<String, Value>) -> Option<&str> {
+    let text = delta.get("reasoning").and_then(Value::as_str)?;
+    (!text.is_empty()).then_some(text)
+}
+
+/// Whether `delta` holds a part of the answer: text, refusal text or a call.
+fn carries_answer(delta: &serde_json::Map<String, Value>) -> bool {
+    ["content", "refusal", "tool_calls"]
+        .iter()
+        .any(|key| delta.get(*key).is_some_and(holds_something))
+}
+
+/// Append `detail` to the delta's `reasoning_details`, where `null` counts as
+/// none. A value of any other type stays as sent, for the typed read to
+/// refuse.
+fn push_detail(
+    id: &str,
+    delta: &mut serde_json::Map<String, Value>,
+    detail: ReasoningDetail,
+) -> Result<()> {
+    let detail = serde_json::to_value(detail)
+        .map_err(|e| Error::streaming(format!("provider `{id}`: detail serialize: {e}")))?;
+    let details = delta.entry("reasoning_details").or_insert(Value::Null);
+    if details.is_null() {
+        *details = Value::Array(Vec::new());
+    }
+    if let Some(details) = details.as_array_mut() {
+        details.push(detail);
     }
     Ok(())
 }
@@ -240,6 +302,45 @@ pub(in crate::openai_compat) fn strip_history_reasoning(
     Ok(())
 }
 
+/// Remove the `reasoning_details` of each assistant turn that holds nothing
+/// there but plain text, declaring and recording each as a strip. A turn with
+/// one entry of any other kind keeps them all: a signature, encrypted data, a
+/// summary or a kind this code does not know may be what its host checks.
+///
+/// SEED-VERDICT: acceptance-seed -- a host accepts the stripped history, so no
+/// rejection could retire the strip, and it rewrites assistant turns:
+/// prefix-changing, retirable only by a canary showing the unstripped history
+/// accepted, and no canary samples this site yet.
+pub(in crate::openai_compat) fn strip_plain_history_reasoning(
+    id: &str,
+    obj: &mut serde_json::Map<String, Value>,
+    replay: &HistoryReplay<'_>,
+) -> Result<()> {
+    for (index, m) in message_objects(id, obj)? {
+        let is_plain = is_assistant(m)
+            && m.get("reasoning_details")
+                .and_then(Value::as_array)
+                .is_some_and(|entries| {
+                    !entries.is_empty() && entries.iter().all(is_unsigned_text_entry)
+                });
+        if is_plain {
+            m.remove("reasoning_details");
+            replay.declare_strip(index, true);
+        }
+    }
+    Ok(())
+}
+
+/// A plain text entry, or one whose only other member is a signature that
+/// holds nothing, as some clients write for a block that came without one.
+pub(super) fn is_unsigned_text_entry(entry: &Value) -> bool {
+    entry.as_object().is_some_and(|obj| {
+        is_text_entry_with(obj, |key, value| {
+            key == "signature" && !holds_something(value)
+        })
+    })
+}
+
 /// The per-message reasoning slots the history strip removes.
 pub(super) const HISTORY_REASONING_KEYS: [&str; 3] =
     ["reasoning_content", "reasoning_details", "reasoning"];
@@ -266,7 +367,7 @@ fn remove_reasoning_keys(m: &mut serde_json::Map<String, Value>) -> Removed {
         .iter()
         .filter_map(|key| m.remove(*key))
     {
-        if is_reasoning_value(&value) {
+        if holds_something(&value) {
             removed = Removed::Reasoning;
         } else if removed == Removed::Nothing {
             removed = Removed::EmptySlot;
@@ -295,9 +396,9 @@ impl Removed {
     }
 }
 
-/// True for a slot value that holds reasoning: not null, not an empty
+/// True for a member value that holds something: not null, not an empty
 /// string, not an empty array.
-const fn is_reasoning_value(value: &Value) -> bool {
+const fn holds_something(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::String(text) => !text.is_empty(),
@@ -580,11 +681,19 @@ const PLAIN_TEXT_ENTRY_KEYS: [&str; 5] = ["type", "id", "format", "index", "text
 /// [`PLAIN_TEXT_ENTRY_KEYS`]: a signature or any other member would be
 /// dropped by lowering.
 fn is_plain_text_entry(obj: &serde_json::Map<String, Value>) -> bool {
+    is_text_entry_with(obj, |_, _| false)
+}
+
+/// [`is_plain_text_entry`], which may also hold the members `allows` takes.
+fn is_text_entry_with(
+    obj: &serde_json::Map<String, Value>,
+    allows: impl Fn(&str, &Value) -> bool,
+) -> bool {
     obj.get("type").and_then(Value::as_str) == Some("reasoning.text")
         && obj.get("text").is_some_and(Value::is_string)
         && obj
-            .keys()
-            .all(|key| PLAIN_TEXT_ENTRY_KEYS.contains(&key.as_str()))
+            .iter()
+            .all(|(key, value)| PLAIN_TEXT_ENTRY_KEYS.contains(&key.as_str()) || allows(key, value))
 }
 
 /// Lower a `reasoning_details` array (Anthropic-aligned typed shape)
@@ -1015,13 +1124,17 @@ mod tests {
             "model": "test",
             "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}
         });
-        let mut idx: u32 = 0;
-        let result = lift_delta_reasoning_content("test", &mut val, "deepseek-v1", &mut idx);
+        let mut reasoning = StreamedReasoning::default();
+        let result = lift_delta_reasoning_content("test", &mut val, "deepseek-v1", &mut reasoning);
         assert!(result.is_ok(), "usage-only frame must not error");
         // Usage object preserved verbatim; no choices were synthesized.
         assert_eq!(val["usage"]["total_tokens"], 30);
         assert!(val.get("choices").is_none());
-        assert_eq!(idx, 0, "no reasoning detail -> index unchanged");
+        assert_eq!(
+            reasoning.next_index(),
+            0,
+            "no reasoning detail -> index unchanged"
+        );
     }
 
     /// A list keeps its entries, `null` counts as none, and a value of any
@@ -1043,7 +1156,12 @@ mod tests {
                 val["choices"][0]["delta"]["reasoning_details"] = details.clone();
             }
 
-            let lifted = lift_delta_reasoning_content("test", &mut val, "deepseek-v1", &mut 0);
+            let lifted = lift_delta_reasoning_content(
+                "test",
+                &mut val,
+                "deepseek-v1",
+                &mut StreamedReasoning::default(),
+            );
 
             assert!(lifted.is_ok(), "{details:?}");
             let left = &val["choices"][0]["delta"]["reasoning_details"];

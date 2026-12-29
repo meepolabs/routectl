@@ -52,7 +52,7 @@ use routectl_core::{
     ChatChunk, ChatResponse, ChunkDelta, ContentPart, KnownContentPart, Message, MessageContent,
     MessageItemKey, OpaqueSseEvent, ReasoningDetail, ReasoningDetailKind, ResponsesEnvelope,
     ResponsesItemMembers, Result, Role, UpstreamMeta, Usage, UsageDelta, is_responses_family,
-    renders_unknowns, schema::Choice,
+    renders_reasoning_format, renders_unknowns, schema::Choice,
 };
 
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
@@ -63,7 +63,7 @@ use super::render::{
     ANNOTATIONS, PAUSED, ReasoningItemBuilder, ReasoningPartKey, accumulate_reasoning_detail,
     citation_at, declare_error_omission, declare_message_item_status, declare_status_rebuild,
     function_call_item, message_item, output_text_block, reasoning_item,
-    render_responses_response_declared, stamp_namespace, status_from_finish_reason,
+    render_responses_response_declared, shown_text, stamp_namespace, status_from_finish_reason,
     with_function_call_members, with_message_members, with_part_members, with_reasoning_members,
     with_response_members,
 };
@@ -701,7 +701,7 @@ fn emit_reasoning_detail(
     // non-Responses upstream) must NOT open an item or emit a delta:
     // gating only the delta would still leak an `output_index` gap via
     // `ensure_reasoning_item` and absent it from the completed body.
-    if !is_responses_family(d.format.as_deref()) {
+    if !renders_reasoning_format(IngressDialect::Responses, d.format.as_deref()) {
         return;
     }
 
@@ -718,7 +718,7 @@ fn emit_reasoning_detail(
         // either, same reasoning as Encrypted.
         ReasoningDetailKind::Other(_) => return,
     };
-    let Some(text) = d.payload.get("text").and_then(Value::as_str) else {
+    let Some(text) = shown_text(d) else {
         return;
     };
     // Advance the per-item part counter only for a detail that actually

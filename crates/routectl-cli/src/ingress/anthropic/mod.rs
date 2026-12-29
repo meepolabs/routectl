@@ -298,6 +298,12 @@ pub(super) fn cache_fields_into(
     }
 }
 
+/// The text of `d` a Messages client is shown in a thinking block.
+fn shown_text(d: &routectl_core::ReasoningDetail) -> Option<&str> {
+    let client = routectl_core::wire_check::IngressDialect::Anthropic;
+    routectl_core::shown_reasoning_text(client, &d.kind, d.format.as_deref(), &d.payload, false)
+}
+
 /// The `redacted_thinking.data` bytes to emit for an `Encrypted`
 /// reasoning detail, self-describing when the artifact's scheme would
 /// otherwise be lost.

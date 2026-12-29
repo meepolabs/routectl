@@ -1488,6 +1488,10 @@ license.
   of `<think>...</think>` blocks
 - `src/openai_compat/dialects/passthrough.rs` -- no-op dialect for unknown
   OpenAI-compat hosts
+- `src/openai_compat/dialects/streamed_reasoning.rs` -- `StreamedReasoning`:
+  what the reasoning lifts of one stream share (next block index, the open
+  run per choice, text shown from one form that the host has not repeated in
+  the other), and the rule that shows a client such text once
 - `src/openai_compat/dialects/util.rs` -- helpers shared between dialect impls
   (lift, strip, preserve, `replay_under_client_keys` (each turn's prior-turn
   reasoning under the key the Chat client wrote on it; a turn that carried
