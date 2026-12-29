@@ -3275,6 +3275,10 @@ mod scripted_provider_test_support;
 #[path = "stream_commit_tests.rs"]
 mod stream_commit_tests;
 
+#[cfg(all(test, feature = "openai-responses"))]
+#[path = "event_stream_failure_tests.rs"]
+mod event_stream_failure_tests;
+
 #[cfg(all(
     test,
     feature = "bedrock",

@@ -22,7 +22,7 @@
 //! Openai-responses ingress replay is deferred from the current scope:
 //! `OpenAiResponsesProvider::complete()` always sets `stream:true`
 //! and consumes SSE, so a wiremock returning a captured
-//! post-extraction JSON body breaks the eventsource parser. Replay
+//! post-extraction JSON body breaks the event stream reader. Replay
 //! of that egress arrives once the capture rig writes a raw-SSE
 //! variant (or the test driver wraps the JSON in a synthetic event
 //! stream).

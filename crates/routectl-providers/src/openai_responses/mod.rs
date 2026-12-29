@@ -36,7 +36,6 @@
 //! `response` field from `response.completed` or `response.incomplete`.
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
 use futures::stream::{BoxStream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -326,7 +325,7 @@ impl Provider for OpenAiResponsesProvider {
         // and mantle lanes (family absent), so no auth-kind gate.
         let upstream_meta = quota_headers::parse_codex_quota(resp.headers()).map(codex_meta);
         let byte_stream = resp.bytes_stream();
-        let event_stream = byte_stream.eventsource();
+        let event_stream = crate::event_stream::events(byte_stream);
         futures::pin_mut!(event_stream);
         let response_tap = crate::wire_declare::response_tap(&req);
         let observation = req.routectl_internal.observation.as_ref();
@@ -582,7 +581,7 @@ impl Provider for OpenAiResponsesProvider {
         let provider_id = self.cfg.id.clone();
         let auth_kind = self.cfg.auth_kind;
         let byte_stream = resp.bytes_stream();
-        let event_stream = byte_stream.eventsource();
+        let event_stream = crate::event_stream::events(byte_stream);
         let response_tap = crate::wire_declare::response_tap(&req);
         let observation = req.routectl_internal.observation.clone();
         let mut state = sse::ResponsesStreamState::new(

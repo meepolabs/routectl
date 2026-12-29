@@ -929,6 +929,11 @@ license.
   lane injects its own predicate, and a stream that ends before it yields a
   status-0 `Upstream` error instead of a clean close; `missing_terminal`
   builds that error, also used directly by the openai-compat stream
+- `src/event_stream.rs` -- `events`: the one reader of text event streams, for
+  the anthropic-api, openai-compat, openai-responses and gemini lanes; the only
+  file that names the `sse-stream` library. Gives each event that carried data,
+  and a `ReadError` when the bytes stopped (an end inside a character
+  included) or are not UTF-8. Tests: `event_stream_tests.rs`
 - `src/reply_read.rs` -- notes on the request's observation slot why a reply
   could not be read to its end (`ReplyReadFailure`: an event that does not
   parse, or bytes that stopped arriving); called where each lane reads, by the

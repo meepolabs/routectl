@@ -13,7 +13,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
 use futures::stream::{BoxStream, StreamExt};
 use serde_json::Value;
 
@@ -712,7 +711,7 @@ impl Provider for AnthropicApiProvider {
 
         let provider_id = self.cfg.id.clone();
         let byte_stream = resp.bytes_stream();
-        let event_stream = byte_stream.eventsource();
+        let event_stream = crate::event_stream::events(byte_stream);
         // Capture the context_management flag and a shared reference to
         // the thinking cache so the post-stream write tail can drain
         // pending_cache_writes synchronously without holding the lock

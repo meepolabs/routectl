@@ -24,6 +24,7 @@ use crate::ingress::openai::OpenAiIngress;
 use crate::local_time::LocalZone;
 use crate::server::AppState;
 use crate::server::request_id::RequestId;
+use crate::server::test_support::drain_usage_writer_strict;
 
 const PROBE: &str = "probe";
 const LANDING_BUDGET: Duration = Duration::from_secs(10);
@@ -52,7 +53,12 @@ impl Rig {
     }
 
     async fn respond(&self, request_id: &str) -> axum::response::Response {
-        let body = json!({"model": "a", "messages": [{"role": "user", "content": "q"}]});
+        self.respond_as(request_id, false).await
+    }
+
+    async fn respond_as(&self, request_id: &str, stream: bool) -> axum::response::Response {
+        let body = json!({"model": "a", "stream": stream,
+                          "messages": [{"role": "user", "content": "q"}]});
         ingress_handle(
             Arc::clone(&self.state),
             session_headers(None),
@@ -78,6 +84,20 @@ impl Rig {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         open_readonly(self.dir.path().join("usage.db")).expect("open ledger")
+    }
+
+    /// The ledger file once the writer has closed it.
+    async fn closed_ledger(self) -> (tempfile::TempDir, UsageDb) {
+        let Self {
+            state,
+            usage,
+            _writer: writer,
+            dir,
+        } = self;
+        drop((state, usage));
+        drain_usage_writer_strict(writer.into_inner()).await;
+        let db = open_readonly(dir.path().join("usage.db")).expect("open ledger");
+        (dir, db)
     }
 }
 
@@ -539,5 +559,59 @@ async fn a_slot_quota_line_pairs_the_primary_use_with_the_primary_reset() {
             ]],
             "{primary_minutes}"
         );
+    }
+}
+
+/// A Chat stream may stop after its `finish_reason`, in a line it never
+/// finishes. The reply is whole; token counts that did not arrive before that
+/// line are stored as not reported.
+#[tokio::test]
+async fn a_stream_that_stops_before_its_usage_stores_no_token_counts() {
+    let chunk = |delta: serde_json::Value, finish: Option<&str>| {
+        json!({"id": "c1", "model": "upstream", "created": 1,
+               "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+    };
+    let reply = [
+        chunk(json!({"role": "assistant", "content": "ok"}), None),
+        chunk(json!({}), Some("stop")),
+    ];
+    let usage = json!({"id": "c1", "model": "upstream", "created": 1, "choices": [],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}});
+    let rows = [
+        ("no usage", reply.to_vec(), (None, None)),
+        ("usage", [&reply[..], &[usage]].concat(), (Some(3), Some(2))),
+    ];
+    for (name, events, expected) in rows {
+        // Arrange
+        let mut body: Vec<u8> = events
+            .iter()
+            .flat_map(|event| format!("data: {event}\n\n").into_bytes())
+            .collect();
+        body.extend(b"data: {");
+        let upstream = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&upstream)
+            .await;
+        let rig = Rig::new(chain_config(&upstream.uri(), &[Target::Serves])).await;
+
+        // Act
+        let resp = rig.respond_as(PROBE, true).await;
+        to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("body drains");
+
+        // Assert
+        let (_dir, db) = rig.closed_ledger().await;
+        let stored: (String, Option<i64>, Option<i64>) = db
+            .conn()
+            .query_row(
+                "SELECT outcome, input_tokens, output_tokens FROM requests",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("one row");
+        let (input, output) = expected;
+        assert_eq!(stored, ("ok".to_owned(), input, output), "{name}");
     }
 }

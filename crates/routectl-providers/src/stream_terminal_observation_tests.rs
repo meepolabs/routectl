@@ -191,11 +191,16 @@ pub fn responses_events(terminated: bool) -> Vec<Value> {
 
 pub async fn responses_provider(body: Vec<u8>) -> (MockServer, OpenAiResponsesProvider) {
     let server = serve("/responses", body, "text/event-stream").await;
-    let provider = provider_with_scratch_jar(OpenAiResponsesConfig {
+    let provider = responses_provider_at(&server.uri());
+    (server, provider)
+}
+
+pub fn responses_provider_at(base: &str) -> OpenAiResponsesProvider {
+    provider_with_scratch_jar(OpenAiResponsesConfig {
         id: PROVIDER_ID.into(),
         auth: Arc::new(StaticToken::new("test-jwt")) as Arc<dyn TokenSource>,
         account_id: Some("acct-uuid".into()),
-        base_url: server.uri(),
+        base_url: base.into(),
         auth_kind: crate::openai_responses::AuthKind::ChatgptOauth,
         header_extras: Vec::new(),
         user_agent: None,
@@ -204,8 +209,7 @@ pub async fn responses_provider(body: Vec<u8>) -> (MockServer, OpenAiResponsesPr
         client_identity: false,
         persist_cookie_jar: true,
         mantle: None,
-    });
-    (server, provider)
+    })
 }
 
 async fn open_responses(

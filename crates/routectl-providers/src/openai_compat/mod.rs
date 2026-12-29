@@ -41,7 +41,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
@@ -719,7 +718,7 @@ impl Provider for OpenAiCompatProvider {
         // stream task closure for RawThinkTag dialect.
         // async_stream::stream! lets us hold mutable local state (think_acc)
         // across yield points, which filter_map/FnMut cannot do.
-        let mut event_stream = resp.bytes_stream().eventsource();
+        let event_stream = crate::event_stream::events(resp.bytes_stream());
         let response_tap = crate::wire_declare::response_tap(&req);
         let observation = req.routectl_internal.observation.clone();
         let captures =
@@ -757,6 +756,7 @@ impl Provider for OpenAiCompatProvider {
             // state flags that truncation instead.
             let mut choice_tails: Vec<ChoiceTail> = Vec::new();
             let mut had_output = false;
+            futures::pin_mut!(event_stream);
             while let Some(event_result) = event_stream.next().await {
                 let event = match event_result {
                     Ok(e) => e,

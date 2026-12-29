@@ -636,7 +636,7 @@ async fn stream_yields_error_on_truncated_sse() {
     // forever or unwrap a partial event.
     let server = MockServer::start().await;
     // Open `data: ` but no terminating blank line + no JSON body.
-    // The eventsource decoder will treat this as a parse error or
+    // The event stream reader will treat this as a parse error or
     // as no event emitted; in both cases the stream must terminate
     // cleanly without panicking.
     let truncated = "data: {\"type\":\"response.created\",\"resp";

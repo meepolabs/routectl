@@ -73,7 +73,7 @@ bytes = "1"
 url = "2"
 
 # Streaming
-eventsource-stream = "0.2"
+sse-stream = { version = "0.3", default-features = false }
 tokio-stream = "0.1"
 
 # ChatGPT-oauth Cloudflare cookie jar (openai-responses provider).

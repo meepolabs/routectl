@@ -235,6 +235,15 @@ pub(crate) mod upstream_log;
 ))]
 pub(crate) mod stream_completion;
 
+// The one reader of event streams, for every lane whose wire is one.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+pub(crate) mod event_stream;
+
 // Why a reply could not be read to its end, on the request's slot.
 #[cfg(any(
     feature = "openai-compat",

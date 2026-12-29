@@ -18,7 +18,7 @@
 //!
 //! Fidelity note: `record_start` and `record_delta` re-serialize the
 //! held `serde_json::Value` to bytes rather than preserving the exact
-//! upstream byte slice. The eventsource decoder hands us the parsed
+//! upstream byte slice. The event stream reader hands us the parsed
 //! Value, not the original byte range, so a perfect byte-for-byte
 //! capture is not achievable here. serde_json round-trips valid JSON
 //! cleanly, so this is a small, lossless-for-valid-input fidelity

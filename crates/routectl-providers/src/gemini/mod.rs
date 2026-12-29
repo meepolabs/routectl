@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
 use futures::stream::{BoxStream, StreamExt};
 use reqwest::Client;
 use serde_json::Value;
@@ -642,7 +641,7 @@ impl GeminiProvider {
         let provider_id = self.cfg.id.clone();
         let observation = req.routectl_internal.observation.clone();
         let byte_stream = resp.bytes_stream();
-        let event_stream = byte_stream.eventsource();
+        let event_stream = crate::event_stream::events(byte_stream);
 
         let stream = async_stream::stream! {
             let mut state = sse::GeminiStreamState::default();

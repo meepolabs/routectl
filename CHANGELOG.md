@@ -111,6 +111,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
   the client gets the error that says the most about the request, as for any other failure. See "A reply routectl
   refuses" in `docs/CONFIGURATION.md`. For Rust users, `FailureClass` gains `RefusedReply` and `Error` gains
   `is_refused_reply` and `upstream_cut_after_refusal`.
+- **Streamed replies are read by another library, and two cases end differently.** This applies to every provider format
+  that streams text events; Bedrock's own formats are unchanged. A byte order mark at the start of a stream is skipped.
+  - Bytes that are not UTF-8 end a streamed reply with an error at once, where routectl used to wait for the provider to
+    close the stream. If the connection then also breaks, the reply counts as unreadable and not as cut, so it does not
+    count against the provider's circuit breaker.
+  - A stream from an Anthropic, Responses or Gemini provider whose lines end in bare carriage returns only is now read
+    in full. It used to end in an error, because its closing event was never read.
 - **The log says why a reply was refused, and no longer quotes it.** The warning for a stream that failed after it
   started now has a `kind` (a refused chunk, a cut connection, an error the provider reported, or another cause) and,
   for a refused chunk, a `reason`: the member and what was wrong with it, such as
