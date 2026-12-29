@@ -36,9 +36,9 @@ license.
 - `src/schema.rs` -- canonical wire types: `ChatRequest`, `ChatResponse`,
   `ChatChunk`, `Message`, `leading_system_turn_count` (length of the leading
   `Role::System` run), `MessageContent` (`has_non_text_part`),
-  `ReasoningDetail`, `ReasoningConfig` (`is_off`, `is_off_effort`,
-  `requests_reasoning`: the one "asks for reasoning" predicate the detectors
-  and the egress withheld-control report share), `Usage`,
+  `ReasoningDetail`, `ReasoningConfig` (`OFF_EFFORT`, `is_off`,
+  `is_off_effort`, `requests_reasoning`: the one "asks for reasoning" predicate
+  the detectors and the egress withheld-control report share), `Usage`,
   `CacheCreation` (per-lifetime cache-write map: lifetime seconds -> tokens,
   capped at `MAX_CACHE_LIFETIME_ENTRIES`; wire serde in `cache_lifetime.rs`),
   `RequestProvenance`, the Anthropic-ingress native `thinking` carrier
@@ -121,7 +121,8 @@ license.
   (non-token segment -> `*`, depth 8, 256 bytes, coarsened on overflow;
   remembers index / masked-key segments for wildcard matching; `pattern`
   renders them as `*`; `KeyScope` holds the rule which keys a client, its
-  user or a tool chose, also for `outline`)
+  user or a tool chose, also for `outline`; `keyword_scope`, the scope of a
+  schema keyword's value, also for `log_safe`)
 - `src/wire_check/edits.rs` -- `DeclaredEdit` (site, pointer pattern,
   `EditKind`) with the blanket-container refusal, RFC 6901 segment
   validation and one-segment `*` matching (index or masked key only, never
@@ -376,7 +377,11 @@ license.
   `CODEX_OAUTH`/`OPENAI_APIKEY`/`BEDROCK_MANTLE`) + the pure predicates every
   consumer shares: `is_responses_family` (family test, never `==`),
   `scheme_of` -> `ReplayScheme` (Codex/Mantle/Gray validator family), and
-  `is_replayable(detail, lane)` -> `Replayability` (Carry/Strip/Gray)
+  `is_replayable(detail, lane)` -> `Replayability` (Carry/Strip/Gray). Also
+  `ANTHROPIC_CLAUDE_V1` and which text of a detail a client is shown, one
+  answer for the renders and the Chat lifts: `shown_reasoning_text`, over
+  `renders_reasoning_format`, `signed_claude_thinking` and
+  `is_redacted_claude_thinking`
 - `src/reasoning_ingest.rs` -- `normalize_reasoning_detail_payloads`, the
   inbound reasoning-vocabulary normalization BOTH ingresses run after
   deserialization. `ReasoningDetailKind` serde-aliases the Anthropic block
@@ -480,7 +485,8 @@ license.
 - `src/safe_token.rs` -- `is_safe_token`: shape gate for one token lifted
   from an upstream error message
 - `src/log_safe.rs` -- `sanitize_for_log`, the `trace_*` body helpers,
-  `redact_error_body_text`, `sanitize_upstream_body*`, `upstream_excerpt_for_log`
+  `redact_error_body_text`, `redact_parsed_error_body` (the same for a body
+  already parsed), `sanitize_upstream_body*`, `upstream_excerpt_for_log`
   and the env-only log knob resolvers and boot status lines: log-safe
   rendering of untrusted text; also `render_operator_name` /
   `render_operator_text` (terminal-safe operator-written names, every
@@ -491,7 +497,11 @@ license.
   `MAX_PROVIDER_NAME_BYTES`; `redact_prompts_in` is the prompt-redaction
   walker, which also redacts tool-call payloads and text on typed items
   (Responses, Chat, Anthropic and Gemini item kinds), the pages a web search
-  found or a fetch opened, and a bare-string top-level Responses `input`
+  found or a fetch opened, the place and options a client gives a search, cited
+  text and its index, and a bare-string top-level Responses `input`; `Place`
+  tells where a body holds a JSON schema, whose property names stay readable.
+  The encoded request of a Bedrock token count shows its length alone,
+  whatever the setting
 - `src/parsed_error_body.rs` -- `ParsedErrorBody`: the single capped parse
   of an upstream error body carried on `Error::Upstream` (read via
   `Error::parsed_body`), plus its envelope / `error.*` accessors and
@@ -789,8 +799,10 @@ license.
   path, entry, fixed reason; the configured base path masked; no user info or
   query), used by every egress and by `routectl-cli`'s proxy
 - `src/effort.rs` -- shared effort helpers: `VALID_EFFORT_TOKENS`,
-  `wire_effort` (the one `none` = omit decision for the translating
-  egresses), the one effort/budget table (`budget_from_level`,
+  `openai_effort` (the effort a Responses body, or a Chat body on the default
+  dialect, states: `none` for a client that turned reasoning off),
+  `wire_effort` (`none` = omit, for the other bodies that translate the
+  effort), the one effort/budget table (`budget_from_level`,
   `level_from_budget`), (cfg `anthropic-api`) public
   `anthropic_effort_level`, a canonical level in Anthropic's effort range, and
   public `egress_effort`: the effort an egress's body carries, answered before
@@ -940,8 +952,11 @@ license.
 - `src/reply_read.rs` -- notes on the request's observation slot why a reply
   could not be read to its end (`ReplyReadFailure`: an event that does not
   parse, or bytes that stopped arriving); called where each lane reads, by the
-  Bedrock lanes through `StreamCompletion::note_read_failure`. Tests:
-  `reply_read_failure_tests.rs`
+  Bedrock lanes through `StreamCompletion::note_read_failure`. Also
+  `ToleratedDefects`: the WARN for a wrong member the reply goes on without,
+  once per event type and defect of a reply, at most 16; held by the
+  anthropic-api (Bedrock Invoke too) and openai-responses stream states. Tests:
+  `reply_read_failure_tests.rs`, `reply_read_tests.rs`
 - `src/stream_terminal_metrics.rs` -- process-wide missing-stream-terminal
   total (`missing_terminal_total`, read by the router metrics snapshot as
   `rc_missing_terminal_total`) and the crate-internal
@@ -1090,7 +1105,8 @@ license.
   `egress_carries_tool` agrees with the tools in the real body of every egress
   kind, and which tool types count as hosted web search
 - `src/effort_egress_tests.rs` -- cross-lane guard: `egress_effort` equals the
-  effort in the real body of every egress
+  effort in the real body of every egress but gemini, and thinking turned off
+  is `none` in a Responses body and in a Chat body on the default dialect
 - `src/chat_function_tool_egress_tests.rs` -- cross-lane guard: a Chat
   client's function tool reaches every egress in that egress's own function
   shape, its unmodeled members reach only the openai-compat wire (declared
@@ -1245,11 +1261,12 @@ license.
   `translate_messages`, `build_assistant_content`, `emit_reasoning_blocks`,
   `build_tool_message`, `normalize_replay_invariants` (strips unsigned
   thinking and omits foreign reasoning envelopes, dropping a turn left
-  empty); owns `SystemTurnPolicy` / `LaterSystemTurns` (which `Role::System`
-  turns the lift consumed and where each later turn, and a leading turn kept
-  beside a canonical system, goes: in place as sent, or position-checked and
-  carried into the adjacent user turn, or left in place for the
-  non-Claude-Code cloak; resolved by `request.rs`), the
+  empty, and an assistant turn that held only reasoning this wire does not
+  send; exceptions in its doc); owns `SystemTurnPolicy` / `LaterSystemTurns`
+  (which `Role::System` turns the lift consumed and where each later turn, and a
+  leading turn kept beside a canonical system, goes: in place as sent, or
+  position-checked and carried into the adjacent user turn, or left in place for
+  the non-Claude-Code cloak; resolved by `request.rs`), the
   billing/attribution and empty-turn screen on the forwarded path (also
   applied to a `developer` turn via `emit_other_role_turn`), and the
   accounted-identity ledger that turns an unaccounted message drop into a
@@ -1327,16 +1344,18 @@ license.
   unknown content block (per-block caps: 256 KB / 10000 deltas; per-stream
   ceiling: 4 MB / 40000 events), each degrading to sink-drain on overflow with
   one WARN; records bytes for the matching ingress to re-emit verbatim
-- `src/anthropic_api/sse_unknown.rs` -- forward-compat handling for unknown
-  SSE content blocks plus the per-block-index invariant; opens
-  `OpenBlockKind::Unknown`, drops misattributed deltas; once the per-stream
-  opaque cap trips, open/delta capture short-circuits to sink-drain (post-trip
-  blocks emit neither start nor stop; pre-trip starts still get their paired
-  stop)
+- `src/anthropic_api/sse_unknown.rs` -- forward-compat handling for SSE
+  content blocks that are unknown, or known and do not read, plus the
+  per-block-index invariant; opens `OpenBlockKind::Unknown`, drops misattributed
+  deltas; once the per-stream opaque cap trips, open/delta capture
+  short-circuits to sink-drain (post-trip blocks emit neither start nor stop;
+  pre-trip starts still get their paired stop)
 - `src/anthropic_api/types_sse.rs` -- forward-compat catchalls (`Other(Value)`
-  arms) on the three strict-tagged Anthropic SSE enums (`SseEvent`,
+  arms) on the three type-tagged Anthropic SSE enums (`SseEvent`,
   `SseContentBlockStart`, `SseDelta`, whose `ThinkingDelta` keeps its other
-  members); extracted from `types.rs` for the 800-LOC ceiling
+  members), and their `Malformed` arms for a known type that does not read,
+  whose `ReplyDefect` `SseEvent::defect` hands to the stream state; extracted
+  from `types.rs` for the 800-LOC ceiling
 - `src/anthropic_api/parts.rs` -- image-source translation (data-URI ->
   base64) and trailing-Text-after-tool_use stripping; also OpenAI file-part ->
   Anthropic document-source translation (`parse_file_document_source`; PDF
@@ -1394,39 +1413,44 @@ license.
   key in a `StaticToken`, `new_with_auth` takes any source); owns
   `ThinkTagAccumulator` for cross-chunk `<think>` state (`take_think_flush`
   emits held bytes before `[DONE]`, EOF, a transport error or an unusable
-  event); stream tail via `classify_stream_tail` and `missing_terminal`, and
-  `ChoiceTail::has_cut_call`, which ends `[DONE]` in an error while an
-  unfinished choice holds call arguments that are not whole JSON;
-  the 2xx inline-error check (`detect_inline_error_2xx`) reuses the
-  success body's parse through `UpstreamBody::from_parse` instead of
-  parsing again; `map_openai_compat_upstream_error` builds the client
-  error from an `upstream_error::UpstreamErrorRead` (tokens, gated
-  `Retry-After`, request id) and routes a non-envelope (flat AWS mantle) 403 through the
-  `aws_error` scrub; the optional `OpenAiCompatConfig::mantle` selects the
-  Bedrock mantle lane (SigV4/bearer-signed body bytes via `mantle::sign`, no
-  first-party Bearer, no-redirect client, `mantle::probe` credential check;
-  cfg `bedrock` `refuse_unforwardable_mantle_media` walks the finished
-  `messages`); resolves its `conversation_identity` row once in `new` and
-  places the id as a header (`insert_conversation_header`, before
-  `header_extras`) or a body field (`add_conversation_body_field`);
-  `with_host_resolved_to_and_root_ca_for_tests` (behind `test-utils`) pins the
-  host to a stub trusting an extra PEM root; `stream` captures unmodeled
-  chunk, choice and usage members by `captures_stream_unknowns`; re-exports
-  the Chat owned-key lists (`CHAT_CHUNK_KEYS`, `CHAT_CHUNK_MANAGED_KEYS`,
-  `CHUNK_CHOICE_KEYS`, `COMPLETE_CHOICE_KEYS`) the Chat render reserves
+  event) and each stream's `StreamedReasoning` for the other dialects' lifts;
+  `reply_dialect_for` picks the dialect a reply is read with; stream tail via
+  `classify_stream_tail` and `missing_terminal`, and `ChoiceTail::has_cut_call`,
+  which ends `[DONE]` in an error while an unfinished choice holds call
+  arguments that are not whole JSON; the 2xx inline-error check
+  (`detect_inline_error_2xx`) reuses the success body's parse through
+  `UpstreamBody::from_parse` instead of parsing again;
+  `map_openai_compat_upstream_error` builds the client error from an
+  `upstream_error::UpstreamErrorRead` (tokens, gated `Retry-After`, request id)
+  and routes a non-envelope (flat AWS mantle) 403 through the `aws_error` scrub;
+  the optional `OpenAiCompatConfig::mantle` selects the Bedrock mantle lane
+  (SigV4/bearer-signed body bytes via `mantle::sign`, no first-party Bearer,
+  no-redirect client, `mantle::probe` credential check; cfg `bedrock`
+  `refuse_unforwardable_mantle_media` walks the finished `messages`); resolves
+  its `conversation_identity` row once in `new` and places the id as a header
+  (`insert_conversation_header`, before `header_extras`) or a body field
+  (`add_conversation_body_field`); `with_host_resolved_to_and_root_ca_for_tests`
+  (behind `test-utils`) pins the host to a stub trusting an extra PEM root;
+  `stream` captures unmodeled chunk, choice and usage members by
+  `captures_stream_unknowns`; re-exports the Chat owned-key lists
+  (`CHAT_CHUNK_KEYS`, `CHAT_CHUNK_MANAGED_KEYS`, `CHUNK_CHOICE_KEYS`,
+  `COMPLETE_CHOICE_KEYS`) the Chat render reserves
 - `src/openai_compat/carriers.rs` -- merges message and content-part
   carriers back onto the serialized `messages` when the request speaks the
   Chat dialect (`forwards_unknowns`); typed, managed and dialect-written
   names reserved; `withhold_unsent_tool_members` counts and declares the tool
   members the Chat function shape has no slot for
 - `src/openai_compat/dialect.rs` -- public `ReasoningDialect` enum +
-  format-tag accessors
+  format-tag accessors; `for_reply` (the default dialect lifts reasoning for a
+  Messages or Responses client alone) and `keeps_back_plain_reasoning` (whether
+  such a client's plain reasoning stays out of the next request)
 - `src/openai_compat/request.rs` -- `normalize`, `select_client_extras`,
   `force_stream_include_usage`: `ChatRequest` -> OpenAI-compat wire body;
   `normalize_for_upstream` takes an `Upstream` (`Aws` on the mantle lane,
   else `OutsideAws`), and `withholds_client_user` drops an Anthropic-ingress
   client's `user` for an AWS upstream (declared and counted as a fingerprint
-  withhold)
+  withhold); `emitted_effort`, the Chat arm of `effort::egress_effort`; runs
+  the history-reasoning step after the wire lifts
 - `src/openai_compat/mantle_identity_tests.rs` -- (cfg `bedrock`) pins that
   the mantle lane withholds an Anthropic-ingress `user` (declared at `/user`,
   counted once) while a first-party upstream or a Chat client's own `user`
@@ -1442,21 +1466,24 @@ license.
 - `src/openai_compat/flat_rejection_tests.rs` -- `#[path]` sidecar of `mod.rs`:
   which flat rejection bodies yield a client detail, and that a credential in
   it reaches no log event or error rendering
-- `src/openai_compat/response.rs` -- response normalization; lifts
-  `reasoning_content` into `reasoning_details`, lifts usage detail counts
+- `src/openai_compat/response.rs` -- response normalization
+  (`normalize_for_client`); lifts plain reasoning into `reasoning_details` as
+  the dialect does for that client, lifts usage detail counts
   (`lift_usage_extras`, the detail objects stay on `Usage.extras`), strips
   OpenAI envelope keys after moving a non-empty upstream `system_fingerprint`
   onto `upstream_meta` (`carry_system_fingerprint`) for an OpenAI-shape
   ingress to echo, and carries unmodeled choice members on the Chat envelope
   (`COMPLETE_CHOICE_KEYS` reserved)
-- `src/openai_compat/sse.rs` -- stateless per-chunk parsing
+- `src/openai_compat/sse.rs` -- per-chunk parsing
   (`parse_event_capturing` keeps unmodeled chunk / choice / usage members on
   the Chat envelope; `CHAT_CHUNK_KEYS`, `CHAT_CHUNK_MANAGED_KEYS`,
   `CHUNK_CHOICE_KEYS` name what is never carried) +
   `ThinkTagAccumulator` for the `<think>` cross-chunk path +
   `StreamedToolCallIds` (per-stream synthesis of missing tool-call ids) +
   `StreamedFingerprint` (per-stream dedup of the upstream
-  `system_fingerprint` carried on chunk `upstream_meta`);
+  `system_fingerprint` carried on chunk `upstream_meta`) +
+  `take_leading_reasoning` (default dialect: reasoning that shares a chunk with
+  a part of the answer goes out in a chunk before it);
   `mark_reported_usage` stamps `usage_input_source = ExplicitFinal` on any
   chunk whose usage carries a prompt count, and lifts
   `prompt_tokens_details.cache_write_tokens` into `cache_creation_input_tokens`
@@ -1464,19 +1491,21 @@ license.
   path); `detect_error_envelope` maps an
   in-band `error` object to `Error::Upstream` with its status clamped via
   `http_client::in_band_error_status`
-- `src/openai_compat/util.rs` -- shared `build_reasoning_detail` helper for
-  request/response/SSE normalizers
+- `src/openai_compat/util.rs` -- shared `build_reasoning_detail` /
+  `reasoning_detail_with_id` helpers for request/response/SSE normalizers
 
 ### openai_compat/dialects
 
-- `src/openai_compat/dialects/mod.rs` -- `Dialect` trait +
-  `ReasoningDialect::as_dyn` dispatch table; `HistoryReplay`, the
+- `src/openai_compat/dialects/mod.rs` -- `Dialect` trait (`emitted_effort`: the
+  `reasoning_effort` a dialect writes) + `ReasoningDialect::as_dyn` dispatch
+  table; `HistoryReplay`, the
   history-reasoning step's context (`client_key`: the Chat client's
   reasoning key per message, edit declarations by client message index,
   whether reasoning was stripped)
-- `src/openai_compat/dialects/openai.rs` -- vanilla OpenAI:
-  `reasoning_effort` param, drops sampling params for ids
-  `uses_modern_chat_shape` matches
+- `src/openai_compat/dialects/openai.rs` -- the default dialect:
+  `reasoning_effort` param (`none` for a client that turned reasoning off),
+  lifts `reasoning_content` / `reasoning` for a Messages or Responses client,
+  drops sampling params for ids `uses_modern_chat_shape` matches
 - `src/openai_compat/dialects/deepseek.rs` -- DeepSeek: lift
   `reasoning_content`, strip echo-back; in preserve mode, empty
   `reasoning_content` on reasoning-less tool-call turns; effort from budget
@@ -1489,17 +1518,21 @@ license.
 - `src/openai_compat/dialects/passthrough.rs` -- no-op dialect for unknown
   OpenAI-compat hosts
 - `src/openai_compat/dialects/streamed_reasoning.rs` -- `StreamedReasoning`:
-  what the reasoning lifts of one stream share (next block index, the open
-  run per choice, text shown from one form that the host has not repeated in
-  the other), and the rule that shows a client such text once
+  what the reasoning lifts of one stream share (next block index and, per
+  choice, the open run, the text shown from one form with how far the host has
+  repeated it in the other, and plain text still owed), and the rule that
+  leaves out a repeat, except in an entry that is not plain text;
+  `unshown_plain` applies it to a whole message
 - `src/openai_compat/dialects/util.rs` -- helpers shared between dialect impls
   (lift, strip, preserve, `replay_under_client_keys` (each turn's prior-turn
   reasoning under the key the Chat client wrote on it; a turn that carried
   both goes out under `reasoning_content` alone), drop_sampling_params,
-  think-tag regex,
+  think-tag regex, `lift_unshown_reasoning` / `lift_reasoning_runs` (the
+  default dialect's whole and streamed lift), `strip_plain_history_reasoning`
+  (assistant turns whose `reasoning_details` are all unsigned text),
   `reasoning_enabled_for_wire` reasoning-signal predicate,
-  `insert_reasoning_effort` `wire_effort`-result emitter shared by the openai,
-  deepseek and vllm dialects)
+  `insert_reasoning_effort`, the `reasoning_effort` emitter shared by the
+  openai, deepseek and vllm dialects)
 
 ### openai_compat/wire_lift
 
@@ -1737,7 +1770,10 @@ license.
   to `"auto"` only when the caller set none, and overlays the Responses-dialect
   remainder (`summary`/`context`/`mode`/future) carried in
   `provider_extras["reasoning"]`; summary/context/mode are independently
-  emission-worthy, an explicit `enabled:false` (no effort) still omits.
+  emission-worthy. A client that turned reasoning off gets an effort of `none`
+  with nothing beside it, or what a repair put in its place
+  (`routectl_internal.reasoning_off_repaired`); `emitted_effort` is the
+  Responses arm of `effort::egress_effort`.
   `apply_installation_id` stamps the resolved installation id into the body's
   `client_metadata` under `x-codex-installation-id` only when the config's
   `client_identity` is set (the resolved id wins over any request-carried `client_metadata` value,
@@ -1792,7 +1828,9 @@ license.
   `report_stream_end`, which every ending of the upstream's stream passes,
   compares the finished items with the opened ones (`ItemTally`); that, an
   unplaced text delta and a done event naming another call each log one WARN
-  per reply (`warn_once`).
+  per reply (`warn_once`). `read_terminal_body` reads a terminal event's
+  `response` and logs a wrong member of it through
+  `reply_read::ToleratedDefects`.
   `is_terminal_event`
   (completed / incomplete / failed / cancelled) is the lane's
   `StreamCompletion` predicate for both `complete()` and `stream()`
@@ -1959,11 +1997,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/bedrock/frame.rs` -- shared AWS-eventstream framing driver for both
   Bedrock egresses; owns the byte loop, the 12-byte prelude/length/CRC
   invariants, the `MAX_FRAME_BYTES` 8 MB DoS cap, fail-closed decode errors,
-  the WARN/TRACE log-hygiene split (prelude-only at WARN, full payload hex at
-  TRACE), the fallible `FrameHandler::on_eof` and `on_read_failure` (the framing
-  could not be read to its end); both the InvokeModel-stream
-  and ConverseStream decoders delegate to `decode_frames`, which drives a
-  `FrameBuffer` (buffered bytes + staged-prelude tracking, one `DecodeStep`
+  the WARN/TRACE log-hygiene split (prelude-only at WARN; at TRACE the hex of at
+  most 256 bytes, or their count alone with prompt redaction on), the fallible
+  `FrameHandler::on_eof` and `on_read_failure` (the framing could not be read to
+  its end); both the InvokeModel-stream and ConverseStream decoders delegate to
+  `decode_frames`, which drives a `FrameBuffer` (buffered bytes + staged-prelude
+  tracking, one `DecodeStep`
   per attempt) and `end_of_input_items` for the close. Also owns `frame_type` (protocol frame classification from
   `:message-type` / `:event-type` / `:exception-type`) and `exception_error`
   (builds the in-stream error, status from
@@ -2400,7 +2439,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   hot-reloading `poll` switch for the background usage poll), `ProviderRuntimePolicy`, `SeatSelection`,
   `ReasoningDialect` / `HistoryReasoning`, and `RetryPolicy` (`classes:
   BTreeMap<ConfigFailureClass, u32>`, the `[retry.classes] <class> = <n>`
-  same-target retry counts; `hard_retry_cap`, `max_honored_retry_after`);
+  same-target retry counts; `hard_retry_cap`, `max_honored_retry_after`;
+  `deny_unknown_fields`);
   `redact_secrets` / `secret_uris` for display (an `env://` ref through
   `routectl_auth::secret_uri_for_display`). The whole `Config` tree
   derives `schemars::JsonSchema` so `schema_gen.rs` can render the committed
@@ -2437,7 +2477,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `RetiredKeysError` whose `Display` is one line per key sorted by path,
   `` `<path>` is retired: <replacement>; delete it ``, never a value.
   `retired_key_message(dotted_path)` gives `config set` the same line for a
-  retired key or any path beneath one (value-only rows never match). The
+  retired key or any path beneath one (value-only rows never match).
+  `shown_key_path` renders a key path for a refusal, a segment that is no bare
+  key as `QUOTED_NAME_PLACEHOLDER`; `config_error.rs` shares it. The
   sidecar builds its per-row and dense fixtures from the docs/CONFIGURATION.md
   "Retired config keys" table and asserts it lists exactly the rows, so a new
   row plus its doc line is covered by the table-driven, dense, prefix,
@@ -2450,9 +2492,13 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   rendered `toml` error `Display`, scores each candidate with
   `strsim::jaro_winkler`, and appends a `did you mean `Y`?` line for the
   closest match at/above `SUGGESTION_THRESHOLD` (0.7); no second field-name
-  registry (the candidate list is serde's own, so it cannot drift), and a
-  non-matching or low-confidence message passes through unchanged -- never a
-  new error class
+  registry (the candidate list is serde's own, so it cannot drift). Before that
+  line, `unknown_key_line` names a refused key and its table, never a value;
+  `is_showable_key` (lower-case letters and `_`, at most 40) decides whether the
+  key's name is shown or `WITHHELD_KEY` stands for it, both re-exported for the
+  CLI's `parse_error_redaction`. A message neither line applies to passes
+  through unchanged -- never a new error class. Tests of the key line:
+  `config_error_unknown_key_tests.rs`
 - `src/config_locate.rs` -- `locate_dotted_path(raw_text, dotted) ->
   Option<usize>`: the 1-based source line of a dotted TOML key path, via
   `toml_edit`'s span-retaining immutable `Document` parse. Lets `config check`
@@ -3274,9 +3320,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `src/router/replay_strip_tests.rs`
 - `src/router/field_repair.rs` -- the reactive L0 envelope-field repair the
   dispatch walk drives on all three surfaces, and the counterpart of `replay_repair` for the
-  field kind. Owns `FIELD_REPAIRS`, the CLOSED path-to-surface table (sixteen
+  field kind. Owns `FIELD_REPAIRS`, the CLOSED path-to-surface table (seventeen
   grounded rows today, all `Envelope`: one `output_config.effort.<level>`
-  `RankedRewrite` over `FieldSurface::Effort` per effort level, its carriers
+  `RankedRewrite` over `FieldSurface::Effort` per effort level and one for
+  `none`, which OpenAI-format lanes alone carry and which is left out of the
+  request's feature keys, their carriers
   and ranked repair in `field_repair_effort.rs`; the `thinking.enabled.display` Drop; the
   `thinking.type.enabled` / `thinking.type.disabled` Rewrites and the
   `thinking.type.adaptive` Rewrite (accepted: `enabled`) over
@@ -3300,9 +3348,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   rejection named, the private `FieldSurface` enum naming the request-side
   carriers that produce that wire field, the `FieldTransform` (`Drop`,
   `Rewrite { accepted }` over a closed accepted set, `RankedRewrite { rank }`
-  over the closed effort rank, `Ceiling`, which lowers a limit to a named
-  maximum or raises it to a named minimum, or `Raise`; the value slot is
-  `ValueSlot::Shape` / `ValueSlot::Ceiling`
+  over the closed effort rank (for `none`, that rank plus `omit`), `Ceiling`,
+  which lowers a limit to a named maximum or raises it to a named minimum, or
+  `Raise`; the value slot is `ValueSlot::Shape` / `ValueSlot::Ceiling`
   via `value_slot_for_capability_key`), the `TransformClass` deciding which
   pre-flight gates an application of that row must clear, and whether a free
   token count can re-check it). `RAISED_FIELDS` is the separate list of rows
@@ -3413,7 +3461,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `field_repair_step_apply.rs`, and the `FieldEdit` plus a step's settlement in
   `field_repair_step_edit.rs`. A `mintable` step's commit teaches only a repair
   that wrote a value its row can store (`can_learn`: rewrite or ceiling,
-  carried as the verdict's value) or dropped an unsupported field; a raise and
+  carried as the verdict's value), left out a refused `none` (carried as the
+  value `omit`) or dropped an unsupported field; a raise and
   a moved temperature teach nothing. The WARN action token is closed:
   `field_drop_repair`, `field_lossy_drop_repair` (a value-refused
   drop, or a drop that loses a client's choice, `drop_loses_choice`),
@@ -3435,8 +3484,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `emit_field_repair` fires one content-free line per repair, a WARN, or a
   DEBUG for a value the config alone set (`is_config_alone`). `rejected_field` reads the class first
   (`class_can_name_a_field`: `BadRequest`, the lifted openai
-  `unsupported_parameter` on `openai-compat`, or the lifted
-  `unsupported_value` on `openai-responses`) and then
+  `unsupported_parameter` on `openai-compat` and `openai-responses`, or the
+  lifted `unsupported_value` on `openai-responses`; `refuses_a_chat_value`: that
+  one on `openai-compat`, for an effort row alone) and then
   `rejection_parser::parse_rejection` over the error's carried parse. Under
   `cfg(test)` the `provisional` module's thread-local injection replaces the
   parser, which is how `field_repair_tests.rs` covers every arm downstream of
@@ -3462,10 +3512,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   moved temperature; a removed one stays removed), `names_a_new_value`,
   `note_undone`, `commit_pending` (the steps on a field commit the value the last of them wrote), `moved_on_by`,
   `moved_temperature_path`, `settle_success`; `repaired_local_target` (a repair
-  was applied on a local target)
+  was applied on a local target); `release_untested_off` (frees the claim on the
+  `none` row once the attempt no longer carries it)
 - `src/router/field_repair_step_edit.rs` -- `FieldEdit` (`for_rejection`
   resolves a row's transform against the rejection that named it, `apply_to`,
-  `declared_kind`; `Raise` and `MoveTemperature` have no `verdict_value`) and
+  `declared_kind`; `Raise` and `MoveTemperature` have no `verdict_value`,
+  `LeaveOut`, a refused `none` taken off, has `omit`) and
   `RepairStep`'s settlement half: `repair_action` (the
   WARN action token), `repair_teaches`, `commit`
 - `src/router/field_repair_step_apply.rs` -- `FieldRepairPlan::claim` (guard
@@ -3484,14 +3536,17 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/field_repair_effort.rs` -- child module of `field_repair`: the
   `FieldSurface::Effort(level)` carrier reads (`emitted_effort`,
   `effort_present`) and the
-  carrier-preserving rewrite (`write_effort`); the reads ask the providers'
+  carrier-preserving rewrite (`write_effort`), the row of `OFF` (`none`), which
+  `leave_out_off` takes off the request and whose verdict then stores
+  `LEFT_OUT` (`omit`); the reads ask the providers'
   `egress_effort` for the attempt's `routectl_internal.egress`, plus `RowScope`, the per-lane
-  view `FieldRepairTable::for_lane` applies (ranked effort rows off
+  view `FieldRepairTable::for_lane` applies (the rows of the effort levels off
   openai-compat, the `parallel_tool_calls` row on its direct egress alone,
   ranked rows and the output limit row on openai-responses, each Bedrock Mantle
-  egress exactly its own allowlist const, each row grounded by a refusal
-  captured on that sub-lane, and no row for an unknown or local egress) to
-  `present_rows`, pre-flight and rejection resolution
+  egress its own allowlist const, each of its rows grounded by a refusal
+  captured on that sub-lane, the `none` row on every OpenAI-format egress,
+  Mantle included, and on no other, and no row for an unknown or local egress)
+  to `present_rows`, pre-flight and rejection resolution
   (tests: `src/router/field_repair_effort_tests.rs`, the rank weld included;
   `src/router/field_lane_scope_tests.rs`, the literal per-egress row sets and
   Mantle parse scoping; `src/router/field_lane_weld_tests.rs`, each Mantle
@@ -3500,7 +3555,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   nearest higher, never a sent one), `ranked_pick` (the refused level,
   written level and `PickDirection` a ranked rewrite's record names),
   `ranked_edit_value` (the level
-  `FieldEdit::for_rejection` writes for a ranked row), `ranked_step_mints`
+  `FieldEdit::for_rejection` writes for a ranked row; for `none` the lowest one
+  listed), `ranked_step_mints`
   (the thinking shapes a ranked step may be learned beside whatever the refusal
   said) and `ranked_refusal_mints` (those, plus an omitted thinking when the
   refusal states the row's own level is unsupported); router rows in
@@ -3518,6 +3574,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `src/router/field_repair_chain_responses_tests.rs`, an `include!`d fragment
   of `field_repair_chain_tests.rs`; an operator effort the body leaves out in
   `src/router/field_repair_operator_effort_tests.rs`
+- `src/router/field_repair_chain_off_tests.rs` -- `include!`d fragment of
+  `field_repair_chain_tests.rs`: a refused `none` on each OpenAI-format lane,
+  replaced by the lowest listed level or left out, what is learned and sent to
+  the next request, and a refusal in unknown words
 - `src/router/field_repair_retest_tests.rs` -- how a refusal's re-test is
   recorded and settled, by cadence and after a lapse, whole and streamed
 - `src/router/field_repair_again_tests.rs` -- `include!`d fragment of
@@ -3948,10 +4008,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `RejectionInput` and runs `arbitrate`: the ONE precedence, the static
   `ARBITRATION_ORDER` of `Proposer`s (no trait objects) over the closed
   `Proposal` enum (`ReplayStrip` / `FieldRow` / `CarriedMember` / `Beta` /
-  `ToolRemoval` / `Capability`) --
+  `LeaveOut` / `Capability`) --
   replay strip -> field repair -> canary retry (on the field-row proposal) ->
-  carried member -> named beta withhold -> tool removal -> generic capability ->
-  an optional web search left out after a rejection nothing recognizes,
+  carried member -> named beta withhold -> tool changes or an optional web search
+  the rejection names left out -> generic capability -> after a rejection nothing
+  recognizes, an effort of `none` left out, else an optional web search,
   repairs applied in place on
   `attempt_req` through the `RepairSink` effects. A site with `in_egress == Some(false)` skips every
   path-keyed slot (the field-row slot, and with it the canary), so the
@@ -3960,15 +4021,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   temperature the body is not known to carry, or that names a second limit. On
   `Proceed` the capability proposal is held and
   `observe_generic` (still after the class observability) applies only it via
-  `observe_for_learning`; `on_success` settles the removed tools
-  (each a negative under its key) and the repaired betas (neither on the `CountTokens` surface), a
-  pending revert, replay, field and canary, and
-  returns the attempt's `Option<EvidenceScope>` (`None` on the count surface) (the
-  carry settlements live in `learn_settle.rs`, the beta and tool sinks in
-  `learn_beta_repair.rs`); `settle_failure` settles a pending revert on a
-  failed attempt auth recovery did not retry. `admit_carries` takes the caller's
-  `FieldSettlementMode`. On the `CountTokens` surface (derived once in `new`)
-  `observe_generic` never mints: it only feeds
+  `observe_for_learning`; `on_success` settles the parts left out
+  (a negative under its key for each one the rejection named) and the repaired
+  betas (neither on the `CountTokens` surface), a pending revert, replay, field
+  and canary, and returns the attempt's `Option<EvidenceScope>` (`None` on the
+  count surface) (the carry settlements live in `learn_settle.rs`, the beta and
+  leave-out sinks in `learn_beta_repair.rs`); `settle_failure` settles a pending
+  revert on a failed attempt auth recovery did not retry. `admit_carries` takes
+  the caller's `FieldSettlementMode`. On the `CountTokens` surface (derived once
+  in `new`) `observe_generic` never mints: it only feeds
   `observe_unlocalized_field_rejection` (or the transcript counter). After a
   repair on a local target (`repaired_locally`) nothing the request ends in
   teaches: `on_success` releases the held re-probes and returns no scope, and
@@ -4004,14 +4065,16 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   read from the egress body), one after its repaired retry re-confirms it
 - `src/router/learn_rejection.rs` -- child module of `learn_engine.rs`:
   `AttemptLearning::on_rejection`, the per-rejection entry point, which also
-  reports a refusal in new words that leaving out a search answers; a refused
+  reports a refusal in new words that leaving a part out answers; a refused
   `payload_extras` setting goes to the field learners first and is undone last;
   `answer_declared` and `REPLACEABLE_VALUE_SITES`, the edit sites whose value a
   refusal naming another may replace
 - `src/router/learn_beta_repair.rs` -- child module of `learn_engine.rs`:
   `EngineSink`, the `RepairSink` the arbitration applies every repair
-  through, the tool repair, `try_tool_removal` (tool changes or a hosted web
-  search the turn runs without, each once per target), and the beta repair,
+  through, `try_leave_out` (a `LeftOut` part the turn runs without: tool
+  changes, a hosted web search or an effort of `none`, each once per target),
+  `Router::warn_unread_off_refusal` (the WARN for a `none` refused in unknown
+  words, once per provider entry, model and setting), and the beta repair,
   `try_beta_repair`: once per target, draws
   the shared `RepairBudget` last, appends the named flags to the attempt's
   `withheld_betas` and keeps them for settlement; eligibility table,
@@ -4023,11 +4086,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   attempt carrying the blocks, or a refusal the generic resolver lays to a
   search the turn runs without), `CapabilityProposer` (`clients_search_key`
   names a refused search as the client named it) and
-  `UnrecognizedSearchProposer`. Each returns a `Reading` (`NotMine`,
+  `UnrecognizedProposer`. Each returns a `Reading` (`NotMine`,
   `Recognized` or `Proposes`); the last one is consulted only when every other
-  said `NotMine`, and its removal (`RemovedTools::Search` with `is_named` false)
-  teaches nothing. `may_name_the_search` holds the fields that count as the
-  search's
+  said `NotMine`, and what it proposes teaches nothing: `LeftOut::OffEffort` (the
+  sent `none`, unless the rejection names another place) before
+  `LeftOut::Search` with `is_named` false. `may_name_the_search` holds the fields
+  that count as the search's, `EFFORT_PLACES` those that name the effort
 - `src/router/learn_revert.rs` -- a rejection naming a path a declared
   routectl edit put on the wire: `MatchedEdit` (`None` / `One` / `Conflict`,
   computed at settlement from the attempt's request edits, only for a
@@ -4140,7 +4204,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the egress writes, or marked `is_second_limit`); also
   `level_the_model_refuses` (the
   effort level a `Supported levels` refusal states), `localized_field` ->
-  `LocalizedField` and `FieldIdentity` (tests:
+  `LocalizedField` and `FieldIdentity`, and `NamedField` (whether a repair record
+  is about the rejected field, whichever name a Chat body gives the effort)
+  (tests:
   `src/router/rejection_parser_identity_tests.rs`)
 - `src/router/rejection_parser_beta.rs` -- child module of
   `rejection_parser`: `rejected_beta_flags`, the flags one exact
@@ -4151,8 +4217,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   and the effort refusal templates (`Supported levels`, the serde
   unknown-variant list, the openai-responses `reasoning.effort` value
   refusals), `localize_responses` (the openai-responses reader: any other
-  `error.param` only through the unsupported-parameter template), and
-  `ranked_rejection`: an effort refusal named as the ranked row of the level
+  `error.param` only through the unsupported-parameter template),
+  `localize_chat_effort` (a Chat refusal of `reasoning_effort`), and
+  `ranked_rejection`: an effort refusal named as the ranked row of the level,
+  or the `none` of an OpenAI-format body,
   the refused attempt's egress body sent, with `RejectionValue::Levels`, or
   no row when that level is unknown, echoed differently or listed
 - `src/router/rejection_parser_effort_tests.rs` -- `include!`d fragment of
@@ -4229,11 +4297,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   changes the response or fails the attempt
 - `src/router/wire_rejection.rs` -- `Router::settle_failed_attempt`,
   `PendingWireRejection`, `emit_wire_rejections`, `read_count_rejection_site`,
-  `note_repaired_by_leaving_out` (a refusal answered by leaving out beta flags
-  or tools, in an attempt that succeeded):
+  `note_repaired_by_leaving_out` (a refusal answered by leaving out beta flags,
+  tools or an effort of `none`, in an attempt that succeeded):
   the wire side of a failed attempt; `effort_and_thinking` reads the sent
   effort level and thinking shape off the egress body per dialect (the
-  Responses arm covers the direct and the Mantle egress alike)
+  Responses and Chat arms each cover the direct and the Mantle egress alike)
 - `src/router/wire_response.rs` -- the response leg of the live wire check:
   `ResponseCheck` (public, opaque), carried on `DispatchMeta::response_check`
   from the serving attempt; the ingress renderer hands it the client document
@@ -4297,6 +4365,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/search_unknown_refusal_tests.rs` -- `#[path]` sidecar of the file
   above: an optional search left out after a refusal nothing recognizes, what
   counts as recognized, and what follows the second attempt
+- `src/router/effort_unknown_refusal_tests.rs` -- `#[path]` sidecar of
+  `search_need_routing_tests.rs`: an effort of `none` left out after a refusal
+  nothing recognizes, before an optional search is, and its one WARN
 - `src/router/refusal_effect_routing_tests.rs` -- `#[path]` sidecar: the effect a
   read-only surface shows for a learned refusal, per lane, against what the lane
   was sent and which target served
@@ -5173,7 +5244,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   client declared it, and allowed-tools entries naming one),
   `leave_out_and_declare`, `requires_search`, and `sent_search_keys` and
   `removable_search_keys`, which the proposers read. The strip hook uses it before
-  sending, `try_tool_removal` after a refusal
+  sending, `try_leave_out` after a refusal
 - `src/router/allowed_list_routing_tests.rs` -- `#[path]` sidecar: a list of
   allowed tools from the router to the body, when its search is removed and when
   a target refuses the call it demands
@@ -7976,12 +8047,28 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   get of a reply routectl cannot accept, per provider format, streamed and
   whole: the member and the mismatch, no value of the reply, and the next
   target's answer while nothing has reached the client
+- `src/handlers/tolerated_reply_log_e2e_tests.rs` -- what they get of a stream
+  event with a wrong member the reply is not refused for: one WARN per reply
+  without what was sent, and the rest of the reply as it is
 - `src/handlers/reply_block_order_e2e_tests.rs` -- the order of the content
   blocks a Messages client gets, whole and streamed, and the next upstream's
   body when that reply comes back as history
 - `src/handlers/reply_reader_parity_e2e_tests.rs` -- one answer, whole and as a
   stream, from every provider format to each client: the same text, thinking,
   calls, finish and usage, the named exceptions, and the turn sent back to Claude
+- `src/handlers/default_dialect_reasoning_e2e_tests.rs` -- what each client is
+  shown of the reasoning of a Chat provider on the default dialect, whole and
+  streamed, beside `reasoning_details` of the host's own too, and what the other
+  dialects show
+- `src/handlers/default_dialect_next_turn_e2e_tests.rs` -- the next turn of a
+  client that was shown such reasoning: what goes back to that provider, with
+  `history_reasoning = "preserve"` too, and to another one
+- `src/handlers/emptied_turn_e2e_tests.rs` -- an assistant turn that held only
+  reasoning a Claude upstream is not sent, on every Claude lane: left out, the
+  turns around it kept, and the turns that still go out
+- `src/handlers/thinking_off_e2e_tests.rs` -- what each OpenAI-format lane
+  receives when a client of each format turns thinking off, or says nothing
+  about it, whole and streamed
 - `src/handlers/reply_call_order_e2e_tests.rs` -- the parallel calls a Chat
   client that places them by arrival holds of a Responses upstream, when a
   later call's arguments come first, at every ending
@@ -10554,7 +10641,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   nothing. Logs the URL without userinfo, query or fragment; output
   is counts and the table date. Tests in `prices_tests.rs`
 - `src/commands/probe/mod.rs` -- `routectl provider probe [<name>]` (`run`):
-  the read-only reachability report. `probe_all(config, store, seats, now,
+  the read-only reachability report; a config file that is there but does not
+  load is its redacted error and exit 1, no file reads as no providers
+  (`load_config_or_default`). `probe_all(config, store, seats, now,
   deadline)` is the orchestration doctor reuses (`probe_default_stores` /
   `probe_stores_at` open the stores); `oauth_entry_outcome` / `own_seat_probe`
   judge an `oauth://` entry by its own seat in `read_stored_seats_at`'s strict
