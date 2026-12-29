@@ -104,6 +104,7 @@ use crate::skipped_format::render_skipped_format;
 use super::extras::{PromptCacheField, PromptCacheWithheldTally, UnknownMemberWithheldTally};
 use super::item_order::{self, Placement, TurnReasoning};
 use super::mantle_guard::{ITEM_MEMBER, PART_MEMBER, TOOL_OUTPUT_PART_MEMBER, WithheldCarriers};
+use super::system::SystemTurns;
 use super::types::{
     CarriedMembers, FUNCTION_CALL_OUTPUT_ITEM_KEYS, FunctionCallOutputBody,
     FunctionCallOutputContentItem, INPUT_TEXT_KEYS, ImageRef, MESSAGE_ITEM_KEYS, OUTPUT_TEXT_KEYS,
@@ -321,9 +322,8 @@ struct InputPolicy<'a> {
     carriers: Carriers<'a>,
     /// Indices of the system turns that were `developer` items inbound.
     developer_turns: &'a [usize],
-    /// Length of the leading run of system turns, the ones `system.rs`
-    /// lifts into `instructions`.
-    leading_system_turns: usize,
+    /// Which system turns `system.rs` lifts into `instructions`.
+    system_turns: SystemTurns,
 }
 
 /// What becomes of the members a message or modeled part carries (see
@@ -399,7 +399,7 @@ impl InputPolicy<'_> {
     /// The role system turn `index` rides `input[]` under, or `None` when it
     /// is a leading turn `system.rs` lifts into `instructions`.
     fn in_place_system_role(&self, index: usize, msg: &Message) -> Option<InPlaceSystemRole> {
-        if index < self.leading_system_turns && !msg.stays_in_place() {
+        if self.system_turns.joins_instructions(index, msg) {
             return None;
         }
         Some(if self.developer_turns.binary_search(&index).is_ok() {
@@ -460,7 +460,7 @@ pub(super) fn build_request_input(
         unknown: UnknownParts::for_request(provenance, auth_kind),
         carriers: Carriers::of(provenance, auth_kind, &withheld),
         developer_turns: &req.routectl_internal.responses_developer_turns,
-        leading_system_turns: routectl_core::leading_system_turn_count(&req.messages),
+        system_turns: SystemTurns::of(provenance, &req.messages),
     };
     let mut rewritten = Vec::new();
     let out = build_input_with(
@@ -510,12 +510,11 @@ fn declare_system_role_rewrites(req: &ChatRequest, rewritten: &[usize]) {
 }
 
 /// Walk the canonical `messages[]` and produce a flat `input[]` array
-/// in Responses-shape. The leading run of system messages is dropped here
-/// (lifted into `instructions` by `system.rs`); a later system message rides
-/// in place; each non-system turn may produce
-/// 1+ input items (e.g. an assistant turn with both thinking and text
-/// emits `Reasoning` + `Message`), in the client's order where it is known
-/// (see [`item_order`]).
+/// in Responses-shape. A system message that joins `instructions`
+/// ([`SystemTurns`]) is dropped here; any other rides in place; each
+/// non-system turn may produce 1+ input items (e.g. an assistant turn with
+/// both thinking and text emits `Reasoning` + `Message`), in the client's
+/// order where it is known (see [`item_order`]).
 ///
 /// `auth_kind` names the lane this request is bound for: replay
 /// portability is a property of the (artifact lane, target lane) pair,
@@ -541,7 +540,7 @@ pub(super) fn build_input(
         unknown: UnknownParts::for_request(provenance, auth_kind),
         carriers: Carriers::of(provenance, auth_kind, &withheld),
         developer_turns: &[],
-        leading_system_turns: routectl_core::leading_system_turn_count(messages),
+        system_turns: SystemTurns::of(provenance, messages),
     };
     let out = build_input_with(
         id,
@@ -589,11 +588,10 @@ fn build_input_tallied(
             // A leading system turn is not lost here: `system.rs` lifts its
             // text into `instructions` after the top-level `req.system`, with
             // the billing/attribution block withheld, so emitting it again as
-            // an input item would duplicate it. A later system turn, or a
-            // leading one that stays in place (a non-text part, or unmodeled
-            // members), rides in place as a message item instead; `system.rs`
-            // skips it. On ChatGPT-OAuth it rides as `developer`, since that
-            // backend refuses a `system` message in `input[]`.
+            // an input item would duplicate it. Any other system turn (see
+            // `SystemTurns`) rides in place as a message item instead;
+            // `system.rs` skips it. On ChatGPT-OAuth it rides as `developer`,
+            // since that backend refuses a `system` message in `input[]`.
             // TRANSLATION-DROP: structural -- a leading system turn is lifted into `instructions` by the system translation, and any other system turn is emitted in place below
             Role::System => {
                 if let Some(role) = policy.in_place_system_role(index, msg) {

@@ -10,10 +10,11 @@
 //! `system` or `developer` item, so changing it never changes
 //! `instructions`. A leading system message that stays in place (a non-text
 //! part, or unmodeled members) is not an entry either: it rides `input[]` in
-//! place. Each block, message and part is one entry, and entries join with
-//! `"\n\n"` (one blank line) so boundaries stay visible to the model while
-//! the field stays a flat string. A multi-part system message joins its own
-//! parts with `"\n"`.
+//! place, and so does every system turn the Responses ingress left in
+//! `messages` ([`SystemTurns`] is the rule). Each block, message and part is
+//! one entry, and entries join with `"\n\n"` (one blank line) so boundaries
+//! stay visible to the model while the field stays a flat string. A
+//! multi-part system message joins its own parts with `"\n"`.
 //!
 //! Lossy seam: per-block `cache_control` markers cannot ride the
 //! Responses wire (no Anthropic-style prompt cache surface here yet),
@@ -30,7 +31,8 @@
 //! policy-action counter rather than the drop counter.
 
 use routectl_core::{
-    ChatRequest, Message, MessageContent, Role, SystemContent, leading_system_turn_count,
+    ChatRequest, Message, MessageContent, RequestProvenance, SystemContent,
+    leading_system_turn_count,
 };
 
 use crate::translation_drop_metrics::{
@@ -39,6 +41,35 @@ use crate::translation_drop_metrics::{
 
 /// The separator between system entries in `instructions`.
 const ENTRY_SEPARATOR: &str = "\n\n";
+
+/// Which system turns of a request join `instructions`. Every other one rides
+/// `input[]` at its position.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SystemTurns {
+    /// How many turns at the start of `messages` may join.
+    liftable: usize,
+}
+
+impl SystemTurns {
+    /// The Responses ingress has already moved each leading turn that can move
+    /// into `system`, so none it left in `messages` joins. That holds after a
+    /// repair took off the member such a turn was kept for: its content no
+    /// longer tells that it was kept.
+    pub(super) fn of(provenance: RequestProvenance, messages: &[Message]) -> Self {
+        let liftable = if provenance == RequestProvenance::ResponsesIngress {
+            0
+        } else {
+            leading_system_turn_count(messages)
+        };
+        Self { liftable }
+    }
+
+    /// Whether the text of `message`, at `index` in `messages`, joins
+    /// `instructions`.
+    pub(super) fn joins_instructions(self, index: usize, message: &Message) -> bool {
+        index < self.liftable && !message.stays_in_place()
+    }
+}
 
 /// Build the `instructions` field for the Responses API from both canonical
 /// system surfaces. Returns `None` when neither carries content so the
@@ -68,8 +99,7 @@ pub(super) fn translate_system(
     }
 
     let mut message_withheld = false;
-    let leading = &req.messages[..leading_system_turn_count(&req.messages)];
-    let from_messages = system_role_entries(leading, &mut message_withheld);
+    let from_messages = system_role_entries(req, &mut message_withheld);
     // The second site of the one policy action above, sharing its tally.
     // TRANSLATION-DROP: policy-action class=client_fingerprint_stripped test=a_fingerprint_only_in_a_system_role_message_is_withheld_and_counted
     if message_withheld {
@@ -89,21 +119,22 @@ pub(super) fn translate_system(
 }
 
 /// Record the withhold `messages::build_input` makes from a system-authority
-/// turn forwarded in place: a leading system turn that stays in place
-/// ([`Message::stays_in_place`]), a later `system` or `developer` turn, or a
+/// turn forwarded in place: a leading system turn that does not join
+/// `instructions` ([`SystemTurns`]), a later `system` or `developer` turn, or a
 /// `developer` turn the Anthropic ingress left as `Role::Other`. Kept apart
 /// from [`translate_system`] because that tally decides the `/instructions`
 /// declaration, and this withhold edits `input[]`, never `instructions`, so
 /// the caller runs it after declaring `instructions`.
 pub(super) fn record_in_place_turn_withhold(
-    messages: &[Message],
+    req: &ChatRequest,
     fingerprint: &mut ClientFingerprintStripTally,
 ) {
-    let leading = leading_system_turn_count(messages);
-    let withheld = messages
+    let turns = SystemTurns::of(req.routectl_internal.provenance, &req.messages);
+    let withheld = req
+        .messages
         .iter()
         .enumerate()
-        .filter(|(index, message)| *index >= leading || message.stays_in_place())
+        .filter(|&(index, message)| !turns.joins_instructions(index, message))
         .any(|(_, message)| crate::system_filter::system_message_carries_billing_block(message));
     // A third site of the same policy action, sharing its tally.
     // TRANSLATION-DROP: policy-action class=client_fingerprint_stripped test=a_fingerprint_only_in_a_developer_turn_is_withheld_from_responses_and_counted
@@ -153,24 +184,24 @@ fn flatten_filtered_system(req: &ChatRequest, withheld: &mut bool) -> Option<Str
     }
 }
 
-/// One entry per `Role::System` message of the leading run `messages` that
-/// keeps legitimate text after the billing/attribution strip, in message
-/// order. The strip runs per
-/// part before the parts of one message are joined, so a fingerprint part
-/// cannot hide behind legitimate text at the leading position the predicate
-/// tests.
+/// One entry per system turn of `req` that joins `instructions` and keeps
+/// legitimate text after the billing/attribution strip, in message order. The
+/// strip runs per part before the parts of one message are joined, so a
+/// fingerprint part cannot hide behind legitimate text at the leading position
+/// the predicate tests.
 ///
-/// A message that stays in place ([`Message::stays_in_place`]: a non-text
-/// part, or unmodeled members) rides in place as an input item (see
-/// `messages::build_input`), so it contributes no entry and is not screened
+/// A turn that does not join ([`SystemTurns`]) rides in place as an input item
+/// (see `messages::build_input`), so it contributes no entry and is not screened
 /// here: `withheld` decides the `/instructions` declaration, and that
 /// message's withhold is recorded by [`record_in_place_turn_withhold`].
-fn system_role_entries(messages: &[Message], withheld: &mut bool) -> Vec<String> {
-    messages
+fn system_role_entries(req: &ChatRequest, withheld: &mut bool) -> Vec<String> {
+    let turns = SystemTurns::of(req.routectl_internal.provenance, &req.messages);
+    req.messages
         .iter()
-        .filter(|m| matches!(m.role, Role::System) && !matches!(m.content, MessageContent::Null))
-        .filter(|m| !m.stays_in_place())
-        .filter_map(|message| {
+        .enumerate()
+        .filter(|&(index, message)| turns.joins_instructions(index, message))
+        .filter(|(_, message)| !matches!(message.content, MessageContent::Null))
+        .filter_map(|(_, message)| {
             let parts = crate::system_filter::system_role_texts_stripped(
                 std::slice::from_ref(message),
                 withheld,

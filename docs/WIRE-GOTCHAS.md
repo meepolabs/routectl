@@ -1401,7 +1401,7 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   fail every later turn: `Carrier::position` in `field_repair_step_member.rs`
   names a member of a message item `input.<name>` and one of its parts
   `input.content.<name>`, and it is left out like any other member the client
-  sent. Known limits: a refusal of a value inside a member (code `invalid_value`
+  sent; the item keeps its position, role and text. Known limits: a refusal of a value inside a member (code `invalid_value`
   on `input[1].content[0].annotations[0].type`) leaves the member in, and a
   member of a `function_call` or `reasoning` item is not repaired.
 
@@ -1420,7 +1420,10 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   surface every system turn that rides `input[]` (a later turn, or a
   leading one kept in place for a non-text part or unmodeled members)
   ships as `developer`, declared as a role rewrite on the wire tap; only
-  the leading run joins `instructions`. The api-key and Bedrock Mantle
+  the rest of the leading run joins `instructions`. The Responses ingress
+  lifts that rest itself, so no system turn it left in `messages` joins:
+  a turn kept for a member rides `input[]` also after a repair left that
+  member out (`SystemTurns` in `openai_responses/system.rs`). The api-key and Bedrock Mantle
   surfaces keep the client's `system` role. See
   `openai_responses/messages.rs` (`InPlaceSystemRole`).
 

@@ -4,9 +4,10 @@
 //! ingress and matched against at the egress, so both sides read it here.
 
 use routectl_core::{
-    ContentPart, KnownContentPart, Message, MessageContent, Role, leading_system_turn_count,
+    ContentPart, KnownContentPart, Message, MessageContent, RequestProvenance, Role,
 };
 
+use super::system::SystemTurns;
 use crate::system_filter::{is_billing_attribution_part, system_message_carries_billing_block};
 
 /// One `input_text` block the Responses egress emits.
@@ -24,19 +25,18 @@ pub struct BreakpointBlock<'a> {
 
 /// Every `input_text` block the Responses egress emits for `messages`, in
 /// the order it emits them; a block's index is its breakpoint ordinal.
+/// `messages` are those of a request the Responses ingress parsed, after its
+/// system lift: no other request records a breakpoint.
 ///
-/// A user turn and an unrecognized-role turn emit each non-empty text part.
-/// A system turn after the leading run emits them, and so does a leading one
-/// that stays in place (the rest of the leading run is lifted into
-/// `instructions`). A system-authority turn
-/// emits none of its billing/attribution parts. Assistant text ships as
-/// `output_text` and tool output as a `function_call_output`, so neither
-/// adds a block.
+/// A user turn, a system turn and an unrecognized-role turn emit each
+/// non-empty text part. A system-authority turn emits none of its
+/// billing/attribution parts. Assistant text ships as `output_text` and tool
+/// output as a `function_call_output`, so neither adds a block.
 pub fn breakpoint_blocks(messages: &[Message]) -> Vec<BreakpointBlock<'_>> {
-    let leading = leading_system_turn_count(messages);
+    let turns = SystemTurns::of(RequestProvenance::ResponsesIngress, messages);
     let mut blocks = Vec::new();
     for (message, msg) in messages.iter().enumerate() {
-        if !emits_input_text(msg, message >= leading) {
+        if !emits_input_text(msg) || turns.joins_instructions(message, msg) {
             continue;
         }
         let screened = system_message_carries_billing_block(msg);
@@ -55,10 +55,9 @@ pub fn breakpoint_blocks(messages: &[Message]) -> Vec<BreakpointBlock<'_>> {
     blocks
 }
 
-fn emits_input_text(msg: &Message, is_after_leading_run: bool) -> bool {
+const fn emits_input_text(msg: &Message) -> bool {
     match msg.role {
-        Role::User | Role::Other(_) => true,
-        Role::System => is_after_leading_run || msg.stays_in_place(),
+        Role::User | Role::System | Role::Other(_) => true,
         Role::Assistant | Role::Tool => false,
     }
 }

@@ -1315,8 +1315,8 @@ fn a_breakpoint_on_a_kept_text_only_system_turn_reattaches() {
 
 /// A text-only system turn after the leading run rides `input[]` in place,
 /// so it holds an ordinal: a breakpoint recorded on it reattaches, and so
-/// does one on the user turn after it. The leading turn is lifted into
-/// `instructions` and holds none.
+/// does one on the user turn after it. The ingress lifted the leading turn
+/// into the system, so it holds none.
 #[test]
 fn a_breakpoint_on_a_later_system_turn_reattaches() {
     // Arrange
@@ -1324,17 +1324,14 @@ fn a_breakpoint_on_a_later_system_turn_reattaches() {
         role: Role::System,
         ..user_text("later rule")
     };
-    let leading = Message {
-        role: Role::System,
-        ..user_text("lead")
-    };
-    let req = req_with_breakpoints(
-        vec![leading, user_text("alpha"), later, user_text("beta")],
+    let mut req = req_with_breakpoints(
+        vec![user_text("alpha"), later, user_text("beta")],
         vec![
             recorded_breakpoint(Some(1), "later rule", "/input/2/content/0"),
             recorded_breakpoint(Some(2), "beta", "/input/3/content/0"),
         ],
     );
+    req.system = Some(SystemContent::Text("lead".into()));
 
     // Act
     let wire = crate::translation_drop_metrics::assert_lane_ran_uncounted(

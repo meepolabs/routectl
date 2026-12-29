@@ -95,7 +95,7 @@ pub fn translate_with_row(
     let mut member_withheld = extras::UnknownMemberWithheldTally::default();
     let instructions = translate_system(req, &mut fingerprint);
     declare_instructions(tap, instructions.is_some(), &fingerprint);
-    record_in_place_turn_withhold(&req.messages, &mut fingerprint);
+    record_in_place_turn_withhold(req, &mut fingerprint);
     let instructions = instructions.unwrap_or_default();
     let mut tallies = InputTallies {
         cache: &mut cache_withheld,

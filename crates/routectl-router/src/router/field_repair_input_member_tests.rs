@@ -4,6 +4,7 @@
 // An `include!`d FRAGMENT of `field_repair_config_value_tests.rs`, inside its
 // `config_value` module, sharing the formats, seats and readers.
 
+const BREAKPOINT: &str = "prompt_cache_breakpoint";
 const LOCAL_RESPONSES: &str = "format = \"openai-responses\"\n\
     base_url = \"http://localhost:18080/v1\"\ncredential = \"literal:k\"\nauth = \"bearer\"\n";
 
@@ -35,29 +36,31 @@ fn others(node: &Value, typed: &[&str]) -> serde_json::Map<String, Value> {
         .collect()
 }
 
+/// The text blocks of `content` as the Responses ingress parses them.
+fn text_parts(content: &Value) -> MessageContent {
+    let blocks = content.as_array().expect("a list").iter();
+    MessageContent::Parts(
+        blocks
+            .map(|block| {
+                routectl_core::ContentPart::Known(routectl_core::KnownContentPart::Text {
+                    text: block["text"].as_str().expect("a text").into(),
+                    citations: None,
+                    cache_control: None,
+                    extras: others(block, &["type", "text", BREAKPOINT]),
+                })
+            })
+            .collect(),
+    )
+}
+
 /// [`history`] as the Responses ingress parses it.
 fn replying() -> ChatRequest {
     let input = history();
-    let parts = |content: &Value| {
-        let parts = content.as_array().expect("a list").iter();
-        MessageContent::Parts(
-            parts
-                .map(|part| {
-                    routectl_core::ContentPart::Known(routectl_core::KnownContentPart::Text {
-                        text: part["text"].as_str().expect("a text").into(),
-                        citations: None,
-                        cache_control: None,
-                        extras: others(part, &["type", "text"]),
-                    })
-                })
-                .collect(),
-        )
-    };
     let mut req = request(From::ResponsesIngress, &json!({}));
     let blank = req.messages[0].clone();
     let message = |role, at: usize| Message {
         role,
-        content: parts(&input[at]["content"]),
+        content: text_parts(&input[at]["content"]),
         extras: others(&input[at], &["type", "role", "content"]),
         ..blank.clone()
     };
@@ -70,7 +73,7 @@ fn replying() -> ChatRequest {
         },
         Message {
             role: Role::Tool,
-            content: parts(&input[3]["output"]),
+            content: text_parts(&input[3]["output"]),
             tool_call_id: Some("call_1".into()),
             extras: others(&input[3], &["type", "call_id", "output"]),
             ..blank.clone()
@@ -289,42 +292,181 @@ async fn a_refused_member_of_a_past_call_is_returned() {
     }
 }
 
-/// A leading developer item that loses its only member keeps its text: it goes
-/// where a developer item without members goes, into `instructions`.
-#[tokio::test]
-async fn a_leading_developer_item_keeps_its_text_without_its_member() {
+/// The Responses format on a ChatGPT login.
+const RESPONSES_LOGIN: Format = Format {
+    name: "responses login",
+    toml: "format = \"openai-responses\"\nbase_url = \"https://chatgpt.com/backend-api/codex\"\n\
+           credential = \"literal:k\"\nauth = \"bearer\"\naccount_id_ref = \"literal:a\"\n",
+    egress: Egress::OpenAiResponses(AuthKind::ChatgptOauth),
+    ..RESPONSES
+};
+
+/// A request whose `input` is `items`, message items the Responses ingress
+/// keeps in place, as that ingress parses them.
+fn kept_in_place(items: &Value) -> ChatRequest {
     let mut req = request(From::ResponsesIngress, &json!({}));
-    let mut messages = req.messages.to_vec();
-    messages.insert(
-        0,
-        Message {
-            role: Role::System,
-            content: MessageContent::Text("be brief".into()),
-            extras: serde_json::Map::from_iter([("id".to_string(), json!("msg_0"))]),
-            ..messages[0].clone()
-        },
-    );
+    let blank = req.messages[0].clone();
+    let items = items.as_array().expect("a list");
+    let mut messages = Vec::new();
+    let mut texts = 0;
+    for (index, item) in items.iter().enumerate() {
+        let role = match item["role"].as_str() {
+            Some("developer") => {
+                req.routectl_internal.responses_developer_turns.push(index);
+                Role::System
+            }
+            Some("system") => Role::System,
+            _ => Role::User,
+        };
+        for (at, block) in item["content"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .enumerate()
+        {
+            if let Some(value) = block.get(BREAKPOINT) {
+                let text = block["text"].as_str().expect("a text");
+                let breakpoint = routectl_core::ResponsesCacheBreakpoint {
+                    ordinal: Some(texts),
+                    text_digest: routectl_providers::openai_responses::breakpoint_text_digest(text),
+                    value: value.clone(),
+                    client_pointer: format!("/input/{index}/content/{at}"),
+                };
+                let record = &mut req.routectl_internal.responses_cache_breakpoints;
+                record.push(breakpoint);
+            }
+            texts += 1;
+        }
+        messages.push(Message {
+            role,
+            content: text_parts(&item["content"]),
+            extras: others(item, &["type", "role", "content"]),
+            ..blank.clone()
+        });
+    }
     req.messages = messages.into();
-    req.routectl_internal.responses_developer_turns = vec![0];
-    let req = as_sent(req, |client| {
-        client["input"] = json!([
-            {"type": "message", "role": "developer", "id": "msg_0",
-             "content": [{"type": "input_text", "text": "be brief"}]},
-            {"type": "message", "role": "user", "content": "hello"}]);
-    });
-    let seat = refusing_member("input[0].id", true);
-    let router = router_of(RESPONSES, "", &seat);
+    as_sent(req, |client| client["input"] = json!(items))
+}
 
-    let done = turn(&router, req, false).await;
+/// A leading `developer` or `system` item that loses its only member stays where
+/// the client put it, with its role, text and cache breakpoint: on the turn that
+/// is repaired and on the next one, which leaves the learned member out before
+/// sending. A member nobody refuses stays too. The wire check explains it all.
+#[tokio::test]
+async fn a_leading_item_stays_in_place_without_its_refused_member() {
+    const ITEM: &str = "input[0].id";
+    const PART: &str = "input[0].content[0].zz_mark";
+    let block = |text: &str| json!({"type": "input_text", "text": text});
+    let item = |role: &str, member: &str, content: Value| {
+        let mut item = json!({"type": "message", "role": role, "content": [content]});
+        if !member.is_empty() {
+            item[member] = json!("msg_0");
+        }
+        item
+    };
+    let marked = |mut block: Value, key: &str| {
+        block[key] = json!({"mode": "explicit"});
+        block
+    };
+    let user = || item("user", "", block("hello"));
+    // (row, the client's items, the refused path)
+    let mut rows = Vec::new();
+    for role in ["developer", "system"] {
+        let on_part = marked(block("be brief"), "zz_mark");
+        let two = |first, second| {
+            json!([
+                item(role, first, block("be brief")),
+                item(role, second, block("be kind")),
+                user()
+            ])
+        };
+        rows.extend([
+            (
+                format!("{role}: on the item"),
+                json!([item(role, "id", block("be brief")), user()]),
+                ITEM,
+            ),
+            (
+                format!("{role}: on its text part"),
+                json!([item(role, "", on_part), user()]),
+                PART,
+            ),
+            (
+                format!("{role}: the first of two"),
+                two("id", "zz_own"),
+                ITEM,
+            ),
+            (
+                format!("{role}: the second of two"),
+                two("zz_own", "id"),
+                "input[1].id",
+            ),
+            (
+                format!("{role}: breakpoints on it and after it"),
+                json!([
+                    item(role, "id", marked(block("be brief"), BREAKPOINT)),
+                    item("user", "", marked(block("hello"), BREAKPOINT))
+                ]),
+                ITEM,
+            ),
+            (
+                format!("{role}: a member that is not refused"),
+                json!([item(role, "zz_own", block("be brief")), user()]),
+                ITEM,
+            ),
+        ]);
+    }
+    for format in [RESPONSES, RESPONSES_LOGIN] {
+        for &(ref row, ref items, path) in &rows {
+            for stream in [false, true] {
+                let name = format!("{} {row} stream {stream}", format.name);
+                let is_login = format.name == RESPONSES_LOGIN.name;
+                let mut kept = items.clone();
+                for item in kept.as_array_mut().expect("a list") {
+                    if is_login && item["role"] == "system" {
+                        item["role"] = json!("developer");
+                    }
+                    let block = item["content"][0].as_object_mut().expect("an object");
+                    if is_login {
+                        block.remove(BREAKPOINT);
+                    }
+                }
+                let as_written = kept.clone();
+                let pointer = pointer_of(path);
+                let pointer = pointer.strip_prefix("/input").expect("an input path");
+                let (place, member) = pointer.rsplit_once('/').expect("a member");
+                let node = kept.pointer_mut(place).and_then(Value::as_object_mut);
+                let is_refused = node.expect("a node").remove(member).is_some();
+                let refused = pointer_of(path);
+                let seat = Refusing::new(format, move |body| {
+                    body.pointer(&refused).map(|_| unknown_parameter(path))
+                });
+                let router = router_of(format, "", &seat);
 
-    assert!(done.served);
-    let bodies = seat.inner.bodies();
-    assert_eq!(bodies[0]["input"][0]["role"], json!("developer"));
-    assert_eq!(
-        bodies[1]["instructions"],
-        json!("be brief"),
-        "{}",
-        bodies[1]
-    );
-    assert_eq!(bodies[1]["input"].as_array().map(Vec::len), Some(1));
+                let first = turn(&router, kept_in_place(items), stream).await;
+                let second = turn(&router, kept_in_place(items), stream).await;
+
+                assert!(first.served && second.served, "{name}");
+                let bodies = seat.inner.bodies();
+                let inputs: Vec<&Value> = bodies.iter().map(|body| &body["input"]).collect();
+                if is_refused {
+                    assert_eq!(inputs, [&as_written, &kept, &kept], "{name}");
+                } else {
+                    assert_eq!(inputs, [&as_written, &as_written], "{name}");
+                }
+                for body in &bodies {
+                    assert_eq!(body["instructions"], json!(""), "{name}");
+                }
+                assert_eq!(first.learned().len(), usize::from(is_refused), "{name}");
+                assert!(second.meta.field_repairs.is_empty(), "{name}");
+                let losses = unexplained(&router);
+                assert!(
+                    !losses
+                        .iter()
+                        .any(|loss| loss.contains("input") || loss.contains("instructions")),
+                    "{name}: {losses:?}"
+                );
+            }
+        }
+    }
 }
