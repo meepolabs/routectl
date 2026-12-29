@@ -56,8 +56,8 @@ CUT = "..."
 
 # `What` and every fixed text a ReplyDefect is built with.
 FIXED_FAULTS = (
-    "missing", "unexpected shape", "not valid UTF-8", "not a valid event stream", "out of range",
-    "wrong number of entries", "not one of the accepted values", "not an accepted member", "given twice",
+    "missing", "unexpected shape", "not valid UTF-8", "out of range", "wrong number of entries",
+    "not one of the accepted values", "not an accepted member", "given twice",
     "unreadable last frame", "undecodable frame", "not valid base64", "already the id of a different call",
     "missing or not an index, on a call without an id",
 )
