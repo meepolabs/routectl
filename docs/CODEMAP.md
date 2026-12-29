@@ -3609,7 +3609,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   from one read each of the held re-tests, the registry, the canary states and
   the stored values), and
   `blocked_reason`, the lane-level pre-flight gates, and `stored_class`, the
-  transform class a stored key stands for, both shared with the fidelity status
+  transform class a stored key stands for, both shared with the fidelity status;
+  also the public `dispatch_carries_out`, whether dispatch acts on a lane as an
+  override, representability or seed `Resolution` decides
 - `src/router/field_answer_read_tests.rs` -- `#[path]` sidecar of
   `field_answer.rs`: what that one read locks, that a row never takes a
   value or canary state of another lifecycle, and when a refusal reads as due
@@ -4320,11 +4322,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   leaves none of them on the request, `preflight_answers_every_refusal`;
   `filter_chain_by_features` is its `cfg(test)` form with no request behind
   the keys), `RequestFacts` (that explicit limit plus the request, read for
-  `DispatchTarget::search_delivery`: a hosted web search tool the target's
+  `LaneWire::left_out`: a hosted web search tool the target's
   body leaves out is not a feature it must support; nor is a freeform tool, or the choice lost with it, unless another
   usable target of the chain sends it, `freeform_keys_sent`), `LaneWire` (a
   lane's egress and upstream, which answer those tool questions for a dispatch
-  target and for `field_answer.rs` alike),
+  target and for `field_answer.rs` alike; `left_out` -> `LeftOut`, `Search` or
+  `Freeform`, names what the lane's body leaves out while the turn still runs),
   `unsupported_feature_for_target_within` (gathers each
   feature's inputs and maps the `capability_precedence` seam's `Resolution`
   onto route-away source, strip keys and admissions: `resolve_operator` runs
@@ -6823,9 +6826,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and the shutdown drain reads it through `is_handling_message`), which also
   carry the mutex-guarded `AddressBook` (see `src/capability_address.rs`); `try_send_account_readings`
   hands one observation's history rows to the writer, best effort
-- `src/ledger_gap.rs` -- `GapTracker`: the writer thread's record of
-  queue-full request drops, appended to `ledger_gaps` as they occur
-  (`QUEUE_FULL_CAUSE` is the crate-internal cause token)
+- `src/ledger_gap.rs` -- `GapTracker`: the writer thread's record of lost
+  request rows not yet in `ledger_gaps`: queue-full drops (`QUEUE_FULL_CAUSE`)
+  and failed inserts (`WRITE_ERROR_CAUSE`, one row per distinct request start);
+  `record_lost_write`, `persist_new_losses`
 - `src/query/mod.rs` -- read-query facade: owns the shared row/error types
   `QueryError` (`Sqlite` + `Interrupted`, the latter distinguishing a fired
   query deadline from a real DB fault, + `InvalidBucket` for a time-bucket grid
@@ -6881,8 +6885,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   macros over this module's base column list, so no statement can drift past the
   shared row mappers -- the series statement is the SAME select plus one trailing
   `(ts_start - ?8) / ?7 AS bucket` column (`?7` width, `?8` anchor) and
-  `, bucket` on the GROUP BY. The crate-internal `ReadWindow` (window,
-  alias / provider / model filters, rowid watermark, bucket anchor; `params` /
+  `, bucket` on the GROUP BY. `Grain` (`Base`, or `Client`, which adds the
+  client as the last column) picks the statement pair (`aggregate_statements`,
+  `error_class_statements`). The crate-internal `ReadWindow` (window,
+  alias / provider / model filters, grain, rowid watermark, bucket anchor; `params` /
   `bucketed_params`) is the one bind set `read_fine_rows`,
   `read_error_classes`, the lifetime read and the timings read share, each checking the
   `ReadLimit` per row; `error_rows!` is the one error predicate behind
@@ -6901,21 +6907,23 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `GroupDim`, `RowCost`, `QueryResult`, `QueryGroup`, `QueryMetrics` /
   `QueryTotals`, `SourceUsage`, `MissingPrice`, `CostStatus`, `EquivalentStatus`, and the time-series types `BucketSpec` /
   `QuerySeries` / `SeriesBucket`. `GroupDim` is THE one grouping list every
-  usage reader offers (`model`, `alias`, `provider`, `seat`; `ALL`, `as_str`,
-  `parse`, NULL reading as `(unattributed)`), shared by `routectl
+  usage reader offers (`model`, `alias`, `provider`, `seat`, `client`; `ALL`, `as_str`,
+  `parse`, `grain`, NULL reading as `(unattributed)`, a NULL client as `other`), shared by `routectl
   usage --by` and `/status/query`. `QuerySpec::group_label` is the one rule
   every reader labels a fine row by: under `seat` a persisted seat wins, a
   seatless row is labelled by its `CredentialSource` (`#<provider>` for a
   configured credential, `CLIENT_PROVIDED` for the client's own), else
   `(unattributed)`. The read (`slices.rs`) returns raw fine
   rows at the `(model, provider, upstream, alias, provider_kind, seat, source)` grain
+  (plus the client under `client`)
   with alias/provider/model filters as BIND params (`model_filter` matches the
   served model, or the requested one on a never-dispatched row); the fold prices each fine row
   through the caller's closure BEFORE upstream is dropped (on the calling
   thread, after the slices merge), rolls to the coarse `GroupDim` (sums
   additive, MAX-across-MAX, ratios kept as numerator/denominator pairs),
   derives the display metrics as `Option` (absent, never 0, when no row was
-  eligible), and folds totals from the same accumulators. `QueryMetrics`
+  eligible), and folds totals from the same accumulators (under `client`, totals
+  and buckets are priced from the rows merged back across clients). `QueryMetrics`
   carries per-set `errors_by_class` (summing to `errors`), the
   `cache_read_present` / `server_tool_present` / `cache_write_present`
   presence counts, `client_disconnect_pre_dispatch`, `ttft_avg_ms` /
@@ -6987,7 +6995,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   caller's connection), cancels and joins every slice on the first failure, and
   merges the raw fine rows and side maps by `(fine group, bucket)` (`FineRow` /
   `AggRow` destructured in full), plus each slice's `timings.rs` samples, for
-  `grouped.rs` to price and fold once
+  `grouped.rs` to price and fold; `MergedRead::across_clients` merges a
+  client-grain read back to the base grain
 - `src/query/timings.rs` -- exact nearest-rank p50 / p90 / p99 of TTFT and
   latency per display group, series bucket and window: one per-row statement
   per slice beside the aggregate (same transaction, window, filters and
@@ -7000,7 +7009,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `read_lifetimes` / `attach_all` pair `query`
   merges into its fine rows (bucketed on the series path). The statement
   returns one row per ledger row with a positive write total (no SQL grouping;
-  read from the covering index) and each
+  read from the covering index at the base grain) and each
   raw split is parsed and folded per fine group in Rust; `attach_all` merges the
   aggregate's legacy 5m/1h column sums as the 300 s / 3600 s lifetimes and
   answers `QueryError::UnmatchedLifetimes` when an entry matches no row. The
@@ -7043,33 +7052,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   skips NULLs, so pre-v16 rows are excluded from the denominator instead of
   counting as declines. The `auto_emitted` token and the three `PREFIX_EPOCH_*`
   values are BOUND parameters, so a renamed token or renumbered constant cannot
-  silently desync from the SQL. ALSO exports the bounded suppressed-session
-  finder `suppressed_sessions` + `SuppressedSessions` /
-  `SuppressedSessionRow` / `SUPPRESSED_SESSION_CAP`: the window's
-  `(session, provider_kind, model)` triples whose rows carried
-  `auto_skipped:k_below_break_even`, with a per-triple suppressed-REQUEST count
-  (an `OR` across the two decision columns selects a doubly-marked row once, so
-  front + terminal suppression is one withheld request), first/last suppression
-  instants, newest-last-suppression-first ordering with the raw triple as the
-  tiebreak, a fixed cap, and a `truncated` flag proven by requesting one row
-  past the cap. Rows missing any part of the triple are excluded (they cannot be
-  attributed to one). It reads history: no current version writes the token, so
-  a window of only current rows returns an empty list. VALIDITY: sessions seen,
-  never a rate -- same drop-counter caveat as `reduction.rs`. The two token literals here are
-  deliberate leaf-preserving MIRRORS of `routectl_core::cache_decision` (same
-  posture as `reduction.rs`'s `BYTES_PER_TOKEN_ESTIMATE` and
-  `capability_event.rs`'s `TOMBSTONE_VERDICT`); agreement with core's
-  spelling is pinned by a BEHAVIORAL round-trip test in routectl-cli, the only
-  crate seeing both sides -- it writes a row carrying the core const and
-  asserts the finder returns it, because a divergence would otherwise surface
-  as an empty result indistinguishable from a healthy window
-- `src/query/session_ref.rs` -- `session_ref`: per-process salted digest
-  (`OnceLock<RandomState>` + `hash_one`) of a ledger session key, so a read
-  query can report session IDENTITY without handing a raw client-supplied key
-  to a renderer. Same construction and guarantee as the router's
-  `log_hash::salted_log_hash`, duplicated rather than imported because this
-  crate is a leaf; never a fingerprint, nothing may persist one or compare one
-  across runs
+  silently desync from the SQL. The `auto_emitted` literal is a
+  leaf-preserving MIRROR of `routectl_core::cache_decision`, pinned by the
+  `usage --detail` tests in routectl-cli, which write rows with core's const
 - `src/query/stream_extra.rs` -- `for_each_stream_extra` + `StreamExtraRow`:
   visits every streaming row of one ingress dialect in a half-open window,
   oldest first, handing back its persisted provider/kind/model/upstream, outcome and raw
@@ -7149,8 +7134,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `CREATE_CACHE_WRITE_TS_START_INDEX` partial index (`WHERE cache_write_tokens
   > 0`), which no statement here reads through, and the three read
   indexes: `CREATE_AGG_COVERING_INDEX` (v24; `ts_start` then everything the
-  aggregate, cache-write, timing and source-split error-class statements read,
-  `extra` only as `forwarded_marker_expr!`), `CREATE_ERROR_ROWS_INDEX` (v22;
+  aggregate, cache-write, timing and source-split error-class statements read
+  at the base grain, `extra` only as `forwarded_marker_expr!`), `CREATE_ERROR_ROWS_INDEX` (v22;
   partial over the error predicate, for the `/status/usage` class read) and
   `CREATE_QUOTA_SEAT_INDEX` (v22; partial `(seat, ts_start)`
   over quota-bearing rows); their column sets and predicates are welded to the
@@ -7535,7 +7520,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `reload_rejected_login_tests.rs` (a stored login the upstream rejects, with
   and without a refresh token, across a credentials reload),
   `reload_model_access_tests.rs` (a learned model restriction across
-  credentials and config reloads and a restart) and
+  credentials and config reloads and a restart),
+  `reload_login_state_tests.rs` (the `/status/accounts` credential state of an
+  account whose models did or did not load) and
   `reload_tests.rs` (reload-pipeline +
   coordinator tests, incl. the structural
   guards that BOTH carry-over blocks carry the per-seat quota readings and the
@@ -8417,7 +8404,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   needs-attention builder's `credential_cause`, since / until, and a bare
   `fix` command or a `remediation` sentence); plus vendor pauses, refusal
   totals, `corrections_confirmed`, history counters, the poll and refresh
-  drivers' health (`poll_driver` / `refresh_driver`) and the top-level
+  drivers' health (`poll_driver` / `refresh_driver`), `poll_switched_off`
+  (`[usage] poll` is off in the served config) and the top-level
   `placement` object (`accounts/placement.rs`). Memory-only, wire types owned
   here.
 - `src/handlers/status/attention.rs` -- `/status/attention` (schema_version 1):
@@ -8545,8 +8533,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the attention item key that names its problem, learned refusals and
   capability cells resolved through `lane_cell` (each cell adds its
   `capability_label` `label`, learned `evidence` grade, `refusal_effect` token
-  (`removed`, `changed`, `may_move`, or `due` for a re-test no request holds)
-  and `ceiling` / `ceiling_usable` via `LearnedCeiling`), and changed-in-transit
+  (`removed`, `changed`, `may_move`, or `due` for a re-test no request holds),
+  `restricted` (`LaneCell::is_restricted`) and `ceiling` / `ceiling_usable`
+  via `LearnedCeiling`), and changed-in-transit
   counts, plus the panel-level `learning_enabled` (the served
   `[capability] enabled`). Memory reads off one pinned router snapshot; no
   ledger, no doctor gather.
@@ -8580,7 +8569,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `cache_write_unknown_tokens`, and each `alias` group `steps` / `off_chain` /
   `not_dispatched`; every metric set also carries `equivalent_status`
   (`none`/`complete`/`partial`), added within 6, and `credential_sources`,
-  added within 7),
+  added within 7, as was the `client` grouping),
   the grouped windowed aggregate. Three EXCLUSIVE regimes: 405 (method is not
   `QUERY`, guarded by the handler's first extractor), 400 (body outside the
   closed vocabulary -- `deny_unknown_fields` + closed `window`
@@ -9046,8 +9035,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the `#pick-announce` live region a list pick writes, the banner (the
   stopped-polling state only), and one identical pane shell per view
   (`status-<view>` + `body-<view>`, the status line reporting only a
-  NOT-current source), and outside the views the `#report` dialog
-  `dash_85_report.js` fills. Never served alone; carries no `<link>`/`<script src>`
+  NOT-current source), and outside the views the `#hint` popover
+  `dash_90_chrome.js` places and the `#report` dialog `dash_85_report.js`
+  fills. Never served alone; carries no `<link>`/`<script src>`
 - `src/handlers/status/dash_base.css` -- dashboard STYLE part 1 of 5: the
   design system and page chrome. One token set (dark primary, light re-valued
   under `prefers-color-scheme`): colors, the four-step type scale
@@ -9071,8 +9061,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   headers (`.sort-btn` reserves `--sort-mark-room` for its mark inside its own
   padding, after a text label and before a numeric `th.num` one, so a header
   never changes width and a numeric label ends on its figures' edge; a
-  numeric header's mark is placed by its right edge, `--sort-mark-gap`
-  before the label),
+  numeric header's mark stands `--sort-mark-gap` before the start of the
+  label's text), the metric hints (`.hint-label`, `.focus-hint`),
   cards, badges, the `.tok` value-domain token families (mirrored by the label
   maps in `dash_10_format.js` -- a new token is a paired edit in both),
   figures, notes, the usage meter Now and Accounts share (`.meters` /
@@ -9205,7 +9195,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   host-owned section boundary every view composes through: it draws the
   loading / unavailable / invalid / stale / pending states (a failed read as
   `failedReadCard`: the per-section `failedText` sentence or `FAILED_READ_TEXT`,
-  the retry promise and the last good read's time above the technical code; a
+  the retry promise, or a section's own `retryingText` in place of both,
+  and the last good read's time above the technical code; a
   malformed payload as `invalidPayloadCard`), contains a builder
   throw in that section's titled error card (`guardedContent`, `safeSection`),
   and records faults in `RENDER_FAULTS` for the badges and status line. Also
@@ -9243,7 +9234,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   draws a leading `~` as a `fig-approx` span at the numeral's size, never in
   the faint unit slot), `emptyCard`, `viewLink`
   (a same-page link to a view through the `open-view` action, class
-  `view-link`), the shared login
+  `view-link`), the metric hints (`setHint`, `hintLabel`), the shared login
+  words (`LOGIN_WORDS`, `loginWord`, `NO_READING`) and
   color rule (`loginKind`, `poolsWithUsableLogin`), `copyableCode` (a focusable
   `<code>` whose Ctrl+A selects its text alone), the config-name helpers
   (`cfgName`, `namedText`, `wordsThenName`: a name the operator typed into
@@ -9287,18 +9279,18 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Now and Doctor each pass their own prefix, so two views never share an id
 - `src/handlers/status/dash_56_cost.js` -- dashboard SCRIPT part 10 of 20: the
   one estimated cost figure every view draws (`estimatedCost`, the sum of the
-  `credential_sources` amounts; `estimatedCostFigure`, `dollarFigure`; the
-  `API_PRICE_STAR` / `API_PRICE_NOTE` mark, for dollars from any source but a
-  configured credential; `leftOutText`, `unpricedModels`, `hasApiPriceStar`) and
-  `UNKNOWN_LIFETIME_DIMENSION`
+  `credential_sources` amounts; `estimatedCostFigure`, `dollarFigure`), its label
+  and method (`COST_LABEL`, "Estimated cost"; `COST_METHOD`), what it leaves out
+  (`leftOutText`, `unpricedModels`; `pricesMissingNote` draws "some prices
+  missing", or "no price" with no amount) and `UNKNOWN_LIFETIME_DIMENSION`
 - `src/handlers/status/dash_60_tab_overview.js` -- dashboard SCRIPT part 11 of
   20: the Now view's sections. `nowAttentionSection` is the shared
   `attentionSection` under the `now` prefix. `TTFT_POPULATION` and
   `CACHE_HIT_METHOD` live here (Traffic holds `LATENCY_POPULATION` and
   `ERROR_RATE_METHOD`), with
-  `methodLabel` putting a tile's method in its title and hidden text; the cost
-  tile draws the one estimated figure (`dash_56_cost.js`) and its note
-  explains the API-price star for the tile and the provider cards above it.
+  `methodLabel` making a tile's method its label's hint (`hintLabel`); the cost
+  tile and the provider cards draw the one estimated figure and its
+  missing-price note (`dash_56_cost.js`).
   `accountsGlanceSection`
   (source `accounts`) lists every subscription account under each pool it
   dispatches in (a pool-less account as a pool of one) with its login dot
@@ -9307,7 +9299,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   reset, and a link to the Accounts view. Then the provider and KPI block,
   single-source (`query_series`, the bucketed read whose series feeds the
   sparklines). The provider row leads with an all-providers AGGREGATE card
-  built from the query `totals` (the scope reset), then the busiest
+  built from the query `totals` (the scope reset; `unreadAggregateCard`, "not
+  read while scoped", until an unscoped read lands for the range), then the busiest
   `PROVIDER_CARD_CAP` provider cards from `groups`, then -- only when more
   remain -- one overflow card whose expansion lists the rest. Every card stays
   on screen while scoped (the scoped one highlighted, another card moves the
@@ -9320,7 +9313,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `totals`, each carrying a sparkline over `series.buckets[].metrics` (time
   to first token reads the p50; Served by fallback is a share of all requests,
   `-` with none; Cache traffic and Cache hit say `NO_CACHE_READ_NOTE` when no
-  request reported a cache read; `requestsNote` words the Requests line); an empty
+  request reported a cache read; `requestsLines` draws the Requests tile's error
+  note, `requestsNote`, over its `earlyEndingLines`); an empty
   ledger (`ledgerIsEmpty`: an unscoped answer whose `earliest_ms` is null,
   whatever the window) names the client base URL from the config panel. The provider row
   builder is `providerRowSection`, named for the row rather than its subject
@@ -9330,17 +9324,20 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   20: the Traffic view (`buildTraffic`), single-source (`query`; `config`
   only repaints the scope strip). Renders the scope strip and the group-by
   picker outside the section boundary, then one sortable expandable table
-  (`traffic-groups`) with a row per group with requests in the range:
-  requests, error rate (`errorRate`: errors over successes plus errors, null
+  (`traffic-groups`) with a row per group with requests in the range
+  (`groupName`, a client in words): requests over the ones that ended early
+  (`requestsFigure`), estimated cost (the one figure, its sort key the shown
+  figure), error rate (`errorRate`: errors over successes plus errors, null
   with neither), input, output, cache read (`cacheReadTokens`: the
-  billed reads, null when no row reported one) and cache write tokens, cost
-  (the one estimated figure, its sort key the shown figure) and cache hit
-  (`cacheHitText`); the API-price note shows only beside a starred figure.
+  billed reads, null when no row reported one) and cache write tokens and
+  cache hit (`cacheHitText`).
   An opened row is the shared detail panel: `trafficPairs` (`timingPairs`:
   one pair per observed p50 / p90 / p99 of TTFT and of latency, latency over
   every request per `LATENCY_POPULATION`; the cache write's
   unknown-lifetime share when any), then the errors by class, the "Ended early"
-  block (`endedEarlyBlock`: disconnected and cancelled counts), the alias chain
+  block (`endedEarlyBlock`: disconnected and cancelled counts from
+  `earlyEndings`, which the lines under Requests here and on Now
+  read too, through `earlyEndingLines`), the alias chain
   block, the "Cost by credential" block (`costSourcesBlock`: dollars per
   source, left out when configured credentials served everything) and the
   "No price" block
@@ -9371,7 +9368,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `usageMeter` with its label spoken only and the reset under the bar
   (`windowResetText`), a fresh reading's age and source in its tooltip and a
   stale or kept one in its notes (`acctWindowNotes`), then the range's
-  requests and its one estimated cost. Each account is its own `<tbody>`
+  requests and its one estimated cost over its missing-price note
+  (`acctCostNode`). Each account is its own `<tbody>`
   refresh unit whose lines span the table (`acctSeatLines`): the daemon's
   credential cause, its fix in a focusable `<code>`, the seat's placement
   per pool told only where the pool holds it back or leaves it unranked
@@ -9385,6 +9383,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   carrying its token as the line's title and hidden text. API-key and cloud
   rows read "no usage windows" (`acctNoWindowText`). `accountsDriverSection`
   ("Background jobs") shows the refresh and poll drivers, stopped reading amber
+  and a running poll that is switched off reading "Off" with no counts
 - `src/handlers/status/dash_63_view_models.js` -- dashboard SCRIPT part 14 of
   20: the Models view (`buildModels`), one section on `models` that also
   reads `attention` (cause words, recovered ages) and `query_models` (the
@@ -9396,7 +9395,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   items worst state first by `MODELS_STATE_RANK`, which ranks
   `breaker_retrying` under `breaker_open`; `modelsListRow`: the upstream
   id, one count per non-ok state, `modelsStateCounts` via
-  `modelsGroupState`, and the lane count); cause lines
+  `modelsGroupState`, and `modelsListSub`: the lane count, and "Restrictions"
+  when any lane's cell is `restricted`); cause lines
   (`models-cause-<key>`, laid out by `modelsCauseLayout` before the first
   model a cause names, `modelsCauseLeads`) lead with the attention item's
   subject, then the lane count, its words and fix (the copyable `fix`
@@ -9546,7 +9546,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   through `onListPick`, `report-problem` and `see-problems`) with one delegated click
   listener per pane root and on the verdict strip, and one keydown and keyup
   listener per pane root (`selectFocusedCode`: Ctrl+A on a focused copyable
-  code selects its text alone; `onListKey` for list keys), the favicons (`faviconState` follows the shown
+  code selects its text alone; `onListKey` for list keys), the focus hint
+  (`syncHint`, `placeHint`: `#hint` shows the title of the `.has-hint` node
+  holding keyboard focus, Escape closing it), the favicons (`faviconState` follows the shown
   verdict: red for a stopped page or a current broken verdict, amber for a
   current degraded one, grey for a verdict not current or aged data), the
   age ticker, the refresh control, the range picker (`#range-trigger`
@@ -10251,7 +10253,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `CellContext::for_lane`) and runs the router's
   `resolve_display` once per nickname. `LaneCell::{shown, layer, action,
   overrode_layer, refusal_effect, nicknames_agree}` give the lane-wide view, each
-  `None` when the nicknames disagree (`Shown` carries the learned `evidence` grade).
+  `None` when the nicknames disagree (`Shown` carries the learned `evidence` grade);
+  `is_restricted` holds when the policy in force restricts the capability for any
+  nickname (a non-learned tier read through the router's `dispatch_carries_out`).
   `LearnedCeiling::of(entry)` decodes a learned output ceiling with its
   `usable` flag from the router's `learned_ceiling_is_usable`, independent of
   the cell's action. `resolve_entries(&CellSources) -> Vec<ResolvedEntry>`
@@ -10260,7 +10264,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   verdict's `shape:<v>` / `ceiling:<n>` token). `resolve_lanes(metas,
   columns, &CellSources) -> Vec<ResolvedLane>` resolves every column on each
   ROUTED lane into owned `ResolvedCell`s (capability, shown, action or
-  `mixed`, refusal effect, layer, the resident entry). `entry_stamps` maps a
+  `mixed`, refusal effect, `is_restricted`, layer, the resident entry). `entry_stamps` maps a
   learned entry's
   instants to epoch ms through the pinned `(now, now_ms)` anchor, and
   `lapse_deadline_ms` gives a negative's runtime lapse instant (decay
@@ -10268,7 +10272,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/local_time.rs` -- `LocalZone` (`load`, `utc`, `offset_at`, `to_local`,
   `now`, `at_unix_ms`, `resolve` -> `CivilInstant`; `from_posix_tz` is
   `cfg(all(test, unix))` and returns `Option`), `TextLayout`, `calendar_text`,
-  `local_text`, `format_seconds`, `format_minutes`, `midnight`, `unix_ms`: the
+  `local_text`, `format_minutes`, `midnight`, `unix_ms`: the
   one owner of instant <-> local wall-clock conversion and of the date-time
   text layouts (local and UTC). Zone rules from tz-rs on Unix, the OS per
   instant on Windows; loaded once per command or request
@@ -10550,8 +10554,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   amount goes through `money_text`, the dashboard's precision
   (`0.00`, cents at a dollar and above, tenths of a cent below, a non-finite
   amount as `-`, an exact tie rounded away from zero like `toFixed`). Every operator- or ledger-sourced string printed to the terminal
-  (group labels, seat / quota tokens, suppressed-session kind and model,
-  reduction decision tokens) passes through `routectl_core::render_operator_text`,
+  (group labels, seat / quota tokens, reduction decision tokens) passes through
+  `routectl_core::render_operator_text`,
   which strips control characters and escape sequences. Quota lines print only
   for seats `AccountIdentities::from_config` lists (`configured_quota`), each
   the last recorded reading with its age (`read=`) and the reset of the window
@@ -10570,13 +10574,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `render_cache_decisions`: the cache-breakpoint block (per-region
   emitted-of-decided counts and the prefix-epoch stable/rewritten/reseeded
   breakdown), suppressed entirely on a window with no decision and no
-  classified epoch, plus `render_suppressed_sessions`: the K-suppressed-session
-  finder block over skip decisions only older versions wrote (one line per
-  triple with the opaque per-process session
-  reference -- never the raw session key -- the provider kind, the model, the
-  suppressed-request count and both suppression instants), newest first, with a
-  cap-hit truncation line and the same drop-counter validity caveat, suppressed
-  entirely on a window with no suppression. Both the per-group `hit%` and the
+  classified epoch. Both the per-group `hit%` and the
   footer's cache hit read the query's token-weighted `cache_hit_pct` (absent
   renders `-` / `n/a`, never `0%`), so the report and the endpoint share one
   rule. The footer also reports client disconnects (with the pre-dispatch
