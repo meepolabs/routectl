@@ -27,9 +27,7 @@ use routectl_core::tool_def::{
 };
 use routectl_core::wire_check::{EditKind, EditSite};
 
-use crate::anthropic_api::request::{
-    HostedToolWithholdTally, speaks_builtins, translate_builtin_tools,
-};
+use crate::anthropic_api::request::{ToolWithholdTally, speaks_builtins, translate_builtin_tools};
 use crate::anthropic_family::{AnthropicFamily, anthropic_family};
 
 use super::super::BedrockConfig;
@@ -346,7 +344,7 @@ pub(super) fn insert_builtin_tools(
         return;
     }
     let id = cfg.id.as_str();
-    let mut hosted = HostedToolWithholdTally::default();
+    let mut hosted = ToolWithholdTally::default();
     let builtins = translate_builtin_tools(req, &mut hosted, crate::wire_declare::tap(req));
     hosted.warn(id);
     flush_hosted_tool_withholds(req, &hosted);
@@ -372,7 +370,7 @@ pub(super) const BAG_TOOLS_KEY: &str = "tools";
 /// per request per kind. A background probe records nothing.
 /// TRANSLATION-DROP: lane=bedrock-converse class=hosted_web_search_unrepresentable test=a_converse_hosted_web_search_withhold_counts_once_on_its_own_lane
 /// TRANSLATION-DROP: policy-action class=hosted_mcp_tool_withheld test=a_converse_hosted_mcp_withhold_counts_one_policy_action
-fn flush_hosted_tool_withholds(req: &ChatRequest, hosted: &HostedToolWithholdTally) {
+fn flush_hosted_tool_withholds(req: &ChatRequest, hosted: &ToolWithholdTally) {
     if req.routectl_internal.background_probe {
         return;
     }

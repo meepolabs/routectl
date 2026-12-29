@@ -186,6 +186,8 @@ fn the_loss_is_counted_reported_and_logged_once_and_each_tool_is_declared() {
             assert_eq!(warns.len(), 1, "{row}: {warns:?}");
             assert_eq!(warns[0].field("count"), Some("3"), "{row}");
             assert_eq!(warns[0].field("tool_choice_withheld"), Some("true"));
+            let remedy = "route the request to a provider that speaks the client's own format";
+            assert!(warns[0].message.contains(remedy), "{row}: {warns:?}");
             let logged = format!("{events:?}");
             for value in ["sentinel_store", "file_search", "bash"] {
                 assert!(!logged.contains(value), "{row}: {logged}");

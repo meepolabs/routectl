@@ -122,11 +122,11 @@ use super::extras::effort_ratio;
 // system turns. The two system-field surfaces are exclusive in one assembly
 // today -- the lift runs only when no canonical system survives -- but the
 // class is counted per request, not per branch.
-pub(crate) use super::tools::{HostedToolWithholdTally, carries_tool, withholds_choice};
 #[cfg(feature = "bedrock")]
 pub(crate) use super::tools::{
     RESPONSES_HOSTED_MCP_TYPE, speaks_builtins, translate_builtin_tools,
 };
+pub(crate) use super::tools::{ToolWithholdTally, carries_tool, withholds_choice};
 pub(crate) use crate::managed_keys::ForeignDialectExtraTally;
 pub(crate) use crate::translation_drop_metrics::ClientFingerprintStripTally;
 
@@ -137,7 +137,7 @@ pub(crate) use crate::translation_drop_metrics::ClientFingerprintStripTally;
 /// of it. Takes the request so a background probe records nothing -- see
 /// `super::probe_aware_metrics`.
 /// TRANSLATION-DROP: policy-action class=hosted_mcp_tool_withheld test=an_anthropic_request_carrying_a_hosted_mcp_tool_counts_one_policy_action
-fn flush_hosted_mcp_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
+fn flush_hosted_mcp_withheld(hosted: &ToolWithholdTally, req: &ChatRequest) {
     if !(hosted.mcp_withheld() && super::is_client_traffic(req)) {
         return;
     }
@@ -159,7 +159,7 @@ fn flush_hosted_mcp_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest
 /// upstream would refuse the whole request. A background probe records
 /// nothing.
 /// TRANSLATION-DROP: lane=anthropic class=hosted_web_search_unrepresentable test=an_anthropic_request_carrying_the_hosted_web_search_counts_one_drop
-fn flush_hosted_web_search_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
+fn flush_hosted_web_search_withheld(hosted: &ToolWithholdTally, req: &ChatRequest) {
     if hosted.web_search_withheld() && super::is_client_traffic(req) {
         crate::translation_drop_metrics::record_translation_drop(
             super::LANE,
@@ -173,7 +173,7 @@ fn flush_hosted_web_search_withheld(hosted: &HostedToolWithholdTally, req: &Chat
 /// Anthropic Messages format has no free-text tool. A background probe records
 /// nothing.
 /// TRANSLATION-DROP: lane=anthropic class=freeform_tool_unrepresentable test=an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane
-fn flush_freeform_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
+fn flush_freeform_withheld(hosted: &ToolWithholdTally, req: &ChatRequest) {
     if hosted.freeform_withheld() && super::is_client_traffic(req) {
         crate::translation_drop_metrics::record_translation_drop(
             super::LANE,
@@ -186,7 +186,7 @@ fn flush_freeform_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) 
 /// lane, and report them: its client's format is not Anthropic's. A background
 /// probe records nothing.
 /// TRANSLATION-DROP: lane=anthropic class=builtin_tool_unrepresentable test=the_loss_is_counted_reported_and_logged_once_and_each_tool_is_declared
-fn flush_builtin_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
+fn flush_builtin_withheld(hosted: &ToolWithholdTally, req: &ChatRequest) {
     if hosted.builtin_withheld() && super::is_client_traffic(req) {
         crate::translation_drop_metrics::record_translation_drop(
             super::LANE,
@@ -1187,7 +1187,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     forward_system_turns: bool,
     cloak_relocates_system: bool,
     fingerprint: &mut ClientFingerprintStripTally,
-    hosted: &mut HostedToolWithholdTally,
+    hosted: &mut ToolWithholdTally,
     response_format: &mut ResponseFormatTally,
     foreign: &mut ForeignDialectExtraTally,
     system_parts: &mut SystemPartDropTally,
@@ -1743,7 +1743,7 @@ pub(crate) fn normalize_for_lane(
         None => req,
     };
     let mut fingerprint = ClientFingerprintStripTally::default();
-    let mut hosted = HostedToolWithholdTally::default();
+    let mut hosted = ToolWithholdTally::default();
     let mut response_format = ResponseFormatTally::default();
     let mut foreign = ForeignDialectExtraTally::default();
     let mut system_parts = SystemPartDropTally::default();

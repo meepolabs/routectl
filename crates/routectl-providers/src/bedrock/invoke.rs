@@ -75,7 +75,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     let mut response_format = crate::anthropic_api::request::ResponseFormatTally::default();
     let mut foreign = crate::anthropic_api::request::ForeignDialectExtraTally::default();
     let mut system_parts = crate::anthropic_api::request::SystemPartDropTally::default();
-    let mut hosted = crate::anthropic_api::request::HostedToolWithholdTally::default();
+    let mut hosted = crate::anthropic_api::request::ToolWithholdTally::default();
     let mut marker_members = crate::anthropic_api::request::CacheMarkerMemberTally::default();
     let mut tool_media = crate::anthropic_api::request::ToolResultMediaTally::default();
     // The same withheld set and operator floor the body beta withhold below
@@ -361,7 +361,7 @@ fn flush_foreign_dialect_tally(
 /// tool type. A background probe records nothing.
 /// TRANSLATION-DROP: lane=bedrock-invoke class=hosted_web_search_unrepresentable test=a_bedrock_invoke_withhold_counts_once_on_its_own_lane
 fn flush_hosted_web_search_tally(
-    tally: &crate::anthropic_api::request::HostedToolWithholdTally,
+    tally: &crate::anthropic_api::request::ToolWithholdTally,
     req: &ChatRequest,
 ) {
     if tally.web_search_withheld() && !req.routectl_internal.background_probe {
@@ -385,7 +385,7 @@ pub fn withholds_choice(req: &ChatRequest) -> bool {
 
 /// Count this request's withheld freeform tool on the Invoke lane.
 /// TRANSLATION-DROP: lane=bedrock-invoke class=freeform_tool_unrepresentable test=an_anthropic_shaped_freeform_withhold_counts_once_on_its_own_lane
-fn flush_freeform_tally(tally: &crate::anthropic_api::request::HostedToolWithholdTally) {
+fn flush_freeform_tally(tally: &crate::anthropic_api::request::ToolWithholdTally) {
     if tally.freeform_withheld() {
         crate::translation_drop_metrics::record_translation_drop(
             LANE,
@@ -399,7 +399,7 @@ fn flush_freeform_tally(tally: &crate::anthropic_api::request::HostedToolWithhol
 /// holds none for a background probe.
 /// TRANSLATION-DROP: lane=bedrock-invoke class=builtin_tool_unrepresentable test=the_loss_is_counted_reported_and_logged_once_and_each_tool_is_declared
 fn flush_builtin_tally(
-    tally: &crate::anthropic_api::request::HostedToolWithholdTally,
+    tally: &crate::anthropic_api::request::ToolWithholdTally,
     req: &ChatRequest,
 ) {
     if tally.builtin_withheld() {

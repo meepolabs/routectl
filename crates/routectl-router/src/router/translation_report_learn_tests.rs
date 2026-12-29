@@ -13,8 +13,7 @@ use std::sync::Arc;
 use futures::stream::BoxStream;
 use routectl_core::{
     ChatChunk, ChatResponse, Message, MessageContent, Provider, RequestProvenance,
-    RequestProvenance::{AnthropicIngress, OpenaiIngress},
-    Result, Role, ToolDef,
+    RequestProvenance::OpenaiIngress, Result, Role, ToolDef,
 };
 use serde_json::{Value, json};
 
@@ -71,6 +70,7 @@ mod bedrock_lanes {
     use crate::router::CapabilityLearnEvent;
     use std::time::{Duration, Instant};
 
+    use routectl_core::RequestProvenance::AnthropicIngress;
     use routectl_core::capability::{
         EvidenceSource, FailurePhase, SignalTier, Verdict, WEB_SEARCH,
     };

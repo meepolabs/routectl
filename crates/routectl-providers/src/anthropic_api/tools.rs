@@ -202,7 +202,7 @@ impl WithheldCount {
 /// the caller that owns the request's telemetry lane counts it.
 #[must_use = "a withhold tally counts nothing until its lane flushes it"]
 #[derive(Debug, Default)]
-pub struct HostedToolWithholdTally {
+pub struct ToolWithholdTally {
     mcp: WithheldCount,
     web_search: WithheldCount,
     freeform: FreeformLoss,
@@ -211,7 +211,7 @@ pub struct HostedToolWithholdTally {
     builtin_types: Vec<TranslationKey>,
 }
 
-impl HostedToolWithholdTally {
+impl ToolWithholdTally {
     pub const fn mcp_withheld(&self) -> bool {
         self.mcp.any()
     }
@@ -294,7 +294,8 @@ impl HostedToolWithholdTally {
                 count = self.builtin.tools,
                 tool_choice_withheld = self.builtin.tool_choice,
                 "anthropic-shaped egress: tool that is no function withheld (the client's format \
-                 is not Anthropic's); the turn runs without it",
+                 is not Anthropic's); the turn runs without it. To use such a tool, route the \
+                 request to a provider that speaks the client's own format",
             );
         }
         crate::withheld_capability::warn_freeform_loss(provider_id, self.freeform);
@@ -326,7 +327,7 @@ enum Site {
 /// client's format is not Anthropic's ([`speaks_builtins`]).
 pub(super) fn translate_tools(
     req: &ChatRequest,
-    tally: &mut HostedToolWithholdTally,
+    tally: &mut ToolWithholdTally,
     tap: Option<&WireTap>,
     carriers: Carriers,
 ) -> Vec<AnthropicTool> {
@@ -359,7 +360,7 @@ pub(super) fn translate_tools(
 #[cfg(feature = "bedrock")]
 pub fn translate_builtin_tools(
     req: &ChatRequest,
-    tally: &mut HostedToolWithholdTally,
+    tally: &mut ToolWithholdTally,
     tap: Option<&WireTap>,
 ) -> Vec<AnthropicTool> {
     translate_tools(req, tally, tap, Carriers::Withhold)
@@ -382,7 +383,7 @@ pub(super) fn translate_tool_choice_withholding_tools(
     names_freeform: bool,
     has_tools: bool,
     has_wire_tools: bool,
-    tally: &mut HostedToolWithholdTally,
+    tally: &mut ToolWithholdTally,
     tap: Option<&WireTap>,
 ) -> Option<Value> {
     let tc = req.tool_choice.as_ref();
