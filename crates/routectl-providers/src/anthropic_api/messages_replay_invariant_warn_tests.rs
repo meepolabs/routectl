@@ -246,3 +246,96 @@ fn both_events_keep_full_index_lists_when_within_cap() {
         "every dropped index must be present when under the cap"
     );
 }
+
+/// An assistant turn with no content, holding one foreign reasoning detail.
+fn foreign_reasoning_turn() -> Message {
+    let mut msg = assistant_msg(Vec::new());
+    msg.content = MessageContent::Null;
+    msg.reasoning_details = vec![ReasoningDetail {
+        kind: ReasoningDetailKind::Text,
+        id: None,
+        format: Some("openai-responses-v1".into()),
+        index: None,
+        payload: serde_json::json!({"text": "T"}),
+    }];
+    msg
+}
+
+fn user_msg(text: &str) -> Message {
+    Message {
+        role: Role::User,
+        ..assistant_msg(vec![text_part(text)])
+    }
+}
+
+/// The wire body and the whole-turn removals declared for `messages` under
+/// `policy`, with the WARN and DEBUG lines the assembly wrote.
+fn assembled(
+    messages: Vec<Message>,
+    policy: CoreHistoryReasoning,
+    client_indices: Vec<usize>,
+) -> (serde_json::Value, Vec<String>, Vec<CapturedEvent>) {
+    use routectl_core::wire_check::{EditSite, Leg, WireTap};
+
+    let mut req = request_of(messages);
+    let tap = WireTap::admitted();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+    req.routectl_internal.history_reasoning = Some(policy);
+    req.routectl_internal.chat_message_indices = client_indices;
+    let provider = crate::anthropic_api::AnthropicApiProvider::new(
+        crate::anthropic_api::AnthropicApiConfig::new("prov-test", "k"),
+    );
+    let mut body = serde_json::Value::Null;
+    let events = capture_events(|| {
+        body = routectl_core::Provider::normalize_request(&provider, &req).expect("normalize");
+    });
+    let removed = tap
+        .take_request()
+        .edits(Leg::Request)
+        .iter()
+        .filter(|edit| edit.site() == EditSite::HistoryReasoningStrip)
+        .map(|edit| edit.path().to_string())
+        .collect();
+    (body, removed, events)
+}
+
+/// A turn of reasoning alone that is dropped is declared at the client's
+/// index, named by the dropped-turn line, and its reasoning stays in the one
+/// count of skipped blocks beside that of a turn that is sent.
+#[test]
+fn a_dropped_reasoning_turn_is_declared_and_its_reasoning_still_counted() {
+    // Arrange
+    let mut sent = foreign_reasoning_turn();
+    sent.content = MessageContent::Text("b".into());
+    let messages = vec![user_msg("a"), foreign_reasoning_turn(), sent, user_msg("c")];
+
+    // Act
+    let (body, removed, events) = assembled(messages, CoreHistoryReasoning::Auto, vec![1, 2, 3, 4]);
+
+    // Assert
+    assert_eq!(body["messages"].as_array().map(Vec::len), Some(3), "{body}");
+    assert_eq!(removed, ["/messages/2"]);
+    let dropped = sole_event_containing(&events, DROPPED_TURN_LINE, tracing::Level::DEBUG);
+    assert_eq!(dropped.field("dropped_turns"), Some("1"));
+    let skipped = sole_event_containing(
+        &events,
+        "skipping reasoning blocks on replay",
+        tracing::Level::WARN,
+    );
+    assert_eq!(skipped.field("skipped_count"), Some("2"));
+}
+
+/// `preserve` drops no turn: the emptied one keeps the body it had.
+#[test]
+fn a_reasoning_turn_is_kept_under_preserve() {
+    // Act
+    let messages = vec![user_msg("a"), foreign_reasoning_turn(), user_msg("c")];
+    let (body, removed, _) = assembled(messages, CoreHistoryReasoning::Preserve, Vec::new());
+
+    // Assert
+    assert_eq!(
+        body["messages"][1],
+        serde_json::json!({"role": "assistant", "content": [{"type": "text", "text": ""}]})
+    );
+    assert!(removed.is_empty(), "{removed:?}");
+}

@@ -47,6 +47,9 @@ mod codex_search_history_e2e_tests;
 #[path = "converted_search_e2e_tests.rs"]
 mod converted_search_e2e_tests;
 #[cfg(test)]
+#[path = "emptied_turn_e2e_tests.rs"]
+mod emptied_turn_e2e_tests;
+#[cfg(test)]
 #[path = "freeform_cross_format_tests.rs"]
 mod freeform_cross_format_tests;
 #[cfg(test)]

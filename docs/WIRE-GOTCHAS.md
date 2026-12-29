@@ -878,6 +878,19 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   (`event=empty_content_backstop`) is folded into the same per-attempt
   tally with a `backstop_count`, so a Null-content transcript's WARN
   count stays independent of turn count.
+  An assistant turn that held nothing but reasoning this wire does not
+  send (a Responses client's own reasoning item, or a Chat client's plain
+  text) is left out whole, under every policy but `preserve`; its details
+  still count in the lines above. Observed 2026-12-29 on the Claude API with
+  a login and `claude-haiku-5-5`: an assistant turn of one text block `""`
+  draws a 400 `invalid_request_error`, `messages: text content blocks must
+  be non-empty`. The API key, Bedrock Mantle and Bedrock Invoke send the same
+  body and were not asked. A turn a Messages client sent empty itself goes
+  out as it came, so that client gets the refusal.
+  An emptied turn right after a system turn that a Messages client placed
+  itself is kept too, and goes out as one empty text block: without it that
+  system turn could stand before a user turn, a position this format does not
+  take (see "A canonical field that duplicates a wire field").
   The Converse egress
   (`bedrock/converse/messages.rs`, `emit_reasoning_blocks_converse`)
   mirrors ONLY the unsigned aggregation, under its own distinct message

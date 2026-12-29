@@ -910,7 +910,6 @@ const ANTHROPIC_BODY: &str = concat!(
     r#""role":"assistant"},{"content":[{"content":"out b","tool_use_id":"b","#,
     r#""type":"tool_result"},{"content":"out a","tool_use_id":"a","type":"tool_result"},"#,
     r#"{"content":"out c","tool_use_id":"c","type":"tool_result"}],"role":"user"},"#,
-    r#"{"content":[{"text":"","type":"text"}],"role":"assistant"},"#,
     r#"{"content":[{"text":"half way","type":"text"},{"id":"d","input":{"for":"d"},"#,
     r#""name":"lookup","type":"tool_use"}],"role":"assistant"},{"content":[{"content":"out d","#,
     r#""tool_use_id":"d","type":"tool_result"}],"role":"user"},{"content":"second","#,

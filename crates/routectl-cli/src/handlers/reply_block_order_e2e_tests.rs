@@ -375,6 +375,14 @@ async fn provider(target: &str, origin: &str) -> (Arc<dyn Provider>, &'static st
             cfg.mantle = mantle;
             (Arc::new(AnthropicApiProvider::new(cfg)), UPSTREAM)
         }
+        "anthropic-login" => {
+            let token = Arc::new(StaticToken::new("synthetic"));
+            let mut cfg = AnthropicApiConfig::new_with_auth(target, token);
+            cfg.base_url = origin.to_string();
+            cfg.auth_kind = routectl_providers::anthropic_api::AuthKind::OauthBearer;
+            cfg.client_identity = true;
+            (Arc::new(AnthropicApiProvider::new(cfg)), UPSTREAM)
+        }
         "invoke" => (
             bedrock(BedrockShape::Invoke, origin).await,
             BEDROCK_MODEL_ID,

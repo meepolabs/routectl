@@ -1293,7 +1293,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     let source_indices = replay.source_indices.as_deref();
     let walked_policy = system_turns.through(source_indices);
     let translated = translate_messages(
-        id,
+        replay.skips,
         &messages,
         source_indices,
         walked_policy,
