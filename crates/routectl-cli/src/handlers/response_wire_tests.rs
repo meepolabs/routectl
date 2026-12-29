@@ -1594,6 +1594,71 @@ async fn the_declared_responses_status_rebuild_explains_only_its_own_change() {
     }
 }
 
+/// An upstream's `response.incomplete` stream records clean for every reason
+/// the render gives back, also one it writes under another name.
+#[tokio::test]
+async fn an_incomplete_responses_reply_records_clean_for_every_reason() {
+    // (upstream reason, reason the client reads)
+    let rows = [
+        ("max_output_tokens", "max_output_tokens"),
+        ("content_filter", "content_filter"),
+        ("pause_turn", "pause_turn"),
+        ("content_filtered", "content_filter"),
+        ("guardrail_intervened", "content_filter"),
+        ("model_context_window_exceeded", "max_output_tokens"),
+        ("refusal", "refusal"),
+    ];
+    for (reason, told) in rows {
+        for stream in [false, true] {
+            // Arrange
+            let mut done = responses_body();
+            done["created_at"] = json!(if stream { 0 } else { 1_700_000_000_i64 });
+            done["status"] = json!("incomplete");
+            done["incomplete_details"] = json!({"reason": reason});
+            let opened = Dialect::Responses.stream_body(None);
+            let (opened, _) = opened
+                .split_once("event: response.completed")
+                .expect("terminal event");
+            let last = json!({"type": "response.incomplete", "response": done});
+            let body = format!("{opened}event: response.incomplete\ndata: {last}\n\n");
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path(Dialect::Responses.upstream_path()))
+                .respond_with(sse(body))
+                .mount(&server)
+                .await;
+            let router = router(Dialect::Responses, &server.uri(), CHECK_EVERY).await;
+            let swap = Arc::new(arc_swap::ArcSwap::from_pointee(router));
+
+            // Act
+            let client = send(Dialect::Responses, &swap, stream, Render::AsShipped).await;
+            let snapshot = swap.load().wire_check_snapshot();
+
+            // Assert
+            let client = String::from_utf8_lossy(&client);
+            let context = format!("{reason} stream={stream}: {client}");
+            let details = json!({"reason": told}).to_string();
+            assert!(client.contains(&details), "{context}");
+            assert!(client.contains("\"status\":\"incomplete\""), "{context}");
+            assert_eq!(
+                client.contains("event: response.incomplete\n"),
+                stream,
+                "{context}"
+            );
+            assert_eq!(
+                response_findings(&snapshot),
+                Vec::<(String, &str)>::new(),
+                "{context}"
+            );
+            assert_eq!(
+                outcomes(&snapshot),
+                [(Dialect::Responses.lane(), CheckOutcome::Clean, 2)],
+                "{context}"
+            );
+        }
+    }
+}
+
 /// The upstream's stream for a message followed by a freeform custom tool
 /// call, an output item the canonical chunk does not model.
 fn responses_message_then_custom_call_stream() -> (String, Value) {

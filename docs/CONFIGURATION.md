@@ -2504,7 +2504,10 @@ filters were tested against synthetic replies only.
   `incomplete`. This holds for every provider that serves Claude. routectl
   does not continue the turn on its own. By its source code, Codex shows the
   text so far and then stops the turn with an error, where such a turn used
-  to look finished. This has not been seen with a provider.
+  to look finished. This has not been seen with a provider. A reply that was
+  cut, filtered or refused also ends as `incomplete`: see
+  [WIRE-GOTCHAS](WIRE-GOTCHAS.md), "A Responses client reads an unfinished
+  reply as `incomplete`".
 - **Left out.** Titles in the search item, the passages Claude quotes,
   everything it encrypts, and the blocks of its other server tools in a reply
   that searched.

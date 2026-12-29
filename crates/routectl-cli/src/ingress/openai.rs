@@ -27,6 +27,7 @@ use routectl_core::{
 use serde_json::{Map, Value};
 
 use super::join_text_kept_apart;
+use super::nearest_openai_finish_reason;
 use super::normalize_client_betas;
 use super::openai_search::{HeldSources, holds_nothing, offer_search, take_searches};
 use super::openai_tool_identity::ToolCallIdentity;
@@ -1183,19 +1184,13 @@ const OPENAI_VALID_FINISH_REASONS: &[&str] = &[
 /// Returns `Some(mapped)` only when a rewrite is required; an
 /// already-valid value returns `None` and is left untouched.
 ///
-/// Mapping:
-///   `refusal` / `guardrail_intervened` / `content_filtered` -> `content_filter`
-///   `model_context_window_exceeded`                         -> `length`
-///   any other non-spec value (`pause_turn`, unknown)        -> `stop`
+/// A reason `nearest_openai_finish_reason` has none for (`pause_turn`,
+/// unknown) becomes `stop`.
 fn map_openai_finish_reason(reason: &str) -> Option<&'static str> {
     if OPENAI_VALID_FINISH_REASONS.contains(&reason) {
         return None;
     }
-    Some(match reason {
-        "refusal" | "guardrail_intervened" | "content_filtered" => "content_filter",
-        "model_context_window_exceeded" => "length",
-        _ => "stop",
-    })
+    Some(nearest_openai_finish_reason(reason).unwrap_or("stop"))
 }
 
 /// Rewrite every non-spec `Choice.finish_reason` in a `ChatResponse` to a

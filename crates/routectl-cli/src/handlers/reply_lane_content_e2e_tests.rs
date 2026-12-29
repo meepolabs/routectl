@@ -152,7 +152,11 @@ async fn a_messages_stream_client_gets_the_stop_sequence_that_ended_the_turn() {
 
 /// A Responses stream of `events`, ended by a `kind` event whose body holds
 /// `ending`'s members.
-fn responses_upstream(events: Vec<Value>, kind: &str, ending: Value) -> ResponseTemplate {
+pub(super) fn responses_upstream(
+    events: Vec<Value>,
+    kind: &str,
+    ending: Value,
+) -> ResponseTemplate {
     let response = |members: Value| {
         let mut body = json!({"id": "resp_1", "object": "response",
             "created_at": 1_700_000_000_i64, "model": UPSTREAM, "output": [],
@@ -184,7 +188,7 @@ fn upstream_message() -> Value {
 }
 
 /// The events that stream [`upstream_message`] at `index`.
-fn message_events(index: usize) -> Vec<Value> {
+pub(super) fn message_events(index: usize) -> Vec<Value> {
     vec![
         item_added(
             index,

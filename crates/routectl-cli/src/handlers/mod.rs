@@ -98,6 +98,9 @@ mod reply_citations_e2e_tests;
 #[path = "reply_content_e2e_tests.rs"]
 mod reply_content_e2e_tests;
 #[cfg(test)]
+#[path = "reply_ending_e2e_tests.rs"]
+mod reply_ending_e2e_tests;
+#[cfg(test)]
 #[path = "reply_lane_content_e2e_tests.rs"]
 mod reply_lane_content_e2e_tests;
 #[cfg(test)]

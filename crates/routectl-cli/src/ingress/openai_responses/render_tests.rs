@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 
-use routectl_core::wire_check::IngressDialect;
+use routectl_core::wire_check::{EditKind, IngressDialect};
 use routectl_core::{
     BEDROCK_MANTLE, CODEX_OAUTH, ChatResponse, ContentPart, KnownContentPart, Message,
     MessageContent, MessageItemKey, OPENAI_APIKEY, OPENAI_RESPONSES_V1, ReasoningDetail,
@@ -16,7 +16,11 @@ use routectl_core::{
     schema::Choice,
 };
 
-use super::{RESERVED_OUTPUT_TEXT_PART, citation_at, output_text_block, render_responses_response};
+use super::{
+    RESERVED_OUTPUT_TEXT_PART, citation_at, declare_status_rebuild, output_text_block,
+    render_responses_response,
+};
+use crate::ingress::ResponseEdits;
 
 // ---------------------------------------------------------------------------
 // Builders
@@ -267,6 +271,43 @@ fn missing_finish_reason_defaults_to_completed() {
 
     // Assert
     assert_eq!(v["status"], "completed");
+}
+
+/// Each edit is declared only for a finish reason whose rebuild can differ
+/// from what a Responses upstream sent.
+#[test]
+fn the_status_rebuild_declares_only_what_it_changes() {
+    let status = ("/status", EditKind::Rewrite);
+    let details = ("/incomplete_details", EditKind::Remove);
+    let reason = ("/incomplete_details/reason", EditKind::Rewrite);
+    let rows = [
+        (Some("stop"), vec![details]),
+        (Some("tool_calls"), vec![details]),
+        (Some("error"), vec![details]),
+        (Some("length"), vec![]),
+        (Some("content_filter"), vec![]),
+        (Some("pause_turn"), vec![]),
+        (Some("refusal"), vec![]),
+        (Some("model_context_window_exceeded"), vec![reason]),
+        (Some("guardrail_intervened"), vec![reason]),
+        (Some("content_filtered"), vec![reason]),
+        (Some("some_future_reason"), vec![status, details]),
+        (None, vec![status, details]),
+    ];
+    for (finish_reason, expected) in rows {
+        let mut edits = ResponseEdits::recording();
+
+        // Act
+        declare_status_rebuild(finish_reason, &mut edits);
+
+        // Assert
+        let declared: Vec<_> = edits
+            .as_slice()
+            .iter()
+            .map(|edit| (edit.path(), edit.kind()))
+            .collect();
+        assert_eq!(declared, expected, "{finish_reason:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------

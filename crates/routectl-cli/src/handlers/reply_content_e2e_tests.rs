@@ -95,7 +95,7 @@ pub(super) fn messages_reply(client: &[u8], streamed: bool) -> (Vec<Value>, Valu
 /// A Responses reply: its output items without their minted ids, status and
 /// usage. A streamed one must open and close each item at the next index,
 /// stream the arguments its done item holds, and repeat every item in the
-/// completed response.
+/// response of its one terminal event, which is named after the status.
 pub(super) fn responses_reply(client: &[u8], streamed: bool) -> (Vec<Value>, Value, Value) {
     let response = if streamed {
         let events = event_payloads(client);
@@ -121,11 +121,14 @@ pub(super) fn responses_reply(client: &[u8], streamed: bool) -> (Vec<Value>, Val
             );
         }
         assert_eq!(of("response.output_item.added").len(), done.len());
-        let completed = of("response.completed");
-        assert_eq!(completed.len(), 1, "one terminal event");
-        let response = completed[0]["response"].clone();
+        let mut terminals = of("response.completed");
+        terminals.extend(of("response.incomplete"));
+        assert_eq!(terminals.len(), 1, "one terminal event");
+        let response = terminals[0]["response"].clone();
+        let status = response["status"].as_str().expect("status");
+        assert_eq!(terminals[0]["type"], format!("response.{status}"));
         let items: Vec<Value> = done.iter().map(|e| e["item"].clone()).collect();
-        assert_eq!(response["output"], json!(items), "completed output");
+        assert_eq!(response["output"], json!(items), "terminal output");
         response
     } else {
         serde_json::from_slice(client).expect("response")

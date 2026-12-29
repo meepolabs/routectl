@@ -585,31 +585,19 @@ fn finish_reason_tool_calls_maps_to_completed_status() {
 }
 
 #[test]
-fn finish_reason_length_maps_to_incomplete_status() {
-    let mut state = fresh();
-    let _ = render(&mut state, text_chunk("hi"));
-    let _ = render(&mut state, finish_chunk("length", None));
-    let events = render_eos_internal(&mut state);
-    let completed = data_of(&events, "response.completed");
-    assert_eq!(completed["response"]["status"], "incomplete");
-    assert_eq!(
-        completed["response"]["incomplete_details"]["reason"],
-        "max_output_tokens"
-    );
-}
-
-#[test]
-fn finish_reason_content_filter_maps_to_incomplete_with_reason() {
-    let mut state = fresh();
-    let _ = render(&mut state, text_chunk("hi"));
-    let _ = render(&mut state, finish_chunk("content_filter", None));
-    let events = render_eos_internal(&mut state);
-    let completed = data_of(&events, "response.completed");
-    assert_eq!(completed["response"]["status"], "incomplete");
-    assert_eq!(
-        completed["response"]["incomplete_details"]["reason"],
-        "content_filter"
-    );
+fn a_cut_or_filtered_stream_ends_with_the_incomplete_event_and_its_reason() {
+    for (finish, reason) in [
+        ("length", "max_output_tokens"),
+        ("content_filter", "content_filter"),
+    ] {
+        let mut state = fresh();
+        let _ = render(&mut state, text_chunk("hi"));
+        let _ = render(&mut state, finish_chunk(finish, None));
+        let events = render_eos_internal(&mut state);
+        let response = &data_of(&events, "response.incomplete")["response"];
+        assert_eq!(response["status"], "incomplete", "{finish}");
+        assert_eq!(response["incomplete_details"]["reason"], reason);
+    }
 }
 
 #[test]

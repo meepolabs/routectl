@@ -667,11 +667,22 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `openai_finish_to_anthropic_stop` reverse-maps the four overlap
   values and passes unknown values through, so claude-code's
   per-stop-reason error handling for `pause_turn`, `refusal`, and
-  `model_context_window_exceeded` works. A Responses client gets
-  `pause_turn` as the status `incomplete` with that reason, and a stream ends
-  with the event `response.incomplete`, because Codex reads the ending by the
-  event's name. A turn cut at the token limit still ends with
-  `response.completed`, its status `incomplete`.
+  `model_context_window_exceeded` works.
+
+- **A Responses client reads an unfinished reply as `incomplete`.** From
+  every provider format the status is `incomplete`, `incomplete_details`
+  gives the reason, and a stream ends with the event `response.incomplete`,
+  because Codex reads the ending by the event's name and not by the status.
+  The reason is `max_output_tokens` for a reply cut at the token limit or at
+  the context window (`model_context_window_exceeded`), `content_filter` for
+  a filtered one (`content_filter`, and Bedrock's `guardrail_intervened` and
+  `content_filtered`), `pause_turn` for a turn Claude paused, and `refusal`
+  for one Claude refused. Any other reason reads as completed. `refusal` is
+  routectl's own reason, not one of OpenAI's: by its source code, Codex sends
+  a turn that ends with `content_filter` again, by default up to five times,
+  and a refused one would be refused again. After the other reasons it stops
+  the turn with an error. This was read in its source, not run. Chat clients
+  still read `content_filter` for a refusal.
 
 - **Matched `stop_sequence` round-trip.** The canonical schema
   carries the matched value via `Choice.matched_stop_sequence:

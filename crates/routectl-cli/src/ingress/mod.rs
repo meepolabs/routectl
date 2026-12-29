@@ -388,6 +388,17 @@ pub(crate) fn join_text_kept_apart(resp: &mut ChatResponse) {
     }
 }
 
+/// The OpenAI finish reason nearest to a stop reason of Claude or Bedrock
+/// that the provider parsers pass through as it is; `None` for a reason with
+/// no near one (`pause_turn`) and for any other value.
+pub(crate) fn nearest_openai_finish_reason(reason: &str) -> Option<&'static str> {
+    match reason {
+        "refusal" | "guardrail_intervened" | "content_filtered" => Some("content_filter"),
+        "model_context_window_exceeded" => Some("length"),
+        _ => None,
+    }
+}
+
 /// The joined text of a `content` made only of text parts, when they come
 /// from a Messages upstream or at least one carries members.
 fn text_kept_apart(content: &MessageContent, from_messages: bool) -> Option<String> {

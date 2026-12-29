@@ -99,9 +99,9 @@ pub struct ResponsesStreamState {
     /// Have we emitted the opening `response.created` event yet? Set on
     /// the first chunk.
     started: bool,
-    /// True once the terminal `response.completed` / `response.failed`
-    /// event was emitted. Idempotency guard for `render_eos` /
-    /// `render_error_eos`.
+    /// True once the terminal `response.completed` /
+    /// `response.incomplete` / `response.failed` event was emitted.
+    /// Idempotency guard for `render_eos` / `render_error_eos`.
     finished: bool,
     /// Monotonic `sequence_number` counter stamped on every emitted
     /// event (the Responses protocol requires it to increase by one per

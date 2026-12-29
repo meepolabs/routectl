@@ -21,7 +21,7 @@
 //!         and response.refusal.done)
 //!   -> response.output_item.done
 //!   ... (reasoning / function_call items) ...
-//! response.completed
+//! response.completed (response.incomplete, response.failed)
 //! ```
 //!
 //! So this state machine SYNTHESIZES the item/part brackets: it opens an
@@ -60,10 +60,10 @@ use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use crate::ingress::{IngressStreamState, ResponseEdits, SseEvent, StreamErrorClass};
 
 use super::render::{
-    ANNOTATIONS, PAUSED, ReasoningItemBuilder, ReasoningPartKey, accumulate_reasoning_detail,
-    citation_at, declare_error_omission, declare_message_item_status, declare_status_rebuild,
+    ANNOTATIONS, ReasoningItemBuilder, ReasoningPartKey, accumulate_reasoning_detail, citation_at,
+    declare_error_omission, declare_message_item_status, declare_status_rebuild,
     function_call_item, message_item, output_text_block, reasoning_item,
-    render_responses_response_declared, shown_text, stamp_namespace, status_from_finish_reason,
+    render_responses_response_declared, reply_ending, shown_text, stamp_namespace,
     with_function_call_members, with_message_members, with_part_members, with_reasoning_members,
     with_response_members,
 };
@@ -1357,7 +1357,7 @@ fn stash_finish(fr: &str, usage: Option<UsageDelta>, state: &mut ResponsesStream
 }
 
 // ---------------------------------------------------------------------------
-// render_eos -- terminal response.completed
+// render_eos -- the terminal event
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -1384,28 +1384,19 @@ pub(super) fn render_eos_declared(
     let finished_output = completed_output(state);
     flush_tool_calls(state, &mut events, edits);
 
-    let finish_reason = state.pending_finish_reason.clone();
-    let (status, incomplete_details) = status_from_finish_reason(finish_reason.as_deref());
-    declare_error_omission(&status, edits);
-    let mut body = response_skeleton(state, &status, finished_output, state.pending_usage.clone());
-    if let (Some(obj), Some(details)) = (body.as_object_mut(), incomplete_details) {
+    let ending = reply_ending(state.pending_finish_reason.as_deref());
+    declare_error_omission(ending.status, edits);
+    let mut body = response_skeleton(
+        state,
+        ending.status,
+        finished_output,
+        state.pending_usage.clone(),
+    );
+    if let (Some(obj), Some(details)) = (body.as_object_mut(), ending.incomplete_details()) {
         obj.insert("incomplete_details".into(), details);
     }
     let body = with_response_members(body, &state.response_members);
-    // A "failed" status is delivered via the distinct `response.failed`
-    // event -- real Responses SDKs and the egress reader key off the event
-    // NAME, so `response.completed(status=failed)` is non-conformant, and so
-    // would a paused turn read as finished. The accumulated usage and partial
-    // output already sit in `body`; only the event name diverges (branch
-    // around the shared skeleton, not inside).
-    let event_name = if status == "failed" {
-        "response.failed"
-    } else if finish_reason.as_deref() == Some(PAUSED) {
-        "response.incomplete"
-    } else {
-        "response.completed"
-    };
-    push_response_event(state, &mut events, event_name, body);
+    push_response_event(state, &mut events, ending.event, body);
     withhold_unplaced(&mut state.carried, edits);
     state.finished = true;
     events

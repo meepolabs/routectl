@@ -2,6 +2,8 @@
 //! speaks to Claude, whole and streamed. Every request runs through the real
 //! `ingress_handle`. Upstreams are loopback mocks; no test leaves the host.
 
+use routectl_providers::anthropic_api::AuthKind;
+use routectl_router::ProviderEntry;
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
@@ -11,13 +13,13 @@ use super::reply_content_e2e_tests::{
 use super::reply_lane_content_e2e_tests::MessagesLane;
 use super::stream_tool_identity_tests::converse_frame;
 use super::zero_detection_tests::{
-    BedrockShape, Case, Egress, Ingress, bedrock_case, event_payloads,
+    BedrockShape, Case, Egress, Ingress, anthropic_provider, bedrock_case, event_payloads,
 };
 
 const LANES: [&str; 4] = ["direct", "mantle", "invoke", "converse"];
 
 /// `client` asking `lane`, which answers `text` ended by `stop`.
-fn ended(lane: &str, client: Ingress, streamed: bool, stop: &str) -> Case {
+pub(super) fn ended(lane: &str, client: Ingress, streamed: bool, stop: &str) -> Case {
     if lane == "converse" {
         let upstream = converse(streamed, stop);
         let body = request(client, streamed);
@@ -34,10 +36,17 @@ fn ended(lane: &str, client: Ingress, streamed: bool, stop: &str) -> Case {
     let whole = messages_body(&blocks, (stop, Value::Null));
     let frames = messages_frames(&blocks, (stop, Value::Null));
     let mut probe = messages.answering(client, streamed, &whole, &frames);
-    if lane == "mantle" {
-        probe.egress = Egress::AnthropicMantle;
+    match lane {
+        "mantle" => probe.egress = Egress::AnthropicMantle,
+        "login" => probe.egress = Egress::Entry(anthropic_login),
+        _ => {}
     }
     probe
+}
+
+/// The Anthropic API with the credential sent as a login's bearer token.
+fn anthropic_login(base: &str) -> ProviderEntry {
+    anthropic_provider(base).with_auth_kind(AuthKind::OauthBearer)
 }
 
 fn converse(streamed: bool, stop: &str) -> ResponseTemplate {
@@ -69,7 +78,7 @@ fn converse(streamed: bool, stop: &str) -> ResponseTemplate {
 
 /// The name of the event that ended a Responses reply, empty for a whole one,
 /// and the response it holds.
-fn ending(client: &[u8], streamed: bool) -> (String, Value) {
+pub(super) fn ending(client: &[u8], streamed: bool) -> (String, Value) {
     if !streamed {
         let response = serde_json::from_slice(client).expect("response");
         return (String::new(), response);
@@ -80,35 +89,30 @@ fn ending(client: &[u8], streamed: bool) -> (String, Value) {
 }
 
 /// A Responses client is told that a paused turn is not finished, by the
-/// status and by the name of the event that ends a stream. A turn cut at the
-/// token limit still ends with the event it always did.
+/// status and by the name of the event that ends a stream.
 #[tokio::test]
 async fn a_paused_claude_turn_reaches_a_responses_client_as_incomplete() {
-    let rows = [
-        ("pause_turn", "pause_turn", "response.incomplete"),
-        ("max_tokens", "max_output_tokens", "response.completed"),
-    ];
     for lane in LANES {
-        for (stop, reason, event) in rows {
-            for streamed in [false, true] {
-                // Act
-                let client = received(&ended(lane, Ingress::Responses, streamed, stop)).await;
+        for streamed in [false, true] {
+            // Act
+            let probe = ended(lane, Ingress::Responses, streamed, "pause_turn");
+            let client = received(&probe).await;
 
-                // Assert
-                let context = format!("{lane}, {stop}, streamed={streamed}");
-                let (name, response) = ending(&client, streamed);
-                assert_eq!(name, if streamed { event } else { "" }, "{context}");
-                assert_eq!(response["status"], "incomplete", "{context}");
-                assert_eq!(
-                    response["incomplete_details"],
-                    json!({"reason": reason}),
-                    "{context}"
-                );
-                assert_eq!(
-                    response["output"][0]["content"][0]["text"], "Looking.",
-                    "{context}"
-                );
-            }
+            // Assert
+            let context = format!("{lane}, streamed={streamed}");
+            let (name, response) = ending(&client, streamed);
+            let event = if streamed { "response.incomplete" } else { "" };
+            assert_eq!(name, event, "{context}");
+            assert_eq!(response["status"], "incomplete", "{context}");
+            assert_eq!(
+                response["incomplete_details"],
+                json!({"reason": "pause_turn"}),
+                "{context}"
+            );
+            assert_eq!(
+                response["output"][0]["content"][0]["text"], "Looking.",
+                "{context}"
+            );
         }
     }
 }

@@ -16,10 +16,14 @@
 //! stop / tool_calls -> "completed"
 //! length            -> "incomplete" + reason "max_output_tokens"
 //! pause_turn        -> "incomplete" + reason "pause_turn"
+//! refusal           -> "incomplete" + reason "refusal"
 //! content_filter    -> "incomplete" + reason "content_filter"
 //! error             -> "failed"
 //! unknown / None    -> "completed" (a normal finished turn)
 //! ```
+//!
+//! [`reply_ending`] also reads the Claude and Bedrock stop reasons that reach
+//! this render as the upstream wrote them.
 //!
 //! `output[]` items render in arrival order from the first choice's
 //! message:
@@ -79,7 +83,7 @@ use routectl_providers::openai_responses::{
 };
 
 use super::claude_reasoning;
-use crate::ingress::{ResponseEdits, join_text_kept_apart};
+use crate::ingress::{ResponseEdits, join_text_kept_apart, nearest_openai_finish_reason};
 
 /// Render a canonical `ChatResponse` into a Responses `response` object.
 #[cfg(test)]
@@ -129,10 +133,10 @@ pub(super) fn render_responses_response_declared(
     let finish_reason = first.and_then(|c| c.finish_reason.as_deref());
 
     declare_status_rebuild(finish_reason, edits);
-    let (status, incomplete_details) = status_from_finish_reason(finish_reason);
-    declare_error_omission(&status, edits);
-    body.insert("status".into(), Value::String(status));
-    if let Some(details) = incomplete_details {
+    let ending = reply_ending(finish_reason);
+    declare_error_omission(ending.status, edits);
+    body.insert("status".into(), Value::String(ending.status.into()));
+    if let Some(details) = ending.incomplete_details() {
         body.insert("incomplete_details".into(), details);
     }
 
@@ -249,64 +253,92 @@ fn merge_unreserved(
 // status + incomplete_details (inverse of map_finish_reason)
 // ---------------------------------------------------------------------------
 
-/// Map a canonical `finish_reason` back to the Responses `status` +
-/// optional `incomplete_details`. Inverse of the egress
-/// `map_finish_reason`:
-///   - "stop" / "tool_calls"  -> "completed" (no incomplete_details)
-///   - "length"               -> "incomplete" + reason max_output_tokens
-///   - "content_filter"       -> "incomplete" + reason content_filter
-///   - "error"                -> "failed"
-///   - "pause_turn"           -> "incomplete" + reason pause_turn (Claude
-///     stopped inside a turn that is not finished)
-///   - None / anything else   -> "completed". Other reasons do arrive: the
-///     Claude and Bedrock parsers pass a stop reason they do not map
-///     through as it is, and so does the Responses parser an unknown
-///     incomplete reason
-pub(super) fn status_from_finish_reason(finish_reason: Option<&str>) -> (String, Option<Value>) {
-    match finish_reason {
-        Some("length") => (
-            "incomplete".to_string(),
-            Some(json!({"reason": "max_output_tokens"})),
-        ),
-        Some("content_filter") => (
-            "incomplete".to_string(),
-            Some(json!({"reason": "content_filter"})),
-        ),
-        Some(PAUSED) => ("incomplete".to_string(), Some(json!({"reason": PAUSED}))),
-        Some("error") => (FAILED_STATUS.to_string(), None),
-        _ => ("completed".to_string(), None),
+/// How a reply ended, as a Responses client reads it. Clients read the end
+/// of a stream by the event's name, so it always follows the status.
+pub(super) struct ReplyEnding {
+    pub(super) status: &'static str,
+    incomplete_reason: Option<&'static str>,
+    /// The event that ends a stream.
+    pub(super) event: &'static str,
+}
+
+impl ReplyEnding {
+    const COMPLETED: Self = Self {
+        status: "completed",
+        incomplete_reason: None,
+        event: "response.completed",
+    };
+    const FAILED: Self = Self {
+        status: FAILED_STATUS,
+        incomplete_reason: None,
+        event: "response.failed",
+    };
+
+    const fn incomplete(reason: &'static str) -> Self {
+        Self {
+            status: "incomplete",
+            incomplete_reason: Some(reason),
+            event: "response.incomplete",
+        }
+    }
+
+    pub(super) fn incomplete_details(&self) -> Option<Value> {
+        self.incomplete_reason
+            .map(|reason| json!({"reason": reason}))
     }
 }
 
-/// The canonical finish reasons [`status_from_finish_reason`] maps back to
-/// the `status` the upstream sent.
-const FAITHFUL_FINISH_REASONS: [&str; 6] = [
-    "stop",
-    "tool_calls",
-    "length",
-    "content_filter",
-    PAUSED,
-    "error",
-];
+/// The ending a canonical `finish_reason` stands for, for whole replies and
+/// streams alike. Inverse of the egress `map_finish_reason`. The Claude and
+/// Bedrock parsers pass a stop reason they do not map through as it is, and
+/// so does the Responses parser an unknown incomplete reason: one with no
+/// near OpenAI reason reads as completed.
+pub(super) fn reply_ending(finish_reason: Option<&str>) -> ReplyEnding {
+    let Some(reason) = finish_reason else {
+        return ReplyEnding::COMPLETED;
+    };
+    match reason {
+        REFUSED => ReplyEnding::incomplete(REFUSED),
+        PAUSED => ReplyEnding::incomplete(PAUSED),
+        _ => match nearest_openai_finish_reason(reason).unwrap_or(reason) {
+            LENGTH => ReplyEnding::incomplete("max_output_tokens"),
+            "content_filter" => ReplyEnding::incomplete("content_filter"),
+            "error" => ReplyEnding::FAILED,
+            _ => ReplyEnding::COMPLETED,
+        },
+    }
+}
+
+/// The canonical finish reasons of a reply the upstream itself completed.
+const COMPLETED_FINISH_REASONS: [&str; 2] = ["stop", "tool_calls"];
 
 /// `status` and `incomplete_details` are rebuilt from the canonical finish
-/// reason, not carried: a reason outside the faithful set becomes
-/// `"completed"`, and an `incomplete_details` the rebuild does not produce
-/// (an upstream `null`, or a reason the finish reason could not name) is
-/// withheld.
+/// reason, not carried: a reason the render has no ending for becomes
+/// `"completed"`, one it reads as another is written under that name, and an
+/// `incomplete_details` the rebuild does not produce (an upstream `null`, or
+/// a reason the finish reason could not name) is withheld.
 pub(super) fn declare_status_rebuild(finish_reason: Option<&str>, edits: &mut ResponseEdits) {
-    if !finish_reason.is_some_and(|reason| FAITHFUL_FINISH_REASONS.contains(&reason)) {
+    let ending = reply_ending(finish_reason);
+    let is_completed =
+        finish_reason.is_some_and(|reason| COMPLETED_FINISH_REASONS.contains(&reason));
+    if ending.status == ReplyEnding::COMPLETED.status && !is_completed {
         edits.declare(
             EditSite::ResponsesStatusRewrite,
             "/status",
             EditKind::Rewrite,
         );
     }
-    if status_from_finish_reason(finish_reason).1.is_none() {
+    if ending.incomplete_reason.is_none() {
         edits.declare(
             EditSite::ResponsesStatusRewrite,
             "/incomplete_details",
             EditKind::Remove,
+        );
+    } else if finish_reason != Some(LENGTH) && finish_reason != ending.incomplete_reason {
+        edits.declare(
+            EditSite::ResponsesStatusRewrite,
+            "/incomplete_details/reason",
+            EditKind::Rewrite,
         );
     }
 }
@@ -324,9 +356,18 @@ pub(super) fn declare_error_omission(status: &str, edits: &mut ResponseEdits) {
 
 const FAILED_STATUS: &str = "failed";
 
+/// The canonical finish reason of a reply cut at a token limit.
+const LENGTH: &str = "length";
+
 /// Claude's stop reason for a turn it paused, as the canonical finish reason
 /// and as the reason the reply is incomplete.
-pub(super) const PAUSED: &str = "pause_turn";
+const PAUSED: &str = "pause_turn";
+
+/// Claude's stop reason for a turn it refused, as the canonical finish reason
+/// and as the reason the reply is incomplete. The reason is routectl's own,
+/// not one OpenAI defines: Codex sends a turn that ends with `content_filter`
+/// again, and a refused one would be refused again.
+const REFUSED: &str = "refusal";
 
 // ---------------------------------------------------------------------------
 // output[] (inverse of walk_output)
