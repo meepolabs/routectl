@@ -160,6 +160,7 @@ fn a_rejection_a_proposer_knows_never_costs_the_search() {
             sent_search: &[],
             optional_search: &search,
             account_refused_model: row.account_refused_model,
+            carries_refused_member: true,
         };
 
         // Act
@@ -214,6 +215,7 @@ fn a_rejection_no_proposer_knows_leaves_the_optional_search_out() {
             sent_search: &[],
             optional_search,
             account_refused_model: false,
+            carries_refused_member: true,
         };
 
         // Act
@@ -223,5 +225,62 @@ fn a_rejection_no_proposer_knows_leaves_the_optional_search_out() {
         // Assert
         assert_eq!(proposed, expected == Arbitration::LeaveOut, "{name}");
         assert_eq!(decided, expected, "{name}");
+    }
+}
+
+/// A refused `max_tool_calls` may be about the search only where routectl wrote
+/// it: one the client or the config set is a field of its own, so its refusal is
+/// recognized and never costs the search.
+///
+/// Mutation checks: drop the provenance or the config condition of the
+/// `SEARCH_LIMIT` arm of `may_name_the_search` -> red on that row.
+#[test]
+fn a_refused_tool_call_limit_is_the_searchs_only_where_routectl_wrote_it() {
+    use super::super::super::config_value::ConfigRefusal;
+    let set = super::super::RawPath::for_tests(&["max_tool_calls"]);
+    let rows = [
+        ("routectl", RejectionProvenance::RoutectlAdded, None, false),
+        ("client", RejectionProvenance::ClientUnchanged, None, true),
+        (
+            "config",
+            RejectionProvenance::RoutectlAdded,
+            Some(ConfigRefusal::Setting(set)),
+            true,
+        ),
+    ];
+    let target = anthropic_target();
+    let search = [GENERIC_CAPABILITY.to_string()];
+    let err = said("max_tool_calls: Extra inputs are not permitted");
+    let class = effective(FailureClass::BadRequest);
+    for (name, provenance, config, is_recognized) in rows {
+        let input = RejectionInput {
+            err: &err,
+            class: &class,
+            native_class: &class.class,
+            target: &target,
+            replay_carried: false,
+            table: FieldRepairTable::default(),
+            site: Some(RejectionSite {
+                provenance,
+                config,
+                ..site(true)
+            }),
+            client_betas: &[],
+            withheld_betas: &[],
+            beta_assembly: None,
+            carries_tool_changes: false,
+            sent_search: &[],
+            optional_search: &search,
+            account_refused_model: false,
+            carries_refused_member: false,
+        };
+
+        let reading = FIELD.propose(&input);
+
+        assert_eq!(
+            matches!(reading, Reading::Recognized),
+            is_recognized,
+            "{name}"
+        );
     }
 }

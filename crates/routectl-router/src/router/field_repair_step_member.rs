@@ -226,6 +226,12 @@ fn carried_member(req: &ChatRequest, path: &[&str]) -> Option<Carrier> {
     })
 }
 
+/// Whether a carrier of `req` holds exactly the member `path` names.
+pub(in crate::router) fn carries_member(req: &ChatRequest, path: &RawPath) -> bool {
+    let segments: Vec<&str> = path.segments().collect();
+    carried_member(req, &segments).is_some()
+}
+
 /// Remove the member `path` names from every carrier of `kind` in `req`,
 /// returning how many carriers held it.
 fn remove_member(req: &mut ChatRequest, kind: Carrier, path: &[&str]) -> usize {

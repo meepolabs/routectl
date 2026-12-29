@@ -271,6 +271,8 @@ pub(super) struct RejectionInput<'r> {
     /// Whether the upstream refused the target's model for the account that
     /// asked.
     pub(super) account_refused_model: bool,
+    /// Whether a carrier of the attempt holds the member the rejection refuses.
+    pub(super) carries_refused_member: bool,
 }
 
 /// What one proposer says a rejection supports. Closed: a new learner is a

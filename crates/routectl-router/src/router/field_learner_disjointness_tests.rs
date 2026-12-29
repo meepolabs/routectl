@@ -288,6 +288,7 @@ fn propose_on_anthropic(
         sent_search: &[],
         optional_search: &[],
         account_refused_model: false,
+        carries_refused_member: true,
     };
     Proposed {
         field_row: matches!(

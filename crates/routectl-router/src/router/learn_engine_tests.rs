@@ -198,6 +198,7 @@ fn the_arbitration_order_decides_every_contested_rejection() {
             sent_search: &[],
             optional_search: &[],
             account_refused_model: false,
+            carries_refused_member: false,
         };
 
         // Act
@@ -266,6 +267,7 @@ fn the_field_row_proposer_reads_the_sent_effort_off_the_site() {
             sent_search: &[],
             optional_search: &[],
             account_refused_model: false,
+            carries_refused_member: false,
         };
 
         // Act

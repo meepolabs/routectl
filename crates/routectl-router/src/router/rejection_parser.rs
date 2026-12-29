@@ -32,8 +32,9 @@
 //! [`effort`] reads the effort value lists: `Supported levels`, the serde
 //! variant list, and on openai-responses `Supported values are`, where
 //! `error.param == reasoning.effort` localizes onto `output_config.effort`.
-//! Any other openai-responses `error.param` localizes only by the exact
-//! unsupported-parameter template naming the same parameter.
+//! Any other openai-responses `error.param` localizes only by an exact
+//! unsupported-parameter or unknown-parameter template naming the same
+//! parameter.
 
 use std::fmt;
 
@@ -133,6 +134,10 @@ const OPENAI_UNSUPPORTED_SUFFIX: &str = "' is not supported with this model.";
 /// OpenAI's older refusal of a parameter, the name ending the message. The
 /// wording comes from public reports, not from a capture.
 const OPENAI_UNRECOGNIZED_PREFIX: &str = "Unrecognized request argument supplied: ";
+/// OpenAI's refusal of a member it does not know, measured on the ChatGPT
+/// login: `<lead-in><path>'.`, with `error.param` naming the same path.
+const OPENAI_UNKNOWN_PREFIX: &str = "Unknown parameter: '";
+const OPENAI_UNKNOWN_SUFFIX: &str = "'.";
 /// The openai `error.code` that refuses a named parameter.
 pub(super) const OPENAI_UNSUPPORTED_CODE: &str = "unsupported_parameter";
 
@@ -1278,9 +1283,10 @@ fn refused_parallel_tool_calls(
 }
 
 /// `error.param` alone names a field without saying the field was refused;
-/// only the `unsupported_parameter` code or the exact template naming the
-/// same parameter does. A bare `error.param` may also name a parameter the
-/// request is missing, so only a refusal presupposes it was sent.
+/// only the `unsupported_parameter` code or an exact template
+/// ([`unsupported_parameter`]) naming the same parameter does. A bare
+/// `error.param` may also name a parameter the request is missing, so only a
+/// refusal presupposes it was sent.
 fn localize_openai(parsed: &ParsedErrorBody) -> Option<Attribution<'_>> {
     let message = parsed.error_message();
     let templated = message.and_then(unsupported_parameter);
@@ -1309,12 +1315,18 @@ fn localize_openai(parsed: &ParsedErrorBody) -> Option<Attribution<'_>> {
     })
 }
 
-/// `Unsupported parameter: '<x>' is not supported with this model.`, or the
-/// older `Unrecognized request argument supplied: <x>`.
+/// `Unsupported parameter: '<x>' is not supported with this model.`,
+/// `Unknown parameter: '<x>'.`, or the older `Unrecognized request argument
+/// supplied: <x>`.
 fn unsupported_parameter(message: &str) -> Option<&str> {
     message
         .strip_prefix(OPENAI_UNSUPPORTED_PREFIX)
         .and_then(|rest| rest.strip_suffix(OPENAI_UNSUPPORTED_SUFFIX))
+        .or_else(|| {
+            message
+                .strip_prefix(OPENAI_UNKNOWN_PREFIX)?
+                .strip_suffix(OPENAI_UNKNOWN_SUFFIX)
+        })
         .or_else(|| message.strip_prefix(OPENAI_UNRECOGNIZED_PREFIX))
 }
 

@@ -1365,6 +1365,15 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `openai_responses/types.rs` (`ResponsesTool::Function` variant) and
   `openai_responses/tools.rs` (`translate_tool_choice_object`).
 
+- **An unknown request member is refused as `Unknown parameter`.** Measured on
+  the ChatGPT login: an unknown member on an assistant `message` item draws a
+  400 with code `unknown_parameter`, `param` `input[1].zz_probe` and the message
+  `"Unknown parameter: 'input[1].zz_probe'."`; an unknown member on an
+  `output_text` part is ignored. `rejection_parser.rs` reads the sentence, whole,
+  as it reads `"Unsupported parameter: ..."`, and only when a `param` that is
+  there names the same path (`the_unknown_parameter_template_names_its_member`).
+  It is taken at its word, also where the host objects to something else.
+
 - **OpenAI Responses `instructions` field must always serialize.** The
   chatgpt-oauth backend returns HTTP 400 `{"detail":"Instructions are
   required"}` when the field is absent. An empty string `""` is accepted.

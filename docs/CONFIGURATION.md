@@ -2096,8 +2096,9 @@ top-level `reasoning_effort` reaches the client too, except `none`: see
 [Thinking turned off](#thinking-turned-off-on-an-openai-format-provider). The Responses lane rewrites a refused
 `reasoning.effort` of `minimal` or `max` to the nearest level the refusal
 lists, and learns it; `none` is handled as on the Chat lane. A Responses lane
-refusal in the exact form
-`Unsupported parameter: '<name>' is not supported with this model.` or
+refusal in one of the exact forms
+`Unsupported parameter: '<name>' is not supported with this model.`,
+`Unknown parameter: '<name>'.` or
 `Unrecognized request argument supplied: <name>`, whose
 `error.param` names the same member, is read as a refusal of that member:
 when the client sent the member unchanged, or the operator's `payload_extras`
@@ -2410,9 +2411,12 @@ unrecognized 400 or 422 costs one more request too, for example Claude's answer 
 Not asked again: a refusal routectl recognizes as being about something else,
 such as a named request field, a context window or a content policy reported by
 its error code, or another capability. A field among the tools, in
-`tool_choice`, or an `include` entry routectl added for the search does count as
+`tool_choice`, an `include` entry routectl added for the search, or the
+`max_tool_calls` it wrote for the search's own limit does count as
 the search's, and so does OpenAI's `unsupported_parameter` or
-`unsupported_value` when no field is named.
+`unsupported_value` when no field is named. A member the client added to another
+tool or to the request is not the search's: routectl leaves that member out and
+keeps the search.
 
 The second attempt is one of the request's five repairs, and its own answer
 counts: it can be repaired, move the request on, or reach the client. When the

@@ -137,6 +137,67 @@ fn every_mantle_responses_unsupported_parameter_capture_names_its_member() {
     }
 }
 
+/// `Unknown parameter: '<path>'.` refuses the member at `path`, indices left out,
+/// on both OpenAI formats when `error.param` names the same path, and on Chat
+/// without a `param` too. Any other text, or another `param`, refuses none.
+///
+/// Mutation check: drop the unknown-parameter template from
+/// `unsupported_parameter` -> red.
+#[test]
+fn the_unknown_parameter_template_names_its_member() {
+    const PATH: &str = "input[1].content[0].zz_note";
+    let exact = format!("Unknown parameter: '{PATH}'.");
+    let member = Some(vec!["input", "content", "zz_note"]);
+    let rows = [
+        ("same param", exact.clone(), Some(PATH), [&member, &member]),
+        ("no param", exact.clone(), None, [&member, &None]),
+        (
+            "another param",
+            exact.clone(),
+            Some("input[1].zz_note"),
+            [&None, &None],
+        ),
+        (
+            "no closing period",
+            format!("Unknown parameter: '{PATH}'"),
+            Some(PATH),
+            [&None, &None],
+        ),
+        (
+            "more after it",
+            format!("{exact} Try again."),
+            Some(PATH),
+            [&None, &None],
+        ),
+        (
+            "text before it",
+            format!("Error. {exact}"),
+            Some(PATH),
+            [&None, &None],
+        ),
+    ];
+    for (name, message, param, expected) in rows {
+        let mut error = serde_json::json!({"code": "unknown_parameter", "message": message,
+            "type": "invalid_request_error"});
+        if let Some(param) = param {
+            error["param"] = param.into();
+        }
+        let body =
+            routectl_core::UpstreamBody::new(serde_json::json!({"error": error}).to_string());
+        for (kind, expected) in [OPENAI_COMPAT, OPENAI_RESPONSES].into_iter().zip(expected) {
+            let egress = crate::router::field_repair::direct_egress(kind);
+
+            let refused = super::refused_member(kind, egress, 400, body.parsed());
+
+            assert_eq!(
+                refused.as_ref().map(segments),
+                *expected,
+                "{name} on {kind}"
+            );
+        }
+    }
+}
+
 /// On openai-responses a parameter other than the effort one localizes only
 /// when the message is exactly the unsupported-parameter template naming the
 /// same parameter `error.param` names. Each row breaks that one condition.

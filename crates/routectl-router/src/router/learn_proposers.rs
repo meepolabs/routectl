@@ -5,15 +5,14 @@
 
 use routectl_core::capability::SignalTier;
 use routectl_core::failure_class::FailureClass;
-use routectl_core::sanitize_for_log;
 use routectl_core::wire_check::RejectionProvenance;
+use routectl_core::{ChatRequest, Error, sanitize_for_log};
 
 use crate::capability_matcher::resolve_requested_capability;
 use crate::capability_strip::strippable_keys;
 
-use super::Router;
 use super::class_observe::upstream_facts;
-use super::field_repair::{MemberOwner, class_can_name_a_field, rejected_field};
+use super::field_repair::{MemberOwner, carries_member, class_can_name_a_field, rejected_field};
 use super::learn_engine::{
     LeftOut, Proposal, Proposer, Reading, RejectionInput, RejectionSite, SentEffort,
 };
@@ -24,6 +23,7 @@ use super::rejection_parser::{
 use super::replay_repair::replay_rejection_body_free;
 use super::search_repair::names_a_search_key;
 use super::tool_change_repair::is_tool_changes_rejection;
+use super::{DispatchTarget, Router};
 
 /// Proposes the reasoning-replay strip when the attempt carried replay
 /// artifacts and the classified failure is the proven replay
@@ -95,9 +95,12 @@ fn names_another_field(input: &RejectionInput<'_>) -> bool {
 /// The request member an openai-responses search adds an entry to.
 const INCLUDE: &str = "include";
 
+/// The openai-responses request member a client's limit on searches is sent as.
+const SEARCH_LIMIT: &str = "max_tool_calls";
+
 /// Whether the rejection names a place where a hosted web search puts
-/// something: where a request declares or chooses its tools, or the `include`
-/// entry routectl added for the search.
+/// something: where a request declares or chooses its tools, the `include`
+/// entry routectl added for the search, or the limit it wrote for one.
 fn may_name_the_search(input: &RejectionInput<'_>) -> bool {
     match named_root(input).as_deref() {
         Some("tools" | "tool_choice") => true,
@@ -105,6 +108,11 @@ fn may_name_the_search(input: &RejectionInput<'_>) -> bool {
             let site = input.site.as_ref();
             site.is_some_and(|site| site.search_added_include)
         }
+        Some(SEARCH_LIMIT) => input.site.as_ref().is_some_and(|site| {
+            site.in_egress == Some(true)
+                && site.provenance != RejectionProvenance::ClientUnchanged
+                && site.config.is_none()
+        }),
         _ => false,
     }
 }
@@ -166,8 +174,9 @@ fn localized(input: &RejectionInput<'_>) -> Option<LocalizedField> {
 /// and the attempt's settlement attributes it to the client or to the config:
 /// the member sits at the named path in the body that went out, unchanged from
 /// what the client sent, on a fidelity lane, or as the operator's
-/// `payload_extras` set it, on any lane. A member the capability strip owns stays
-/// the strip's.
+/// `payload_extras` set it, on any lane. A client's member no carrier holds (one
+/// of a web search tool, a typed one) is not this arm's to remove. A member the
+/// capability strip owns stays the strip's.
 ///
 /// Every refusal here leaves the rejection to the slots after it, so a
 /// rejection this arm cannot attribute reaches the client as the upstream
@@ -223,6 +232,21 @@ fn refused_client_member(input: &RejectionInput<'_>) -> Option<(RawPath, MemberO
         let owner = setting.map_or(MemberOwner::Client, |_| MemberOwner::Config);
         (refused, owner)
     })
+    .filter(|(_, owner)| *owner == MemberOwner::Config || input.carries_refused_member)
+}
+
+/// Whether a carrier of `attempt_req` holds the member `err` refuses.
+pub(super) fn carries_refused_member(
+    target: &DispatchTarget,
+    err: &Error,
+    attempt_req: &ChatRequest,
+) -> bool {
+    let refused = || {
+        let status = upstream_facts(err).status?;
+        let parsed = err.parsed_body();
+        refused_member(target.provider_kind?, target.egress_kind, status, parsed)
+    };
+    refused().is_some_and(|path| carries_member(attempt_req, &path))
 }
 
 /// Proposes withholding the `anthropic-beta` flags a beta rejection names,

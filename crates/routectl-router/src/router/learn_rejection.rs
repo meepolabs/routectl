@@ -15,6 +15,7 @@ use super::super::capability_learn::LearnDedupeKey;
 use super::super::capability_observe::UntranslatedCapabilities;
 use super::super::config_value::ConfigSetting;
 use super::super::field_repair::{FieldSurface, SamplingParam, is_ranked, rejected_field};
+use super::super::learn_proposers::carries_refused_member;
 use super::super::learn_revert::answer_declared_edit;
 use super::super::rejection_parser::{NamedRejection, RejectionKind};
 use super::super::repair_budget::RepairBudget;
@@ -334,6 +335,7 @@ impl AttemptLearning<'_> {
             sent_search: &sent_search,
             optional_search: &optional_search,
             account_refused_model: self.router.is_model_refusal(target, err),
+            carries_refused_member: carries_refused_member(target, err, attempt_req),
         };
         let mut sink = EngineSink {
             learning: self,
