@@ -273,9 +273,9 @@ const THEMES: &[(&str, &str)] = &[
 /// Positive control: the two themes resolve the faint color differently, so
 /// a match in each is not one fixed color.
 ///
-/// Mutation checks: put back `.sort-btn::after { content: " ^v" / ""; }` ->
-/// red (a mark at rest); drop the `:focus-visible::after` selector -> red
-/// (no hint on focus).
+/// Mutation checks: `--sort-mark: " ^v" / ""` on `.sort-btn` -> red (a mark
+/// at rest); drop the `:focus-visible` selector that sets it -> red (no hint
+/// on focus).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_only_the_sorted_header_shows_a_mark_at_rest() {
@@ -291,8 +291,16 @@ fn page_browser_only_the_sorted_header_shows_a_mark_at_rest() {
         );
         assert_eq!(out["plain_header"]["has_button"], false, "{theme}: {out:#}");
         assert_eq!(out["plain_header"]["after"], "none", "{theme}: {out:#}");
-        assert_eq!(out["ascending"]["content"], "\" ^\"", "{theme}: {out:#}");
-        assert_eq!(out["descending"]["content"], "\" v\"", "{theme}: {out:#}");
+        assert_eq!(
+            out["ascending"]["content"],
+            Value::from("\" ^\" / \"\""),
+            "{theme}: {out:#}"
+        );
+        assert_eq!(
+            out["descending"]["content"],
+            Value::from("\" v\" / \"\""),
+            "{theme}: {out:#}"
+        );
         assert_eq!(
             out["ascending"]["color"], out["ascending"]["label_color"],
             "{theme}: {out:#}"
@@ -307,7 +315,8 @@ fn page_browser_only_the_sorted_header_shows_a_mark_at_rest() {
         );
         assert_eq!(focused["color"], out["faint"], "{theme}: {out:#}");
         assert_eq!(
-            out["pressed_focused"]["content"], "\" v\"",
+            out["pressed_focused"]["content"],
+            Value::from("\" v\" / \"\""),
             "{theme}: {out:#}"
         );
         faint_by_theme.push(out["faint"].clone());
@@ -384,7 +393,11 @@ fn page_browser_the_focus_ring_encloses_the_sort_hint() {
         Value::from("\" ^v\" / \"\""),
         "{out:#}"
     );
-    assert_eq!(out["pressed_focused"]["content"], "\" ^\"", "{out:#}");
+    assert_eq!(
+        out["pressed_focused"]["content"],
+        Value::from("\" ^\" / \"\""),
+        "{out:#}"
+    );
     assert_eq!(out["rest"]["content"], "none", "{out:#}");
     assert_eq!(
         out["rest"]["header_width"], out["focused"]["header_width"],
@@ -451,8 +464,8 @@ fn assert_mark_inside_cell(at: &str, o: &Value, out: &Value) {
 ///
 /// Mutation checks: put the trailing `--sort-mark-room` padding back on
 /// `th.num .sort-btn` -> red (the label ends short of its figures); drop
-/// the `th.num .sort-btn::after` rule -> red (the mark lands over the
-/// label); set `--sort-mark-room` to `0.5em` -> red (the hint leaves its
+/// `transform` from `th.num .sort-btn::before` -> red (the mark lands over
+/// the label); set `--sort-mark-room` to `0.5em` -> red (the hint leaves its
 /// focus ring, and with the ring check off, its header cell at 720 px).
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -481,7 +494,11 @@ fn page_browser_a_numeric_sort_header_ends_on_its_figures_edge() {
             Value::from("\" ^v\" / \"\""),
             "{width}: {out:#}"
         );
-        assert_eq!(out["pressed"]["content"], "\" ^\"", "{width}: {out:#}");
+        assert_eq!(
+            out["pressed"]["content"],
+            Value::from("\" ^\" / \"\""),
+            "{width}: {out:#}"
+        );
     }
 }
 
@@ -507,9 +524,9 @@ fn mark_to_label_gap(o: &Value) -> f64 {
 /// and the header keeps one width. Positive control: the page ran at the
 /// setup's root font size, and both marks are drawn clear of the label.
 ///
-/// Mutation checks: anchor `th.num .sort-btn::after` by its left edge again
-/// (`left: 0`, no `right`) -> red at both sizes (the wider hint sits closer
-/// to the label than the sorted mark); set `--sort-mark-gap` to `0.25em`
+/// Mutation checks: shift `th.num .sort-btn::before` by `--sort-mark-room`
+/// instead of its own width and the gap -> red at both sizes (the wider hint
+/// sits closer to the label than the sorted mark); set `--sort-mark-gap` to `0.25em`
 /// -> red (the gap is a quarter em).
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -561,33 +578,71 @@ fn page_browser_a_numeric_sort_header_keeps_one_mark_gap() {
     );
 }
 
-/// The Traffic cost header, whose label runs over two lines at 720 px, keeps
-/// every line on its figures' right edge and its mark inside its focus ring
-/// and its cell, in every state. Control: at 1440 px it is one line.
+/// A Traffic heading of two words, wrapped or not, keeps every line on its
+/// figures' right edge, and its mark inside its focus ring and its cell and
+/// half an em before the words on the mark's own line: closer to them than to
+/// the heading on its left. By provider at 1024 px the button is wider than
+/// the longest line of its label. The mark is not part of the heading's
+/// spoken name. Control: at 1440 px each is one line.
 ///
-/// Mutation check: drop `text-align` from `.sort-btn` -> red at 720 px (the
-/// shorter line is centered).
+/// Mutation checks: drop `text-align` from `.sort-btn` -> red at 720 px (the
+/// shorter line is centered); place the numeric mark from the button's left
+/// edge -> red at 1024 px (the mark is nearer the neighboring heading); drop
+/// the marks' empty alternative text -> red (the mark is in the name).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_wrapped_sort_header_keeps_its_figures_edge() {
-    const BY_COST: &str = "window.routectlSortColumn = 'cost';";
-    for (width, lines) in [(720_u32, 2_usize), (1440, 1)] {
-        let mut scenario = sort_scenario("sort-hint-box-numeric", "traffic");
-        scenario.snippets = Box::leak([&[BY_COST], scenario.snippets].concat().into_boxed_slice());
-        let window = format!("--window-size={width},900");
+    const COLUMNS: [(&str, &str); 2] = [
+        ("Estimated cost", "window.routectlSortColumn = 'cost';"),
+        ("Cache read", "window.routectlSortColumn = 'cacheread';"),
+    ];
+    const SETUPS: [(u32, u32, usize); 4] =
+        [(720, 16, 2), (1024, 16, 2), (1440, 16, 1), (1440, 32, 2)];
+    let mut drifted = Vec::new();
+    for (column, set_column) in COLUMNS {
+        for (width, font_px, lines) in SETUPS {
+            let mut scenario = sort_scenario("sort-hint-box-numeric", "traffic?group=provider");
+            scenario.snippets = Box::leak(
+                [&[set_column], scenario.snippets]
+                    .concat()
+                    .into_boxed_slice(),
+            );
+            let window = format!("--window-size={width},900");
+            let preferences =
+                serde_json::json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
 
-        let out = browser::run_scenario_with(&scenario, &[&window]).result;
+            let out = browser::run_scenario_in_profile(&scenario, &[&window], &preferences).result;
 
-        for state in ["rest", "focused", "pressed", "pressed_focused"] {
-            let drawn = out[state]["line_rights"].as_array().map(Vec::len);
-            assert_eq!(drawn, Some(lines), "{width} {state}: {out:#}");
-        }
-        assert_numeric_label_on_figures_edge(&width.to_string(), &out);
-        for at in ["focused", "pressed_focused"] {
-            assert_mark_inside_ring(&format!("{width} {at}"), &out[at], &out);
-            assert_mark_inside_cell(&format!("{width} {at}"), &out[at], &out);
+            let setup = format!("{column}, {width} px, {font_px} px text");
+            for state in ["rest", "focused", "pressed", "pressed_focused"] {
+                let drawn = out[state]["line_rights"].as_array().map(Vec::len);
+                assert_eq!(drawn, Some(lines), "{setup} {state}: {out:#}");
+                assert_eq!(out[state]["name"], column, "{setup} {state}: {out:#}");
+            }
+            assert_numeric_label_on_figures_edge(&setup, &out);
+            for state in ["focused", "pressed_focused"] {
+                assert_mark_inside_ring(&format!("{setup} {state}"), &out[state], &out);
+                assert_mark_inside_cell(&format!("{setup} {state}"), &out[state], &out);
+            }
+            for state in ["focused", "pressed", "pressed_focused"] {
+                let o = &out[state];
+                let own = edge(o, "mark_line", "left") - edge(o, "mark", "right");
+                let neighbor = edge(o, "mark", "left")
+                    - o["heading_before_right"]
+                        .as_f64()
+                        .expect("a heading before");
+                eprintln!("MARK {setup} {state}: own {own:.1} px, neighbor {neighbor:.1} px");
+                let want = MARK_GAP_EM * o["font_px"].as_f64().expect("header font size");
+                if (own - want).abs() > GAP_SLACK || own >= neighbor {
+                    drifted.push(format!(
+                        "{setup} {state}: {own:.1} px from its text (want {want:.1}), \
+                         {neighbor:.1} px from the heading before"
+                    ));
+                }
+            }
         }
     }
+    assert!(drifted.is_empty(), "{drifted:#?}");
 }
 
 // ---- source check: the sort registry and the sortable columns ---------------

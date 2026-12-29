@@ -322,11 +322,15 @@
       label: d.metricLabel(tile.querySelector('.kpi-label'), tile),
       tile: costFigureSeen(tile.querySelector('.kpi-value .cost-fig')),
       sub: textOr(tile, '.kpi-sub'),
+      sub_name: d.accessibleName(tile.querySelector('.kpi-sub')),
       cards: Array.prototype.map.call(
         body.querySelectorAll('.provcard-scope[aria-pressed]'),
         function (btn) {
           return {
             id: btn.id,
+            name: btn.computedName,
+            label: textOr(btn, '.provcard-name'),
+            facts: textOr(btn, '.provcard-facts'),
             cost: costFigureSeen(btn.querySelector('.provcard-cost .cost-fig')),
             enabled: !btn.disabled,
             described: describedBy(btn),

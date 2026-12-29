@@ -824,12 +824,13 @@ fn page_browser_accounts_a_payload_not_grouped_by_seat_is_never_read_as_traffic(
 /// sources, the column's head carries the one explanation and no star or
 /// note is left anywhere on the view. A dollar figure that leaves something
 /// out shows "some prices missing" with it, a dash that does "no price", and
-/// no other figure shows either.
+/// no other figure shows either. The cell is spoken as its figure alone,
+/// whose hidden text says what is left out.
 ///
 /// Mutation checks: estimatedCost summing `cost_usd` and
 /// `equivalent_cost_usd` -> red (configured credential only); a star
 /// appended to the figure -> red; drop pricesMissingNote in acctCostNode ->
-/// red; one word for both in pricesMissingNote -> red; the cost head built
+/// red; `aria-hidden` dropped in pricesMissingNote -> red; one word for both in pricesMissingNote -> red; the cost head built
 /// without its title -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -852,6 +853,11 @@ fn page_browser_accounts_traffic_cost_is_one_estimated_figure() {
         assert_cost_figure(&obs["seat"]["cost"], row, "the seat line");
         let cells = text(&obs["seat"]["text"], "the traffic cells");
         row.assert_note(cells, &obs["seat"]);
+        assert_eq!(
+            obs["seat"]["cost_cell_name"], row.spoken,
+            "{}: the visible word is spoken too: {obs:#}",
+            row.name
+        );
         assert_cost_label(&obs["label"], row.name);
         assert_no_old_cost_mark(&obs["old_marks"], row.name);
     }

@@ -411,6 +411,7 @@
       text: Array.prototype.map.call(cells, function (c) { return d.shownText(c); }).join(' | '),
       req: textIn(row, '.acct-traffic-req'),
       cost: costFigureSeen(row.querySelector('.acct-traffic-cost .cost-fig')),
+      cost_cell_name: d.accessibleName(row.querySelector('td.acct-cost')),
       note: textIn(row, '.acct-traffic-note')
     };
   }

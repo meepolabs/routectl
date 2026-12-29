@@ -562,6 +562,9 @@ pub(super) fn cost_scenario(
 /// card draws no label: its figure has the explanation on hover, before what
 /// it leaves out, and its
 /// button is described by the tile's, and nothing on the card's face says it.
+/// The visible word is not spoken: the figure's own hidden text already says
+/// what is left out, so a card is named by its label, that figure and its
+/// facts alone.
 ///
 /// Mutation checks: estimatedCost summing `cost_usd` and
 /// `equivalent_cost_usd` -> red (configured credential only); the hover
@@ -569,7 +572,7 @@ pub(super) fn cost_scenario(
 /// figure -> red; drop pricesMissingNote in costTile or provCardShell ->
 /// red; `tabIndex` dropped in hintLabel -> red (no keyboard stop); the
 /// `aria-describedby` dropped in provCardShell -> red; one word for both in
-/// pricesMissingNote -> red; the gap left out of
+/// pricesMissingNote -> red; `aria-hidden` dropped there -> red; the gap left out of
 /// costTile's label -> red; the gap added to the label's hidden text -> red;
 /// `aria-labelledby` or `aria-describedby` dropped in hintLabel -> red.
 #[test]
@@ -613,9 +616,14 @@ fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
             let face = text(card, "shown").expect("the card's face");
             assert!(!face.contains("API prices"), "{}: {card:#}", row.name);
             row.assert_note(face, card);
+            let said = [text(card, "label"), Some(row.spoken), text(card, "facts")]
+                .map(|part| part.expect("a part of the card's name"))
+                .join(" ");
+            assert_eq!(card["name"], said, "{}: {card:#}", row.name);
         }
         assert_cost_label_hint(&obs["label"], row.title, row.name);
         assert_eq!(text(obs, "sub"), Some(row.note()), "{}: {obs:#}", row.name);
+        assert_eq!(obs["sub_name"], "", "{}: {obs:#}", row.name);
         assert_no_old_cost_mark(&obs["old_marks"], row.name);
         for word in ["partial", "subscription", "unpriced"] {
             assert!(

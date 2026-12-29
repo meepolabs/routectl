@@ -53,19 +53,18 @@ td.wrap {
 
    Every header button reserves room for its mark inside its own padding, so
    the focus ring encloses the mark and a header never changes width when a
-   mark appears. A text header keeps that room after its label; a
-   right-aligned (numeric) header keeps it, and draws its mark, before its
-   label, so the label ends on the right edge its figures share. That mark is
-   placed by its right edge: the hint and the sorted mark differ in width, and
-   the leading space in their content collapses, so only a right anchor keeps
-   one gap before the label. */
+   mark appears. A text header keeps that room, and draws its mark, after its
+   label; a right-aligned (numeric) header does both before its label, so the
+   label ends on the right edge its figures share. The mark has no left or
+   right of its own: it stays where the label's text starts or ends, because
+   the button of a wrapped label is wider than the label's longest line. */
 .sort-btn {
+  --sort-mark: none;
+  --sort-mark-color: currentcolor;
   --sort-mark-room: 2em;
   --sort-mark-gap: 0.5em;
-  /* Where the mark's left edge sits after a text label, and its right edge
-     before a numeric one, both measured from the button's far side. */
-  --sort-mark-after: calc(100% - var(--sort-mark-room));
-  --sort-mark-before: calc(100% - var(--sort-mark-room) + var(--sort-mark-gap));
+  /* From the label's start back over the mark's own width and the gap. */
+  --sort-mark-before: calc(-100% - var(--sort-mark-gap));
   position: relative;
   font: inherit;
   color: inherit;
@@ -80,25 +79,24 @@ td.wrap {
 .sort-btn:hover { color: var(--fg); }
 .sort-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
 th[aria-sort] .sort-btn { color: var(--fg); }
-.sort-btn::after {
+.sort-btn::after, th.num .sort-btn::before {
+  content: var(--sort-mark);
   position: absolute;
-  left: var(--sort-mark-after);
+  color: var(--sort-mark-color);
 }
 /* Only the sorted column carries a mark at rest. An unsorted header shows a
-   faint neutral hint while hovered or keyboard-focused; its alternative text
-   is empty because there is no order to announce until aria-sort says one. */
-th:not([aria-sort]) .sort-btn:hover::after,
-th:not([aria-sort]) .sort-btn:focus-visible::after {
-  content: " ^v" / "";
-  color: var(--faint);
+   faint neutral hint while hovered or keyboard-focused. A mark's alternative
+   text is empty: aria-sort says the order. */
+th:not([aria-sort]) .sort-btn:hover,
+th:not([aria-sort]) .sort-btn:focus-visible {
+  --sort-mark: " ^v" / "";
+  --sort-mark-color: var(--faint);
 }
-th[aria-sort="ascending"] .sort-btn::after { content: " ^"; }
-th[aria-sort="descending"] .sort-btn::after { content: " v"; }
+th[aria-sort="ascending"] .sort-btn { --sort-mark: " ^" / ""; }
+th[aria-sort="descending"] .sort-btn { --sort-mark: " v" / ""; }
 th.num .sort-btn { padding: 0 0 0 var(--sort-mark-room); }
-th.num .sort-btn::after {
-  left: auto;
-  right: var(--sort-mark-before);
-}
+th.num .sort-btn::before { transform: translateX(var(--sort-mark-before)); }
+th.num .sort-btn::after { content: none; }
 
 /* ---- hints ----
 

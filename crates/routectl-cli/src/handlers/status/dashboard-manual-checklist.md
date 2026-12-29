@@ -919,7 +919,9 @@ banner, no retry signal -- silently mislabeled data.
   as the figures under it, at rest, focused and sorted. The space between
   the mark and the label is the same for the `^v` hint as for a sorted
   `^` or `v`, about a word space (the mark never reads as part of the
-  label), at default text and at 200% text.
+  label), at default text and at 200% text. Where the label runs over two
+  lines (Traffic by provider at 1024 px, sorted by cost), the mark stands
+  beside the first line's words, never nearer the heading on its left.
 
 ## UI review cases
 

@@ -44,13 +44,16 @@
   // The figure's visible word that it leaves something out, for a view with
   // no other place to say so: one word beside a dollar figure, another where
   // everything was left out; null when nothing is missing. What is missing
-  // stays the figure's title and spoken text.
+  // stays the figure's title and spoken text, so the word itself is not
+  // spoken: draw it only beside an estimatedCostFigure of the same metrics.
   var PRICES_MISSING = 'some prices missing';
   var NO_PRICE = 'no price';
 
   function pricesMissingNote(m) {
     if (leftOutText(m) === null) { return null; }
-    return attentionText('span', 'cost-missing', estimatedCost(m) === null ? NO_PRICE : PRICES_MISSING);
+    var note = attentionText('span', 'cost-missing', estimatedCost(m) === null ? NO_PRICE : PRICES_MISSING);
+    note.setAttribute('aria-hidden', 'true');
+    return note;
   }
 
   function dollarFigure(usd) {
