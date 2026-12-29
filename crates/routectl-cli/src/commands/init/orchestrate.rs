@@ -23,6 +23,7 @@ use super::scaffold::{self, ScaffoldError};
 use super::write::commit_models_aliases;
 use super::{CredentialCapture, InitArgs, InitIo, Offer, OfferSource, detect, next_steps};
 use crate::commands::edit_pipeline::preflight;
+use crate::commands::parse_error_redaction::redact_parse_error;
 use crate::commands::provider_add::{self, AddIo};
 use crate::commands::provider_env::env_var_for_kind;
 use crate::commands::rerun::{RerunCommand, chosen_config_path, instruction};
@@ -420,8 +421,9 @@ pub(super) fn load_existing(config_path: &Path) -> Result<Option<Config>> {
             preflight(&text)?;
             let config = parse_config(&text).map_err(|e| {
                 Error::Config(format!(
-                    "current config `{}` does not parse; fix it before running init: {e}",
-                    config_path.display()
+                    "current config `{}` does not parse; fix it before running init: {}",
+                    config_path.display(),
+                    redact_parse_error(&e)
                 ))
             })?;
             Ok(Some(config))

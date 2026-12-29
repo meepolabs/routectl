@@ -21,6 +21,7 @@ overlays merge, what's reserved.
 - [Top-level shape](#top-level-shape)
 - [Provider entries (`[providers.X]`)](#provider-entries-providersx)
 - [Config schema version (`version`)](#config-schema-version-version)
+- [Unknown keys](#unknown-keys)
 - [Retired config keys](#retired-config-keys)
 - [Editor autocomplete (JSON Schema)](#editor-autocomplete-json-schema)
 - [Listener auth + routing](#listener-auth--routing)
@@ -243,7 +244,8 @@ written in this order:
 6. Tuning keys, each optional with a default.
 
 The four identity keys (`format`, the carrier, `credential`, `auth`) are
-always written; nothing defaults them. An unknown key is refused.
+always written; nothing defaults them. An unknown key is refused (see
+[Unknown keys](#unknown-keys)).
 
 ```toml
 [providers.openrouter]
@@ -560,6 +562,46 @@ unsupported = ["beta:context-1m-2025-08-07"]
 A version 5 file that still carries one of these keys is refused at load;
 see [Retired config keys](#retired-config-keys) for the message and the
 full list.
+
+## Unknown keys
+
+Every table with a fixed set of keys refuses a key it does not define, at
+`config check`, at startup, at hot reload (the running router keeps serving
+its previous config) and on every config edit. That covers the top level,
+`[server]`, `[server.auth]`, `[providers.X]` with its `cloud` and
+`cache_capability` tables, `[pools.X]`, `[models.X]` and its `pricing`
+table, `[retry]`, `[usage]`, `[cache]`, `[reduction]`, `[capability]`, each
+`[capability.overrides.X]`, `[window_gate]` and `[mitm]`. The refusal names
+the key and its table, never the value:
+
+```text
+unknown key `max_atempts` in `[retry]`
+```
+
+The key is shown only when it is made of lower-case letters and `_` and is
+at most 40 characters long. Any other key reads
+`unknown key (name withheld)`, still with its table and line number, because
+it could be a secret pasted in the wrong place. An entry name in the table
+path that is not a bare key is shown as `<quoted name>`, as in
+[Retired config keys](#retired-config-keys).
+
+Some tables take names you choose, so a misspelling there is not caught as an
+unknown key:
+
+- `payload_extras`, on a provider or a model: any key and any value.
+- `header_extras`, on a provider or a model: any header name, with a string
+  value.
+- Entry names: aliases, and the `X` in `[providers.X]`, `[models.X]`,
+  `[pools.X]` and `[capability.overrides.X]`. A name that refers to another
+  entry is still checked.
+
+Two maps restrict their names. A key of `[retry.classes]` must be one of the
+failure classes in
+[Same-target retry counts](#same-target-retry-counts-retryclasses), and a key
+of `[models.X.pricing] cache_write_per_mtok` must be a duration such as
+`"30m"`.
+
+A key that this release retired gets the message in the next section instead.
 
 ## Retired config keys
 
@@ -2586,7 +2628,7 @@ Config version 5 retired the per-provider and per-model
 Each `[providers.X]` entry accepts five runtime-gate knobs set
 directly on the `[providers.X]` table (the policy is flattened into
 the provider entry -- there is no `[providers.X.runtime]` sub-table;
-nesting one fails to load with `unknown field \`runtime\``). All
+nesting one is refused as the [unknown key](#unknown-keys) `runtime`). All
 accounting is per-attempt (not per-request).
 
 | Field                          | Type       | Default         | Effect |
@@ -6746,8 +6788,10 @@ diagnostics reach every surface that loads config -- `config check`,
 
 - **Did-you-mean suggestions.** An unknown field, or an unknown enum
   variant (a mistyped `[providers.X] format` value, a bad class name under
-  `[retry.classes]`), is rejected with the offending token AND a `did you mean `Y`?`
-  hint naming the closest real name -- when one is close enough. A token
+  `[retry.classes]`), is rejected with the valid names AND a `did you mean `Y`?`
+  hint naming the closest real name -- when one is close enough. An unknown
+  key is named with its table as in [Unknown keys](#unknown-keys); an unknown
+  value is never shown. A token
   far from every known name gets no guess rather than a misleading one.
   The candidate list is exactly the one the TOML/serde parser already
   emits, so it can never drift from the real fields. These fire wherever

@@ -1479,6 +1479,120 @@ fn serve_cold_start_surfaces_did_you_mean_for_unknown_field() {
     );
 }
 
+/// `config check` and `serve` refuse an unknown key by its name and table and
+/// print no part of its value, whatever shape the value has. The provider row
+/// is the entry whose own diagnostic points at the table header.
+#[test]
+fn an_unknown_key_is_refused_by_name_and_table_without_its_value() {
+    const SECRET: &str = "sk-live-PLANTED42";
+    let provider = "[providers.p]\nformat = \"openai-chat\"\n\
+                    base_url = \"http://127.0.0.1:1\"\ncredential = \"env://K\"\n\
+                    auth = \"bearer\"\n";
+    let tables = [
+        ("[retry]\n", "unknown key `max_atempts` in `[retry]`"),
+        (provider, "unknown key `max_atempts` in `[providers.p]`"),
+    ];
+    let values = [
+        format!("\"{SECRET}\""),
+        format!("{{ inner = \"{SECRET}\" }}"),
+        format!("[\"{SECRET}\"]"),
+    ];
+
+    for (table, expected) in tables {
+        for value in &values {
+            let dir = tempfile::tempdir().unwrap();
+            let config_path = dir.path().join("config.toml");
+            let text = format!("version = {CURRENT}\n{table}max_atempts = {value}\n");
+            std::fs::write(&config_path, text).unwrap();
+            let path = config_path.to_str().unwrap();
+
+            for command in [&["config", "check"][..], &["serve"][..]] {
+                let args = [&["--config", path], command].concat();
+                let (code, stdout, stderr) = run_routectl_full(&args);
+
+                assert_ne!(code, 0, "{command:?}: {stderr}");
+                assert!(stderr.contains(expected), "{command:?}: {stderr}");
+                assert!(!stdout.contains(SECRET), "{command:?}: {stdout}");
+                assert!(!stderr.contains(SECRET), "{command:?}: {stderr}");
+            }
+        }
+    }
+}
+
+/// An unknown key shaped like a secret is not printed by any command that
+/// reads the config; its table and line still are.
+#[test]
+fn an_unknown_key_shaped_like_a_secret_is_withheld() {
+    let key_ref = common::file_ref("test-key");
+    let commands: [&[&str]; 5] = [
+        &["config", "check"],
+        &["serve"],
+        &["config", "set", "server.port", "8080"],
+        &["init", "--yes"],
+        &[
+            "provider",
+            "add",
+            "--name",
+            "x",
+            "--format",
+            "openai-chat",
+            "--base-url",
+            "http://127.0.0.1:1",
+            "--secret-ref",
+            &key_ref,
+        ],
+    ];
+    let keys = [
+        ("sk-live-ABC_123", "ABC_123"),
+        ("deadbeef0123456789abcdef", "deadbeef"),
+        ("\"literal:sk.live\"", "sk.live"),
+    ];
+    for (key, secret) in keys {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let text = format!("version = {CURRENT}\n[retry]\n{key} = \"PLANTEDVALUE\"\n");
+        std::fs::write(&config_path, &text).unwrap();
+        let path = config_path.to_str().unwrap();
+
+        for command in commands {
+            let args = [&["--config", path], command].concat();
+            let (code, stdout, stderr) = run_routectl_full(&args);
+
+            assert_ne!(code, 0, "{command:?}: {stderr}");
+            assert!(
+                stderr.contains("unknown key (name withheld) in `[retry]`"),
+                "{command:?}: {stderr}"
+            );
+            assert!(stderr.contains("line 3"), "{command:?}: {stderr}");
+            for output in [&stdout, &stderr] {
+                assert!(!output.contains(secret), "{command:?}: {output}");
+                assert!(!output.contains("PLANTEDVALUE"), "{command:?}: {output}");
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), text);
+    }
+}
+
+/// A retired `[retry]` key keeps its own guidance, also beside an unknown one.
+#[test]
+fn a_retired_retry_key_is_refused_by_its_own_message() {
+    for key in ["retry_allowlist", "retry_denylist"] {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let text = format!("version = {CURRENT}\n[retry]\nmax_atempts = 1\n{key} = [500]\n");
+        std::fs::write(&config_path, text).unwrap();
+        let path = config_path.to_str().unwrap();
+        let expected = routectl_router::retired_key_message(&format!("retry.{key}"))
+            .expect("the key has a retired row");
+
+        let (code, stderr) = run_routectl(&["--config", path, "config", "check"]);
+
+        assert_ne!(code, 0, "{stderr}");
+        assert!(stderr.contains(&expected), "{stderr}");
+        assert!(!stderr.contains("unknown"), "{stderr}");
+    }
+}
+
 /// Run `routectl <args...>` with a sandboxed (empty) XDG dir and HOME and
 /// return `(exit_code, stdout, stderr)`. `check`'s rendered error list prints to
 /// stdout; [`run_routectl`] captures only stderr, so this variant is used

@@ -49,6 +49,7 @@ use super::edit_pipeline::{
     RelockValidationError, confirm_high_consequence, gate, preflight, render_gate_errors,
     render_write_error,
 };
+use super::parse_error_redaction::redact_parse_error;
 use crate::config_classify::{collect_high_consequence_changes, collect_restart_required_changes};
 
 /// What edit the pipeline performs. `Set` carries the raw value string
@@ -112,7 +113,8 @@ pub fn run(config_path: &Path, dotted_path: &str, kind: EditKind, yes: bool) -> 
 
     let prev = parse_config(&snapshot_text).map_err(|e| {
         Error::Config(format!(
-            "current config does not parse; fix it before editing: {e}"
+            "current config does not parse; fix it before editing: {}",
+            redact_parse_error(&e)
         ))
     })?;
 
@@ -1224,14 +1226,30 @@ default = \"gpt\"
             );
         }
         // The failure kind still classes the error and the header keeps the
-        // line/column for locating it; only the user-controlled value/name go.
+        // line/column for locating it; a name shaped like a schema key is
+        // shown, any other is withheld.
         assert!(
             errors.iter().any(|e| e.contains("unknown field")),
             "the redacted error must still class the failure, got: {errors:?}"
         );
         assert!(
-            errors.iter().all(|e| !e.contains("bogus_secret_key")),
-            "the user-controlled field name must be dropped, got: {errors:?}"
+            errors
+                .iter()
+                .any(|e| e.contains("unknown key `bogus_secret_key` in `[server]`")),
+            "got: {errors:?}"
+        );
+
+        let secret_key = candidate.replace("bogus_secret_key", FAKE_SECRET);
+        let errors = gate(&secret_key).expect_err("an unknown field must fail the gate");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("unknown key (name withheld) in `[server]`")),
+            "got: {errors:?}"
+        );
+        assert!(
+            errors.iter().all(|e| !e.contains("FAKE-CREDENTIAL")),
+            "a secret in key position must be withheld, got: {errors:?}"
         );
     }
 

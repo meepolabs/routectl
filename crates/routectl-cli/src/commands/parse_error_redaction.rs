@@ -16,7 +16,7 @@
 //! (always bare keys) are safe to keep; user-controlled names and field VALUES
 //! never are.
 
-use routectl_router::is_bare_key;
+use routectl_router::{QUOTED_NAME_PLACEHOLDER, WITHHELD_KEY, is_bare_key, is_showable_key};
 
 /// Redact a `parse_config` error down to provably-safe content. See the module
 /// docs for why this is fail-safe (allowlist) rather than a blocklist.
@@ -97,6 +97,8 @@ fn snippet_field_name(row: &str) -> Option<String> {
 /// FIRST backtick token is the USER-controlled name/value the config carried
 /// (a `literal:` credential, or even a bare-key-shaped secret) -- it is always
 /// dropped, and only the schema candidate list after `expected` survives.
+/// An unknown KEY is named by the router's own `unknown key` line instead,
+/// kept only in its exact form.
 /// `duplicate key` collapses to a class message (its token is user-controlled
 /// with no safe remainder). `missing field` names a SCHEMA field the config
 /// omitted, so its token is kept when it is a bare key.
@@ -120,6 +122,9 @@ fn sanitize_clause(line: &str, field: Option<&str>) -> Option<String> {
             "unknown field rejected",
         ));
     }
+    if clause.starts_with("unknown key ") {
+        return is_shown_unknown_key(clause).then(|| clause.to_string());
+    }
     if clause.starts_with("duplicate key ") {
         return Some("duplicate key rejected".to_string());
     }
@@ -130,6 +135,30 @@ fn sanitize_clause(line: &str, field: Option<&str>) -> Option<String> {
         return Some(sanitize_backtick_names(clause));
     }
     None
+}
+
+/// Whether `clause` is exactly the router's line naming an unknown key and
+/// its table: the key showable or withheld, each table name a bare key or
+/// the quoted-name placeholder.
+fn is_shown_unknown_key(clause: &str) -> bool {
+    let Some(rest) = clause.strip_prefix("unknown key ") else {
+        return false;
+    };
+    let place = rest.strip_prefix(WITHHELD_KEY).or_else(|| {
+        let (key, place) = rest.strip_prefix('`')?.split_once('`')?;
+        is_showable_key(key).then_some(place)
+    });
+    let is_shown_table = |path: &str| {
+        path.split('.')
+            .all(|segment| is_bare_key(segment) || segment == QUOTED_NAME_PLACEHOLDER)
+    };
+    place.is_some_and(|place| {
+        place == " at the top level"
+            || place
+                .strip_prefix(" in `[")
+                .and_then(|rest| rest.strip_suffix("]`"))
+                .is_some_and(is_shown_table)
+    })
 }
 
 /// Drop the FIRST (user-controlled) backtick token of a clause and keep only
@@ -237,6 +266,29 @@ mod tests {
         assert!(!redacted.contains("ABC_123"), "{redacted}");
         assert!(redacted.contains("kind"), "{redacted}");
         assert!(redacted.contains("base_url"), "{redacted}");
+    }
+
+    #[test]
+    fn redact_parse_error_keeps_only_the_exact_unknown_key_line() {
+        let kept = [
+            "unknown key `max_atempts` in `[retry]`",
+            "unknown key `max_atempts` at the top level",
+            "unknown key (name withheld) in `[providers.<quoted name>.cloud]`",
+        ];
+        let dropped = [
+            "unknown key `literal:sk-LEAKED` in `[retry]`",
+            "unknown key `sk-live-ABC_123` in `[retry]`",
+            "unknown key `max_atempts` in `[literal:sk-LEAKED]`",
+            "unknown key `max_atempts` in `[retry]` = sk-LEAKED",
+            "unknown key `max_atempts` sk-LEAKED",
+        ];
+
+        for line in kept {
+            assert_eq!(redact_parse_error(line), line);
+        }
+        for line in dropped {
+            assert_eq!(redact_parse_error(line), "", "{line}");
+        }
     }
 
     #[test]

@@ -1928,6 +1928,7 @@ impl From<HistoryReasoning> for routectl_core::CoreHistoryReasoning {
 /// Retry and backoff policy for a provider chain: attempt caps, backoff
 /// timing, and optional per-error-class overrides.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct RetryPolicy {
     /// Retry-attempts cap per provider in the chain for the five health

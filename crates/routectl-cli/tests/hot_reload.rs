@@ -2505,6 +2505,113 @@ async fn failed_reload_keeps_old_reduction_state() {
     );
 }
 
+/// One provider behind alias `retry-me`, with `retry` as the `[retry]` body
+/// and `marker` as a second alias. The breaker is off, so the dials of one
+/// request are the retry policy's alone.
+fn retry_config(upstream_uri: &str, retry: &str, marker: &str) -> String {
+    let key_ref = common::file_ref("test-key");
+    format!(
+        r#"
+version = {CURRENT}
+[server]
+host = "127.0.0.1"
+port = 0
+
+[retry]
+initial_backoff_ms = 0
+jitter_ms = 0
+{retry}
+
+[providers.up]
+format = "openai-chat"
+base_url = "{upstream_uri}"
+credential = "{key_ref}"
+auth = "bearer"
+circuit_failures = 0
+
+[models.m_up]
+provider = "up"
+upstream = "upstream-model"
+
+[aliases]
+retry-me = "m_up"
+{marker} = "m_up"
+"#
+    )
+}
+
+/// How many times one failing request dials the upstream.
+async fn dials_of_one_request(
+    client: &reqwest::Client,
+    base_url: &str,
+    server: &MockServer,
+) -> usize {
+    let before = mock_hits(server).await;
+    let status = post_reduction_probe(client, base_url, "retry-me").await;
+    assert!(status.is_server_error(), "the upstream fails: {status}");
+    mock_hits(server).await - before
+}
+
+/// A reload whose `[retry]` carries a misspelled key is refused, and the
+/// retry policy of the running config keeps acting. The same candidate
+/// without the misspelled key does change the number of dials.
+#[tokio::test]
+async fn misspelled_retry_key_reload_keeps_the_old_retry_policy() {
+    let up = reduction_upstream_slow_500(Duration::ZERO).await;
+    let old = retry_config(&up.uri(), "max_attempts = 3", "retry-old");
+    let (base_url, dir) = spawn_server_with_config_text(&old).await;
+    let config_path = dir.path().join("config.toml");
+    let client = reqwest::Client::new();
+    let armed = retry_config(&up.uri(), "max_attempts = 3", "retry-armed");
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            armed.as_bytes(),
+            "retry-armed",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "the watch never armed"
+    );
+    assert_eq!(dials_of_one_request(&client, &base_url, &up).await, 3);
+
+    let misspelled = retry_config(
+        &up.uri(),
+        "max_attempts = 1\nmax_atempts = 1",
+        "retry-rejected",
+    );
+    hold_rejected_candidate(
+        &base_url,
+        &config_path,
+        misspelled.as_bytes(),
+        Some("retry-rejected"),
+        Some("retry-armed"),
+        REJECT_HOLD_WINDOW,
+    )
+    .await;
+
+    assert_eq!(
+        dials_of_one_request(&client, &base_url, &up).await,
+        3,
+        "a refused reload must keep the previous retry policy"
+    );
+
+    let corrected = retry_config(&up.uri(), "max_attempts = 1", "retry-new");
+    assert!(
+        poll_alias_with_restimulus(
+            &base_url,
+            &config_path,
+            corrected.as_bytes(),
+            "retry-new",
+            RELOAD_WAIT_CEILING,
+        )
+        .await,
+        "the corrected config did not go live"
+    );
+    assert_eq!(dials_of_one_request(&client, &base_url, &up).await, 1);
+}
+
 /// A reload onto a file carrying the retired cache key is refused while a
 /// request is in flight: that request completes, the running router keeps
 /// serving, and the file is not rewritten.

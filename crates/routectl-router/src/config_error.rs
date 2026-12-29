@@ -17,13 +17,33 @@
 //! error-presentation feature. On any message that does not match the
 //! expected shape, or when no candidate scores close enough, the original
 //! `Display` string is returned UNCHANGED -- never a new error class.
+//!
+//! An unknown key also gains a line naming it and its table, because the
+//! caret of a `[providers.X]` refusal points at the table header, not the
+//! key. That line never holds a value, and withholds a key name that is not
+//! shaped like a schema key: a secret can sit in key position.
 
-use crate::config::Config;
+use crate::config::{Config, shown_key_path};
 
 /// Minimum `jaro_winkler` similarity for a candidate to be offered as a
 /// suggestion. Below this, the token is treated as too far from every
 /// known field/variant to guess at, and no suggestion is appended.
 const SUGGESTION_THRESHOLD: f64 = 0.7;
+
+/// Longest key name [`is_showable_key`] accepts.
+const MAX_SHOWN_KEY_CHARS: usize = 40;
+
+/// Shown in place of a key name [`is_showable_key`] refuses.
+pub const WITHHELD_KEY: &str = "(name withheld)";
+
+/// Whether an unknown key's name may be printed: only lower-case ASCII
+/// letters and `_`, at most 40 of them. A token with a
+/// digit, a capital, a hyphen or any other character fails.
+pub fn is_showable_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_SHOWN_KEY_CHARS
+        && key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+}
 
 /// Parse `text` into a [`Config`], mapping any deserialize error through
 /// `enhance_unknown_field_error` so an "unknown field"/"unknown variant"
@@ -31,20 +51,87 @@ const SUGGESTION_THRESHOLD: f64 = 0.7;
 ///
 /// The single production config parse site funnels through here.
 pub fn parse_config(text: &str) -> Result<Config, String> {
-    toml::from_str::<Config>(text).map_err(|e| enhance_unknown_field_error(&e))
+    toml::from_str::<Config>(text).map_err(|e| enhance_unknown_field_error(&e, text))
 }
 
 /// Render `err` and, when its message is serde's "unknown field" or
 /// "unknown variant" shape with a candidate list, append a
-/// `did you mean `Y`?` line naming the closest candidate. Returns the
-/// original `Display` string unchanged when the message does not match or
-/// no candidate scores at/above [`SUGGESTION_THRESHOLD`].
-fn enhance_unknown_field_error(err: &toml::de::Error) -> String {
-    let display = err.to_string();
-    match closest_candidate(&display) {
-        Some(best) => format!("{display}\n\ndid you mean `{best}`?"),
-        None => display,
+/// `did you mean `Y`?` line naming the closest candidate, after a line naming
+/// the key and its table when the token is a key of `text`. Returns the
+/// original `Display` string unchanged when neither line applies.
+fn enhance_unknown_field_error(err: &toml::de::Error, text: &str) -> String {
+    let mut display = err.to_string();
+    let suggestion = closest_candidate(&display);
+    if let Some(line) = unknown_key_line(err, text) {
+        display = format!("{}\n{line}", display.trim_end());
     }
+    if let Some(best) = suggestion {
+        display.push_str(&format!("\n\ndid you mean `{best}`?"));
+    }
+    display
+}
+
+/// `unknown key `x` in `[table]``, when `err` refuses a key of `text`. `None`
+/// for any other error. An unknown enum VALUE is one: its error path ends at
+/// the field that holds it, which is no table.
+fn unknown_key_line(err: &toml::de::Error, text: &str) -> Option<String> {
+    let token_onwards = ["unknown field `", "unknown variant `"]
+        .into_iter()
+        .find_map(|marker| err.message().strip_prefix(marker))?;
+    let root: toml::Table = toml::from_str(text).ok()?;
+    let (path, table) = table_at(&root, &joined_key_path(err))?;
+    let key = table
+        .keys()
+        .filter(|key| {
+            token_onwards
+                .strip_prefix(key.as_str())
+                .is_some_and(|rest| rest.starts_with('`'))
+        })
+        .max_by_key(|key| key.len())?;
+    let shown = if is_showable_key(key) {
+        format!("`{key}`")
+    } else {
+        WITHHELD_KEY.to_string()
+    };
+    Some(if path.is_empty() {
+        format!("unknown key {shown} at the top level")
+    } else {
+        format!("unknown key {shown} in `[{}]`", shown_key_path(&path))
+    })
+}
+
+/// The dotted path of the table `err` was raised in, empty at the top level.
+/// `toml` renders that path only on an error detached from its input.
+fn joined_key_path(err: &toml::de::Error) -> String {
+    let mut detached = err.clone();
+    detached.set_input(None);
+    detached
+        .to_string()
+        .strip_prefix(err.message())
+        .and_then(|rest| rest.strip_prefix("\nin `"))
+        .and_then(|rest| rest.strip_suffix("`\n"))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The table under `table` whose key segments join with `.` to `joined`, and
+/// those segments. Walking the document keeps a quoted name holding a dot one
+/// segment.
+fn table_at<'t>(table: &'t toml::Table, joined: &str) -> Option<(Vec<&'t str>, &'t toml::Table)> {
+    if joined.is_empty() {
+        return Some((Vec::new(), table));
+    }
+    table.iter().find_map(|(key, value)| {
+        let rest = joined.strip_prefix(key.as_str())?;
+        let rest = if rest.is_empty() {
+            rest
+        } else {
+            rest.strip_prefix('.')?
+        };
+        let (mut path, found) = table_at(value.as_table()?, rest)?;
+        path.insert(0, key);
+        Some((path, found))
+    })
 }
 
 /// Extract the offending token + candidate list from `display` and return
@@ -111,6 +198,10 @@ fn backtick_tokens(s: &str) -> Vec<String> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "config_error_unknown_key_tests.rs"]
+mod unknown_key_tests;
 
 #[cfg(test)]
 mod tests {

@@ -7,7 +7,7 @@ use super::validate::{is_bare_key, message_safe_key};
 const ANY_ENTRY: &str = "*";
 
 /// Shown in place of a path segment that is not a bare key.
-const QUOTED_NAME_PLACEHOLDER: &str = "<quoted name>";
+pub const QUOTED_NAME_PLACEHOLDER: &str = "<quoted name>";
 
 /// One retired key: where it sat and what replaces it.
 #[derive(Debug, Clone, Copy)]
@@ -460,15 +460,21 @@ fn render_hits(hits: &[RetiredKeyHit]) -> String {
 }
 
 fn render_line<S: AsRef<str>>(path: &[S], replacement: &str) -> String {
+    format!(
+        "`{}` is retired: {replacement}; delete it",
+        shown_key_path(path)
+    )
+}
+
+/// A key path as a refusal shows it: dotted, with every segment that is not
+/// a bare key replaced by [`QUOTED_NAME_PLACEHOLDER`].
+pub fn shown_key_path<S: AsRef<str>>(path: &[S]) -> String {
     let dotted = path
         .iter()
         .map(|segment| shown_segment(segment.as_ref()))
         .collect::<Vec<_>>()
         .join(".");
-    format!(
-        "`{}` is retired: {replacement}; delete it",
-        message_safe_key(&dotted)
-    )
+    message_safe_key(&dotted)
 }
 
 fn shown_segment(segment: &str) -> &str {

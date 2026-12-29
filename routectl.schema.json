@@ -718,6 +718,7 @@
       "type": "object"
     },
     "RetryPolicy": {
+      "additionalProperties": false,
       "description": "Retry and backoff policy for a provider chain: attempt caps, backoff\ntiming, and optional per-error-class overrides.",
       "properties": {
         "backoff_multiplier": {

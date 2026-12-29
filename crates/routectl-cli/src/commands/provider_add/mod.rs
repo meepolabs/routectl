@@ -61,6 +61,7 @@ use routectl_router::{Config, EditOutcome, ProviderEntry, parse_config};
 use super::edit_pipeline::{
     confirm_high_consequence, gate, inherit_pool_cloak, preflight, render_gate_errors,
 };
+use super::parse_error_redaction::redact_parse_error;
 use super::rerun::{RerunCommand, chosen_config_path, instruction};
 use crate::config_classify::collect_high_consequence_changes;
 
@@ -345,7 +346,8 @@ pub async fn run_with_io(
     let name = args.name.as_str();
     let prev = parse_config(&snapshot_text).map_err(|e| {
         Error::Config(format!(
-            "current config does not parse; fix it before editing: {e}"
+            "current config does not parse; fix it before editing: {}",
+            redact_parse_error(&e)
         ))
     })?;
 

@@ -108,18 +108,18 @@ pub use config::{
     AliasValue, Auth, BreakerThreshold, CONFIG_PROVIDER_KINDS, CONFIG_VERSION_REMEDIATION,
     CURRENT_CONFIG_VERSION, CacheCapability, CacheConfig, CapabilityConfig, Cloud, Config,
     ConfigVersionError, Format, HistoryReasoning, MitmConfig, ModelEntry, OverrideEntry, PoolEntry,
-    PricingConfig, ProviderEntry, ProviderRuntimePolicy, RawConfigPreflightError, ReasoningDialect,
-    ReductionConfig, Resolved, ResolvedTuning, RetiredKeysError, RetryPolicy, ServerAuth,
-    ServerConfig, TuningSource, UsageConfig, VersionTooNewError, WindowGateConfig, is_bare_key,
-    is_config_provider_kind, preflight_config_version, preflight_raw_config, resolve_tuning,
-    retired_key_message,
+    PricingConfig, ProviderEntry, ProviderRuntimePolicy, QUOTED_NAME_PLACEHOLDER,
+    RawConfigPreflightError, ReasoningDialect, ReductionConfig, Resolved, ResolvedTuning,
+    RetiredKeysError, RetryPolicy, ServerAuth, ServerConfig, TuningSource, UsageConfig,
+    VersionTooNewError, WindowGateConfig, is_bare_key, is_config_provider_kind,
+    preflight_config_version, preflight_raw_config, resolve_tuning, retired_key_message,
 };
 pub use config_effective::{
     AliasChain, ClassPolicyCell, ClassPolicySource, EffectiveView, FillCeiling, FillSource,
     ModelCell, PoolCell, PoolMemberCell, PriceDimension, PriceTableDates, ProviderCell, TuningRow,
     TuningTargetKind, derive_effective_view,
 };
-pub use config_error::parse_config;
+pub use config_error::{WITHHELD_KEY, is_showable_key, parse_config};
 pub use config_locate::locate_dotted_path;
 pub use config_path::{PathError, PathShape, validate_config_path};
 pub use config_write::{ConfigCreateError, write_config_new};
