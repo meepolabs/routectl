@@ -66,6 +66,8 @@
 //! treat redacted traces as a length-leaking side channel rather
 //! than as fully sanitized output.
 
+use crate::wire_check::{KeyScope, keyword_scope};
+
 /// Maximum number of *characters* (not bytes) emitted into a log
 /// field. Anything past this is silently truncated. 256 chars is
 /// large enough to fit any legitimate model id, alias name, or
@@ -315,8 +317,8 @@ pub fn extract_upstream_message(body_text: &str) -> String {
 /// body over the same cap and cannot read an unparseable one either.
 ///
 /// Returned unchanged (borrowed): a body that does not open like JSON, and
-/// a JSON body the redaction left untouched, so clean bodies keep their
-/// original formatting.
+/// a JSON body with no credential-named key that the redaction left
+/// untouched, so clean bodies keep their original formatting.
 pub fn redact_error_body_text(body: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     match read_error_json_body(body) {
@@ -327,15 +329,17 @@ pub fn redact_error_body_text(body: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// The [`redact_error_body_text`] result for a `body` already parsed into
-/// `parsed`: `body` itself when redaction changes nothing, else the
-/// re-serialized redacted value.
-pub(crate) fn redact_parsed_error_body<'a>(
+/// `parsed`: `body` itself when it has no credential-named key and redaction
+/// changes nothing, else the re-serialized redacted value. An unchanged value
+/// alone does not clear `body`: JSON text can hold a key more than once, and
+/// `parsed` has only the last one.
+pub fn redact_parsed_error_body<'a>(
     body: &'a str,
     parsed: &serde_json::Value,
 ) -> std::borrow::Cow<'a, str> {
     let mut redacted = parsed.clone();
     redact_in_place(&mut redacted, redact_enabled());
-    if &redacted == parsed {
+    if &redacted == parsed && !holds_credential_key(parsed) {
         std::borrow::Cow::Borrowed(body)
     } else {
         std::borrow::Cow::Owned(redacted.to_string())
@@ -898,7 +902,7 @@ pub(crate) fn redact_in_place(v: &mut serde_json::Value, enabled: bool) {
             return;
         }
         redact_top_level_string_input(v);
-        redact_value(v);
+        redact_value(v, Place::Body);
     } else {
         redact_reasoning_artifacts(v);
     }
@@ -994,6 +998,24 @@ fn redact_credential_fields(map: &mut serde_json::Map<String, serde_json::Value>
     }
 }
 
+/// Whether [`redact_credential_fields`] covers a member anywhere in `v`,
+/// whatever its value.
+fn holds_credential_key(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Array(elems) => elems.iter().any(holds_credential_key),
+        serde_json::Value::Object(map) => map.iter().any(|(key, entry)| {
+            let lc = key.to_ascii_lowercase();
+            body_key_looks_credential(&lc)
+                || (lc == "headers"
+                    && entry
+                        .as_object()
+                        .is_some_and(|headers| headers.keys().any(|name| is_redact_header(name))))
+                || holds_credential_key(entry)
+        }),
+        _ => false,
+    }
+}
+
 /// A string becomes `<redacted len=N>`; any other value collapses whole, so
 /// a structured one never exposes its inner fields.
 fn redact_whole_value(entry: &mut serde_json::Value) {
@@ -1038,22 +1060,102 @@ fn redact_reasoning_artifact_fields(map: &mut serde_json::Map<String, serde_json
     }
 }
 
+/// Where a value stands on the way from the root of a body to the JSON
+/// schemas in it. Only a schema at a place where one of the formats holds one
+/// may name a property like a hidden member and stay readable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// A request, a reply, or an object that wraps one or a part of its
+    /// settings.
+    Body,
+    /// The input or output items of a Responses body, or the one of an event.
+    Items,
+    /// A tool, a list of them, or the object that holds a tool's function.
+    Tool,
+    /// A Converse `toolSpec`.
+    ToolSpec,
+    /// The `inputSchema` of a Converse `toolSpec`, a wrapper of the schema.
+    ToolSpecSchema,
+    /// The settings of a structured answer.
+    Format,
+    /// A JSON schema or a list of them.
+    Schema,
+    /// A map from names the client chose to JSON schemas.
+    SchemaNames,
+    /// Anything else. No schema stands below.
+    Data,
+}
+
+impl Place {
+    /// The place of `entry`, the member `key` of an object in this place.
+    /// `lists_tools` says that the object is an item that lists tools.
+    fn member(self, key: &str, entry: &serde_json::Value, lists_tools: bool) -> Self {
+        match (self, key) {
+            (Self::Body, "tools" | "functions") => Self::Tool,
+            (Self::Body, "input" | "output") if entry.is_array() => Self::Items,
+            (
+                Self::Body,
+                "input"
+                | "converse"
+                | "request"
+                | "response"
+                | "toolConfig"
+                | "additionalModelRequestFields",
+            ) => Self::Body,
+            (
+                Self::Body,
+                "response_format" | "text" | "output_config" | "output_format" | "generationConfig",
+            )
+            | (Self::Format, "format" | "json_schema") => Self::Format,
+            (Self::Body, "item") => Self::Items,
+            (Self::Items, "tools") if lists_tools => Self::Tool,
+            (Self::Tool, "tools" | "function" | "functionDeclarations") => Self::Tool,
+            (Self::Tool, "toolSpec") => Self::ToolSpec,
+            (Self::ToolSpec, "inputSchema") => Self::ToolSpecSchema,
+            (
+                Self::Tool,
+                "input_schema" | "inputSchema" | "output_schema" | "outputSchema" | "parameters",
+            )
+            | (Self::ToolSpecSchema, "json")
+            | (Self::Format, "schema" | "responseSchema")
+            | (Self::SchemaNames, _) => Self::Schema,
+            (Self::Schema, keyword) => match keyword_scope(keyword) {
+                KeyScope::Schema => Self::Schema,
+                KeyScope::SchemaNames => Self::SchemaNames,
+                _ => Self::Data,
+            },
+            _ => Self::Data,
+        }
+    }
+
+    /// The place of an element of an array in this place.
+    const fn element(self) -> Self {
+        match self {
+            Self::Items | Self::Tool | Self::Schema => self,
+            _ => Self::Data,
+        }
+    }
+}
+
+/// Whether `map` is a Responses item that lists tools with their schemas.
+fn lists_tools(map: &serde_json::Map<String, serde_json::Value>) -> bool {
+    matches!(
+        map.get("type").and_then(serde_json::Value::as_str),
+        Some("additional_tools" | "mcp_list_tools" | "tool_search_output")
+    )
+}
+
 /// Recursive in-place redaction. Key-aware: only known user-content
 /// keys are replaced; structural keys (model, tools, finish_reason,
 /// usage, role, ...) recurse unchanged. Object replacements
 /// (`tool_use.input` for Anthropic shape, `toolUse.input` for Bedrock
-/// Converse shape) are handled before the per-key sweep.
-fn redact_value(v: &mut serde_json::Value) {
-    redact_value_in(v, false);
-}
-
-/// [`redact_value`], where `names_schemas` says that the keys of `v` are names
-/// a JSON schema gives to the schemas under them.
-fn redact_value_in(v: &mut serde_json::Value, names_schemas: bool) {
+/// Converse shape) are handled before the per-key sweep. `place` is where `v`
+/// stands.
+fn redact_value(v: &mut serde_json::Value, place: Place) {
     match v {
         serde_json::Value::Array(arr) => {
             for elem in arr {
-                redact_value(elem);
+                redact_value(elem, place.element());
             }
         }
         serde_json::Value::Object(map) => {
@@ -1064,7 +1166,7 @@ fn redact_value_in(v: &mut serde_json::Value, names_schemas: bool) {
             // reasoning redaction. Rules live in one shared helper.
             redact_reasoning_artifact_fields(map);
             redact_credential_fields(map);
-            redact_search_members(map, names_schemas);
+            redact_search_members(map, place);
             // Whole-object replacements first.
             //
             // Anthropic-shape tool_use parts (client, server and MCP tool
@@ -1276,10 +1378,12 @@ fn redact_value_in(v: &mut serde_json::Value, names_schemas: bool) {
             // redacted_thinking data, reasoning id) were already handled
             // above by `redact_reasoning_artifact_fields`.
             let keys: Vec<String> = map.keys().cloned().collect();
+            let lists_tools = lists_tools(map);
             for k in keys {
                 let Some(entry) = map.get_mut(&k) else {
                     continue;
                 };
+                let below = place.member(&k, entry, lists_tools);
                 match k.as_str() {
                     // Always-redact text leaves across all wire shapes.
                     // Covers `{type:"text", text}`, `{type:"input_text",
@@ -1295,7 +1399,7 @@ fn redact_value_in(v: &mut serde_json::Value, names_schemas: bool) {
                     // reasoning on a message, response or history turn).
                     "text" | "thinking" | "instructions" | "reasoning" | "refusal"
                     | "transcript" | "stdout" | "stderr" | "reasoning_content" => {
-                        redact_string_or_recurse(entry);
+                        redact_text_in(entry, below);
                     }
                     // A tool call's arguments: a JSON-encoded string, or an
                     // already-parsed object from an upstream that sends one.
@@ -1319,7 +1423,7 @@ fn redact_value_in(v: &mut serde_json::Value, names_schemas: bool) {
                     // `output: {message: ...}` object -- both
                     // structured shapes recurse cleanly.
                     "system" | "content" | "output" => {
-                        redact_string_or_recurse(entry);
+                        redact_text_in(entry, below);
                     }
                     // Image / document source data (base64). Only
                     // redact long strings to avoid eating short MIME
@@ -1332,7 +1436,7 @@ fn redact_value_in(v: &mut serde_json::Value, names_schemas: bool) {
                         if entry.is_string() {
                             redact_long_string_leaf(entry, 256);
                         } else {
-                            redact_value(entry);
+                            redact_value(entry, below);
                         }
                     }
                     // Upload payload leaf, redacted wherever the key
@@ -1350,7 +1454,7 @@ fn redact_value_in(v: &mut serde_json::Value, names_schemas: bool) {
                         if entry.is_string() {
                             redact_long_string_leaf(entry, 0);
                         } else {
-                            redact_value(entry);
+                            redact_value(entry, below);
                         }
                     }
                     // OpenAI Chat Completions / Responses
@@ -1364,7 +1468,7 @@ fn redact_value_in(v: &mut serde_json::Value, names_schemas: bool) {
                                 *entry = serde_json::Value::String(redacted_text(s));
                             }
                         } else {
-                            redact_value(entry);
+                            redact_value(entry, below);
                         }
                     }
                     // Anthropic `metadata.user_id`: a JSON string carrying
@@ -1394,10 +1498,9 @@ fn redact_value_in(v: &mut serde_json::Value, names_schemas: bool) {
                     //     outgoing body and present as-is on any ingress
                     //     dialect's raw wire body.
                     "user_id" | "session_id" | "prompt_cache_key" | "user" => {
-                        redact_string_or_recurse(entry);
+                        redact_text_in(entry, below);
                     }
-                    "properties" | "$defs" | "definitions" => redact_value_in(entry, true),
-                    _ => redact_value(entry),
+                    _ => redact_value(entry, below),
                 }
             }
         }
@@ -1456,17 +1559,21 @@ fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>)
 }
 
 /// The place a client gives a search, the text a reply quotes and the index
-/// that points at it, under any parent. With `names_schemas`, a member that
-/// reads as a schema is the client's property of that name, not a value.
-fn redact_search_members(
-    map: &mut serde_json::Map<String, serde_json::Value>,
-    names_schemas: bool,
-) {
+/// that points at it, under any parent. Among the names of a schema, a member
+/// that reads as a schema is the client's property of that name: it stays, but
+/// for the values it gives.
+fn redact_search_members(map: &mut serde_json::Map<String, serde_json::Value>, place: Place) {
     for (key, entry) in map.iter_mut() {
-        if entry.is_null() || (names_schemas && reads_as_a_schema(entry)) {
+        if entry.is_null() {
             continue;
         }
         match key.as_str() {
+            "user_location" | "web_search_options" | "cited_text" | "encrypted_index"
+            | "citation"
+                if place == Place::SchemaNames && reads_as_a_schema(entry) =>
+            {
+                redact_schema_values(entry);
+            }
             "user_location" => redact_place(entry),
             "web_search_options" => redact_search_options(entry),
             "cited_text" | "encrypted_index" => redact_whole_value(entry),
@@ -1498,6 +1605,31 @@ fn reads_as_a_schema(v: &serde_json::Value) -> bool {
         || ["anyOf", "oneOf", "allOf"]
             .iter()
             .any(|key| v.get(key).is_some_and(serde_json::Value::is_array))
+}
+
+/// Hide the values a schema, or a schema below it, gives for what it
+/// describes.
+fn redact_schema_values(schema: &mut serde_json::Value) {
+    match schema {
+        serde_json::Value::Array(schemas) => schemas.iter_mut().for_each(redact_schema_values),
+        serde_json::Value::Object(map) => {
+            for (keyword, entry) in map.iter_mut() {
+                match keyword.as_str() {
+                    "default" | "examples" | "example" | "enum" | "const" => {
+                        redact_whole_value(entry);
+                    }
+                    _ => match (keyword_scope(keyword), entry) {
+                        (KeyScope::Schema, below) => redact_schema_values(below),
+                        (KeyScope::SchemaNames, serde_json::Value::Object(named)) => {
+                            named.values_mut().for_each(redact_schema_values);
+                        }
+                        _ => {}
+                    },
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A place, whole but for the label that says how exact it is.
@@ -1706,12 +1838,17 @@ fn redact_tool_payload(entry: &mut serde_json::Value) {
 /// [`redact_value`], so non-content arrays (model lists,
 /// `anthropic_beta`, tool defs) are never over-redacted.
 fn redact_string_or_recurse(entry: &mut serde_json::Value) {
+    redact_text_in(entry, Place::Data);
+}
+
+/// [`redact_string_or_recurse`] on a value that stands in `place`.
+fn redact_text_in(entry: &mut serde_json::Value, place: Place) {
     match entry {
         serde_json::Value::String(s) => {
             *entry = serde_json::Value::String(redacted_text(s));
         }
-        serde_json::Value::Array(arr) => redact_content_array(arr),
-        _ => redact_value(entry),
+        serde_json::Value::Array(arr) => redact_content_array(arr, place.element()),
+        _ => redact_value(entry, place),
     }
 }
 
@@ -1723,14 +1860,14 @@ fn redact_string_or_recurse(entry: &mut serde_json::Value) {
 /// elements still redact); `Value::Object` elements go through
 /// [`redact_value`] so the existing per-key sweep fires on their inner
 /// `text` / `arguments` / etc. leaves.
-fn redact_content_array(arr: &mut [serde_json::Value]) {
+fn redact_content_array(arr: &mut [serde_json::Value], place: Place) {
     for elem in arr.iter_mut() {
         match elem {
             serde_json::Value::String(s) => {
                 *elem = serde_json::Value::String(redacted_text(s));
             }
-            serde_json::Value::Array(inner) => redact_content_array(inner),
-            _ => redact_value(elem),
+            serde_json::Value::Array(inner) => redact_content_array(inner, place.element()),
+            _ => redact_value(elem, place),
         }
     }
 }

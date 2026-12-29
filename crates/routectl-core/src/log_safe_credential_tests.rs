@@ -262,6 +262,51 @@ fn error_body_text_borrows_clean_json_and_plain_text() {
     assert!(matches!(redact_error_body_text(text), Cow::Borrowed(s) if s == text));
 }
 
+/// JSON bodies whose parse holds a credential-named key with a value that
+/// redaction leaves as it is, while their text holds one more value.
+fn bodies_with_a_repeated_credential_key() -> Vec<String> {
+    let mut bodies = Vec::new();
+    for last in [r#""<redacted len=7>""#, r#"{"redacted":true}"#] {
+        for key in ["access_token", "Authorization", "client_secret"] {
+            bodies.push(format!(r#"{{"{key}":["{SENTINEL}"],"{key}":{last}}}"#));
+            bodies.push(format!(
+                r#"{{"detail":[{{"in":{{"{key}":["{SENTINEL}"],"{key}":{last}}}}}]}}"#
+            ));
+        }
+        bodies.push(format!(
+            r#"{{"headers":{{"cookie":["{SENTINEL}"],"cookie":{last}}}}}"#
+        ));
+    }
+    bodies
+}
+
+/// The text of a body with a credential-named key is never used as it is,
+/// whatever the value of the key reads like.
+#[test]
+fn error_body_text_is_written_anew_with_any_credential_named_key() {
+    for body in bodies_with_a_repeated_credential_key() {
+        assert!(body.contains(SENTINEL), "control");
+        let parsed = crate::UpstreamBody::new(body.clone());
+
+        let shown = [
+            redact_error_body_text(&body).into_owned(),
+            crate::log_safe::redact_parsed_error_body(
+                &body,
+                parsed.parsed().expect("json").value(),
+            )
+            .into_owned(),
+            crate::upstream_message_or_excerpt(&body, parsed.parsed()),
+            crate::extract_upstream_message(&body),
+            clean_upstream_error_body(&body),
+        ];
+
+        for text in shown {
+            assert!(!text.contains(SENTINEL), "{body}: {text}");
+            assert!(text.contains("redacted"), "{body}: {text}");
+        }
+    }
+}
+
 #[test]
 fn error_body_text_marks_json_it_cannot_redact() {
     let oversized = format!(

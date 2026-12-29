@@ -18,7 +18,6 @@
 //! `loadCodeAssist`, `onboardUser` -- go to the ONE configured base: there
 //! is no separate onboarding host, so a pinned base moves the whole lane.
 
-use std::borrow::Cow;
 use std::time::Duration;
 
 use reqwest::{Client, RequestBuilder};
@@ -228,14 +227,7 @@ pub fn default_tier(load_resp: &Value) -> String {
 /// through the text redactor, which never parses an over-cap body.
 fn clean_error_body(read: &UpstreamErrorRead) -> String {
     let redacted = match read.parsed().map(ParsedErrorBody::value) {
-        Some(parsed) => {
-            let redacted = routectl_core::redact_prompts_in(parsed);
-            if &redacted == parsed {
-                Cow::Borrowed(read.text())
-            } else {
-                Cow::Owned(redacted.to_string())
-            }
-        }
+        Some(parsed) => routectl_core::redact_parsed_error_body(read.text(), parsed),
         None => routectl_core::redact_error_body_text(read.text()),
     };
     routectl_core::upstream_excerpt_for_log(&sanitize_upstream_body(&redacted))
@@ -761,6 +753,17 @@ mod tests {
         assert!(!cleaned.contains('\r'), "CR must be stripped");
         assert!(!cleaned.contains('\n'), "LF must be stripped");
         assert!(!cleaned.contains('\u{1b}'), "ESC must be stripped");
+    }
+
+    #[test]
+    fn clean_error_body_is_written_anew_with_a_credential_named_key() {
+        let body = r#"{"access_token":["TOKEN-SENTINEL"],"access_token":"<redacted len=7>"}"#;
+        let headers = reqwest::header::HeaderMap::new();
+        let read = UpstreamErrorRead::from_parts(500, &headers, body, false);
+
+        let cleaned = clean_error_body(&read);
+
+        assert_eq!(cleaned, r#"{"access_token":"[redacted]"}"#);
     }
 
     /// Run `f` and count the capped error-body parses it ran, with logging

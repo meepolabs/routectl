@@ -121,7 +121,7 @@ const SUBSCHEMA_KEYWORDS: [&str; 14] = [
 
 /// How the object keys directly under a location render.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum KeyScope {
+pub enum KeyScope {
     /// Identifier-shaped keys render verbatim. Any other key is masked and
     /// everything below it stays masked.
     #[default]
@@ -179,7 +179,7 @@ impl KeyScope {
 }
 
 /// The scope a schema keyword's value takes.
-fn keyword_scope(keyword: &str) -> KeyScope {
+pub fn keyword_scope(keyword: &str) -> KeyScope {
     if SCHEMA_NAME_MAP_KEYWORDS.contains(&keyword) {
         KeyScope::SchemaNames
     } else if SUBSCHEMA_KEYWORDS.contains(&keyword) {

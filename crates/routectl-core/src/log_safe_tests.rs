@@ -1998,6 +1998,202 @@ fn redact_a_value_that_is_no_schema_under_properties() {
     ]);
 }
 
+/// A JSON schema stays readable at each place a request, a reply or an
+/// envelope around one holds it, and at each place inside another schema.
+#[test]
+fn redact_leaves_a_schema_visible_at_every_place_of_a_format() {
+    let named = json!({"type": "object", "properties": {
+        "cited_text": {"type": "string", "description": "d"}}});
+    let flat = json!({"type": "function", "name": "f", "parameters": named});
+    let claude = json!({"name": "f", "input_schema": named});
+    let spec = json!({"tools": [{"toolSpec": {"name": "f", "inputSchema": {"json": named}}}]});
+    let format = json!({"type": "json_schema", "name": "n", "schema": named});
+    let gemini = json!({"tools": [{"functionDeclarations": [{"name": "f", "parameters": named}]}],
+        "generationConfig": {"responseSchema": named}});
+    let rows = [
+        ("messages tool", json!({"tools": [claude]})),
+        (
+            "messages tool, camel case",
+            json!({"tools": [{"name": "f", "inputSchema": named}]}),
+        ),
+        (
+            "tool output",
+            json!({"tools": [{"name": "f", "output_schema": named, "outputSchema": named}]}),
+        ),
+        (
+            "messages format",
+            json!({"output_config": {"format": format}}),
+        ),
+        ("messages format, old", json!({"output_format": format})),
+        (
+            "chat tool",
+            json!({"tools": [{"type": "function", "function": {"name": "f", "parameters": named}}]}),
+        ),
+        (
+            "chat function, old",
+            json!({"functions": [{"name": "f", "parameters": named}]}),
+        ),
+        (
+            "chat format",
+            json!({"response_format": {"type": "json_schema",
+                "json_schema": {"name": "n", "schema": named}}}),
+        ),
+        ("responses tool", json!({"tools": [flat]})),
+        (
+            "responses tool in a namespace",
+            json!({"tools": [{"type": "namespace", "name": "ns", "tools": [flat]}]}),
+        ),
+        ("responses format", json!({"text": {"format": format}})),
+        (
+            "responses input item",
+            json!({"input": [{"type": "additional_tools", "tools": [flat]}]}),
+        ),
+        (
+            "responses output items",
+            json!({"output": [{"type": "mcp_list_tools", "tools": [claude]},
+                {"type": "tool_search_output", "tools": [flat]}]}),
+        ),
+        (
+            "responses reply in an event",
+            json!({"type": "response.created", "response": {"tools": [flat],
+                "text": {"format": format}}}),
+        ),
+        (
+            "responses output item in an event",
+            json!({"type": "response.output_item.done", "item": {"type": "mcp_list_tools",
+                "tools": [claude]}}),
+        ),
+        ("gemini", gemini.clone()),
+        (
+            "gemini in an envelope",
+            json!({"project": "p", "request": gemini}),
+        ),
+        ("converse", json!({"toolConfig": spec})),
+        (
+            "converse, counted",
+            json!({"input": {"converse": {"toolConfig": spec}}}),
+        ),
+        (
+            "converse format",
+            json!({"additionalModelRequestFields": {"output_config": {"format": format}}}),
+        ),
+        (
+            "schemas inside a schema",
+            json!({"tools": [{"name": "f", "input_schema": {"anyOf": [named], "items": named,
+                "additionalProperties": named, "patternProperties": {"^x": named},
+                "properties": {"content": named, "text": named, "url": named, "data": named,
+                    "default": named}}}]}),
+        ),
+    ];
+    for (row, body) in rows {
+        assert_eq!(redact_prompts_with_flag(&body, true), body, "{row}");
+    }
+}
+
+/// Data that reads like a schema, or like a tool that has one, is data
+/// wherever no format holds a schema.
+#[test]
+fn redact_data_that_reads_like_a_schema() {
+    let s = TOOL_TEXT_SENTINEL;
+    let named = json!({"type": "object", "properties": {
+        "user_location": {"type": "string", "city": s}}});
+    let forms = [
+        named.clone(),
+        json!({"$defs": named["properties"]}),
+        json!({"definitions": named["properties"]}),
+        json!({"tools": [{"name": "f", "input_schema": named}]}),
+        json!({"output_config": {"format": {"schema": named}}}),
+        json!({"parameters": named, "schema": named}),
+    ];
+    let mut rows = Vec::new();
+    for data in forms {
+        rows.extend([
+            ("unknown member", json!({"x_new": data}), vec![]),
+            (
+                "input examples",
+                json!({"tools": [{"name": "f", "input_examples": [data]}]}),
+                vec![("/tools/0/name", json!("f"))],
+            ),
+            (
+                "tool result content",
+                json!({"messages": [{"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": data}]}]}),
+                vec![("/messages/0/content/0/tool_use_id", json!("t1"))],
+            ),
+            (
+                "function call output",
+                json!({"input": [
+                    {"type": "function_call_output", "call_id": "c1", "output": data}]}),
+                vec![("/input/0/call_id", json!("c1"))],
+            ),
+            (
+                "input item of another type",
+                json!({"input": [{"type": "new_item", "x_new": data, "tools": [data]}]}),
+                vec![("/input/0/type", json!("new_item"))],
+            ),
+            (
+                "names in a list",
+                json!({"tools": [{"name": "f", "input_schema": {"properties": [data]}}]}),
+                vec![("/tools/0/name", json!("f"))],
+            ),
+        ]);
+        for keyword in ["default", "examples", "enum", "const", "x-new"] {
+            let mut schema = json!({"type": "object", "properties": {"a": {"type": "object"}}});
+            schema["properties"]["a"][keyword] = json!([data]);
+            rows.push((
+                "data of a property",
+                json!({"tools": [{"name": "f", "input_schema": schema}]}),
+                vec![("/tools/0/input_schema/properties/a/type", json!("object"))],
+            ));
+        }
+    }
+    assert_rows_redact_and_keep_structure(rows);
+}
+
+/// The schema of a property with one of the hidden names says what the
+/// property is; the values it gives for it are hidden.
+#[test]
+fn redact_the_values_a_schema_gives_for_a_hidden_member() {
+    let s = TOOL_TEXT_SENTINEL;
+    for name in [
+        "user_location",
+        "web_search_options",
+        "cited_text",
+        "citation",
+    ] {
+        for (keyword, value) in [
+            ("default", json!({"city": s})),
+            ("examples", json!([{"city": s}])),
+            ("example", json!(s)),
+            ("enum", json!([s])),
+            ("const", json!(s)),
+        ] {
+            let own = json!({"type": "object", "description": "d", keyword: value});
+            let body = |member: serde_json::Value| {
+                json!({"tools": [{"name": "f", "input_schema": {
+                    "type": "object", "properties": { name: member }}}]})
+            };
+            let below = json!({"type": "object", "properties": {"city": own}});
+            for (place, member) in [
+                ("", own.clone()),
+                ("/properties/city", below),
+                ("/anyOf/0", json!({"anyOf": [own]})),
+            ] {
+                let got = redact_prompts_with_flag(&body(member), true);
+
+                let member = format!("/tools/0/input_schema/properties/{name}{place}");
+                let shown = got.pointer(&member).expect("member");
+                assert_eq!(shown["type"], "object", "{name} {place} {keyword}: {got}");
+                assert_eq!(shown["description"], "d", "{name} {place} {keyword}: {got}");
+                assert!(
+                    !got.to_string().contains(s),
+                    "{name} {place} {keyword}: {got}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn redact_anthropic_text_document_source_data_at_any_length() {
     let s = TOOL_TEXT_SENTINEL;

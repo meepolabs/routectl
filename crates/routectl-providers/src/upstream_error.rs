@@ -895,14 +895,7 @@ impl UpstreamErrorRead {
             return message.to_string();
         }
         let redacted = match self.parsed().map(ParsedErrorBody::value) {
-            Some(parsed) => {
-                let redacted = routectl_core::redact_prompts_in(parsed);
-                if &redacted == parsed {
-                    std::borrow::Cow::Borrowed(self.text())
-                } else {
-                    std::borrow::Cow::Owned(redacted.to_string())
-                }
-            }
+            Some(parsed) => routectl_core::redact_parsed_error_body(self.text(), parsed),
             None => routectl_core::redact_error_body_text(self.text()),
         };
         routectl_core::sanitize_upstream_body_with_cap(

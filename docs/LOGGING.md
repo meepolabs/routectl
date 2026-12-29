@@ -356,9 +356,13 @@ The covered fields:
 - quoted text: `cited_text` and `encrypted_index` under any parent, and every
   string of a `citation` under any parent but the types and ids that look
   like a label, as for the pages above (its positions stay visible too). A
-  `cited_text` or `encrypted_index` that is not a string collapses whole. In a
-  tool's JSON schema a property with one of these names, or named
-  `user_location` or `web_search_options`, stays readable;
+  `cited_text` or `encrypted_index` that is not a string collapses whole. In
+  the JSON schema of a tool or of a structured answer a property with one of
+  these names, or named `user_location` or `web_search_options`, stays
+  readable but for its values (`default`, `examples`, `example`, `enum`,
+  `const`), here and in the schemas below it. Data that only reads like a
+  schema (a tool's `input_examples`, a tool result, an unknown member) gets no
+  such exception;
 - bags collapsed whole: `metadata`, `client_metadata`, Bedrock
   `promptVariables`, and a Responses `prompt.variables`;
 - payloads: image and document source data (`data`, or a Bedrock

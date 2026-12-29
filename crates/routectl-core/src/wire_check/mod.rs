@@ -42,4 +42,5 @@ pub use outline::{
 pub use outline::{
     bodies as outline_bodies, planting as outline_planting, reader as outline_reader,
 };
+pub(crate) use path::{KeyScope, keyword_scope};
 pub use path::{MAX_WIRE_PATH_DEPTH, MAX_WIRE_PATH_LEN, WILDCARD_SEGMENT, WirePath};

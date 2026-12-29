@@ -42,6 +42,19 @@ fn warn_log_text_drops_a_credential_the_error_body_bound_splits() {
     );
 }
 
+/// The WARN text of a body with a credential-named key is written anew, also
+/// when the key's value reads like a redacted one.
+#[test]
+fn warn_log_text_is_written_anew_with_a_credential_named_key() {
+    let body = r#"{"access_token":["TOKEN-SENTINEL"],"access_token":"<redacted len=7>"}"#;
+    let read = UpstreamErrorRead::from_parts(500, &HeaderMap::new(), body, false);
+
+    assert_eq!(
+        read.upstream_log_text(),
+        r#"{"access_token":"<redacted len=7>"}"#
+    );
+}
+
 #[cfg(feature = "gemini")]
 #[test]
 fn status_lift_reads_gemini_status_and_stringifies_code() {
