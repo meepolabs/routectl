@@ -387,6 +387,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `Message::refusal` does for a whole reply. Add it to any literal or pattern that names every field, or use
   `..`. The router counts a chunk with non-empty refusal text as content, so such a stream is the answer and
   does not fall back.
+- **Breaking for Rust users: the doctor's capability matrix types gain public fields.** In `routectl_router`,
+  `MatrixCell` gains `evidence`, `ceiling` and `ceiling_usable`, and `MatrixNicknameAction` gains `evidence`. A
+  crate that takes routectl from Git or by path and builds either type with a struct literal, or matches every
+  field without `..`, no longer compiles until it names them. Code that only reads the types is not affected.
+  In the JSON of `routectl doctor` and `/status/doctor` the same change only adds keys.
 - **"Served by fallback" counts only requests that succeeded.** The figure on the dashboard's Now tab, and
   `fallback_served` in `/status/query`, used to count every request recorded at a later entry of its chain,
   including those that failed, were cancelled or whose client left. They now count a request only when a

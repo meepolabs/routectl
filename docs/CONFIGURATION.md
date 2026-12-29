@@ -5860,6 +5860,12 @@ table. No other value changes, and no request row is removed.
   the database, or is reading it in a way that keeps SQLite from emptying its
   write-ahead log. If another process keeps writing to the database, it may not
   finish until that stops.
+- **Reading usage can delay it too.** The dashboard and `routectl usage` read the
+  same database, and a read in progress can hold a step back. The clear keeps
+  trying and goes on between reads. If reads follow each other without a pause,
+  for example from a script that queries usage in a loop, it can make little
+  progress until they stop. Requests are still answered and usage is still
+  recorded in the meantime.
 - **If a step fails,** for example because the disk is full, that step changes
   nothing. The log has one WARN line, `speculative measurement clear stopped`,
   and the rest is cleared from the next start on. Usage is still recorded, as
