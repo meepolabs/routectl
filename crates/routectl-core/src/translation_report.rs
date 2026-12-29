@@ -13,12 +13,14 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::capability::COMPUTER_USE;
 use crate::safe_token::is_safe_token;
 
 /// Canonical capability key for a tool type: the type with a trailing
 /// `-YYYYMMDD` / `_YYYYMMDD` suffix removed, so `web_search_20250305` and
-/// `web_search` share one key. Constructible only from a tool type, so it can
-/// never hold anything else the caller sent alongside it.
+/// `web_search` share one key, and [`COMPUTER_USE`] for the `computer` type.
+/// Constructible only from a tool type, so it can never hold anything else the
+/// caller sent alongside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranslationKey(String);
 
@@ -29,7 +31,10 @@ impl TranslationKey {
         if !is_safe_token(tool_type) {
             return None;
         }
-        let key = strip_date_suffix(tool_type);
+        let key = match strip_date_suffix(tool_type) {
+            "computer" => COMPUTER_USE,
+            key => key,
+        };
         (!key.is_empty()).then(|| Self(key.to_string()))
     }
 
@@ -197,10 +202,12 @@ mod tests {
     }
 
     #[test]
-    fn key_strips_a_trailing_date_suffix() {
+    fn key_is_the_one_the_router_derives_from_the_type() {
         for (tool_type, key) in [
             ("web_search_20250305", "web_search"),
-            ("computer-20241022", "computer"),
+            ("computer-20241022", "computer_use"),
+            ("computer", "computer_use"),
+            ("computer_toolset_20260801", "computer_toolset"),
             ("mcp", "mcp"),
             ("web_search", "web_search"),
             ("tool_2025030x", "tool_2025030x"),

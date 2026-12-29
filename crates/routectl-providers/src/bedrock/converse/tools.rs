@@ -25,9 +25,11 @@ use routectl_core::tool_def::{
     FreeformLoss, choice_forbids_calls, choice_names_left_out_freeform,
     demands_a_call_without_tools, holds_freeform_tool,
 };
-use routectl_core::wire_check::{EditKind, EditSite, EgressKind, forwards_unknowns};
+use routectl_core::wire_check::{EditKind, EditSite};
 
-use crate::anthropic_api::request::{HostedToolWithholdTally, translate_builtin_tools};
+use crate::anthropic_api::request::{
+    HostedToolWithholdTally, speaks_builtins, translate_builtin_tools,
+};
 use crate::anthropic_family::{AnthropicFamily, anthropic_family};
 
 use super::super::BedrockConfig;
@@ -295,12 +297,11 @@ fn append_tool_with_cache_point(
 /// (or built by a library caller), and the model id does not prove the
 /// upstream is not Claude, which refuses Anthropic body fields in the bag.
 pub(super) fn bag_carries_builtins(cfg: &BedrockConfig, req: &ChatRequest) -> bool {
-    model_carries_builtins(&cfg.model_id, req)
+    may_be_claude(&cfg.model_id) && speaks_builtins(req)
 }
 
-fn model_carries_builtins(model_id: &str, req: &ChatRequest) -> bool {
-    forwards_unknowns(req.routectl_internal.provenance, EgressKind::AnthropicApi)
-        && anthropic_family(model_id) != AnthropicFamily::No
+fn may_be_claude(model_id: &str) -> bool {
+    anthropic_family(model_id) != AnthropicFamily::No
 }
 
 /// Whether the Converse body for `req` on `model_id` carries `td`, in
@@ -312,8 +313,7 @@ pub fn carries_tool(model_id: &str, req: &ChatRequest, td: &ToolDef) -> bool {
     match td {
         ToolDef::Custom(_) => true,
         ToolDef::Other(_) => {
-            model_carries_builtins(model_id, req)
-                && crate::anthropic_api::request::carries_tool(td, req.tool_choice.as_ref())
+            may_be_claude(model_id) && crate::anthropic_api::request::carries_tool(req, td)
         }
     }
 }
@@ -346,11 +346,8 @@ pub(super) fn insert_builtin_tools(
         return;
     }
     let id = cfg.id.as_str();
-    let Some(tools) = req.tools.as_deref() else {
-        return;
-    };
     let mut hosted = HostedToolWithholdTally::default();
-    let builtins = translate_builtin_tools(tools, &mut hosted, crate::wire_declare::tap(req));
+    let builtins = translate_builtin_tools(req, &mut hosted, crate::wire_declare::tap(req));
     hosted.warn(id);
     flush_hosted_tool_withholds(req, &hosted);
     if builtins.is_empty() {
@@ -384,7 +381,7 @@ fn flush_hosted_tool_withholds(req: &ChatRequest, hosted: &HostedToolWithholdTal
             super::LANE,
             "hosted_web_search_unrepresentable",
         );
-        crate::anthropic_api::request::report_hosted_web_search_withheld(hosted, req);
+        crate::anthropic_api::request::report_tools_withheld(hosted.web_search_keys(), req);
     }
     if hosted.mcp_withheld() {
         crate::translation_drop_metrics::record_translation_policy_action(

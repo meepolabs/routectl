@@ -144,7 +144,7 @@ async fn a_rejection_teaches_nothing_about_a_freeform_tool_the_target_was_not_se
         let row = format!("{tool:?}");
 
         let out = chain
-            .complete(request(RequestProvenance::ResponsesIngress, vec![tool]))
+            .complete(request(RequestProvenance::AnthropicIngress, vec![tool]))
             .await;
 
         assert!(out.result.is_err(), "{row}");
@@ -255,7 +255,7 @@ async fn a_choice_left_out_with_its_freeform_tool_forces_no_search() {
         let chain = Chain::start(&open).await;
         let req = || {
             choosing(
-                request(RequestProvenance::OpenaiIngress, tools.clone()),
+                request(RequestProvenance::AnthropicIngress, tools.clone()),
                 json!({"type": "function", "function": {"name": "web_search"}}),
             )
         };
@@ -296,7 +296,7 @@ async fn a_restricted_target_yields_a_demand_it_drops_only_to_a_target_that_send
                     let chain = Chain::restricting(FORCED, &lanes, answers).await;
 
                     let row = format!("{first:?} {restriction:?} {choice} {tools:?}");
-                    let req = request(RequestProvenance::ResponsesIngress, tools);
+                    let req = request(RequestProvenance::AnthropicIngress, tools);
 
                     let out = chain.complete(choosing(req, choice.clone())).await;
 
@@ -329,7 +329,7 @@ pub(super) fn flat_freeform_alone() -> ToolDef {
 #[tokio::test]
 async fn a_success_without_the_demanded_choice_clears_nothing_when_only_builtins_are_lost() {
     let bash = ToolDef::Other(json!({"type": "bash_20250124", "name": "bash"}));
-    for lane in [Lane::Converse, Lane::Chat] {
+    for lane in [Lane::Anthropic, Lane::Invoke, Lane::Converse, Lane::Chat] {
         let lapsed = [(lane, Restriction::Lapsed)];
         let chain = Chain::restricting(FORCED, &lapsed, vec![lane.answer()]).await;
         let req = request(RequestProvenance::ResponsesIngress, vec![bash.clone()]);
@@ -624,7 +624,7 @@ async fn a_turn_that_leaves_out_what_a_lapsed_restriction_names_claims_no_rechec
         ),
         json!("required"),
     );
-    for lane in [Lane::Converse, Lane::Chat] {
+    for lane in [Lane::Anthropic, Lane::Invoke, Lane::Converse, Lane::Chat] {
         let lapsed = [(lane, Restriction::Lapsed)];
         let chain = Chain::restricting(FORCED, &lapsed, vec![lane.answer()]).await;
         let resolve = |req| {

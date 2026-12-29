@@ -710,7 +710,7 @@ mod claude {
         };
         offers_one
             && req.tool_choice.as_ref().is_none_or(|c| c != "none")
-            && !tools.iter().any(holds_the_name)
+            && !tools.iter().any(|td| holds_the_name(req, td))
     }
 
     /// `req` with its hosted search and a choice that forces it in Claude's
@@ -723,7 +723,7 @@ mod claude {
         let choice = req.tool_choice.as_ref();
         let is_search = |td: &ToolDef| responses_search(td).is_some();
         let is_forced = choice.is_some_and(|choice| {
-            choice_leaves_only_search(choice, tools, is_search, |td| carries_tool(td, None))
+            choice_leaves_only_search(choice, tools, is_search, |td| carries_tool(req, td))
         });
         let mut lost_setting = false;
         let mut is_first = true;
@@ -744,7 +744,7 @@ mod claude {
             })
             .collect();
         let forced = json!({"type": "tool", "name": TOOL_NAME});
-        let request = ChatRequest {
+        let mut request = ChatRequest {
             tools: Some(converted),
             tool_choice: if is_forced {
                 Some(forced)
@@ -753,6 +753,8 @@ mod claude {
             },
             ..req.clone()
         };
+        // Every tool before the first search keeps its index.
+        request.routectl_internal.claude_search_at = tools.iter().position(is_search);
         Some((request, lost_setting))
     }
 
@@ -766,12 +768,12 @@ mod claude {
             .then_some(tool)
     }
 
-    fn holds_the_name(td: &ToolDef) -> bool {
+    fn holds_the_name(req: &ChatRequest, td: &ToolDef) -> bool {
         let name = match td {
             ToolDef::Custom(c) => Some(c.name.as_str()),
             ToolDef::Other(v) => v.get("name").and_then(Value::as_str),
         };
-        name == Some(TOOL_NAME) && responses_search(td).is_none() && carries_tool(td, None)
+        name == Some(TOOL_NAME) && responses_search(td).is_none() && carries_tool(req, td)
     }
 
     /// Claude's search tool with the settings `search` shares with it, and

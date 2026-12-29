@@ -244,8 +244,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   anthropic-api and bedrock-invoke egresses withhold the four Responses
   hosted web search types the Responses API reference lists
   (`web_search`, `web_search_2025_08_26`, `web_search_preview`,
-  `web_search_preview_2025_03_11`), matched exactly, so a dated Anthropic
-  type still ships byte for byte. A `tool_choice` naming one becomes
+  `web_search_preview_2025_03_11`), matched exactly, so an Anthropic
+  client's dated type still ships byte for byte. A `tool_choice` naming one becomes
   `{"type":"auto"}` when other tools ship, so a turn the client limited
   to a search may call any of its other declared tools; when the withhold
   leaves no tool (for this tool or the hosted-MCP one), the body carries
@@ -255,6 +255,18 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   withheld the same way but not counted or reported
   (`RESPONSES_HOSTED_WEB_SEARCH_TYPES` in
   `crates/routectl-core/src/tool_def.rs`).
+
+- **A tool that is no function belongs to its client's format.** A Responses
+  client's `local_shell`, `file_search` or `code_interpreter` has no
+  counterpart in the Messages format. The anthropic-api egress, its Mantle
+  form and Bedrock Invoke send such a tool only for an Anthropic client or a
+  library caller, by the rule Bedrock Converse reads too (`carries_tool` in
+  `crates/routectl-providers/src/anthropic_api/tools.rs`). The client's format
+  decides, not the tool's type, so a Chat or Responses client's
+  `bash_20250124` is left out as well. The web search routectl itself writes
+  for such a client is sent. A `tool_choice` that selects a left-out tool
+  becomes `{"type":"auto"}`, or is not sent when no tool is left. Each request
+  counts once as `builtin_tool_unrepresentable` on its lane.
 
 - **An upstream can refuse a web search without naming it.** "Web search is not
   enabled for this organization", an unknown tool variant, or a missing

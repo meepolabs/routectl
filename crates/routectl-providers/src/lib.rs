@@ -157,6 +157,17 @@ pub use allowed_tools::without_allowed_list;
 ))]
 mod carried_tool_egress_tests;
 
+// Tools that are no functions reach an Anthropic-shaped body only from a client
+// of that format.
+#[cfg(all(
+    test,
+    feature = "bedrock",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+mod foreign_tool_kind_egress_tests;
+
 // What each egress sends for a choice that limits a turn to some of its tools.
 #[cfg(all(
     test,

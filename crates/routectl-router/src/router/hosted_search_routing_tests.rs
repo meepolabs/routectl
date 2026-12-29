@@ -1120,7 +1120,7 @@ async fn a_stream_and_a_token_count_judge_a_withheld_search_as_a_completion_does
 async fn only_a_turn_that_sends_search_claims_and_clears_a_lapsed_restriction() {
     let both = || {
         request(
-            RequestProvenance::ResponsesIngress,
+            RequestProvenance::AnthropicIngress,
             vec![function_tool("shell"), hosted(), dated()],
         )
     };
@@ -1177,7 +1177,7 @@ async fn a_rejection_naming_search_teaches_only_when_the_target_received_it() {
     };
     let both = || {
         forced(request(
-            RequestProvenance::ResponsesIngress,
+            RequestProvenance::AnthropicIngress,
             vec![function_tool("shell"), hosted(), dated()],
         ))
     };
@@ -1221,16 +1221,24 @@ async fn a_rejection_naming_search_teaches_only_when_the_target_received_it() {
 
 #[tokio::test]
 async fn a_forced_search_leaves_a_suspected_absence_only_where_it_was_sent() {
-    for (name, lane, forced, is_sent) in [
-        ("withheld on chat", Lane::Chat, hosted(), false),
-        ("sent on invoke", Lane::Invoke, dated(), true),
+    let (codex, claude) = (
+        RequestProvenance::ResponsesIngress,
+        RequestProvenance::AnthropicIngress,
+    );
+    for (name, lane, from, forced, is_sent) in [
+        ("withheld on chat", Lane::Chat, codex, hosted(), false),
+        (
+            "another format's client",
+            Lane::Invoke,
+            codex,
+            dated(),
+            false,
+        ),
+        ("sent on invoke", Lane::Invoke, claude, dated(), true),
     ] {
         // Arrange
         let chain = Chain::start(&[(lane, Restriction::None)]).await;
-        let req = choosing(
-            request(RequestProvenance::ResponsesIngress, vec![forced]),
-            json!("required"),
-        );
+        let req = choosing(request(from, vec![forced]), json!("required"));
 
         // Act: twice, so a suspicion would be corroborated.
         let first = chain.complete(req.clone()).await;
@@ -1246,6 +1254,9 @@ async fn a_forced_search_leaves_a_suspected_absence_only_where_it_was_sent() {
 
 #[path = "freeform_routing_tests.rs"]
 mod freeform_routing_tests;
+
+#[path = "foreign_tool_routing_tests.rs"]
+mod foreign_tool_routing_tests;
 
 #[path = "forced_choice_evidence_tests.rs"]
 mod forced_choice_evidence_tests;

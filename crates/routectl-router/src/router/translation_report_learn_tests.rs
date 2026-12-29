@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use futures::stream::BoxStream;
 use routectl_core::{
-    ChatChunk, ChatResponse, Message, MessageContent, Provider, Result, Role, ToolDef,
+    ChatChunk, ChatResponse, Message, MessageContent, Provider, RequestProvenance,
+    RequestProvenance::{AnthropicIngress, OpenaiIngress},
+    Result, Role, ToolDef,
 };
 use serde_json::{Value, json};
 
@@ -22,9 +24,9 @@ use crate::router::RouterOptions;
 
 const ALIAS: &str = "search-alias";
 
-/// A Chat client's forced web search: the Converse egress drops another
-/// dialect's builtin tools, while the Invoke egress sends them.
-fn forced_web_search_request() -> ChatRequest {
+/// A client's forced search with Claude's own tool. Only a Claude model is sent
+/// it, and only from a client of Claude's format.
+fn forced_web_search_request(from: RequestProvenance) -> ChatRequest {
     let mut req = ChatRequest {
         model: ALIAS.into(),
         messages: vec![Message {
@@ -48,17 +50,17 @@ fn forced_web_search_request() -> ChatRequest {
         tool_choice: Some(json!({"type": "any"})),
         ..Default::default()
     };
-    req.routectl_internal.provenance = routectl_core::RequestProvenance::OpenaiIngress;
+    req.routectl_internal.provenance = from;
     req
 }
 
 /// The same request with nothing demanding the search, so a lane that is not
 /// sent the tool still serves it.
 #[cfg(feature = "bedrock")]
-fn offered_web_search_request() -> ChatRequest {
+fn offered_web_search_request(from: RequestProvenance) -> ChatRequest {
     ChatRequest {
         tool_choice: None,
-        ..forced_web_search_request()
+        ..forced_web_search_request(from)
     }
 }
 
@@ -83,6 +85,7 @@ mod bedrock_lanes {
     /// Synthetic wire ids keep every baked catalog prior out of play.
     const WIRE_A: &str = "us.anthropic.zz-withhold-a";
     const WIRE_B: &str = "us.anthropic.zz-withhold-b";
+    const WIRE_NOT_CLAUDE: &str = "us.meta.zz-withhold-c";
 
     fn web_search_rows(router: &Router) -> Vec<crate::learned_capability::LearnedRegistryEntry> {
         router
@@ -231,12 +234,12 @@ auth = "aws-sigv4"
             Self { router, servers }
         }
 
-        async fn send(&self) -> Dispatched {
-            self.dispatch(forced_web_search_request()).await
+        async fn send(&self, from: RequestProvenance) -> Dispatched {
+            self.dispatch(forced_web_search_request(from)).await
         }
 
-        async fn send_offered(&self) -> Dispatched {
-            self.dispatch(offered_web_search_request()).await
+        async fn send_offered(&self, from: RequestProvenance) -> Dispatched {
+            self.dispatch(offered_web_search_request(from)).await
         }
 
         async fn dispatch(&self, req: ChatRequest) -> Dispatched {
@@ -319,8 +322,8 @@ auth = "aws-sigv4"
         .await;
 
         // Act: twice, so an inferred suspicion would be corroborated.
-        let first = lanes.send().await;
-        let second = lanes.send().await;
+        let first = lanes.send(OpenaiIngress).await;
+        let second = lanes.send(OpenaiIngress).await;
 
         // Assert
         for refused in [&first, &second] {
@@ -358,8 +361,8 @@ auth = "aws-sigv4"
             Lanes::start(&[lane("m1", WIRE_A, BedrockApiShape::Invoke, Answer::Success)]).await;
 
         // Act
-        lanes.send().await;
-        let second = lanes.send().await;
+        lanes.send(AnthropicIngress).await;
+        let second = lanes.send(AnthropicIngress).await;
 
         // Assert
         assert_eq!(
@@ -398,7 +401,7 @@ auth = "aws-sigv4"
         .await;
 
         // Act
-        let dispatched = lanes.send_offered().await;
+        let dispatched = lanes.send_offered(OpenaiIngress).await;
 
         // Assert
         assert!(dispatched.result.is_err());
@@ -413,12 +416,13 @@ auth = "aws-sigv4"
 
     #[tokio::test]
     async fn a_sibling_lane_that_sent_web_search_still_learns_after_a_withholding_lane() {
-        // Arrange: the Converse lane withholds the tool and is rejected;
+        // Arrange: the Converse lane is no Claude model, so it withholds the
+        // tool and is rejected;
         // the Invoke lane sends it and is rejected naming it.
         let lanes = Lanes::start(&[
             lane(
                 "m1",
-                WIRE_A,
+                WIRE_NOT_CLAUDE,
                 BedrockApiShape::Converse,
                 Answer::WebSearchRejection,
             ),
@@ -432,7 +436,7 @@ auth = "aws-sigv4"
         .await;
 
         // Act
-        let dispatched = lanes.send_offered().await;
+        let dispatched = lanes.send_offered(AnthropicIngress).await;
 
         // Assert
         assert_eq!(lanes.wire_tool_types(0).await, vec![Vec::<String>::new()]);
@@ -499,7 +503,7 @@ auth = "aws-sigv4"
         seed_lapsed_web_search_negative(&lanes.router, BedrockApiShape::Converse, WIRE_A);
 
         // Act
-        let dispatched = lanes.send_offered().await;
+        let dispatched = lanes.send_offered(OpenaiIngress).await;
 
         // Assert
         assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());
@@ -533,7 +537,7 @@ auth = "aws-sigv4"
         seed_lapsed_web_search_negative(&lanes.router, BedrockApiShape::Invoke, WIRE_A);
 
         // Act
-        let dispatched = lanes.send().await;
+        let dispatched = lanes.send(AnthropicIngress).await;
 
         // Assert
         assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());
@@ -640,10 +644,16 @@ async fn a_local_error_naming_the_tool_never_teaches() {
 
         // Act
         let complete = router
-            .complete_with_options(forced_web_search_request(), RouterOptions::default())
+            .complete_with_options(
+                forced_web_search_request(OpenaiIngress),
+                RouterOptions::default(),
+            )
             .await;
         let stream = router
-            .stream_with_options(forced_web_search_request(), RouterOptions::default())
+            .stream_with_options(
+                forced_web_search_request(OpenaiIngress),
+                RouterOptions::default(),
+            )
             .await;
 
         // Assert

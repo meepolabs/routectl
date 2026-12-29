@@ -407,6 +407,13 @@ async fn a_request_written_from_a_served_outline_shows_the_same_thing_again() {
         assert_ne!(synthetic, body);
         synthetic["model"] = json!(ALIAS);
         synthetic["stream"] = reported["streamed"].clone();
+        // An outline holds no names, and a function without one is no function.
+        let tools = synthetic.get_mut("tools").and_then(Value::as_array_mut);
+        for tool in tools.into_iter().flatten() {
+            if tool["type"] == "function" {
+                tool["name"] = json!("named");
+            }
+        }
         let again = Rig::tapped(&targets, lost).await;
         let answer = again.send(client, "r", &synthetic).await;
 

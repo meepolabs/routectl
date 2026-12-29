@@ -154,7 +154,7 @@ fn refusals() -> Vec<Refusal> {
             &[Anthropic, Invoke, Converse, Gemini, Responses],
         ),
         Refusal {
-            undecided: &[Converse, Gemini],
+            undecided: &[Anthropic, Invoke, Converse, Gemini],
             ..row(
                 "an Anthropic tool type",
                 "bash",
@@ -162,7 +162,7 @@ fn refusals() -> Vec<Refusal> {
                     json!({"type": "bash_20250124", "name": "bash"}),
                 )],
                 "\"bash",
-                &[Anthropic, Invoke, Responses],
+                &[Responses],
             )
         },
         row(
@@ -172,7 +172,7 @@ fn refusals() -> Vec<Refusal> {
                 json!({"type": "file_search", "vector_store_ids": ["v"]}),
             )],
             "\"file_search",
-            &[Anthropic, Invoke, Responses],
+            &[Responses],
         ),
         row(
             "forced tool choice",

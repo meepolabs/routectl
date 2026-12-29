@@ -56,7 +56,7 @@ pub fn egress_carries_tool(
         }
         #[cfg(feature = "anthropic-api")]
         EgressKind::AnthropicApi | EgressKind::AnthropicApiMantle | EgressKind::BedrockInvoke => {
-            crate::anthropic_api::request::carries_tool(td, req.tool_choice.as_ref())
+            crate::anthropic_api::request::carries_tool(req, td)
         }
         #[cfg(feature = "bedrock")]
         EgressKind::BedrockConverse => {
@@ -96,9 +96,10 @@ fn is_responses_search(v: &Value) -> bool {
 
 /// Whether the body `egress` builds for `req` on the wire model `upstream`
 /// leaves out `req.tool_choice` because it names a freeform tool that is not
-/// sent, demands a call of a body without tools, or is a list that demands a
-/// call and allows no tool that is sent. Each arm asks the rule
-/// that egress's own serializer applies; `false` where there is none to ask.
+/// sent (on an Anthropic-shaped body, any tool that is no function), demands a
+/// call of a body without tools, or is a list that demands a call and allows no
+/// tool that is sent. Each arm asks the rule that egress's own serializer
+/// applies; `false` where there is none to ask.
 #[must_use]
 #[cfg_attr(not(feature = "bedrock"), allow(unused_variables))]
 pub fn egress_withholds_choice(egress: EgressKind, upstream: &str, req: &ChatRequest) -> bool {

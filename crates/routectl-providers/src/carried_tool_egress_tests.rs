@@ -257,7 +257,18 @@ fn candidates() -> Vec<(&'static str, ToolDef)> {
             other(json!({"type": "custom", "name": "schemed", "input_schema": {"type": "object"}})),
         ),
         ("name beside a custom object", named_custom_object_tool()),
+        ("local shell", other(json!({"type": "local_shell"}))),
+        (
+            "file search",
+            other(json!({"type": "file_search", "vector_store_ids": ["v"]})),
+        ),
+        ("Anthropic-typed", bash_tool()),
     ]
+}
+
+/// A tool Anthropic defines, which a client of any format can write.
+fn bash_tool() -> ToolDef {
+    ToolDef::Other(json!({"type": "bash_20250124", "name": "bash"}))
 }
 
 #[test]
@@ -312,7 +323,7 @@ fn the_carried_tool_rule_matches_the_body_every_egress_builds() {
             }
         }
     }
-    assert_eq!(built, 10 * 2 * 4 * 6 * 12, "every row ran");
+    assert_eq!(built, 10 * 2 * 4 * 6 * 15, "every row ran");
 }
 
 #[test]
@@ -441,7 +452,11 @@ fn the_withheld_choice_rule_matches_the_body_every_egress_builds() {
                 RequestProvenance::OpenaiIngress,
                 RequestProvenance::ResponsesIngress,
             ] {
-                for (tool, name) in [(freeform_tool(), "free"), (flat_freeform_tool(), "flat")] {
+                for (tool, name) in [
+                    (freeform_tool(), "free"),
+                    (flat_freeform_tool(), "flat"),
+                    (bash_tool(), "bash"),
+                ] {
                     for choice in spelled(name).into_iter().chain(spelled("before")) {
                         // Gemini has no form for the Anthropic spelling.
                         if egress == EgressKind::Gemini && choice["type"] == "tool" {
@@ -493,7 +508,9 @@ fn the_withheld_choice_rule_matches_a_general_force_on_every_body() {
         vec![freeform_tool()],
         vec![flat_freeform_tool()],
         vec![other(json!({"type": "web_search"}))],
-        vec![other(json!({"type": "bash_20250124", "name": "bash"}))],
+        vec![bash_tool()],
+        vec![other(json!({"type": "local_shell"}))],
+        vec![bash_tool(), function_tool("before")],
         vec![flat_freeform_tool(), freeform_tool()],
         vec![flat_freeform_tool(), function_tool("before")],
     ];

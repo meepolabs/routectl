@@ -149,7 +149,8 @@ fn stray(kind: &str) -> Value {
 }
 
 const MODE_WORD: &str = "a required call with only the search is sent as the format's own mode";
-const DATED: &str = "a dated search from a Responses client is a tool of its own to the converter";
+const DATED: &str =
+    "a dated search from a Responses client is not sent, nor is a choice that names it";
 
 /// A Responses client's choice and a direct Claude target.
 #[test]
@@ -223,11 +224,7 @@ fn routing_and_the_claude_body_agree_on_a_forced_search() {
             "required list with a dated search",
             &with_dated,
             list(json!([search(), {"type": "web_search_20250305"}])),
-            Differ {
-                required: true,
-                forced: false,
-                why: DATED,
-            },
+            Both(true),
         ),
         row(
             "required list of the search",
@@ -251,7 +248,7 @@ fn routing_and_the_claude_body_agree_on_a_forced_search() {
             "required list with a type that is no text",
             &[odd, hosted.clone()],
             list(json!([search(), {"type": 5}])),
-            Both(false),
+            Both(true),
         ),
         row(
             "required list with a remote server's tool of a function's name",

@@ -78,7 +78,7 @@ use super::messages::{
 };
 use super::tools::{
     apply_parallel_tool_use, declare_parallel_tool_calls_consumed, parallel_tool_calls_extra,
-    translate_tool_choice_withholding_hosted_tools, translate_tools, withholds_freeform_choice,
+    translate_tool_choice_withholding_tools, translate_tools, withholds_freeform_choice,
 };
 use crate::allowed_tools::{ListConversion, convert_list};
 
@@ -124,7 +124,9 @@ use super::extras::effort_ratio;
 // class is counted per request, not per branch.
 pub(crate) use super::tools::{HostedToolWithholdTally, carries_tool, withholds_choice};
 #[cfg(feature = "bedrock")]
-pub(crate) use super::tools::{RESPONSES_HOSTED_MCP_TYPE, translate_builtin_tools};
+pub(crate) use super::tools::{
+    RESPONSES_HOSTED_MCP_TYPE, speaks_builtins, translate_builtin_tools,
+};
 pub(crate) use crate::managed_keys::ForeignDialectExtraTally;
 pub(crate) use crate::translation_drop_metrics::ClientFingerprintStripTally;
 
@@ -163,7 +165,7 @@ fn flush_hosted_web_search_withheld(hosted: &HostedToolWithholdTally, req: &Chat
             super::LANE,
             "hosted_web_search_unrepresentable",
         );
-        report_hosted_web_search_withheld(hosted, req);
+        report_tools_withheld(hosted.web_search_keys(), req);
     }
 }
 
@@ -180,14 +182,25 @@ fn flush_freeform_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) 
     }
 }
 
-/// Record each withheld hosted web search type on the attempt's translation
-/// report, under the capability key the router derives from the same type.
-pub(crate) fn report_hosted_web_search_withheld(
-    hosted: &HostedToolWithholdTally,
-    req: &ChatRequest,
-) {
+/// Count this request's withheld tools that are no functions on the anthropic
+/// lane, and report them: its client's format is not Anthropic's. A background
+/// probe records nothing.
+/// TRANSLATION-DROP: lane=anthropic class=builtin_tool_unrepresentable test=the_loss_is_counted_reported_and_logged_once_and_each_tool_is_declared
+fn flush_builtin_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
+    if hosted.builtin_withheld() && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "builtin_tool_unrepresentable",
+        );
+        report_tools_withheld(hosted.builtin_keys(), req);
+    }
+}
+
+/// Record each withheld tool type on the attempt's translation report, under
+/// the capability key the router derives from the same type.
+pub(crate) fn report_tools_withheld(keys: &[TranslationKey], req: &ChatRequest) {
     if let Some(report) = req.routectl_internal.translation_report.as_ref() {
-        for key in hosted.web_search_keys() {
+        for key in keys {
             report.record(TranslationReason::HostedToolWithheld(key.clone()));
         }
     }
@@ -1360,7 +1373,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     let freeform = FreeformLoss {
         tool_choice: withholds_freeform_choice(req),
         ..FreeformLoss::of(req, !choice_forbids_calls(choice), |td| {
-            carries_tool(td, choice)
+            carries_tool(req, td)
         })
     };
     hosted.note_freeform(freeform.reported(req));
@@ -1372,7 +1385,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
         // removal stays a declared `/tools/<i>` edit.
         req.tools
             .as_ref()
-            .map(|ts| translate_tools(ts, hosted, tap, carriers))
+            .map(|_| translate_tools(req, hosted, tap, carriers))
     };
 
     let thinking_type = thinking
@@ -1394,8 +1407,8 @@ pub(crate) fn normalize_deferring_format_key_warn(
     let has_wire_tools = tools.as_ref().is_some_and(|t| !t.is_empty());
     let tool_choice = apply_parallel_tool_use(
         id,
-        translate_tool_choice_withholding_hosted_tools(
-            req.tool_choice.as_ref(),
+        translate_tool_choice_withholding_tools(
+            req,
             freeform.tool_choice,
             has_tools,
             has_wire_tools,
@@ -1765,6 +1778,7 @@ pub(crate) fn normalize_for_lane(
     flush_hosted_mcp_withheld(&hosted, req);
     flush_hosted_web_search_withheld(&hosted, req);
     flush_freeform_withheld(&hosted, req);
+    flush_builtin_withheld(&hosted, req);
     flush_response_format_tally(&response_format, req);
     flush_foreign_dialect_tally(&foreign, id, req);
     flush_system_part_tally(&system_parts, id, req);

@@ -256,7 +256,7 @@ fn a_choice_that_forces_the_search_is_converted_with_it() {
                 "required",
                 vec![hosted(), json!({"type": "function", "name": "gone"})],
             ),
-            Some(forced),
+            Some(forced.clone()),
         ),
         (
             "required list of both",
@@ -265,10 +265,10 @@ fn a_choice_that_forces_the_search_is_converted_with_it() {
             Some(json!({"type": "any"})),
         ),
         (
-            "required list of search and a tool whose type is no text",
+            "required list of search and a tool of no kind, which is not sent",
             vec![ToolDef::Other(json!({"type": 5})), search(json!({}))],
             flat("required", vec![hosted(), json!({"type": 5})]),
-            Some(json!({"type": "any"})),
+            Some(forced.clone()),
         ),
         (
             "auto list",
@@ -323,7 +323,7 @@ fn a_search_is_left_out_beside_another_tool_of_its_name() {
     };
     let rows = [
         ("a function", function("web_search"), false),
-        ("Claude's own search", dated(), false),
+        ("Claude's own search, which is not sent", dated(), true),
         ("a freeform tool, which is not sent", freeform(), true),
     ];
     for (name, other, is_sent) in rows {

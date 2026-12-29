@@ -21,7 +21,8 @@
 //!   the Responses freeform `custom` tool, the OpenAI Chat freeform tool
 //!   (`{type: "custom", custom: {name, ...}}`), and future shapes, kept
 //!   verbatim. The Anthropic and Bedrock-Invoke egresses re-emit this Value
-//!   as-is; OpenAI-compat egress drops with a `tracing::warn!`. A
+//!   as-is for an Anthropic client or a library caller and leave it out for
+//!   any other; OpenAI-compat egress drops with a `tracing::warn!`. A
 //!   freeform tool ([`is_freeform_tool`]) differs: the OpenAI-compat egress
 //!   sends the nested form a Chat client or library caller declared, the
 //!   OpenAI Responses egress sends a Responses client's (except to Bedrock
@@ -61,9 +62,10 @@ pub enum ToolDef {
     /// A tool kind routectl does not model (Anthropic built-in tools,
     /// server-side and hosted tools, future wire shapes); never a Chat
     /// function.
-    /// Preserved verbatim through Anthropic / Bedrock-Invoke egresses
-    /// (except the OpenAI Responses hosted-MCP and hosted web search
-    /// tools and a freeform tool, which they withhold);
+    /// Preserved verbatim through Anthropic / Bedrock-Invoke egresses for an
+    /// Anthropic client or a library caller (except the OpenAI Responses
+    /// hosted-MCP and hosted web search tools and a freeform tool, which they
+    /// withhold);
     /// OpenAI-compat egresses drop with a warn, except the Chat freeform
     /// tool of a request in their own dialect.
     Other(Value),
@@ -680,6 +682,38 @@ fn client_tool_name(td: &ToolDef) -> Option<&str> {
 pub fn demands_a_call_without_tools(req: &ChatRequest, carries: impl Fn(&ToolDef) -> bool) -> bool {
     req.tool_choice.as_ref().is_some_and(demands_some_call)
         && !req.tools.iter().flatten().any(carries)
+}
+
+/// What `req.tool_choice` selects that is no function and that the body leaves
+/// out: the choice itself when its `type` stands for a kind of tool, or the
+/// declared tool when `carries` accepts none of the name it gives. `None` for
+/// any other choice. Only for an egress that sends no tool a choice can select
+/// by kind.
+pub fn left_out_selection(req: &ChatRequest, carries: impl Fn(&ToolDef) -> bool) -> Option<&Value> {
+    let choice = req.tool_choice.as_ref()?;
+    if name_is_no_tool_of_the_request(choice) {
+        return None;
+    }
+    let kind = choice.get("type").and_then(Value::as_str);
+    if kind.is_some_and(|kind| !matches!(kind, "function" | "tool" | "custom")) {
+        return Some(choice);
+    }
+    let name = chosen_name(choice)
+        .filter(|name| !choice.is_string() || !matches!(*name, "auto" | "required" | "none"))?;
+    let mut left_out = None;
+    for td in req.tools.iter().flatten() {
+        match td {
+            ToolDef::Custom(c) if c.name == name => return None,
+            ToolDef::Other(v) if v.get("name").is_some_and(|own| own == name) => {
+                if carries(td) {
+                    return None;
+                }
+                left_out = left_out.or(Some(v));
+            }
+            _ => {}
+        }
+    }
+    left_out
 }
 
 /// Whether `req.tool_choice` names a freeform tool the body leaves out, so

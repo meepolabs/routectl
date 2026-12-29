@@ -135,6 +135,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     flush_system_part_tally(&cfg.id, &system_parts);
     flush_hosted_web_search_tally(&hosted, req);
     flush_freeform_tally(&hosted);
+    flush_builtin_tally(&hosted, req);
     flush_marker_member_tally(&cfg.id, &marker_members);
     flush_tool_result_media_tally(&cfg.id, &tool_media);
     let (mut body, deferred, origins) = assembled?;
@@ -368,7 +369,7 @@ fn flush_hosted_web_search_tally(
             LANE,
             "hosted_web_search_unrepresentable",
         );
-        crate::anthropic_api::request::report_hosted_web_search_withheld(tally, req);
+        crate::anthropic_api::request::report_tools_withheld(tally.web_search_keys(), req);
     }
 }
 
@@ -376,10 +377,9 @@ fn flush_hosted_web_search_tally(
 /// Anthropic-shaped body it is built from, or as a demand for a call with no
 /// tool at all, which this lane removes even when the client declared none.
 pub fn withholds_choice(req: &ChatRequest) -> bool {
-    let choice = req.tool_choice.as_ref();
     crate::anthropic_api::request::withholds_choice(req)
         || routectl_core::tool_def::demands_a_call_without_tools(req, |td| {
-            crate::anthropic_api::request::carries_tool(td, choice)
+            crate::anthropic_api::request::carries_tool(req, td)
         })
 }
 
@@ -391,6 +391,23 @@ fn flush_freeform_tally(tally: &crate::anthropic_api::request::HostedToolWithhol
             LANE,
             "freeform_tool_unrepresentable",
         );
+    }
+}
+
+/// Count this request's withheld tools that are no functions on the Invoke
+/// lane, and report them: its client's format is not Anthropic's. The tally
+/// holds none for a background probe.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=builtin_tool_unrepresentable test=the_loss_is_counted_reported_and_logged_once_and_each_tool_is_declared
+fn flush_builtin_tally(
+    tally: &crate::anthropic_api::request::HostedToolWithholdTally,
+    req: &ChatRequest,
+) {
+    if tally.builtin_withheld() {
+        crate::translation_drop_metrics::record_translation_drop(
+            LANE,
+            "builtin_tool_unrepresentable",
+        );
+        crate::anthropic_api::request::report_tools_withheld(tally.builtin_keys(), req);
     }
 }
 

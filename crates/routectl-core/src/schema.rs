@@ -497,7 +497,7 @@ pub struct ResponsesCacheBreakpoint {
 /// per-attempt
 /// `translation_report`, `beta_assembly` and `wire_tap` slots, which only
 /// providers write into, the wire-check carriage (`ingress_wire`, `declared_edits`),
-/// and the per-request `observation` slot.
+/// the egress-local `claude_search_at`, and the per-request `observation` slot.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct RoutectlInternal {
@@ -893,6 +893,12 @@ pub struct RoutectlInternal {
     /// any tool, one that looks the same included. Set only by
     /// [`crate::tool_def::offer_chat_search`].
     pub chat_search_offered: bool,
+
+    /// The index in [`ChatRequest::tools`] of the web search routectl wrote in
+    /// Claude's form in place of the client's. An index, because the client can
+    /// write a tool that reads the same. Set only by the anthropic-api egress,
+    /// on its own copy of the request; the router never carries it.
+    pub claude_search_at: Option<usize>,
 }
 
 /// What an Anthropic client sent as `thinking`, in the three states a

@@ -481,17 +481,14 @@ async fn a_nameless_namespace_without_a_freeform_tool_keeps_its_own_class() {
     let body = top_level(std::slice::from_ref(&container));
     for (target, drops) in [
         (Target::Compat, vec!["non_custom_tool_unrepresentable"]),
-        (Target::Anthropic, vec![]),
-        (Target::Invoke, vec![]),
+        (Target::Anthropic, vec!["builtin_tool_unrepresentable"]),
+        (Target::Invoke, vec!["builtin_tool_unrepresentable"]),
         (Target::Converse, vec!["builtin_tool_unrepresentable"]),
         (Target::Gemini, vec!["tool_def_unnamed"]),
     ] {
         let out = build(Client::Responses, target, &body).await;
 
         assert_eq!(out.drops, drops, "{target:?}");
-        if drops.is_empty() {
-            assert_eq!(out.sent["tools"][1], container, "{target:?}");
-        }
     }
 }
 
