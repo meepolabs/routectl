@@ -12,7 +12,8 @@
 //! This module owns the byte loop, the prelude/length/DoS invariants,
 //! the fail-closed handling of frame decode errors, the EOF truncation
 //! checks, and -- crucially -- the log-hygiene policy on the decode-error
-//! path (prelude-only at WARN, full payload hex only at TRACE). Centralizing the policy here
+//! path (prelude-only at WARN, payload hex only at TRACE and never with
+//! prompt redaction on). Centralizing the policy here
 //! keeps it from drifting between the two decoders. Per-provider code
 //! receives a decoded, validated `Message` and never touches raw frame
 //! bytes.
@@ -395,7 +396,8 @@ impl FrameBuffer {
 /// headers_length, prelude_crc) is safe to emit at WARN for
 /// diagnosability. The variable-length payload may carry model output and
 /// must NOT go to a third-party log SaaS at WARN; it is gated at TRACE
-/// instead.
+/// instead. An undecoded frame has no keys to redact by, so with prompt
+/// redaction on the TRACE line gives only the number of bytes.
 ///
 /// `buffer` opens with the prelude only when the decoder has not staged it.
 /// Once staged (a frame split after its prelude), the prelude bytes live
@@ -431,10 +433,15 @@ fn log_decode_error(
     }
     if tracing::enabled!(tracing::Level::TRACE) {
         let dump_len = advertised.min(256).min(buffer.len());
+        let dump = if routectl_core::redact_prompts_enabled() {
+            format!("({dump_len} bytes, not shown)")
+        } else {
+            hex_bytes(&buffer[..dump_len])
+        };
         tracing::trace!(
             provider = %provider_id,
             frame_len = advertised,
-            hex = %hex_bytes(&buffer[..dump_len]),
+            hex = %dump,
             "{}",
             label.trace_dump()
         );
@@ -1084,6 +1091,56 @@ mod tests {
                 "{row}: {warn:?}"
             );
         }
+    }
+
+    /// The bytes of the undecodable frame as the TRACE line gives them, for
+    /// each lane.
+    fn traced_dumps() -> Vec<String> {
+        let whole = encode_with_bad_crc("messageStart", r#"{"role":"assistant"}"#);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        [FrameLabel::Invoke, FrameLabel::Converse]
+            .into_iter()
+            .map(|label| {
+                let run = run_driver(vec![whole.clone()], label);
+                let (_, events) = runtime.block_on(routectl_testkit::with_capture(run));
+                let traces: Vec<_> = events
+                    .iter()
+                    .filter(|e| e.level == tracing::Level::TRACE)
+                    .collect();
+                assert_eq!(traces.len(), 1, "{events:?}");
+                traces[0].field("hex").expect("hex field").to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn undecodable_frame_trace_gives_a_count_with_prompt_redaction_on() {
+        let env = [("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())];
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "undecodable_frame_trace_gives_a_count_with_prompt_redaction_on",
+            &env,
+            |_| {
+                let len = encode("messageStart", r#"{"role":"assistant"}"#).len();
+                let expected = format!("({len} bytes, not shown)");
+                assert_eq!(traced_dumps(), [expected.clone(), expected]);
+            },
+        );
+    }
+
+    #[test]
+    fn undecodable_frame_trace_gives_the_bytes_with_prompt_redaction_off() {
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "undecodable_frame_trace_gives_the_bytes_with_prompt_redaction_off",
+            &[],
+            |_| {
+                let whole = encode_with_bad_crc("messageStart", r#"{"role":"assistant"}"#);
+                assert_eq!(traced_dumps(), [hex_bytes(&whole), hex_bytes(&whole)]);
+            },
+        );
     }
 
     /// A bad-CRC frame followed by a valid frame split mid-body across two

@@ -3831,9 +3831,15 @@ What each knob does:
   tool_use input, instructions, refusal blocks, image data URIs,
   Bedrock Converse `toolUse.input` and `toolResult.content[*].json`)
   and replaces them with
-  `<redacted len=N>` while preserving structural fields (model,
-  tools, sampling params, finish_reason, usage). Default off
-  (verbatim bodies in TRACE).
+  `<redacted len=N>` or `{"redacted": true}` while preserving structural
+  fields (model, tools, sampling params, finish_reason, usage). A web
+  search is hidden the same way in every client format: the place in
+  `user_location` (its `type` stays), any member of `web_search_options`
+  but `search_context_size` and `type`, and the `cited_text`,
+  `encrypted_index` and citations of a reply. The search tool's type and
+  name, `max_uses`, `search_context_size`, counts and ids stay visible.
+  Default off (verbatim bodies in TRACE). [LOGGING.md](LOGGING.md#redaction)
+  has the full list.
 
 Caveat -- the env-filter directive (`ROUTECTL_LOG`, e.g.
 `routectl=info,routectl_core::log_safe=trace`) is env-only too: it

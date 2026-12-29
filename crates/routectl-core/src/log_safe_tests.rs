@@ -1570,6 +1570,314 @@ fn redact_the_address_of_a_page_a_search_found() {
     ]);
 }
 
+/// Two rules can cover one string: the length shown is that of the text.
+#[test]
+fn redact_a_text_two_rules_cover_to_its_own_length() {
+    let page = |kind: &str| json!({"search_results": [{"type": kind, "title": "abcd"}]});
+    let title = "/search_results/0/title";
+    let rows = [
+        ("search_result", page("search_result"), title),
+        ("web_search_result", page("web_search_result"), title),
+        ("document", page("document"), title),
+        (
+            "credential-named key of a page",
+            json!({"search_results": [{"access_token": "abcd"}]}),
+            "/search_results/0/access_token",
+        ),
+    ];
+    for (row, body, pointer) in rows {
+        let got = redact_prompts_with_flag(&body, true);
+
+        assert_eq!(
+            got.pointer(pointer),
+            Some(&json!("<redacted len=4>")),
+            "{row}: {got}"
+        );
+    }
+}
+
+/// A text written like a marker stays only in the exact form a marker has,
+/// which holds nothing but a number. Any other is redacted like all text.
+#[test]
+fn redact_a_text_written_like_a_marker() {
+    let rows = [
+        ("<redacted len=7>", "<redacted len=7>"),
+        ("<redacted len=007>", "<redacted len=18>"),
+        ("<redacted len=+7>", "<redacted len=17>"),
+        ("<redacted len=-7>", "<redacted len=17>"),
+        ("<redacted len=>", "<redacted len=15>"),
+        ("<redacted len=abc>", "<redacted len=18>"),
+        ("<redacted len=7> abc", "<redacted len=20>"),
+        (
+            "<redacted len=99999999999999999999999>",
+            "<redacted len=38>",
+        ),
+    ];
+    for (text, expected) in rows {
+        for (key, enabled) in [("text", true), ("cited_text", true), ("api_key", false)] {
+            let got = redact_prompts_with_flag(&json!({ key: text }), enabled);
+
+            assert_eq!(got[key], expected, "{key}: {text}");
+        }
+    }
+}
+
+/// The text a reply quotes from a page and the index that points at it,
+/// wherever a traced body or one event of a stream holds them.
+#[test]
+fn redact_cited_text_and_encrypted_index_wherever_they_stand() {
+    let s = TOOL_TEXT_SENTINEL;
+    let marker = json!(format!("<redacted len={}>", s.len()));
+    let citation = json!({"type": "new_location", "cited_text": s, "title": s, "url": s,
+        "encrypted_index": s, "start_index": 3});
+    assert_rows_redact_and_keep_structure(vec![
+        (
+            "search error object",
+            json!({"content": [{"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1",
+                "content": {"type": "web_search_tool_result_error",
+                    "error_code": "max_uses_exceeded", "cited_text": s, "encrypted_index": s}}]}),
+            vec![
+                (
+                    "/content/0/content/type",
+                    json!("web_search_tool_result_error"),
+                ),
+                ("/content/0/content/error_code", json!("max_uses_exceeded")),
+                ("/content/0/content/cited_text", marker.clone()),
+                ("/content/0/content/encrypted_index", marker.clone()),
+            ],
+        ),
+        (
+            "text block, client request",
+            json!({"model": "m", "messages": [{"role": "assistant", "content": [
+                {"type": "text", "text": "a", "cited_text": s, "encrypted_index": s}]}]}),
+            vec![
+                ("/model", json!("m")),
+                ("/messages/0/content/0/type", json!("text")),
+                ("/messages/0/content/0/cited_text", marker.clone()),
+            ],
+        ),
+        (
+            "delta of a new type, stream event",
+            json!({"type": "content_block_delta", "index": 2,
+                "delta": {"type": "new_delta", "cited_text": s, "encrypted_index": s}}),
+            vec![
+                ("/index", json!(2)),
+                ("/delta/type", json!("new_delta")),
+                ("/delta/encrypted_index", marker.clone()),
+            ],
+        ),
+        (
+            "one citation in a delta of a new type, stream event",
+            json!({"type": "content_block_delta", "index": 2,
+                "delta": {"type": "new_delta", "citation": citation}}),
+            vec![
+                ("/delta/type", json!("new_delta")),
+                ("/delta/citation/type", json!("new_location")),
+                ("/delta/citation/start_index", json!(3)),
+                ("/delta/citation/title", marker.clone()),
+            ],
+        ),
+        (
+            "one citation on a chat message",
+            json!({"id": "c1", "choices": [{"index": 0, "message": {"role": "assistant",
+                "citation": [citation, s]}}], "usage": {"total_tokens": 9}}),
+            vec![
+                ("/id", json!("c1")),
+                ("/usage/total_tokens", json!(9)),
+                ("/choices/0/message/citation/0/type", json!("new_location")),
+                ("/choices/0/message/citation/1", marker),
+            ],
+        ),
+    ]);
+}
+
+/// The place a client gives a search, in the form of each client format, in
+/// every body that can hold it.
+#[test]
+fn redact_the_place_of_a_search_wherever_it_stands() {
+    let s = TOOL_TEXT_SENTINEL;
+    let place = json!({"city": s, "region": s, "country": s, "timezone": s, "postal": s});
+    let mut flat = place.clone();
+    flat["type"] = json!("approximate");
+    let hidden = json!({"redacted": true, "type": "approximate"});
+    let claude = json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 5,
+        "user_location": flat});
+    let openai = json!({"type": "web_search", "search_context_size": "low",
+        "user_location": flat});
+    let option = json!({"search_context_size": "high",
+        "user_location": {"type": "approximate", "approximate": place}});
+    assert_rows_redact_and_keep_structure(vec![
+        (
+            "claude search tool, request",
+            json!({"model": "m", "max_tokens": 7, "tools": [claude]}),
+            vec![
+                ("/model", json!("m")),
+                ("/max_tokens", json!(7)),
+                ("/tools/0/type", json!("web_search_20250305")),
+                ("/tools/0/name", json!("web_search")),
+                ("/tools/0/max_uses", json!(5)),
+                ("/tools/0/user_location", hidden.clone()),
+            ],
+        ),
+        (
+            "openai search tool, request",
+            json!({"model": "m", "tools": [openai]}),
+            vec![
+                ("/tools/0/type", json!("web_search")),
+                ("/tools/0/search_context_size", json!("low")),
+                ("/tools/0/user_location", hidden.clone()),
+            ],
+        ),
+        (
+            "openai search tool, echoed by a reply",
+            json!({"id": "resp_1", "object": "response", "tools": [openai],
+                "usage": {"total_tokens": 9}}),
+            vec![
+                ("/id", json!("resp_1")),
+                ("/usage/total_tokens", json!(9)),
+                ("/tools/0/user_location", hidden.clone()),
+            ],
+        ),
+        (
+            "openai search tool, echoed by a stream event",
+            json!({"type": "response.created", "sequence_number": 0,
+                "response": {"id": "resp_1", "tools": [openai]}}),
+            vec![
+                ("/type", json!("response.created")),
+                ("/response/id", json!("resp_1")),
+                ("/response/tools/0/search_context_size", json!("low")),
+                ("/response/tools/0/user_location", hidden.clone()),
+            ],
+        ),
+        (
+            "chat search option, request",
+            json!({"model": "m", "web_search_options": option}),
+            vec![
+                ("/model", json!("m")),
+                (
+                    "/web_search_options",
+                    json!({"search_context_size": "high", "user_location": hidden}),
+                ),
+            ],
+        ),
+        (
+            "place outside a search tool",
+            json!({"id": "x_1", "detail": [{"user_location": flat}]}),
+            vec![
+                ("/id", json!("x_1")),
+                ("/detail/0/user_location", hidden.clone()),
+            ],
+        ),
+    ]);
+}
+
+/// A member of the Chat search option that is not known here is hidden with
+/// its name.
+#[test]
+fn redact_the_unknown_members_of_the_chat_search_option() {
+    let s = TOOL_TEXT_SENTINEL;
+    for unknown in [json!(s), json!([s]), json!({"near": s}), json!({s: 1})] {
+        let body = json!({"web_search_options": {"type": "approximate",
+            "search_context_size": "low", "approximate": unknown, s: 1}});
+        assert!(body.to_string().contains(s), "control");
+
+        let got = redact_prompts_with_flag(&body, true);
+
+        assert_eq!(
+            got,
+            json!({"web_search_options": {"type": "approximate",
+                "search_context_size": "low", "redacted": true}})
+        );
+    }
+}
+
+/// What stands under these keys is hidden whatever its form, and an absent
+/// value stays readable as absent.
+#[test]
+fn redact_search_members_that_are_not_strings() {
+    let s = TOOL_TEXT_SENTINEL;
+    let hidden = json!({"redacted": true});
+    let values = [
+        (json!({"near": s}), hidden.clone()),
+        (json!({"type": {"near": s}}), hidden.clone()),
+        (json!({"type": format!("near {s}")}), hidden.clone()),
+        (json!([s, {"near": s}]), hidden.clone()),
+        (json!(48.85), hidden.clone()),
+        (json!(true), hidden),
+        (json!(null), json!(null)),
+    ];
+    for key in [
+        "user_location",
+        "cited_text",
+        "encrypted_index",
+        "web_search_options",
+    ] {
+        for (value, expected) in &values {
+            if key == "web_search_options" && value.is_object() {
+                continue;
+            }
+            let got = redact_prompts_with_flag(&json!({"outer": [{ key: value }]}), true);
+
+            assert_eq!(got["outer"][0][key], *expected, "{key}: {value}");
+        }
+    }
+    for (value, expected) in [
+        (
+            json!({"cited_text": 48.85}),
+            json!({"cited_text": {"redacted": true}}),
+        ),
+        (json!(48.85), json!({"redacted": true})),
+        (json!([48.85]), json!([{"redacted": true}])),
+    ] {
+        let got = redact_prompts_with_flag(&json!({ "citation": value }), true);
+
+        assert_eq!(got["citation"], expected, "citation: {value}");
+    }
+    for key in ["type", "search_context_size"] {
+        for value in [json!({"near": s}), json!([s]), json!(format!("near {s}"))] {
+            let body = json!({"web_search_options": { key: value }});
+
+            let got = redact_prompts_with_flag(&body, true).to_string();
+
+            assert!(!got.contains(s), "{key}: {got}");
+        }
+    }
+}
+
+/// A part of a body can be one bare string, with no key that says what it is.
+#[test]
+fn redact_a_body_that_is_one_string() {
+    let body = json!("abcd");
+
+    assert_eq!(redact_prompts_with_flag(&body, true), "<redacted len=4>");
+    assert_eq!(redact_prompts_with_flag(&body, false), body);
+}
+
+/// Gemini's pages and queries in a reply wrapped under `response`.
+#[test]
+fn redact_the_pages_of_a_wrapped_gemini_reply() {
+    let s = TOOL_TEXT_SENTINEL;
+    let collapsed = json!({"redacted": true});
+    assert_rows_redact_and_keep_structure(vec![(
+        "wrapped gemini reply",
+        json!({"traceId": "t1", "response": {"modelVersion": "m", "candidates": [{"index": 0,
+            "groundingMetadata": {"webSearchQueries": [s]},
+            "citationMetadata": {"citationSources": [{"uri": s}]},
+            "urlContextMetadata": {"urlMetadata": [{"retrievedUrl": s}]}}]}}),
+        vec![
+            ("/traceId", json!("t1")),
+            ("/response/modelVersion", json!("m")),
+            ("/response/candidates/0/index", json!(0)),
+            (
+                "/response/candidates/0/groundingMetadata",
+                collapsed.clone(),
+            ),
+            ("/response/candidates/0/citationMetadata", collapsed.clone()),
+            ("/response/candidates/0/urlContextMetadata", collapsed),
+        ],
+    )]);
+}
+
 /// The length shown for the text of a page is that of the text.
 #[test]
 fn redact_the_text_of_a_found_page_to_its_own_length() {
@@ -1625,9 +1933,69 @@ fn redact_leaves_a_tool_schema_naming_search_members_visible() {
         "groundingMetadata": named("object"),
         "citationMetadata": named("object"),
         "urlContextMetadata": named("object"),
+        "user_location": named("object"),
+        "web_search_options": named("object"),
+        "cited_text": named("string"),
+        "encrypted_index": named("string"),
     }}}]});
 
     assert_eq!(redact_prompts_with_flag(&body, true), body);
+}
+
+/// The schemas that define a type by name, and the ones an optional object
+/// has, are read as schemas too.
+#[test]
+fn redact_leaves_the_definitions_of_a_schema_visible() {
+    let place = json!({"type": ["object", "null"], "description": "d", "properties": {
+        "cited_text": {"type": "string", "description": "d"}}});
+    for (row, schema) in [
+        (
+            "$defs",
+            json!({"$ref": "#/$defs/citation", "$defs": {"citation": place}}),
+        ),
+        (
+            "definitions",
+            json!({"type": "object", "definitions": {"user_location": place}}),
+        ),
+        (
+            "schemas without a type",
+            json!({"type": "object", "properties": {"citation": {"$ref": "#/$defs/c"},
+                "cited_text": {"anyOf": [{"type": "string"}, {"type": "null"}]}}}),
+        ),
+        (
+            "gemini type names",
+            json!({"type": "OBJECT", "properties": {"user_location": place}}),
+        ),
+    ] {
+        let body = json!({"tools": [{"type": "function", "function": {"name": "report",
+            "parameters": schema}}]});
+
+        assert_eq!(redact_prompts_with_flag(&body, true), body, "{row}");
+    }
+}
+
+/// Only an object can be the schema of a property, and only a schema has
+/// them.
+#[test]
+fn redact_a_value_that_is_no_schema_under_properties() {
+    let s = TOOL_TEXT_SENTINEL;
+    assert_rows_redact_and_keep_structure(vec![
+        (
+            "a text under the properties of a schema",
+            json!({"type": "object", "properties": {"cited_text": s, "user_location": [s]}}),
+            vec![("/type", json!("object"))],
+        ),
+        (
+            "properties of something else",
+            json!({"type": "event", "properties": {"user_location": {"city": s}}}),
+            vec![("/type", json!("event"))],
+        ),
+        (
+            "a value typed like a schema outside of one",
+            json!({"id": "x_1", "user_location": {"type": "string", "city": s}}),
+            vec![("/id", json!("x_1"))],
+        ),
+    ]);
 }
 
 #[test]

@@ -674,6 +674,9 @@ license.
 - `tests/body_trace_redacts_credentials.rs` -- emit-path coverage that the
   ingress / outgoing body traces drop a connector credential while keeping the
   body structure; isolated binary so prompt redaction stays pinned OFF
+- `tests/body_trace_redacts_search_members.rs` -- emit-path coverage that the
+  four body traces hide a search's place, cited text and encrypted index in each
+  client format; isolated binary so prompt redaction stays pinned ON
 - `tests/header_trace_emit_disabled.rs` -- emit-path coverage for the four
   header-trace emitters with tracing OFF; isolated test binary so
   `header_trace_enabled()` freezes to false in its own process

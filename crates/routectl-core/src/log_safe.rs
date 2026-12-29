@@ -253,7 +253,7 @@ pub fn sanitize_detail_for_log(s: &str) -> String {
 /// `ROUTECTL_LOG_REDACT_PROMPTS` `OnceLock`.
 pub(crate) fn sanitize_detail_with_flag(s: &str, redact: bool) -> String {
     if redact {
-        format!("<redacted len={}>", s.chars().count())
+        redacted_text(s)
     } else {
         sanitize_for_log(s)
     }
@@ -889,9 +889,14 @@ pub(crate) fn redact_prompts_with_flag(
 }
 
 /// In-place form of [`redact_prompts_with_flag`], for callers that already
-/// own a parsed value they will not reuse unredacted.
+/// own a parsed value they will not reuse unredacted. A body that is one bare
+/// string has no key to judge it by and is redacted whole.
 pub(crate) fn redact_in_place(v: &mut serde_json::Value, enabled: bool) {
     if enabled {
+        if let serde_json::Value::String(text) = v {
+            *v = serde_json::Value::String(redacted_text(text));
+            return;
+        }
         redact_top_level_string_input(v);
         redact_value(v);
     } else {
@@ -976,27 +981,24 @@ fn redact_credential_fields(map: &mut serde_json::Map<String, serde_json::Value>
     for (key, entry) in map.iter_mut() {
         let lc = key.to_ascii_lowercase();
         if body_key_looks_credential(&lc) {
-            redact_credential_value(entry);
+            redact_whole_value(entry);
         } else if lc == "headers"
             && let serde_json::Value::Object(headers) = entry
         {
             for (name, value) in headers.iter_mut() {
                 if is_redact_header(name) {
-                    redact_credential_value(value);
+                    redact_whole_value(value);
                 }
             }
         }
     }
 }
 
-/// A string credential becomes `<redacted len=N>`; any other value
-/// collapses whole, so a structured credential never exposes its inner
-/// fields.
-fn redact_credential_value(entry: &mut serde_json::Value) {
+/// A string becomes `<redacted len=N>`; any other value collapses whole, so
+/// a structured one never exposes its inner fields.
+fn redact_whole_value(entry: &mut serde_json::Value) {
     *entry = match entry {
-        serde_json::Value::String(s) => {
-            serde_json::Value::String(format!("<redacted len={}>", s.chars().count()))
-        }
+        serde_json::Value::String(s) => serde_json::Value::String(redacted_text(s)),
         _ => redacted_object(),
     };
 }
@@ -1042,6 +1044,12 @@ fn redact_reasoning_artifact_fields(map: &mut serde_json::Map<String, serde_json
 /// (`tool_use.input` for Anthropic shape, `toolUse.input` for Bedrock
 /// Converse shape) are handled before the per-key sweep.
 fn redact_value(v: &mut serde_json::Value) {
+    redact_value_in(v, false);
+}
+
+/// [`redact_value`], where `names_schemas` says that the keys of `v` are names
+/// a JSON schema gives to the schemas under them.
+fn redact_value_in(v: &mut serde_json::Value, names_schemas: bool) {
     match v {
         serde_json::Value::Array(arr) => {
             for elem in arr {
@@ -1056,6 +1064,7 @@ fn redact_value(v: &mut serde_json::Value) {
             // reasoning redaction. Rules live in one shared helper.
             redact_reasoning_artifact_fields(map);
             redact_credential_fields(map);
+            redact_search_members(map, names_schemas);
             // Whole-object replacements first.
             //
             // Anthropic-shape tool_use parts (client, server and MCP tool
@@ -1352,8 +1361,7 @@ fn redact_value(v: &mut serde_json::Value) {
                     "url" => {
                         if let serde_json::Value::String(s) = entry {
                             if s.starts_with("data:") && s.len() > 256 {
-                                let n = s.chars().count();
-                                *entry = serde_json::Value::String(format!("<redacted len={n}>"));
+                                *entry = serde_json::Value::String(redacted_text(s));
                             }
                         } else {
                             redact_value(entry);
@@ -1388,6 +1396,7 @@ fn redact_value(v: &mut serde_json::Value) {
                     "user_id" | "session_id" | "prompt_cache_key" | "user" => {
                         redact_string_or_recurse(entry);
                     }
+                    "properties" | "$defs" | "definitions" => redact_value_in(entry, true),
                     _ => redact_value(entry),
                 }
             }
@@ -1435,13 +1444,6 @@ fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>)
                 redact_page_text(results);
             }
         }
-        // One citation of a stream; a whole body lists them under
-        // `citations` or `annotations`.
-        Some("citations_delta") => {
-            if let Some(citation) = map.get_mut("citation") {
-                redact_page_text(citation);
-            }
-        }
         Some("response.output_text.annotation.added") => {
             if let Some(annotation) = map.get_mut("annotation") {
                 redact_page_text(annotation);
@@ -1451,6 +1453,91 @@ fn redact_tool_item_fields(map: &mut serde_json::Map<String, serde_json::Value>)
         _ => {}
     }
     redact_gemini_tool_payloads(map);
+}
+
+/// The place a client gives a search, the text a reply quotes and the index
+/// that points at it, under any parent. With `names_schemas`, a member that
+/// reads as a schema is the client's property of that name, not a value.
+fn redact_search_members(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    names_schemas: bool,
+) {
+    for (key, entry) in map.iter_mut() {
+        if entry.is_null() || (names_schemas && reads_as_a_schema(entry)) {
+            continue;
+        }
+        match key.as_str() {
+            "user_location" => redact_place(entry),
+            "web_search_options" => redact_search_options(entry),
+            "cited_text" | "encrypted_index" => redact_whole_value(entry),
+            "citation" => redact_citation(entry),
+            _ => {}
+        }
+    }
+}
+
+/// Whether `v` is a JSON schema: it names a JSON type, or refers to or lists
+/// other schemas. Any other form is read as a value.
+fn reads_as_a_schema(v: &serde_json::Value) -> bool {
+    const JSON_TYPES: [&str; 7] = [
+        "string", "number", "integer", "boolean", "object", "array", "null",
+    ];
+    let names_a_type = |kind: &serde_json::Value| {
+        kind.as_str()
+            .is_some_and(|kind| JSON_TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind)))
+    };
+    let by_type = match v.get("type") {
+        Some(serde_json::Value::Array(kinds)) => {
+            !kinds.is_empty() && kinds.iter().all(names_a_type)
+        }
+        Some(kind) => names_a_type(kind),
+        None => false,
+    };
+    by_type
+        || v.get("$ref").is_some_and(serde_json::Value::is_string)
+        || ["anyOf", "oneOf", "allOf"]
+            .iter()
+            .any(|key| v.get(key).is_some_and(serde_json::Value::is_array))
+}
+
+/// A place, whole but for the label that says how exact it is.
+fn redact_place(entry: &mut serde_json::Value) {
+    if entry.is_object() {
+        collapse_keeping_type(entry);
+    } else {
+        redact_whole_value(entry);
+    }
+}
+
+/// The Chat option that asks for a search: its size setting and its `type`
+/// stay when they look like a label, its place goes, and any other member goes
+/// with its name.
+fn redact_search_options(entry: &mut serde_json::Value) {
+    let Some(options) = entry.as_object_mut() else {
+        redact_whole_value(entry);
+        return;
+    };
+    let given = options.len();
+    options.retain(|key, value| match key.as_str() {
+        "search_context_size" | "type" => {
+            value.is_null() || value.as_str().is_some_and(looks_like_a_label)
+        }
+        "user_location" => true,
+        _ => false,
+    });
+    if options.len() < given {
+        options.insert("redacted".to_owned(), serde_json::Value::Bool(true));
+    }
+}
+
+/// [`redact_page_text`] on a citation or on each of a list. A value in place
+/// of one goes whole.
+fn redact_citation(entry: &mut serde_json::Value) {
+    match entry {
+        serde_json::Value::Object(_) => redact_page_text(entry),
+        serde_json::Value::Array(elems) => elems.iter_mut().for_each(redact_citation),
+        _ => redact_whole_value(entry),
+    }
 }
 
 /// The members of a Gemini reply's candidate that hold the addresses of pages.
@@ -1572,9 +1659,11 @@ fn redact_child_keys(
     }
 }
 
-/// Replace `entry` with the opaque marker, keeping its `type` member.
+/// Replace `entry` with the opaque marker, keeping a `type` member that looks
+/// like a label.
 fn collapse_keeping_type(entry: &mut serde_json::Value) {
-    let kind = entry.get("type").cloned();
+    let is_label = |kind: &&serde_json::Value| kind.as_str().is_some_and(looks_like_a_label);
+    let kind = entry.get("type").filter(is_label).cloned();
     *entry = redacted_object();
     if let (Some(kind), Some(obj)) = (kind, entry.as_object_mut()) {
         obj.insert("type".to_owned(), kind);
@@ -1648,12 +1737,13 @@ fn redact_content_array(arr: &mut [serde_json::Value]) {
 
 /// The marker for `text`, which gives its length in characters. A marker
 /// stays as it is: two rules can cover one string, and the length is that of
-/// the text.
+/// the text. Only the exact form written here counts as one, so a text that
+/// reads like a marker and stays holds nothing but a number.
 fn redacted_text(text: &str) -> String {
     let is_marker = text
         .strip_prefix("<redacted len=")
         .and_then(|rest| rest.strip_suffix('>'))
-        .is_some_and(|len| len.parse::<usize>().is_ok());
+        .is_some_and(|len| len.parse::<usize>().is_ok_and(|n| n.to_string() == len));
     if is_marker {
         return text.to_owned();
     }
@@ -1679,8 +1769,7 @@ fn redact_long_string_leaf(entry: &mut serde_json::Value, min_len: usize) {
     if let serde_json::Value::String(s) = entry
         && s.len() >= min_len
     {
-        let n = s.chars().count();
-        *entry = serde_json::Value::String(format!("<redacted len={n}>"));
+        *entry = serde_json::Value::String(redacted_text(s));
     }
 }
 

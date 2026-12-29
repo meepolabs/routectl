@@ -341,13 +341,24 @@ The covered fields:
   `web_fetch_tool_result`), citations and annotations;
 - pages a search found or a fetch opened: the `url` of a
   `web_search_result` or `web_fetch_result` block at any length, whichever
-  provider ran the search; the one `citation` or `annotation` of a stream
-  event and the `search_results` of a Chat reply, a list or an object with a
+  provider ran the search; the one `annotation` of a stream event and the
+  `search_results` of a Chat reply, a list or an object with a
   `results` list, where positions, types and ids stay visible (a type or an id
   only when it has at most 128 characters, all ASCII letters, digits, `_`,
   `-`, `.` or `:`); and the `groundingMetadata`, `citationMetadata` and
   `urlContextMetadata` of a Gemini candidate, whole. The `source` of a
   `search_result` block, which the client supplies, stays visible;
+- the place given to a search: a `user_location` under any parent (the search
+  tool of an Anthropic or a Responses body, the `web_search_options` of a
+  Chat body), whole but for its `type`. Of `web_search_options` only
+  `search_context_size` and `type` stay visible; any other member goes
+  together with its name, and `"redacted": true` stands in its place;
+- quoted text: `cited_text` and `encrypted_index` under any parent, and every
+  string of a `citation` under any parent but the types and ids that look
+  like a label, as for the pages above (its positions stay visible too). A
+  `cited_text` or `encrypted_index` that is not a string collapses whole. In a
+  tool's JSON schema a property with one of these names, or named
+  `user_location` or `web_search_options`, stays readable;
 - bags collapsed whole: `metadata`, `client_metadata`, Bedrock
   `promptVariables`, and a Responses `prompt.variables`;
 - payloads: image and document source data (`data`, or a Bedrock
@@ -356,6 +367,12 @@ The covered fields:
   and the reasoning-replay carry artifacts (`encrypted_content`, a
   `thinking` block's `signature`, the `redacted_thinking` `data` blob and
   a `reasoning` item's `id`), which are redacted with the knob off too.
+
+A body, or a traced part of one, that is a single bare string is replaced
+whole. A Bedrock stream frame that does not decode has no fields to walk: its
+TRACE line gives the number of bytes in place of the hex dump. A streamed
+reply is traced as the document its events add up to, so an event that does
+not parse is in no body line.
 
 Best-effort: unknown wire shapes (a new Anthropic content-block type, a
 new OpenAI Responses output kind) can still leak. `serve` reads the env var
