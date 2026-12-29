@@ -86,6 +86,11 @@ What a result keeps besides its outcome:
               shows (traffic.Traffic), on the same cells; decides nothing
   translated  whether a wire check with a positive count ran on a translated
               wire lane (wire_dialects); shown on a PASS, decides nothing
+  refused_replies
+              client_result.json's reasons why routectl refused a provider's
+              reply, each with a count, on every cell that ran, a stopped
+              one or one with other evidence missing included; None when
+              the evidence does not say. Shown only
   rig_rc      client_result.json's capture rig exit, kept the same way;
               shown only: a non-zero rig_rc (the rig refused the fixture
               its shape check produced) changes no outcome
@@ -154,7 +159,7 @@ import nofollow  # noqa: E402
 import refusal  # noqa: E402
 import traffic  # noqa: E402
 import wire_dialects  # noqa: E402
-from evidence import CellEvidence, Incomplete, IncompleteReason, UpstreamError  # noqa: E402
+from evidence import CellEvidence, Incomplete, IncompleteReason, RefusedReply, UpstreamError  # noqa: E402
 from ledger import CellState, Entry, Outcome  # noqa: E402
 from legs import NONE_CAPTURED, legs_captured  # noqa: E402
 from traffic import Shape as _Shape, Traffic, count_field as _count_field  # noqa: E402
@@ -310,6 +315,7 @@ class CellResult:
     learned: Tuple[LearnedVerdict, ...] = ()
     traffic: Optional[Traffic] = None
     translated: bool = False
+    refused_replies: Optional[Tuple[RefusedReply, ...]] = None
 
 
 COVERING = frozenset({Outcome.PASS, Outcome.FINDING})
@@ -680,6 +686,14 @@ def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Conte
 
 
 def classify(entry: Entry, cell_dir: str, ctx: Context) -> CellResult:
+    result = _classify(entry, cell_dir, ctx)
+    if not ledger.ran(entry):
+        return result
+    refused = evidence.read_refused_replies(os.path.join(cell_dir, evidence.EVIDENCE_DIRNAME))
+    return replace(result, refused_replies=refused)
+
+
+def _classify(entry: Entry, cell_dir: str, ctx: Context) -> CellResult:
     fixed = _ledger_outcome(entry)
     if fixed is not None:
         if ledger.bound_stopped(entry) and ledger.ran(entry):

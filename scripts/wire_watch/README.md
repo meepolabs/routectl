@@ -489,10 +489,23 @@ Bounds:
 | Bound | Effect |
 |---|---|
 | `--concurrency` | at most this many cells run at once |
-| `--cell-timeout` (default 600 s) | SIGTERM to the cell's process group, a grace period, SIGKILL, `docker rm -f <name>`, then a bounded reap -> `TIMEOUT` |
+| `--cell-timeout` (default 600 s) | SIGTERM to the cell's process group, a grace period (`--kill-grace`, default 120 s), SIGKILL, `docker rm -f <name>`, then a bounded reap -> `TIMEOUT` |
 | `--deadline` | no cell starts after it; the rest are `CAP_REACHED(deadline)`. With a Claude seat cell pending, it is shortened, before any cell, to what the seat token's expiry can cover (one `deadline-shortened` log line names the new value); a token that cannot cover one seat cell exits 6 (see `run.py`, The seat token) |
 | `--cell-cap-bytes` | a cell whose scratch tree plus `cells/<cell-id>.runner.log` grows past it, or whose tree has more than 20000 entries, is stopped the same way -> `CAP_REACHED(size)` |
 | `--run-cap-bytes` | once every cell's scratch tree plus `runner.log` together reach it (measured afresh before every launch), no cell starts; the rest are `CAP_REACHED(run-size)` |
+
+A stopped cell (time limit, size cap or signal) uses the grace to leave its
+evidence: its runner ends the client, takes the daemon's snapshots, stops
+the daemon, writes `.cell-evidence/` and keeps the end of the daemon's trace as
+`cells/<cell-id>/.cell-evidence/stopped_trace.log`. Its own bounds add up to
+117 s at most, normally a few seconds, and the cell ends as soon as it is done;
+after the grace, `docker rm -f` (30 s bound) and the reap (5 s) follow, so a stop
+takes at most 155 s. Other cells go on meanwhile, and a signal asks every running
+cell at once. The kept trace is owner-only, at most 16 MiB, counts toward
+`--run-cap-bytes` and not toward `--cell-cap-bytes`, and never reaches a
+published report. It holds the bodies of the test prompts and replies; it is
+dropped, with one line that says so, when it holds a credential the cell held
+(`docs/DEVELOPMENT.md` "Per-cell evidence"). It goes when the run dir goes.
 
 Sizes are polled every `--size-poll-seconds`, not enforced per write, so a
 cell can overshoot either cap by about its write rate times --size-poll-seconds.
@@ -691,6 +704,16 @@ failed or what routectl did next (a retry, another target, a repair), so the
 section names neither. A failure without an HTTP status leaves no row, and a
 token-count request can leave one although it is not among the counted
 requests; the section says both.
+
+`## Refused replies` has one row per cell and reason for the provider replies
+routectl could not accept, a stopped cell and one with other evidence missing
+included: the member at fault and what is wrong with it, as the daemon logged
+it, and how many replies. A refusal is there whether or not another target then
+answered the request, and changes no result: such a cell is `PASS` when all else
+is clean, and a refusal that reached the client still shows as the request error
+it was. Reasons past the writer's 16 rows are one row, `further reasons, not
+listed`. The section counts the cells that ran and whose evidence does not say,
+such as a run made before the writer recorded refusals.
 
 `## Counts shown only` has one row per count of `usage.json` `totals` and
 `observation` that decides nothing and is not a token column, always all of

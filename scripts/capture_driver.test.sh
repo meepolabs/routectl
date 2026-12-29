@@ -39,6 +39,8 @@ LANE_CONFIG="$HERE/drivers/config/anthropic-api.toml"
 INGRESS_KINDS="$HERE/drivers/lib/ingress_kinds.sh"
 VERIFY_PATTERN="$HERE/drivers/lib/verify_pattern.py"
 CELL_EVIDENCE="$HERE/drivers/lib/cell_evidence.py"
+REFUSED_REPLIES="$HERE/drivers/lib/refused_replies.py"
+KEPT_TRACE="$HERE/drivers/lib/kept_trace.py"
 
 # shellcheck source=scripts/drivers/lib/structural_shape.sh
 . "$HERE/drivers/lib/structural_shape.sh"
@@ -536,7 +538,7 @@ make_work() {
         "$work/repo/scripts/drivers/lib/pattern_applicability.tsv"
     cp "$INGRESS_KINDS" "$work/repo/scripts/drivers/lib/ingress_kinds.sh"
     cp "$HERE/drivers/lib/client_version.py" "$work/repo/scripts/drivers/lib/client_version.py"
-    cp "$CELL_EVIDENCE" "$work/repo/scripts/drivers/lib/cell_evidence.py"
+    cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$KEPT_TRACE" "$work/repo/scripts/drivers/lib/"
     cp "$LANE_CONFIG" "$work/repo/scripts/drivers/config/anthropic-api.toml"
     cp "$HERE/drivers/config/anthropic-api.front-proxy.toml" \
         "$work/repo/scripts/drivers/config/anthropic-api.front-proxy.toml"
@@ -1534,7 +1536,13 @@ if grep -n 'usage\.db' "$RUNNER"; then
 else
     echo "PASS: the runner names no usage database"
 fi
-if grep -n 'setsid' <(code_lines "$RUNNER"); then
+# The driven client and the rig are the two children the runner does start in
+# a session of their own; they are named here so that nothing else can.
+daemon_setsid_lines() {
+    code_lines "$1" | grep 'setsid' |
+        grep -vE '^ *(exec setsid env \$\{credential_unsets|setsid bash "\$RIG" )'
+}
+if daemon_setsid_lines "$RUNNER"; then
     echo "FAIL: the runner launches under setsid; the captured pid would be the wrapper"
     fails=$((fails + 1))
 else
@@ -1553,7 +1561,8 @@ fi
 control="$(mktemp)"
 printf 'pkill routectl\ncurl 127.0.0.1:9100\nsqlite3 usage.db\nsetsid routectl serve\n' >"$control"
 control_hits=0
-for pattern in 'pkill|killall' '9100' 'usage\.db' 'setsid'; do
+daemon_setsid_lines "$control" >/dev/null && control_hits=1
+for pattern in 'pkill|killall' '9100' 'usage\.db'; do
     if grep -qE "$pattern" "$control"; then
         control_hits=$((control_hits + 1))
     fi
@@ -2509,6 +2518,7 @@ check "a complete cell names nothing missing" "{}" "$(result_get "$res" missing 
 check "the fixture still lands beside the evidence" "yes" \
     "$([ -f "$(default_landing_root "$work")/anthropic-api/driver-selftest-17${PROBE_LEAF_SUFFIX}/meta.json" ] && echo yes || echo no)"
 check "no temp snapshot is left behind" "" "$(find "$ev" -name '.*.tmp' 2>/dev/null)"
+check "a run that ended by itself keeps no trace" "no" "$([ -e "$ev/stopped_trace.log" ] && echo yes || echo no)"
 rm -rf "$work"
 
 # 17b: a failing driver (exit 4) still lands both snapshots and the result.
@@ -2872,6 +2882,79 @@ for sig_pair in INT:130 TERM:143 HUP:129; do
     rm -rf "$work"
 done
 
+# 17q: a signal while the client hangs and ignores SIGTERM. Bash holds a trap
+# back until a foreground command ends, so the runner must not wait for the
+# client in the foreground, and must end it itself: the client, and a child it
+# put in a session of its own. The snapshots are taken after that, while the
+# daemon still answers, so the evidence reads as complete, use included. The
+# client never ends by itself, so only the runner's stop can end this case
+# before RUNNER_BOUND does (137).
+write_hung_driver() {
+    cat >"$1" <<'HUNG'
+#!/usr/bin/env bash
+trap '' TERM INT HUP
+setsid bash -c 'trap "" TERM INT HUP; echo $$ >"$1"; while :; do sleep 0.2; done' _ "$PROBE_OUT.child" &
+echo $$ >"$PROBE_OUT.client"
+while [ ! -s "$PROBE_OUT.child" ]; do sleep 0.05; done
+kill -s "$PROBE_SIGNAL_RUNNER" "$PPID"
+while :; do sleep 0.2; done
+HUNG
+    chmod +x "$1"
+}
+alive_pid() {
+    [ -s "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null && echo yes || echo no
+}
+for sig_pair in INT:130 TERM:143 HUP:129; do
+    sig="${sig_pair%%:*}"
+    want="${sig_pair#*:}"
+    work="$(make_work)"
+    write_reader_bodies "$work"
+    write_hung_driver "$work/bin/hung-driver"
+    port_ev="$(free_port)"
+    rc=0
+    PROBE_SIGNAL_RUNNER="$sig" RUNNER_BOUND=60 RUNNER_DRIVER="$work/bin/hung-driver" \
+    STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
+    ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+        runner_run "$work" --lane anthropic-api --case driver-selftest-17f || rc=$?
+    ev="$(evidence_dir_of "$work")"
+    check "SIG$sig with a hung client exits $want" "$want" "$rc"
+    check "SIG$sig with a hung client records exit $want" "$want" \
+        "$(result_get "$ev/client_result.json" exit 2>/dev/null)"
+    check "SIG$sig with a hung client leaves whole evidence and the cell's use" "complete tokens" \
+        "$(cell_use_of "$(default_landing_root "$work")")"
+    check "SIG$sig with a hung client keeps the trace" "yes" \
+        "$(grep -q 'request finished' "$ev/stopped_trace.log" 2>/dev/null && echo yes || echo no)"
+    check "the kept trace is owner-only" "600" "$(stat -c %a "$ev/stopped_trace.log" 2>/dev/null)"
+    check "the hung client was started (control)" "yes" \
+        "$([ -s "$work/probe.txt.client" ] && [ -s "$work/probe.txt.child" ] && echo yes || echo no)"
+    check "SIG$sig ends the hung client" "no" "$(alive_pid "$work/probe.txt.client")"
+    check "SIG$sig ends the child in its own session" "no" "$(alive_pid "$work/probe.txt.child")"
+    check "SIG$sig with a hung client leaves no daemon" "no" "$(alive_pid "$work/stub.pid")"
+    check "SIG$sig with a hung client leaves no workspace" "" "$(ls -A "$work/runs" 2>/dev/null)"
+    for pid_file in probe.txt.client probe.txt.child stub.pid; do
+        [ "$(alive_pid "$work/$pid_file")" = no ] || kill -9 "$(cat "$work/$pid_file")" 2>/dev/null
+    done
+    rm -rf "$work"
+done
+
+# 17r: the kept trace is dropped, with a line that says so, when it holds the
+# credential the run holds. The daemon's trace never should; here it does.
+work="$(make_work)"
+write_hung_driver "$work/bin/hung-driver"
+printf 'leaked %s here\n' "$SELFTEST_CELL_TOKEN" >>"$work/canned-trace.log"
+port_ev="$(free_port)"
+rc=0
+PROBE_SIGNAL_RUNNER=TERM RUNNER_BOUND=60 RUNNER_DRIVER="$work/bin/hung-driver" \
+ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-17f || rc=$?
+ev="$(evidence_dir_of "$work")"
+check "a stopped run whose trace holds its credential exits 143" "143" "$rc"
+check "its kept trace is one line that says why" "[trace dropped: it holds a credential of this run]" \
+    "$(cat "$ev/stopped_trace.log" 2>/dev/null)"
+check "the credential is nowhere in the evidence or the log" "0" \
+    "$(cat "$ev"/* "$work/runner.log" | grep -cF -- "$SELFTEST_CELL_TOKEN")"
+rm -rf "$work"
+
 # 17k: a second, DIFFERENT signal landing inside cleanup must not replace
 # the first one's status. Traps nest in bash, so a TERM handled while the
 # INT cleanup is still running would re-enter it and exit 143. The second
@@ -3168,7 +3251,7 @@ check "error excerpt: only the dirty row of a mixed batch is omitted" \
         python3 -c 'import json,sys; print("|".join(json.loads(l)["excerpt"] for l in sys.stdin))' 2>/dev/null)"
 # Fail closed: with no checker beside the writer, nothing can be verified.
 mkdir -p "$xwork/lone/scripts/drivers/lib"
-cp "$CELL_EVIDENCE" "$xwork/lone/scripts/drivers/lib/cell_evidence.py"
+cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$xwork/lone/scripts/drivers/lib/"
 printf '%s\n' "2026-08-25T10:00:00.000000Z DEBUG $X_SPAN: $X_S upstream error body provider_kind=\"anthropic\" provider=p status=429 body=rate limited" \
     >"$xwork/trace.log"
 check "error excerpt: a body that cannot be checked is omitted" "$X_OMITTED" \
@@ -3326,7 +3409,7 @@ check "every lane config env:// ref is a held credential name" "" "$unmatched"
 # bodies behind. A stand-in checker records the directory it was handed and
 # its pid, then blocks so the writer can be SIGKILLed mid-check.
 mkdir -p "$xwork/scratchcase/scripts/drivers/lib" "$xwork/scratchcase/run" "$xwork/tmp"
-cp "$CELL_EVIDENCE" "$xwork/scratchcase/scripts/drivers/lib/cell_evidence.py"
+cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$xwork/scratchcase/scripts/drivers/lib/"
 cat >"$xwork/scratchcase/scripts/scrub-fixture.sh" <<'CHECKER'
 printf '%s %s\n' "$$" "$2" >>"$SCRUB_SEEN"
 exec sleep 30
@@ -3358,7 +3441,7 @@ check "a writer killed mid-check leaves nothing in the temp root" "" "$(ls -A "$
 # write client_result.json, and still take the checker's verdict path to
 # the end (its streams drained) rather than abandon it at the failed kill.
 mkdir -p "$xwork/racecase/scripts/drivers/lib" "$xwork/racecase/run" "$xwork/racecase/out"
-cp "$CELL_EVIDENCE" "$xwork/racecase/scripts/drivers/lib/cell_evidence.py"
+cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$xwork/racecase/scripts/drivers/lib/"
 printf 'exit 0\n' >"$xwork/racecase/scripts/scrub-fixture.sh"
 printf '%s\n' "2026-08-25T10:00:00.000000Z DEBUG $X_SPAN: $X_S upstream error body provider_kind=\"anthropic\" provider=p status=429 body=rate limited" \
     >"$xwork/racecase/run/trace.log"
@@ -3397,7 +3480,7 @@ check "a checker gone before its group kill fails closed" "$X_OMITTED" \
 # process's blocked-signal mask (bash's own mask is not a fair reading: it
 # blocks signals transiently around the commands it runs).
 mkdir -p "$xwork/sigcase/scripts/drivers/lib" "$xwork/sigcase/run" "$xwork/sigcase/out"
-cp "$CELL_EVIDENCE" "$xwork/sigcase/scripts/drivers/lib/cell_evidence.py"
+cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$xwork/sigcase/scripts/drivers/lib/"
 cat >"$xwork/sigcase/scripts/scrub-fixture.sh" <<'CHECKER'
 exec sleep 30
 CHECKER
@@ -3455,7 +3538,7 @@ fi
 # pid is free for reuse then, so the handler must not kill by it. The seam
 # records group kills instead of sending them.
 mkdir -p "$xwork/reapcase/scripts/drivers/lib" "$xwork/reapcase/run" "$xwork/reapcase/out"
-cp "$CELL_EVIDENCE" "$xwork/reapcase/scripts/drivers/lib/cell_evidence.py"
+cp "$CELL_EVIDENCE" "$REFUSED_REPLIES" "$xwork/reapcase/scripts/drivers/lib/"
 printf 'exit 0\n' >"$xwork/reapcase/scripts/scrub-fixture.sh"
 printf '%s\n' "2026-08-25T10:00:00.000000Z DEBUG $X_SPAN: $X_S upstream error body provider_kind=\"anthropic\" provider=p status=429 body=rate limited" \
     >"$xwork/reapcase/run/trace.log"

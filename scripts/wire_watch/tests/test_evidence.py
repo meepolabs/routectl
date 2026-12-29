@@ -834,11 +834,19 @@ class WriterBoundTests(EvidenceTestCase):
         field = self.string_at(self.writer.FIELD_MAX_JSON_BYTES)
         status = self.string_at(self.writer.STATUS_MAX_JSON_BYTES)
         number = "9" * self.writer.INT_MAX_CHARS
+        trace = os.path.join(self.root, "trace.log")
+        with open(trace, "w", encoding="utf-8") as handle:
+            for n in range(self.writer.refused_replies.MAX_ROWS):
+                handle.write(
+                    "2026-08-25T10:00:00.000000Z  WARN request{request_id=r}: "
+                    + styled(self.writer.refused_replies.ROUTER_TARGET)
+                    + f' fallback to next provider="p" error=Streaming("{"m" * 400}{n:02d}: missing")\n'
+                )
         argv = finalize_argv(
-            cell.dir, os.path.join(self.root, "absent-trace"),
+            cell.dir, trace,
             **{"--lane": field, "--case": field, "--expected-ingress": field, "--connection-mode": field,
                "--turns": number, "--exit": number, "--driver-rc": number, "--rig-rc": number},
-        ) + ["--trace-live", "--snapshot", f"health={status}", "--snapshot", f"usage={status}"]
+        ) + ["--snapshot", f"health={status}", "--snapshot", f"usage={status}"]
         subprocess.run(argv, check=True, capture_output=True)
 
         size = os.path.getsize(cell.path(evidence.RESULT_NAME))

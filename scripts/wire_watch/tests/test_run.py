@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import stat
@@ -138,6 +139,12 @@ for needle in cfg.get("needles", []):
     record.setdefault("env_holds", {})[needle] = needle in os.environ.values()
     record.setdefault("cmdline_hits", {})[needle] = cmdline_hits(needle)
 record["name_cmdline_hits"] = cmdline_hits(opts["--name"])
+if "term_exit_after" in b:
+    def end_on_term(signum, frame):
+        time.sleep(b["term_exit_after"])
+        write_json(os.path.join(HERE, "log", cell + ".end.json"), {"end": time.time()})
+        os._exit(143)
+    signal.signal(signal.SIGTERM, end_on_term)
 if b.get("ignore_term"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if b.get("orphan"):
@@ -555,6 +562,52 @@ class TimeoutTests(RunTestCase):
         self.assertEqual([(v.lane, v.state, v.covered, v.planned) for v in ran.lanes],
                          [("anthropic-api", lane_verdict.LaneState.PARTIAL, 1, 2)])
 
+    def test_a_stopped_runner_gets_the_grace_to_write_its_evidence(self) -> None:
+        cell = ids_matching(SEAT_PAIRING)[0]
+        self.rig.behave({}, default={"sleep": 300, "term_exit_after": 1.0})
+
+        self.rig.run([cell], "--cell-timeout", SHORT_CELL_TIMEOUT, "--kill-grace", "30", program=RECORDED_START_RUN)
+
+        self.assertIs(self.states()[cell].state, CellState.TIMEOUT)
+        self.assertEqual(set(self.rig.records("end")), {cell}, "the runner was cut off")
+
+    def test_a_cell_being_stopped_holds_back_no_other_cell(self) -> None:
+        slow, *others = ids_matching(SEAT_PAIRING)[:4]
+        # One after another beside the slow cell, so the last of them starts
+        # after its stop was asked for and before its runner has ended.
+        self.rig.behave({slow: {"sleep": 300, "term_exit_after": 6.0}}, default={"sleep": 2.0})
+
+        self.rig.run([slow, *others], "--concurrency", "2", "--cell-timeout", "3", "--kill-grace", "30",
+                     program=RECORDED_START_RUN)
+
+        self.assertIs(self.states()[slow].state, CellState.TIMEOUT)
+        ends = self.rig.records("end")
+        self.assertEqual(set(ends), {slow, *others})
+        self.assertLess(max(ends[c]["end"] for c in others), ends[slow]["end"])
+
+    def test_the_default_grace_covers_the_runners_bounded_stop(self) -> None:
+        with open(os.path.join(REPO, "scripts", "capture_driver.sh"), encoding="utf-8") as handle:
+            text = handle.read()
+        n = {k: int(v) for k, v in re.findall(r"^([A-Z_]+(?:SECONDS|POLLS))=(\d+)$", text, re.MULTILINE)}
+        # Literals of the same script: settle's outer bound is its cap + 5 s,
+        # and each bounded python3 gets 5 s from SIGTERM to SIGKILL.
+        slack = 5
+        self.assertIn('timeout --kill-after=5s "$((USAGE_SETTLE_CAP_SECONDS + 5))s"', text)
+        self.assertIn('traced_dialects="$(timeout --kill-after=5s "${TRACED_DIALECTS_SECONDS}s"', text)
+        daemon_stop = (n["DAEMON_STOP_GRACE_POLLS"] + n["DAEMON_KILL_GRACE_POLLS"]) // 10
+        snapshots = 2 * n["STOP_SNAPSHOT_FETCH_SECONDS"] + n["STOP_USAGE_SETTLE_CAP_SECONDS"] + 2 * slack
+        write = n["STOP_EVIDENCE_WRITE_SECONDS"] + n["EVIDENCE_KILL_AFTER_SECONDS"]
+        keep = n["TRACE_KEEP_SECONDS"] + n["TRACE_KEEP_KILL_AFTER_SECONDS"]
+        client = n["CLIENT_STOP_GRACE_POLLS"] // 10
+        # Bash runs the trap only once its foreground command has ended.
+        in_settle = n["USAGE_SETTLE_CAP_SECONDS"] + 2 * slack + client + snapshots + daemon_stop + write + keep
+        in_dialects = n["TRACED_DIALECTS_SECONDS"] + slack + client + write + keep
+
+        self.assertEqual(max(in_settle, in_dialects), 117)
+        self.assertLess(117, run.DEFAULT_KILL_GRACE_S)
+        self.assertLess(117, seat_horizon.KILL_AFTER_S)
+        self.assertGreater(run.CELL_BOUND_MARGIN_S, 2 * run.cell_process.DOCKER_TIMEOUT_S)
+
     def test_container_removal_comes_before_the_leader_is_reaped(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
         self.rig.behave({}, default={"sleep": 300, "watch_reap": True, **LATE_RECORD})
@@ -915,6 +968,29 @@ class BoundTests(RunTestCase):
         self.assertFalse(alive(self.rig.records("start")[cell]["pid"]))
 
 
+    def test_a_kept_trace_does_not_count_against_the_cell_cap(self) -> None:
+        from unittest import mock
+
+        cell = ids_matching(SEAT_PAIRING)[0]
+        for name, kept, over in (("a kept trace", 500_000, False), ("more than a kept trace can be", 18 << 20, True)):
+            with self.subTest(name):
+                scratch = os.path.join(self._tmp.name, name.replace(" ", "-"))
+                os.makedirs(os.path.join(scratch, ".cell-evidence"))
+                with open(os.path.join(scratch, ".cell-evidence", "stopped_trace.log"), "wb") as handle:
+                    handle.truncate(kept)
+                opts = run.parse_args(
+                    ["--report-dir", self.rig.report, *IDENTITY_ARGS, "--cell-cap-bytes", "100000"], {})
+                spec = next(s for s in all_specs() if s.id == cell)
+                led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), [spec])
+                loop = run.Run(opts, led, "20261012t000000-abcdef", {}, run.Signals(), "/nonexistent/routectl.bin")
+                cell_run = run.Running(spec=spec, name="routectl-cell-x", scratch=scratch, proc=mock.Mock(), started=0.0)
+
+                loop.measure(cell_run)
+
+                self.assertGreaterEqual(cell_run.size, kept, "the run total leaves the kept trace out")
+                self.assertIs(loop.over_cell_cap(cell_run), over)
+
+
 class IngressTests(RunTestCase):
     def test_a_mismatched_exit_5_stops_only_its_pairing(self) -> None:
         mismatched = ids_matching(SEAT_PAIRING)
@@ -1025,6 +1101,24 @@ class LockAndSignalTests(RunTestCase):
         for pid in orphans + [r["pid"] for r in self.rig.records("start").values()]:
             with self.subTest(pid=pid):
                 self.assertFalse(alive(pid))
+
+    def test_interrupted_cells_write_their_evidence_at_the_same_time(self) -> None:
+        cells = ids_matching(SEAT_PAIRING)[:2]
+        self.rig.behave({}, default={"sleep": 300, "term_exit_after": 2.0})
+        proc = self.rig.start(cells, "--concurrency", "2", "--kill-grace", "30")
+        try:
+            self.rig.wait_for(lambda: len(self.rig.records("start")) == 2)
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=60)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+        self.assertEqual(self.cell_states(cells), [CellState.INTERRUPTED] * 2)
+        ends = [r["end"] for r in self.rig.records("end").values()]
+        self.assertEqual(len(ends), 2, "a runner was cut off")
+        self.assertLess(max(ends) - min(ends), 1.5, "one grace waited for the other")
 
     def test_two_started_cells_are_not_settled_until_the_owner_records_both(self) -> None:
         cells = ids_matching(SEAT_PAIRING)[:4]
@@ -1575,7 +1669,7 @@ class CellProcessTests(unittest.TestCase):
         try:
             with mock.patch.object(proc, "wait", stuck_wait), \
                     mock.patch.object(cell_process, "remove_container", lambda name, env: kills.append(name)):
-                rc = cell_process.stop(proc, 0.1, 0.02, "routectl-cell-x", {})
+                rc = cell_process.stop(proc, 0.1, 0.02, "routectl-cell-x", {}, time.monotonic())
         finally:
             proc.kill()
             proc.wait()
@@ -1609,7 +1703,7 @@ class PollTests(unittest.TestCase):
         patches = [
             mock.patch.object(run.time, "monotonic", lambda: self.clock[0]),
             mock.patch.object(run.cell_process, "leader_exited", lambda proc: False),
-            mock.patch.object(self.run_, "finish", lambda r, stopped: self.finished.append((r.spec.id, stopped))),
+            mock.patch.object(self.run_, "begin_stop", lambda r, why: self.finished.append((r.spec.id, why))),
             mock.patch.object(self.run_, "note_run_size", lambda: False),
         ]
         for p in patches:

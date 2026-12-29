@@ -971,7 +971,20 @@ runner itself).
 | `fidelity.log` | after the daemon stops, before workspace removal | every `envelope field verdict snapshot` INFO line in the trace, ANSI-stripped, one per line (the `rc_parser_unlocalized_total`, `rc_field_named_no_row_total`, and `rc_field_verdict_rows` fields live only here, not in the health JSON) |
 | `ingress_kinds.txt` | same | the distinct traced ingress dialect tokens (`anthropic`, `openai`, `openai-responses`), sorted, one per line |
 | `upstream_errors.jsonl` | same | one JSON object per `upstream error body` line: `{"excerpt": str, "provider_kind": str, "status": int}`, excerpt capped at 512 bytes and cut after every vendor request id (`req_` plus 16 or more letters and digits, as a whole token) in the body is rewritten to `req_REDACTED`, so an Anthropic-format rejection keeps its reason text; the credential checks are made on the body as traced, never only on its rewrite: when the ORIGINAL body contains the value (16+ chars, matched in its raw form only: an echo the upstream percent- or JSON-escaped is not matched) of any `ROUTECTL_DRIVER_*_API_KEY`, `*_TOKEN` or `*_ACCOUNT_ID` the run holds, `scripts/scrub-fixture.sh --check` flags the original body for any class but `upstream-request-id` or flags the rewritten body at all (a key or token echoed into its text), or the check cannot give a verdict, the excerpt is the fixed `[omitted: credential-shaped content]` instead |
-| `client_result.json` | last, from the cleanup trap | see below |
+| `client_result.json` | from the cleanup trap, after the files above | see below |
+| `stopped_trace.log` | last, and only when a signal stopped the run | the end of the daemon's trace, at most 16 MiB from a line start, mode 0600 (below) |
+
+A signal (a caller's time limit, `--max-seconds`, Ctrl-C) ends the driven client
+first, with every process group it started: SIGTERM, 2 s, SIGKILL. The runner
+waits for the client in the background, because bash holds a trap back until a
+foreground command ends. The snapshots are then taken as on any run, with
+shorter caps, so a stopped run leaves the same files, and its `usage.json` counts
+when the daemon settles in time. `stopped_trace.log` holds the request and reply
+bodies of the run's prompts. The daemon redacts credentials in its trace, and the
+writer (`scripts/drivers/lib/kept_trace.py`) checks it: when the text holds a key
+or token the run holds, as is or JSON- or percent-escaped, the file is one line
+that says the trace was dropped. An account id is masked instead. A run that
+ends by itself keeps no trace.
 
 Each snapshot fetch is bounded (10 s, 8 MiB) and lands through a temp file,
 so a snapshot is either the whole 200 body or absent. Serving
@@ -1019,6 +1032,9 @@ lower one.
   "expected_ingress": "anthropic",
   "lane": "anthropic-api",
   "missing": {},
+  "refused_replies": [
+    {"count": 2, "reason": "choices[0].index: expected u32, found string"}
+  ],
   "rig_rc": 0,
   "rig_skipped": "",
   "schema": "routectl-cell-evidence/1",
@@ -1050,6 +1066,15 @@ lower one.
   a trace file's is `trace unreadable: <error class>`, or
   `daemon still running` on an exit 9 run, whose trace is never read. `{}` means every file
   is present.
+- `refused_replies` -- why routectl refused a provider's reply, each reason with
+  how many replies, most frequent first: the daemon's own words (the path of the
+  member at fault and what is wrong with it), never a value of the reply. Read
+  by `scripts/drivers/lib/refused_replies.py` from the router's `fallback to next`
+  and `chain exhausted` lines and from the handler's lines for a failure the
+  router did not log, so a refusal logged twice counts once. At most 16 rows of
+  256 bytes; a last row with a `null` reason counts the rest. A reason takes the
+  same credential checks as an error excerpt. `null` when the trace was not
+  read; a reader treats an absent key the same way, as not known.
 - `truncated` -- names of trace files that hit their cap (1 MiB of
   fidelity lines, 1000 error rows, 16 ingress tokens) and so are not the
   whole trace's record.
@@ -1718,8 +1743,9 @@ Two flags bound a cell:
 
 - `--max-seconds <n>` -- wall-clock bound on the whole cell, a positive
   integer, default 3600. The container's PID 1 is
-  `timeout --kill-after=120s <n>` around the runner: SIGTERM at `<n>`
-  seconds, SIGKILL 120 seconds later. The wrapper exits 124 when the bound
+  `timeout --foreground --kill-after=120s <n>` around the runner: SIGTERM at
+  `<n>` seconds, to the runner alone so that its daemon stays up for the
+  snapshots, SIGKILL 120 seconds later. The wrapper exits 124 when the bound
   fired and the runner stopped within the grace, 137 when the kill-after
   fired. Being PID 1, the bound holds even if whatever launched the wrapper
   has died; a caller with its own timeout sets this above it.

@@ -79,8 +79,9 @@ Usage
                  twice or a lane cells.tsv does not name exits 2
   --run-capture  the runner to launch per cell (self-test seam)
   --kill-grace, --poll-seconds, --size-poll-seconds
-                 tuning: the SIGTERM -> SIGKILL grace, and how often the
-                 children and the scratch sizes are polled
+                 tuning: the SIGTERM -> SIGKILL grace (default 120 s; a
+                 shorter one can cut off a stopped cell's evidence), and
+                 how often the children and the scratch sizes are polled
 
 The binary. Before run.json is written and before any cell, the routectl
 binary is resolved as run_capture.sh resolves it (ROUTECTL_BIN, else
@@ -175,7 +176,11 @@ launch.
 
 Stop sequence (timeout, size cap, interrupt), in cell_process.py: SIGTERM
 to the cell's process group, grace, SIGKILL, `docker rm -f <name>`, then a
-bounded reap. A runner that ended on its own other than cleanly (0, 2-21)
+bounded reap. The runner uses the grace to end the client, take the daemon's
+snapshots, write the cell's evidence and keep the end of the daemon's trace
+as .cell-evidence/stopped_trace.log (capture_driver.sh); it exits as soon as
+that is done, normally within seconds. A cell being stopped holds back no
+other: the loop goes on, and a signal asks every running cell at once. A runner that ended on its own other than cleanly (0, 2-21)
 also has its container removed. However the run ends (normally, on a
 signal, or on an exception) one sweep removes every container named
 routectl-cell-<run-id>-* and records "leftover-containers" or
@@ -197,7 +202,8 @@ marks every PENDING cell of the same (driver, lane, connection mode)
 NOT_RUN(ingress). An EXITED cell's token counts come from its usage
 snapshot (run.json `tokens`, null when its evidence is incomplete).
 
-Caps: each cell is charged its scratch tree plus cells/<id>.runner.log.
+Caps: each cell is charged its scratch tree plus cells/<id>.runner.log. A
+stopped cell's kept trace counts toward the run cap and not the cell cap.
 Sizes are polled, not enforced per write, so a cell can overshoot a cap by
 about its write rate times --size-poll-seconds. Every running cell is
 re-measured before a launch; once the total reaches --run-cap-bytes, every unstarted cell is CAP_REACHED(run-size); when
@@ -279,7 +285,9 @@ DEFAULT_CELL_TIMEOUT_S = 600
 DEFAULT_DEADLINE_S = 12 * 60 * 60
 DEFAULT_CELL_CAP_BYTES = 256 * 1024 * 1024
 DEFAULT_RUN_CAP_BYTES = 8 * 1024 * 1024 * 1024
-DEFAULT_KILL_GRACE_S = 10.0
+# A stopped cell's runner writes its evidence before it exits, which its own
+# bounds hold under run_capture.sh's KILL_AFTER_SECONDS; test_run adds them up.
+DEFAULT_KILL_GRACE_S = 120.0
 DEFAULT_POLL_S = 0.2
 DEFAULT_SIZE_POLL_S = 2.0
 # Added to cell timeout + kill grace for the in-container bound, so this
@@ -382,6 +390,9 @@ class Running:
     started: float
     size: int = 0
     cap_checked: float = 0.0
+    # Why the runner was asked to stop, and when, by the monotonic clock.
+    stopping: Optional[str] = None
+    stop_asked: float = 0.0
 
 
 def default_key_dir(environ: Dict[str, str]) -> str:
@@ -610,9 +621,14 @@ class Run:
         larger cap, so the figure that feeds the run total is never the cell
         cap's sentinel. The log is run.py's own file, out of the container's
         reach, so a plain lstat of it is trusted."""
-        bound = max(self.opts.cell_cap_bytes, self.opts.run_cap_bytes)
+        bound = max(self.opts.cell_cap_bytes, self.opts.run_cap_bytes) + scratch_size.KEPT_TRACE_MAX_CHARGE
         run.size = scratch_size.tree_size(run.scratch, bound) + scratch_size.runner_log_bytes(self.cells_dir, run.spec.id)
         return run.size
+
+    def over_cell_cap(self, run: Running) -> bool:
+        """As last measured. A stopped run's kept trace is left out: it is
+        written after the stop, and must not turn it into a size stop."""
+        return run.size - scratch_size.kept_trace_bytes(run.scratch) > self.opts.cell_cap_bytes
 
     def refresh_sizes(self) -> None:
         for run in self.running.values():
@@ -701,7 +717,7 @@ class Run:
             rc = self.stop_cell(run)
         del self.running[run.spec.id]
         self.done_bytes += self.measure(run)
-        if stopped is None and run.size > self.opts.cell_cap_bytes and rc != RC_DAEMON_SURVIVED:
+        if stopped is None and self.over_cell_cap(run) and rc != RC_DAEMON_SURVIVED:
             stopped = STOP_SIZE
         verdict = classify(rc, stopped)
         if (
@@ -724,7 +740,17 @@ class Run:
             self.mark_pairing_not_run(run.spec)
 
     def stop_cell(self, run: Running) -> Optional[int]:
-        return cell_process.stop(run.proc, self.opts.kill_grace, self.opts.poll, run.name, child_env(self.environ, None, None))
+        return cell_process.stop(
+            run.proc, self.opts.kill_grace, self.opts.poll, run.name, child_env(self.environ, None, None),
+            run.stop_asked,
+        )
+
+    @staticmethod
+    def begin_stop(run: Running, why: str) -> None:
+        """Ask the runner to stop. The loop finishes the cell once the runner
+        has exited or its grace is over, and watches the others meanwhile."""
+        if run.stopping is None:
+            run.stopping, run.stop_asked = why, cell_process.request_stop(run.proc)
 
     def mark_pairing_not_run(self, spec: CellSpec) -> None:
         pairing = (spec.driver, spec.lane, spec.connection_mode)
@@ -745,17 +771,22 @@ class Run:
                 return
             now = time.monotonic()
             if cell_process.leader_exited(run.proc):
-                self.finish(run, None)
+                self.finish(run, run.stopping)
+                continue
+            if run.stopping is not None:
+                if now - run.stop_asked >= self.opts.kill_grace:
+                    self.finish(run, run.stopping)
                 continue
             if now - run.started >= self.opts.cell_timeout:
-                self.finish(run, STOP_TIMEOUT)
+                self.begin_stop(run, STOP_TIMEOUT)
                 continue
             # fill_slots re-measures every cell on each pass without checking
             # the cell cap, so this clock is kept apart from measure().
             if now - run.cap_checked >= self.opts.size_poll:
                 run.cap_checked = now
-                if self.measure(run) > self.opts.cell_cap_bytes:
-                    self.finish(run, STOP_SIZE)
+                self.measure(run)
+                if self.over_cell_cap(run):
+                    self.begin_stop(run, STOP_SIZE)
         self.note_run_size()
 
     def fill_slots(self, deadline: float) -> None:
@@ -802,8 +833,12 @@ class Run:
         return True
 
     def interrupt(self) -> None:
+        """Every cell is asked before any is waited for, so their graces run
+        together."""
+        for run in self.running.values():
+            self.begin_stop(run, STOP_INTERRUPT)
         for run in list(self.running.values()):
-            self.finish(run, STOP_INTERRUPT)
+            self.finish(run, run.stopping)
         for cell_id in self.pending:
             self.move(cell_id, Verdict(CellState.INTERRUPTED, detail=ledger.UNSTARTED))
         self.pending = []
@@ -840,6 +875,8 @@ class Run:
 
     def abandon_running(self) -> None:
         """Stop any cell the loop left running, without touching run.json."""
+        for run in self.running.values():
+            self.begin_stop(run, STOP_INTERRUPT)
         for run in list(self.running.values()):
             self.stop_cell(run)
             del self.running[run.spec.id]

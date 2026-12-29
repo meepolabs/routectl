@@ -10,8 +10,9 @@ fetched by the runner itself while the daemon is still up.
 Modes:
   extract-lines <kind> <trace>   print what one extractor reads out of a
                                  trace, one record per line (self-test seam;
-                                 kind is fidelity, ingress or errors), or
-                                 with kind requests the request-row count
+                                 kind is fidelity, ingress, errors or
+                                 refused), or with kind requests the
+                                 request-row count
   settle --trace T --url BASE --cap-seconds N
                                  poll BASE/status/usage?window=all until its
                                  request total equals the trace's count of
@@ -61,6 +62,11 @@ import tempfile
 import time
 from collections.abc import Iterable, Iterator
 from typing import NamedTuple
+
+# `python3 -I` leaves the script's own directory off the path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import refused_replies  # noqa: E402
 
 SCHEMA = "routectl-cell-evidence/1"
 
@@ -382,6 +388,29 @@ def scrub_excerpts(found: list[tuple[dict, ErrorBody]], scratch_parent: str) -> 
     ]
 
 
+def scrub_upstream_text(read: "Scan", scratch_parent: str) -> tuple[list[dict], list[dict[str, object]]]:
+    """(error rows, refusal rows) as they may be written. A refusal's reason
+    can hold a member name the upstream chose, so it takes the same checks
+    as an excerpt, in the one batch."""
+    reasons = [str(row["reason"]) for row in read.refused if row["reason"] is not None]
+    found = read.rows + [({"excerpt": reason}, ErrorBody(reason, reason)) for reason in reasons]
+    checked = scrub_excerpts(found, scratch_parent)
+    shown = iter(checked[len(read.rows):])
+    refused = [row if row["reason"] is None else {**row, "reason": next(shown)["excerpt"]} for row in read.refused]
+    return checked[: len(read.rows)], refused
+
+
+class Scan(NamedTuple):
+    fidelity: list[str]
+    tokens: list[str]
+    # Error rows with their bodies, not yet scrubbed.
+    rows: list[tuple[dict, ErrorBody]]
+    truncated: list[str]
+    # Request rows the ledger should hold.
+    requests: int
+    refused: list[dict[str, object]]
+
+
 def _trace_dir(trace: str) -> str:
     return os.path.dirname(os.path.abspath(trace))
 
@@ -392,14 +421,20 @@ def _trace_lines(path: str) -> Iterator[str]:
             yield raw.rstrip("\r\n")
 
 
-def scan(path: str) -> tuple[list[str], list[str], list[tuple[dict, ErrorBody]], list[str], int]:
-    """Read the trace once; return (fidelity lines, ingress tokens, unscrubbed
-    error rows with their bodies, names of truncated artifacts, request rows
-    the ledger should hold)."""
+def _read_refusal(line: str, refused: refused_replies.RefusedReplies) -> None:
+    m = STYLED_TARGET.search(line)
+    if m is not None:
+        refused.read(ANSI.sub("", line[: m.start()]), m.group(1), line[m.end():])
+
+
+def scan(path: str) -> Scan:
+    """Read the trace once."""
     fidelity, fidelity_bytes = [], 0
     tokens, rows, truncated = set(), [], set()
     requests = 0
+    refused = refused_replies.RefusedReplies()
     for line in _trace_lines(path):
+        _read_refusal(line, refused)
         if counts_as_request_row(line):
             requests += 1
             continue
@@ -425,7 +460,7 @@ def scan(path: str) -> tuple[list[str], list[str], list[tuple[dict, ErrorBody]],
                 rows.append(row)
             else:
                 truncated.add("upstream_errors.jsonl")
-    return fidelity, sorted(tokens), rows, sorted(truncated), requests
+    return Scan(fidelity, sorted(tokens), rows, sorted(truncated), requests, refused.rows())
 
 
 def _write_atomic(directory: str, name: str, text: str) -> None:
@@ -439,22 +474,23 @@ def _lines(items: Iterable[str]) -> str:
     return "".join(item + "\n" for item in items)
 
 
-def write_trace_artifacts(directory: str, trace: str) -> tuple[dict[str, str], list[str], int | None]:
-    """Write the three trace-derived files; return (missing, truncated,
-    request rows traced, None when the trace could not be read)."""
+def write_trace_artifacts(directory: str, trace: str) -> tuple[dict[str, str], Scan | None]:
+    """Write the three trace-derived files; return (missing, what the trace
+    says, None when it could not be read)."""
     try:
-        fidelity, tokens, rows, truncated, requests = scan(trace)
+        read = scan(trace)
     except OSError as exc:
         reason = "trace unreadable: " + exc.__class__.__name__
-        return {name: reason for name in TRACE_ARTIFACTS}, [], None
-    _write_atomic(directory, "fidelity.log", _lines(fidelity))
-    _write_atomic(directory, "ingress_kinds.txt", _lines(tokens))
+        return {name: reason for name in TRACE_ARTIFACTS}, None
+    errors, refused = scrub_upstream_text(read, _trace_dir(trace))
+    _write_atomic(directory, "fidelity.log", _lines(read.fidelity))
+    _write_atomic(directory, "ingress_kinds.txt", _lines(read.tokens))
     _write_atomic(
         directory,
         "upstream_errors.jsonl",
-        _lines(json.dumps(row, sort_keys=True) for row in scrub_excerpts(rows, _trace_dir(trace))),
+        _lines(json.dumps(row, sort_keys=True) for row in errors),
     )
-    return {}, truncated, requests
+    return {}, read._replace(refused=refused)
 
 
 # Matches the runner's snapshot cap, so a usage.json it kept is never too
@@ -574,13 +610,16 @@ def _parse_finalize(argv: list[str]) -> tuple[dict[str, str], dict[str, str]]:
     return opts, snapshots
 
 
-def _result_text(opts: dict[str, str], missing: dict[str, str], truncated: list[str]) -> str:
+def _result_text(
+    opts: dict[str, str], missing: dict[str, str], truncated: list[str], refused: list[dict[str, object]] | None
+) -> str:
     result = {
         "schema": SCHEMA,
         **{key: opts.get(key, "") for key in RESULT_STR_FIELDS},
         **{key: _int_or_none(opts.get(key)) for key in RESULT_INT_FIELDS},
         "missing": dict(sorted(missing.items())),
         "truncated": truncated,
+        "refused_replies": refused,
     }
     return json.dumps(result, indent=2, sort_keys=True) + "\n"
 
@@ -588,13 +627,16 @@ def _result_text(opts: dict[str, str], missing: dict[str, str], truncated: list[
 def _max_result_bytes() -> int:
     """The size of the largest client_result.json finalize can write: every
     field at its cap, every artifact named missing with a reason at the
-    status cap, every trace artifact truncated."""
+    status cap, every trace artifact truncated, every refusal row at its cap."""
     longest_int = "-" + "9" * (INT_MAX_CHARS - 1)
     opts = {key: "x" * (FIELD_MAX_JSON_BYTES - 2) for key in RESULT_STR_FIELDS}
     opts.update({key: longest_int for key in RESULT_INT_FIELDS})
     reason = "x" * (STATUS_MAX_JSON_BYTES - 2)
     missing = {name: reason for name in TRACE_ARTIFACTS + SNAPSHOT_ARTIFACTS}
-    return len(_result_text(opts, missing, list(TRACE_ARTIFACTS)).encode("ascii"))
+    refused: list[dict[str, object]] = [
+        {"reason": "x" * (refused_replies.REASON_MAX_JSON_BYTES - 2), "count": 10**INT_MAX_CHARS - 1}
+    ] * refused_replies.MAX_ROWS
+    return len(_result_text(opts, missing, list(TRACE_ARTIFACTS), refused).encode("ascii"))
 
 
 RESULT_MAX_BYTES = _max_result_bytes()
@@ -622,11 +664,12 @@ def usage_untrusted(opts: dict[str, str], traced: int | None, truncated: list[st
 def finalize(argv: list[str]) -> None:
     opts, statuses = _parse_finalize(argv)
     directory = opts["dir"]
-    traced = None
     if opts.get("trace_live"):
-        missing, truncated = {name: "daemon still running" for name in TRACE_ARTIFACTS}, []
+        missing, read = {name: "daemon still running" for name in TRACE_ARTIFACTS}, None
     else:
-        missing, truncated, traced = write_trace_artifacts(directory, opts["trace"])
+        missing, read = write_trace_artifacts(directory, opts["trace"])
+    traced, truncated = (None, []) if read is None else (read.requests, read.truncated)
+    refused = None if read is None else read.refused
     for name in ("health", "usage"):
         status = statuses.get(name, "not fetched")
         if status != "ok" or not os.path.isfile(os.path.join(directory, name + ".json")):
@@ -637,7 +680,7 @@ def finalize(argv: list[str]) -> None:
             reason = usage_verdict(os.path.join(directory, "usage.json"), traced)
         if reason is not None:
             missing["usage.json"] = reason
-    _write_atomic(directory, "client_result.json", _result_text(opts, missing, truncated))
+    _write_atomic(directory, "client_result.json", _result_text(opts, missing, truncated, refused))
 
 
 SETTLE_POLL_SECONDS = 0.05
@@ -777,16 +820,18 @@ def settle(argv: list[str]) -> int:
 
 
 def extract_lines(kind: str, trace: str) -> None:
-    fidelity, tokens, rows, _, requests = scan(trace)
+    read = scan(trace)
     if kind == "requests":
-        sys.stdout.write(f"{requests}\n")
+        sys.stdout.write(f"{read.requests}\n")
         return
     if kind == "fidelity":
-        out = fidelity
+        out = read.fidelity
     elif kind == "ingress":
-        out = tokens
+        out = read.tokens
     elif kind == "errors":
-        out = [json.dumps(row, sort_keys=True) for row in scrub_excerpts(rows, _trace_dir(trace))]
+        out = [json.dumps(row, sort_keys=True) for row in scrub_excerpts(read.rows, _trace_dir(trace))]
+    elif kind == "refused":
+        out = [json.dumps(row, sort_keys=True) for row in scrub_upstream_text(read, _trace_dir(trace))[1]]
     else:
         raise ValueError("unknown extractor " + kind)
     sys.stdout.write(_lines(out))

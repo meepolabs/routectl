@@ -25,8 +25,8 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   (set_apart: kept in the cell's outcome, never new);
                   the findings kept from stopped or refused sessions
                   (classify uncounted: shown, never coverage or new);
-                  the failed attempts and who answered, and the counts
-                  that decide nothing (traffic_md);
+                  the failed attempts and who answered, why routectl refused
+                  a reply, and the counts that decide nothing (traffic_md);
                   the per-lane model sources table and "models refreshed:
                   N of M lanes" (sources_summary); the use per lane
                   (lane_use; paid lanes from the root's paid_lanes.tsv
@@ -618,7 +618,8 @@ def render(complete: bool, why: Sequence[Md], generated: str, run: Run, cmp: Com
     lines += decide_md.standing_findings_section(cmp.cells, results, inputs)
     lines += decide_md.set_apart_section(cmp.cells, results, inputs)
     lines += decide_md.uncounted_section(results, inputs)
-    lines += traffic_md.failed_attempts_section(results) + traffic_md.counts_section(results)
+    lines += traffic_md.failed_attempts_section(results) + traffic_md.refused_replies_section(results)
+    lines += traffic_md.counts_section(results)
     lines += sources_table(inputs)
     if led is not None:
         lines += use_table(lane_use.use_by_lane(led), led.token_budgets, run.paid)
@@ -638,7 +639,7 @@ def container_texts(results: Sequence[CellResult]) -> List[str]:
     texts: List[str] = []
     for r in results:
         texts += [r.reason or "", r.detail or "", *r.ingress_kinds, *learned_texts(r.learned),
-                  *traffic_md.texts(r.traffic)]
+                  *traffic_md.texts(r.traffic), *[x.reason or "" for x in r.refused_replies or ()]]
         findings = r.findings
         if r.uncounted is not None:
             findings += r.uncounted.findings

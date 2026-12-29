@@ -10,6 +10,9 @@ Public API
   charge(stat_result)     what one inode costs: max(size, allocated blocks)
   runner_log_bytes(cells_dir, cell_id)
                           what the cell's runner log costs (0 if absent)
+  kept_trace_bytes(root)  what the stopped run's trace kept under root costs,
+                          at most the size its writer allows (0 if absent)
+  KEPT_TRACE_MAX_CHARGE   that bound
   RUNNER_LOG_SUFFIX       the runner log is cells/<id> + this
 """
 
@@ -21,8 +24,12 @@ import sys
 from dataclasses import dataclass, field
 from typing import Optional, Set, Tuple
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+sys.path.insert(0, os.path.join(_HERE, "..", "drivers", "lib"))
 
+import evidence  # noqa: E402
+import kept_trace  # noqa: E402
 import nofollow  # noqa: E402
 
 # The scratch tree is written by the container, so its size walk never
@@ -41,6 +48,8 @@ _CHILD_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLO
 RUNNER_LOG_SUFFIX = ".runner.log"
 # st_blocks is in 512-byte units on every platform this runs on.
 BLOCK_BYTES = 512
+# The writer's cap, plus room for its first line and a partial block.
+KEPT_TRACE_MAX_CHARGE = kept_trace.KEPT_MAX_BYTES + 65536
 
 
 def charge(info: os.stat_result) -> int:
@@ -121,3 +130,19 @@ def runner_log_bytes(cells_dir: str, cell_id: str) -> int:
     except FileNotFoundError:
         return 0
     return charge(info)
+
+
+def kept_trace_bytes(root: str) -> int:
+    """The container can write this name too, so it is worth no more than the
+    writer's own cap."""
+    try:
+        dir_fd = nofollow.open_dir(os.path.join(root, evidence.EVIDENCE_DIRNAME))
+    except nofollow.DirRefused:
+        return 0
+    try:
+        info = os.stat(kept_trace.KEPT_NAME, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError:
+        return 0
+    finally:
+        os.close(dir_fd)
+    return min(charge(info), KEPT_TRACE_MAX_CHARGE) if stat.S_ISREG(info.st_mode) else 0

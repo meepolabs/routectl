@@ -54,10 +54,11 @@
 #   --max-seconds
 #               Wall-clock bound on the whole cell, in seconds: a positive
 #               integer, default 3600. The container's command is
-#               `timeout --kill-after=120s <n> bash capture_driver.sh ...`,
-#               so the runner gets SIGTERM at <n> seconds and SIGKILL 120
-#               seconds later. The 120 seconds cover the runner's own
-#               cleanup (daemon stop, then the evidence write). timeout is
+#               `timeout --foreground --kill-after=120s <n> bash
+#               capture_driver.sh ...`, so the runner gets SIGTERM at <n>
+#               seconds and SIGKILL 120 seconds later. The 120 seconds
+#               cover the runner's own cleanup (client stop, snapshots,
+#               daemon stop, evidence write, kept trace). timeout is
 #               PID 1, so the bound holds even when whatever launched this
 #               script has died. A caller that runs its own timeout sets
 #               this above it, so its own stop fires first.
@@ -364,8 +365,9 @@ AWS_PROFILE_LIB="$HERE/aws_profile.py"
 DEFAULT_IMAGE="routectl-capture:default"
 DEFAULT_MAX_SECONDS=3600
 DEFAULT_TMP_SIZE="1g"
-# Covers the runner's cleanup trap after the bound's SIGTERM: a daemon
-# stop of up to 60 s and the evidence write after it.
+# Covers the runner's cleanup trap after SIGTERM. Its steps are bounded at
+# 117 s together, the command a signal has to wait out included (test_run.py
+# adds up capture_driver.sh's own numbers).
 KILL_AFTER_SECONDS=120
 # The near-expiry refusal: a usable token that cannot outlast this cell.
 # Its own code, apart from 20, because the fix is "renew the seat", not
@@ -953,6 +955,7 @@ AWS_STAGE=""
 AWS_MOUNT_FLAGS=()
 AWS_RUNNER_FLAGS=()
 
+# shellcheck disable=SC2329 # invoked indirectly, by the EXIT trap below
 cleanup_aws_stage() {
     [ -z "$AWS_STAGE" ] || rm -rf "$AWS_STAGE"
 }
@@ -1022,9 +1025,23 @@ NAME_FLAGS=()
 # scripts they write into it. Docker's tmpfs default is noexec.
 #
 # `timeout` is the container's PID 1, so the wall-clock bound needs no
-# host process to enforce it, and it signals the runner's whole process
-# group.
+# host process to enforce it. `--foreground` makes it signal the runner
+# alone: signalling the group would end the daemon before the runner's
+# cleanup can read its snapshots.
+#
+# A stop signals this script's whole process group. Without a trap this
+# shell would die of it at once, and a caller watching this pid would take
+# the cell for ended while the runner inside is still writing its evidence.
+# With one, the shell waits for the docker client, which passes the signal
+# on, and then exits as signalled. 9, a daemon that would not die, stands
+# where the image's `timeout` reports it.
+STOP_CODE=""
+trap 'STOP_CODE=143' TERM
+trap 'STOP_CODE=130' INT
+trap 'STOP_CODE=129' HUP
 
+docker_rc=0
+[ -z "$STOP_CODE" ] || exit "$STOP_CODE"
 docker run \
     --rm \
     ${NAME_FLAGS[@]+"${NAME_FLAGS[@]}"} \
@@ -1041,9 +1058,13 @@ docker run \
     -e "ROUTECTL_BIN=$CELL_BIN" \
     -e "ROUTECTL_DRIVER_OUT_ROOT=$CELL_SCRATCH" \
     "$IMAGE" \
-    timeout "--kill-after=${KILL_AFTER_SECONDS}s" "$MAX_SECONDS" \
+    timeout --foreground "--kill-after=${KILL_AFTER_SECONDS}s" "$MAX_SECONDS" \
     bash "$CELL_REPO/scripts/capture_driver.sh" \
     --out "$CELL_SCRATCH" \
     --out-root "$CELL_SCRATCH" \
     ${AWS_RUNNER_FLAGS[@]+"${AWS_RUNNER_FLAGS[@]}"} \
-    "$@"
+    "$@" || docker_rc=$?
+if [ -n "$STOP_CODE" ] && [ "$docker_rc" != 9 ]; then
+    exit "$STOP_CODE"
+fi
+exit "$docker_rc"

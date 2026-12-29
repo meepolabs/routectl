@@ -11546,6 +11546,11 @@ new section or a second doc.
   trace-derived artifacts and `client_result.json`, the request-row count,
   the post-stop usage verdict (clean daemon stop required), and error
   excerpts with upstream request ids rewritten
+- `drivers/lib/refused_replies.py` -- `RefusedReplies`: why routectl refused a
+  provider's reply, each refusal counted once from the router's and the
+  handler's trace lines; imported by `cell_evidence.py`
+- `drivers/lib/kept_trace.py` -- keeps the end of a stopped run's trace as
+  `.cell-evidence/stopped_trace.log`, or drops it when it holds a credential
 - `drivers/lib/client_version.py` -- `--compare <binary> <wire>` verdict on a
   fixture's two client-version statements; the one owner of the comparison both
   promotion boundaries run
@@ -11818,6 +11823,11 @@ new section or a second doc.
   snapshot of the planted-drop clean-control cell
 - `wire_watch/testdata/request-leg-plant.health.json` -- recorded
   `/status/health` snapshot of the planted-drop request-leg cell
+- `wire_watch/tests/test_refused_replies.py` -- the refused-reply reader over
+  recorded lines, its welds to the Rust emitters, and the report section
+- `wire_watch/tests/test_kept_trace.py` -- unit tests of `kept_trace.py`
+- `wire_watch/testdata/refused-replies.trace.log` -- recorded styled lines of
+  refused and cut-off replies over one-target and two-target chains
 - `wire_watch/testdata/request-finished.trace.log` -- recorded styled
   `request finished` trace lines the request-row count fixtures are checked
   against

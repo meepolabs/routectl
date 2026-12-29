@@ -7,8 +7,11 @@ Public API
   leader_exited(proc)            exited, without reaping it
   end_exited(proc)               SIGKILL what is left of an exited leader's
                                  group, then reap the leader
-  stop(proc, grace, poll, name, env)
-                                 SIGTERM, grace, SIGKILL, `docker rm -f`, reap
+  request_stop(proc)             SIGTERM the group; when it was sent
+  stop(proc, grace, poll, name, env, asked)
+                                 what is left of the grace since `asked`
+                                 (request_stop's answer), SIGKILL, `docker
+                                 rm -f`, reap
   remove_container(name, env)    `docker rm -f <name>`; failures are logged
   leftover_containers(prefix, env)
                                  ids of containers named prefix*, any state
@@ -88,11 +91,18 @@ def end_exited(proc: "subprocess.Popen[bytes]") -> Optional[int]:
     return _reap(proc)
 
 
-def stop(proc: "subprocess.Popen[bytes]", grace: float, poll: float, name: str, env: Dict[str, str]) -> Optional[int]:
+def request_stop(proc: "subprocess.Popen[bytes]") -> float:
+    _signal_group(proc.pid, signal.SIGTERM)
+    return time.monotonic()
+
+
+def stop(
+    proc: "subprocess.Popen[bytes]", grace: float, poll: float, name: str, env: Dict[str, str],
+    asked: float,
+) -> Optional[int]:
     """The container is removed before the leader is reaped: a leader stuck
     in uninterruptible sleep would otherwise hold the kill back forever."""
-    _signal_group(proc.pid, signal.SIGTERM)
-    end = time.monotonic() + grace
+    end = asked + grace
     while not leader_exited(proc) and time.monotonic() < end:
         time.sleep(min(poll, grace))
     _signal_group(proc.pid, signal.SIGKILL)

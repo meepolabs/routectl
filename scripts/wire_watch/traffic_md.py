@@ -15,11 +15,15 @@ Public API
                                  `## Failed attempts`: one row per cell with
                                  an upstream answer that had an error status,
                                  a stopped cell with readable evidence included
+  refused_replies_section(results)
+                                 `## Refused replies`: one row per cell and
+                                 reason, for a reply routectl refused, whether
+                                 or not another target then answered
   answered_anyway_detail(result) the part of a refused cell's detail that says
                                  its session was answered, and by which target
   translated_detail(result)      the part of a PASS cell's detail that says
                                  what PASS does not prove
-  texts(traffic)                 the container text these sections show
+  texts(traffic)                 the container text the first two sections show
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import ledger  # noqa: E402
 from classify import CellResult, Requests  # noqa: E402
+from evidence import RefusedReply  # noqa: E402
 from ledger import CellState, Outcome  # noqa: E402
 from mdtext import Md, cat, esc, join, lit, num  # noqa: E402
 from traffic import OBSERVATION_COUNTS, TOTALS_COUNTS, Target, Traffic  # noqa: E402
@@ -57,6 +62,16 @@ FAILED_INTRO = (
     "failed",
     "A cell whose evidence cannot be read is not listed",
 )
+REFUSED_HEADING = "Refused replies"
+REFUSED_HEADINGS = ("Cell", "Outcome", "Why routectl refused the reply", "Replies")
+REFUSED_INTRO = (
+    "Provider replies routectl could not accept, per cell and reason: the member at fault and what is wrong with it, "
+    "never a value of the reply. Shown only: no outcome or coverage changes with them",
+    "A refusal is listed whether or not another target then answered the request",
+)
+# Past every escaped form of a reason the evidence writer lets through, so the
+# end of the text, which says what is wrong, is never cut.
+REFUSED_REASON_CAP = 4 * 256
 TRANSLATED_PASS = "checked on a translated route, where PASS does not prove that the content is right"
 
 
@@ -159,6 +174,21 @@ def failed_attempts_section(results: Sequence[CellResult]) -> List[Md]:
         if requests is not None and traffic is not None and traffic.failures:
             rows.append(_failed_row(result, requests, traffic))
     return _intro(FAILED_HEADING, FAILED_INTRO) + (_table(FAILED_HEADINGS, rows) if rows else [lit("- none"), lit("")])
+
+
+# --- refused replies ---------------------------------------------------------
+
+def _refused_row(result: CellResult, refused: RefusedReply) -> Md:
+    reason = lit("further reasons, not listed") if refused.reason is None else esc(refused.reason, REFUSED_REASON_CAP)
+    return _row([esc(result.entry.spec.id), lit(result.outcome.value), reason, num(refused.count)])
+
+
+def refused_replies_section(results: Sequence[CellResult]) -> List[Md]:
+    rows = [_refused_row(r, refused) for r in results for refused in r.refused_replies or ()]
+    silent = sum(1 for r in results if ledger.ran(r.entry) and r.refused_replies is None)
+    lines = _intro(REFUSED_HEADING, REFUSED_INTRO)
+    lines += [cat(lit("Cells that ran and whose evidence does not say: "), num(silent)), lit("")]
+    return lines + (_table(REFUSED_HEADINGS, rows) if rows else [lit("- none"), lit("")])
 
 
 # --- cell details -----------------------------------------------------------
