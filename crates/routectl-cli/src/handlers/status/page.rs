@@ -869,9 +869,11 @@ mod tests {
     }
 
     /// The fallback tile's share is of all requests in the window, and a
-    /// window with none has no share: it reads `-`, never `0%`.
+    /// window with none has no share: it reads `-`, never `0%`, over an empty
+    /// line, never `0 of 0`.
     ///
-    /// Mutation check: draw `figure('0', '%', null)` for no requests -> red.
+    /// Mutation checks: draw `figure('0', '%', null)` for no requests -> red;
+    /// draw the count without the `req > 0` condition -> red.
     #[test]
     fn the_fallback_tile_has_no_share_without_requests() {
         let tile = compact(&function_body("fallbackTile"));
@@ -885,6 +887,10 @@ mod tests {
                 "req>0?figure(string(math.round(served/req*100)),'%',null)\
                  :figure('-',null,null)"
             ),
+            "{tile}"
+        );
+        assert!(
+            tile.contains("subnote(req>0?humancount(served)+'of'+humancount(req)+'req':'',false)"),
             "{tile}"
         );
     }

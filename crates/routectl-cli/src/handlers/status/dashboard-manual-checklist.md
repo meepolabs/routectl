@@ -338,7 +338,8 @@ banner, no retry signal -- silently mislabeled data.
   by alias a glob step such as `via alias claude-sonnet*` adds a faint
   `(matches any model name starting with claude-sonnet)` and a plain step
   adds nothing. On Now, hovering the TIME TO FIRST TOKEN (P50) and CACHE HIT
-  labels shows how each is computed; the line under TTFT is its p90, and
+  labels shows how each is computed; the line under TTFT is its p90, under
+  SERVED BY FALLBACK its count and total (`0 of 100 req` at 0%), and
   under CACHE HIT nothing while there are hits, `no cache hits yet` at a
   measured 0%, and `no cache read reported` when no request reported one.
 

@@ -610,7 +610,7 @@
       : figure('-', null, null);
     return kpiTile('Served by fallback',
       share,
-      subNote(served === 0 ? '' : humanCount(served) + ' of ' + humanCount(req) + ' req', false),
+      subNote(req > 0 ? humanCount(served) + ' of ' + humanCount(req) + ' req' : '', false),
       sparkArea(bucketSamples(series, function (m) { return m.fallback_served; }), gap));
   }
 

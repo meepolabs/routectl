@@ -444,8 +444,8 @@
 //
 // Two series answers in turn, the second with the totals' figures each
 // line shows only when it matters set to the value where it should not show
-// (no fallback, no p90, a cache hit share above zero), so each line is read
-// in both forms.
+// (no p90, a cache hit share above zero) and the fallback count at zero, so
+// each line is read in both forms.
 (function (d) {
   'use strict';
 
@@ -520,6 +520,94 @@
       return d.waitFor('/status/query', 1);
     }).then(function () {
       out.push({ tiles: tileLines(), providers: providerRow() });
+      return out;
+    });
+  });
+})(window.routectlDriver);
+
+// ---- scenario: the fallback tile across the provider scope and the range --
+//
+// Each series answer takes its totals from the request it answers, by range
+// and provider scope, so a tile left on an earlier scope or range shows
+// another pair of figures.
+(function (d) {
+  'use strict';
+
+  var PROVIDER = 'anthropic';
+  var TOTALS = {
+    'today': { requests: 100, ok: 100, errors: 0, fallback_served: 0 },
+    'today anthropic': { requests: 100, ok: 100, errors: 0, fallback_served: 15 },
+    'last24h anthropic': { requests: 2, ok: 0, errors: 0, fallback_served: 0 },
+    'week anthropic': { requests: 0, ok: 0, errors: 0, fallback_served: 0 }
+  };
+
+  function serveTotalsByRequest() {
+    var inner = window.fetch;
+    window.fetch = function (input, init) {
+      var url = new URL(String(input), location.href);
+      if (url.pathname !== '/status/query') { return inner(input, init); }
+      var asked = JSON.parse(init.body);
+      var totals = TOTALS[asked.window + (asked.provider ? ' ' + asked.provider : '')];
+      return inner(input, init).then(function (resp) {
+        return resp.json().then(function (panel) {
+          if (totals && panel.data && panel.data.series) {
+            Object.keys(totals).forEach(function (k) { panel.data.totals[k] = totals[k]; });
+          }
+          return new Response(JSON.stringify(panel), {
+            status: resp.status, statusText: resp.statusText, headers: resp.headers
+          });
+        });
+      });
+    };
+  }
+
+  function tile(label) {
+    return Array.prototype.filter.call(document.querySelectorAll('#body-now .kpi'), function (t) {
+      return d.shownText(t.querySelector('.kpi-label')) === label;
+    })[0];
+  }
+
+  function tileSeen() {
+    var fallback = tile('Served by fallback');
+    if (!fallback) { return null; }
+    return {
+      value: d.shownText(fallback.querySelector('.kpi-value')),
+      sub: d.shownText(fallback.querySelector('.kpi-sub')),
+      spoken: d.accessibleName(fallback),
+      requests_sub: d.shownText(tile('Requests').querySelector('.kpi-sub'))
+    };
+  }
+
+  function emptySeen() {
+    var body = document.getElementById('body-now');
+    var title = body.querySelector('.card.empty .empty-title');
+    return title ? { empty_title: title.textContent, body: body.textContent } : null;
+  }
+
+  function providerCard() {
+    return Array.prototype.filter.call(document.querySelectorAll('#body-now .provcard-scope'),
+      function (btn) { return btn.querySelector('.provcard-name').textContent === PROVIDER; })[0];
+  }
+
+  d.scenario('tiles-fallback-scope', function () {
+    var out = {};
+    serveTotalsByRequest();
+    function readAfter(key, act) {
+      act();
+      return d.waitFor('/status/query', 1).then(function () { out[key] = tileSeen(); });
+    }
+    return d.waitFor('/status/query', 1).then(function () {
+      return d.waitUntil('the ' + PROVIDER + ' card', providerCard);
+    }).then(function () {
+      out.today = tileSeen();
+      return readAfter('today_scoped', function () { providerCard().click(); });
+    }).then(function () {
+      return readAfter('last24h_scoped', function () { d.pickWindow('last24h'); });
+    }).then(function () {
+      d.pickWindow('week');
+      return d.waitUntil('the empty state', emptySeen);
+    }).then(function (empty) {
+      out.week_scoped = empty;
       return out;
     });
   });

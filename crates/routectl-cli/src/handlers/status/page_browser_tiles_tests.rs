@@ -651,13 +651,13 @@ fn page_browser_tiles_the_star_note_follows_a_starred_card_above_a_plain_tile() 
 }
 
 /// The line under each Now tile is data, or nothing, never a sentence about
-/// method: fallback names its count only when a request fell back, the
-/// timing tile its p90 only when one was observed, and the cache hit tile
+/// method: fallback names its count and the total, a count of zero included,
+/// the timing tile its p90 only when one was observed, and the cache hit tile
 /// says "no cache hits yet" only at zero (the share's method is the label's
 /// tooltip). The provider row's hint is "Click to scope" and each card's
 /// facts end at the share. Each conditional line is read in both forms.
 ///
-/// Mutation checks: fallbackTile returning the zero sentence again -> red
+/// Mutation checks: fallbackTile leaving the line empty at zero -> red
 /// (round 2); ttftTile drawing `p90 -` -> red (round 2); cacheHitTile
 /// writing the method under the figure -> red (round 2); provCardShell
 /// appending "of traffic" -> red.
@@ -678,7 +678,11 @@ fn page_browser_tiles_lines_under_the_figures_are_data_or_nothing() {
         "3 of 40 req",
         "{shown:#}"
     );
-    assert_eq!(line(hidden, "Served by fallback"), "", "{hidden:#}");
+    assert_eq!(
+        line(hidden, "Served by fallback"),
+        "0 of 40 req",
+        "{hidden:#}"
+    );
     assert_eq!(
         line(shown, "Time to first token (p50)"),
         "p90 900 ms",
@@ -717,6 +721,49 @@ fn page_browser_tiles_lines_under_the_figures_are_data_or_nothing() {
             assert!(!fact.contains("of traffic"), "{fact}");
         }
     }
+}
+
+/// The fallback tile names its count and total over the current scope and
+/// range, to the eye and to a screen reader: zero of many, some, and zero
+/// where every request was cancelled. A range with no request draws no tile,
+/// so neither `0%` nor `0 of 0`.
+///
+/// Mutation checks: fallbackTile leaving the line empty at zero -> red;
+/// fallbackTile dividing by `t.ok` -> red (all cancelled).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_the_fallback_count_follows_the_scope_and_the_range() {
+    let out = run_one("tiles-fallback-scope");
+
+    for (step, share, count) in [
+        ("today", "0%", "0 of 100 req"),
+        ("today_scoped", "15%", "15 of 100 req"),
+        ("last24h_scoped", "0%", "0 of 2 req"),
+    ] {
+        let seen = &out[step];
+        assert_eq!(text(seen, "value"), Some(share), "{step}: {out:#}");
+        assert_eq!(text(seen, "sub"), Some(count), "{step}: {out:#}");
+        let spoken = text(seen, "spoken").expect("the tile's spoken text");
+        assert!(
+            spoken.contains(share) && spoken.contains(count),
+            "{step}: {out:#}"
+        );
+    }
+    assert_eq!(
+        text(&out["last24h_scoped"], "requests_sub"),
+        Some("all cancelled or disconnected"),
+        "{out:#}"
+    );
+    assert_eq!(
+        text(&out["week_scoped"], "empty_title"),
+        Some("No requests in this window"),
+        "{out:#}"
+    );
+    let empty = text(&out["week_scoped"], "body").expect("the view's text");
+    assert!(
+        !empty.contains("Served by fallback") && !empty.contains("0 of 0"),
+        "{out:#}"
+    );
 }
 
 /// The tile grid as drawn in a window `width` px wide at a `font_px`
