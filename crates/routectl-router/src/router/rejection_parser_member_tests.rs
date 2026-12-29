@@ -21,6 +21,7 @@ fn grounded() -> LocalizedPath<'static> {
         replacements: Vec::new(),
         limit: None,
         echoed: None,
+        is_effort: false,
         levels: 0,
         extra_member: true,
     }

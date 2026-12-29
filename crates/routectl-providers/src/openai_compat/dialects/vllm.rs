@@ -11,6 +11,8 @@
 //!   max_tokens > 8192 (high, xhigh or max band) -> "high"
 //! Operator-supplied effort always wins over the derived value.
 
+use std::borrow::Cow;
+
 use serde_json::{Value, json};
 
 use routectl_core::wire_check::{EditKind, EditSite};
@@ -42,6 +44,11 @@ impl Dialect for VllmDialect {
         true
     }
 
+    fn emitted_effort<'r>(&self, req: &'r ChatRequest) -> Option<Cow<'r, str>> {
+        let effort = derive_reasoning_effort(req)?;
+        wire_effort(&effort).map(|level| Cow::Owned(level.to_string()))
+    }
+
     fn apply_request(
         &self,
         _id: &str,
@@ -68,9 +75,7 @@ impl Dialect for VllmDialect {
             }
         }
         let tap = crate::wire_declare::tap(req);
-        if let Some(effort) = derive_reasoning_effort(req) {
-            insert_reasoning_effort(obj, wire_effort(&effort), tap);
-        }
+        insert_reasoning_effort(obj, self.emitted_effort(req).as_deref(), tap);
         // History-reasoning shaping (strip vs preserve) is owned by
         // the egress runtime; see DeepSeekDialect::apply_request for
         // the rationale.

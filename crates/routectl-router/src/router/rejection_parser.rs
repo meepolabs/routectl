@@ -54,9 +54,9 @@ pub(super) use beta::rejected_beta_flags;
 #[path = "rejection_parser_effort.rs"]
 mod effort;
 use effort::{
-    ListMembers, effort_field_levels, is_effort_field, list_members, localize_responses,
-    quoted_list, ranked_rejection, responses_effort_field, unknown_effort_variant,
-    unsupported_effort_level,
+    ListMembers, effort_segments, is_effort_field, levels_mask, list_members, localize_chat_effort,
+    localize_responses, quoted_list, ranked_rejection, responses_effort_field,
+    unknown_effort_variant, unsupported_effort_level,
 };
 
 /// Statuses a caller-shaped field rejection arrives on. Everything else says
@@ -130,6 +130,9 @@ static THINKING_TYPES: [ThinkingType; 4] = [
 
 const OPENAI_UNSUPPORTED_PREFIX: &str = "Unsupported parameter: '";
 const OPENAI_UNSUPPORTED_SUFFIX: &str = "' is not supported with this model.";
+/// OpenAI's older refusal of a parameter, the name ending the message. The
+/// wording comes from public reports, not from a capture.
+const OPENAI_UNRECOGNIZED_PREFIX: &str = "Unrecognized request argument supplied: ";
 /// The openai `error.code` that refuses a named parameter.
 pub(super) const OPENAI_UNSUPPORTED_CODE: &str = "unsupported_parameter";
 
@@ -335,7 +338,7 @@ pub(super) fn parse_rejection(
         return None;
     }
     let table = table.for_lane(provider_kind, egress);
-    if is_effort_field(&localized.segments) {
+    if localized.is_effort {
         return ranked_rejection(table, &localized, sent);
     }
     let row = resolve(table, &localized.segments)
@@ -502,8 +505,7 @@ pub(super) fn rejected_wire_path(
 ) -> Option<RejectedWirePath> {
     let localized = localize(provider_kind, egress, status, parsed?)?;
     let raw_segments: Vec<&str> = localized.raw.split('.').flat_map(split_brackets).collect();
-    let may_name_an_edit =
-        provider_kind != kind::OPENAI_RESPONSES || is_effort_field(&localized.segments);
+    let may_name_an_edit = provider_kind != kind::OPENAI_RESPONSES || localized.is_effort;
     Some(RejectedWirePath {
         may_name_an_edit,
         is_second_limit: false,
@@ -571,6 +573,35 @@ impl FieldIdentity {
     }
 }
 
+/// A rejected path on one lane, for telling whether a repair record is about
+/// the same field.
+pub(super) struct NamedField<'p> {
+    path: &'p RawPath,
+    is_effort: bool,
+}
+
+impl<'p> NamedField<'p> {
+    pub(super) fn on(egress: EgressKind, path: &'p RawPath) -> Self {
+        let is_chat = matches!(
+            egress,
+            EgressKind::OpenaiCompat | EgressKind::OpenaiCompatMantle
+        );
+        let segments: Vec<&str> = path.segments().collect();
+        Self {
+            path,
+            is_effort: is_chat && is_effort_field(Dialect::OpenAi, &segments),
+        }
+    }
+
+    /// Whether a repair recorded at the dotted path `repaired` changed this
+    /// field, compared by identity.
+    pub(super) fn is_repaired_at(&self, repaired: &str) -> bool {
+        let repaired = FieldIdentity::folded(repaired.split('.'));
+        repaired == FieldIdentity::folded(self.path.segments())
+            || (self.is_effort && repaired == FieldIdentity::folded(effort_segments()))
+    }
+}
+
 impl fmt::Debug for FieldIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "FieldIdentity({} segments)", self.0.len())
@@ -582,6 +613,8 @@ impl fmt::Debug for FieldIdentity {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct LocalizedField {
     pub(super) identity: FieldIdentity,
+    /// The same field as a member of the body, by the name the rejection used.
+    pub(super) member: FieldIdentity,
     pub(super) tier: SignalTier,
     /// The token limit the refusal says the request sent, when its template
     /// repeats it.
@@ -601,7 +634,8 @@ pub(super) fn localized_field(
 ) -> Option<LocalizedField> {
     let localized = localize(provider_kind, egress, status, parsed?)?;
     Some(LocalizedField {
-        identity: FieldIdentity::folded(localized.segments.iter().copied()),
+        identity: localized.identity(),
+        member: FieldIdentity::of_member(localized.segments.iter().copied()),
         tier: localized.tier,
         echoed_limit: localized.echoed_limit(),
         temperature: localized.temperature(),
@@ -732,6 +766,8 @@ struct LocalizedPath<'a> {
     /// The refused value the envelope's template echoes. A template echoing a
     /// token limit it names no accepted one for contradicts itself.
     echoed: Option<&'a str>,
+    /// Whether the path is the effort field, however the lane's body spells it.
+    is_effort: bool,
     /// The effort levels among `replacements`, as a [`effort::levels_mask`]; `0`
     /// unless the path is the effort field.
     levels: u8,
@@ -739,6 +775,14 @@ struct LocalizedPath<'a> {
 }
 
 impl LocalizedPath<'_> {
+    fn identity(&self) -> FieldIdentity {
+        if self.is_effort {
+            FieldIdentity::folded(effort_segments())
+        } else {
+            FieldIdentity::folded(self.segments.iter().copied())
+        }
+    }
+
     const fn temperature(&self) -> Option<TemperatureRefusal> {
         match self.limit {
             Some(RejectionValue::Temperature(refusal)) => Some(refusal),
@@ -749,7 +793,7 @@ impl LocalizedPath<'_> {
     /// The token limit the envelope says was sent: the number its template
     /// echoes. An effort refusal echoes a level, never a limit.
     fn echoed_limit(&self) -> Option<EchoedLimit> {
-        let echoed = self.echoed.filter(|_| !is_effort_field(&self.segments))?;
+        let echoed = self.echoed.filter(|_| !self.is_effort)?;
         Some(
             self.limit
                 .and_then(|_| sent_limit(echoed))
@@ -810,6 +854,7 @@ fn localize<'a>(
         Dialect::OpenAi => refused_parallel_tool_calls(egress, parsed)
             .or_else(|| openai_output_minimum(egress, parsed))
             .or_else(|| temperature_out_of_range(egress, parsed))
+            .or_else(|| localize_chat_effort(parsed))
             .or_else(|| localize_openai(parsed)),
         Dialect::OpenAiResponses => {
             openai_output_minimum(egress, parsed).or_else(|| localize_responses(parsed))
@@ -822,7 +867,12 @@ fn localize<'a>(
     {
         *name = MAX_TOKENS_PATH;
     }
-    let levels = effort_field_levels(&segments, &attribution.replacements);
+    let is_effort = is_effort_field(dialect, &segments);
+    let levels = if is_effort {
+        levels_mask(&attribution.replacements)
+    } else {
+        0
+    };
     Some(LocalizedPath {
         raw: attribution.path,
         segments,
@@ -833,6 +883,7 @@ fn localize<'a>(
         replacements: attribution.replacements,
         limit: attribution.limit,
         echoed: attribution.echoed,
+        is_effort,
         levels,
         extra_member: attribution.extra_member,
     })
@@ -1258,11 +1309,13 @@ fn localize_openai(parsed: &ParsedErrorBody) -> Option<Attribution<'_>> {
     })
 }
 
-/// `Unsupported parameter: '<x>' is not supported with this model.`
+/// `Unsupported parameter: '<x>' is not supported with this model.`, or the
+/// older `Unrecognized request argument supplied: <x>`.
 fn unsupported_parameter(message: &str) -> Option<&str> {
     message
-        .strip_prefix(OPENAI_UNSUPPORTED_PREFIX)?
-        .strip_suffix(OPENAI_UNSUPPORTED_SUFFIX)
+        .strip_prefix(OPENAI_UNSUPPORTED_PREFIX)
+        .and_then(|rest| rest.strip_suffix(OPENAI_UNSUPPORTED_SUFFIX))
+        .or_else(|| message.strip_prefix(OPENAI_UNRECOGNIZED_PREFIX))
 }
 
 /// The row whose path is exactly `segments`. A ranked row's last segment is

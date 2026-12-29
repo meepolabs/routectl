@@ -289,139 +289,106 @@ fn reasoning_context_only_still_emits_reasoning_object() {
     );
 }
 
+/// Thinking turned off goes out as `{"effort": "none"}` alone, whatever level,
+/// budget or sub-key sits beside it, and with no default summary. Only what a
+/// Responses client itself wrote beside its own effort is kept.
 #[test]
-fn reasoning_explicit_disable_omits_even_with_remainder() {
-    // Arrange: canonical enabled:false wins -- reasoning is omitted even
-    // though a summary rode along in provider_extras.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: None,
-        max_tokens: None,
+fn reasoning_turned_off_is_sent_as_none_with_only_a_responses_clients_own_sub_keys() {
+    use routectl_core::RequestProvenance as From;
+    let config = |enabled, effort: Option<&str>, max_tokens| ReasoningConfig {
+        effort: effort.map(str::to_string),
+        max_tokens,
         exclude: None,
-        enabled: Some(false),
-    });
-    req.provider_extras = Some(json!({"reasoning": {"summary": "concise"}}));
+        enabled,
+    };
+    let summary = json!({"reasoning": {"summary": "concise"}});
+    let context = json!({"reasoning": {"context": "all_turns"}});
+    let alone = json!({"effort": "none"});
+    let rows = [
+        (
+            "disabled",
+            config(Some(false), None, None),
+            None,
+            From::AnthropicIngress,
+            &alone,
+        ),
+        (
+            "level",
+            config(Some(false), Some("high"), None),
+            None,
+            From::OpenaiIngress,
+            &alone,
+        ),
+        (
+            "budget",
+            config(Some(false), None, Some(8192)),
+            None,
+            From::OpenaiIngress,
+            &alone,
+        ),
+        (
+            "zero budget",
+            config(None, None, Some(0)),
+            None,
+            From::OpenaiIngress,
+            &alone,
+        ),
+        (
+            "none",
+            config(None, Some("none"), None),
+            None,
+            From::OpenaiIngress,
+            &alone,
+        ),
+        (
+            "overlay",
+            config(Some(false), None, None),
+            Some(&summary),
+            From::OpenaiIngress,
+            &alone,
+        ),
+        (
+            "none beside a budget and an overlay",
+            config(None, Some("none"), Some(8192)),
+            Some(&context),
+            From::Library,
+            &alone,
+        ),
+        (
+            "a Responses client",
+            config(None, Some("none"), None),
+            None,
+            From::ResponsesIngress,
+            &alone,
+        ),
+        (
+            "a Responses client's summary",
+            config(None, Some("none"), None),
+            Some(&summary),
+            From::ResponsesIngress,
+            &json!({"effort": "none", "summary": "concise"}),
+        ),
+        (
+            "a Responses client's context",
+            config(None, Some("none"), None),
+            Some(&context),
+            From::ResponsesIngress,
+            &json!({"effort": "none", "context": "all_turns"}),
+        ),
+    ];
+    for (name, reasoning, extras, from, want) in rows {
+        // Arrange
+        let mut req = req_with(vec![user_text("ping")]);
+        req.reasoning = Some(reasoning);
+        req.provider_extras = extras.cloned();
+        req.routectl_internal.provenance = from;
 
-    // Act
-    let v = translate_to_json(&cfg(), &req);
+        // Act
+        let v = translate_to_json(&cfg(), &req);
 
-    // Assert
-    assert!(v.get("reasoning").is_none());
-}
-
-#[test]
-fn reasoning_explicit_disable_omits_even_with_explicit_effort() {
-    // Arrange: enabled:false paired with an explicit effort. The disable
-    // wins unconditionally -- a computed effort must NOT resurrect the
-    // reasoning object.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: Some("high".into()),
-        max_tokens: None,
-        exclude: None,
-        enabled: Some(false),
-    });
-
-    // Act
-    let v = translate_to_json(&cfg(), &req);
-
-    // Assert
-    assert!(
-        v.get("reasoning").is_none(),
-        "enabled:false must omit reasoning even with an explicit effort; got: {v}"
-    );
-}
-
-#[test]
-fn reasoning_explicit_disable_omits_even_with_budget() {
-    // Arrange: enabled:false paired with a budget (which would otherwise map
-    // to an effort band). The disable still wins and omits reasoning.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: None,
-        max_tokens: Some(8192),
-        exclude: None,
-        enabled: Some(false),
-    });
-
-    // Act
-    let v = translate_to_json(&cfg(), &req);
-
-    // Assert
-    assert!(
-        v.get("reasoning").is_none(),
-        "enabled:false must omit reasoning even with a budget; got: {v}"
-    );
-}
-
-#[test]
-fn reasoning_explicit_disable_omits_even_with_context_overlay() {
-    // Arrange: enabled:false paired with a context overlay (a Responses
-    // sub-key riding in provider_extras). The disable beats the overlay.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: Some("medium".into()),
-        max_tokens: None,
-        exclude: None,
-        enabled: Some(false),
-    });
-    req.provider_extras = Some(json!({"reasoning": {"context": "all_turns"}}));
-
-    // Act
-    let v = translate_to_json(&cfg(), &req);
-
-    // Assert
-    assert!(
-        v.get("reasoning").is_none(),
-        "enabled:false must omit reasoning even with an effort + overlay; got: {v}"
-    );
-}
-
-#[test]
-fn reasoning_none_effort_omits_reasoning_object() {
-    // Arrange: effort "none" is reasoning-OFF. It must NOT clamp to a
-    // positive level -- the Responses API has no disable token, so omitting
-    // the reasoning object entirely is the disable form.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: Some("none".into()),
-        max_tokens: None,
-        exclude: None,
-        enabled: None,
-    });
-
-    // Act
-    let v = translate_to_json(&cfg(), &req);
-
-    // Assert
-    assert!(
-        v.get("reasoning").is_none(),
-        "effort:none must omit reasoning entirely, not emit a positive effort; got: {v}"
-    );
-}
-
-#[test]
-fn reasoning_none_effort_beats_budget_and_overlay() {
-    // Arrange: effort "none" paired with a budget (which would otherwise map
-    // to an effort band) and a summary overlay (which would otherwise force a
-    // reasoning object into existence). The explicit OFF wins over both.
-    let mut req = req_with(vec![user_text("ping")]);
-    req.reasoning = Some(ReasoningConfig {
-        effort: Some("none".into()),
-        max_tokens: Some(8192),
-        exclude: None,
-        enabled: None,
-    });
-    req.provider_extras = Some(json!({"reasoning": {"summary": "concise"}}));
-
-    // Act
-    let v = translate_to_json(&cfg(), &req);
-
-    // Assert
-    assert!(
-        v.get("reasoning").is_none(),
-        "effort:none must beat a budget and an overlay; got: {v}"
-    );
+        // Assert
+        assert_eq!(v.get("reasoning"), Some(want), "{name}: {v}");
+    }
 }
 
 #[test]

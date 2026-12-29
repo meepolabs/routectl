@@ -19,13 +19,15 @@ use crate::openai_responses::{AuthKind, OpenAiResponsesConfig};
 const CLAUDE: &str = "anthropic.claude-sonnet-4-5";
 const NON_CLAUDE: &str = "meta.llama4-maverick-17b-instruct-v1";
 
-const EGRESSES: [EgressKind; 6] = [
+const EGRESSES: [EgressKind; 8] = [
     EgressKind::AnthropicApi,
     EgressKind::AnthropicApiMantle,
     EgressKind::BedrockInvoke,
     EgressKind::BedrockConverse,
     EgressKind::OpenaiResponses,
     EgressKind::OpenaiResponsesMantle,
+    EgressKind::OpenaiCompat,
+    EgressKind::OpenaiCompatMantle,
 ];
 
 fn body(egress: EgressKind, model: &str, req: &ChatRequest) -> Value {
@@ -54,6 +56,15 @@ fn body(egress: EgressKind, model: &str, req: &ChatRequest) -> Value {
         EgressKind::BedrockConverse => {
             crate::bedrock::converse::normalize_request(&bedrock(BedrockApiShape::Converse), req)
         }
+        EgressKind::OpenaiCompat | EgressKind::OpenaiCompatMantle => {
+            use crate::openai_compat::{HistoryReasoning, ReasoningDialect};
+            let dialect = req
+                .routectl_internal
+                .reasoning_dialect
+                .map_or(ReasoningDialect::OpenAi, ReasoningDialect::from);
+            let history = HistoryReasoning::Auto;
+            crate::openai_compat::request::normalize("p", req, dialect, history, None)
+        }
         EgressKind::OpenaiResponses => responses(AuthKind::ApiKey),
         EgressKind::OpenaiResponsesMantle => responses(AuthKind::BedrockMantle),
         other => panic!("no body for {}", other.label()),
@@ -61,15 +72,14 @@ fn body(egress: EgressKind, model: &str, req: &ChatRequest) -> Value {
     .expect("the body assembles")
 }
 
-fn effort_in(body: &Value) -> Option<&str> {
-    [
-        "/output_config/effort",
-        "/additionalModelRequestFields/output_config/effort",
-        "/reasoning/effort",
-    ]
-    .iter()
-    .find_map(|at| body.pointer(at))
-    .and_then(Value::as_str)
+fn effort_in(egress: EgressKind, body: &Value) -> Option<&str> {
+    let at = match egress {
+        EgressKind::BedrockConverse => "/additionalModelRequestFields/output_config/effort",
+        EgressKind::OpenaiResponses | EgressKind::OpenaiResponsesMantle => "/reasoning/effort",
+        EgressKind::OpenaiCompat | EgressKind::OpenaiCompatMantle => "/reasoning_effort",
+        _ => "/output_config/effort",
+    };
+    body.pointer(at).and_then(Value::as_str)
 }
 
 fn request(from: From, reasoning: ReasoningConfig, extras: Option<Value>) -> ChatRequest {
@@ -131,6 +141,13 @@ fn forced(mut req: ChatRequest) -> ChatRequest {
     req
 }
 
+fn zero_budget() -> ReasoningConfig {
+    ReasoningConfig {
+        max_tokens: Some(0),
+        ..Default::default()
+    }
+}
+
 fn requests() -> Vec<(&'static str, ChatRequest)> {
     let operator = json!({"effort": "high"});
     let chat = |reasoning| request(From::OpenaiIngress, reasoning, None);
@@ -188,6 +205,29 @@ fn requests() -> Vec<(&'static str, ChatRequest)> {
             "operator effort over a chat client's",
             with_operator_config(chat(effort("low")), &operator),
         ),
+        ("chat budget of zero", chat(zero_budget())),
+        ("messages thinking disabled", {
+            let off = ReasoningConfig {
+                enabled: Some(false),
+                ..Default::default()
+            };
+            request(From::AnthropicIngress, off, None)
+        }),
+        ("operator Chat effort over a client's none", {
+            let mut req = chat(effort("none"));
+            let layer = json!({"reasoning_effort": "high"});
+            req.provider_extras = Some(layer.clone());
+            req.routectl_internal.operator_payload_extras = Some(Arc::new(layer));
+            req
+        }),
+        (
+            "a Chat effort another format's client left in its extras",
+            request(
+                From::AnthropicIngress,
+                effort("none"),
+                Some(json!({"reasoning_effort": "high"})),
+            ),
+        ),
         (
             "operator effort alone",
             with_operator_config(chat(ReasoningConfig::default()), &operator),
@@ -209,11 +249,118 @@ fn the_effort_answer_is_the_level_each_body_carries() {
 
                 // Assert
                 let label = format!("{name} on {} for {model}", egress.label());
-                assert_eq!(answer.as_deref(), effort_in(&body), "{label}: {body}");
+                assert_eq!(
+                    answer.as_deref(),
+                    effort_in(egress, &body),
+                    "{label}: {body}"
+                );
                 *carried.entry(egress.label()).or_default() += usize::from(answer.is_some());
             }
         }
     }
     assert_eq!(carried.len(), EGRESSES.len());
     assert!(carried.values().all(|n| *n > 0), "premise: {carried:?}");
+}
+
+/// Turning thinking off reaches an OpenAI-format body as "none" and nothing
+/// beside it, whichever way the client wrote it; a request that says nothing
+/// about thinking carries nothing.
+///
+/// Mutation check: read `effort` alone in `openai_effort` -> red on the
+/// disabled and zero-budget rows.
+#[test]
+fn thinking_turned_off_is_an_explicit_none_on_every_openai_format_body() {
+    let off = |enabled, level: Option<&str>, max_tokens| ReasoningConfig {
+        enabled,
+        effort: level.map(str::to_string),
+        max_tokens,
+        ..Default::default()
+    };
+    let rows = [
+        ("effort none", Some(off(None, Some("none"), None))),
+        ("disabled", Some(off(Some(false), None, None))),
+        (
+            "disabled beside a level",
+            Some(off(Some(false), Some("high"), None)),
+        ),
+        (
+            "disabled beside a budget",
+            Some(off(Some(false), None, Some(8192))),
+        ),
+        (
+            "none beside a budget",
+            Some(off(None, Some("none"), Some(8192))),
+        ),
+        ("a budget of zero", Some(zero_budget())),
+        ("control: nothing said", None),
+        ("control: an empty config", Some(ReasoningConfig::default())),
+    ];
+    let lanes = [
+        (EgressKind::OpenaiCompat, "/reasoning_effort", json!("none")),
+        (
+            EgressKind::OpenaiCompatMantle,
+            "/reasoning_effort",
+            json!("none"),
+        ),
+        (
+            EgressKind::OpenaiResponses,
+            "/reasoning",
+            json!({"effort": "none"}),
+        ),
+        (
+            EgressKind::OpenaiResponsesMantle,
+            "/reasoning",
+            json!({"effort": "none"}),
+        ),
+    ];
+    for from in [
+        From::OpenaiIngress,
+        From::AnthropicIngress,
+        From::ResponsesIngress,
+    ] {
+        for (name, reasoning) in rows.clone() {
+            for (egress, at, off) in &lanes {
+                // Arrange
+                let mut req = request(from, ReasoningConfig::default(), None);
+                req.reasoning.clone_from(&reasoning);
+
+                // Act
+                let body = body(*egress, CLAUDE, &req);
+
+                // Assert
+                let want = (!name.starts_with("control")).then_some(off);
+                let label = format!("{name} from {from:?} on {}", egress.label());
+                assert_eq!(body.pointer(at), want, "{label}: {body}");
+            }
+        }
+    }
+}
+
+/// A dialect with its own way to turn thinking off keeps it, and the effort
+/// answer for it is no "none".
+#[test]
+fn a_dialect_with_its_own_off_form_sends_no_reasoning_effort() {
+    use routectl_core::CoreReasoningDialect as D;
+    for dialect in [
+        D::Vllm,
+        D::Deepseek,
+        D::Openrouter,
+        D::RawThinkTag,
+        D::Passthrough,
+    ] {
+        // Arrange
+        let mut req = request(From::OpenaiIngress, effort("none"), None);
+        req.routectl_internal.reasoning_dialect = Some(dialect);
+
+        // Act
+        let body = body(EgressKind::OpenaiCompat, CLAUDE, &req);
+        let answer = egress_effort(EgressKind::OpenaiCompat, CLAUDE, &req);
+
+        // Assert
+        assert!(
+            body.get("reasoning_effort").is_none(),
+            "{dialect:?}: {body}"
+        );
+        assert_eq!(answer, None, "{dialect:?}");
+    }
 }

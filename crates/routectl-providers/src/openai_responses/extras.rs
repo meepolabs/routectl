@@ -12,6 +12,8 @@
 //!   via the effort<->budget table when no explicit effort is set. The
 //!   Responses reasoning surface has no budget knob; an explicit effort
 //!   still wins.
+//! - a request that turns reasoning off sends `{"effort": "none"}`, with no
+//!   default summary (see [`apply_reasoning`]).
 //!
 //! provider_extras allowlist (8 keys): `prompt_cache_key`,
 //! `prompt_cache_options`, `prompt_cache_retention`, `service_tier`,
@@ -66,7 +68,7 @@ use super::AuthKind;
 use super::mantle_guard;
 use super::types::{RESPONSES_REQUEST_MEMBERS, ResponsesReasoning, ResponsesRequest, TextControls};
 use crate::conversation_identity::{Row, conversation_id, sha256_hex};
-use crate::effort::{level_from_budget, wire_effort};
+use crate::effort::{level_from_budget, openai_effort};
 use crate::operator_extras;
 use crate::translation_drop_metrics::{ClientFingerprintStripTally, record_translation_drop};
 use crate::wire_declare::declare;
@@ -79,50 +81,48 @@ use crate::wire_declare::declare;
 /// `context` / `mode` / any future sub-key ride through the overlay onto
 /// the wire object. summary / context / mode are independently meaningful:
 /// a summary-only, context-only, or mode-only request still emits a
-/// reasoning object. An explicit canonical `enabled: false` WINS
-/// unconditionally and omits reasoning entirely -- regardless of any
-/// computed effort, budget, or overlay sub-key. An explicit
-/// `effort: "none"` is reasoning-OFF and omits reasoning the same way.
+/// reasoning object.
+///
+/// A request that turns reasoning off states an effort of "none" and nothing
+/// beside it: no default summary, and no overlay sub-key except those of a
+/// Responses client, whose own object goes out as it wrote it. Where a repair
+/// replaced that "none" by a level, no default summary is added either, and
+/// where it left "none" out the whole object is left out.
 pub(super) fn apply_reasoning(
     request: &mut ResponsesRequest,
     req: &ChatRequest,
     tap: Option<&WireTap>,
 ) {
     let overlay = responses_reasoning_overlay(req);
-
-    // An explicit `effort: "none"` is a reasoning-OFF request; treat it like
-    // `enabled: false` and omit reasoning entirely rather than emit a
-    // reasoning object (which would leave thinking ON via a budget or a
-    // summary/context overlay).
-    let effort_disabled = req
-        .reasoning
-        .as_ref()
-        .and_then(|r| r.effort.as_deref())
-        .is_some_and(ReasoningConfig::is_off_effort);
-    if effort_disabled {
+    let effort = emitted_effort(req).map(str::to_string);
+    if effort
+        .as_deref()
+        .is_some_and(ReasoningConfig::is_off_effort)
+    {
+        let is_responses_client =
+            req.routectl_internal.provenance == RequestProvenance::ResponsesIngress;
+        let mut extra = overlay.filter(|_| is_responses_client).unwrap_or_default();
+        extra.remove("effort");
+        request.reasoning = Some(ResponsesReasoning {
+            effort,
+            summary: None,
+            extra,
+        });
+        return;
+    }
+    let is_off_repaired = req.routectl_internal.reasoning_off_repaired;
+    if is_off_repaired && effort.is_none() {
         if let Some(tap) = tap {
-            declare(
-                tap,
-                EditSite::DialectFieldStrip,
-                "/reasoning",
-                EditKind::Remove,
-            );
+            let site = EditSite::DialectFieldStrip;
+            declare(tap, site, "/reasoning", EditKind::Remove);
         }
         return;
     }
-
-    let effort = emitted_effort(req).map(str::to_string);
     let (enabled, budget) = req
         .reasoning
         .as_ref()
         .map_or((None, None), |r| (r.enabled, r.max_tokens));
 
-    // Explicit disable wins unconditionally: `enabled: false` is the caller
-    // turning reasoning off, so it beats any provider_extras["reasoning"]
-    // overlay sub-key as well as the effort.
-    if enabled == Some(false) {
-        return;
-    }
     // Nothing to emit: no effort, no enable flag, no budget, no caller
     // sub-key. A summary-only / context-only / mode-only request DOES emit
     // because `overlay` is `Some`.
@@ -141,6 +141,7 @@ pub(super) fn apply_reasoning(
             extra.insert("summary".into(), other);
             None
         }
+        None if is_off_repaired => None,
         None => {
             if let Some(tap) = tap {
                 declare(
@@ -163,19 +164,13 @@ pub(super) fn apply_reasoning(
 
 /// The `reasoning.effort` the Responses body carries for `req`.
 ///
-/// Explicit effort wins. When no effort is set but a budget is, the budget
-/// maps to the nearest effort band (the Responses API takes effort, not a
-/// budget). A reasoning-OFF level, and `enabled: false` whatever else is set,
-/// leave it out. No extras value is read: the canonical one is authoritative.
+/// "none" for a client that turned reasoning off, else its explicit effort.
+/// When no effort is set but a budget is, the budget maps to the nearest effort
+/// band (the Responses API takes effort, not a budget). No extras value is
+/// read: the canonical one is authoritative.
 pub fn emitted_effort(req: &ChatRequest) -> Option<&str> {
-    let reasoning = req
-        .reasoning
-        .as_ref()
-        .filter(|r| r.enabled != Some(false))?;
-    match reasoning.effort.as_deref() {
-        Some(effort) => wire_effort(effort),
-        None => wire_effort(level_from_budget(reasoning.max_tokens?)),
-    }
+    let reasoning = req.reasoning.as_ref()?;
+    openai_effort(reasoning).or_else(|| reasoning.max_tokens.map(level_from_budget))
 }
 
 /// The Responses-dialect reasoning remainder the ingress stashed under

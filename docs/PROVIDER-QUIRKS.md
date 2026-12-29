@@ -124,7 +124,7 @@ For a vLLM version that rejects echoed reasoning, leave `history_reasoning` unse
 
 ### NVIDIA NIM (integrate.api.nvidia.com)
 
-NIM's DeepSeek v4 Flash / Pro defaults to **non-thinking mode**, and thinking is enabled per request via top-level `reasoning_effort: "none" | "high" | "max"` (NIM behavior, not re-verified for this release). routectl's OpenAI dialect already maps canonical `reasoning.effort` -> `reasoning_effort`; clients that send `reasoning.effort` land thinking on the request.
+NIM's DeepSeek v4 Flash / Pro defaults to **non-thinking mode**, and thinking is enabled per request via top-level `reasoning_effort: "none" | "high" | "max"` (NIM behavior, not re-verified for this release). routectl's OpenAI dialect already maps canonical `reasoning.effort` -> `reasoning_effort`; clients that send `reasoning.effort` land thinking on the request, and a client that turns thinking off sends `"none"`.
 
 **To enable thinking on every NIM request:** routectl does not yet
 inject `reasoning_effort` into the body unconditionally; callers must
@@ -410,8 +410,8 @@ thinking type (`enabled`, `disabled`, `adaptive`) on the Anthropic lane; the `to
 the Chat Completions lane (`temperature` is not admitted: its refusal
 there carries the `unsupported_value` code, which field repair does not
 act on for `openai-compat`); the `minimal` and `max` effort levels on the
-Responses lane. Chat Completions `reasoning_effort` is a known gap on Mantle: no
-reader parses its refusal wording.
+Responses lane; and an effort of `none` on both. A refused level of Chat
+Completions `reasoning_effort` other than `none` reaches the client.
 
 **An output limit below the model's minimum is raised, and not learned.** Some
 models refuse a very small limit: `Invalid 'max_output_tokens': integer below
@@ -491,7 +491,7 @@ An `openai-chat` entry whose `base_url` is on `opencode.ai` (the DeepSeek exampl
 
 ### OpenAI / o-series / GPT-5
 
-Default works. The OpenAI dialect maps canonical `reasoning.effort` -> wire `reasoning_effort`.
+Default works. The OpenAI dialect maps canonical `reasoning.effort` -> wire `reasoning_effort`, and sends `"none"` for a client that turns thinking off in any form ([CONFIGURATION.md](CONFIGURATION.md#thinking-turned-off-on-an-openai-format-provider)).
 
 One rule picks the ids that get the modern chat-completions shape: the id, lowercased with at most one leading `openai.` removed, starts with `gpt-`, `o1`, `o3` or `o4`, or the lowercased id contains `reasoner`. Those ids leave with `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `logprobs` and `top_logprobs` dropped, and on the OpenAI dialect `max_tokens` is sent as `max_completion_tokens`. The rule covers every `gpt-` id, so older chat models (`gpt-4o`, `gpt-5-chat-latest`, `gpt-5.4`, `gpt-5.5`) and the open-weight `gpt-oss-*` lose sampling params on chat lanes too. Bedrock Mantle's `openai.gpt-5.6-terra` matches as `gpt-5.6-terra`; `openai/gpt-5` (an OpenRouter-style slug) and `openai.openai.gpt-5` do not.
 

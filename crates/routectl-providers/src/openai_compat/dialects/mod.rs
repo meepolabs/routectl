@@ -91,6 +91,13 @@ pub trait Dialect: Send + Sync {
         Ok(())
     }
 
+    /// The level [`Self::apply_request`] writes as `reasoning_effort` for
+    /// `req`, or `None` when this dialect writes none.
+    fn emitted_effort<'r>(&self, req: &'r ChatRequest) -> Option<Cow<'r, str>> {
+        let _ = req;
+        None
+    }
+
     /// Mutate the deserialized response message in place: lift
     /// reasoning fields into `reasoning_details`, strip embedded
     /// `<think>` tags from content, etc.

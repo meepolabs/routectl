@@ -43,11 +43,12 @@
 //! resident verdict this stage must not act on either. That covers the
 //! operator `force_supported` mask, the local-hop suppression, a provider kind
 //! outside the admitted set (`anthropic-api`, `bedrock`, `openai-compat`,
-//! `openai-responses`; an `openai-compat` lane carries every row but the
-//! ranked effort rows, an `openai-responses` lane the ranked effort rows
-//! alone), and any lane with no classifiable egress base URL. A Bedrock Mantle
-//! sub-lane classifies through its region-derived endpoint and reads its own
-//! lane view, which carries only rows grounded on that sub-lane.
+//! `openai-responses`; an `openai-compat` lane carries every row but those of
+//! the effort levels, an `openai-responses` lane the effort rows and the output
+//! limit; an effort of "none" has a row on both), and any lane with no
+//! classifiable egress base URL. A Bedrock Mantle sub-lane classifies through
+//! its region-derived endpoint and reads its own lane view, which carries only
+//! rows grounded on that sub-lane and, on the OpenAI formats, the row of "none".
 //!
 //! # What the chain order takes from this module
 //!
@@ -114,7 +115,7 @@ use super::config_value::{self, ConfigSetting};
 use super::edit_declare::{declare_field_edit, fidelity_dialect};
 use super::field_repair::{
     AttributableLane, ClassRefusal, FIELD_ACTION_DROP_REPAIR, FIELD_ACTION_LOSSY_DROP_REPAIR,
-    FieldRepairRow, FieldRepairTable, FieldSurface, FieldTransform, TransformClass,
+    FieldRepairRow, FieldRepairTable, FieldSurface, FieldTransform, LEFT_OUT, TransformClass,
     field_repair_admits_kind, is_config_alone, is_ranked, learned_ceiling_is_usable, present_rows,
     ranked_pick,
 };
@@ -694,15 +695,16 @@ impl Router {
             Ok(decision) => decision,
             Err(reason) => return refuse(reason),
         };
-        // Only a DROP is canaried. The canary's repaired retry can only drop
+        // Only a DROP row is canaried. The canary's repaired retry can only drop
         // the restored field, and a rewrite or ceiling verdict's canary is
         // always answered with a refused value, so it could never confirm and
         // would drop a field the client set; those verdicts re-verify through
-        // decay.
+        // decay. So does an effort of "none" left out, whose row stores a value:
+        // a confirmation records none.
         // A verdict the free count re-check owns is never canaried either: an
         // unrepaired success would clear it, and its only recovery is that
         // re-check, so the repair simply keeps applying.
-        let key = if edit == PreflightEdit::Drop
+        let key = if row.transform == FieldTransform::Drop
             && !super::field_repair::negative_recovers_only_by_recheck(
                 self.field_repair_table(),
                 key.registry_key(),
@@ -1259,6 +1261,9 @@ pub(super) fn stored_edit(
             FieldTransform::Rewrite { .. } | FieldTransform::RankedRewrite { .. },
             Some(VerdictValue::Shape(value)),
         ) => {
+            if value == LEFT_OUT {
+                return Ok(PreflightEdit::Drop);
+            }
             if emitted_before(row, value, ranked_level_bit(row)) {
                 Err(FIELD_PREFLIGHT_VALUE_ALREADY_SENT)
             } else {

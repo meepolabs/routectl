@@ -1097,6 +1097,20 @@ fn chat_cases() -> Vec<Case> {
             chat_provider,
         ),
         case(
+            "chat/effort-none",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi, "reasoning_effort": "none"}),
+            chat_complete(),
+            chat_provider,
+        ),
+        case(
+            "chat/reasoning-disabled",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi, "reasoning": {"enabled": false}}),
+            chat_complete(),
+            chat_provider,
+        ),
+        case(
             "chat/search-option",
             Ingress::Chat,
             json!({"model": ALIAS, "messages": hi,
@@ -1438,6 +1452,14 @@ fn responses_cases() -> Vec<Case> {
     let input = json!([{"type": "message", "role": "user",
                         "content": [{"type": "input_text", "text": "hi"}]}]);
     vec![
+        case(
+            "responses/effort-none",
+            Ingress::Responses,
+            json!({"model": ALIAS, "input": input,
+                   "reasoning": {"effort": "none", "summary": "concise"}}),
+            responses_stream(),
+            responses_provider,
+        ),
         case(
             "responses/output-text-logprobs",
             Ingress::Responses,

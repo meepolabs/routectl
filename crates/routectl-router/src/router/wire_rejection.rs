@@ -37,7 +37,7 @@ use super::learn_revert::{
     EditAttribution, MatchedEdit, SentSlot, WireRevert, attributable, revert_outcome,
 };
 use super::rejection_parser::{
-    CONVERSE_FIELD_BAG, FieldIdentity, REJECTION_STATUSES, RawPath, RejectedWirePath,
+    CONVERSE_FIELD_BAG, NamedField, REJECTION_STATUSES, RawPath, RejectedWirePath,
     error_param_path, rejected_wire_path,
 };
 use super::wire_check::{
@@ -65,13 +65,14 @@ pub struct PendingWireRejection {
     /// How many repair records the request held when the rejection
     /// arrived; a repair answering it can only be recorded after.
     repairs_before: usize,
-    /// Whether the rejection was answered by leaving out beta flags or tools
-    /// and an attempt without them succeeded.
+    /// Whether the rejection was answered by leaving out beta flags, tools or
+    /// an effort of "none" and an attempt without them succeeded.
     repaired_by_leaving_out: bool,
 }
 
 /// Mark the rejection at `position` among `meta`'s pending rejections as
-/// answered by leaving out beta flags or tools, in an attempt that succeeded.
+/// answered by leaving out beta flags, tools or an effort of "none", in an
+/// attempt that succeeded.
 pub(super) fn note_repaired_by_leaving_out(meta: &mut DispatchMeta, position: usize) {
     if let Some(pending) = meta.wire_rejections.get_mut(position) {
         pending.repaired_by_leaving_out = true;
@@ -328,9 +329,9 @@ fn may_name_an_edit(rejected: Option<&RejectedWirePath>) -> bool {
 
 /// The effort level and thinking shape `sent`, the body that went out on an
 /// `egress` lane, carries where that egress spells them: at the root of an
-/// Anthropic Messages body, inside the Converse field bag, and at
-/// `reasoning.effort` on OpenAI Responses (direct or through Mantle), which
-/// has no thinking object.
+/// Anthropic Messages body, inside the Converse field bag, at
+/// `reasoning.effort` on OpenAI Responses and at `reasoning_effort` on OpenAI
+/// Chat (each direct or through Mantle), which have no thinking object.
 /// Every other egress is unknown for both, so nothing downstream acts on a
 /// shape it cannot read.
 pub(super) fn effort_and_thinking(egress: EgressKind, sent: &Value) -> (SentEffort, ThinkingShape) {
@@ -342,14 +343,16 @@ pub(super) fn effort_and_thinking(egress: EgressKind, sent: &Value) -> (SentEffo
                 anthropic_effort_and_thinking(bag)
             }),
         EgressKind::OpenaiResponses | EgressKind::OpenaiResponsesMantle => (
-            sent_effort_of(sent.get("reasoning").and_then(|r| r.get("effort"))),
+            openai_effort_of(sent.get("reasoning").and_then(|r| r.get("effort"))),
             ThinkingShape::NoThinkingObject,
         ),
-        EgressKind::AnthropicApiMantle
-        | EgressKind::OpenaiCompat
-        | EgressKind::OpenaiCompatMantle
-        | EgressKind::Gemini
-        | EgressKind::Local => (SentEffort::Unknown, ThinkingShape::Unknown),
+        EgressKind::OpenaiCompat | EgressKind::OpenaiCompatMantle => (
+            openai_effort_of(sent.get("reasoning_effort")),
+            ThinkingShape::NoThinkingObject,
+        ),
+        EgressKind::AnthropicApiMantle | EgressKind::Gemini | EgressKind::Local => {
+            (SentEffort::Unknown, ThinkingShape::Unknown)
+        }
     }
 }
 
@@ -361,6 +364,18 @@ fn anthropic_effort_and_thinking(fields: &Value) -> (SentEffort, ThinkingShape) 
         sent_effort_of(effort),
         thinking_shape_of(fields.get("thinking")),
     )
+}
+
+/// The effort an OpenAI-format body sent, whose "none" turns reasoning off.
+fn openai_effort_of(effort: Option<&Value>) -> SentEffort {
+    let is_off = effort
+        .and_then(Value::as_str)
+        .is_some_and(routectl_core::ReasoningConfig::is_off_effort);
+    if is_off {
+        SentEffort::Off
+    } else {
+        sent_effort_of(effort)
+    }
 }
 
 /// Where `effort` sits in the effort rank. A value that is not a string is
@@ -605,15 +620,14 @@ fn field_repair_outcome(
     let Some(field) = pending.field.as_ref() else {
         return FieldRepairOutcome::Unrepaired;
     };
-    let identity = FieldIdentity::folded(field.segments());
+    let named = NamedField::on(pending.lane.egress(), field);
     let repair = repairs
         .get(pending.repairs_before..)
         .unwrap_or_default()
         .iter()
         .find(|repair| {
             let repaired = repair.member_path.as_deref().unwrap_or(repair.field_path);
-            repair.state_key == pending.state_key
-                && FieldIdentity::folded(repaired.split('.')) == identity
+            repair.state_key == pending.state_key && named.is_repaired_at(repaired)
         });
     match repair {
         Some(repair) if repair.repair_succeeded => {

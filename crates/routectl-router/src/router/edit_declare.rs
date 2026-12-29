@@ -263,6 +263,7 @@ pub(super) const fn field_wire_pointer(
         }
         (FieldSurface::Effort(_), IngressDialect::Anthropic) => Some("/output_config/effort"),
         (FieldSurface::Effort(_), IngressDialect::Responses) => Some("/reasoning/effort"),
+        (FieldSurface::Effort(_), IngressDialect::Chat) => Some("/reasoning_effort"),
         _ => None,
     }
 }

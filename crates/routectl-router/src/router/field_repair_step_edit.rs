@@ -25,6 +25,10 @@ use super::{RepairStep, SettledStep};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::router::field_repair) enum FieldEdit {
     Drop,
+    /// The "none" of a client that turned reasoning off, left out because the
+    /// setting itself is refused. Learned as a value of its row, since a
+    /// refusal naming levels gives that row another one.
+    LeaveOut,
     Rewrite(&'static str),
     Ceiling(u32),
     /// A token limit or thinking budget raised to the lowest one the upstream
@@ -39,7 +43,8 @@ impl FieldEdit {
     /// The edit `transform` makes for `named`, or `None` when it makes none:
     /// a rewrite whose rejection named no shape, a ceiling whose rejection
     /// named no limit, a raise whose rejection named no minimum, and a ranked rewrite whose rejection listed no level
-    /// to replace the refused one with (a refused field included). `sent` is
+    /// to replace the refused one with (a refused field included, unless what
+    /// was sent there is "none", which is then left out). `sent` is
     /// the rank bitmask of the effort levels the request already sent, none
     /// of which a ranked rewrite picks again. A refused temperature range
     /// makes none here: its edit depends on the value the request sent.
@@ -61,6 +66,12 @@ impl FieldEdit {
                 FieldTransform::Ceiling | FieldTransform::Raise,
                 Some(RejectionValue::Minimum(minimum)),
             ) => Some(Self::Raise(minimum)),
+            (FieldTransform::RankedRewrite { .. }, None)
+                if effort::is_off_row(named.row)
+                    && named.kind == RejectionKind::UnsupportedField =>
+            {
+                Some(Self::LeaveOut)
+            }
             (FieldTransform::RankedRewrite { .. }, Some(RejectionValue::Levels(listed))) => {
                 effort::ranked_edit_value(named.row, listed, sent).map(Self::Rewrite)
             }
@@ -100,7 +111,7 @@ impl FieldEdit {
 
     pub(super) fn apply_to(self, surface: FieldSurface, req: &mut ChatRequest) -> bool {
         match self {
-            Self::Drop => surface.drop_from(req),
+            Self::Drop | Self::LeaveOut => surface.drop_from(req),
             Self::Rewrite(value) => surface.rewrite_in(req, value),
             Self::Ceiling(ceiling) => surface.clamp_to(req, ceiling),
             Self::Raise(minimum) => surface.raise_to(req, minimum),
@@ -110,7 +121,7 @@ impl FieldEdit {
 
     pub(in crate::router::field_repair) const fn declared_kind(self) -> EditKind {
         match self {
-            Self::Drop => EditKind::Remove,
+            Self::Drop | Self::LeaveOut => EditKind::Remove,
             Self::Rewrite(_) | Self::Ceiling(_) | Self::Raise(_) | Self::MoveTemperature(_) => {
                 EditKind::Rewrite
             }
@@ -122,7 +133,7 @@ impl FieldEdit {
     /// verdict holds.
     pub(super) const fn sent_value(self) -> Option<VerdictValue> {
         match self {
-            Self::Drop | Self::MoveTemperature(_) => None,
+            Self::Drop | Self::LeaveOut | Self::MoveTemperature(_) => None,
             Self::Rewrite(value) => Some(VerdictValue::Shape(value)),
             Self::Ceiling(limit) | Self::Raise(limit) => Some(VerdictValue::Ceiling(limit)),
         }
@@ -130,10 +141,11 @@ impl FieldEdit {
 
     /// The value a verdict committed for this edit applies: none for a drop
     /// and a moved temperature, and none for a raise, whose value is no upper
-    /// limit.
+    /// limit. A "none" left out is a value of its own.
     pub(super) const fn verdict_value(self) -> Option<VerdictValue> {
         match self {
             Self::Raise(_) | Self::MoveTemperature(_) => None,
+            Self::LeaveOut => Some(VerdictValue::Shape(effort::LEFT_OUT)),
             Self::Drop | Self::Rewrite(_) | Self::Ceiling(_) => self.sent_value(),
         }
     }
@@ -151,6 +163,7 @@ impl RepairStep<'_> {
         match self.edit {
             FieldEdit::Rewrite(value) => effort::ranked_pick(&self.row, value),
             FieldEdit::Drop
+            | FieldEdit::LeaveOut
             | FieldEdit::Ceiling(_)
             | FieldEdit::Raise(_)
             | FieldEdit::MoveTemperature(_) => None,
@@ -171,7 +184,7 @@ impl RepairStep<'_> {
             FieldEdit::Drop if self.kind == RejectionKind::InvalidValue || self.loses_choice => {
                 FIELD_ACTION_LOSSY_DROP_REPAIR
             }
-            FieldEdit::Drop => FIELD_ACTION_DROP_REPAIR,
+            FieldEdit::Drop | FieldEdit::LeaveOut => FIELD_ACTION_DROP_REPAIR,
         }
     }
 
@@ -184,9 +197,10 @@ impl RepairStep<'_> {
             && match self.edit {
                 FieldEdit::Drop => self.kind == RejectionKind::UnsupportedField,
                 FieldEdit::MoveTemperature(_) => false,
-                FieldEdit::Rewrite(_) | FieldEdit::Ceiling(_) | FieldEdit::Raise(_) => {
-                    value.is_some()
-                }
+                FieldEdit::LeaveOut
+                | FieldEdit::Rewrite(_)
+                | FieldEdit::Ceiling(_)
+                | FieldEdit::Raise(_) => value.is_some(),
             }
     }
 

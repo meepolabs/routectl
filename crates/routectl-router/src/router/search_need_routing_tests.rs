@@ -1014,5 +1014,8 @@ async fn a_remote_servers_tool_of_the_searchs_name_does_not_move_the_turn() {
 #[path = "search_unknown_refusal_tests.rs"]
 mod search_unknown_refusal_tests;
 
+#[path = "effort_unknown_refusal_tests.rs"]
+mod effort_unknown_refusal_tests;
+
 #[path = "allowed_list_routing_tests.rs"]
 mod allowed_list_routing_tests;

@@ -15,7 +15,7 @@ use super::Router;
 use super::class_observe::upstream_facts;
 use super::field_repair::{MemberOwner, class_can_name_a_field, rejected_field};
 use super::learn_engine::{
-    Proposal, Proposer, Reading, RejectionInput, RejectionSite, RemovedTools,
+    LeftOut, Proposal, Proposer, Reading, RejectionInput, RejectionSite, SentEffort,
 };
 use super::rejection_parser::{
     FieldIdentity, LocalizedField, REJECTION_STATUSES, RawPath, localized_field, refused_member,
@@ -80,12 +80,14 @@ impl Proposer for FieldRowProposer {
 }
 
 /// Whether the rejection names, with certainty, a field that has nothing to do
-/// with a web search. An `include` the client or the operator wrote stays on a
-/// retry without the search, so any refusal of it is one.
+/// with a web search or a "none" the body sent. An `include` the client or the
+/// operator wrote stays on a retry without the search, so any refusal of it is
+/// one.
 fn names_another_field(input: &RejectionInput<'_>) -> bool {
     let provider_kind = input.target.provider_kind.unwrap_or("");
     class_can_name_a_field(input.native_class, provider_kind)
         && !may_name_the_search(input)
+        && !(sent_off(input) && names_the_effort(input))
         && (named_root(input).as_deref() == Some(INCLUDE)
             || localized(input).is_some_and(|field| field.tier == SignalTier::SelfIdentifying))
 }
@@ -105,6 +107,21 @@ fn may_name_the_search(input: &RejectionInput<'_>) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the body that went out states an effort of "none", which only an
+/// OpenAI-format body does.
+fn sent_off(input: &RejectionInput<'_>) -> bool {
+    RejectionSite::sent_effort_of(input.site.as_ref()) == SentEffort::Off
+}
+
+/// Whether the rejection names the effort, by its canonical path or by the
+/// member an OpenAI-format body holds it in.
+fn names_the_effort(input: &RejectionInput<'_>) -> bool {
+    matches!(
+        named_root(input).as_deref(),
+        Some("output_config" | "reasoning_effort" | "reasoning")
+    )
 }
 
 /// The top-level member the rejection names, in its message or its
@@ -270,7 +287,7 @@ impl Proposer for ToolChangeProposer {
         let provider_kind = input.target.provider_kind.unwrap_or("");
         if is_tool_changes_rejection(provider_kind, input.err) {
             return if input.carries_tool_changes {
-                Reading::Proposes(Proposal::ToolRemoval(RemovedTools::Changes))
+                Reading::Proposes(Proposal::LeaveOut(LeftOut::Changes))
             } else {
                 Reading::Recognized
             };
@@ -282,7 +299,7 @@ impl Proposer for ToolChangeProposer {
             Reading::Proposes(Proposal::Capability((key, _, _)))
                 if input.optional_search.contains(&key) =>
             {
-                Reading::Proposes(Proposal::ToolRemoval(RemovedTools::Search {
+                Reading::Proposes(Proposal::LeaveOut(LeftOut::Search {
                     key,
                     is_named: true,
                 }))
@@ -337,32 +354,41 @@ fn clients_search_key(key: String, sent_search: &[String]) -> String {
     sent_search.first().cloned().unwrap_or(key)
 }
 
-/// Proposes re-sending the attempt without its hosted web search, when the
-/// turn runs without one and the rejection is a request fault nothing
-/// recognizes: it may be about the search, in words routectl does not know.
+/// Proposes re-sending the attempt without a part the turn runs without, when
+/// the rejection is a request fault nothing recognizes: it may be about that
+/// part, in words routectl does not know. The "none" that turns reasoning off
+/// goes first, unless the rejection names another place; the hosted web search
+/// is left to a rejection of the body without it.
 ///
 /// The arbitration consults it only for a rejection no other slot knew. The
 /// classes the classifier lifts out of [`FailureClass::BadRequest`] say what
 /// went wrong, so they are no such rejection either. A refused feature is one
-/// when it names no place, or one that may be the search's.
+/// when it names no place, or one that may be the part's.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct UnrecognizedSearchProposer;
+pub(super) struct UnrecognizedProposer;
 
-impl Proposer for UnrecognizedSearchProposer {
+impl Proposer for UnrecognizedProposer {
     fn propose(&self, input: &RejectionInput<'_>) -> Reading {
         let is_request_fault = upstream_facts(input.err)
             .status
             .is_some_and(|status| REJECTION_STATUSES.contains(&status));
-        let may_be_the_search = match &input.class.class {
-            FailureClass::BadRequest => true,
-            FailureClass::FeatureUnsupported { .. } => {
-                may_name_the_search(input) || named_root(input).is_none()
-            }
-            _ => false,
-        };
+        let class = &input.class.class;
+        let is_unexplained = matches!(
+            class,
+            FailureClass::BadRequest | FailureClass::FeatureUnsupported { .. }
+        );
+        if !is_request_fault || !is_unexplained {
+            return Reading::NotMine;
+        }
+        let names_no_place = named_root(input).is_none();
+        if sent_off(input) && (names_no_place || names_the_effort(input)) {
+            return Reading::Proposes(Proposal::LeaveOut(LeftOut::OffEffort));
+        }
+        let may_be_the_search =
+            *class == FailureClass::BadRequest || names_no_place || may_name_the_search(input);
         match input.optional_search.first() {
-            Some(key) if is_request_fault && may_be_the_search => {
-                Reading::Proposes(Proposal::ToolRemoval(RemovedTools::Search {
+            Some(key) if may_be_the_search => {
+                Reading::Proposes(Proposal::LeaveOut(LeftOut::Search {
                     key: key.clone(),
                     is_named: false,
                 }))

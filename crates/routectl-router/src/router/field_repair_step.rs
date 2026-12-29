@@ -331,6 +331,16 @@ impl<'a> FieldRepairPlan<'a> {
             .map(|row| row.path)
     }
 
+    /// Let go of the claim on the "none" row, whose value the attempt no longer
+    /// carries: a success then settles nothing on it.
+    pub(in crate::router) fn release_untested_off(&mut self) {
+        for candidate in &mut self.candidates {
+            if super::effort::is_off_row(&candidate.row) {
+                drop(candidate.guard.take());
+            }
+        }
+    }
+
     /// This plan, on a target whose base URL is local when `local`.
     pub(super) const fn on_local_target(mut self, local: bool) -> Self {
         self.local = local;
@@ -387,7 +397,8 @@ impl<'a> FieldRepairPlan<'a> {
                     && self
                         .members
                         .iter()
-                        .all(|step| step.identity() != field.identity)
+                        .map(member::MemberStep::identity)
+                        .all(|member| member != field.identity && member != field.member)
             },
         )
     }
@@ -536,7 +547,7 @@ impl<'a> FieldRepairPlan<'a> {
         req: &ChatRequest,
     ) -> bool {
         self.next_edit(named, req)
-            .filter(|edit| *edit != FieldEdit::Drop)
+            .filter(|edit| !matches!(edit, FieldEdit::Drop | FieldEdit::LeaveOut))
             .is_some_and(|edit| edit.apply_to(named.row.surface, &mut req.clone()))
     }
 
@@ -669,7 +680,7 @@ impl<'a> FieldRepairPlan<'a> {
         let claim = self.claim(idx, repair)?;
         let edit = repair.edit;
         let past = match edit {
-            FieldEdit::Drop => Some(PastValue::Removed),
+            FieldEdit::Drop | FieldEdit::LeaveOut => Some(PastValue::Removed),
             FieldEdit::MoveTemperature(_) => {
                 attempt_req.temperature.map(PastValue::RefusedTemperature)
             }
@@ -687,7 +698,7 @@ impl<'a> FieldRepairPlan<'a> {
             // release path refuses without relying on the debug assertion. A
             // claimed guard releases as it drops. The LAST correct `None`.
             debug_assert!(
-                edit != FieldEdit::Drop,
+                !matches!(edit, FieldEdit::Drop | FieldEdit::LeaveOut),
                 "a present surface must take a drop; presence and the drop have diverged",
             );
             return None;

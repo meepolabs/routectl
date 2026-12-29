@@ -64,7 +64,7 @@ impl RepairSink for ScriptedSink {
     fn withhold_betas(&mut self, _: Vec<String>) -> bool {
         self.0.beta
     }
-    fn remove_tools(&mut self, _: super::RemovedTools) -> bool {
+    fn leave_out(&mut self, _: super::LeftOut) -> bool {
         self.0.beta
     }
 }

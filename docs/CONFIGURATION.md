@@ -38,7 +38,8 @@ overlays merge, what's reserved.
   [beta-flag controls](#bedrock-and-anthropic-api-beta-flag-controls) -
   [body fields](#bedrock-body-fields) -
   [mantle Anthropic lane](#bedrock-mantle-anthropic-lane) -
-  [mantle OpenAI lanes](#bedrock-mantle-openai-lanes)
+  [mantle OpenAI lanes](#bedrock-mantle-openai-lanes) -
+  [thinking turned off](#thinking-turned-off-on-an-openai-format-provider)
 - anthropic-messages: [context_management](#context_management-anthropic-messages-only) -
   [forwarded credential](#forwarded-credential)
 
@@ -2090,12 +2091,14 @@ that lane grounds. The Chat Completions lane drops `top_p`,
 `presence_penalty` and `frequency_penalty` when the model refuses them.
 `temperature` is not admitted there: the model that refuses it answers
 with the `unsupported_value` code, which the field repair does not act on
-for `openai-compat`, so that refusal reaches the client. Top-level
-`reasoning_effort` is not a repairable field on that lane (its refusal
-wording has no reader). The Responses lane rewrites a refused
+for `openai-compat`, so that refusal reaches the client. A refused level of
+top-level `reasoning_effort` reaches the client too, except `none`: see
+[Thinking turned off](#thinking-turned-off-on-an-openai-format-provider). The Responses lane rewrites a refused
 `reasoning.effort` of `minimal` or `max` to the nearest level the refusal
-lists, and learns it. A Responses lane refusal in the exact form
-`Unsupported parameter: '<name>' is not supported with this model.`, whose
+lists, and learns it; `none` is handled as on the Chat lane. A Responses lane
+refusal in the exact form
+`Unsupported parameter: '<name>' is not supported with this model.` or
+`Unrecognized request argument supplied: <name>`, whose
 `error.param` names the same member, is read as a refusal of that member:
 when the client sent the member unchanged, or the operator's `payload_extras`
 set it, routectl retries once without it and, once that is
@@ -2107,6 +2110,38 @@ lasts as long as the entry's address: a `region` change starts fresh, exactly
 like a `base_url` repoint, while switching an entry between `cloud` and the
 `base_url` it resolves to changes nothing. See
 [When a provider's address changes](#when-a-providers-address-changes).
+
+## Thinking turned off on an OpenAI-format provider
+
+When a client turns thinking off, routectl says so to the provider: an
+`openai-chat` target gets `reasoning_effort: "none"` and an `openai-responses`
+target gets `reasoning: {"effort": "none"}`, on every host, the ChatGPT login and
+Bedrock Mantle included. A client turns thinking off with an effort of `none`,
+with `thinking: {"type": "disabled"}` or `enabled: false`, or with a thinking
+budget of zero. A client that says nothing about thinking still sends nothing.
+A Chat model whose `reasoning_dialect` is not `openai` keeps that dialect's own way.
+
+A model that refuses `none` costs one extra call:
+
+- **The refusal lists the levels it accepts.** routectl asks again with the
+  lowest one, so the model may still think a little.
+- **The refusal says the setting is not supported.** routectl asks again without it.
+- **routectl does not recognize the refusal**, a 400 or 422. It asks again without
+  the setting and remembers nothing.
+
+Either of the first two answers is remembered for that provider entry and upstream model once the
+second call succeeds, and later requests go out that way at once. So this costs one
+extra call once, and again when the learned entry
+[lapses](#learned-capability-tempo-capability). A server on this machine is not
+remembered: there it costs one extra call on every such turn. What is learned is
+about `none` alone. A client that asks for a level still has it sent.
+
+The third case costs one extra call on every turn with thinking off. routectl warns
+about it once per provider entry and model: `effort of none refused in unknown
+words; retried without it` (see
+[LOGGING.md](LOGGING.md#effort-none-refused-in-unknown-words-warn)). A turn that also
+offers a web search it can do without is asked again without the search when the
+second call is refused too, so it costs at most two extra calls.
 
 ## Gemini (`gemini`, `gemini-cloud-code`)
 
@@ -3592,12 +3627,11 @@ Bedrock Mantle lane field repair acts on the rows a refusal captured on
 that sub-lane grounds: the `max_tokens` ceiling and the thinking type
 on the Anthropic lane; `top_p`, `presence_penalty` and `frequency_penalty` on the Chat
 Completions lane; the `minimal` and `max` effort levels on the Responses
-lane. No ceiling row is admitted on the Chat Completions and Responses
+lane; and an effort of `none` on both. No ceiling row is admitted on the Chat Completions and Responses
 Mantle lanes, so a token-limit 400 there reaches the client; their
 egresses never inject a limit and send only the caller's own value, so
-the remedy is for the caller to lower its `max_tokens`. Chat Completions
-`reasoning_effort` is a known gap there: its refusal wording has no
-reader, so it is forwarded.
+the remedy is for the caller to lower its `max_tokens`. A refused level of Chat
+Completions `reasoning_effort` other than `none` reaches the client there.
 
 #### The response `model` field
 

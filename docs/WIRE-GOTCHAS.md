@@ -260,7 +260,7 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   enabled for this organization", an unknown tool variant, or a missing
   `input_schema` in the search tool's place read like any other 400 or 422. For
   a search the turn runs without, the router asks the target once more without
-  it and remembers nothing (`UnrecognizedSearchProposer` in
+  it and remembers nothing (`UnrecognizedProposer` in
   `crates/routectl-router/src/router/learn_proposers.rs`).
 
 - **A Chat request asks for a search by an option, not a tool.**
@@ -560,8 +560,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   (`enabled`, `disabled`, `adaptive`) on the Anthropic lane;
   the `top_p`, `presence_penalty` and `frequency_penalty` drops on the
   Chat Completions lane; the `minimal` and `max` effort levels on the
-  Responses lane. Chat Completions `reasoning_effort` and `temperature` (refused
-  with `unsupported_value`) are not admitted there.
+  Responses lane; and an effort of `none` on both. The other levels of Chat
+  Completions `reasoning_effort` and `temperature` (refused with
+  `unsupported_value`) are not admitted there.
 
 - **Anthropic `tool_choice` rejects bare-string OpenAI shape**.
   Bedrock validators 400 on `tool_choice: "auto"` (OpenAI) where

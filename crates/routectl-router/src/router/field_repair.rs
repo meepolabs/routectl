@@ -187,7 +187,9 @@ pub(super) enum FieldSurface {
     /// The effort level a Messages-shape body emits at `output_config.effort`
     /// (`reasoning.effort` on Responses), PRESENT when that effort is exactly
     /// the held level; see [`effort`]. A rewrite replaces the level only in
-    /// the carriers holding it and creates none. Never dropped.
+    /// the carriers holding it and creates none. Only "none", which an
+    /// OpenAI-format body sends for a client that turned reasoning off, is ever
+    /// dropped.
     Effort(&'static str),
     /// The choice about parallel tool calls on a direct Chat body, PRESENT when
     /// that body carries `parallel_tool_calls`
@@ -405,6 +407,7 @@ impl FieldSurface {
         let path: &[&str] = match self {
             Self::ParallelToolCalls => &[PARALLEL_TOOL_CALLS_KEY],
             Self::Effort(_) if effort::takes_config_effort(req) => &["output_config", "effort"],
+            Self::Effort(effort::OFF) => &[effort::CHAT_EFFORT_KEY],
             _ => return None,
         };
         super::config_value::sets(req, path).then_some(path)
@@ -606,6 +609,7 @@ impl FieldSurface {
             }
             Self::AnthropicThinkingType(_) => false,
             Self::SamplingParam(param) => param.take(req),
+            Self::Effort(effort::OFF) => effort::leave_out_off(req),
             Self::MaxTokens | Self::Effort(_) | Self::ThinkingBudget => false,
             Self::ParallelToolCalls => routectl_providers::openai_compat::take_parallel_choice(req),
             #[cfg(all(test, not(debug_assertions)))]
@@ -1201,7 +1205,9 @@ pub(super) enum FieldTransform {
     Ceiling,
     /// Replace the refused level with another member of `rank`, the closed
     /// level set in order. The persisted value is the bare level, decoded
-    /// against `rank`.
+    /// against `rank`. The row of "none" is replaced by the lowest listed level
+    /// instead, and left out when the setting itself is refused, which is
+    /// persisted as the last member of its `rank`, no level.
     RankedRewrite { rank: &'static [&'static str] },
     /// Raise the value to the minimum the rejection names, for the attempt
     /// alone. Holds no verdict.
@@ -1284,15 +1290,17 @@ impl FieldRepairRow {
 
 /// The row of one effort level: its path and surface spelled from the one
 /// literal, ranked against the effort rank. One invocation per rank member,
-/// in rank order; a test welds the invocations to the rank.
+/// in rank order, then the one of "none"; a test welds the invocations to the
+/// rank.
 macro_rules! effort_row {
     ($level:literal) => {
+        effort_row!($level, routectl_providers::effort::VALID_EFFORT_TOKENS)
+    };
+    ($level:literal, $answers:path) => {
         FieldRepairRow {
             path: concat!("output_config.effort.", $level),
             surface: FieldSurface::Effort($level),
-            transform: FieldTransform::RankedRewrite {
-                rank: &routectl_providers::effort::VALID_EFFORT_TOKENS,
-            },
+            transform: FieldTransform::RankedRewrite { rank: &$answers },
             class: TransformClass::Envelope,
             count_tokens_validates: false,
         }
@@ -1398,6 +1406,7 @@ const FIELD_REPAIRS: &[FieldRepairRow] = &[
     effort_row!("high"),
     effort_row!("xhigh"),
     effort_row!("max"),
+    effort_row!("none", effort::OFF_ANSWERS),
 ];
 
 /// The rows a refusal raises for the request at hand and nothing remembers.
@@ -1768,7 +1777,7 @@ const OPENAI_RESPONSES_KIND: &str = routectl_core::provider_kind::config::OPENAI
 
 /// The openai `error.code` that refuses a value of a named parameter. Lifted
 /// out of `BadRequest` on every kind; a field rejection only on
-/// openai-responses, whose readers take it for an effort level alone.
+/// openai-responses and openai-compat, and there for an effort level alone.
 const OPENAI_UNSUPPORTED_VALUE_CODE: &str = "unsupported_value";
 
 /// Whether a field stage may act on a lane of `provider_kind` at all.
@@ -1983,9 +1992,9 @@ pub(super) fn present_rows(
 /// The scan reads whatever view `table` is. Its production caller,
 /// [`request_feature_keys`], passes the router's unscoped table; see there
 /// for what that means for a lane. The unscoped view leaves out a row confined
-/// to the direct Chat egress ([`RowScope::All`]), so a learned verdict on
-/// `parallel_tool_calls` changes what its target is sent, never the chain
-/// order.
+/// to an OpenAI-format egress ([`RowScope::All`]), so a learned verdict on
+/// `parallel_tool_calls` or on an effort of "none" changes what its target is
+/// sent, never the chain order.
 pub(super) fn grounded_field_feature_keys(
     table: FieldRepairTable,
     req: &ChatRequest,
@@ -2066,7 +2075,8 @@ pub(super) fn rejected_field(
     egress: Option<routectl_core::wire_check::EgressKind>,
     sent: SentEffort,
 ) -> Option<NamedRejection> {
-    if !class_can_name_a_field(class, provider_kind) {
+    let is_effort_value = refuses_a_chat_value(class, provider_kind);
+    if !is_effort_value && !class_can_name_a_field(class, provider_kind) {
         return None;
     }
     #[cfg(test)]
@@ -2082,6 +2092,19 @@ pub(super) fn rejected_field(
         err.parsed_body(),
         sent,
     )
+    .filter(|named| !is_effort_value || is_ranked(named.row))
+}
+
+/// Whether `class` is OpenAI's refusal of a parameter's value on a Chat lane.
+/// It names a row for an effort level alone, as on openai-responses: no other
+/// value refusal of that code is grounded there.
+pub(super) fn refuses_a_chat_value(class: &FailureClass, provider_kind: &str) -> bool {
+    provider_kind == OPENAI_COMPAT_KIND
+        && matches!(
+            class,
+            FailureClass::FeatureUnsupported { capability }
+                if capability == OPENAI_UNSUPPORTED_VALUE_CODE
+        )
 }
 
 /// The egress of the direct lane of `provider_kind`, the one a test naming
@@ -2170,8 +2193,8 @@ use effort::RowScope;
 #[path = "field_repair_step.rs"]
 mod field_repair_step;
 
-pub(super) use effort::is_ranked;
 pub(super) use effort::ranked_pick;
+pub(super) use effort::{LEFT_OUT, is_ranked, off_capability_key, states_off};
 #[cfg(test)]
 use field_repair_step::FieldEdit;
 pub(super) use field_repair_step::FieldRepairPlan;
@@ -2882,9 +2905,9 @@ mod table_tests {
         // something a passing suite absorbs silently.
         assert_eq!(
             FIELD_REPAIRS.len(),
-            16,
-            "the closed repair table ships exactly sixteen grounded rows (ten, then one \
-             per effort level); a new row is a new permanent commitment and updates this \
+            17,
+            "the closed repair table ships exactly seventeen grounded rows (ten, then one \
+             per effort level and one for `none`); a new row is a new permanent commitment and updates this \
              guard deliberately",
         );
         assert_eq!(

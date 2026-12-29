@@ -217,7 +217,8 @@ async fn a_fallback_to_another_format_after_repairs_sends_the_clients_request() 
                 ("temperature", json!(1.0)),
             ],
         ),
-        chat,
+        // The Messages client turned thinking off, which this format states.
+        with_fields(chat, &[("reasoning_effort", json!("none"))]),
     );
     let to_messages = (
         (
@@ -226,7 +227,10 @@ async fn a_fallback_to_another_format_after_repairs_sends_the_clients_request() 
             temperature_then_down,
         ),
         (ANTHROPIC_API_TOML, Egress::Anthropic),
-        tool_history_chat_body(SENT_MAX_TOKENS),
+        with_fields(
+            tool_history_chat_body(SENT_MAX_TOKENS),
+            &[("reasoning_effort", json!("none"))],
+        ),
         messages,
     );
 

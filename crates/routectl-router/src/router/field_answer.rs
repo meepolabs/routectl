@@ -666,21 +666,27 @@ fn removable_member(config: &Config, table: FieldRepairTable, lane: &StateKey, k
 /// the carried member it names is only ever dropped.
 fn answer(gates: &FieldGates<'_>, value: Option<VerdictValue>) -> RefusalAnswer {
     let Some(row) = gates.table.names_row(gates.capability_key) else {
-        let is_repaired = repairable_field_lane(
+        let lane = repairable_field_lane(
             gates.config,
             gates.lane.provider_entry(),
             forwards_credential(gates),
         )
-        .is_some_and(|lane| lane_view_carries(gates, &lane));
-        return if is_repaired {
-            RefusalAnswer::Adjust(
-                blocked_reason(gates)
-                    .is_none()
-                    .then_some(RequestEdit::Removed),
-            )
-        } else {
-            RefusalAnswer::SendAsAsked
+        .filter(|lane| lane_view_carries(gates, lane));
+        let Some(lane) = lane else {
+            return RefusalAnswer::SendAsAsked;
         };
+        // A member the generic arm removes has no row; a row confined to some
+        // lanes answers from its own.
+        let edit = gates
+            .table
+            .for_lane(lane.provider_kind, Some(lane.egress))
+            .names_row(gates.capability_key)
+            .map_or(Ok(PreflightEdit::Drop), |row| stored_edit(row, value));
+        return RefusalAnswer::Adjust(
+            edit.ok()
+                .filter(|_| blocked_reason(gates).is_none())
+                .map(RequestEdit::of),
+        );
     };
     match stored_edit(row, value) {
         Ok(edit) if blocked_reason(gates).is_none() => {

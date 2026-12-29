@@ -22,8 +22,8 @@ use super::super::replay_repair::replay_rejection_body_free;
 use super::super::search_repair::sent_search_keys;
 use super::learn_beta_repair::EngineSink;
 use super::{
-    Arbitration, AttemptLearning, FailureDecision, Rejection, RejectionInput, RejectionSite,
-    RemovedTools, arbitrate,
+    Arbitration, AttemptLearning, FailureDecision, LeftOut, Rejection, RejectionInput,
+    RejectionSite, arbitrate,
 };
 
 /// The sites whose declared edit of an effort level a rejection refusing
@@ -62,18 +62,18 @@ impl AttemptLearning<'_> {
     /// proposer reads it, and the first proposal in [`ARBITRATION_ORDER`] that
     /// takes decides it -- replay strip, envelope field (the canary's repaired
     /// retry answering the same proposal when the reactive repair does not),
-    /// beta withhold, tool removal, the generic capability learner, then, for a
-    /// rejection none of them recognizes, leaving out an optional search. The
-    /// field repair never sends one value of a field twice to a target, and
-    /// every other repair fires at most once per target; none nests inside the
-    /// per-target retry or the fallback walk, so the call count stays
-    /// additive. Before the proposers, a repaired retry
+    /// beta withhold, tools the rejection names, the generic capability learner,
+    /// then, for a rejection none of them recognizes, leaving out an effort of
+    /// "none" or an optional search. The field repair never sends one value of a
+    /// field twice to a target, and every other repair fires at most once per
+    /// target; none nests inside the per-target retry or the fallback walk, so
+    /// the call count stays additive. Before the proposers, a repaired retry
     /// refused for a different field commits the field steps it proves.
     ///
     /// On `Proceed` the generic capability proposal is held for
     /// [`Self::observe_generic`]; the walk re-dispatches a `Retry` before it
     /// gets there. A rejection nothing recognizes is observed here instead when
-    /// it is answered by leaving out a search: its wording is new whatever the
+    /// it is answered by leaving a part out: its wording is new whatever the
     /// retry gets, and `dedupe` keeps the walk from counting it again.
     ///
     /// `rejection.site` is what the attempt's settlement read off the wire;
@@ -290,11 +290,9 @@ impl AttemptLearning<'_> {
         .filter(|named| RejectionSite::admits(rejection.site.as_ref(), named))
     }
 
-    /// Whether the rejection answered by the last tool removal named the tools.
-    fn removed_what_was_named(&self) -> bool {
-        self.tools_removed
-            .last()
-            .is_none_or(RemovedTools::is_proven)
+    /// Whether the rejection answered by leaving the last part out named it.
+    fn left_out_what_was_named(&self) -> bool {
+        self.left_out.last().is_none_or(LeftOut::is_proven)
     }
 
     /// Run [`arbitrate`] over the proposers and turn its verdict into the
@@ -353,9 +351,12 @@ impl AttemptLearning<'_> {
         {
             record.config = setting;
         }
-        if decided == Arbitration::ToolRemoval && !self.removed_what_was_named() {
+        if decided == Arbitration::LeaveOut && !self.left_out_what_was_named() {
             let untranslated = UntranslatedCapabilities::default();
             self.observe_generic(err, class, target, client_req, &untranslated, dedupe, meta);
+            if self.left_out.last() == Some(&LeftOut::OffEffort) {
+                self.router.warn_unread_off_refusal(target);
+            }
         }
         match decided {
             Arbitration::ReplayStrip => FailureDecision::Retry {
@@ -368,7 +369,7 @@ impl AttemptLearning<'_> {
             Arbitration::FieldRepair
             | Arbitration::CanaryRetry
             | Arbitration::BetaRepair
-            | Arbitration::ToolRemoval => FailureDecision::Retry {
+            | Arbitration::LeaveOut => FailureDecision::Retry {
                 last_err_body_free: None,
             },
             Arbitration::Proceed(resolved) => {

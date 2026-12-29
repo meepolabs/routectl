@@ -35,8 +35,9 @@ fn ranked_rows() -> Vec<&'static super::FieldRepairRow> {
         .collect()
 }
 
-/// One row per member of the effort rank, in rank order, each spelled from
-/// its level and decoded against the rank itself.
+/// One row per member of the effort rank, in rank order, then the one of
+/// "none", each spelled from its level. A level's row decodes against the rank
+/// itself; the row of "none" also against the value of a setting left out.
 ///
 /// Mutation checks: delete one `effort_row!` invocation, or swap two members
 /// of `VALID_EFFORT_TOKENS` -> red.
@@ -52,21 +53,25 @@ fn the_effort_rows_follow_the_effort_rank_member_for_member() {
         })
         .collect();
 
-    assert_eq!(
-        levels, VALID_EFFORT_TOKENS,
-        "one row per level, in rank order"
-    );
+    let expected: Vec<&str> = VALID_EFFORT_TOKENS
+        .iter()
+        .copied()
+        .chain(["none"])
+        .collect();
+    assert_eq!(levels, expected, "one row per level, in rank order");
     for row in rows {
         let FieldSurface::Effort(level) = row.surface else {
             unreachable!("checked above");
         };
         assert_eq!(row.path, format!("{EFFORT_FIELD}.{level}"));
-        assert_eq!(
-            row.transform,
-            FieldTransform::RankedRewrite {
-                rank: &VALID_EFFORT_TOKENS,
-            },
-        );
+        let mut answers = VALID_EFFORT_TOKENS.to_vec();
+        if level == "none" {
+            answers.push("omit");
+        }
+        let FieldTransform::RankedRewrite { rank } = row.transform else {
+            unreachable!("ranked rows only");
+        };
+        assert_eq!(rank, answers, "{}", row.path);
         assert_eq!(row.class, TransformClass::Envelope, "{}", row.path);
         assert!(!row.count_tokens_validates, "{}", row.path);
     }
@@ -472,14 +477,15 @@ fn an_effort_only_request_admits_its_row_on_anthropic_api() {
     assert!(plan.is_some(), "the effort row admits a candidate");
 }
 
-/// The openai-compat view carries no effort row, so a request carrying a
-/// canonical effort there admits no effort candidate, plans no pre-flight on
-/// one and resolves no rejection to one; every other row stays in the view.
+/// The openai-compat view carries no row of an effort level, only that of
+/// "none", so a request carrying a level there admits no effort candidate, plans
+/// no pre-flight on one and resolves no rejection to one; every other row stays
+/// in the view.
 ///
 /// Mutation check: make `RowScope::of_lane` answer `All` for openai-compat ->
 /// red.
 #[test]
-fn the_openai_compat_view_carries_no_effort_row() {
+fn the_openai_compat_view_carries_no_row_of_an_effort_level() {
     let compat = FieldRepairTable::grounded_only().for_lane(
         "openai-compat",
         crate::router::field_repair::direct_egress("openai-compat"),
@@ -507,7 +513,11 @@ fn the_openai_compat_view_carries_no_effort_row() {
         "control: {anthropic_paths:?}"
     );
     let unranked = FIELD_REPAIRS.len() - ranked_rows().len();
-    assert_eq!(compat.lane_rows().count(), unranked);
+    assert_eq!(
+        compat.lane_rows().count(),
+        unranked + 1,
+        "and that of `none`"
+    );
     assert_eq!(
         compat.rows().len(),
         FIELD_REPAIRS.len(),

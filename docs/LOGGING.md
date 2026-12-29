@@ -685,7 +685,7 @@ value:
 | `repair_attempted` | The repair arm fired |
 | `repair_succeeded` | The repaired re-dispatch reached success / first chunk / a count, or was refused for a different field the sent body carried (which proves this repair, except a re-verification canary's) |
 | `learned` | The confirmed verdict was STAGED: admitted into the in-memory learned registry. The durable write is separate and can still be refused; a refused write shows on the doctor panel's `capability_writes`, never here |
-| `refused_level` | Effort rewrites only: the refused effort level, a member of the effort rank (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`) |
+| `refused_level` | Effort rewrites only: the refused effort level, a member of the effort rank (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`), or `none` for the setting of a client that turned thinking off. The key is absent, never `none`, on a line that rewrote no level: a refused `none` that was left out reads `action=field_drop_repair` with `field_path` `output_config.effort.none` |
 | `chosen_level` | Effort rewrites only: the level written in its place, a member of the same rank |
 | `direction` | Effort rewrites only: `lower` or `higher`, where the chosen level sits relative to the refused one |
 | `member_path` | Member repairs only: the path of the member the repair removed, one the client carried or a `payload_extras` setting, with array indexes left out, sanitized because its segments are names the client or the config chose. It is a key name, never a value. On such a line `field_path` is the fixed token `carried_member` and `action` is `field_drop_repair`, or `field_lossy_drop_repair` when the member was a client's `parallel_tool_calls: false`, as described under `action`. The member repair runs with `[capability] enabled = false` too, so the field can appear on that line with learning off (`learned=false`) |
@@ -861,14 +861,15 @@ so it is joined to the router's beta repair instead: once the attempt
 sent without those flags succeeds, the rejection counts as
 `repaired_lossy` (the client asked for the flag) and never WARNs; a
 failed repaired attempt leaves it unrepaired. A rejection answered by
-leaving out tools (an optional web search, or the blocks that announce a
-tool change) is joined the same way. The retry itself logs `retrying
-once without tools the turn runs without` at DEBUG on
-`routectl_router::router::learn_engine::learn_beta_repair`, with
+leaving out another optional part (a web search, the blocks that announce
+a tool change, or an effort of `none`) is joined the same way. The retry
+itself logs `retrying once without an optional part of the request` at
+DEBUG on `routectl_router::router::learn_engine::learn_beta_repair`, with
 `state_key`, `capability_key` and `reason`: `named` when the rejection
-named the tools, `unrecognized` when routectl did not recognize it and
-left out the web search in case that was the cause. An `unrecognized`
-one is never learned, so it repeats on each request.
+named the part, `unrecognized` when routectl did not recognize it and
+left out the effort of `none` or the web search in case that was the
+cause. An `unrecognized` one is never learned, so it repeats on each
+request.
 
 Field values are closed labels: `lane` is `<ingress>-><egress>` (for
 example `anthropic->bedrock-invoke`), `leg` is `request` / `response`,
@@ -1066,6 +1067,26 @@ first one seen) while `/tools/0/x` warns again. The dedup set holds at most
 1024 (lane, path pattern, attribution) entries per Router and starts empty
 again when a config reload rebuilds the Router.
 
+### Effort none refused in unknown words WARN
+
+One line on `routectl_router::router::learn_engine::learn_beta_repair` when an
+OpenAI-format provider refuses a request that turns thinking off (an effort of
+`none`) with a 400 or 422 routectl does not recognize. The request is sent once more
+without the setting and nothing is remembered, so every later turn with thinking off
+pays the same extra call. The line is written whether or not the second request is
+accepted: when it is refused too, the setting was probably not the cause. Written
+once per provider entry, model and setting, and again after a restart or an accepted
+config reload.
+
+| Message | Fields |
+|---|---|
+| `effort of none refused in unknown words; retried without it` | `provider`, `model`, `setting`, `remembered` (always `false`) |
+| `unreadable effort refusal dedup is full; new models are no longer warned` | `cap` (1024); written once |
+
+`setting` is `reasoning_effort` on a Chat provider and `reasoning.effort` on a
+Responses one. The line carries no upstream text. The provider's own words are in the
+`body_excerpt` of the WARN `upstream error` line just before it.
+
 ### Refused `payload_extras` setting WARN (`routectl_router::router::config_value`)
 
 One line when routectl leaves out or replaces a value from the config because
@@ -1133,7 +1154,7 @@ stored level is one the request already emitted).
 | `field_path` | The closed-table qualified dotted path the decision considered, or `none` when the request carried no grounded field or on the whole-target `unattributable_target` record (an attributable entry whose kind or egress no longer matches the target) |
 | `transform_class` | `envelope` or `prefix_impacting` -- what decided which gates the decision had to clear. `none` only for a decision that considered no row |
 | `reason` | DEBUG only: closed-set token naming why the decision acted or fell open (below). The WARN has no `reason` field; its `action` carries the acting decision's reason token |
-| `chosen_level` | On an acting effort rewrite: the level it wrote, a member of the effort rank (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`), the same tokens as the repair WARN's field of that name. `none` on every other decision. The level it replaced is the last segment of `field_path` |
+| `chosen_level` | On an acting effort rewrite: the level it wrote, a member of the effort rank (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`), the same tokens as the repair WARN's field of that name. `none` on every other decision, a `none` that was left out included: no level is ever replaced by `none`. The level it replaced is the last segment of `field_path` |
 | `direction` | On an acting effort rewrite: `lower` or `higher`, where `chosen_level` sits relative to the replaced level, the same tokens as the repair WARN's field of that name. `higher` means the served request may cost more than the one the client sent. `none` on every other decision |
 | `provenance_phase` | Detection phase of the acting verdict the decision rested on (`f1` / `f2` / `f3`), or `none` for a decision no authorization permitted |
 | `provenance_source` | Evidence source of that verdict (`live` / `probe`), or `none` |
@@ -3470,6 +3491,7 @@ not ready to use.
 | WARN | `routectl_router::router::count_tokens` | `alias chain has no count_tokens-capable provider` | Add a token-count-capable provider to the alias, or expect 501s. |
 | WARN | `routectl_router::router::{field_preflight,field_repair}` | `envelope_field_preflight` (acted), `envelope_field_repaired` (once per repair) | A learned verdict rewrote a client request, or an upstream rejected a field that was then dropped: review `field_path`, `lane` and provenance, and purge the verdict if it is wrong. |
 | WARN | `routectl_router::router::config_value` | `payload_extras setting refused by the provider` (once per provider entry, model, setting and `learned`) | The provider refuses `setting` from your `payload_extras`. Remove or change it; `undone_not_remembered` costs one extra call on every request. See [Refused `payload_extras` setting](#refused-payload_extras-setting-warn). |
+| WARN | `routectl_router::router::learn_engine::learn_beta_repair` | `effort of none refused in unknown words; retried without it` (once per provider entry, model and setting) | The provider refused a request that turns thinking off in words routectl does not know, so each such turn costs one extra call. Report the `body_excerpt` of the `upstream error` line before it. See [Effort none refused in unknown words](#effort-none-refused-in-unknown-words-warn). |
 | WARN | `routectl_router::wire_check` | `wire check found an unexplained difference` (once per `lane`, `path` and `path_class`), `upstream rejected a request field and it was not repaired` (once per `lane` and `path`), `wire check warning dedup is full; new paths are counted but no longer warned` (once per kind, at 1024 entries) | Unexplained difference: routectl changed a body in a way none of its transforms declared; file a bug with `lane`, `leg`, `path` and `path_class`. Not repaired: the upstream rejected the field at `path`, and the client normally received that error unless a later attempt or another target answered. `provenance` says where the field came from: on `client_unchanged` fix the client or route the alias to a provider that accepts the field; on `client_changed` or `routectl_added` the rejected field is one routectl wrote, so file a bug. Dedup full: later findings of that `kind` are still listed under `wire_check` in `/status/health`. See [Live wire-check WARNs](#live-wire-check-warns-routectl_routerwire_check). |
 | WARN | `routectl_router::router::{probe_lifecycle,probe_payload_capture}` | `probe_activation_refused`, `probe_payload_retention_refused` (once per router incarnation) | The probe queue is full (check `queued` / `in_flight` / `backing_off` for a stuck upstream), or a client's beta context breached retention bounds (review `payload_refusals_total`). |
 | WARN | `routectl_router::router::window_gate` | `window_gate_skip` (throttled); fields `state_key`, `model`, `estimated_tokens`, `corrected_tokens`, `reserve_tokens`, `window_tokens`, `skips_total` | Requests exceed the target model's context window: add a larger-window target or reduce request size. |

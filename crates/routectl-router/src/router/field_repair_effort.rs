@@ -11,13 +11,19 @@
 //! request's thinking shape: the verdict keys on the effort field alone. For a
 //! request that omits thinking, that takes a refusal stating the model does
 //! not support the level it sent.
+//!
+//! The "none" an OpenAI-format body sends for a client that turned reasoning
+//! off has a row of its own beside the levels. A refusal listing levels replaces
+//! it by the lowest one; a refusal of the setting itself leaves the setting out,
+//! which a verdict stores as the value [`LEFT_OUT`]. No other row is ever
+//! answered with "none".
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use routectl_core::ChatRequest;
 use routectl_core::provider_kind::config as kind;
 use routectl_core::wire_check::{EgressKind, IngressDialect};
+use routectl_core::{ChatRequest, ReasoningConfig};
 use routectl_providers::anthropic_api::anthropic_effort_level;
 use routectl_providers::effort::{VALID_EFFORT_TOKENS, egress_effort};
 
@@ -26,6 +32,28 @@ use crate::field_verdict::FieldVerdictKey;
 use super::super::learn_engine::{EffortRank, ThinkingShape};
 use super::super::{CapabilityClearedEvent, DispatchTarget, Router};
 use super::{FieldRepairRow, FieldSurface, FieldTransform, extras_effort};
+
+/// The level an OpenAI-format body sends for a client that turned reasoning off.
+pub(super) const OFF: &str = ReasoningConfig::OFF_EFFORT;
+
+/// The value a verdict on [`OFF`] stores for a lane that refuses the setting
+/// itself: the setting is left out. Never sent.
+pub(in crate::router) const LEFT_OUT: &str = "omit";
+
+/// Every value a verdict on [`OFF`] may store: a level of the effort rank, or
+/// [`LEFT_OUT`].
+pub(super) const OFF_ANSWERS: [&str; VALID_EFFORT_TOKENS.len() + 1] = {
+    let mut answers = [LEFT_OUT; VALID_EFFORT_TOKENS.len() + 1];
+    let mut index = 0;
+    while index < VALID_EFFORT_TOKENS.len() {
+        answers[index] = VALID_EFFORT_TOKENS[index];
+        index += 1;
+    }
+    answers
+};
+
+/// The extras key a Chat body takes its effort from when one is set.
+pub(super) const CHAT_EFFORT_KEY: &str = "reasoning_effort";
 
 /// The effort the attempt `req` puts on the wire: what its egress writes
 /// ([`egress_effort`]). A request no target was chosen for reads as its client
@@ -66,10 +94,17 @@ pub(super) fn effort_present(req: &ChatRequest, level: &str) -> bool {
 /// else, or absent, is left as it is; no `reasoning` or `output_config` is
 /// created.
 ///
+/// A refused "none" is written for the client that turned reasoning off in any
+/// form: the canonical config then asks for `value` alone.
+///
 /// The request's copy of the config's own layer is written too: for a client of
 /// another format an egress sends a config value only while both hold it. The
 /// copy is this request's alone, so the next one starts from the config again.
 pub(super) fn write_effort(req: &mut ChatRequest, refused: &str, value: &str) {
+    if refused == OFF {
+        replace_off(req, Some(value));
+        return;
+    }
     let canonical_holds_refused = canonical_effort(req)
         .is_some_and(|effort| [effort, anthropic_effort_level(effort)].contains(&refused));
     let operator = req
@@ -97,6 +132,62 @@ pub(super) fn write_effort(req: &mut ChatRequest, refused: &str, value: &str) {
     }
 }
 
+/// Take the "none" `req` emits off it, in every form the client or the config
+/// gave it, and write `level` in its place when there is one. The whole
+/// canonical config goes, but for what it says about showing reasoning: a budget
+/// left behind would turn reasoning back on.
+fn replace_off(req: &mut ChatRequest, level: Option<&str>) {
+    let operator = req
+        .routectl_internal
+        .operator_payload_extras
+        .as_mut()
+        .filter(|extras| extras[CHAT_EFFORT_KEY] == OFF)
+        .map(Arc::make_mut);
+    for extras in [req.provider_extras.as_mut(), operator]
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_object_mut)
+        .filter(|extras| extras.get(CHAT_EFFORT_KEY).is_some_and(|sent| sent == OFF))
+    {
+        match level {
+            Some(level) => extras.insert(CHAT_EFFORT_KEY.to_string(), level.into()),
+            None => extras.remove(CHAT_EFFORT_KEY),
+        };
+    }
+    if let Some(reasoning) = req.reasoning.as_mut() {
+        *reasoning = ReasoningConfig {
+            effort: level.map(str::to_string),
+            exclude: reasoning.exclude,
+            ..ReasoningConfig::default()
+        };
+    }
+    req.routectl_internal.reasoning_off_repaired = true;
+}
+
+/// Whether the attempt `req` states a "none" on the wire.
+pub(in crate::router) fn states_off(req: &ChatRequest) -> bool {
+    effort_present(req, OFF)
+}
+
+/// The key a verdict on [`OFF`] is kept under.
+pub(in crate::router) fn off_capability_key() -> String {
+    super::FIELD_REPAIRS
+        .iter()
+        .find(|row| is_off_row(row))
+        .and_then(|row| crate::field_capability::field_capability_key(row.path))
+        .unwrap_or_default()
+}
+
+/// Leave the "none" `req` emits out of it. `false`, changing nothing, for a
+/// request that emits another level or none.
+pub(super) fn leave_out_off(req: &mut ChatRequest) -> bool {
+    let is_off = effort_present(req, OFF);
+    if is_off {
+        replace_off(req, None);
+    }
+    is_off
+}
+
 /// The level that replaces `refused` given the rank bitmask `listed` of the
 /// levels a refusal named as accepted: the nearest member below `refused`,
 /// else the nearest above it, skipping `refused` itself and every level in
@@ -121,15 +212,27 @@ pub(super) fn ranked_replacement(
 }
 
 /// The level that replaces the one the ranked row `row` names, for a refusal
-/// listing the levels `listed`, never one in the bitmask `sent` of levels the
-/// request already sent, nor the refused one.
+/// listing the levels `listed`: the lowest of them for "none", else the
+/// [`ranked_replacement`]. Never the refused one, nor one in the bitmask `sent`
+/// of levels the request already sent.
 pub(super) fn ranked_edit_value(
     row: &FieldRepairRow,
     listed: u8,
     sent: u8,
 ) -> Option<&'static str> {
+    if is_off_row(row) {
+        return lowest(listed & !sent).map(EffortRank::token);
+    }
     let refused = ranked_level(row)?;
     ranked_replacement(refused, listed, sent | refused.bit()).map(EffortRank::token)
+}
+
+/// The lowest level in the rank bitmask `levels`.
+fn lowest(levels: u8) -> Option<EffortRank> {
+    VALID_EFFORT_TOKENS
+        .iter()
+        .filter_map(|token| EffortRank::of_token(token))
+        .find(|level| levels & level.bit() != 0)
 }
 
 /// Which way a ranked rewrite moved the effort level.
@@ -151,7 +254,8 @@ impl PickDirection {
 }
 
 /// A ranked rewrite's refused level, the level it wrote, and which way it
-/// moved. Both levels are rank tokens, never text read from a refusal.
+/// moved. The refused level is a rank token or "none", the written one a rank
+/// token; neither is text read from a refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::router) struct RankedPick {
     pub(in crate::router) refused: &'static str,
@@ -162,21 +266,26 @@ pub(in crate::router) struct RankedPick {
 /// The pick a rewrite of the ranked row `row` to `chosen` made, or `None`
 /// for any other row or a value outside the rank.
 pub(in crate::router) fn ranked_pick(row: &FieldRepairRow, chosen: &str) -> Option<RankedPick> {
-    let refused = ranked_level(row)?;
+    let refused = if is_off_row(row) {
+        None
+    } else {
+        Some(ranked_level(row)?)
+    };
     let chosen = EffortRank::of_token(chosen)?;
-    let direction = if chosen > refused {
+    let direction = if refused.is_none_or(|refused| chosen > refused) {
         PickDirection::Higher
     } else {
         PickDirection::Lower
     };
     Some(RankedPick {
-        refused: refused.token(),
+        refused: refused.map_or(OFF, EffortRank::token),
         chosen: chosen.token(),
         direction,
     })
 }
 
-/// The level a ranked row names, or `None` for any other row.
+/// The rank member a ranked row names, or `None` for any other row and for the
+/// row of "none".
 fn ranked_level(row: &FieldRepairRow) -> Option<EffortRank> {
     match row.surface {
         FieldSurface::Effort(token) if is_ranked(row) => EffortRank::of_token(token),
@@ -290,6 +399,12 @@ pub(in crate::router) const fn is_ranked(row: &FieldRepairRow) -> bool {
     matches!(row.transform, FieldTransform::RankedRewrite { .. })
 }
 
+/// Whether `row` is the one of the "none" a client that turned reasoning off is
+/// sent for. Only an OpenAI-format body states it.
+pub(in crate::router) fn is_off_row(row: &FieldRepairRow) -> bool {
+    row.surface == FieldSurface::Effort(OFF)
+}
+
 /// Whether `row` reads the body of the direct Chat egress alone: its surface
 /// answers what that egress writes, which holds on no other lane.
 const fn is_direct_chat_only(row: &FieldRepairRow) -> bool {
@@ -299,13 +414,15 @@ const fn is_direct_chat_only(row: &FieldRepairRow) -> bool {
 /// Which closed-table rows a lane may carry or have a rejection resolve to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum RowScope {
-    /// Every row not confined to the direct Chat egress. Also the unscoped
+    /// Every row not confined to an OpenAI-format egress. Also the unscoped
     /// view, which a request's feature keys are read from.
     #[default]
     All,
-    /// The direct Chat egress: every row but the ranked effort rows, which no
-    /// captured refusal there grounds.
-    WithoutRanked,
+    /// The direct Chat egress: every row but those of the effort levels, which
+    /// no captured refusal there grounds. The row of "none" is among them:
+    /// routectl states it for a client that turned reasoning off in another
+    /// form, so its refusal is routectl's to answer.
+    WithoutLevels,
     /// The direct Responses egress: the ranked effort rows, and the output
     /// limit row for a refusal naming a minimum. No reader of that lane names a
     /// highest limit, so none is learned there.
@@ -314,6 +431,9 @@ pub(super) enum RowScope {
     /// grounded by a refusal captured on that lane itself, never borrowed
     /// from a sibling lane that shares its wire dialect.
     Admitted(&'static [&'static str]),
+    /// [`Self::Admitted`], and the row of "none", for the reason
+    /// [`Self::WithoutLevels`] gives.
+    AdmittedAndOff(&'static [&'static str]),
 }
 
 /// The row paths a Bedrock Mantle Anthropic Messages lane carries. Each is
@@ -358,8 +478,8 @@ impl RowScope {
             | EgressKind::OpenaiResponses
             | EgressKind::Gemini => Self::kind_scope(provider_kind),
             EgressKind::AnthropicApiMantle => Self::Admitted(ANTHROPIC_API_MANTLE_ROWS),
-            EgressKind::OpenaiCompatMantle => Self::Admitted(OPENAI_COMPAT_MANTLE_ROWS),
-            EgressKind::OpenaiResponsesMantle => Self::Admitted(OPENAI_RESPONSES_MANTLE_ROWS),
+            EgressKind::OpenaiCompatMantle => Self::AdmittedAndOff(OPENAI_COMPAT_MANTLE_ROWS),
+            EgressKind::OpenaiResponsesMantle => Self::AdmittedAndOff(OPENAI_RESPONSES_MANTLE_ROWS),
             EgressKind::Local => Self::Admitted(&[]),
         }
     }
@@ -367,7 +487,7 @@ impl RowScope {
     /// The scope a direct lane of `provider_kind` carries.
     fn kind_scope(provider_kind: &str) -> Self {
         match provider_kind {
-            kind::OPENAI_COMPAT => Self::WithoutRanked,
+            kind::OPENAI_COMPAT => Self::WithoutLevels,
             kind::OPENAI_RESPONSES => Self::RankedAndOutputLimit,
             _ => Self::All,
         }
@@ -375,12 +495,13 @@ impl RowScope {
 
     pub(super) fn admits(self, row: &FieldRepairRow) -> bool {
         match self {
-            Self::All => !is_direct_chat_only(row),
-            Self::WithoutRanked => !is_ranked(row),
+            Self::All => !is_direct_chat_only(row) && !is_off_row(row),
+            Self::WithoutLevels => !is_ranked(row) || is_off_row(row),
             Self::RankedAndOutputLimit => {
                 is_ranked(row) || matches!(row.surface, FieldSurface::MaxTokens)
             }
             Self::Admitted(paths) => paths.contains(&row.path),
+            Self::AdmittedAndOff(paths) => paths.contains(&row.path) || is_off_row(row),
         }
     }
 }

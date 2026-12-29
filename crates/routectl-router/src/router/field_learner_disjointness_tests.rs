@@ -94,6 +94,7 @@ fn dialect_rejections(path: &str) -> Vec<(&'static str, &'static str, Error)> {
 /// segment of the named path.
 fn refused_as(row: &FieldRepairRow) -> (&'static str, SentEffort) {
     match row.surface {
+        FieldSurface::Effort("none") => ("output_config.effort", SentEffort::Off),
         FieldSurface::Effort(level) => (
             "output_config.effort",
             SentEffort::Rank(EffortRank::of_token(level).expect("a ranked row names a level")),

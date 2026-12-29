@@ -48,11 +48,11 @@ pub(super) fn reasoning_enabled_for_wire(req: &ChatRequest) -> bool {
 }
 
 /// Insert `reasoning_effort` into the outgoing body iff `effort` is a level.
-/// `None` is reasoning-OFF (`effort: "none"`): the field is omitted rather
-/// than substituted with a positive level.
+/// `None` writes nothing: the client named no effort, or it turned reasoning
+/// off on a dialect that says so in another way. The OpenAI dialect passes
+/// "none" for that client instead.
 ///
-/// Shared by the OpenAI, DeepSeek and vLLM dialects so the omit contract has
-/// exactly one implementation.
+/// Shared by the OpenAI, DeepSeek and vLLM dialects.
 ///
 /// Declares the insert as an Add.
 pub(super) fn insert_reasoning_effort(

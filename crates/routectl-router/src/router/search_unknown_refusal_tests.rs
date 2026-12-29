@@ -938,7 +938,7 @@ async fn the_retry_logs_whether_the_refusal_named_the_search() {
         assert!(served.is_ok(), "{reason}: {served:?}");
         let lines: Vec<String> = events
             .iter()
-            .filter(|e| e.message == "retrying once without tools the turn runs without")
+            .filter(|e| e.message == "retrying once without an optional part of the request")
             .map(|e| format!("{e:?}"))
             .collect();
         assert_eq!(lines.len(), 1, "{reason}");

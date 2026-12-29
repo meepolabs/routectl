@@ -195,7 +195,7 @@ fn an_effort_verdict_leaves_a_request_at_another_level_alone() {
 }
 
 /// The effort surface's wire pointer is the field each client dialect spells
-/// it at, and none on a Chat client, whose effort is not on that path.
+/// it at.
 #[test]
 fn the_effort_surface_points_at_each_dialects_effort_field() {
     use routectl_core::wire_check::IngressDialect;
@@ -210,7 +210,7 @@ fn the_effort_surface_points_at_each_dialects_effort_field() {
         pointer(IngressDialect::Responses),
         Some("/reasoning/effort")
     );
-    assert_eq!(pointer(IngressDialect::Chat), None);
+    assert_eq!(pointer(IngressDialect::Chat), Some("/reasoning_effort"));
 }
 
 /// Lapse the resident verdict of the refused effort `level` on seat `m0` into

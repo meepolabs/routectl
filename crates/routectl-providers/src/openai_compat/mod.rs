@@ -34,6 +34,7 @@ pub use crate::parallel_tools::{
 };
 pub(crate) use carriers::emits_carriers as forwards_client_extras;
 pub use dialect::ReasoningDialect;
+pub use request::emitted_effort;
 pub use response::COMPLETE_CHOICE_KEYS;
 pub use sse::{CHAT_CHUNK_KEYS, CHAT_CHUNK_MANAGED_KEYS, CHUNK_CHOICE_KEYS};
 

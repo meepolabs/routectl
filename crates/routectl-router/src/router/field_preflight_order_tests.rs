@@ -16,6 +16,13 @@ mod order {
     const CHAT_LANE: &str = "p0#acme-chat-1";
     const CEILING: u32 = 8192;
     const ONE_CALL: &str = "parallel_tool_calls";
+    const EFFORT_NONE: &str = "output_config.effort.none";
+
+    /// Whether `row`'s key can order a chain: one confined to an OpenAI-format
+    /// egress never does.
+    fn orders_a_chain(row: &FieldRepairRow) -> bool {
+        ![ONE_CALL, EFFORT_NONE].contains(&row.path)
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Surface {
@@ -171,7 +178,7 @@ mod order {
     /// entry that repairs it: every row on its direct entry, and one row of
     /// each format on a Bedrock Mantle entry.
     fn ordering_rows() -> Vec<(&'static str, &'static FieldRepairRow, String)> {
-        let rows = || grounded_table().iter().filter(|row| row.path != ONE_CALL);
+        let rows = || grounded_table().iter().filter(|row| orders_a_chain(row));
         let direct = rows().map(|row| ("direct", row, direct_toml(egress_of(row)).to_string()));
         #[cfg(feature = "bedrock")]
         let direct = direct.chain(
@@ -660,7 +667,7 @@ mod order {
     /// client's own request, not the repaired one.
     #[tokio::test]
     async fn a_failed_first_target_hands_the_clients_original_request_to_the_next() {
-        for row in grounded_table().iter().filter(|row| row.path != ONE_CALL) {
+        for row in grounded_table().iter().filter(|row| orders_a_chain(row)) {
             for surface in [Surface::Whole, Surface::Stream] {
                 // Arrange
                 let name = format!("{} {surface:?}", row.path);

@@ -1,22 +1,22 @@
 //! Which rejections each proposer says it knows, whether or not it has a repair
 //! for them, and that such a rejection never reaches the slot that leaves out
-//! an optional web search on one nothing recognizes.
+//! an optional part of the request on one nothing recognizes.
 
 use super::super::super::learn_proposers::{
     BetaProposer, CapabilityProposer, CarriedMemberProposer, FieldRowProposer, ReplayProposer,
-    ToolChangeProposer, UnrecognizedSearchProposer,
+    ToolChangeProposer, UnrecognizedProposer,
 };
 use super::super::{
-    EffortRank, MatchedEdit, Proposer, ProposerSlot, Reading, RejectionSite, RemovedTools,
-    SentEffort, SentSlot, ThinkingShape,
+    EffortRank, LeftOut, MatchedEdit, Proposer, ProposerSlot, Reading, RejectionSite, SentEffort,
+    SentSlot, ThinkingShape,
 };
 use super::*;
 use routectl_core::wire_check::RejectionProvenance;
 
 /// Takes no repair but the removal of a search the rejection did not name.
-struct OnlyUnnamedSearch;
+struct OnlyUnrecognized;
 
-impl RepairSink for OnlyUnnamedSearch {
+impl RepairSink for OnlyUnrecognized {
     fn strip_replay(&mut self) -> bool {
         false
     }
@@ -37,10 +37,10 @@ impl RepairSink for OnlyUnnamedSearch {
     fn withhold_betas(&mut self, _: Vec<String>) -> bool {
         false
     }
-    fn remove_tools(&mut self, removed: RemovedTools) -> bool {
+    fn leave_out(&mut self, removed: LeftOut) -> bool {
         matches!(
             removed,
-            RemovedTools::Search {
+            LeftOut::Search {
                 is_named: false,
                 ..
             }
@@ -77,7 +77,7 @@ const MEMBER: ProposerSlot = ProposerSlot::CarriedMember(CarriedMemberProposer);
 const BETA: ProposerSlot = ProposerSlot::Beta(BetaProposer);
 const TOOLS: ProposerSlot = ProposerSlot::ToolChange(ToolChangeProposer);
 const CAPABILITY: ProposerSlot = ProposerSlot::Capability(CapabilityProposer);
-const SEARCH: ProposerSlot = ProposerSlot::UnrecognizedSearch(UnrecognizedSearchProposer);
+const SEARCH: ProposerSlot = ProposerSlot::Unrecognized(UnrecognizedProposer);
 
 struct Known {
     name: &'static str,
@@ -164,7 +164,7 @@ fn a_rejection_a_proposer_knows_never_costs_the_search() {
 
         // Act
         let own = row.slot.propose(&input);
-        let decided = arbitrate(&input, &mut OnlyUnnamedSearch);
+        let decided = arbitrate(&input, &mut OnlyUnrecognized);
 
         // Assert
         assert!(!matches!(own, Reading::NotMine), "{}: {own:?}", row.name);
@@ -195,7 +195,7 @@ fn a_rejection_no_proposer_knows_leaves_the_optional_search_out() {
     let class = effective(FailureClass::BadRequest);
     let search = [GENERIC_CAPABILITY.to_string()];
     for (name, optional_search, expected) in [
-        ("offered", &search[..], Arbitration::ToolRemoval),
+        ("offered", &search[..], Arbitration::LeaveOut),
         ("none to leave out", &[], Arbitration::Proceed(None)),
     ] {
         // Arrange
@@ -218,10 +218,10 @@ fn a_rejection_no_proposer_knows_leaves_the_optional_search_out() {
 
         // Act
         let proposed = SEARCH.propose(&input).proposal().is_some();
-        let decided = arbitrate(&input, &mut OnlyUnnamedSearch);
+        let decided = arbitrate(&input, &mut OnlyUnrecognized);
 
         // Assert
-        assert_eq!(proposed, expected == Arbitration::ToolRemoval, "{name}");
+        assert_eq!(proposed, expected == Arbitration::LeaveOut, "{name}");
         assert_eq!(decided, expected, "{name}");
     }
 }

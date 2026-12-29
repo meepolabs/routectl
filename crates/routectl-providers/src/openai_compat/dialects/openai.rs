@@ -1,8 +1,11 @@
 //! Vanilla OpenAI: `reasoning.effort` -> top-level `reasoning_effort`,
-//! and ids served the modern chat shape drop sampling params and send
-//! `max_tokens` as `max_completion_tokens` (see `uses_modern_chat_shape`).
+//! "none" for a client that turned reasoning off, and ids served the modern
+//! chat shape drop sampling params and send `max_tokens` as
+//! `max_completion_tokens` (see `uses_modern_chat_shape`).
 //! Reasoning is not surfaced in the response body, so no response/chunk
 //! lifting is needed.
+
+use std::borrow::Cow;
 
 use serde_json::Value;
 
@@ -12,7 +15,7 @@ use routectl_core::{ChatRequest, Result};
 use super::super::dialect::ReasoningDialect;
 use super::Dialect;
 use super::util::{drop_sampling_params, insert_reasoning_effort};
-use crate::effort::wire_effort;
+use crate::effort::openai_effort;
 use crate::model_profile::uses_modern_chat_shape;
 
 /// Vanilla OpenAI reasoning dialect (see module docs).
@@ -32,11 +35,7 @@ impl Dialect for OpenAiDialect {
         req: &ChatRequest,
     ) -> Result<()> {
         let tap = crate::wire_declare::tap(req);
-        if let Some(effort) = req.reasoning.as_ref().and_then(|r| r.effort.as_deref()) {
-            // Vanilla OpenAI has no disable token, so omission is the disable
-            // form -- a `None` effort must never become a positive level.
-            insert_reasoning_effort(obj, wire_effort(effort), tap);
-        }
+        insert_reasoning_effort(obj, self.emitted_effort(req).as_deref(), tap);
         if uses_modern_chat_shape(&req.model) {
             drop_sampling_params(obj, tap);
             // The OpenAI ingress renames the inbound `max_completion_tokens`
@@ -47,6 +46,10 @@ impl Dialect for OpenAiDialect {
             }
         }
         Ok(())
+    }
+
+    fn emitted_effort<'r>(&self, req: &'r ChatRequest) -> Option<Cow<'r, str>> {
+        openai_effort(req.reasoning.as_ref()?).map(Cow::Borrowed)
     }
 }
 
@@ -111,11 +114,10 @@ mod tests {
         assert_eq!(body["reasoning_effort"], "low");
     }
 
-    // effort:"none" is reasoning-OFF: vanilla OpenAI has no disable token, so
-    // reasoning_effort must be OMITTED. It is never replaced by a positive
-    // level.
+    // effort:"none" is reasoning-OFF: a reasoning model with no setting thinks
+    // at its default level, so the token itself goes out.
     #[test]
-    fn none_effort_omits_reasoning_effort() {
+    fn none_effort_is_sent_as_none() {
         let mut req = user_req("gpt-5");
         req.reasoning = Some(ReasoningConfig {
             effort: Some("none".into()),
@@ -133,9 +135,6 @@ mod tests {
         )
         .unwrap();
 
-        assert!(
-            body.get("reasoning_effort").is_none(),
-            "effort:none must omit reasoning_effort, not emit a positive level: {body}"
-        );
+        assert_eq!(body["reasoning_effort"], "none", "{body}");
     }
 }

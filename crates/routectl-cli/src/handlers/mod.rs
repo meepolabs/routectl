@@ -110,6 +110,9 @@ mod stream_tool_identity_tests;
 #[path = "system_turn_placement_e2e_tests.rs"]
 mod system_turn_placement_e2e_tests;
 #[cfg(test)]
+#[path = "thinking_off_e2e_tests.rs"]
+mod thinking_off_e2e_tests;
+#[cfg(test)]
 #[path = "tolerated_reply_log_e2e_tests.rs"]
 mod tolerated_reply_log_e2e_tests;
 #[cfg(test)]

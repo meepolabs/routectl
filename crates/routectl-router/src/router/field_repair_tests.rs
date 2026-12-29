@@ -2340,8 +2340,8 @@ mod probe_value_bound_tests {
 
         assert_eq!(
             oversized_rows.len(),
-            10,
-            "control: the display, three thinking-type and six effort rows read \
+            11,
+            "control: the display, three thinking-type and seven effort rows read \
              the oversized carriers: {oversized_rows:?}",
         );
         assert_eq!(

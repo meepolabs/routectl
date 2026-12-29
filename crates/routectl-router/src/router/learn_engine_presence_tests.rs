@@ -574,7 +574,8 @@ mod closed_table_presence {
 
     /// The presence rows cover every effort row on every lane that spells the
     /// effort field on a Messages-shape body, so a level missing from them
-    /// is a level whose presence nothing pins.
+    /// is a level whose presence nothing pins. The row of "none" is on no such
+    /// lane.
     #[test]
     fn the_presence_rows_cover_every_effort_level_on_each_messages_lane() {
         let names: Vec<&str> = presence_rows().iter().map(|row| row.name).collect();
@@ -589,7 +590,7 @@ mod closed_table_presence {
                 matches!(
                     row.transform,
                     super::super::super::field_repair::FieldTransform::RankedRewrite { .. }
-                )
+                ) && row.path != "output_config.effort.none"
             });
         let mut covered = 0;
         for row in effort_rows {

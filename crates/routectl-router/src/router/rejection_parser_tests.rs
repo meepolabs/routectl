@@ -2863,3 +2863,35 @@ fn the_exact_parallel_tool_calls_texts_are_read_on_the_direct_chat_egress_alone(
         }
     }
 }
+
+/// OpenAI's older wording refuses whatever parameter ends the message, with a
+/// null `error.param` or one naming the same parameter. The wording comes from
+/// public reports, not from a capture.
+///
+/// Mutation check: drop the prefix from `unsupported_parameter` -> red.
+#[test]
+fn the_older_openai_wording_refuses_the_parameter_it_ends_with() {
+    let refused = |name: &str, param: Value| {
+        json!({"error": {
+            "message": format!("Unrecognized request argument supplied: {name}"),
+            "type": "invalid_request_error", "param": param, "code": null}})
+        .to_string()
+    };
+    let dropped = Outcome::Row("top_p", SelfIdentifying, UnsupportedField);
+    for (name, body, expected) in [
+        ("null param", refused("top_p", Value::Null), dropped.clone()),
+        ("same param", refused("top_p", json!("top_p")), dropped),
+        (
+            "another param",
+            refused("top_p", json!("temperature")),
+            Outcome::Row("temperature", SelfIdentifying, InvalidValue),
+        ),
+        (
+            "more after the name",
+            refused("top_p and more", Value::Null),
+            Outcome::NotLocalized,
+        ),
+    ] {
+        assert_eq!(outcome(OPENAI_COMPAT, 400, &body), expected, "{name}");
+    }
+}

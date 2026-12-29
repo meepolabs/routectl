@@ -23,6 +23,7 @@ mod repair_chain {
     include!("field_repair_chain_effort_pick_tests.rs");
     include!("field_repair_operator_effort_tests.rs");
     include!("field_repair_learning_off_tests.rs");
+    include!("field_repair_chain_off_tests.rs");
     include!("field_repair_chain_later_attempt_tests.rs");
     include!("field_repair_one_call_tests.rs");
     include!("field_repair_config_value_tests.rs");

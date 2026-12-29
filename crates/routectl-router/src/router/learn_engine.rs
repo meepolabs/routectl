@@ -21,6 +21,7 @@
 //! [`AttemptLearning::observe_generic`], which applies it later in the error
 //! path, after the class observability.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -39,11 +40,11 @@ use super::config_value::ConfigRefusal;
 use super::field_preflight::{FieldPreflightPlan, PreflightedRow};
 use super::field_repair::{
     FieldRepairHandle, FieldRepairPlan, FieldRepairRow, FieldRepairTable, FieldSettlementMode,
-    MemberOwner,
+    MemberOwner, off_capability_key,
 };
 use super::learn_proposers::{
     BetaProposer, CapabilityProposer, CarriedMemberProposer, FieldRowProposer, ReplayProposer,
-    ToolChangeProposer, UnrecognizedSearchProposer,
+    ToolChangeProposer, UnrecognizedProposer,
 };
 use super::learn_revert::{MatchedEdit, SentSlot, TargetRevert};
 use super::rejection_parser::{
@@ -132,10 +133,13 @@ impl EffortRank {
 pub(super) enum SentEffort {
     /// A member of the effort rank.
     Rank(EffortRank),
+    /// The "none" an OpenAI-format body carries for a client that turned
+    /// reasoning off.
+    Off,
     /// The body carries no effort.
     Absent,
-    /// The body carries an effort outside the rank: `none`, an unknown
-    /// token, or a value that is not a string.
+    /// The body carries an effort outside the rank: an unknown token, a value
+    /// that is not a string, or the "none" of any other format.
     OutOfRank,
     /// Cannot be told: no egress record, an unparseable body, or an egress
     /// kind whose effort is not read.
@@ -296,16 +300,17 @@ pub(super) enum Proposal {
     /// Re-send the attempt withholding the named client `anthropic-beta`
     /// flags; a success then learns a `beta:<flag>` negative for each.
     Beta { flags: Vec<String> },
-    /// Re-send the attempt without the named tools; a success then learns a
-    /// negative for the lane under their capability key.
-    ToolRemoval(RemovedTools),
+    /// Re-send the attempt without the part; a success then learns a negative
+    /// for the lane under its capability key when the rejection named it.
+    LeaveOut(LeftOut),
     /// Learn a generic capability negative for the attributed capability.
     Capability(ResolvedCapability),
 }
 
-/// What a [`Proposal::ToolRemoval`] takes off the attempt.
+/// The part a [`Proposal::LeaveOut`] takes off the attempt: one the turn runs
+/// without.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum RemovedTools {
+pub(super) enum LeftOut {
     /// The tool-change blocks of prior system turns.
     Changes,
     /// Every hosted web search tool.
@@ -315,26 +320,31 @@ pub(super) enum RemovedTools {
         /// that named nothing proves nothing about it, even when it helps.
         is_named: bool,
     },
+    /// The "none" that turns reasoning off, after a rejection that said
+    /// nothing routectl reads: it proves nothing about it either.
+    OffEffort,
 }
 
-impl RemovedTools {
+impl LeftOut {
     /// The capability key a repaired success teaches a negative for.
-    pub(super) fn capability_key(&self) -> &str {
+    pub(super) fn capability_key(&self) -> Cow<'_, str> {
         match self {
-            Self::Changes => crate::feature_keys::TOOL_CHANGES,
-            Self::Search { key, .. } => key,
+            Self::Changes => crate::feature_keys::TOOL_CHANGES.into(),
+            Self::Search { key, .. } => key.into(),
+            Self::OffEffort => off_capability_key().into(),
         }
     }
 
-    /// Whether a success without the tools teaches that the lane refuses them.
+    /// Whether a success without the part teaches that the lane refuses it.
     const fn is_proven(&self) -> bool {
         match self {
             Self::Changes => true,
             Self::Search { is_named, .. } => *is_named,
+            Self::OffEffort => false,
         }
     }
 
-    /// What the rejection said about the tools, as the retry's log line names
+    /// What the rejection said about the part, as the retry's log line names
     /// it.
     pub(super) const fn reason(&self) -> &'static str {
         if self.is_proven() {
@@ -381,7 +391,7 @@ pub(super) enum ProposerSlot {
     Beta(BetaProposer),
     ToolChange(ToolChangeProposer),
     Capability(CapabilityProposer),
-    UnrecognizedSearch(UnrecognizedSearchProposer),
+    Unrecognized(UnrecognizedProposer),
 }
 
 impl ProposerSlot {
@@ -394,7 +404,7 @@ impl ProposerSlot {
 
     /// Whether this slot acts only on a rejection no earlier slot recognized.
     const fn needs_unrecognized(self) -> bool {
-        matches!(self, Self::UnrecognizedSearch(_))
+        matches!(self, Self::Unrecognized(_))
     }
 }
 
@@ -407,7 +417,7 @@ impl Proposer for ProposerSlot {
             Self::Beta(proposer) => proposer.propose(input),
             Self::ToolChange(proposer) => proposer.propose(input),
             Self::Capability(proposer) => proposer.propose(input),
-            Self::UnrecognizedSearch(proposer) => proposer.propose(input),
+            Self::Unrecognized(proposer) => proposer.propose(input),
         }
     }
 }
@@ -421,7 +431,7 @@ pub(super) const ARBITRATION_ORDER: [ProposerSlot; 7] = [
     ProposerSlot::Beta(BetaProposer),
     ProposerSlot::ToolChange(ToolChangeProposer),
     ProposerSlot::Capability(CapabilityProposer),
-    ProposerSlot::UnrecognizedSearch(UnrecognizedSearchProposer),
+    ProposerSlot::Unrecognized(UnrecognizedProposer),
 ];
 
 /// The effects a winning repair proposal has on the attempt. Each returns
@@ -432,7 +442,7 @@ pub(super) trait RepairSink {
     fn canary_retry(&mut self, named: NamedRejection) -> bool;
     fn remove_member(&mut self, path: &RawPath, owner: MemberOwner, tier: SignalTier) -> bool;
     fn withhold_betas(&mut self, flags: Vec<String>) -> bool;
-    fn remove_tools(&mut self, removed: RemovedTools) -> bool;
+    fn leave_out(&mut self, part: LeftOut) -> bool;
 }
 
 /// What the arbitration decided for one rejection.
@@ -442,7 +452,7 @@ pub(super) enum Arbitration {
     FieldRepair,
     CanaryRetry,
     BetaRepair,
-    ToolRemoval,
+    LeaveOut,
     /// No repair took. Carries the generic capability proposal, if any, for
     /// the generic learner to apply.
     Proceed(Option<ResolvedCapability>),
@@ -523,9 +533,7 @@ fn take_proposal(proposal: Proposal, sink: &mut impl RepairSink) -> Option<Arbit
         Proposal::Beta { flags } => sink
             .withhold_betas(flags)
             .then_some(Arbitration::BetaRepair),
-        Proposal::ToolRemoval(removed) => sink
-            .remove_tools(removed)
-            .then_some(Arbitration::ToolRemoval),
+        Proposal::LeaveOut(part) => sink.leave_out(part).then_some(Arbitration::LeaveOut),
         Proposal::Capability(resolved) => Some(Arbitration::Proceed(Some(resolved))),
     }
 }
@@ -591,12 +599,12 @@ pub(super) struct AttemptLearning<'a> {
     /// one takes. Settled as `beta:` negatives only by a later success.
     repaired_betas: Vec<String>,
     /// The position, among the request's pending wire rejections, of each one
-    /// answered by withholding betas or removing tools; a later success marks
+    /// answered by withholding betas or leaving a part out; a later success marks
     /// them repaired.
     left_out_rejections: Vec<usize>,
-    /// What this target's tool repairs removed, each at most once; settled as
+    /// The parts this target's repairs left out, each at most once; settled as
     /// a negative for each proven one only by a later success.
-    tools_removed: Vec<RemovedTools>,
+    left_out: Vec<LeftOut>,
     skip_replay_backoff: bool,
     /// The generic capability proposal of the last rejection that took no
     /// repair, held until [`Self::observe_generic`] applies it.
@@ -636,7 +644,7 @@ impl<'a> AttemptLearning<'a> {
             canary_repair: None,
             repaired_betas: Vec::new(),
             left_out_rejections: Vec::new(),
-            tools_removed: Vec::new(),
+            left_out: Vec::new(),
             skip_replay_backoff: false,
             pending_capability: None,
             revert: TargetRevert::default(),
@@ -997,13 +1005,10 @@ impl<'a> AttemptLearning<'a> {
             self.repaired_betas.as_slice()
         };
         if !teaches_nothing {
-            let proven = self
-                .tools_removed
-                .iter()
-                .filter(|removed| removed.is_proven());
-            for removed in proven {
+            let proven = self.left_out.iter().filter(|part| part.is_proven());
+            for part in proven {
                 self.router.learn_repaired_tool_removal(
-                    removed.capability_key(),
+                    &part.capability_key(),
                     target,
                     req,
                     dedupe,
@@ -1046,6 +1051,7 @@ mod learn_rejection;
 
 #[path = "learn_beta_repair.rs"]
 mod learn_beta_repair;
+pub(super) use learn_beta_repair::{UnreadOffWarned, unread_off_warned};
 
 #[cfg(test)]
 #[path = "learn_engine_tests.rs"]

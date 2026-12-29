@@ -823,8 +823,8 @@ pub(super) fn force_stream_include_usage(
 const INCLUDE_USAGE_POINTER: &str = "/stream_options/include_usage";
 
 /// The canonical effort reaches this wire only as a dialect's flat
-/// `reasoning_effort`. When the finished body carries none (a dialect with
-/// no effort field, reasoning disabled, or `effort: "none"`), declare the
+/// `reasoning_effort`. When the finished body carries none (a dialect
+/// with no effort field, or one that turns reasoning off in another way), declare the
 /// field a Chat client spells it as removed.
 fn declare_effort_withheld(
     tap: Option<&WireTap>,
@@ -832,14 +832,40 @@ fn declare_effort_withheld(
     req: &ChatRequest,
 ) {
     let carried = req.reasoning.as_ref().is_some_and(|r| r.effort.is_some());
-    if carried && !obj.contains_key("reasoning_effort") {
+    if carried && !obj.contains_key(REASONING_EFFORT_KEY) {
         declare_member(
             tap,
             EditSite::DialectFieldStrip,
-            "reasoning_effort",
+            REASONING_EFFORT_KEY,
             EditKind::Remove,
         );
     }
+}
+
+/// The key the effort travels under on this wire.
+const REASONING_EFFORT_KEY: &str = "reasoning_effort";
+
+/// The level the Chat body for `req` carries as `reasoning_effort`: the extras
+/// value merged last when the request holds one that reaches this wire, else
+/// what its dialect writes. An extras value that is not a string is no level.
+///
+/// Reads a request whose operator extras are already merged in; a separate
+/// `payload_extras` argument to the body writer is not seen.
+pub fn emitted_effort(req: &ChatRequest) -> Option<std::borrow::Cow<'_, str>> {
+    fn held(extras: Option<&Value>) -> Option<&Value> {
+        extras?.get(REASONING_EFFORT_KEY)
+    }
+    let internal = &req.routectl_internal;
+    let merged = held(req.provider_extras.as_ref());
+    let is_sent = super::carriers::emits_carriers(req)
+        || held(internal.operator_payload_extras.as_deref()) == merged;
+    if let Some(merged) = merged.filter(|_| is_sent) {
+        return merged.as_str().map(std::borrow::Cow::Borrowed);
+    }
+    let dialect = internal
+        .reasoning_dialect
+        .map_or_else(ReasoningDialect::default, ReasoningDialect::from);
+    dialect.as_dyn().emitted_effort(req)
 }
 
 /// Declare an edit at top-level member `key`, when a tap is listening and

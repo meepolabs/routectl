@@ -126,6 +126,7 @@ fn effort_level_label(level: &str) -> Option<&'static str> {
         "high" => "High effort",
         "xhigh" => "Extra high effort",
         "max" => "Max effort",
+        "none" => "Effort none",
         _ => return None,
     })
 }

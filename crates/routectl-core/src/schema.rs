@@ -568,6 +568,10 @@ pub struct RoutectlInternal {
     /// sent none, filling it from [`Self::max_output_tokens`]. Set by the
     /// router per target; false on an egress that forwards omission.
     pub fills_max_tokens: bool,
+    /// The client turned reasoning off, and the "none" that says so was
+    /// replaced by a level or left out because the target refuses it. The
+    /// egress then adds nothing that asks for reasoning.
+    pub reasoning_off_repaired: bool,
 
     /// The egress this attempt is sent with, for a reader that must know what
     /// its body will carry. Set by the router per target; `None` before a
@@ -1221,7 +1225,7 @@ pub struct ReasoningConfig {
 
 impl ReasoningConfig {
     /// Effort token that turns reasoning off.
-    const OFF_EFFORT: &'static str = "none";
+    pub const OFF_EFFORT: &'static str = "none";
 
     /// Whether this config asks for reasoning to be off: `enabled` is
     /// `Some(false)` or `effort` is `"none"`. An explicit `"none"` effort

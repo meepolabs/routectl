@@ -460,6 +460,9 @@ pub struct Router {
     /// Warn-once dedup for a refused `payload_extras` setting. Reset on a
     /// Router rebuild, which re-warns once.
     config_setting_warned: config_value::SettingWarned,
+    /// Warn-once dedup for an effort of "none" refused in unknown words. Reset
+    /// on a Router rebuild, which re-warns once.
+    unread_off_warned: learn_engine::UnreadOffWarned,
     /// Test-only: an RFC 6901 pointer every installed wire tap removes from
     /// the request body the egress deposits, simulating an egress that lost
     /// that member. `None` everywhere but the synthetic-loss tests.
@@ -2070,6 +2073,7 @@ impl Router {
             wire_check_params: crate::wire_check_state::WireCheckParams::default(),
             edit_rejected_warned: learn_revert::edit_rejected_warned(),
             config_setting_warned: config_value::setting_warned(),
+            unread_off_warned: learn_engine::unread_off_warned(),
             #[cfg(any(test, feature = "test-utils"))]
             wire_tap_drop: None,
             #[cfg(test)]

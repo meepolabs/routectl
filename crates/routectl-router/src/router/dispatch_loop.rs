@@ -872,7 +872,7 @@ impl Router {
                         // The learner repair branches: replay strip, then
                         // envelope field, then the canary's same-field retry,
                         // then a carried member, then the named beta withhold,
-                        // then a tool removal.
+                        // then leaving out a part the turn runs without.
                         // A FIXED correctness branch, not a retry policy: each
                         // is limited by its own gates, re-dispatches this
                         // same target with no backoff, and draws the shared

@@ -5,14 +5,14 @@
 //! the levels it lists. Also the Responses dialect's whole reader, which
 //! localizes any other parameter only by the unsupported-parameter template.
 
-use routectl_core::ParsedErrorBody;
 use routectl_core::capability::SignalTier;
+use routectl_core::{ParsedErrorBody, ReasoningConfig};
 use routectl_providers::effort::VALID_EFFORT_TOKENS;
 
 use super::super::field_repair::{FieldRepairTable, FieldSurface, FieldTransform};
 use super::super::learn_engine::SentEffort;
 use super::{
-    Attribution, LocalizedPath, NamedRejection, RejectionKind, RejectionValue, is_name,
+    Attribution, Dialect, LocalizedPath, NamedRejection, RejectionKind, RejectionValue, is_name,
     is_name_byte, localize_openai, unsupported_parameter,
 };
 
@@ -22,6 +22,17 @@ const EFFORT_PATH: &str = "output_config.effort";
 /// The `error.param` the Responses API names an effort level refusal by, and
 /// the wire path that level travels in.
 const RESPONSES_EFFORT_PARAM: &str = "reasoning.effort";
+
+/// The `error.param` a Chat refusal of an effort level names, and the member
+/// that level travels in.
+const CHAT_EFFORT_PARAM: &str = "reasoning_effort";
+
+const CHAT_UNSUPPORTED_EFFORT_LEAD_IN: &str =
+    "Unsupported value: 'reasoning_effort' does not support '";
+const CHAT_UNSUPPORTED_VALUE_CLOSE: &str = "' with this model. ";
+
+/// The lead-in of a validator's list of accepted values.
+const VALUE_LIST_LEAD_IN: &str = "Input should be ";
 
 /// Separators between members of a value list, longest first so `, or ` and
 /// `, and ` are not read as `, ` followed by prose.
@@ -154,29 +165,28 @@ pub(super) fn levels_mask(tokens: &[&str]) -> u8 {
 
 const _: () = assert!(VALID_EFFORT_TOKENS.len() <= u8::BITS as usize);
 
-/// Whether `segments` spell the canonical effort field.
-pub(super) fn is_effort_field(segments: &[&str]) -> bool {
-    segments.iter().copied().eq(EFFORT_PATH.split('.'))
+/// The canonical path of the effort field, segment by segment.
+pub(super) fn effort_segments() -> impl Iterator<Item = &'static str> {
+    EFFORT_PATH.split('.')
 }
 
-/// The [`levels_mask`] of `replacements` when `segments` is the canonical
-/// effort field; `0` for any other field, whatever its list names.
-pub(super) fn effort_field_levels(segments: &[&str], replacements: &[&str]) -> u8 {
-    if is_effort_field(segments) {
-        levels_mask(replacements)
-    } else {
-        0
-    }
+/// Whether `segments` name the effort field of a body in `dialect`: by its
+/// canonical spelling, or on a Chat body by that body's own. The Chat spelling
+/// is not canonicalized, so a `payload_extras` setting of that name keeps it.
+pub(super) fn is_effort_field(dialect: Dialect, segments: &[&str]) -> bool {
+    segments.iter().copied().eq(effort_segments())
+        || (dialect == Dialect::OpenAi && segments == [CHAT_EFFORT_PARAM])
 }
 
 /// A refusal of the effort field, named as the ranked row of the level
 /// `sent`, the one the refused attempt's egress body carried.
 ///
-/// Fails closed, naming no row, when the sent level is not a rank member
-/// (unknown, absent, `none` or another token), when the envelope echoes a
-/// refused value other than the sent level, or when the lane's view has no
-/// ranked row for it. A refused field carries no value. A refused value
-/// carries the levels the envelope listed, and names no row when that list
+/// Fails closed, naming no row, when the sent level is neither a rank member
+/// nor the "none" of an OpenAI-format body (unknown, absent or another token),
+/// when the envelope echoes a refused value other than the sent level, or when
+/// the lane's view has no ranked row for it. A refused field carries no value.
+/// A refused value carries the levels the envelope listed, and names no row
+/// when that list
 /// holds the sent level (the envelope contradicts its own refusal) or no
 /// rank member at all.
 pub(super) fn ranked_rejection(
@@ -184,20 +194,19 @@ pub(super) fn ranked_rejection(
     localized: &LocalizedPath<'_>,
     sent: SentEffort,
 ) -> Option<NamedRejection> {
-    let SentEffort::Rank(rank) = sent else {
-        return None;
+    let level = match sent {
+        SentEffort::Rank(rank) => rank.token(),
+        SentEffort::Off => ReasoningConfig::OFF_EFFORT,
+        SentEffort::Absent | SentEffort::OutOfRank | SentEffort::Unknown => return None,
     };
-    if localized
-        .echoed
-        .is_some_and(|echoed| echoed != rank.token())
-    {
+    if localized.echoed.is_some_and(|echoed| echoed != level) {
         return None;
     }
     let value = match localized.kind {
         RejectionKind::UnsupportedField => None,
         RejectionKind::InvalidValue => {
             let listed = localized.levels;
-            if listed == 0 || listed & rank.bit() != 0 {
+            if listed == 0 || localized.replacements.contains(&level) {
                 return None;
             }
             Some(RejectionValue::Levels(listed))
@@ -205,7 +214,7 @@ pub(super) fn ranked_rejection(
     };
     let row = table.lane_rows().find(|row| {
         matches!(row.transform, FieldTransform::RankedRewrite { .. })
-            && row.surface == FieldSurface::Effort(rank.token())
+            && row.surface == FieldSurface::Effort(level)
     })?;
     Some(NamedRejection {
         row,
@@ -298,16 +307,78 @@ pub(super) fn localize_responses(parsed: &ParsedErrorBody) -> Option<Attribution
             .then(|| localize_openai(parsed))
             .flatten();
     }
+    localize_effort_param(parsed, |message| {
+        responses_value_refusal(message).map(|(echoed, levels)| (Some(echoed), levels))
+    })
+}
+
+/// The level a value refusal repeats, when it does, and the levels it lists.
+type RefusedLevel<'m> = (Option<&'m str>, Vec<&'m str>);
+
+/// The OpenAI envelope reading of a refusal whose `error.param` names the
+/// effort field, with what `read` finds in its message.
+fn localize_effort_param<'p>(
+    parsed: &'p ParsedErrorBody,
+    read: impl FnOnce(&'p str) -> Option<RefusedLevel<'p>>,
+) -> Option<Attribution<'p>> {
     let attribution = localize_openai(parsed)?;
-    let Some((echoed, levels)) = parsed.error_message().and_then(responses_value_refusal) else {
+    let Some((echoed, levels)) = parsed.error_message().and_then(read) else {
         return Some(attribution);
     };
     Some(Attribution {
         presupposes_presence: true,
         replacements: levels,
-        echoed: Some(echoed),
+        echoed,
         ..attribution
     })
+}
+
+/// A Chat refusal of an effort level: one whose `error.param` names the effort,
+/// or, with none, one whose own text does. A text that names no field and only
+/// lists effort levels is inferred, as on Bedrock. `None` for every other
+/// refusal, and for one whose `error.param` names another member.
+pub(super) fn localize_chat_effort(parsed: &ParsedErrorBody) -> Option<Attribution<'_>> {
+    match parsed.value().pointer("/error/param") {
+        Some(param) if param.as_str() == Some(CHAT_EFFORT_PARAM) => {
+            return localize_effort_param(parsed, chat_value_refusal);
+        }
+        Some(param) if !param.is_null() => return None,
+        _ => {}
+    }
+    let message = parsed.error_message()?;
+    unsupported_effort_level(message)
+        .or_else(|| unknown_effort_variant(message))
+        .map(|attribution| Attribution {
+            path: CHAT_EFFORT_PARAM,
+            ..attribution
+        })
+        .or_else(|| {
+            super::location_prefix(message).filter(|named| {
+                named.path == CHAT_EFFORT_PARAM && named.tier == SignalTier::SelfIdentifying
+            })
+        })
+}
+
+/// The level a Chat message about the effort field refuses, when it repeats it,
+/// and the levels it lists: a value refusal in an OpenAI form, the `Supported
+/// levels` refusal, the serde refusal of a variant, or a validator's `Input
+/// should be` list, behind the field's name or not.
+fn chat_value_refusal(message: &str) -> Option<RefusedLevel<'_>> {
+    let openai = responses_value_refusal(message).or_else(|| unsupported_chat_value(message));
+    if let Some((echoed, levels)) = openai {
+        return Some((Some(echoed), levels));
+    }
+    if let Some(named) =
+        unsupported_effort_level(message).or_else(|| unknown_effort_variant(message))
+    {
+        return Some((named.echoed, named.replacements));
+    }
+    let reason = message
+        .split_once(": ")
+        .filter(|(path, _)| *path == CHAT_EFFORT_PARAM)
+        .map_or(message, |(_, reason)| reason);
+    let listed = quoted_list(reason.strip_prefix(VALUE_LIST_LEAD_IN)?);
+    (!listed.is_empty()).then_some((None, listed))
 }
 
 /// `Invalid value: '<x>'. Supported values are: ...` or `Unsupported value:
@@ -318,6 +389,20 @@ fn responses_value_refusal(message: &str) -> Option<(&str, Vec<&str>)> {
     let (echoed, rest) = invalid_value_head(message).or_else(|| unsupported_value_head(message))?;
     let rest = rest.strip_prefix(RESPONSES_SUPPORTED_VALUES)?;
     let (values, close) = list_and_rest(rest, ListMembers::Quoted)?;
+    (is_name(echoed) && close == RESPONSES_SUPPORTED_VALUES_CLOSE).then_some((echoed, values))
+}
+
+/// `Unsupported value: 'reasoning_effort' does not support '<x>' with this
+/// model. Supported values are: ...`: the Chat form of the refusal, as captured
+/// for `temperature`, ending in the value list of the Responses one.
+fn unsupported_chat_value(message: &str) -> Option<(&str, Vec<&str>)> {
+    let (echoed, rest) = message
+        .strip_prefix(CHAT_UNSUPPORTED_EFFORT_LEAD_IN)?
+        .split_once(CHAT_UNSUPPORTED_VALUE_CLOSE)?;
+    let (values, close) = list_and_rest(
+        rest.strip_prefix(RESPONSES_SUPPORTED_VALUES)?,
+        ListMembers::Quoted,
+    )?;
     (is_name(echoed) && close == RESPONSES_SUPPORTED_VALUES_CLOSE).then_some((echoed, values))
 }
 

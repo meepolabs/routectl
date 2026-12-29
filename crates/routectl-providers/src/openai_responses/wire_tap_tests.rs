@@ -314,18 +314,10 @@ fn site_rows() -> Vec<SiteRow> {
         row(
             "reasoning summary default",
             || with_effort("low"),
-            request,
+            || with_effort("none"),
             EditSite::ReasoningSummaryDefault,
             "/reasoning/summary",
             EditKind::Add,
-        ),
-        row(
-            "effort none withholds reasoning",
-            || with_effort("none"),
-            || with_effort("low"),
-            EditSite::DialectFieldStrip,
-            "/reasoning",
-            EditKind::Remove,
         ),
         row(
             "encrypted reasoning include",
