@@ -92,6 +92,11 @@ days. `retention_days` changes that; see "Usage accounting" in the
 Grouping by client reads more of the ledger than the other groupings do. Over a very large history the
 dashboard can run out of time for it; pick a shorter range.
 
+A client's row can show a cost that the total leaves out. Requests that share a model, alias, provider and
+account are priced together, and when some of them used something that has no price, such as cache reads with no
+rate, the total counts no cost for any of them. By client they are priced apart, so a client that did not use it
+keeps its cost. The total is the same in every grouping.
+
 ```bash
 routectl usage --today --by alias
 ```
@@ -191,7 +196,8 @@ command never adds the amounts together, and none of them says who paid.
 **On the dashboard** the cost is one figure for all the usage that has a price, whichever credential served it.
 It is always an estimate at API prices, so it is labeled `Estimated cost`; what you were charged may differ. Hover
 the label, or move to it with the Tab key, to read this on the page. Hover a figure to see what it leaves out for
-want of a price.
+want of a price; on Now, the label's text names it too. A dollar figure that leaves something out reads `some
+prices missing` on Now and Accounts, and a cost with no price at all reads `no price`.
 Open a Traffic row to see its figure by credential source, under these names:
 
 | Dashboard | `routectl usage` |

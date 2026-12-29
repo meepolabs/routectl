@@ -546,7 +546,8 @@ pub const CREATE_CAPABILITY_EVENTS_TS_INDEX: &str =
 ///   writes close to one row per processed message.
 /// - `write_error`: the insert failed. One row per distinct `ts_start` among
 ///   the lost rows, written once writing works again, `ts_ms` being that
-///   `ts_start`. A later loss with the same start adds another row.
+///   `ts_start`. Losses with the same start share a row while it is pending;
+///   one after that row was written adds another.
 pub const CREATE_LEDGER_GAPS_TABLE: &str = "\
 CREATE TABLE IF NOT EXISTS ledger_gaps (
     ts_ms   INTEGER NOT NULL,

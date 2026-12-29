@@ -102,11 +102,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `routectl usage`. Part of `/status/query` schema 7.
 
 - **Usage can be grouped by client.** `routectl usage --by client`, `/status/query` with `group_by: client` and the
-  dashboard's Traffic tab show Claude Code, Codex and Other (`claude_code`, `codex_cli` and `other` in the command
-  and the JSON). A client routectl does not recognize counts as Other, and so does a request recorded before
-  routectl stored the client. This grouping reads more of the usage database than the others, so over a very large
-  history it can run out of time on the dashboard. A Traffic read that runs out of time now says so and suggests a
-  shorter range.
+  dashboard's Traffic tab show Claude Code, Codex and Other (`claude_code`, `codex_cli` and `other` in the command and
+  the JSON). A client routectl does not recognize counts as Other, and so does a request recorded before routectl
+  stored the client. This grouping reads more of the usage database than the others, so over a very large history it
+  can run out of time on the dashboard. A Traffic read that runs out of time now says that it is retrying and suggests
+  a shorter range.
 - **The Models tab marks models with active restrictions.** A model shows `Restrictions` beside its state when a rule
   in force keeps a request from getting one of its capabilities as asked: a refusal routectl learned and acts on, an
   `unsupported` override, or a shipped default. Bedrock models normally show it, because three beta flags are
@@ -463,16 +463,18 @@ standalone release tags; their changes are folded into the 0.4.0 and
   figure on Now, Accounts and Traffic is now the sum of `credential_sources` in `/status/query`. It is labeled
   "Estimated cost" on all three, and the `*` mark with its note "at API prices" is gone, because every figure is an
   estimate at API prices. The label says so on hover and on keyboard focus, and so do other labels and column heads
-  that have an explanation. On Now and Accounts a figure that leaves out usage without a price says "some prices
-  missing". Traffic shows the column next to Requests. An opened Traffic row lists the dollars under "Cost by
+  that have an explanation. On Now and Accounts a dollar figure that leaves out usage without a price says "some
+  prices missing", and a cost with no price at all says "no price". The hint of Now's cost label also names what is
+  left out. Traffic shows the column next to Requests. An opened Traffic row lists the dollars under "Cost by
   credential", with `-` for a credential whose requests have no price; a row served by configured credentials alone
   has no list.
 - **The dashboard no longer misreads an idle login, poll or link.** An account with no reading yet says "no reading
   since restart", because older readings are not loaded back at start. A login or API key whose models could not be
-  loaded says "failed to load" instead of "not built". With `[usage] poll = false` the usage poll job reads "Off",
-  not "Running", and `/status/accounts` gains `poll_switched_off`. A link that opens Now for one provider or model no
-  longer shows its figures as those of all providers. A trend line of zeroes runs along the bottom, and the page has
-  a main heading for screen readers.
+  loaded says "failed to load" instead of "not built", and Accounts says that routectl's log has the reason. With
+  `[usage] poll = false` the usage poll job reads "Off", not "Running", with no sweep counts under it, and
+  `/status/accounts` gains `poll_switched_off`. A link that opens Now for one provider or model no longer shows its
+  figures as those of all providers: "All providers" then reads "not read while scoped". A trend line of zeroes runs
+  along the bottom, and the page has a main heading for screen readers.
 - **`cost_usd` in `/status/query` is now the estimate for requests served with a configured credential.** On every
   group, the totals and every series bucket it equals
   `credential_sources.configured_credential.estimated_cost_usd`. It is an estimate at API prices, not real
@@ -642,12 +644,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `encrypted_index` and `citation` wherever they stand. A Bedrock stream frame that does not decode is logged as a byte
   count. With the switch on or off, the outgoing body of a token count on a Bedrock Invoke entry shows the request it
   carries only as `<redacted len=N>`.
-- **Request records lost to a failed database write now mark their time window incomplete, after a restart too.** When
-  the usage database refuses a write, for example because another process holds its lock for more than 5 seconds, the
-  record is dropped and not tried again. Until now nothing in the database showed the loss. routectl counts these
-  records in `ledger_gaps` with the cause `write_error` once writing works again, at the time they were lost, and
-  `routectl usage` then calls the window's walk counts a lower bound. A count still waiting when routectl stops can be
-  lost. The database schema does not change.
+- **Request records lost to a failed database write now mark every time range they belong to as incomplete, after a
+  restart too.** When the usage database refuses a write, for example because another process holds its lock for more
+  than 5 seconds, the record is dropped and not tried again. Until now nothing in the database showed the loss.
+  routectl counts these records in `ledger_gaps` with the cause `write_error` once writing works again, at the time
+  each request started. `routectl usage` then calls the walk counts of a range that would have held such a request a
+  lower bound. A count still waiting when routectl stops can be lost. The database schema does not change.
 - **A whole Messages reply whose thinking has no signature is accepted.** routectl leaves the signature out for a model
   that does not sign, and the `anthropic-messages` and Bedrock Invoke providers of a routectl in front of it then failed
   the whole reply after the model had answered; streams worked. The reply now arrives as it does in a stream: Messages
