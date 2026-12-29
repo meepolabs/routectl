@@ -101,6 +101,20 @@ standalone release tags; their changes are folded into the 0.4.0 and
   a request from another source whose cache-write lifetimes do not add up can now have a price, here and in
   `routectl usage`. Part of `/status/query` schema 7.
 
+- **Usage can be grouped by client.** `routectl usage --by client`, `/status/query` with `group_by: client` and the
+  dashboard's Traffic tab show Claude Code, Codex and Other (`claude_code`, `codex_cli` and `other` in the command
+  and the JSON). A client routectl does not recognize counts as Other, and so does a request recorded before
+  routectl stored the client. This grouping reads more of the usage database than the others, so over a very large
+  history it can run out of time on the dashboard. A Traffic read that runs out of time now says so and suggests a
+  shorter range.
+- **The Models tab marks models with active restrictions.** A model shows `Restrictions` beside its state when a rule
+  in force keeps a request from getting one of its capabilities as asked: a refusal routectl learned and acts on, an
+  `unsupported` override, or a shipped default. Bedrock models normally show it, because three beta flags are
+  withheld there by default. Each capability on `/status/models` gains `restricted`. For Rust users,
+  `routectl_router` gains `dispatch_carries_out`.
+- **The dashboard shows cancelled and disconnected requests without opening a row.** Under the Requests figure, on Now
+  and on each Traffic row, a line counts the requests whose client disconnected and another the cancelled ones, each
+  only when there were any. The error rate still leaves both out.
 - **A model one Codex account may not use no longer costs the request, or the next ones.** When Codex answers that a
   model is not supported for the ChatGPT account that asked, routectl now tries the next target, including
   another account on the same endpoint, and tries the refused account last for that model from then on. This
@@ -382,7 +396,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   literal. `RowCost` gains `Estimated` and `NoUsage`, `QueryError` gains `UnmatchedLifetimes`, and `OpenError`
   gains `InUse`, `NoRoomForCopy` and `NoRoomForBuild`, so an exhaustive `match` needs new arms.
   `QuerySpec::entry_accounts` and `routectl_router`'s `AccountIdentities::entry_accounts` are removed, because
-  seat labels no longer follow the config.
+  seat labels no longer follow the config. For the client grouping, `GroupKey` also gains `client`, `GroupDim` gains
+  `Client`, and `GroupDim::ALL` has five entries.
 - **Breaking for Rust users: `routectl_core::ChunkDelta` gains `refusal`.** It holds streamed refusal text, as
   `Message::refusal` does for a whole reply. Add it to any literal or pattern that names every field, or use
   `..`. The router counts a chunk with non-empty refusal text as content, so such a stream is the answer and
@@ -396,13 +411,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `fallback_served` in `/status/query`, used to count every request recorded at a later entry of its chain,
   including those that failed, were cancelled or whose client left. They now count a request only when a
   later entry answered it successfully. The share is still of all requests, and reads `-` when there are
-  none. The `/status/query` `schema_version` is now 7.
+  none. The line under it on Now always gives the count, as in "0 of 100 req"; it used to be empty at zero. The
+  `/status/query` `schema_version` is now 7.
 - **The cache-hit rate counts only the requests that reported a cache read.** `hit%` and the `cache hit` line in
   `routectl usage`, `cache_hit_pct` in `/status/query` and the dashboard's Cache hit figures used to take in
   the prompt of every request that shared a model, provider, upstream, alias, provider kind and seat with one
   that reported a read. Each request now decides for itself: one with no report is left out, and one that
   reported zero adds its prompt. The rate can read higher than before where some replies carry no cache
-  figure. Part of `/status/query` schema 7.
+  figure. The dashboard explains the figure as "Reported hits and misses, weighted by prompt tokens." Part of
+  `/status/query` schema 7.
 - **Seat groups name the credential recorded with each request, not today's config.** In `routectl usage --by
   seat`, `/status/query` grouped by `seat` and the dashboard's Accounts tab, a request with no recorded login
   used to be labelled from the current provider entry, so switching, renaming or removing a provider moved its
@@ -436,17 +453,26 @@ standalone release tags; their changes are folded into the 0.4.0 and
   errors divided by successes plus errors, where it used to divide by every request, so cancellations and
   client disconnects no longer lower it. A group with neither a success nor an error reads `-` instead of
   `0%` and sorts last. An opened row lists the two counts under "Ended early", and Requests still counts
-  every request. On the Now tab, the line under Requests says "no errors" only when something succeeded.
+  every request. On the Now tab, the line under Requests says "no errors" only when something succeeded, and is
+  left out when nothing succeeded or failed.
 - **The dashboard's Now tab tells an unreported cache read from a zero.** When no request in the range reported
   a cache read, Cache traffic's Read figure is `-` instead of `0`, its line has a gap instead of a zero, and
   the lines under Cache traffic and Cache hit say "no cache read reported". They used to read "0.0x read
   amplification" after a cache write, and "no cache hits yet". A reported zero still reads `0`.
-- **The dashboard's cost counts every priced request once, and shows which credential served it.** The one
-  estimated figure on Now, Accounts and Traffic is now the sum of `credential_sources` in `/status/query`, and
-  requests served with a client's own credential, or whose credential was not recorded, now carry the
-  `* at API prices` mark, as managed logins already did. Usage recorded by older versions can gain the mark. An
-  opened Traffic row lists the dollars under "Cost by credential", with `-` for a credential whose requests have
-  no price; a row served by configured credentials alone has no list.
+- **The dashboard's cost counts every priced request once, and shows which credential served it.** The one estimated
+  figure on Now, Accounts and Traffic is now the sum of `credential_sources` in `/status/query`. It is labeled
+  "Estimated cost" on all three, and the `*` mark with its note "at API prices" is gone, because every figure is an
+  estimate at API prices. The label says so on hover and on keyboard focus, and so do other labels and column heads
+  that have an explanation. On Now and Accounts a figure that leaves out usage without a price says "some prices
+  missing". Traffic shows the column next to Requests. An opened Traffic row lists the dollars under "Cost by
+  credential", with `-` for a credential whose requests have no price; a row served by configured credentials alone
+  has no list.
+- **The dashboard no longer misreads an idle login, poll or link.** An account with no reading yet says "no reading
+  since restart", because older readings are not loaded back at start. A login or API key whose models could not be
+  loaded says "failed to load" instead of "not built". With `[usage] poll = false` the usage poll job reads "Off",
+  not "Running", and `/status/accounts` gains `poll_switched_off`. A link that opens Now for one provider or model no
+  longer shows its figures as those of all providers. A trend line of zeroes runs along the bottom, and the page has
+  a main heading for screen readers.
 - **`cost_usd` in `/status/query` is now the estimate for requests served with a configured credential.** On every
   group, the totals and every series bucket it equals
   `credential_sources.configured_credential.estimated_cost_usd`. It is an estimate at API prices, not real
@@ -504,9 +530,11 @@ standalone release tags; their changes are folded into the 0.4.0 and
   and only when some usage has no price: a row that mixes sources and is fully priced no longer has it.
 - **`routectl usage --detail` no longer prints advisory trim lines.** The `would-trim`,
   `near-lossless-attribution` and `shadow` lines are gone: they estimated a trim that was never applied to a
-  request. The `k-suppressed sessions` heading now says that each line records a below-break-even skip
-  decision, and no longer reads as if a cache marker would otherwise have been sent or as if skipping it saved
-  money. Every other line is unchanged.
+  request. Every other line is unchanged, apart from the section below.
+- **`routectl usage --detail` no longer lists `k-suppressed sessions`.** The setting behind the section is retired, see
+  `k_gated_emission` below. The stored rows are kept and still count in the cache-breakpoint line. **Breaking for
+  Rust users:** `routectl_usage` no longer exports `suppressed_sessions`, `SuppressedSessions`,
+  `SuppressedSessionRow` or `SUPPRESSED_SESSION_CAP`.
 - **`routectl usage --k-calibration` is removed.** The flag and its report, which scored past cache-reuse
   predictions, are gone; passing it is now an unknown-argument error. All other `routectl usage` output is
   unchanged. Token-count calibration is a separate feature and is not affected.
@@ -519,7 +547,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   not edit the file. Check your config before you update, because the daemon does not start with the key
   present. If it was `true`, automatic cache markers it skipped on sessions with little measured reuse are now
   sent. Every other config sends the same requests as before. Usage rows that recorded
-  `auto_skipped:k_below_break_even` stay readable in `routectl usage --detail`, and no new ones are written. The
+  `auto_skipped:k_below_break_even` are kept and still count in the cache-breakpoint line of `routectl usage
+  --detail`, and no new ones are written. The
   reload log line no longer carries `k_gated_emission_before` and `k_gated_emission_after`. For Rust users,
   `routectl_router::CacheConfig::k_gated_emission` is removed.
 - **Breaking for Rust users: the prompt-cache break-even arithmetic is removed.** `routectl_router` no longer
@@ -613,6 +642,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `encrypted_index` and `citation` wherever they stand. A Bedrock stream frame that does not decode is logged as a byte
   count. With the switch on or off, the outgoing body of a token count on a Bedrock Invoke entry shows the request it
   carries only as `<redacted len=N>`.
+- **Request records lost to a failed database write now mark their time window incomplete, after a restart too.** When
+  the usage database refuses a write, for example because another process holds its lock for more than 5 seconds, the
+  record is dropped and not tried again. Until now nothing in the database showed the loss. routectl counts these
+  records in `ledger_gaps` with the cause `write_error` once writing works again, at the time they were lost, and
+  `routectl usage` then calls the window's walk counts a lower bound. A count still waiting when routectl stops can be
+  lost. The database schema does not change.
 - **A whole Messages reply whose thinking has no signature is accepted.** routectl leaves the signature out for a model
   that does not sign, and the `anthropic-messages` and Bedrock Invoke providers of a routectl in front of it then failed
   the whole reply after the model had answered; streams worked. The reply now arrives as it does in a stream: Messages
