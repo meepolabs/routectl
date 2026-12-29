@@ -16,7 +16,9 @@ standalone release tags; their changes are folded into the 0.4.0 and
   `reasoning_dialect` sends `reasoning_content` or `reasoning`, Messages clients now get it as thinking and Responses
   clients as a reasoning item, before the answer, whole and streamed. Text the provider also sends in
   `reasoning_details` is not repeated, unless it comes in a signed entry after the plain text was already streamed. Chat
-  clients get the same reply as before. See "Reasoning on the default dialect" in `docs/CONFIGURATION.md`.
+  clients get the same reply as before. See "Reasoning on the default dialect" in `docs/CONFIGURATION.md`. Breaking for
+  Rust users: `openai_compat::dialects::Dialect::apply_response` takes the client's provenance, and `apply_chunk` takes
+  a `StreamedReasoning` in place of the index.
 - **The log says which part of a streamed reply was lost.** When an event of a Messages stream, or the event that ends
   a Responses stream, has a member of the wrong type, routectl goes on without what it held. It now logs one warning
   per reply and defect with the provider, the event type, the member, and the type expected and found. The warning

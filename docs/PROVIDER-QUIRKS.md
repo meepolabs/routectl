@@ -410,8 +410,8 @@ limit. On a Bedrock Mantle sub-lane field repair acts only on the rows
 a refusal captured on that sub-lane grounds: this ceiling and the
 thinking type (`enabled`, `disabled`, `adaptive`) on the Anthropic lane; the `top_p`, `presence_penalty` and `frequency_penalty` drops on
 the Chat Completions lane (`temperature` is not admitted: its refusal
-there carries the `unsupported_value` code, which field repair does not
-act on for `openai-compat`); the `minimal` and `max` effort levels on the
+there carries the `unsupported_value` code, which on `openai-compat` field
+repair acts on for an effort of `none` alone); the `minimal` and `max` effort levels on the
 Responses lane; and an effort of `none` on both. A refused level of Chat
 Completions `reasoning_effort` other than `none` reaches the client.
 

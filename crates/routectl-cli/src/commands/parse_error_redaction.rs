@@ -1,7 +1,6 @@
 //! Fail-safe redaction of `parse_config` (toml/serde) diagnostics down to
 //! provably-secret-free content, shared by every command that surfaces a
-//! config parse error to the terminal (`doctor` on the read-only load error,
-//! the login config surface on an unparseable file).
+//! config parse error to the terminal.
 //!
 //! The redaction is allowlist / fail-safe by construction: a line is retained
 //! ONLY when its shape is recognized as value-free, and every backtick-quoted
@@ -13,8 +12,9 @@
 //! `unknown field`/`duplicate key` clause when the offending TOML key is a
 //! quoted string). A mistyped secret in a non-string field or a secret used as
 //! a quoted key would otherwise reach the terminal. Schema field/variant NAMES
-//! (always bare keys) are safe to keep; user-controlled names and field VALUES
-//! never are.
+//! (always bare keys) are safe to keep; field VALUES never are, and a name from
+//! the file is kept only on the unknown-key line and in the shape
+//! `is_showable_key` accepts, or as the bare key a type or value clause is about.
 
 use routectl_router::{QUOTED_NAME_PLACEHOLDER, WITHHELD_KEY, is_bare_key, is_showable_key};
 

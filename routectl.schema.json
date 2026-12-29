@@ -204,11 +204,11 @@
       ]
     },
     "HistoryReasoning": {
-      "description": "Outgoing-history reasoning policy for openai-compat providers.\n  - `auto` (default): use the dialect's default. DeepSeek and vLLM\n    strip; OpenAI and OpenRouter pass through.\n  - `strip`: force-drop reasoning fields from outgoing assistant\n    messages, regardless of dialect. Use for DeepSeek v3 / vLLM <=\n    0.6 hosts that 400 on echo-back.\n  - `preserve`: emit the dialect-native preserve shape. Required by\n    DeepSeek v4+, which 400s on missing echo-back.",
+      "description": "Outgoing-history reasoning policy for openai-compat providers.\n  - `auto` (default): use the dialect's default. DeepSeek and vLLM\n    strip; OpenAI strips the plain, unsigned reasoning of a Messages\n    or Responses client and passes the rest through; OpenRouter passes\n    through.\n  - `strip`: force-drop reasoning fields from outgoing assistant\n    messages, regardless of dialect. Use for DeepSeek v3 / vLLM <=\n    0.6 hosts that 400 on echo-back.\n  - `preserve`: emit the dialect-native preserve shape. Required by\n    DeepSeek v4+, which 400s on missing echo-back.",
       "oneOf": [
         {
           "const": "auto",
-          "description": "Use the dialect's default (DeepSeek/vLLM strip; OpenAI/OpenRouter\npass through). Backward-compatible.",
+          "description": "Use the dialect's default (DeepSeek/vLLM strip; OpenAI strips the\nplain, unsigned reasoning of a Messages or Responses client;\nOpenRouter passes through).",
           "type": "string"
         },
         {

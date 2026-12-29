@@ -36,10 +36,10 @@ pub fn load_effective_config(path: &Path) -> Result<LoadedConfig, String> {
 /// The parse body of [`load_effective_config`], WITHOUT the fail-fast
 /// `validate_effective_config` gate.
 ///
-/// Only `config check` uses this: it is the showcase surface that runs the
-/// FULL shared validator suite itself and renders EVERY error with a source
-/// line, so it must receive a parseable-but-semantically-invalid config
-/// intact rather than have the load abort on the first semantic error.
+/// For a surface that must receive a parseable-but-semantically-invalid config
+/// intact rather than have the load abort on the first semantic error, such as
+/// `config check`, which runs the FULL shared validator suite itself and
+/// renders EVERY error with a source line.
 ///
 /// Parse-level failures (unreadable file, version out of range, unknown
 /// fields, a retired key) still return `Err`

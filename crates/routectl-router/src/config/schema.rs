@@ -1893,7 +1893,9 @@ impl From<ReasoningDialect> for routectl_core::CoreReasoningDialect {
 
 /// Outgoing-history reasoning policy for openai-compat providers.
 ///   - `auto` (default): use the dialect's default. DeepSeek and vLLM
-///     strip; OpenAI and OpenRouter pass through.
+///     strip; OpenAI strips the plain, unsigned reasoning of a Messages
+///     or Responses client and passes the rest through; OpenRouter passes
+///     through.
 ///   - `strip`: force-drop reasoning fields from outgoing assistant
 ///     messages, regardless of dialect. Use for DeepSeek v3 / vLLM <=
 ///     0.6 hosts that 400 on echo-back.
@@ -1904,8 +1906,9 @@ impl From<ReasoningDialect> for routectl_core::CoreReasoningDialect {
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum HistoryReasoning {
-    /// Use the dialect's default (DeepSeek/vLLM strip; OpenAI/OpenRouter
-    /// pass through). Backward-compatible.
+    /// Use the dialect's default (DeepSeek/vLLM strip; OpenAI strips the
+    /// plain, unsigned reasoning of a Messages or Responses client;
+    /// OpenRouter passes through).
     #[default]
     Auto,
     /// Force-strip reasoning fields from outgoing assistant messages.

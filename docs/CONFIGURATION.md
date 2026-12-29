@@ -2091,7 +2091,7 @@ that lane grounds. The Chat Completions lane drops `top_p`,
 `presence_penalty` and `frequency_penalty` when the model refuses them.
 `temperature` is not admitted there: the model that refuses it answers
 with the `unsupported_value` code, which the field repair does not act on
-for `openai-compat`, so that refusal reaches the client. A refused level of
+for `temperature` on `openai-compat`, so that refusal reaches the client. A refused level of
 top-level `reasoning_effort` reaches the client too, except `none`: see
 [Thinking turned off](#thinking-turned-off-on-an-openai-format-provider). The Responses lane rewrites a refused
 `reasoning.effort` of `minimal` or `max` to the nearest level the refusal
