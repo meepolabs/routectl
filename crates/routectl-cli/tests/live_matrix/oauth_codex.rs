@@ -39,7 +39,7 @@ use routectl_providers::openai_responses::AuthKind as OpenaiResponsesAuthKind;
 /// `live_anthropic_oauth.rs` (raw token, trimmed, skipped on empty).
 const ENV_BEARER: &str = "OPENAI_OAUTH_ACCESS_TOKEN";
 /// Cheapest model on the chatgpt-oauth surface; matches the entry
-/// recorded in `docs/TESTED_MODELS.md` for this test.
+/// recorded in `docs/LIVE-MATRIX.md` for this test.
 const MODEL: &str = "gpt-5.4-mini";
 const TIMEOUT_SECS: u64 = 60;
 

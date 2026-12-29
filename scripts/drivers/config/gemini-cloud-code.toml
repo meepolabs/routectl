@@ -20,7 +20,7 @@
 # directory. That default resolution is what keeps a driven run off the
 # operator's own state -- no path in this file names it.
 #
-# The model id is the Cloud Code id docs/TESTED_MODELS.md records as
+# The model id is the Cloud Code id docs/LIVE-MATRIX.md records as
 # answered on this format; it was not checked against the account.
 
 version = 5

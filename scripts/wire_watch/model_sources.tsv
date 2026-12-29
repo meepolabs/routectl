@@ -31,7 +31,7 @@ openai-compat.openrouter-paid	hand	2026-12-06	openrouter.ai models page and rank
 anthropic-api	refreshed	2026-12-28	api.anthropic.com v1/models active models	vendor-list
 anthropic-api.front-proxy	refreshed	2026-12-28	api.anthropic.com v1/models active models	vendor-list
 openai-responses	refreshed	2026-12-28	chatgpt.com backend-api codex models endpoint of the Codex client	codex-client-endpoint
-gemini-cloud-code	hand	2026-12-06	routectl docs/TESTED_MODELS.md Cloud Code rows	hand-unverified
+gemini-cloud-code	hand	2026-12-06	routectl docs/LIVE-MATRIX.md Cloud Code rows	hand-unverified
 openai-compat.ollama	refreshed	2026-12-28	ollama.com v1/models list	vendor-list
 openai-compat.openrouter	hand	2026-12-06	openrouter.ai models page free and tools filter	hand-unverified
 bedrock-invoke	refreshed	2026-12-28	bedrock.us-west-2.amazonaws.com ListFoundationModels and system-defined inference list	bedrock-lifecycle-active
