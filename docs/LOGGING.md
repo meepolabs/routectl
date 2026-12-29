@@ -425,6 +425,12 @@ also applies, so `Cookie` and `*-Key` headers are redacted too.
 Token-count fields such as `max_tokens`, usage `input_tokens`, and
 `promptTokenCount` stay visible.
 
+Also independent of the knob, the outgoing body of a token count on a Bedrock
+Invoke entry shows its request, which AWS takes as base64 text under
+`input.invokeModel.body`, only as `<redacted len=N>` (N counts the base64
+characters): no key inside encoded text can be judged. The same request sent
+for a reply is traced field by field like any other body.
+
 Upstream error bodies get the same redaction (credential keys always,
 prompt content when the knob is on) on three log paths: the DEBUG
 `upstream error body` line, each provider's WARN `body_excerpt` field,

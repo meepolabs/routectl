@@ -855,7 +855,8 @@ pub fn log_header_trace_status() {
 /// reach a trace body at any level (a security constraint, not a
 /// prompt-privacy preference). The value of any credential-named key
 /// (`authorization_token`, `authorization`, `api_key`, `*_token`, ...)
-/// is likewise ALWAYS redacted at any depth.
+/// is likewise ALWAYS redacted at any depth, and so is the encoded request a
+/// Bedrock token count carries (`invokeModel.body`).
 ///
 /// When `ROUTECTL_LOG_REDACT_PROMPTS=1` is additionally set, the full
 /// walk also replaces known user-content fields with `<redacted len=N>`
@@ -935,6 +936,7 @@ fn redact_reasoning_artifacts(v: &mut serde_json::Value) {
         serde_json::Value::Object(map) => {
             redact_reasoning_artifact_fields(map);
             redact_credential_fields(map);
+            redact_encoded_request(map);
             for (_, child) in map.iter_mut() {
                 redact_reasoning_artifacts(child);
             }
@@ -995,6 +997,18 @@ fn redact_credential_fields(map: &mut serde_json::Map<String, serde_json::Value>
                 }
             }
         }
+    }
+}
+
+/// The request a Bedrock token count carries as base64 under
+/// `invokeModel.body`. No rule can judge the keys inside it, so it shows only
+/// its length, independent of `ROUTECTL_LOG_REDACT_PROMPTS`.
+fn redact_encoded_request(map: &mut serde_json::Map<String, serde_json::Value>) {
+    if let Some(body) = map
+        .get_mut("invokeModel")
+        .and_then(|invoke| invoke.get_mut("body"))
+    {
+        redact_long_string_leaf(body, 0);
     }
 }
 
@@ -1070,8 +1084,14 @@ enum Place {
     Body,
     /// The input or output items of a Responses body, or the one of an event.
     Items,
+    /// The turns of a `messages` list.
+    Turns,
+    /// The content blocks of a system turn.
+    SystemBlocks,
     /// A tool, a list of them, or the object that holds a tool's function.
     Tool,
+    /// The function declarations of a Gemini tool.
+    Declarations,
     /// A Converse `toolSpec`.
     ToolSpec,
     /// The `inputSchema` of a Converse `toolSpec`, a wrapper of the schema.
@@ -1087,9 +1107,25 @@ enum Place {
 }
 
 impl Place {
+    /// Whether `map`, an object in this place, is of the kind that leads to
+    /// tools: a Responses item that lists them, a system turn, or its block
+    /// that adds them.
+    fn leads_to_tools(self, map: &serde_json::Map<String, serde_json::Value>) -> bool {
+        let label = |key: &str| map.get(key).and_then(serde_json::Value::as_str);
+        match self {
+            Self::Items => matches!(
+                label("type"),
+                Some("additional_tools" | "mcp_list_tools" | "tool_search_output")
+            ),
+            Self::Turns => label("role") == Some("system"),
+            Self::SystemBlocks => label("type") == Some("tool_addition"),
+            _ => false,
+        }
+    }
+
     /// The place of `entry`, the member `key` of an object in this place.
-    /// `lists_tools` says that the object is an item that lists tools.
-    fn member(self, key: &str, entry: &serde_json::Value, lists_tools: bool) -> Self {
+    /// `leads_to_tools` is what [`Self::leads_to_tools`] says of the object.
+    fn member(self, key: &str, entry: &serde_json::Value, leads_to_tools: bool) -> Self {
         match (self, key) {
             (Self::Body, "tools" | "functions") => Self::Tool,
             (Self::Body, "input" | "output") if entry.is_array() => Self::Items,
@@ -1108,16 +1144,23 @@ impl Place {
             )
             | (Self::Format, "format" | "json_schema") => Self::Format,
             (Self::Body, "item") => Self::Items,
-            (Self::Items, "tools") if lists_tools => Self::Tool,
-            (Self::Tool, "tools" | "function" | "functionDeclarations") => Self::Tool,
+            (Self::Body, "messages") => Self::Turns,
+            (Self::Turns, "content") if leads_to_tools => Self::SystemBlocks,
+            (Self::Items | Self::SystemBlocks, "tools") if leads_to_tools => Self::Tool,
+            (Self::Tool, "tools" | "function") => Self::Tool,
+            (Self::Tool, "functionDeclarations") => Self::Declarations,
             (Self::Tool, "toolSpec") => Self::ToolSpec,
             (Self::ToolSpec, "inputSchema") => Self::ToolSpecSchema,
             (
                 Self::Tool,
                 "input_schema" | "inputSchema" | "output_schema" | "outputSchema" | "parameters",
             )
+            | (
+                Self::Declarations,
+                "parameters" | "parametersJsonSchema" | "response" | "responseJsonSchema",
+            )
             | (Self::ToolSpecSchema, "json")
-            | (Self::Format, "schema" | "responseSchema")
+            | (Self::Format, "schema" | "responseSchema" | "responseJsonSchema")
             | (Self::SchemaNames, _) => Self::Schema,
             (Self::Schema, keyword) => match keyword_scope(keyword) {
                 KeyScope::Schema => Self::Schema,
@@ -1131,18 +1174,15 @@ impl Place {
     /// The place of an element of an array in this place.
     const fn element(self) -> Self {
         match self {
-            Self::Items | Self::Tool | Self::Schema => self,
+            Self::Items
+            | Self::Turns
+            | Self::SystemBlocks
+            | Self::Tool
+            | Self::Declarations
+            | Self::Schema => self,
             _ => Self::Data,
         }
     }
-}
-
-/// Whether `map` is a Responses item that lists tools with their schemas.
-fn lists_tools(map: &serde_json::Map<String, serde_json::Value>) -> bool {
-    matches!(
-        map.get("type").and_then(serde_json::Value::as_str),
-        Some("additional_tools" | "mcp_list_tools" | "tool_search_output")
-    )
 }
 
 /// Recursive in-place redaction. Key-aware: only known user-content
@@ -1166,6 +1206,7 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
             // reasoning redaction. Rules live in one shared helper.
             redact_reasoning_artifact_fields(map);
             redact_credential_fields(map);
+            redact_encoded_request(map);
             redact_search_members(map, place);
             // Whole-object replacements first.
             //
@@ -1378,12 +1419,12 @@ fn redact_value(v: &mut serde_json::Value, place: Place) {
             // redacted_thinking data, reasoning id) were already handled
             // above by `redact_reasoning_artifact_fields`.
             let keys: Vec<String> = map.keys().cloned().collect();
-            let lists_tools = lists_tools(map);
+            let leads_to_tools = place.leads_to_tools(map);
             for k in keys {
                 let Some(entry) = map.get_mut(&k) else {
                     continue;
                 };
-                let below = place.member(&k, entry, lists_tools);
+                let below = place.member(&k, entry, leads_to_tools);
                 match k.as_str() {
                     // Always-redact text leaves across all wire shapes.
                     // Covers `{type:"text", text}`, `{type:"input_text",

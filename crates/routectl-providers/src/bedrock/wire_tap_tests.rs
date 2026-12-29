@@ -231,3 +231,70 @@ async fn count_tokens_deposits_the_body_its_envelope_carries() {
         );
     }
 }
+
+/// Count the tokens of one Invoke request and compare the traced line with
+/// the bytes the upstream received.
+fn assert_count_trace_gives_only_the_length() {
+    const PROMPT: &str = "PLANTED-PROMPT-7c1e";
+    const TOKEN: &str = "PLANTED-TOKEN-55ab";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (provider, bodies, _server) = lane(BedrockApiShape::Invoke, Call::Count).await;
+        let (mut req, _tap) = tapped_request();
+        req.messages = vec![routectl_core::test_utils::user_msg(PROMPT)].into();
+        req.tools = Some(vec![routectl_core::ToolDef::Other(serde_json::json!({
+            "type": "web_search_20250305", "name": "web_search", "access_token": TOKEN}))]);
+
+        let ((), events) = routectl_testkit::with_capture(send(&provider, Call::Count, req)).await;
+
+        let wire = bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let carried = carried_body(BedrockApiShape::Invoke, &wire[0]);
+        let carried = String::from_utf8(carried).expect("JSON text");
+        assert!(carried.contains(PROMPT), "control: {carried}");
+        assert!(carried.contains(TOKEN), "control: {carried}");
+        let envelope: serde_json::Value = serde_json::from_slice(&wire[0]).expect("envelope");
+        let encoded = envelope["input"]["invokeModel"]["body"]
+            .as_str()
+            .expect("encoded body");
+        let traced: Vec<_> = events
+            .iter()
+            .filter(|e| e.message == "outgoing request body")
+            .filter_map(|e| e.field("body"))
+            .collect();
+        let expected = format!(
+            r#"{{"input":{{"invokeModel":{{"body":"<redacted len={}>"}}}}}}"#,
+            encoded.len()
+        );
+        assert_eq!(traced, [expected.as_str()]);
+        let all = format!("{events:?}");
+        for hidden in [PROMPT, TOKEN, encoded] {
+            assert!(!all.contains(hidden), "{hidden}: {all}");
+        }
+    });
+}
+
+#[test]
+fn invoke_count_trace_gives_a_length_with_prompt_redaction_on() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "invoke_count_trace_gives_a_length_with_prompt_redaction_on",
+        &[("ROUTECTL_LOG_REDACT_PROMPTS", "1".to_owned())],
+        |_| assert_count_trace_gives_only_the_length(),
+    );
+}
+
+#[test]
+fn invoke_count_trace_gives_a_length_with_prompt_redaction_off() {
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "invoke_count_trace_gives_a_length_with_prompt_redaction_off",
+        &[],
+        |_| assert_count_trace_gives_only_the_length(),
+    );
+}

@@ -2065,6 +2065,17 @@ fn redact_leaves_a_schema_visible_at_every_place_of_a_format() {
         ),
         ("gemini", gemini.clone()),
         (
+            "gemini, json schema members",
+            json!({"tools": [{"functionDeclarations": [{"name": "f", "parametersJsonSchema": named,
+                "response": named, "responseJsonSchema": named}]}],
+                "generationConfig": {"responseJsonSchema": named}}),
+        ),
+        (
+            "tools added in a system turn",
+            json!({"messages": [{"role": "system", "content": [
+                {"type": "tool_addition", "tools": [claude]}]}]}),
+        ),
+        (
             "gemini in an envelope",
             json!({"project": "p", "request": gemini}),
         ),
@@ -2132,6 +2143,23 @@ fn redact_data_that_reads_like_a_schema() {
                 vec![("/input/0/type", json!("new_item"))],
             ),
             (
+                "tools of a user turn",
+                json!({"messages": [{"role": "user", "content": [
+                    {"type": "tool_addition", "tools": [data]}]}]}),
+                vec![("/messages/0/role", json!("user"))],
+            ),
+            (
+                "another block of a system turn",
+                json!({"messages": [{"role": "system", "content": [
+                    {"type": "tool_result", "content": data, "tools": [data]}]}]}),
+                vec![("/messages/0/content/0/type", json!("tool_result"))],
+            ),
+            (
+                "response of a tool that is no declaration",
+                json!({"tools": [{"name": "f", "response": named}]}),
+                vec![("/tools/0/name", json!("f"))],
+            ),
+            (
                 "names in a list",
                 json!({"tools": [{"name": "f", "input_schema": {"properties": [data]}}]}),
                 vec![("/tools/0/name", json!("f"))],
@@ -2148,6 +2176,20 @@ fn redact_data_that_reads_like_a_schema() {
         }
     }
     assert_rows_redact_and_keep_structure(rows);
+}
+
+/// A whole request carried as encoded text cannot be read for its keys, so
+/// its length is all that shows, whether prompts are hidden or not.
+#[test]
+fn redact_an_encoded_request_with_prompt_redaction_on_and_off() {
+    let envelope = |body: &str| json!({"input": {"invokeModel": {"body": body}}});
+    for enabled in [true, false] {
+        let got = redact_prompts_with_flag(&envelope("eyJhIjoxfQ=="), enabled);
+
+        assert_eq!(got, envelope("<redacted len=12>"), "{enabled}");
+    }
+    let other = json!({"body": "visible", "input": {"other": {"body": "visible"}}});
+    assert_eq!(redact_prompts_with_flag(&other, false), other);
 }
 
 /// The schema of a property with one of the hidden names says what the
