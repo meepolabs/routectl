@@ -1,6 +1,7 @@
 //! What each client dialect is sent for an absent, a zero and a positive
 //! cache-read count, on the complete body and the stream's usage: from
-//! canonical usage, and from an upstream's reply bytes.
+//! canonical usage, and from an upstream's reply bytes. The cache-write count
+//! of an Anthropic stream is followed from its reply bytes too.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,7 +23,8 @@ use super::{IngressAdapter, StreamRequestContext};
 use crate::handlers::ingress_handle::ingress_handle;
 use crate::server::AppState;
 
-const CACHE_KEYS: [&str; 3] = [
+const CACHE_KEYS: [&str; 4] = [
+    "cache_creation_input_tokens",
     "cache_read_input_tokens",
     "prompt_tokens_details",
     "input_tokens_details",
@@ -104,7 +106,7 @@ fn last_usage<'a>(data: impl Iterator<Item = &'a str>) -> Value {
         .expect("the stream reports usage")
 }
 
-/// The cache-read members of a rendered usage object.
+/// The cache members of a rendered usage object.
 fn cache_members(usage: &Value) -> Value {
     usage
         .as_object()
@@ -156,6 +158,8 @@ fn a_zero_cache_read_is_visible_to_a_client_of_every_dialect() {
 #[derive(Clone, Copy, Debug)]
 enum Upstream {
     AnthropicStream,
+    /// States the count as its cache write, beside a cache read of 40.
+    AnthropicWriteStream,
     GeminiComplete,
     GeminiStream,
 }
@@ -168,7 +172,9 @@ impl Upstream {
     fn provider(self, base: &str) -> ProviderEntry {
         let key = crate::test_secret::file_ref("k");
         match self {
-            Self::AnthropicStream => ProviderEntry::anthropic_api(key).with_base_url(base),
+            Self::AnthropicStream | Self::AnthropicWriteStream => {
+                ProviderEntry::anthropic_api(key).with_base_url(base)
+            }
             Self::GeminiComplete | Self::GeminiStream => {
                 ProviderEntry::gemini(key).with_base_url(base)
             }
@@ -178,9 +184,23 @@ impl Upstream {
     fn reply(self, count: Option<u32>) -> ResponseTemplate {
         let template = ResponseTemplate::new(200);
         match self {
-            Self::AnthropicStream => {
-                template.set_body_raw(anthropic_sse(count), "text/event-stream")
-            }
+            Self::AnthropicStream => template.set_body_raw(
+                anthropic_sse(with_count(
+                    json!({"input_tokens": 100, "output_tokens": 1}),
+                    "cache_read_input_tokens",
+                    count,
+                )),
+                "text/event-stream",
+            ),
+            Self::AnthropicWriteStream => template.set_body_raw(
+                anthropic_sse(with_count(
+                    json!({"input_tokens": 100, "output_tokens": 1,
+                        "cache_read_input_tokens": 40}),
+                    "cache_creation_input_tokens",
+                    count,
+                )),
+                "text/event-stream",
+            ),
             Self::GeminiComplete => template.set_body_json(gemini_body(count)),
             Self::GeminiStream => template.set_body_raw(
                 format!("data: {}\n\n", gemini_body(count)),
@@ -208,14 +228,9 @@ fn gemini_body(count: Option<u32>) -> Value {
     })
 }
 
-/// An Anthropic stream stating the count on its opener and closing with
+/// An Anthropic stream opening with `opener` usage and closing with
 /// output-only usage.
-fn anthropic_sse(count: Option<u32>) -> String {
-    let opener = with_count(
-        json!({"input_tokens": 100, "output_tokens": 1}),
-        "cache_read_input_tokens",
-        count,
-    );
+fn anthropic_sse(opener: Value) -> String {
     [
         json!({"type": "message_start", "message": {
             "id": "msg_1", "type": "message", "role": "assistant", "model": "u",
@@ -319,4 +334,37 @@ async fn an_upstreams_cache_read_reaches_a_client_of_every_dialect_as_it_was_sta
 
     // Assert
     assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+#[tokio::test]
+async fn an_anthropic_streams_cache_write_reaches_the_client_dialects_that_have_one() {
+    let anthropic = |write: Option<u32>| {
+        with_count(
+            json!({"cache_read_input_tokens": 40}),
+            "cache_creation_input_tokens",
+            write,
+        )
+    };
+    let chat = |write: Option<u32>| {
+        let mut usage = anthropic(write);
+        usage["prompt_tokens_details"] =
+            with_count(json!({"cached_tokens": 40}), "cache_write_tokens", write);
+        usage
+    };
+    for count in COUNTS {
+        for (dialect, want) in [
+            ("anthropic", anthropic(count)),
+            ("chat", chat(count)),
+            (
+                "responses",
+                json!({"input_tokens_details": {"cached_tokens": 40}}),
+            ),
+        ] {
+            // Act
+            let usage = client_usage(dialect, Upstream::AnthropicWriteStream, count).await;
+
+            // Assert
+            assert_eq!(cache_members(&usage), want, "{dialect}, {count:?}");
+        }
+    }
 }

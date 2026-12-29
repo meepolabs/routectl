@@ -1410,6 +1410,66 @@ async fn each_declared_anthropic_exception_explains_only_its_own_change() {
             true,
         ),
         (
+            "a zero cache write stated only beside placeholder zeros is kept",
+            anthropic_stream_with(
+                anthropic_start(
+                    "msg_1",
+                    Some(json!({"input_tokens": 3, "output_tokens": 0})),
+                ),
+                vec![anthropic_delta(
+                    "end_turn",
+                    Some(json!({"input_tokens": 0, "output_tokens": 1,
+                                "cache_creation_input_tokens": 0})),
+                )],
+            ),
+            true,
+        ),
+        (
+            "a zero cache write stated only by the opening is kept",
+            anthropic_stream_with(
+                anthropic_start(
+                    "msg_1",
+                    Some(json!({"input_tokens": 3, "output_tokens": 0,
+                                "cache_creation_input_tokens": 0})),
+                ),
+                vec![anthropic_delta(
+                    "end_turn",
+                    Some(json!({"output_tokens": 1})),
+                )],
+            ),
+            true,
+        ),
+        (
+            "a zero cache write only the opening states is kept beside a closing input",
+            anthropic_stream_with(
+                anthropic_start(
+                    "msg_1",
+                    Some(json!({"input_tokens": 3, "output_tokens": 0,
+                                "cache_creation_input_tokens": 0})),
+                ),
+                vec![anthropic_delta(
+                    "end_turn",
+                    Some(json!({"input_tokens": 3, "output_tokens": 1})),
+                )],
+            ),
+            true,
+        ),
+        (
+            "a zero cache write is kept when no input count is positive",
+            anthropic_stream_with(
+                anthropic_start(
+                    "msg_1",
+                    Some(json!({"input_tokens": 0, "output_tokens": 0,
+                                "cache_creation_input_tokens": 0})),
+                ),
+                vec![anthropic_delta(
+                    "end_turn",
+                    Some(json!({"output_tokens": 1})),
+                )],
+            ),
+            true,
+        ),
+        (
             "message_start id minted for an empty upstream id",
             anthropic_stream_with(
                 anthropic_start("", Some(json!({"input_tokens": 3, "output_tokens": 0}))),

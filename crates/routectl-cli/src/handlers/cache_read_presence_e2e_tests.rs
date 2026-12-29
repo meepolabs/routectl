@@ -1,7 +1,8 @@
 //! An upstream reply's cache-read count from its wire bytes to the persisted
 //! `cache_read` column, on every provider adapter, complete and streamed, and
 //! what the readers of that column make of it: the cache-hit share of a sliced
-//! query and the cache-ignore report. Loopback upstreams, synthetic replies
+//! query and the cache-ignore report. The cache-write count of a stream that
+//! states usage twice is followed the same way. Loopback upstreams, synthetic replies
 //! and scratch ledgers only.
 
 use std::collections::BTreeMap;
@@ -148,10 +149,10 @@ fn complete_body(lane: Lane, count: Option<u32>) -> Value {
     }
 }
 
-/// An Anthropic-shape stream stating `opening` usage and then `closing` usage,
-/// in `lane`'s own framing.
-fn anthropic_stream(lane: Lane, opening: &Value, closing: &Value) -> (&'static str, Vec<u8>) {
-    let events = [
+/// An Anthropic-shape stream stating `opening` usage and then each of
+/// `closings`, in `lane`'s own framing.
+fn anthropic_stream(lane: Lane, opening: &Value, closings: &[Value]) -> (&'static str, Vec<u8>) {
+    let mut events = vec![
         json!({"type": "message_start", "message": {
             "id": "msg_1", "type": "message", "role": "assistant", "model": "u", "content": [],
             "stop_reason": null, "stop_sequence": null, "usage": opening}}),
@@ -160,10 +161,12 @@ fn anthropic_stream(lane: Lane, opening: &Value, closing: &Value) -> (&'static s
         json!({"type": "content_block_delta", "index": 0,
                "delta": {"type": "text_delta", "text": "ok"}}),
         json!({"type": "content_block_stop", "index": 0}),
-        json!({"type": "message_delta",
-               "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": closing}),
-        json!({"type": "message_stop"}),
     ];
+    events.extend(closings.iter().map(|usage| {
+        json!({"type": "message_delta",
+               "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": usage})
+    }));
+    events.push(json!({"type": "message_stop"}));
     if lane == Lane::Invoke {
         let frames = events
             .iter()
@@ -198,7 +201,7 @@ fn frame(event_type: &str, payload: &Value) -> Vec<u8> {
 fn stream_reply(lane: Lane, count: Option<u32>) -> (&'static str, Vec<u8>) {
     match lane {
         Lane::Anthropic | Lane::Invoke => {
-            anthropic_stream(lane, &usage(lane, count), &json!({"output_tokens": 7}))
+            anthropic_stream(lane, &usage(lane, count), &[json!({"output_tokens": 7})])
         }
         Lane::Converse => {
             let frames = [
@@ -536,7 +539,11 @@ async fn a_stream_whose_input_counts_are_all_zero_records_the_zero_read_and_no_i
         let daemon = Daemon::start(lane, &ledger).await;
         for (name, closing) in &closings {
             let id = format!("{}, {name}", lane.provider());
-            let reply = streamed(anthropic_stream(lane, &zeros, closing));
+            let reply = streamed(anthropic_stream(
+                lane,
+                &zeros,
+                std::slice::from_ref(closing),
+            ));
             daemon
                 .turn(OpenAiIngress, &chat_body(true), reply, &id)
                 .await;
@@ -547,6 +554,91 @@ async fn a_stream_whose_input_counts_are_all_zero_records_the_zero_read_and_no_i
 
     // Assert
     assert_eq!(persisted(&db), want);
+}
+
+/// `(input_tokens, cache_write_tokens, cache_write_lifetimes)` by request id.
+type WriteRows = BTreeMap<String, (Option<i64>, Option<i64>, Option<String>)>;
+
+fn persisted_writes(db: &UsageDb) -> WriteRows {
+    db.conn()
+        .prepare(
+            "SELECT request_id, input_tokens, cache_write_tokens, cache_write_lifetimes \
+             FROM requests",
+        )
+        .expect("prepare")
+        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows")
+}
+
+#[tokio::test]
+async fn a_streams_zero_write_is_stored_and_never_replaces_a_stored_write() {
+    // Arrange
+    let bare = json!({"input_tokens": 100, "output_tokens": 1});
+    let opens_zero = json!({"input_tokens": 100, "output_tokens": 1,
+        "cache_creation_input_tokens": 0});
+    let output_only = json!({"output_tokens": 7});
+    let zero = json!({"output_tokens": 7, "cache_creation_input_tokens": 0});
+    let positive = json!({"output_tokens": 7, "cache_creation_input_tokens": 50});
+    let split =
+        |n: u32| json!({"output_tokens": 7, "cache_creation": {"ephemeral_5m_input_tokens": n}});
+    let split_opening = json!({"input_tokens": 100, "output_tokens": 1,
+        "cache_creation": {"ephemeral_5m_input_tokens": 50}});
+    // (case, opening usage, closing usages, the stored row)
+    let cases = [
+        ("none", &bare, vec![output_only.clone()], (100, None, None)),
+        (
+            "opening",
+            &opens_zero,
+            vec![output_only],
+            (100, Some(0), None),
+        ),
+        ("closing", &bare, vec![zero.clone()], (100, Some(0), None)),
+        (
+            "after a write",
+            &bare,
+            vec![positive, zero.clone()],
+            (50, Some(50), None),
+        ),
+        (
+            "beside a split",
+            &split_opening,
+            vec![zero.clone()],
+            (50, Some(50), Some(r#"{"300":50}"#)),
+        ),
+        (
+            "after a split",
+            &bare,
+            vec![split(50), zero.clone()],
+            (50, Some(50), Some(r#"{"300":50}"#)),
+        ),
+        (
+            "after a zero split",
+            &bare,
+            vec![split(0), zero],
+            (100, Some(0), Some(r#"{"300":0}"#)),
+        ),
+    ];
+    let ledger = Ledger::start();
+    let mut want = WriteRows::new();
+
+    // Act
+    for lane in TWO_REPORT_LANES {
+        let daemon = Daemon::start(lane, &ledger).await;
+        for (name, opening, closings, (input, write, lifetimes)) in &cases {
+            let id = format!("{}, {name}", lane.provider());
+            let reply = streamed(anthropic_stream(lane, opening, closings));
+            daemon
+                .turn(OpenAiIngress, &chat_body(true), reply, &id)
+                .await;
+            want.insert(id, (Some(*input), *write, lifetimes.map(str::to_owned)));
+        }
+    }
+    let db = ledger.read(14).await;
+
+    // Assert
+    assert_eq!(persisted_writes(&db), want);
 }
 
 #[tokio::test]
@@ -573,6 +665,12 @@ async fn the_cache_ignore_report_counts_a_streamed_zero_read_and_skips_a_missing
             Some((LaneVerdict::Ignoring, 3, 0)),
         ),
         (
+            "zero read beside a zero write only the opening states",
+            zeros.clone(),
+            &output_only,
+            Some((LaneVerdict::Ignoring, 3, 0)),
+        ),
+        (
             "no read reported beside a write",
             json!({"input_tokens": 5000, "output_tokens": 1,
                 "cache_creation_input_tokens": 300}),
@@ -592,7 +690,11 @@ async fn the_cache_ignore_report_counts_a_streamed_zero_read_and_skips_a_missing
 
             // Act
             for i in 0..TURNS {
-                let reply = streamed(anthropic_stream(lane, opening, closing));
+                let reply = streamed(anthropic_stream(
+                    lane,
+                    opening,
+                    std::slice::from_ref(*closing),
+                ));
                 daemon
                     .turn(AnthropicIngress, &body, reply, &format!("turn-{i}"))
                     .await;

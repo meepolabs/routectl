@@ -139,6 +139,16 @@ fn start_input(input: &Value) -> Option<String> {
     (!is_empty).then(|| input.to_string())
 }
 
+/// The cache count a closing usage reports: the `picked` one, else the one
+/// `stated` by either event unless it is `superseded`.
+///
+/// Only a zero can be left unpicked. It is reported, but the prompt total and
+/// the input source read the picked count: a zero is no evidence of a prompt,
+/// nor of a copied opening.
+fn reported_count(picked: Option<u32>, stated: Option<u32>, superseded: bool) -> Option<u32> {
+    picked.or_else(|| stated.filter(|_| !superseded))
+}
+
 /// Persistent state across SSE events for one streaming response.
 #[derive(Debug, Default)]
 pub struct SseState {
@@ -164,6 +174,13 @@ pub struct SseState {
     /// consumer keeps the last count it sees, so a later unpicked zero must
     /// not follow it.
     positive_cache_read_reported: bool,
+    /// As `positive_cache_read_reported`, for a cache write stated as a total
+    /// or as a lifetime split.
+    positive_cache_write_reported: bool,
+    /// Whether a closing usage already reported a lifetime split. A consumer
+    /// replaces the write total and its split together, so an unpicked zero
+    /// total without a split must not follow it.
+    cache_write_split_reported: bool,
     /// Buffer of opaque events captured while an `OpenBlockKind::Unknown`
     /// block was open. Drained into `ChatChunk.opaque_events` on the
     /// next emitted canonical chunk; flushed onto a synthetic empty
@@ -856,23 +873,19 @@ impl SseState {
                             pick_placeholder(delta, cap_v)
                         }
                     };
-                    let cache_creation_input_tokens = pick_input(
-                        usage.as_ref().and_then(|u| u.cache_creation_input_tokens),
-                        cap.and_then(|c| c.cache_creation_input_tokens),
-                    );
+                    let delta_cache_write =
+                        usage.as_ref().and_then(|u| u.cache_creation_input_tokens);
+                    let cap_cache_write = cap.and_then(|c| c.cache_creation_input_tokens);
+                    let cache_creation_input_tokens =
+                        pick_input(delta_cache_write, cap_cache_write);
                     let delta_cache_read = usage.as_ref().and_then(|u| u.cache_read_input_tokens);
                     let cap_cache_read = cap.and_then(|c| c.cache_read_input_tokens);
                     let cache_read_input_tokens = pick_input(delta_cache_read, cap_cache_read);
-                    // Only a zero can be left unpicked. It is reported, but
-                    // kept out of the prompt total and the input source: it
-                    // is no evidence of a prompt, nor of a copied opening.
-                    let reported_cache_read = if self.positive_cache_read_reported {
-                        cache_read_input_tokens
-                    } else {
-                        cache_read_input_tokens
-                            .or(delta_cache_read)
-                            .or(cap_cache_read)
-                    };
+                    let reported_cache_read = reported_count(
+                        cache_read_input_tokens,
+                        delta_cache_read.or(cap_cache_read),
+                        self.positive_cache_read_reported,
+                    );
                     self.positive_cache_read_reported |=
                         cache_read_input_tokens.is_some_and(|n| n > 0);
                     // prompt_tokens = raw input + cache fields. Anthropic
@@ -888,10 +901,7 @@ impl SseState {
                     );
                     let copied_from_opening = [
                         (usage.as_ref().and_then(|u| u.input_tokens), raw_input),
-                        (
-                            usage.as_ref().and_then(|u| u.cache_creation_input_tokens),
-                            cache_creation_input_tokens,
-                        ),
+                        (delta_cache_write, cache_creation_input_tokens),
                         (delta_cache_read, cache_read_input_tokens),
                     ]
                     .iter()
@@ -934,10 +944,7 @@ impl SseState {
                     let cap_cc = cap
                         .and_then(|c| c.cache_creation.as_ref())
                         .filter(|c| !c.is_empty());
-                    let delta_states_cache_writes = reports_input
-                        && usage
-                            .as_ref()
-                            .is_some_and(|u| u.cache_creation_input_tokens.is_some());
+                    let delta_states_cache_writes = reports_input && delta_cache_write.is_some();
                     let cache_creation = if delta_states_cache_writes {
                         delta_cc
                             .or_else(|| {
@@ -963,6 +970,16 @@ impl SseState {
                             }))
                         })
                     };
+                    self.positive_cache_write_reported |= cache_creation_input_tokens
+                        .is_some_and(|n| n > 0)
+                        || cache_creation.as_ref().is_some_and(|c| c.total() > 0);
+                    let reported_cache_write = reported_count(
+                        cache_creation_input_tokens,
+                        delta_cache_write.or(cap_cache_write),
+                        self.positive_cache_write_reported
+                            || (self.cache_write_split_reported && cache_creation.is_none()),
+                    );
+                    self.cache_write_split_reported |= cache_creation.is_some();
                     // Explicit only when the delta states the uncached input
                     // itself and nothing positive came from the opener; an
                     // absent cache field reads as zero on this wire.
@@ -980,7 +997,7 @@ impl SseState {
                         prompt_tokens,
                         completion_tokens,
                         total_tokens,
-                        cache_creation_input_tokens,
+                        cache_creation_input_tokens: reported_cache_write,
                         cache_read_input_tokens: reported_cache_read,
                         cache_creation,
                         // Server-tool counts arrive on message_delta only
@@ -1280,6 +1297,11 @@ mod sse_event_tests;
 #[cfg(test)]
 #[path = "sse_usage_tests.rs"]
 mod sse_usage_tests;
+
+// Absent, zero and positive cache-write counts on the closing usage.
+#[cfg(test)]
+#[path = "sse_cache_write_presence_tests.rs"]
+mod sse_cache_write_presence_tests;
 
 // Context-management SSE accumulator tests. Drives SseState
 // through thinking + tool_use sequences and asserts pending_cache_writes
