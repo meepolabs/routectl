@@ -193,8 +193,9 @@ model `gpt-5` is configured but failed to load; run `routectl doctor` to see why
 ```
 
 The status is 404. The model is in your config, but routectl could not build its provider, for example because
-its login is not stored or the variable that holds its key is not set. Run `routectl doctor` for the reason. With
-a `default` alias you do not see this message: the request goes to the default model instead.
+its login is not stored or the variable that holds its key is not set. Run `routectl doctor` for the reason. The
+dashboard lists the model under "Needs attention" too. With a `default` alias you do not see this message: the
+request goes to the default model instead, and "Needs attention" is where the failed model shows.
 
 **A 404 with an empty body.** The harness called an address routectl does not serve, usually `/v1` in the
 wrong place. See [Connect a harness](CONNECT-A-HARNESS.md).

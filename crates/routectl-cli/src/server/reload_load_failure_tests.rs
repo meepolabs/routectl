@@ -851,28 +851,72 @@ async fn an_alias_or_default_still_answers_for_a_failed_model() {
 #[tokio::test]
 #[serial_test::serial]
 async fn an_alias_to_a_failed_model_refuses_the_start_with_the_reason() {
-    let extra = one_codex_model("credential = \"oauth://codex\"")
-        + &format!("[aliases]\nfast = \"{FAILED}\"\n");
-    let rows: [(&str, &[Login], &str); 2] = [
+    let own = "credential = \"oauth://codex\"";
+    let explicit = "credential = \"oauth://codex\"\naccount_id_ref = \"oauth://codex#work\"";
+    let stored = credentials_text(&[HEALTHY_LOGIN], "tok-1");
+    let without_id = credentials_text(&[HEALTHY_LOGIN, ("codex", None)], "tok-1");
+    let rows = [
         (
             "no account id",
-            &[HEALTHY_LOGIN, ("codex", None)],
+            own,
+            without_id.as_str(),
             "no ChatGPT account id is recorded for this seat of `oauth://codex`. \
              Run `routectl login codex` first, or set `account_id_ref` explicitly.",
         ),
         (
             "not stored",
-            &[HEALTHY_LOGIN],
-            "this login of `oauth://codex` is not stored. Run `routectl login codex` first.",
+            own,
+            stored.as_str(),
+            "the login `oauth://codex` is not stored. Run `routectl login codex` first.",
+        ),
+        (
+            "labeled login not stored",
+            "credential = \"oauth://codex#work\"",
+            stored.as_str(),
+            "the login `oauth://codex#work` is not stored. \
+             Run `routectl login codex --label work` first.",
+        ),
+        (
+            "account_id_ref names a login that is not stored",
+            explicit,
+            stored.as_str(),
+            "the login `oauth://codex#work` is not stored. \
+             Run `routectl login codex --label work` first, \
+             or change `account_id_ref` to a login that is.",
+        ),
+        (
+            "a label of two words",
+            "credential = \"oauth://codex#my seat\"",
+            stored.as_str(),
+            "the login `oauth://codex` is not stored. \
+             Run `routectl login codex --label` with that seat's label first.",
+        ),
+        (
+            "a label that reads as an option",
+            "credential = \"oauth://codex#-work\"",
+            stored.as_str(),
+            "the login `oauth://codex` is not stored. \
+             Run `routectl login codex --label` with that seat's label first.",
+        ),
+        (
+            "a damaged login file",
+            own,
+            "{\"providers\": {",
+            "the file with the stored logins (credentials.json) could not be read. \
+             Repair that file, then start routectl again.",
         ),
     ];
-    for (case, logins, reason) in rows {
+    for (case, lines, credentials, reason) in rows {
+        // Arrange
+        let extra = one_codex_model(lines) + &format!("[aliases]\nfast = \"{FAILED}\"\n");
+
         // Act
-        let Err(refused) = Rig::with_logins(&extra, logins).await else {
-            panic!("{case}: the start must be refused");
-        };
+        let started = Rig::start(&extra, |path| write_private(path, credentials)).await;
 
         // Assert
+        let Err(refused) = started else {
+            panic!("{case}: the start must be refused");
+        };
         assert_eq!(
             refused.to_string(),
             format!(

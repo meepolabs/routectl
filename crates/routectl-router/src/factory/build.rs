@@ -1131,8 +1131,9 @@ async fn no_account_id_failure(
             };
             BuildFailure::new(
                 routectl_core::Error::Config(format!(
-                    "openai-responses provider `{name}`: this login of `oauth://{provider}` is \
-                     not stored. Run {} first{alternative}.",
+                    "openai-responses provider `{name}`: the login `{}` is not stored. \
+                     Run {} first{alternative}.",
+                    login_reference(provider, label),
                     seat_login_hint(provider, label)
                 )),
                 LoadFailureCause::LoginNotStored {
@@ -1143,8 +1144,8 @@ async fn no_account_id_failure(
         }
         Ok(StoredLogin::Unreadable) => BuildFailure::new(
             routectl_core::Error::Config(format!(
-                "openai-responses provider `{name}`: the file with the stored logins could not \
-                 be read. Repair that file, then restart routectl."
+                "openai-responses provider `{name}`: the file with the stored logins \
+                 (credentials.json) could not be read. Repair that file, then start routectl again."
             )),
             LoadFailureCause::LoginsUnreadable,
         ),
@@ -1177,22 +1178,36 @@ pub(super) fn missing_account_id(
     ))
 }
 
-/// The `routectl login` command, in backticks, that records an account id
-/// for seat `label` of `provider`. A label prints only when it is one plain
-/// shell word that does not start with `-`: seat labels are free text, any
-/// other label would need quoting to run as written, and `--label` does not
-/// take a value that reads as an option, so the hint names the flag without it.
+/// Whether an error text may print the seat label `label`: only when it is one
+/// plain shell word that does not start with `-`. Seat labels are free text,
+/// any other label would need quoting to run as written, and `--label` does
+/// not take a value that reads as an option.
+#[cfg(feature = "openai-responses")]
+fn is_printable_label(label: &str) -> bool {
+    !label.starts_with('-')
+        && label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// The `oauth://` reference of seat `label` of `provider`, without a label
+/// that [`is_printable_label`] refuses.
+#[cfg(feature = "openai-responses")]
+fn login_reference(provider: &str, label: Option<&str>) -> String {
+    match label {
+        Some(label) if is_printable_label(label) => format!("oauth://{provider}#{label}"),
+        _ => format!("oauth://{provider}"),
+    }
+}
+
+/// The `routectl login` command, in backticks, that stores the login of seat
+/// `label` of `provider`. A label that [`is_printable_label`] refuses is left
+/// out, and the hint names the flag without it.
 #[cfg(feature = "openai-responses")]
 fn seat_login_hint(provider: &str, label: Option<&str>) -> String {
-    let is_plain_word = |word: &str| {
-        !word.starts_with('-')
-            && word
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
-    };
     match label {
         None => format!("`routectl login {provider}`"),
-        Some(label) if is_plain_word(label) => {
+        Some(label) if is_printable_label(label) => {
             format!("`routectl login {provider} --label {label}`")
         }
         Some(_) => format!("`routectl login {provider} --label` with that seat's label"),
