@@ -22,7 +22,8 @@ use routectl_core::{
     Role, UpstreamBody,
 };
 use routectl_router::{AliasValue, Config, ResolvedModel, Router, RouterOptions};
-use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageHandle, UsageWriter};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageHandle};
 use serde_json::json;
 
 use crate::handlers::usage_capture::{UsageCapture, build_usage_draft};
@@ -295,7 +296,7 @@ async fn run_session(enabled: bool) -> Outcomes {
     let db_path = dir.path().join("usage.db");
     let config = config(enabled, &db_path);
 
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let seat = Arc::new(CompatSeat::default());
     let live = Arc::new(router_over(&config, Arc::clone(&seat)));
     warm_off_runtime(&db_path, &live, &usage);
@@ -315,7 +316,7 @@ async fn run_session(enabled: bool) -> Outcomes {
         .collect();
     let ledger = field_rows(&db_path);
 
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let restarted_seat = Arc::new(CompatSeat::default());
     let restarted = Arc::new(router_over(&config, Arc::clone(&restarted_seat)));
     warm_off_runtime(&db_path, &restarted, &usage);

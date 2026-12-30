@@ -14,12 +14,15 @@
 
 use super::*;
 use crate::handlers::control::cleared_event;
-use crate::server::test_support::{drain_usage_writer_strict, isolate_usage_db};
+use crate::server::test_support::{
+    drain_usage_writer_strict, drain_usage_writer_with_losses, isolate_usage_db,
+};
 use crate::server::{capability_rebuild, ledger_reader};
 use routectl_router::Config;
 use routectl_router::Router;
 use routectl_router::router::PurgeOutcome;
-use routectl_usage::{CHANNEL_CAPACITY, CapabilityEvent, UsageWriter};
+use routectl_usage::test_support::{Losses, start_writer};
+use routectl_usage::{CHANNEL_CAPACITY, CapabilityEvent};
 use std::sync::Arc;
 
 /// Run BOTH boundary phases -- the guarded cut and the settle -- with a
@@ -204,7 +207,7 @@ async fn every_verdict_survives_a_boundary_and_two_restarts() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     // A pre-reload session learned both classes at revision 1.
     let before = seeded_router_with_both_classes(&config, 1, &usage);
@@ -248,10 +251,6 @@ async fn every_verdict_survives_a_boundary_and_two_restarts() {
         "both verdicts must survive a second consecutive restart",
     );
 
-    // Drop the handle's sender BEFORE shutdown: `shutdown` waits for the
-    // consumer's recv loop to end, which only happens once EVERY sender is
-    // gone. A live handle makes it pay the full drain deadline and then
-    // detach the thread.
     drop(usage);
     drain_usage_writer_strict(writer).await;
 }
@@ -265,7 +264,7 @@ async fn a_restated_survivor_keeps_its_original_observation_age() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     let before = seeded_router_with_both_classes(&config, 1, &usage);
     let survivor = before
@@ -310,10 +309,6 @@ async fn a_restated_survivor_keeps_its_original_observation_age() {
         "a restatement must not reset the observation age (row_age={row_age_ms}ms)",
     );
 
-    // Drop the handle's sender BEFORE shutdown: `shutdown` waits for the
-    // consumer's recv loop to end, which only happens once EVERY sender is
-    // gone. A live handle makes it pay the full drain deadline and then
-    // detach the thread.
     drop(usage);
     drain_usage_writer_strict(writer).await;
 }
@@ -325,7 +320,7 @@ async fn a_reload_with_no_survivors_still_commits_the_boundary() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     let reloaded = Router::new(config.clone());
 
@@ -343,10 +338,6 @@ async fn a_reload_with_no_survivors_still_commits_the_boundary() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].1, "tombstone");
 
-    // Drop the handle's sender BEFORE shutdown: `shutdown` waits for the
-    // consumer's recv loop to end, which only happens once EVERY sender is
-    // gone. A live handle makes it pay the full drain deadline and then
-    // detach the thread.
     drop(usage);
     drain_usage_writer_strict(writer).await;
 }
@@ -391,7 +382,7 @@ async fn a_write_failure_commits_no_row_and_reports_a_failed_boundary() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     // Seed FIRST, then arm the trigger: arming it earlier would abort the
     // seeding itself and the test would exercise an empty ledger.
@@ -428,12 +419,15 @@ async fn a_write_failure_commits_no_row_and_reports_a_failed_boundary() {
         "a failed boundary must leave no new row -- not even the tombstone",
     );
 
-    // Drop the handle's sender BEFORE shutdown: `shutdown` waits for the
-    // consumer's recv loop to end, which only happens once EVERY sender is
-    // gone. A live handle makes it pay the full drain deadline and then
-    // detach the thread.
     drop(usage);
-    drain_usage_writer_strict(writer).await;
+    let losses = drain_usage_writer_with_losses(writer).await;
+    assert_eq!(
+        losses,
+        Losses {
+            write_errors: 1,
+            ..Losses::default()
+        }
+    );
 }
 
 /// Read every capability row as `(ts, verdict, capability)` in append order.
@@ -461,7 +455,7 @@ async fn an_evidence_bearing_survivor_keeps_its_class_through_reload_and_restart
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     // Arrange: a pre-reload session whose wire-shape verdict carries an
     // evidence class.
@@ -552,7 +546,7 @@ async fn a_verified_row_on_a_field_key_is_not_resident_after_a_cold_rebuild() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     // Arrange: one `verified` row on the field key and the same row on the
     // catalog key the live thinking detector emits, behind a current boundary.
@@ -635,7 +629,7 @@ async fn a_stale_boundary_boot_makes_its_own_boundary_durable() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     let catalog = i64::from(Router::new(config.clone()).catalog_version());
     let now = ledger_reader::epoch_ms_now();
@@ -784,7 +778,7 @@ async fn a_refused_admission_leaves_the_live_state_pointer_identical() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     // A live session with both classes resident.
     let before = seeded_router_with_both_classes(&config, 1, &usage);
@@ -835,7 +829,7 @@ async fn the_startup_warm_runs_off_the_tokio_worker() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     // A sibling task that ticks while the warm is in flight.
     let ticks = Arc::new(AtomicU32::new(0));
@@ -898,7 +892,7 @@ async fn a_delayed_pre_boundary_event_is_dropped_while_a_post_admission_field_ev
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
     let catalog = i64::from(Router::new(config.clone()).catalog_version());
     let now = ledger_reader::epoch_ms_now();
 
@@ -966,7 +960,7 @@ async fn a_write_failure_runs_no_boundary_transition() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     let before = seeded_router_with_both_classes(&config, 1, &usage);
     // Arm the failure AFTER seeding, so the batch is admitted and then fails.
@@ -1009,7 +1003,14 @@ async fn a_write_failure_runs_no_boundary_transition() {
     );
 
     drop(usage);
-    drain_usage_writer_strict(writer).await;
+    let losses = drain_usage_writer_with_losses(writer).await;
+    assert_eq!(
+        losses,
+        Losses {
+            write_errors: 1,
+            ..Losses::default()
+        }
+    );
 }
 
 /// The PRODUCTION startup site dispatches the warm off the runtime.
@@ -1045,7 +1046,7 @@ async fn a_committed_boundary_applies_the_reloads_tuning() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     let before = seeded_router_with_both_classes(&config, 1, &usage);
     let mut capability = config.capability.clone();
@@ -1090,7 +1091,7 @@ async fn an_old_router_field_observation_during_an_admitted_boundary_survives_a_
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     let before = seeded_router_with_both_classes(&config, 1, &usage);
     let mut reloaded = Router::new(config.clone());
@@ -1178,7 +1179,7 @@ async fn a_clear_settled_across_a_boundary_stays_cleared_across_two_restarts() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
     let catalog = i64::from(Router::new(config.clone()).catalog_version());
     let now = ledger_reader::epoch_ms_now();
 
@@ -1264,7 +1265,7 @@ async fn a_clear_settled_across_a_boundary_stays_cleared_across_two_restarts() {
     drain_usage_writer_strict(writer).await;
 
     // (6) Two consecutive restarts: the negative must stay ABSENT.
-    let (usage2, writer2) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage2, writer2) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
     let first = restart_from_ledger(&config, &usage2);
     assert!(
         !resident_keys(&first).contains(&field_key()),
@@ -1342,7 +1343,7 @@ async fn an_inferred_survivors_corroboration_survives_a_reload_and_restart() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     // Arrange: one PENDING inferred wire-shape negative (one observation) and one
     // CORROBORATED one (two), both catalog-independent so both survive.
@@ -1516,7 +1517,7 @@ async fn cut_commit_and_restart_inferred(
     let _dir = isolate_usage_db(&mut config);
     config.capability.inferred_window_hours = 1;
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     // Arrange
     let key = field_key();
@@ -1576,7 +1577,7 @@ async fn the_committed_ledger_generation_equals_the_registry_generation() {
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     let before = seeded_router_with_both_classes(&config, 1, &usage);
     let mut reloaded = Router::new(config.clone());
@@ -1661,7 +1662,7 @@ async fn a_purge_that_holds_the_lease_refuses_a_racing_boundary_then_both_commit
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     let before = seeded_router_with_both_classes(&config, 1, &usage);
     let mut reloaded = Router::new(config.clone());
@@ -1776,7 +1777,7 @@ async fn a_purge_attempted_while_a_boundary_is_unsettled_is_refused_then_retried
     let mut config = owning_config();
     let _dir = isolate_usage_db(&mut config);
     let config = Arc::new(config);
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
 
     let before = seeded_router_with_both_classes(&config, 1, &usage);
     let mut reloaded = Router::new(config.clone());
@@ -1947,7 +1948,7 @@ async fn an_old_kind_write_between_carry_over_and_cut_is_not_restated_as_the_new
     let _dir = isolate_usage_db(&mut base);
     let config = Arc::new(base);
     let flipped = Arc::new(kind_flipped_config(&config));
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
     let before = seeded_router_with_both_classes(&config, 1, &usage);
 
     let mut reloaded = Router::new(flipped.clone());

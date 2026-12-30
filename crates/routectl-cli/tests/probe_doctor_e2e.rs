@@ -23,6 +23,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use routectl_router::CURRENT_CONFIG_VERSION as CURRENT;
+use routectl_usage::test_support::start_writer;
 
 mod common;
 
@@ -1473,11 +1474,10 @@ fn doctor_shows_no_learned_fact_of_an_entry_at_another_address() {
             "local".to_string(),
             routectl_router::ProviderEntry::openai_compat("http://127.0.0.1:1", "env://K"),
         )]);
-    let (usage, writer) =
-        routectl_usage::UsageWriter::start(db, routectl_usage::CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db, routectl_usage::CHANNEL_CAPACITY, 0);
     usage.confirm_addresses(routectl_router::address_digests(&entries));
     drop(usage);
-    writer.shutdown();
+    routectl_usage::test_support::drain_writer(writer);
 
     let same = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
     let moved_config = capability_config().replace("127.0.0.1:1", "127.0.0.1:2");

@@ -3,6 +3,7 @@
 use super::*;
 use crate::db::open;
 use crate::record::UsageRecord;
+use crate::test_support::{WRITER_HANG_LIMIT, drain_writer};
 use crate::writer::UsageWriter;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -87,7 +88,7 @@ fn v21_file(path: &Path) {
 }
 
 fn wait_persisted(writer: &UsageWriter, want: u64) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WRITER_HANG_LIMIT;
     while writer.counters().persisted() < want && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -126,7 +127,7 @@ fn the_writer_migrates_a_v21_ledger_to_the_fresh_state_with_rows_intact() {
     });
     wait_persisted(&writer, 1);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
     let db = open(&path).expect("reopen at the current version");
 
     // Assert: both stamps read current, the three indexes match a fresh

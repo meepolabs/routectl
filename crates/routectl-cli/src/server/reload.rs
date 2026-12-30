@@ -32,7 +32,7 @@ use super::CompositeStore;
 #[cfg(test)]
 use routectl_auth::MemoryStore;
 #[cfg(test)]
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::CHANNEL_CAPACITY;
 
 /// Spawn the file-watch task, the SIGHUP listener (cfg(unix)), and
 /// the reload coordinator. The returned vector keeps the

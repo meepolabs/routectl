@@ -25,6 +25,7 @@ use routectl_router::{
     CURRENT_CONFIG_VERSION, Config, DispatchMeta, ResolvedModel, Router, RouterOptions,
 };
 use routectl_testkit::ScopedEnv;
+use routectl_usage::test_support::start_writer;
 use routectl_usage::{CHANNEL_CAPACITY, UsageCounters, UsageHandle, UsageWriter, WriterMessage};
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -289,7 +290,7 @@ impl ParkedWriter {
 /// The boot warm over an empty ledger, through a writer of its own drained
 /// before returning: it commits the replay boundary later rows sort after.
 async fn boot_warm(db_path: &Path, router: &Router) {
-    let (usage, writer) = UsageWriter::start(db_path.to_path_buf(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.to_path_buf(), CHANNEL_CAPACITY, 0);
     warm_off_runtime(db_path, router, &usage);
     drop(usage);
     drain_usage_writer_strict(writer).await;
@@ -395,7 +396,7 @@ async fn run(case: Case) -> Outcome {
     drain_usage_writer_strict(writer).await;
     let ledger = field_verdicts(&db_path);
 
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let restarted_router = router_with(&config_on, CompatSeat::new(None));
     warm_off_runtime(&db_path, &restarted_router, &usage);
     let restarted = confirmations(&restarted_router);

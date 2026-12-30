@@ -105,7 +105,7 @@ async fn routectl(upstream: &MockServer) -> (String, std::path::PathBuf) {
 
 /// The `provider` column of the ledger row for `request_id`, once it lands.
 async fn ledger_provider(ledger: &std::path::Path, request_id: &str) -> Option<String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     loop {
         if let Ok(db) = routectl_usage::open_readonly(ledger)
             && let Ok(provider) = db.conn().query_row(

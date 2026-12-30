@@ -18,7 +18,8 @@ use axum::body::{Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, header};
 use routectl_core::capability::{PROMPT_CACHING, Verdict};
 use routectl_router::{Config, ModelEntry, ProviderEntry, Router};
-use routectl_usage::{CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, UsageWriter, open};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, open};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
@@ -398,7 +399,7 @@ async fn turn(lane: Lane, reply: Reply) -> Turn {
     let upstream = upstream(lane, reply).await;
     let live = build_router(config(lane, &upstream.uri()), tmp.path()).await;
     let ledger = tmp.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
     let ts = i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -455,7 +456,7 @@ async fn turn(lane: Lane, reply: Reply) -> Turn {
 
     let restarted = build_router(config(lane, &upstream.uri()), tmp.path()).await;
     let (scratch, scratch_writer) =
-        UsageWriter::start(tmp.path().join("scratch.db"), CHANNEL_CAPACITY, 0);
+        start_writer(tmp.path().join("scratch.db"), CHANNEL_CAPACITY, 0);
     std::thread::scope(|scope| {
         scope
             .spawn(|| warm_capability_registry_from_ledger(&ledger, &restarted, &scratch))

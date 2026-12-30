@@ -5,6 +5,7 @@
 //! warm-rebuild property that makes the purge durable.
 
 use super::*;
+use routectl_usage::test_support::start_writer;
 
 use arc_swap::ArcSwap;
 use axum::http::Request as HttpRequest;
@@ -146,7 +147,7 @@ impl Fixture {
         let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
         // A real writer is started and immediately shut down so the fixture owns
         // one, but the handle the route uses is the genuinely-closed one.
-        let (_live, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+        let (_live, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
         Self::with_usage(routectl_usage::handle_with_closed_channel(), writer, ledger)
     }
 
@@ -161,7 +162,7 @@ impl Fixture {
         tokio::sync::mpsc::Receiver<routectl_usage::WriterMessage>,
     ) {
         let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
-        let (_live, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+        let (_live, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
         let (tx, rx) = tokio::sync::mpsc::channel::<routectl_usage::WriterMessage>(capacity);
         (
             Self::with_usage(routectl_usage::handle_over_channel(tx), writer, ledger),
@@ -177,7 +178,7 @@ impl Fixture {
     /// whether or not the route persisted anything.
     fn new() -> Self {
         let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
-        let (usage, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
         Self::with_usage(usage, writer, ledger)
     }
 
@@ -787,7 +788,7 @@ async fn a_purged_model_restriction_is_removed_and_reported_without_a_ledger_row
     for (writer, ledger_is_live) in [("live", true), ("closed", false)] {
         // Arrange
         let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
-        let (live, task) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+        let (live, task) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
         let usage = if ledger_is_live {
             live
         } else {
@@ -2260,7 +2261,7 @@ fn bedrock_router() -> Router {
 
 fn bedrock_fixture() -> Fixture {
     let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
-    let (usage, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
     Fixture::with_router(bedrock_router(), usage, writer, ledger)
 }
 
@@ -2453,7 +2454,7 @@ async fn a_seed_lift_that_cannot_commit_refuses_and_records_no_marker() {
     let rows: [(&str, RefusingFixture); 3] = [
         ("unavailable writer", || {
             let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
-            let (_live, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+            let (_live, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
             let usage = routectl_usage::handle_with_closed_channel();
             (
                 Fixture::with_router(bedrock_router(), usage, writer, ledger),
@@ -2462,7 +2463,7 @@ async fn a_seed_lift_that_cannot_commit_refuses_and_records_no_marker() {
         }),
         ("full channel", || {
             let ledger = crate::test_usage_dir::usage_dir().join("usage.db");
-            let (_live, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+            let (_live, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
             let (tx, rx) = tokio::sync::mpsc::channel::<routectl_usage::WriterMessage>(1);
             std::mem::forget(rx);
             let usage = routectl_usage::handle_over_channel(tx);

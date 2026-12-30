@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use axum::body::{Bytes, to_bytes};
 use routectl_router::{AliasValue, Config, ModelEntry, ProviderEntry, RetryPolicy};
 use routectl_testkit::{CapturedEvent, with_capture};
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::CHANNEL_CAPACITY;
+use routectl_usage::test_support::start_writer;
 use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -73,7 +74,7 @@ async fn served_by(probe: &Case, server: &MockServer) -> Served {
     let router = router_for(probe, &server.uri()).await;
     let dir = tempfile::tempdir().expect("ledger dir");
     let path = dir.path().join("usage.db");
-    let (usage, _writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, _writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let swap = Arc::new(arc_swap::ArcSwap::from_pointee(router));
     let state = AppState::for_test_with_usage(swap, usage.clone());
     let body = Ok(Bytes::from(probe.body.to_string()));
@@ -85,7 +86,7 @@ async fn served_by(probe: &Case, server: &MockServer) -> Served {
         client.to_vec()
     });
     let (client, events) = with_capture(exchange).await;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     while usage.counters().persisted() < 1 {
         assert!(Instant::now() < deadline, "the row never landed");
         tokio::time::sleep(Duration::from_millis(5)).await;

@@ -24,7 +24,8 @@ use routectl_router::{
     CURRENT_CONFIG_VERSION, Config, Dispatched, ResolvedModel, Router, RouterOptions,
 };
 use routectl_testkit::ScopedEnv;
-use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, UsageWriter};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageHandle};
 use serde_json::json;
 use tokio::sync::oneshot;
 
@@ -274,7 +275,7 @@ async fn run(around: Around) -> Outcome {
     write_config(&config_text(true, &db_path));
     let config_on = parsed(true, &db_path);
     let catalog = i64::from(Router::new(config_on.clone()).catalog_version());
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let seeded = commit_off_runtime(
         &usage,
         vec![CapabilityEvent::tombstone(
@@ -378,7 +379,7 @@ async fn run(around: Around) -> Outcome {
     drain_usage_writer_strict(writer).await;
     let appended = ledger_rows(&db_path)[seeded_len..].to_vec();
 
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let (restart_provider, _, _) = HeldRepairProvider::new();
     let restarted_router = router_with(&config_on, restart_provider);
     warm_off_runtime(&db_path, &restarted_router, &usage);
@@ -559,7 +560,7 @@ async fn stream_run(mid: MidStream) -> (usize, Vec<(String, String, String)>) {
     write_config(true);
     let config_on = parsed(true, &db_path);
     let catalog = i64::from(Router::new(config_on.clone()).catalog_version());
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let seeded = commit_off_runtime(
         &usage,
         vec![CapabilityEvent::tombstone(

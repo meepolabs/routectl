@@ -18,9 +18,9 @@ use arc_swap::ArcSwap;
 use routectl_auth::{MemoryStore, SecretStore};
 use routectl_router::{CURRENT_CONFIG_VERSION, Config, ObservationStamp, ReportState, Router};
 use routectl_testkit::with_capture;
+use routectl_usage::test_support::{drain_writer, start_writer};
 use routectl_usage::{
-    AccountReadingRow, AccountReadingSource, AccountReadingWindow, UsageWriter, WindowLengthClass,
-    WindowStarted,
+    AccountReadingRow, AccountReadingSource, AccountReadingWindow, WindowLengthClass, WindowStarted,
 };
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -46,7 +46,7 @@ fn config(usage_db: &Path) -> Config {
 async fn seed_history(usage_db: &Path) {
     let path = usage_db.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let (handle, writer) = UsageWriter::start(path, 4, 0);
+        let (handle, writer) = start_writer(path, 4, 0);
         let now_ms = super::rig::now_ms();
         let window = |window_secs, length_class| AccountReadingWindow {
             window_secs,
@@ -71,7 +71,7 @@ async fn seed_history(usage_db: &Path) {
             },
         ]);
         drop(handle);
-        writer.shutdown();
+        drain_writer(writer);
     })
     .await
     .expect("the seeding writer drains");

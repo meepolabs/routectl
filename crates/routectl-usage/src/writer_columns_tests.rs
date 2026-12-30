@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::record::{Harness, Operation, Outcome};
+use crate::test_support::drain_writer;
 
 /// The `requests` columns the DDL keeps but this build never writes.
 pub(super) const WRITE_STOPPED: [&str; 14] = [
@@ -301,7 +302,7 @@ fn persist_through_writer(path: &Path, record: UsageRecord) {
     let counters = Arc::clone(handle.counters());
     handle.try_send(record);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
     assert_eq!(counters.write_errors(), 0, "the insert failed");
     assert_eq!(counters.persisted(), 1, "row not persisted");
 }
@@ -433,7 +434,7 @@ async fn the_v0_10_0_insert_lands_every_value_on_a_cleared_ledger_and_an_upgrade
     drop(conn);
     let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
     let conn = Connection::open(&path).expect("reopen");
 
     // Assert: every value is still there, the would_trim ones included.

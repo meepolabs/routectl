@@ -244,7 +244,7 @@ async fn send_turn(base: &str, request_id: &str, alias: &str, stream: bool, mess
 
 /// Every column of the ledger row for `request_id`, once it lands.
 async fn ledger_row(ledger: &std::path::Path, request_id: &str) -> BTreeMap<String, Value> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     loop {
         if let Ok(db) = routectl_usage::open_readonly(ledger)
             && let Ok(row) = db.conn().query_row(

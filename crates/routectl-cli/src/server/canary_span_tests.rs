@@ -57,6 +57,7 @@ use routectl_router::{
     AliasValue, Config, ModelEntry, ResolvedModel, Router, RouterOptions,
     plant_acting_field_verdict_for_tests,
 };
+use routectl_usage::test_support::start_writer;
 use routectl_usage::{CHANNEL_CAPACITY, UsageHandle, UsageWriter};
 
 use crate::handlers::usage_capture::{UsageCapture, build_usage_draft};
@@ -469,7 +470,7 @@ fn drain_through_production(usage: &UsageHandle, meta: &routectl_router::Dispatc
 #[serial_test::serial]
 async fn the_canary_cadence_clears_durably_and_the_next_request_forwards_unchanged() {
     let (config, _dir) = spanning_config();
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
     let seat = Arc::new(Seat::default());
     let router = router_with(&config, Arc::clone(&seat));
 
@@ -587,21 +588,9 @@ async fn persist_through_the_production_drain(
     drain_through_production(&usage, meta);
     // The handle is taken BY VALUE and dropped before the shutdown, and that ordering
     // is the whole contract. The writer's drain ends only once every producer clone is
-    // gone; a retained handle keeps the channel open, so the drain waits out its
-    // deadline and then ABANDONS the queued rows with a warning. The row this test
-    // exists to persist would be among them, and the shutdown would still return
-    // normally -- so the failure is silent.
+    // gone.
     drop(usage);
-    let started = std::time::Instant::now();
     drain_usage_writer_strict(writer).await;
-    // A CLEAN, TIMELY join rather than a deadline detach. The drain deadline is tens of
-    // seconds, so "it returned" proves nothing about whether it flushed; a bound well
-    // under that deadline is what distinguishes a real drain from an abandonment.
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "the writer drained promptly rather than waiting out its abandonment deadline: \
-         a retained producer handle is what turns a clean drain into a silent timeout",
-    );
 }
 
 /// PHASE 5: a SECOND Router reading the persisted rows no longer finds the verdict.
@@ -610,7 +599,7 @@ async fn persist_through_the_production_drain(
 /// that did not, which is why the oracle is a fresh rebuild. Returns the new writer
 /// handle the next phase dispatches against.
 fn assert_the_clear_survived_a_restart(config: &Arc<Config>) -> UsageHandle {
-    let (usage2, writer2) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage2, writer2) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
     let after_restart = resident_field_keys_after_restart(config, &usage2);
     assert!(
         !after_restart.contains(&field_key()),

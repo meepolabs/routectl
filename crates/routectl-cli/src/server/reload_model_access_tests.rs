@@ -20,6 +20,7 @@ use routectl_router::{CURRENT_VOCAB_VERSION, RouterOptions};
 use routectl_testkit::ScopedEnv;
 use routectl_testkit::tls_front::TlsFront;
 use routectl_usage::Outcome;
+use routectl_usage::test_support::start_writer;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use wiremock::matchers::{method, path};
@@ -218,7 +219,7 @@ impl Rig {
     /// Write `layout` and run the config reload; whether it was accepted.
     async fn reload_config(&self, layout: Layout) -> bool {
         std::fs::write(&self.config_path, config_text(layout, &self.dir)).expect("write config");
-        let (usage, _writer) = routectl_usage::UsageWriter::start(self.dir.join("reload.db"), 8, 0);
+        let (usage, _writer) = start_writer(self.dir.join("reload.db"), 8, 0);
         handle_config_reload(
             Some(&self.config_path),
             &self.config,
@@ -857,7 +858,7 @@ async fn a_restart_starts_clean_and_the_ledger_never_held_the_restriction() {
         ];
         // Arrange: learn, clear on success, learn again, refuse a recheck.
         let db_path = rig.dir.join("usage.db");
-        let (usage, writer) = routectl_usage::UsageWriter::start(db_path.clone(), 64, 0);
+        let (usage, writer) = start_writer(db_path.clone(), 64, 0);
         let live = rig.swap.load_full();
         warm(&db_path, &live, &usage);
         rig.endpoint.restricted.lock().push(A1);
@@ -890,7 +891,7 @@ async fn a_restart_starts_clean_and_the_ledger_never_held_the_restriction() {
         let recorded = in_ledger(&db_path, &["refused", "served", "again", "rechecked"]);
         plant_rows(&db_path, &live, &[MODEL_ACCESS, WEB_SEARCH]);
         let with_control = in_ledger(&db_path, &NEEDLES);
-        let (usage, writer) = routectl_usage::UsageWriter::start(db_path.clone(), 64, 0);
+        let (usage, writer) = start_writer(db_path.clone(), 64, 0);
         let restarted = build_router_from_config(rig.config.clone(), rig.secrets.clone())
             .await
             .expect("the router builds");

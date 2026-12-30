@@ -401,7 +401,7 @@ async fn read_turn(base: &str, session: &str, body: &Value) -> NetTurn {
 
 /// The `extra` of the ledger row with `request_id`, once it lands.
 async fn ledger_extra(ledger: &std::path::Path, request_id: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     loop {
         if let Ok(db) = routectl_usage::open_readonly(ledger)
             && let Ok(extra) = db.conn().query_row(

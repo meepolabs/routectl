@@ -19,7 +19,9 @@ use super::*;
 use crate::server::reload::{handle_credentials_reload, spawn_reload_pipeline};
 use crate::server::reload_shutdown::{RELOAD_TASK_SHUTDOWN_DEADLINE, await_reload_tasks};
 use crate::server::router_build::build_router_from_config;
+use crate::server::test_support::drain_usage_writer_strict;
 use crate::server::test_support::isolate_usage_db;
+use routectl_usage::test_support::start_writer;
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -1145,7 +1147,6 @@ struct PipelineRun {
     poll_state_published: bool,
     second_spawn_started: bool,
     poll_errors: usize,
-    drained: routectl_usage::ShutdownOutcome,
 }
 
 /// Run the reload pipeline as `wiring` says over a real usage writer, read
@@ -1158,7 +1159,7 @@ async fn run_pipeline(wiring: PollWiring, baseline_handles: usize) -> PipelineRu
     ));
     let secrets: Arc<dyn SecretStore> = rig.store.clone();
     let (shutdown_tx, shutdown_rx) = watch::channel(());
-    let (usage, writer) = routectl_usage::UsageWriter::start(
+    let (usage, writer) = start_writer(
         rig.config.usage.db_path.clone(),
         routectl_usage::CHANNEL_CAPACITY,
         0,
@@ -1215,9 +1216,7 @@ async fn run_pipeline(wiring: PollWiring, baseline_handles: usize) -> PipelineRu
         )
     })
     .await;
-    let drained = tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("the writer shutdown does not panic");
+    drain_usage_writer_strict(writer).await;
     let (extra_handles, refresh_running, poll_running, poll_state_published, second_spawn_started) =
         run;
     assert!(
@@ -1237,7 +1236,6 @@ async fn run_pipeline(wiring: PollWiring, baseline_handles: usize) -> PipelineRu
                 event.level == tracing::Level::ERROR && event.target.ends_with("usage_poll")
             })
             .count(),
-        drained,
     }
 }
 
@@ -1297,11 +1295,6 @@ async fn the_reload_pipeline_runs_both_drivers_only_with_a_credential_store_and_
         );
         assert!(!run.second_spawn_started, "{wiring:?}: a second poll task");
         assert_eq!(run.poll_errors, poll_errors, "{wiring:?}: poll ERRORs");
-        assert_eq!(
-            run.drained,
-            routectl_usage::ShutdownOutcome::Drained,
-            "{wiring:?}: the writer drains once the pipeline is joined"
-        );
     }
 }
 

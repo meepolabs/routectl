@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::server::test_support::drain_usage_writer_strict;
 use arc_swap::ArcSwap;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -26,7 +27,8 @@ use routectl_router::{
     BetaSeedScope, CURRENT_CONFIG_VERSION, Config, LearnedRegistryEntry, OverrideRegistry,
     ProviderEntry, ResolvedModel, Router, StateKey,
 };
-use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageWriter};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{CHANNEL_CAPACITY, Outcome};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -315,7 +317,7 @@ fn ledger_router() -> Router {
 async fn served_ledger_identity(router: &Router, req: ChatRequest) -> (String, String) {
     let dir = tempfile::tempdir().expect("ledger dir");
     let db_path = dir.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let dispatched = router
         .complete_with_options(req.clone(), Default::default())
         .await;
@@ -336,7 +338,7 @@ async fn served_ledger_identity(router: &Router, req: ChatRequest) -> (String, S
     capture.observe_response(&resp);
     capture.finalize(Outcome::Ok);
     drop(capture);
-    writer.shutdown();
+    drain_usage_writer_strict(writer).await;
     let db = routectl_usage::open_readonly(&db_path).expect("open ledger");
     db.conn()
         .query_row(

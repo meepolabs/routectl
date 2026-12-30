@@ -178,7 +178,7 @@ fn read(ledger: &Path, sql: &str) -> i64 {
 
 async fn until_recorded(ledger: &Path, name: &str) {
     let sql = format!("SELECT COUNT(*) FROM requests WHERE request_id LIKE '{name}-%'");
-    let limit = Instant::now() + DEADLINE;
+    let limit = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     while read(ledger, &sql) < SENT as i64 {
         assert!(Instant::now() < limit, "{name}: rows never recorded");
         tokio::time::sleep(Duration::from_millis(20)).await;

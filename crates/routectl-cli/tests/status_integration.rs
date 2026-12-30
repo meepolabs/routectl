@@ -417,7 +417,7 @@ async fn errors_by_class_vocabulary_agrees_end_to_end() {
 
     // The usage writer persists asynchronously; poll the panel until the
     // classified error row lands.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     let totals = loop {
         let usage: Value = client
             .get(format!("{base}/status/usage?window=all"))

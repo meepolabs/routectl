@@ -9,6 +9,7 @@ use crate::schema::{
     CREATE_CAPABILITY_LEARN_EVENTS_TABLE, CREATE_LEDGER_GAPS_TABLE, CREATE_LEDGER_GAPS_TS_INDEX,
     CREATE_META_TABLE, CREATE_REQUESTS_TABLE, CREATE_TS_START_INDEX,
 };
+use crate::test_support::{WRITER_HANG_LIMIT, drain_writer};
 use crate::writer::UsageWriter;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -452,7 +453,7 @@ fn cache_write_row(conn: &Connection, request_id: &str) -> CacheWriteRow {
 }
 
 fn wait_persisted(writer: &UsageWriter, want: u64) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WRITER_HANG_LIMIT;
     while writer.counters().persisted() < want && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -496,7 +497,7 @@ fn a_seeded_v20_ledger_migrates_to_v21_with_null_cache_write_columns_on_old_rows
     });
     wait_persisted(&writer, 1);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
     let db = open(&path).expect("reopen at the current version");
 
     // Assert: both stamps read current, the fresh column list, the old rows

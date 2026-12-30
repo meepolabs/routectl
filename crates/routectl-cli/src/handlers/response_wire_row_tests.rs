@@ -16,7 +16,8 @@ use routectl_core::ChatChunk;
 use routectl_core::wire_check::StreamExit;
 use routectl_router::Router;
 use routectl_router::wire_check_state::{CheckOutcome, WireCheckSnapshot};
-use routectl_usage::{CHANNEL_CAPACITY, Outcome, ShutdownOutcome, UsageHandle, UsageWriter};
+use routectl_usage::test_support::{drain_writer, start_writer};
+use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageHandle, UsageWriter};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -43,11 +44,6 @@ type RouterSwap = Arc<arc_swap::ArcSwap<Router>>;
 
 /// A usage ledger on a temp database, the handle the ingress writes through,
 /// and the writer that persists it.
-///
-/// The schema is created before the writer starts, so creating and migrating
-/// a fresh database is not charged to the drain deadline of a writer shut
-/// down moments after it starts. First open of a fresh database is covered
-/// by the usage crate's writer and db tests.
 struct Ledger {
     handle: Option<UsageHandle>,
     writer: Option<UsageWriter>,
@@ -63,15 +59,12 @@ struct Row {
 }
 
 impl Ledger {
-    /// Start a ledger outside any runtime, where the schema's blocking open
-    /// stalls no worker.
+    /// Start a ledger outside any runtime, where its blocking file work stalls
+    /// no worker.
     fn start() -> Self {
         let dir = tempfile::tempdir().expect("usage tempdir");
         let db_path = dir.path().join("usage.db");
-        routectl_usage::open(&db_path)
-            .map(drop)
-            .expect("create the usage schema before the writer starts");
-        let (handle, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
         Self {
             handle: Some(handle),
             writer: Some(writer),
@@ -98,11 +91,7 @@ impl Ledger {
     /// no worker.
     fn rows_blocking(mut self) -> Vec<Row> {
         drop(self.handle.take());
-        assert_eq!(
-            self.writer.take().expect("writer present").shutdown(),
-            ShutdownOutcome::Drained,
-            "the usage writer must drain every queued row before its deadline"
-        );
+        drain_writer(self.writer.take().expect("writer present"));
         read_rows(&self.db_path)
     }
 

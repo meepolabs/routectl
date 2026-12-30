@@ -26,6 +26,7 @@ use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::test_support::isolate_usage_db;
+use routectl_usage::test_support::start_writer;
 
 pub(super) const ALIAS: &str = "a";
 const NICKNAME: &str = "m";
@@ -446,7 +447,7 @@ mod chat_limit {
     use routectl_core::wire_check::Leg;
     use routectl_core::{ChatChunk, ChatRequest, ChatResponse, Provider, Result};
     use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
-    use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageWriter};
+    use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent};
 
     use super::super::capability_rebuild::{WarmOutcome, warm_capability_registry_from_ledger};
     use super::super::ledger_reader::epoch_ms_now;
@@ -528,8 +529,7 @@ mod chat_limit {
     async fn learn_the_maximum(router: &Router, upstream_model: &str) {
         let dir = tempfile::tempdir().expect("ledger scratch");
         let db = dir.path().join("usage.db");
-        drop(routectl_usage::open(db.clone()).expect("create the ledger"));
-        let (usage, writer) = UsageWriter::start(db.clone(), CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(db.clone(), CHANNEL_CAPACITY, 0);
         let catalog = i64::from(router.catalog_version());
         let overlay = i64::try_from(router.overlay_revision()).expect("a small revision");
         let ts = epoch_ms_now();

@@ -20,7 +20,8 @@ use routectl_core::{
 };
 use routectl_router::{CURRENT_CONFIG_VERSION, LearnedRegistryEntry, Router, RouterOptions};
 use routectl_testkit::ScopedEnv;
-use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, UsageWriter};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageHandle};
 use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -239,7 +240,7 @@ async fn a_live_reload_turning_learning_off_and_on_suspends_and_restores_a_resid
         .expect("initial router build");
     let catalog = i64::from(router.catalog_version());
     let now = epoch_ms_now();
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let seeded = commit_off_runtime(
         &usage,
         vec![

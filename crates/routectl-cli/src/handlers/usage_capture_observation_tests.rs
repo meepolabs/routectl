@@ -6,7 +6,8 @@
 
 use super::*;
 use routectl_core::{EligibilityReason, Message, MessageContent, Role, WalkCounts};
-use routectl_usage::{CHANNEL_CAPACITY, ShutdownOutcome, UsageWriter};
+use routectl_usage::test_support::{drain_writer, start_writer};
+use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
 use serde_json::json;
 
 const ROW_ID: &str = "observed-row";
@@ -32,10 +33,7 @@ fn request() -> routectl_core::ChatRequest {
 
 /// A capture over a fresh slot and a readable database.
 ///
-/// [`rig`] creates the schema before the writer starts, so creating and
-/// migrating a fresh database is not charged to the drain deadline of a
-/// writer shut down moments after it starts. It does blocking IO, so an
-/// async test builds it on the blocking pool.
+/// [`rig`] does blocking IO, so an async test builds it on the blocking pool.
 struct Rig {
     capture: UsageCapture,
     slot: RequestObservation,
@@ -48,10 +46,7 @@ struct Rig {
 fn rig() -> Rig {
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    routectl_usage::open(&db_path)
-        .map(drop)
-        .expect("create the usage schema before the writer starts");
-    let (handle, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let slot = RequestObservation::new();
     let draft = build_usage_draft(
         "anthropic",
@@ -88,7 +83,7 @@ impl Rig {
     /// Finalize the capture by dropping it (or by `finish`), require the
     /// writer to report a complete drain, and read the row back.
     ///
-    /// `UsageWriter::shutdown` blocks, so an async test calls this from the
+    /// The drain blocks, so an async test calls this from the
     /// blocking pool, never on a runtime worker.
     fn persist(self, finish: impl FnOnce(UsageCapture)) -> ObservedRow {
         let Self {
@@ -101,11 +96,7 @@ impl Rig {
         } = self;
         finish(capture);
         drop(handle);
-        assert_eq!(
-            writer.shutdown(),
-            ShutdownOutcome::Drained,
-            "the usage writer must drain the finalized row before it is read"
-        );
+        drain_writer(writer);
         read_row(&db_path)
     }
 
@@ -123,11 +114,7 @@ impl Rig {
         } = self;
         finish(capture);
         drop(handle);
-        assert_eq!(
-            writer.shutdown(),
-            ShutdownOutcome::Drained,
-            "the usage writer must drain the finalized row before it is read"
-        );
+        drain_writer(writer);
         _dir
     }
 }

@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::handle::{UsageCounters, UsageHandle};
+use crate::test_support::{Losses, WRITER_HANG_LIMIT, drain_writer_with_losses, start_writer};
 use crate::writer::{CHANNEL_CAPACITY, UsageWriter, WriterMessage};
 
 /// Bound on any wait or send loop below: a regression that blocks or never
@@ -51,9 +52,9 @@ fn no_windows_row(ts_ms: i64, account: &str) -> AccountReadingRow {
     }
 }
 
-/// Wait until `done` holds or `BOUND` passes; returns whether it held.
+/// Wait until `done` holds or [`WRITER_HANG_LIMIT`] passes; returns whether it held.
 fn wait_until(done: impl Fn() -> bool) -> bool {
-    let deadline = Instant::now() + BOUND;
+    let deadline = Instant::now() + WRITER_HANG_LIMIT;
     while !done() {
         if Instant::now() > deadline {
             return false;
@@ -63,11 +64,10 @@ fn wait_until(done: impl Fn() -> bool) -> bool {
     true
 }
 
-/// Stop the writer after every handle clone is gone, so shutdown does not
-/// wait out the drain deadline on a still-open channel.
-fn stop(handle: UsageHandle, writer: UsageWriter) {
+/// Stop the writer once every handle clone is gone, and say what it lost.
+fn stop(handle: UsageHandle, writer: UsageWriter) -> Losses {
     drop(handle);
-    writer.shutdown();
+    drain_writer_with_losses(writer)
 }
 
 /// Every column of one stored row, in table order after `id`.
@@ -117,7 +117,7 @@ async fn writer_round_trips_every_column_and_a_no_windows_row() {
     // Arrange: every field of each row holds a value no other field shares,
     // so a swapped or dropped binding changes what reads back.
     let (_dir, path) = temp_db();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let windows = vec![
         AccountReadingRow {
             ts_ms: 1_700_000_000_001,
@@ -169,7 +169,7 @@ async fn writer_round_trips_every_column_and_a_no_windows_row() {
         wait_until(|| counters.account_readings_persisted() == 2),
         "observations not persisted"
     );
-    stop(handle, writer);
+    assert_eq!(stop(handle, writer), Losses::default());
 
     // Assert
     let expected = vec![
@@ -238,7 +238,7 @@ async fn a_failing_row_rolls_back_its_observation_and_the_writer_keeps_draining(
     // `windows` shape CHECK on the observation's SECOND row, after the first
     // row has already been inserted inside the transaction.
     let (_dir, path) = temp_db();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let broken = vec![
         window_row(10, "acct-broken", short_window(0.5)),
         window_row(10, "acct-broken", short_window(f64::NAN)),
@@ -253,7 +253,13 @@ async fn a_failing_row_rolls_back_its_observation_and_the_writer_keeps_draining(
         wait_until(|| counters.account_readings_persisted() == 1),
         "the observation after the failure was not persisted"
     );
-    stop(handle, writer);
+    assert_eq!(
+        stop(handle, writer),
+        Losses {
+            account_readings_write_errors: 1,
+            ..Losses::default()
+        }
+    );
 
     // Assert: none of the failing observation's rows landed, one write error
     // was counted for it, and the request ledger's error counter is untouched.
@@ -276,7 +282,14 @@ async fn a_writer_without_a_database_counts_the_observation_as_a_write_error() {
     handle.try_send_account_readings(vec![no_windows_row(1, "acct")]);
     let counters = Arc::clone(handle.counters());
     let counted = wait_until(|| counters.account_readings_write_errors() == 1);
-    stop(handle, writer);
+    assert_eq!(
+        stop(handle, writer),
+        Losses {
+            account_readings_write_errors: 1,
+            write_errors: 1,
+            ..Losses::default()
+        }
+    );
 
     // Assert
     assert!(counted, "the dropped observation was not counted");
@@ -351,8 +364,8 @@ async fn startup_prune_drops_old_readings_and_keeps_in_window_ones() {
     }
 
     // Act
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 30);
-    stop(handle, writer);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 30);
+    assert_eq!(stop(handle, writer), Losses::default());
 
     // Assert
     let accounts: Vec<String> = stored_rows(&path).into_iter().map(|r| r.account).collect();

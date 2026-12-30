@@ -28,6 +28,7 @@ use routectl_router::{
     TEST_REWRITE_ACCEPTED, TEST_REWRITE_KWARG, TEST_REWRITE_PATH,
 };
 use routectl_testkit::ScopedEnv;
+use routectl_usage::test_support::start_writer;
 use routectl_usage::{
     BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, UsageWriter,
     handle_with_closed_channel,
@@ -305,7 +306,7 @@ impl World {
             _env: env,
         };
         // Migrated first, so the boot's read does not race the writer's open.
-        let (usage, writer) = UsageWriter::start(world.db(), CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(world.db(), CHANNEL_CAPACITY, 0);
         drop(usage);
         drain_usage_writer_strict(writer).await;
         world
@@ -361,7 +362,7 @@ impl World {
     fn boot(&self, expect: WarmOutcome) -> Process {
         let text = std::fs::read_to_string(self.write_config(true)).expect("read config");
         let config = Arc::new(routectl_router::parse_config(&text).expect("config parses"));
-        let (usage, writer) = UsageWriter::start(self.db(), CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(self.db(), CHANNEL_CAPACITY, 0);
         let router = Router::new(Arc::clone(&config)).with_synthetic_field_rows_for_tests();
         let router = self.seated(router);
         let report = std::thread::scope(|scope| {
@@ -1218,7 +1219,7 @@ impl World {
 
     /// Commit `events` past a fresh tombstone, as an earlier process left them.
     async fn seed(&self, events: Vec<CapabilityEvent>) {
-        let (usage, writer) = UsageWriter::start(self.db(), CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(self.db(), CHANNEL_CAPACITY, 0);
         let tombstone = CapabilityEvent::tombstone(
             epoch_ms_now(),
             i64::from(routectl_router::FROZEN_CATALOG_VERSION),

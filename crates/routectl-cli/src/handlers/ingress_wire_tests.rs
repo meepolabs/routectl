@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use crate::server::test_support::drain_usage_writer_strict;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use routectl_core::identity::anthropic::default_claude_code_user_agent;
@@ -11,7 +12,8 @@ use routectl_core::{
     RequestProvenance, Role,
 };
 use routectl_router::{AliasValue, Config, ProviderEntry, ResolvedModel, Router};
-use routectl_usage::{CHANNEL_CAPACITY, Harness, UsageWriter};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{CHANNEL_CAPACITY, Harness};
 use serde_json::{Value, json};
 
 use super::{capture_ingress_wire, classify_harness, client_version};
@@ -268,7 +270,7 @@ async fn persisted_with_user_agent(ua: &str) -> (tempfile::TempDir, std::path::P
     let (router, _seen) = capturing_router();
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state =
         AppState::for_test_with_usage(Arc::new(arc_swap::ArcSwap::from_pointee(router)), usage);
     let mut headers = user_agent(ua);
@@ -289,9 +291,7 @@ async fn persisted_with_user_agent(ua: &str) -> (tempfile::TempDir, std::path::P
     axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .expect("response body drains");
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("usage writer shutdown");
+    drain_usage_writer_strict(writer).await;
     (dir, db_path)
 }
 

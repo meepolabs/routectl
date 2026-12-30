@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use axum::body::{Bytes, to_bytes};
 use routectl_router::{Config, ProviderEntry, ProviderRuntimePolicy};
+use routectl_usage::test_support::start_writer;
 use routectl_usage::{
     CHANNEL_CAPACITY, GroupDim, QuerySpec, RowCost, UsageDb, UsageHandle, UsageWriter,
     open_readonly,
@@ -42,7 +43,7 @@ struct Rig {
 impl Rig {
     async fn new(config: Config) -> Self {
         let dir = tempfile::tempdir().expect("ledger dir");
-        let (usage, writer) = UsageWriter::start(dir.path().join("usage.db"), CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(dir.path().join("usage.db"), CHANNEL_CAPACITY, 0);
         let router = Arc::new(ArcSwap::from_pointee(build(config).await));
         Self {
             state: AppState::for_test_with_usage(router, usage.clone()),

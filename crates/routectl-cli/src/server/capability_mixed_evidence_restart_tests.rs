@@ -45,7 +45,8 @@ use routectl_router::{
     LearnedRegistryEntry, ResolvedModel, Router, RouterOptions, resolve_display,
 };
 use routectl_testkit::ScopedEnv;
-use routectl_usage::{CHANNEL_CAPACITY, UsageHandle, UsageWriter};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{CHANNEL_CAPACITY, UsageHandle};
 use serde_json::{Value, json};
 
 use crate::handlers::usage_capture::{UsageCapture, build_usage_draft};
@@ -402,7 +403,7 @@ async fn run_session_with(
     let dir = tempfile::tempdir().expect("scratch ledger dir");
     let db_path = dir.path().join("usage.db");
     let config = config_with(&db_path, capability_extra);
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
 
     // The live boot: an empty ledger fails closed to a fresh tombstone.
     let live_seated = router_with(&config, steps);
@@ -444,7 +445,7 @@ async fn run_session_with(
         "premise: {restart:?} wrote only the boundaries its boots own",
     );
 
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let restarted_seated = router_with(&config, &[]);
     let restarted = &restarted_seated.router;
     let report = warm_off_runtime(&db_path, restarted, &usage);
@@ -615,7 +616,7 @@ fn restamp_as_previous_build(path: &Path) {
 /// The first boot after the upgrade: it restates the survivors past a fresh
 /// tombstone and installs the live entry.
 async fn boot_restating_past_the_previous_build(path: &Path, config: &Arc<Config>, live: Resident) {
-    let (usage, writer) = UsageWriter::start(path.to_path_buf(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(path.to_path_buf(), CHANNEL_CAPACITY, 0);
     let seated = router_with(config, &[]);
     let report = warm_off_runtime(path, &seated.router, &usage);
     assert_eq!(
@@ -1368,7 +1369,7 @@ async fn on_fresh_boot<T>(
     config: &Arc<Config>,
     inspect: impl AsyncFnOnce(&Seated) -> T,
 ) -> T {
-    let (usage, writer) = UsageWriter::start(path.to_path_buf(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(path.to_path_buf(), CHANNEL_CAPACITY, 0);
     let seated = router_with(config, &[]);
     let report = warm_off_runtime(path, &seated.router, &usage);
     assert_eq!(report.outcome, WarmOutcome::Replayed, "premise: replayed");
@@ -1432,7 +1433,7 @@ async fn suspicions_never_postpone_a_refusals_recheck_across_reload_or_restart()
             let dir = tempfile::tempdir().expect("scratch ledger dir");
             let db_path = dir.path().join("usage.db");
             let config = config_with(&db_path, extra);
-            let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+            let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
             let first = router_with(&config, &[Step::RejectResponseFormat]);
             warm_off_runtime(&db_path, &first.router, &usage);
             dispatch_and_drain(&first.router, &usage).await;
@@ -1444,7 +1445,7 @@ async fn suspicions_never_postpone_a_refusals_recheck_across_reload_or_restart()
             }
             age_ledger(&db_path, decay.saturating_sub(MINUTE * 60));
 
-            let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+            let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
             let live = router_with(&config, &[]);
             warm_off_runtime(&db_path, &live.router, &usage);
             let refused = entry(&live.router).expect("premise: the refusal resides");

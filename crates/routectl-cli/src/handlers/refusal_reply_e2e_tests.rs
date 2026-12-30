@@ -14,7 +14,8 @@ use routectl_core::{
     Result, UsageDelta,
 };
 use routectl_router::{AliasValue, Config, ProviderEntry, ResolvedModel, Router};
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter, open};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{CHANNEL_CAPACITY, open};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -254,7 +255,7 @@ pub(super) async fn exchange(client: Ingress, chunks: Vec<ChatChunk>, fails: boo
     let mut router = Router::new(Arc::new(config));
     router.install_resolved_models(models);
     let ledger = tmp.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
     let swap = Arc::new(arc_swap::ArcSwap::from_pointee(router));
     let state = AppState::for_test_with_usage(swap, handle.clone());
     let mut replies = Vec::new();

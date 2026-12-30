@@ -33,6 +33,7 @@ use crate::ingress::openai::OpenAiIngress;
 use crate::ingress::openai_responses::ResponsesIngress;
 use crate::server::AppState;
 use crate::server::request_id::RequestId;
+use routectl_usage::test_support::start_writer;
 
 const ALIAS: &str = "a";
 const NICK: &str = "m";
@@ -248,8 +249,7 @@ impl Rig {
         router.publish_probe_incarnation();
         let ledger_dir = tempfile::tempdir().expect("ledger dir");
         let ledger = ledger_dir.path().join("usage.db");
-        let (usage, writer) =
-            routectl_usage::UsageWriter::start(ledger.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(ledger.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
         let (salt, salt_dir) = temp_salt();
         let state = AppState::for_test_with_salt(
             Arc::new(ArcSwap::from_pointee(router)),
@@ -283,7 +283,7 @@ impl Rig {
     /// Every persisted row once `n` have landed, as
     /// `(request_id, session_id, extra)`.
     async fn rows(&self, n: u64) -> Vec<(String, Option<String>, Value)> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         while self.usage.counters().persisted() < n {
             assert!(Instant::now() < deadline, "{n} usage rows never landed");
             tokio::time::sleep(Duration::from_millis(10)).await;

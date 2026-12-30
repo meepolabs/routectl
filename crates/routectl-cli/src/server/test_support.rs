@@ -1,10 +1,10 @@
 //! Shared unit-test helpers used by more than one server sidecar.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use routectl_router::Config;
-use routectl_usage::{CHANNEL_CAPACITY, ShutdownOutcome, UsageHandle, UsageWriter};
+use routectl_usage::test_support::{Losses, drain_writer, drain_writer_with_losses, start_writer};
+use routectl_usage::{CHANNEL_CAPACITY, UsageHandle, UsageWriter};
 use tokio::sync::watch;
 
 /// Point a config's usage DB at a per-test tempdir so server tests
@@ -18,23 +18,28 @@ pub(super) fn isolate_usage_db(config: &mut Config) -> tempfile::TempDir {
     dir
 }
 
-/// Shut `writer` down and wait for its drain to finish, so the tempdir guard
-/// returned by [`isolate_usage_db`] can be dropped without racing the writer
-/// thread's database open or its last flush.
+/// [`drain_writer`] from an async test: stop `writer`, wait until every record
+/// it was sent is on disk, and fail naming the cause when that does not happen.
 ///
-/// `UsageWriter::shutdown` blocks, so it runs on the blocking pool rather than
-/// a runtime worker. Every `UsageHandle` clone must be dropped first: a live
-/// handle keeps the channel open, the drain waits out its full deadline, and
-/// the timed-out outcome fails the assertion here.
+/// Drop every `UsageHandle` clone first. The tempdir guard returned by
+/// [`isolate_usage_db`] can be dropped afterwards, since the writer is gone.
 pub async fn drain_usage_writer_strict(writer: UsageWriter) {
-    let outcome = tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("the usage writer drain must not panic");
-    assert_eq!(
-        outcome,
-        ShutdownOutcome::Drained,
-        "the usage writer must drain every queued row before its deadline"
-    );
+    on_the_blocking_pool(move || drain_writer(writer)).await;
+}
+
+/// [`drain_writer_with_losses`] from an async test, for one that loses records
+/// on purpose and asserts which.
+#[must_use = "a test that loses records on purpose asserts which"]
+pub async fn drain_usage_writer_with_losses(writer: UsageWriter) -> Losses {
+    on_the_blocking_pool(move || drain_writer_with_losses(writer)).await
+}
+
+/// Run `drain` off the runtime's workers; its panic is the caller's.
+async fn on_the_blocking_pool<T: Send + 'static>(drain: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(drain).await {
+        Ok(drained) => drained,
+        Err(failed) => std::panic::resume_unwind(failed.into_panic()),
+    }
 }
 
 /// A shutdown receiver that never fires, for reload tests whose subject is not
@@ -46,71 +51,13 @@ pub(super) fn never_shutdown() -> watch::Receiver<()> {
     rx
 }
 
-/// A writer drain that is PROVABLY under way, and can be asked whether it has
-/// finished without ever using a sleep as evidence.
-///
-/// The problem this solves: "the drain is still waiting on a retained producer
-/// handle" is only meaningful once the drain has actually STARTED. Sleeping and
-/// then reading `JoinHandle::is_finished` cannot distinguish a blocked drain
-/// from one the blocking pool has not scheduled yet, so a test written that way
-/// reports the same PASS whether or not the thing it names is true -- on a
-/// loaded machine it is measuring the scheduler.
-///
-/// So the start signal is sent from INSIDE the blocking closure, immediately
-/// before the drain call, and [`begin_writer_drain`] does not return until it
-/// arrives. Everything after that observes a drain that is genuinely in the
-/// writer's shutdown path.
-pub(super) struct WriterDrain {
-    handle: tokio::task::JoinHandle<()>,
-}
-
-impl WriterDrain {
-    /// Whether the drain finishes within `within`.
-    ///
-    /// The handle is BORROWED into the timeout rather than moved, so a drain
-    /// that has not finished is still owned here and the SAME handle can be
-    /// awaited again after the caller releases whatever was holding the
-    /// writer's channel open. That is what makes a retained-then-released pair
-    /// one continuous observation of one drain instead of two separate ones.
-    pub(super) async fn completes_within(&mut self, within: Duration) -> bool {
-        match tokio::time::timeout(within, &mut self.handle).await {
-            Ok(joined) => {
-                joined.expect("the drain task must not panic");
-                true
-            }
-            Err(_) => false,
-        }
-    }
-}
-
-/// Start `writer`'s blocking drain and return once it has genuinely begun.
-///
-/// Dispatched via `spawn_blocking` exactly as the serve loop dispatches it, so
-/// what a test observes is the same shutdown path production runs.
-pub(super) async fn begin_writer_drain(writer: UsageWriter) -> WriterDrain {
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
-    let handle = tokio::task::spawn_blocking(move || {
-        // Sent from inside the closure, immediately before the drain: the
-        // signal means the blocking pool has picked this task up and the next
-        // thing it does is enter the writer's shutdown.
-        let _ = started_tx.send(());
-        writer.shutdown();
-    });
-    tokio::time::timeout(Duration::from_secs(10), started_rx)
-        .await
-        .expect("the blocking pool must start the drain")
-        .expect("the drain task must not drop its start signal");
-    WriterDrain { handle }
-}
-
 /// A live writer over a fresh database, plus the tempdir guard and the path a
 /// second connection reads through.
 ///
 /// The file is brought to its settled state HERE, by a full start-and-drain
 /// cycle of a throwaway writer, before the returned writer starts. The writer
-/// performs its migrating open and its one-time open steps on its own thread,
-/// which a reader racing it sees as an absent, older-schema, or still-changing
-/// file -- so a fixture that skipped this would fail on the read, or count a
+/// performs its one-time open steps on its own thread, which a reader racing it
+/// sees as a still-changing file -- so a fixture that skipped this could count a
 /// row the open wrote as one the behavior under test added. After the cycle,
 /// the returned writer's open changes nothing a second connection can see.
 ///
@@ -119,10 +66,10 @@ pub(super) async fn begin_writer_drain(writer: UsageWriter) -> WriterDrain {
 pub(super) async fn live_usage_writer() -> (tempfile::TempDir, PathBuf, UsageHandle, UsageWriter) {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let path = dir.path().join("usage.db");
-    let (settle_handle, settle_writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (settle_handle, settle_writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     drop(settle_handle);
     drain_usage_writer_strict(settle_writer).await;
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     (dir, path, handle, writer)
 }
 
@@ -134,7 +81,7 @@ async fn drain_usage_writer_strict_persists_a_queued_row_before_returning() {
     // and the only producer handle released so the channel can close.
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     handle.try_send(routectl_usage::UsageRecord {
         request_id: "drained-row".to_string(),
         outcome: routectl_usage::Outcome::Ok,
@@ -158,19 +105,17 @@ async fn drain_usage_writer_strict_persists_a_queued_row_before_returning() {
     assert_eq!(ids, vec!["drained-row".to_string()]);
 }
 
-/// A drain that ends any way but Drained fails the helper: a producer handle
-/// still alive keeps the channel open, so the drain runs out its deadline.
+/// What the drain found reaches the test that awaits it: here a record the
+/// ledger refuses. Why a drain fails is covered beside [`drain_writer`].
 #[tokio::test]
-#[should_panic(expected = "must drain every queued row")]
-async fn drain_usage_writer_strict_fails_when_a_retained_handle_times_the_drain_out() {
-    // Arrange: the producer handle is held across the drain.
+#[should_panic(expected = "lost records")]
+async fn drain_usage_writer_strict_fails_when_a_record_is_lost() {
+    // Arrange: the path is a directory, so the writer has no ledger.
     let dir = tempfile::tempdir().expect("tempdir");
-    let (handle, writer) = UsageWriter::start(dir.path().join("usage.db"), CHANNEL_CAPACITY, 0);
-    let writer = writer.with_drain_deadline(Duration::from_millis(50));
-
-    // Act
-    drain_usage_writer_strict(writer).await;
-
-    // Assert: unreachable once the helper refuses the timed-out drain.
+    let (handle, writer) = UsageWriter::start(dir.path().to_path_buf(), CHANNEL_CAPACITY, 0);
+    handle.try_send(routectl_usage::UsageRecord::default());
     drop(handle);
+
+    // Act + Assert
+    drain_usage_writer_strict(writer).await;
 }

@@ -2,6 +2,9 @@
 //! writer's shared counters.
 
 use super::*;
+use routectl_usage::test_support::{
+    Losses, WRITER_HANG_LIMIT, drain_writer, drain_writer_with_losses, start_writer,
+};
 
 use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
 
@@ -19,9 +22,11 @@ fn a_writer_that_failed_a_write_reports_degraded() {
     std::fs::write(&blocker, b"not a directory").expect("plant the blocker");
     let broken = blocker.join("usage.db");
     let (handle, writer) = UsageWriter::start(broken, CHANNEL_CAPACITY, 0);
-    // The open runs on the writer's spawned thread; a busy schedule can push the
-    // failure past 50ms.
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    // The open runs on the writer's own thread.
+    let deadline = std::time::Instant::now() + WRITER_HANG_LIMIT;
+    while handle.counters().write_errors() == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 
     let view = UsageHealthView::new(std::sync::Arc::clone(handle.counters()));
 
@@ -35,7 +40,14 @@ fn a_writer_that_failed_a_write_reports_degraded() {
          reads",
     );
     drop(handle);
-    writer.shutdown();
+    assert_eq!(
+        drain_writer_with_losses(writer),
+        Losses {
+            write_errors: 1,
+            ..Losses::default()
+        },
+        "the failed open",
+    );
 }
 
 /// A writer over a healthy database reports not degraded.
@@ -48,8 +60,7 @@ fn a_writer_that_failed_a_write_reports_degraded() {
 fn a_healthy_writer_reports_not_degraded() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let path = dir.path().join("usage.db");
-    drop(routectl_usage::open(&path).expect("migrating open"));
-    let (handle, writer) = UsageWriter::start(path, CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path, CHANNEL_CAPACITY, 0);
 
     let view = UsageHealthView::new(std::sync::Arc::clone(handle.counters()));
 
@@ -58,7 +69,7 @@ fn a_healthy_writer_reports_not_degraded() {
         "a writer with no failed write is not degraded",
     );
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 }
 
 /// SQL-shaped needles a status source must not carry: any of them means a

@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use axum::body::{Bytes, to_bytes};
 use routectl_core::reasoning_envelope;
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::CHANNEL_CAPACITY;
+use routectl_usage::test_support::start_writer;
 use serde_json::{Value, json};
 
 use super::codex_search_e2e_tests::{
@@ -467,7 +468,7 @@ async fn the_ledger_counts_the_lost_thinking_once_and_no_search_that_did_not_run
     // Arrange
     let dir = tempfile::tempdir().expect("ledger dir");
     let path = dir.path().join("usage.db");
-    let (usage, _writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, _writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let history = |after: Vec<Value>| {
         let end = vec![called("toolu_1"), answered("toolu_1")];
         [vec![user("first"), searched()], after, end].concat()
@@ -502,7 +503,7 @@ async fn the_ledger_counts_the_lost_thinking_once_and_no_search_that_did_not_run
     }
 
     // Assert
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     while usage.counters().persisted() < expected {
         assert!(Instant::now() < deadline, "rows never landed");
         tokio::time::sleep(Duration::from_millis(10)).await;

@@ -8,7 +8,8 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use axum::body::{Bytes, to_bytes};
 use routectl_router::{AliasValue, ModelEntry, ProviderEntry};
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter, open};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{CHANNEL_CAPACITY, open};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
@@ -68,7 +69,7 @@ async fn exchange(client: Client, stream: bool, wire: String) -> Exchange {
     let lane = Lane::ResponsesOverResponses;
     let router = build_router(config(lane, &upstream.uri()), tmp.path()).await;
     let ledger = tmp.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
     let state =
         AppState::for_test_with_usage(Arc::new(ArcSwap::from_pointee(router)), handle.clone());
     let body = Ok(request_body(client, stream));
@@ -1723,7 +1724,7 @@ async fn walk(wire: String) -> Walk {
     );
     let router = build_router(config, tmp.path()).await;
     let ledger = tmp.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
     let state =
         AppState::for_test_with_usage(Arc::new(ArcSwap::from_pointee(router)), handle.clone());
     let mut from_fallback = [false; 2];

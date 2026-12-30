@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, header};
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::CHANNEL_CAPACITY;
+use routectl_usage::test_support::start_writer;
 
 use super::tests::{CHECK_EVERY, Dialect, router};
 use crate::handlers::ingress_handle::ingress_handle;
@@ -101,14 +102,7 @@ async fn rows_after_aborting_mid_dispatch(stream: bool) -> Vec<CancelRow> {
     ));
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    // The schema exists before the writer starts, so creating and migrating
-    // a fresh database is not charged to the drain deadline.
-    let schema_path = db_path.clone();
-    tokio::task::spawn_blocking(move || routectl_usage::open(&schema_path).map(drop))
-        .await
-        .expect("schema task")
-        .expect("create the usage schema before the writer starts");
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state = AppState::for_test_with_usage(Arc::clone(&swap), usage.clone());
     let body =
         Bytes::from(serde_json::to_vec(&Dialect::Anthropic.request_body(stream)).expect("json"));

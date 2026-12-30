@@ -23,7 +23,8 @@ use std::sync::Arc;
 
 use routectl_auth::{MemoryStore, SecretStore};
 use routectl_router::{AliasValue, Config, ModelEntry, ProviderEntry, Router};
-use routectl_usage::{UsageRecord, UsageWriter};
+use routectl_usage::UsageRecord;
+use routectl_usage::test_support::{drain_writer, start_writer};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -119,7 +120,7 @@ fn walk_column_count(db_path: &std::path::Path) -> i64 {
 async fn seed_v19_ledger(db_path: &std::path::Path) {
     let path = db_path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let (handle, writer) = UsageWriter::start(path.clone(), 4, 0);
+        let (handle, writer) = start_writer(path.clone(), 4, 0);
         let now = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
         handle.try_send(UsageRecord {
             request_id: SEEDED_ID.to_string(),
@@ -130,7 +131,7 @@ async fn seed_v19_ledger(db_path: &std::path::Path) {
             ..UsageRecord::default()
         });
         drop(handle);
-        writer.shutdown();
+        drain_writer(writer);
         let conn = rusqlite::Connection::open(&path).expect("raw open");
         for column in WALK_COLUMNS.split(", ") {
             conn.execute_batch(&format!("ALTER TABLE requests DROP COLUMN {column}"))

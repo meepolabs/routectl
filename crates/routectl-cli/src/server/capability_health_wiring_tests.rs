@@ -9,12 +9,15 @@
 // this test's arithmetic.
 
 use super::*;
+use routectl_usage::test_support::Losses;
 
 use std::path::Path;
 
 use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
 
-use crate::server::test_support::{drain_usage_writer_strict, live_usage_writer as live_writer};
+use crate::server::test_support::{
+    drain_usage_writer_strict, drain_usage_writer_with_losses, live_usage_writer as live_writer,
+};
 
 /// A Router built the way the library and every non-daemon path builds one.
 async fn built_router(config: &Arc<routectl_router::Config>) -> Router {
@@ -116,7 +119,7 @@ async fn a_real_write_failure_turns_the_read_unhealthy() {
     // AWAITED, not assumed: the open runs on the writer's own thread, so the failure
     // it records is not visible the instant `start` returns. A test that read the
     // counter immediately would race the thread and pass or fail by scheduling.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     while handle.counters().write_errors() == 0 && std::time::Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
@@ -137,7 +140,7 @@ async fn a_real_write_failure_turns_the_read_unhealthy() {
     // And a later write on the same writer keeps it unhealthy -- monotonic, so this
     // can only stay false.
     handle.try_send_capability_event_in_generation(event("web_search"), 1);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     while handle.counters().write_errors() < 2 && std::time::Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
@@ -152,7 +155,14 @@ async fn a_real_write_failure_turns_the_read_unhealthy() {
     );
 
     drop(handle);
-    drain_usage_writer_strict(writer).await;
+    let losses = drain_usage_writer_with_losses(writer).await;
+    assert_eq!(
+        losses,
+        Losses {
+            write_errors: 2,
+            ..Losses::default()
+        }
+    );
 }
 
 #[tokio::test]

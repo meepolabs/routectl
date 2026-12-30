@@ -521,11 +521,13 @@ impl Rig {
 
     /// Stop gracefully, so the ledger is drained, and read `clients`' rows.
     async fn stop_and_read(self, clients: &[Client]) -> Vec<LedgerRow> {
+        // The daemon's router holds a usage handle, which would keep the
+        // writer waiting for more.
+        drop(self.router);
         let _ = self.stop.send(());
-        tokio::time::timeout(WAIT, self.handle)
+        self.handle
             .await
-            .expect("the daemon stops")
-            .expect("the daemon task does not panic");
+            .expect("the daemon stops with its ledger drained");
         clients
             .iter()
             .map(|client| ledger_row(&self.usage_db, &request_id(*client)))
@@ -609,6 +611,7 @@ async fn serve(
                 injected_router: Some(router),
                 router_observer: Some(observer_tx),
                 shutdown: Some(stopped),
+                must_drain_usage: true,
                 problems: Some(problems),
                 ..Default::default()
             },

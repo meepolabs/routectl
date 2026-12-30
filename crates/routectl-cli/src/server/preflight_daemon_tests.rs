@@ -395,6 +395,7 @@ async fn spawn_daemon_full(
                 shutdown: None,
                 credentials_path: None,
                 problems: None,
+                must_drain_usage: false,
             },
         )
         .await

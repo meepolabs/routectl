@@ -418,7 +418,7 @@ mod doctor_agreement {
 mod field_actions {
     use arc_swap::ArcSwap;
     use routectl_router::{CURRENT_CONFIG_VERSION, CapabilityMatrixPanel, Router};
-    use routectl_usage::{CHANNEL_CAPACITY, CapabilityEvent, UsageWriter};
+    use routectl_usage::{CHANNEL_CAPACITY, CapabilityEvent};
     use serde_json::Value;
 
     use super::super::fixture::field_key;
@@ -635,7 +635,8 @@ mod field_actions {
             } else {
                 router
             };
-            let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+            let (usage, writer) =
+                routectl_usage::test_support::start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
             let warm = std::thread::scope(|scope| {
                 scope
                     .spawn(|| warm_capability_registry_from_ledger(&db_path, &router, &usage))

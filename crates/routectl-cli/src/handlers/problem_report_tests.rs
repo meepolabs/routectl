@@ -1,7 +1,8 @@
 //! Which endings are listed, and what a request that is not costs.
 
 use routectl_core::{ChatRequest, EligibilityReason, Error, RefusalReason, UpstreamReason};
-use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageHandle, UsageWriter};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageHandle};
 
 use super::*;
 use crate::alloc_probe::count_allocs;
@@ -157,7 +158,7 @@ fn listed(error: &Error, unreadable: u64, usage: &UsageHandle) -> Vec<(ProblemKi
 #[test]
 fn every_error_has_one_class_and_what_is_listed_follows_it() {
     let dir = crate::test_usage_dir::usage_dir();
-    let (usage, _writer) = UsageWriter::start(dir.join("usage.db"), CHANNEL_CAPACITY, 0);
+    let (usage, _writer) = start_writer(dir.join("usage.db"), CHANNEL_CAPACITY, 0);
     for (variant, error, class, expected) in endings() {
         assert_eq!(variant_of(&error), variant);
         assert_eq!(error_class_of(&error), class, "{variant}");
@@ -173,7 +174,7 @@ fn every_error_has_one_class_and_what_is_listed_follows_it() {
 /// `loses`.
 fn capture_allocations(body: Option<&IngressWire>, loses: bool) -> u64 {
     let dir = crate::test_usage_dir::usage_dir();
-    let (usage, _writer) = UsageWriter::start(dir.join("usage.db"), CHANNEL_CAPACITY, 0);
+    let (usage, _writer) = start_writer(dir.join("usage.db"), CHANNEL_CAPACITY, 0);
     let mut req = ChatRequest::default();
     req.routectl_internal.ingress_wire = body.cloned();
     let record = UsageRecord {

@@ -12,6 +12,7 @@ use crate::capability_batch::BatchCommit;
 use crate::speculative_clear::test_support::{
     self as ledgers, Ledger, ROWS_WITH_VALUES, fill, kept, marker, speculative_cells,
 };
+use crate::test_support::drain_writer;
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -29,7 +30,7 @@ fn restart(path: &Path, retention_days: u32) {
         marker(&separate_reader(path)).is_some()
     });
     drop(handle);
-    assert_eq!(writer.shutdown(), ShutdownOutcome::Drained);
+    drain_writer(writer);
 }
 
 fn until(what: &str, done: impl Fn() -> bool) {
@@ -146,7 +147,7 @@ fn a_failed_prune_does_not_stop_the_clear() {
         marker(&separate_reader(&ledger.path)).is_some()
     });
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     // Assert
     assert_eq!(counters.prune_errors(), 1, "the prune failed");
@@ -357,12 +358,11 @@ fn a_boundary_and_rows_land_mid_clear_and_a_stop_leaves_the_rest_for_the_next_st
         handle.try_send(usage_row(&format!("mid-{i}")));
     }
     drop(handle);
-    let stopped = writer.shutdown();
+    drain_writer(writer);
 
     // Assert
     assert_eq!(answer, BatchCommit::Committed { rows: 1 });
     assert_eq!(marker_at_answer, None, "the answer waited for the clear");
-    assert_eq!(stopped, ShutdownOutcome::Drained);
     assert_eq!(recorded(&ledger.path, "mid-"), 6);
     let still_held = left();
     assert!(still_held > 0 && still_held < DENSE as i64, "{still_held}");

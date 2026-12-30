@@ -13,6 +13,7 @@ use axum::response::Response;
 use routectl_router::runtime_state::CircuitPhase;
 use routectl_router::{CURRENT_CONFIG_VERSION, ResolvedModel, Router, parse_config};
 use routectl_testkit::{CapturedEvent, ClosingServer, with_capture};
+use routectl_usage::test_support::start_writer;
 use routectl_usage::{CHANNEL_CAPACITY, UsageHandle, UsageWriter, open};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -356,7 +357,7 @@ struct Ledger {
 impl Ledger {
     fn start() -> Self {
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        let (handle, writer) = UsageWriter::start(tmp.path().join("usage.db"), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(tmp.path().join("usage.db"), CHANNEL_CAPACITY, 0);
         Self {
             tmp,
             handle,

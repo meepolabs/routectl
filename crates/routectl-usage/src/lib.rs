@@ -32,6 +32,10 @@ mod query;
 mod record;
 mod retention;
 mod speculative_clear;
+/// Test-only helpers this crate's and its consumers' tests share.
+#[cfg(any(test, feature = "test-utils"))]
+#[doc(hidden)]
+pub mod test_support;
 mod upgrade;
 mod writer;
 

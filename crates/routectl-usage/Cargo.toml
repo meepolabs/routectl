@@ -9,8 +9,8 @@ publish.workspace = true
 description = "Usage-accounting persistence types for routectl."
 
 [features]
-# Exposes `UsageWriter::start_over_channel`, which starts a writer over a
-# caller-owned channel. Enabled as a dev-dependency feature by routectl-cli so
+# Exposes the `test_support` helpers, and `UsageWriter::start_over_channel`,
+# which starts a writer over a caller-owned channel. Enabled as a dev-dependency feature by routectl-cli so
 # its integration tests can hold the receiving end and control when the writer
 # consumes, and NEVER compiled into a release build: no deployment should be
 # able to start a writer over a channel it does not own.

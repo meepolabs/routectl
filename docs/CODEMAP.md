@@ -7165,6 +7165,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `Empty`, `Abandoned(n)` with n = queued writer messages plus the one in hand, or
   `Unknown`; `queue_at_deadline` computes it and `log_drain_timed_out` logs INFO for
   `Empty`, WARN otherwise); see its module doc
+- `src/test_support.rs` -- behind `cfg(any(test, feature = "test-utils"))`, for
+  this crate's and the CLI's tests: `drain_writer` stops a writer and fails
+  naming the cause (a handle still alive, a writer still working after
+  `WRITER_HANG_LIMIT`, a panic, lost records), `drain_writer_with_losses`
+  returns the `Losses` for a test that loses records on purpose, and
+  `start_writer` / `prepare_ledger` start on a copy of one empty ledger made
+  once per process
 - `src/account_reading.rs` -- `AccountReadingRow` (one `account_readings`
   history row; `report()` derives `windows` / `no_windows` from whether it
   carries an `AccountReadingWindow`) and the token enums
@@ -7707,10 +7714,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   purge-superseded, revision stamp, dropped swap)
 - `src/server/test_support.rs` -- `cfg(test)` helpers shared by more than one
   server sidecar: `isolate_usage_db` (points a config's usage DB at a tempdir),
-  `drain_usage_writer_strict` (asserts the drain ends `Drained`), the async
+  `drain_usage_writer_strict` / `drain_usage_writer_with_losses` (the usage
+  crate's `test_support` drains, off the runtime's workers), the async
   `live_usage_writer` (one start-and-drain settle cycle on the db before
-  returning a fresh writer), `begin_writer_drain` / `WriterDrain`, and
-  `never_shutdown` (a shutdown receiver that never
+  returning a fresh writer), and `never_shutdown` (a shutdown receiver that never
   fires, for reload tests whose subject is not the shutdown race)
 - `src/server/router_publish.rs` -- `publish_router`, the publication step every
   reload path shares. STAMPS the replacement's probe incarnation and retires the

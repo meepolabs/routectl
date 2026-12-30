@@ -11,7 +11,8 @@ use std::time::Duration;
 use axum::body::{Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use routectl_router::{AliasValue, Config, ModelEntry, ProviderEntry, RetryPolicy, Router};
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::CHANNEL_CAPACITY;
+use routectl_usage::test_support::start_writer;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use wiremock::matchers::method;
@@ -75,7 +76,7 @@ async fn refusals_persisted(stream: bool) -> (StatusCode, Vec<Option<i64>>) {
     ));
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state = AppState::for_test_with_usage(swap, usage);
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -95,9 +96,7 @@ async fn refusals_persisted(stream: bool) -> (StatusCode, Vec<Option<i64>>) {
     to_bytes(resp.into_body(), usize::MAX)
         .await
         .expect("response body drains");
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("usage writer shutdown");
+    drain_usage_writer_strict(writer).await;
 
     let conn = rusqlite::Connection::open(&db_path).expect("read open");
     let mut query = conn
@@ -158,7 +157,7 @@ async fn responses_drops_persisted(body: Bytes) -> Vec<Option<i64>> {
     ));
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state = AppState::for_test_with_usage(swap, usage);
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -170,9 +169,7 @@ async fn responses_drops_persisted(body: Bytes) -> Vec<Option<i64>> {
     to_bytes(resp.into_body(), usize::MAX)
         .await
         .expect("response body drains");
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("usage writer shutdown");
+    drain_usage_writer_strict(writer).await;
 
     let conn = rusqlite::Connection::open(&db_path).expect("read open");
     let mut query = conn
@@ -338,10 +335,7 @@ async fn row_after_a_fallback(tools: &Value, stream: bool, answer: Second) -> Lo
     let router = fallback_router(&first.uri(), &second.uri()).await;
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
-    routectl_usage::open(&db_path)
-        .map(drop)
-        .expect("create the usage schema before the writer starts");
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state =
         AppState::for_test_with_usage(Arc::new(arc_swap::ArcSwap::from_pointee(router)), usage);
     let mut headers = HeaderMap::new();
@@ -548,7 +542,7 @@ async fn after_responses_stream(
         .insert(ALIAS.into(), AliasValue::Chain(chain));
     let router = build_router(config, dir.path()).await;
     let db_path = dir.path().join("usage.db");
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state =
         AppState::for_test_with_usage(Arc::new(arc_swap::ArcSwap::from_pointee(router)), usage);
     let body = Ok(Bytes::from(client_request(client, streamed).to_string()));

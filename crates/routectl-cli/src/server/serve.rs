@@ -186,6 +186,11 @@ pub(crate) struct DaemonTestSeams {
     pub(crate) credentials_path: Option<PathBuf>,
     /// The problem list the daemon fills, in place of one of its own.
     pub(crate) problems: Option<Arc<super::problems::ProblemStore>>,
+    /// Ends the graceful shutdown with the tests' own drain, for a test that
+    /// reads the ledger after the stop. The production drain gives up after its
+    /// deadline and only logs that, so such a test would find rows missing
+    /// without the reason; the tests' drain fails the daemon task with it.
+    pub(crate) must_drain_usage: bool,
 }
 
 /// `serve_on_listener_with_secrets` with the built ROUTER injectable.
@@ -279,6 +284,7 @@ async fn serve_inner(
         shutdown,
         credentials_path,
         problems,
+        must_drain_usage,
     } = seams;
 
     // Composite resolver: oauth:// refs flow through OAuthStore (the
@@ -732,6 +738,11 @@ async fn serve_inner(
     // runtime worker, so it is dispatched via spawn_blocking; a JoinError
     // is logged, never panicked on. The writer's own bounded deadline
     // keeps a wedged DB from hanging here.
+    #[cfg(test)]
+    if must_drain_usage {
+        super::test_support::drain_usage_writer_strict(usage_writer).await;
+        return serve_result;
+    }
     drain_usage_writer(usage_writer).await;
 
     serve_result

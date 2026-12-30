@@ -185,7 +185,8 @@ impl Daemon {
 
     /// Wait until the writer has committed the row for `request_id`.
     pub(super) async fn await_row(&self, request_id: &str) {
-        let deadline = tokio::time::Instant::now() + WAIT;
+        let deadline =
+            tokio::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         while !row_exists(&self.usage_db, request_id) {
             assert!(
                 tokio::time::Instant::now() < deadline,

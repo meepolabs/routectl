@@ -13,6 +13,7 @@ use super::*;
 use crate::db::open;
 use crate::query::{CredentialSource, aggregate_with_cache_lifetimes};
 use crate::record::{Operation, UsageRecord};
+use crate::test_support::{WRITER_HANG_LIMIT, drain_writer};
 use crate::writer::UsageWriter;
 
 /// The covering index as v0.10.0 created it, at v22 and v23. Never edit it to
@@ -133,7 +134,7 @@ fn requests_contents(conn: &Connection) -> Vec<Vec<Value>> {
 }
 
 fn wait_persisted(writer: &UsageWriter, want: u64) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WRITER_HANG_LIMIT;
     while writer.counters().persisted() < want && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -164,7 +165,7 @@ fn a_v23_ledger_upgraded_by_the_writer_keeps_its_rows_and_is_read_and_written_ag
     });
     wait_persisted(&writer, 1);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     // Assert
     let db = open(&path).expect("reopen");

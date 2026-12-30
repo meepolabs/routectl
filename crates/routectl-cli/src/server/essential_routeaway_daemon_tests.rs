@@ -177,6 +177,7 @@ impl Boot {
                 super::serve::DaemonTestSeams {
                     injected_router: Some(router),
                     shutdown: Some(stopped),
+                    must_drain_usage: true,
                     ..Default::default()
                 },
             )

@@ -24,6 +24,7 @@ use routectl_router::{
     TEST_REWRITE_ACCEPTED, TEST_REWRITE_KWARG, TEST_REWRITE_PATH,
 };
 use routectl_testkit::ScopedEnv;
+use routectl_usage::test_support::{Losses, prepare_ledger, start_writer};
 use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, UsageWriter};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -34,7 +35,9 @@ use super::capability_rebuild::{WarmOutcome, warm_capability_registry_from_ledge
 use super::ledger_reader::epoch_ms_now;
 use super::purge_settlement::{SettlementOutcome, SettlementTracker};
 use super::reload::handle_config_reload;
-use super::test_support::{drain_usage_writer_strict, never_shutdown};
+use super::test_support::{
+    drain_usage_writer_strict, drain_usage_writer_with_losses, never_shutdown,
+};
 use crate::handlers::control::cleared_event;
 use crate::handlers::status::{DaemonMeta, StatusState, status_router};
 use crate::handlers::usage_capture::{UsageCapture, build_usage_draft};
@@ -302,7 +305,7 @@ impl World {
             _env: env,
         };
         // Created first, so the boot's read does not race the writer's open.
-        drop(routectl_usage::open(world.db()).expect("create the ledger"));
+        prepare_ledger(&world.db());
         world
     }
 
@@ -310,7 +313,7 @@ impl World {
     /// no address records.
     async fn taught(facts_age_ms: i64) -> Self {
         let world = Self::new();
-        let (usage, writer) = UsageWriter::start(world.db(), CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(world.db(), CHANNEL_CAPACITY, 0);
         let events = facts(epoch_ms_now() - facts_age_ms);
         let rows = events.len();
         let committed = std::thread::scope(|scope| {
@@ -384,7 +387,7 @@ impl World {
     fn boot(&self, at: At) -> Process {
         let text = std::fs::read_to_string(self.write_config(at)).expect("read config");
         let config = Arc::new(routectl_router::parse_config(&text).expect("config parses"));
-        let (usage, writer) = UsageWriter::start(self.db(), CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(self.db(), CHANNEL_CAPACITY, 0);
         let router = self
             .seated(Router::new(Arc::clone(&config)).with_synthetic_field_rows_for_tests())
             .with_capability_writes_assumed_durable_for_tests();
@@ -404,9 +407,13 @@ impl World {
     }
 
     async fn stop(&self, process: Process) {
+        assert_eq!(self.stop_with_losses(process).await, Losses::default());
+    }
+
+    async fn stop_with_losses(&self, process: Process) -> Losses {
         drop(process.swap);
         drop(process.usage);
-        drain_usage_writer_strict(process.writer.into_inner()).await;
+        drain_usage_writer_with_losses(process.writer.into_inner()).await
     }
 
     /// The production config reload, then the seats back in place.
@@ -829,14 +836,15 @@ async fn a_start_that_cannot_store_the_address_still_forgets() {
         .expect("trigger");
 
     // Act
-    let mut seen = Vec::new();
+    let (mut seen, mut lost) = (Vec::new(), Vec::new());
     for _ in 0..2 {
         let process = world.boot(At::B);
         seen.push(world.seen(&process).await);
-        world.stop(process).await;
+        lost.push(world.stop_with_losses(process).await.write_errors);
     }
 
     // Assert
+    assert!(lost.iter().all(|refused| *refused > 0), "{lost:?}");
     assert_eq!(seen, [forgotten(), forgotten()]);
 }
 

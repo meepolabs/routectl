@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::handle::UsageCounters;
-use crate::writer::{CHANNEL_CAPACITY, UsageWriter};
+use crate::test_support::{Losses, drain_writer, drain_writer_with_losses, start_writer};
+use crate::writer::CHANNEL_CAPACITY;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -61,7 +62,7 @@ fn ledger_rows(path: &PathBuf) -> Vec<(i64, String, String)> {
 fn committed_batch_lands_every_row_in_append_order() {
     // Arrange
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let batch = vec![
         CapabilityEvent::tombstone(900, 8, 1),
         negative("nick", &wire_shape_key("thinking.enabled.display")),
@@ -78,12 +79,8 @@ fn committed_batch_lands_every_row_in_append_order() {
     assert_eq!(rows[1].2, wire_shape_key("thinking.enabled.display"));
     assert!(rows[0].0 < rows[1].0);
 
-    // Drop the handle's sender BEFORE shutdown: `shutdown` waits for the
-    // consumer's recv loop to end, which only happens once EVERY sender is
-    // gone. A live handle makes it pay the full drain deadline and then
-    // detach the thread.
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 }
 
 /// An empty batch is a no-op that still reports success: the caller has
@@ -91,19 +88,15 @@ fn committed_batch_lands_every_row_in_append_order() {
 #[test]
 fn empty_batch_commits_zero_rows() {
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
     let outcome = handle.commit_capability_events_blocking(Vec::new(), 1);
 
     assert_eq!(outcome, BatchCommit::Committed { rows: 0 });
     assert!(ledger_rows(&path).is_empty());
 
-    // Drop the handle's sender BEFORE shutdown: `shutdown` waits for the
-    // consumer's recv loop to end, which only happens once EVERY sender is
-    // gone. A live handle makes it pay the full drain deadline and then
-    // detach the thread.
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 }
 
 /// A closed channel is distinguishable from a commit, so a caller can keep
@@ -178,7 +171,7 @@ fn sqlite_failure_reports_write_failed_and_commits_nothing() {
             )
             .expect("install trigger");
     }
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
     // Act
     let outcome = handle.commit_capability_events_blocking(
@@ -196,12 +189,15 @@ fn sqlite_failure_reports_write_failed_and_commits_nothing() {
         "a failed batch must leave no tombstone behind",
     );
 
-    // Drop the handle's sender BEFORE shutdown: `shutdown` waits for the
-    // consumer's recv loop to end, which only happens once EVERY sender is
-    // gone. A live handle makes it pay the full drain deadline and then
-    // detach the thread.
     drop(handle);
-    writer.shutdown();
+    let losses = drain_writer_with_losses(writer);
+    assert_eq!(
+        losses,
+        Losses {
+            write_errors: 1,
+            ..Losses::default()
+        },
+    );
 }
 
 /// Once a batch is ADMITTED it must not be abandoned: the caller waits for a
@@ -226,7 +222,7 @@ fn an_admitted_batch_resolves_to_an_outcome_that_agrees_with_the_ledger() {
     // Arrange: writer up, plus a second connection holding an EXCLUSIVE write
     // transaction so the writer's transaction must contend for the lock.
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     // Let the writer finish opening before the blocker takes the write lock.
     assert_eq!(
         handle.commit_capability_events_blocking(Vec::new(), 1),
@@ -287,7 +283,14 @@ fn an_admitted_batch_resolves_to_an_outcome_that_agrees_with_the_ledger() {
 
     blocker.join().expect("blocker");
     drop(handle);
-    writer.shutdown();
+    let losses = drain_writer_with_losses(writer);
+    assert_eq!(
+        losses,
+        Losses {
+            write_errors: u64::from(outcome == BatchCommit::WriteFailed),
+            ..Losses::default()
+        },
+    );
 }
 
 /// Admission and WAIT are separate operations.
@@ -301,7 +304,7 @@ fn an_admitted_batch_resolves_to_an_outcome_that_agrees_with_the_ledger() {
 #[tokio::test]
 async fn admission_returns_a_receipt_without_blocking_and_the_wait_is_separate() {
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
     // Act: admit (non-blocking) then await the receipt.
     let receipt = handle
@@ -314,7 +317,7 @@ async fn admission_returns_a_receipt_without_blocking_and_the_wait_is_separate()
     assert_eq!(ledger_rows(&path).len(), 1);
 
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 }
 
 /// Admission failure is reported at admission time, so a caller learns it
@@ -338,7 +341,7 @@ async fn admission_reports_refusal_without_a_receipt() {
 #[tokio::test]
 async fn a_dropped_receipt_leaves_the_writer_healthy() {
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
     let receipt = handle
         .admit_capability_batch(vec![CapabilityEvent::tombstone(900, 8, 1)], 1)
@@ -355,7 +358,7 @@ async fn a_dropped_receipt_leaves_the_writer_healthy() {
     assert_eq!(second, BatchCommit::Committed { rows: 1 });
 
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 }
 
 /// The writer REJECTS a capability event stamped with a generation older than
@@ -369,7 +372,7 @@ async fn a_dropped_receipt_leaves_the_writer_healthy() {
 #[tokio::test]
 async fn an_event_older_than_the_committed_generation_is_rejected() {
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
     // A boundary batch commits at generation 5.
     let committed = handle
@@ -386,7 +389,7 @@ async fn an_event_older_than_the_committed_generation_is_rejected() {
 
     // Drain, then inspect.
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     let capabilities: Vec<String> = ledger_rows(&path).into_iter().map(|(_, _, c)| c).collect();
     assert!(
@@ -414,7 +417,7 @@ async fn an_event_older_than_the_committed_generation_is_rejected() {
 #[test]
 fn an_event_queued_before_a_purge_is_dropped_after_the_clear_commits() {
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let key = wire_shape_key("thinking.enabled.display");
 
     // The purge's clear commits, carrying the incarnation it captured.
@@ -432,7 +435,7 @@ fn an_event_queued_before_a_purge_is_dropped_after_the_clear_commits() {
     // same generation the purge ran under.
     handle.try_send_capability_event_at(negative("nick", &key), 1, 5);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     let verdicts: Vec<String> = ledger_rows(&path)
         .into_iter()
@@ -455,7 +458,7 @@ fn an_event_queued_before_a_purge_is_dropped_after_the_clear_commits() {
 #[test]
 fn an_event_at_exactly_the_cleared_incarnation_is_superseded() {
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let key = wire_shape_key("thinking.enabled.display");
 
     let cleared = CapabilityEvent {
@@ -467,7 +470,7 @@ fn an_event_at_exactly_the_cleared_incarnation_is_superseded() {
     // The SAME incarnation the clear carried.
     handle.try_send_capability_event_at(negative("nick", &key), 1, 7);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     let verdicts: Vec<String> = ledger_rows(&path)
         .into_iter()
@@ -501,7 +504,7 @@ fn a_post_purge_relearn_with_a_greater_incarnation_is_accepted() {
 
     for (name, cleared_at, relearned_at) in rows {
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         let key = wire_shape_key("thinking.enabled.display");
 
         let cleared = CapabilityEvent {
@@ -518,7 +521,7 @@ fn a_post_purge_relearn_with_a_greater_incarnation_is_accepted() {
         // allocated it from the same monotonic sequence after the clear.
         handle.try_send_capability_event_at(negative("nick", &key), 1, relearned_at);
         drop(handle);
-        writer.shutdown();
+        drain_writer(writer);
 
         let verdicts: Vec<String> = ledger_rows(&path)
             .into_iter()
@@ -532,9 +535,9 @@ fn a_post_purge_relearn_with_a_greater_incarnation_is_accepted() {
         );
 
         // Restart: a fresh writer over the same file, then the boot read.
-        let (restarted, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (restarted, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         drop(restarted);
-        writer.shutdown();
+        drain_writer(writer);
         let db = crate::open(&path).expect("reopen the ledger");
         let replayed: Vec<(String, String)> =
             crate::query::read_capability_events_after(db.conn(), 0, 100)
@@ -557,7 +560,7 @@ fn a_post_purge_relearn_with_a_greater_incarnation_is_accepted() {
 #[test]
 fn a_purge_floor_does_not_suppress_a_different_key() {
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let purged = wire_shape_key("thinking.enabled.display");
     let other = wire_shape_key("thinking.budget_tokens");
 
@@ -571,7 +574,7 @@ fn a_purge_floor_does_not_suppress_a_different_key() {
     // one key says anything about another's truth.
     handle.try_send_capability_event_at(negative("nick", &other), 1, 5);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     let capabilities: Vec<String> = ledger_rows(&path)
         .into_iter()
@@ -587,7 +590,7 @@ fn a_purge_floor_does_not_suppress_a_different_key() {
 #[test]
 fn a_purge_floor_is_keyed_on_both_halves_of_the_registry_key() {
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let key = wire_shape_key("thinking.enabled.display");
 
     let cleared = CapabilityEvent {
@@ -600,7 +603,7 @@ fn a_purge_floor_is_keyed_on_both_halves_of_the_registry_key() {
     // the same capability on another.
     handle.try_send_capability_event_at(negative("other-nick", &key), 1, 5);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     let lanes: Vec<String> = {
         let conn = rusqlite::Connection::open(&path).expect("read open");
@@ -637,7 +640,7 @@ fn under_kind(kind: &str, event: CapabilityEvent) -> CapabilityEvent {
 fn a_purge_floor_on_one_provider_kind_does_not_suppress_another_kind() {
     // Arrange
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let key = wire_shape_key("thinking.enabled.display");
     let cleared_b = CapabilityEvent {
         verdict: "cleared".to_string(),
@@ -653,7 +656,7 @@ fn a_purge_floor_on_one_provider_kind_does_not_suppress_another_kind() {
     handle.try_send_capability_event_at(under_kind("kind-a", negative("nick", &key)), 1, 5);
     handle.try_send_capability_event_at(under_kind("kind-b", negative("nick", &key)), 1, 7);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     // Assert
     let conn = rusqlite::Connection::open(&path).expect("read open");
@@ -683,7 +686,7 @@ fn a_purge_floor_on_one_provider_kind_does_not_suppress_another_kind() {
 #[test]
 fn a_boundary_batch_raises_no_per_key_floor() {
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let key = wire_shape_key("thinking.enabled.display");
 
     // A boundary batch: a tombstone plus a restated survivor on this key.
@@ -700,7 +703,7 @@ fn a_boundary_batch_raises_no_per_key_floor() {
     // has superseded it.
     handle.try_send_capability_event_at(negative("nick", &key), 1, 5);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     assert_eq!(
         ledger_rows(&path).len(),
@@ -724,7 +727,7 @@ fn a_boundary_batch_raises_no_per_key_floor() {
 fn a_purge_floor_survives_more_purges_than_the_former_cache_held() {
     const FORMER_CAPACITY: usize = 1024;
     let (_dir, path) = temp_path();
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let first = wire_shape_key("thinking.enabled.display");
 
     // The FIRST key is purged at incarnation 7.
@@ -752,7 +755,7 @@ fn a_purge_floor_survives_more_purges_than_the_former_cache_held() {
     // The first key's DELAYED pre-purge event now arrives.
     handle.try_send_capability_event_at(negative("nick", &first), 1, 5);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     let rows = ledger_rows(&path);
     let first_negatives = rows

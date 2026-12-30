@@ -25,6 +25,7 @@ use routectl_core::{
 use routectl_router::config::{Auth, PoolEntry};
 use routectl_router::{AliasValue, Config, ProviderEntry, ResolvedModel, RetryPolicy, Router};
 use routectl_usage::CredentialSource::{ClientProvided, ConfiguredCredential, ManagedLogin};
+use routectl_usage::test_support::start_writer;
 use routectl_usage::{
     CHANNEL_CAPACITY, CredentialSource, GroupDim, QuerySpec, RowCost, UsageHandle, UsageWriter,
 };
@@ -281,15 +282,10 @@ pub struct Ledger {
     pub path: PathBuf,
 }
 
-async fn start_ledger() -> (Ledger, UsageHandle, UsageWriter) {
+fn start_ledger() -> (Ledger, UsageHandle, UsageWriter) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("usage.db");
-    let schema = path.clone();
-    tokio::task::spawn_blocking(move || routectl_usage::open(&schema).map(drop))
-        .await
-        .expect("schema task")
-        .expect("create the schema before the writer starts");
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     (Ledger { _dir: dir, path }, handle, writer)
 }
 
@@ -327,7 +323,7 @@ async fn send(case: &Case, usage: UsageHandle) {
 
 /// The one row `case` leaves, and the sources the query reads from it.
 async fn row_of(case: &Case) -> (Evidence, Vec<Option<CredentialSource>>) {
-    let (ledger, usage, writer) = start_ledger().await;
+    let (ledger, usage, writer) = start_ledger();
     send(case, usage).await;
     drain_usage_writer_strict(writer).await;
     let mut rows = read_rows(&ledger.path);
@@ -343,7 +339,7 @@ async fn row_of(case: &Case) -> (Evidence, Vec<Option<CredentialSource>>) {
 /// recorded none.
 pub async fn ledger_of_a_switched_provider() -> Ledger {
     const AGED: u32 = 8;
-    let (ledger, usage, writer) = start_ledger().await;
+    let (ledger, usage, writer) = start_ledger();
     let second_key: &[_] = &[
         (Credential::Key, Behavior::Fail(503)),
         (Credential::Key, Behavior::Serve),
@@ -499,7 +495,7 @@ async fn an_abandoned_dispatch_loses_the_client_marker_and_has_no_source() {
 
 #[tokio::test]
 async fn a_stream_abandoned_after_its_head_was_sent_has_no_source_either() {
-    let (ledger, usage, writer) = start_ledger().await;
+    let (ledger, usage, writer) = start_ledger();
     let arrived = Arc::new(tokio::sync::Notify::new());
     let mut case = case(
         "stream",
@@ -685,7 +681,7 @@ async fn a_pooled_seat_that_answers_after_another_failed_is_the_one_recorded() {
             .with_seat_selection(routectl_router::config::SeatSelection::FillFirst),
     );
     let router = opening_rig::build(config).await;
-    let (ledger, usage, writer) = start_ledger().await;
+    let (ledger, usage, writer) = start_ledger();
     let state = AppState::for_test_with_usage(Arc::new(ArcSwap::from_pointee(router)), usage);
     let mut case = case("pool", &[], Client::Reads);
     case.stream = true;

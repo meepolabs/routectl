@@ -34,7 +34,7 @@ mod config_value {
     }
 
     pub(super) async fn await_row(daemon: &Daemon, db_path: &std::path::Path) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         loop {
             let rows: i64 = routectl_usage::open_readonly(db_path)
                 .expect("read-only open")

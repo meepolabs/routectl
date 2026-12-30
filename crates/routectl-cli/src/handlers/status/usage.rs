@@ -1424,7 +1424,7 @@ mod tests {
             routectl_usage::CHANNEL_CAPACITY,
             0,
         );
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         while usage.counters().write_errors() == 0 && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1434,7 +1434,14 @@ mod tests {
 
         assert_eq!(json["data"]["observation"]["gap_rows"], 0);
         assert_eq!(json["data"]["observation"]["complete"], false);
-        writer.shutdown();
+        let losses = crate::server::test_support::drain_usage_writer_with_losses(writer).await;
+        assert_eq!(
+            losses,
+            routectl_usage::test_support::Losses {
+                write_errors: 1,
+                ..Default::default()
+            }
+        );
     }
 
     /// Poll-loop safety: a panel that stays unavailable across repeated polls

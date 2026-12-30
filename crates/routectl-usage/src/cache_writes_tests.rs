@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use super::{CacheWriteColumns, cache_write_columns};
 use crate::record::UsageRecord;
-use crate::writer::UsageWriter;
+use crate::test_support::{WRITER_HANG_LIMIT, drain_writer, start_writer};
 
 /// A reported write: (name, total, lifetime-seconds -> tokens split).
 type ReportedWrite = (&'static str, Option<u64>, Option<BTreeMap<u32, u64>>);
@@ -171,17 +171,17 @@ fn persisted(conn: &Connection, request_id: &str) -> PersistedCacheWrites {
 
 fn write_through_the_writer(path: &Path, records: Vec<UsageRecord>) {
     let want = records.len() as u64;
-    let (handle, writer) = UsageWriter::start(path.to_path_buf(), 16, 0);
+    let (handle, writer) = start_writer(path.to_path_buf(), 16, 0);
     for record in records {
         handle.try_send(record);
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WRITER_HANG_LIMIT;
     while writer.counters().persisted() < want && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(writer.counters().persisted(), want, "rows persisted");
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 }
 
 #[test]

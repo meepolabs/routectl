@@ -25,7 +25,8 @@ use routectl_router::{
     TEST_RECHECK_KWARG, TEST_RECHECK_PATH,
 };
 use routectl_testkit::ScopedEnv;
-use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, UsageWriter};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageHandle};
 use tokio::sync::oneshot;
 
 use super::probe_clear_ack::UsageProbeClearAck;
@@ -289,7 +290,7 @@ async fn run(around: Around) -> Outcome {
     write_config(BASE, true);
     let config_on = parsed(true, &db_path);
     let catalog = i64::from(Router::new(Arc::clone(&config_on)).catalog_version());
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     assert_eq!(
         commit_off_runtime(&usage, seeded_negative(catalog)),
         BatchCommit::Committed { rows: 2 },
@@ -374,7 +375,7 @@ async fn run(around: Around) -> Outcome {
     drain_usage_writer_strict(writer).await;
     let appended = recheck_verdicts(&db_path)[1..].to_vec();
 
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let restart_config = if around == Around::AddressChange {
         &current
     } else {

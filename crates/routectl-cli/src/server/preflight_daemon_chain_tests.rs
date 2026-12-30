@@ -182,7 +182,7 @@ mod chain {
     /// Wait until both verdicts' rows are on the daemon's ledger and every
     /// confirmation advancement has finished.
     async fn await_both_rows(daemon: &Daemon, db_path: &std::path::Path) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         while ledger_rows(db_path, DISABLED_PATH) == 0
             || ledger_rows(db_path, MAX_TOKENS_PATH) == 0
             || daemon.confirmations().in_flight() > 0

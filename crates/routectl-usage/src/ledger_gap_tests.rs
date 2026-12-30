@@ -9,9 +9,12 @@ use super::{GapTracker, QUEUE_FULL_CAUSE, WRITE_ERROR_CAUSE};
 use crate::handle::{UsageCounters, UsageHandle};
 use crate::record::UsageRecord;
 use crate::schema::CREATE_LEDGER_GAPS_TABLE;
+use crate::test_support::{
+    Losses, WRITER_HANG_LIMIT, drain_writer, drain_writer_with_losses, start_writer,
+};
 use crate::writer::{UsageWriter, WriterMessage};
 
-/// Bound on any send loop or wait below: a regression that blocks fails here
+/// Bound on any send loop below: a regression that blocks fails here
 /// instead of hanging the suite.
 const BOUND: Duration = Duration::from_secs(5);
 
@@ -54,8 +57,15 @@ fn gap_rows(path: &Path) -> Vec<(String, i64)> {
         .expect("rows")
 }
 
+fn queue_full(records: usize) -> Losses {
+    Losses {
+        requests_queue_full: records as u64,
+        ..Losses::default()
+    }
+}
+
 fn wait_until(mut done: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + BOUND;
+    let deadline = Instant::now() + WRITER_HANG_LIMIT;
     while !done() {
         if Instant::now() > deadline {
             return false;
@@ -151,7 +161,7 @@ fn next_drain_writes_one_gap_row_and_a_drain_without_new_drops_writes_none() {
     assert!(wait_until(|| counters.persisted() == capacity as u64 + 1));
     let rows_before_shutdown = gap_rows(&path);
     drop(handle);
-    writer.shutdown();
+    assert_eq!(drain_writer_with_losses(writer), queue_full(overflow));
 
     // Assert 2: neither the later drain nor shutdown added a row.
     assert_eq!(rows_before_shutdown, expected);
@@ -169,7 +179,7 @@ fn drops_followed_by_shutdown_with_no_further_message_still_write_the_gap_row() 
 
     // Act
     let writer = UsageWriter::start_over_channel(path.clone(), 0, rx, Arc::clone(&counters));
-    writer.shutdown();
+    assert_eq!(drain_writer_with_losses(writer), queue_full(overflow));
 
     // Assert
     assert_eq!(
@@ -185,7 +195,13 @@ fn gap_row_survives_a_writer_restart_on_the_same_file() {
     let path = dir.path().join("usage.db");
     let overflow = 3;
     let (rx, counters) = overflowed_then_drained(2, overflow);
-    UsageWriter::start_over_channel(path.clone(), 0, rx, counters).shutdown();
+    let losses = drain_writer_with_losses(UsageWriter::start_over_channel(
+        path.clone(),
+        0,
+        rx,
+        counters,
+    ));
+    assert_eq!(losses, queue_full(overflow));
     let expected = vec![(QUEUE_FULL_CAUSE.to_string(), overflow as i64)];
     assert_eq!(
         gap_rows(&path),
@@ -194,11 +210,11 @@ fn gap_row_survives_a_writer_restart_on_the_same_file() {
     );
 
     // Act: a second writer opens the same file, writes a row, stops.
-    let (handle, writer) = UsageWriter::start(path.clone(), 4, 0);
+    let (handle, writer) = start_writer(path.clone(), 4, 0);
     handle.try_send(record("after-restart"));
     assert!(wait_until(|| writer.counters().persisted() == 1));
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     // Assert
     assert_eq!(gap_rows(&path), expected);

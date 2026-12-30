@@ -20,6 +20,7 @@ use routectl_router::{
     AliasValue, Config, ModelEntry, ResolvedModel, Router, RouterOptions, TEST_REWRITE_ACCEPTED,
     TEST_REWRITE_KWARG, TEST_REWRITE_PATH,
 };
+use routectl_usage::test_support::start_writer;
 use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, UsageWriter};
 use serde_json::json;
 
@@ -244,7 +245,7 @@ async fn value_sent_after_restart(config: &Arc<Config>, usage: &UsageHandle) -> 
 #[tokio::test]
 async fn a_rewrite_value_survives_a_revision_mismatch_boot_and_is_applied() {
     let (config, _dir) = config();
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
     let catalog = i64::from(Router::new(Arc::clone(&config)).catalog_version());
     let now = ledger_reader::epoch_ms_now();
     let rewrite = field_key(TEST_REWRITE_PATH);
@@ -299,7 +300,7 @@ async fn a_rewrite_value_survives_a_revision_mismatch_boot_and_is_applied() {
 #[tokio::test]
 async fn a_rewrite_value_survives_a_revision_reload_and_a_restart() {
     let (config, _dir) = config();
-    let (usage, writer) = UsageWriter::start(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(config.usage.db_path.clone(), CHANNEL_CAPACITY, 0);
     let catalog = i64::from(Router::new(Arc::clone(&config)).catalog_version());
     let now = ledger_reader::epoch_ms_now();
     let rewrite = field_key(TEST_REWRITE_PATH);

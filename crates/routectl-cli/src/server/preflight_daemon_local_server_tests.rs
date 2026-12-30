@@ -202,7 +202,8 @@ mod local_server {
                     let recorded = repairs_recorded(&db_path, 1).await;
                     assert_eq!(recorded, [1], "{name}: the usage row counts the repair");
                     if !local {
-                        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                        let deadline = std::time::Instant::now()
+                            + routectl_usage::test_support::WRITER_HANG_LIMIT;
                         while all_field_rows(&db_path).is_empty()
                             || daemon.confirmations().in_flight() > 0
                         {

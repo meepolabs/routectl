@@ -21,7 +21,8 @@ use routectl_core::{
     Provider, ReasoningDetail, ReasoningDetailKind, ReplayScheme, RequestObservation, Result, Role,
 };
 use routectl_router::{Config, ResolvedModel, Router, RouterOptions};
-use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageHandle, UsageWriter};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{BatchCommit, CHANNEL_CAPACITY, CapabilityEvent, UsageHandle};
 use serde_json::json;
 
 use crate::handlers::usage_capture::{UsageCapture, build_usage_draft};
@@ -313,7 +314,7 @@ async fn run_session(enabled: bool) -> Outcome {
     let catalog = i64::from(Router::new(config.clone()).catalog_version());
     let now = epoch_ms_now();
 
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let committed = commit_off_runtime(
         &usage,
         vec![
@@ -340,7 +341,7 @@ async fn run_session(enabled: bool) -> Outcome {
     drain_usage_writer_strict(writer).await;
     let after = ledger_rows(&db_path);
 
-    let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, writer) = start_writer(db_path.clone(), CHANNEL_CAPACITY, 0);
     let restarted_a = Arc::new(RecordingReplayProvider::new(false));
     let restarted = router_with(
         &config,

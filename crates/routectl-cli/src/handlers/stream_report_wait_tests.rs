@@ -11,7 +11,8 @@ use futures::stream::BoxStream;
 use http_body_util::BodyExt as _;
 use routectl_core::wire_check::{IngressDialect, IngressWire};
 use routectl_core::{ChatChunk, ChatRequest, Error, Result};
-use routectl_usage::{CHANNEL_CAPACITY, UsageRecord, UsageWriter};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{CHANNEL_CAPACITY, UsageRecord};
 use serde_json::json;
 
 use super::{
@@ -64,7 +65,7 @@ fn turn(chunks: usize, end: End) -> Turn {
         client_version: None,
     });
     let dir = crate::test_usage_dir::usage_dir();
-    let (usage, _writer) = UsageWriter::start(dir.join("usage.db"), CHANNEL_CAPACITY, 0);
+    let (usage, _writer) = start_writer(dir.join("usage.db"), CHANNEL_CAPACITY, 0);
     let store = Arc::<ProblemStore>::default();
     let capture = UsageCapture::for_request(
         UsageRecord::default(),

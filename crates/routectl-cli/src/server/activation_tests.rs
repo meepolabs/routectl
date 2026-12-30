@@ -1,5 +1,6 @@
 use super::*;
 use routectl_testkit::with_capture;
+use routectl_usage::test_support::start_writer;
 
 fn now_unix() -> u64 {
     std::time::SystemTime::now()
@@ -411,7 +412,7 @@ async fn failed_config_reload_keeps_previous_activation() {
     // before any overlay / XDG read, so no environment isolation needed).
     let cfg_path = dir.path().join("config.toml");
     std::fs::write(&cfg_path, b"<<<not valid toml>>>").unwrap();
-    let (usage, _writer) = UsageWriter::start(
+    let (usage, _writer) = start_writer(
         crate::test_usage_dir::usage_dir().join("usage.db"),
         CHANNEL_CAPACITY,
         0,

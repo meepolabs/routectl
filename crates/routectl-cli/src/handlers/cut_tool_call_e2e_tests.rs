@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use axum::body::{Bytes, to_bytes};
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter, open};
+use routectl_usage::test_support::start_writer;
+use routectl_usage::{CHANNEL_CAPACITY, open};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -59,7 +60,7 @@ async fn exchange(client: Ingress, wire: String) -> (Vec<u8>, Row) {
     let upstream = mock_upstream(sse_template(wire)).await;
     let router = build_router(config(Lane::ChatOverCompat, &upstream.uri()), tmp.path()).await;
     let ledger = tmp.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(ledger.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(ledger.clone(), CHANNEL_CAPACITY, 0);
     let state =
         AppState::for_test_with_usage(Arc::new(ArcSwap::from_pointee(router)), handle.clone());
     let mut body = request(client, true);

@@ -1494,6 +1494,9 @@ mod columns_tests;
 mod tests {
     use super::*;
     use crate::record::Outcome;
+    use crate::test_support::{
+        Losses, WRITER_HANG_LIMIT, drain_writer, drain_writer_with_losses, start_writer,
+    };
     use rusqlite::Connection;
     use serde_json::json;
     use std::path::PathBuf;
@@ -1595,7 +1598,7 @@ mod tests {
     /// Spin until the persisted counter reaches `want` or a deadline
     /// passes; returns whether it was reached.
     fn wait_persisted(counters: &Arc<UsageCounters>, want: u64) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + WRITER_HANG_LIMIT;
         while counters.persisted() < want {
             if std::time::Instant::now() > deadline {
                 return false;
@@ -1630,9 +1633,9 @@ mod tests {
         }
 
         // Act
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         drop(handle);
-        writer.shutdown();
+        drain_writer(writer);
 
         // Assert: the two pre-boundary legacy observations are gone; the
         // versioned row, the tombstone and the post-boundary row remain.
@@ -1658,7 +1661,7 @@ mod tests {
         // write-stopped legacy gap and `cache_write_tokens` is next to last,
         // so distinct values in both catch a placeholder shift.
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-1");
         rec.outcome = Outcome::Timeout;
         rec.stream = true;
@@ -1670,7 +1673,8 @@ mod tests {
         // Act
         handle.try_send(rec);
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: exact bound values for the representative row.
         let conn = Connection::open(&path).expect("read");
@@ -1703,12 +1707,13 @@ mod tests {
     async fn insert_leaves_write_stopped_legacy_columns_null() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act
         handle.try_send(record("ws-1"));
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -1732,7 +1737,7 @@ mod tests {
     async fn try_send_round_trips_resolved_class() {
         // Arrange: a row carrying the v12 resolved_class token.
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-v12");
         rec.outcome = Outcome::UpstreamError;
         rec.resolved_class = Some("rate-limited".to_string());
@@ -1740,7 +1745,8 @@ mod tests {
         // Act
         handle.try_send(rec);
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: the token binds at the last column position and reads back.
         let conn = Connection::open(&path).expect("read");
@@ -1759,7 +1765,7 @@ mod tests {
         // Arrange: the pair binds at the two LAST column positions, so
         // distinct values catch a placeholder shift at the tail.
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-calib");
         rec.calib_estimated_tokens = Some(48_120);
         rec.calib_prompt_tokens = Some(51_003);
@@ -1767,7 +1773,8 @@ mod tests {
         // Act
         handle.try_send(rec);
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: both raw values read back exactly, never pre-averaged.
         let conn = Connection::open(&path).expect("read");
@@ -1792,7 +1799,7 @@ mod tests {
     async fn try_send_writes_reduction_decision_and_leaves_reduction_strategy_null() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-v15");
         rec.reduction_decision = Some("applied".to_string());
         rec.reduction_strings_compressed = Some(11);
@@ -1803,7 +1810,8 @@ mod tests {
         // Act
         handle.try_send(rec);
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -1858,7 +1866,7 @@ mod tests {
     async fn try_send_writes_cache_decisions_without_shifting_earlier_columns() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
         let mut rec = record("rt-v16");
         rec.input_tokens = Some(7_101);
         rec.calib_estimated_tokens = Some(8_202);
@@ -1869,7 +1877,8 @@ mod tests {
         // Act
         handle.try_send(rec);
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -1988,7 +1997,7 @@ mod tests {
             ),
         ];
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act
         for (request_id, set, _) in &cases {
@@ -2001,7 +2010,8 @@ mod tests {
             wait_persisted(handle.counters(), cases.len() as u64),
             "rows not persisted"
         );
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -2083,7 +2093,7 @@ mod tests {
             ),
         ];
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act
         for (request_id, set, _) in &cases {
@@ -2096,7 +2106,8 @@ mod tests {
             wait_persisted(handle.counters(), cases.len() as u64),
             "rows not persisted"
         );
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -2169,7 +2180,7 @@ mod tests {
             ),
         ];
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act
         for (request_id, set, _) in &cases {
@@ -2182,7 +2193,8 @@ mod tests {
             wait_persisted(handle.counters(), cases.len() as u64),
             "rows not persisted"
         );
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -2206,19 +2218,21 @@ mod tests {
     async fn duplicate_request_id_persists_one_row() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
+        let counters = Arc::clone(handle.counters());
 
         // Act
         handle.try_send(record("dup"));
         handle.try_send(record("dup"));
-        assert!(wait_persisted(handle.counters(), 1), "first not persisted");
-        writer.shutdown();
+        assert!(wait_persisted(&counters, 1), "first not persisted");
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: INSERT OR IGNORE collapsed the duplicate, and the
         // persisted counter reflects the single real insert (not the
         // ignored duplicate).
         assert_eq!(row_count(&path), 1);
-        assert_eq!(handle.counters().persisted(), 1);
+        assert_eq!(counters.persisted(), 1);
     }
 
     #[tokio::test]
@@ -2229,29 +2243,37 @@ mod tests {
         std::fs::write(&blocker, b"x").expect("write blocker");
         let bad_path = blocker.join("usage.db");
         let (handle, writer) = UsageWriter::start(bad_path, CHANNEL_CAPACITY, 0);
+        let counters = Arc::clone(handle.counters());
 
         // Act: try_send must not panic or error even with no DB.
         handle.try_send(record("degraded"));
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while handle.counters().write_errors() == 0 {
+        let deadline = std::time::Instant::now() + WRITER_HANG_LIMIT;
+        while counters.write_errors() == 0 {
             assert!(
                 std::time::Instant::now() < deadline,
                 "no write error counted"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
-        writer.shutdown();
+        drop(handle);
+        let losses = drain_writer_with_losses(writer);
 
         // Assert: open failure + dropped row both counted; nothing persisted.
-        assert!(handle.counters().write_errors() >= 1);
-        assert_eq!(handle.counters().persisted(), 0);
+        assert_eq!(
+            losses,
+            Losses {
+                write_errors: 2,
+                ..Losses::default()
+            }
+        );
+        assert_eq!(counters.persisted(), 0);
     }
 
     #[tokio::test]
     async fn shutdown_drains_queued_rows() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act: enqueue many, then shut down and let the bounded drain run.
         let n = 200;
@@ -2259,7 +2281,7 @@ mod tests {
             handle.try_send(record(&format!("drain-{i}")));
         }
         drop(handle);
-        let outcome = writer.shutdown();
+        let outcome = writer.with_drain_deadline(WRITER_HANG_LIMIT).shutdown();
 
         // Assert: a healthy DB drains every queued row before stopping.
         assert_eq!(outcome, ShutdownOutcome::Drained);
@@ -2293,14 +2315,15 @@ mod tests {
     async fn shutdown_then_drop_does_not_double_join() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path, CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path, CHANNEL_CAPACITY, 0);
         handle.try_send(record("once"));
         assert!(wait_persisted(handle.counters(), 1), "row not persisted");
 
         // Act + Assert: explicit shutdown takes the join handle and
         // sender; the implicit Drop that runs as `shutdown` returns must
         // not panic or re-join (join/sender already taken).
-        writer.shutdown();
+        drop(handle);
+        drain_writer(writer);
     }
 
     #[test]
@@ -2349,8 +2372,9 @@ mod tests {
         }
 
         // Act: 30-day retention prunes "old" at startup.
-        let (_handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 30);
-        writer.shutdown();
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 30);
+        drop(handle);
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("read");
@@ -2381,8 +2405,9 @@ mod tests {
         }
 
         // Act
-        let (_handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 30);
-        writer.shutdown();
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 30);
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: only the in-window row survives.
         let conn = Connection::open(&path).expect("read");
@@ -2414,8 +2439,9 @@ mod tests {
         }
 
         // Act
-        let (_handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
-        writer.shutdown();
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
+        drop(handle);
+        drain_writer(writer);
 
         // Assert: retention=0 means no prune.
         assert_eq!(row_count(&path), 1);
@@ -2449,7 +2475,7 @@ mod tests {
     /// Spin until the capability-event persisted counter reaches `want` or a
     /// deadline passes; returns whether it was reached.
     fn wait_capability_events_persisted(counters: &Arc<UsageCounters>, want: u64) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + WRITER_HANG_LIMIT;
         while counters.capability_events_persisted() < want {
             if std::time::Instant::now() > deadline {
                 return false;
@@ -2463,7 +2489,7 @@ mod tests {
     async fn capability_event_round_trips_through_the_shared_writer() {
         // Arrange
         let (_dir, path) = temp_path();
-        let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+        let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
 
         // Act
         handle.try_send_capability_event_in_generation(capability_event("web_search"), 1);
@@ -2471,10 +2497,8 @@ mod tests {
             wait_capability_events_persisted(handle.counters(), 1),
             "capability event not persisted"
         );
-        // Drop the handle's sender clone before draining, or shutdown blocks
-        // on the deadline waiting for a channel that never closes.
         drop(handle);
-        writer.shutdown();
+        drain_writer(writer);
 
         // Assert: the row round-trips through the one actor / one connection
         // with every column intact, and request rows are untouched.

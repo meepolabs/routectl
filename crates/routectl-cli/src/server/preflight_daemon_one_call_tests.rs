@@ -347,7 +347,7 @@ mod one_call {
     }
 
     async fn await_learned(daemon: &Daemon, db_path: &std::path::Path) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         while ledger_rows(db_path).is_empty() || daemon.confirmations().in_flight() > 0 {
             assert!(
                 std::time::Instant::now() < deadline,

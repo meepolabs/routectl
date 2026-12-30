@@ -59,7 +59,7 @@ pub use usage_poll::{
 };
 
 #[cfg(test)]
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::CHANNEL_CAPACITY;
 
 /// Shared state every axum handler reads from. The `Router` lives
 /// behind an `ArcSwap` so the file-watch / SIGHUP coordinator can
@@ -166,7 +166,8 @@ impl AppState {
     #[cfg(test)]
     pub fn for_test(router: Arc<ArcSwap<Router>>) -> Arc<Self> {
         let dir = crate::test_usage_dir::usage_dir();
-        let (usage, _writer) = UsageWriter::start(dir.join("usage.db"), CHANNEL_CAPACITY, 0);
+        let (usage, _writer) =
+            routectl_usage::test_support::start_writer(dir.join("usage.db"), CHANNEL_CAPACITY, 0);
         Self::for_test_with_usage(router, usage)
     }
 

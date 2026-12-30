@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use axum::body::{Bytes, to_bytes};
 use routectl_core::capability::{FailurePhase, PROMPT_CACHING, Verdict, WEB_SEARCH};
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::CHANNEL_CAPACITY;
+use routectl_usage::test_support::start_writer;
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
@@ -664,7 +665,7 @@ async fn the_ledger_counts_an_openai_search_whatever_the_client() {
     // Arrange
     let dir = tempfile::tempdir().expect("ledger dir");
     let path = dir.path().join("usage.db");
-    let (usage, _writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (usage, _writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     let items = [
         found("ws_1", "q", &[PAGE]),
         text_item("msg_1", "Open.", &[]),
@@ -700,7 +701,7 @@ async fn the_ledger_counts_an_openai_search_whatever_the_client() {
     }
 
     // Assert
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     while usage.counters().persisted() < expected.len() as u64 {
         assert!(Instant::now() < deadline, "rows never landed");
         tokio::time::sleep(Duration::from_millis(10)).await;

@@ -445,7 +445,7 @@ async fn send_turn(base: &str, alias: &str, request_id: &str) -> (u16, Value) {
 
 /// The persisted `resolved_class` of `request_id`, once its row lands.
 async fn ledger_class(ledger: &Path, request_id: &str) -> Option<String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
     loop {
         if let Ok(db) = routectl_usage::open_readonly(ledger)
             && let Ok(class) = db.conn().query_row(

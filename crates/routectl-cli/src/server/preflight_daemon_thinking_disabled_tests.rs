@@ -153,7 +153,7 @@ mod thinking_disabled {
     /// confirmation advancement has finished, so the next request reads the
     /// acknowledged state rather than racing it.
     async fn await_acknowledged_verdict(daemon: &Daemon, db_path: &std::path::Path) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + routectl_usage::test_support::WRITER_HANG_LIMIT;
         while disabled_ledger_rows(db_path) == 0 || daemon.confirmations().in_flight() > 0 {
             assert!(
                 std::time::Instant::now() < deadline,

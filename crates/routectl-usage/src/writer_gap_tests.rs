@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::account_reading::{AccountReadingRow, AccountReadingSource};
 use crate::query::observation_totals;
+use crate::test_support::{Losses, drain_writer, drain_writer_with_losses};
 
 /// Above the real busy timeout, with room for a loaded machine.
 const BOUND: Duration = Duration::from_secs(30);
@@ -265,11 +266,18 @@ fn a_row_lost_to_a_held_lock_marks_the_day_it_started_in_after_a_restart() {
         });
         wait_until("the gap row while running", || gap_rows(&path) == want_gaps);
         drop(handle);
-        writer.shutdown();
+        assert_eq!(
+            drain_writer_with_losses(writer),
+            Losses {
+                write_errors: u64::from(is_locked),
+                ..Losses::default()
+            },
+            "{name}"
+        );
         let (handle, writer) = UsageWriter::start(path.clone(), 8, 0);
         handle.try_send(record("restarted"));
         drop(handle);
-        assert_eq!(writer.shutdown(), ShutdownOutcome::Drained, "{name}");
+        drain_writer(writer);
 
         // Assert
         assert_eq!(gap_rows(&path), want_gaps, "{name}");

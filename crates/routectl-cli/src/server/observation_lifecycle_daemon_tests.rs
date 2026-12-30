@@ -14,6 +14,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::server::test_support::drain_usage_writer_with_losses;
 use routectl_usage::{UsageCounters, UsageRecord, UsageWriter, WriterMessage};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -219,10 +220,9 @@ async fn first_run(db_path: &std::path::Path, offered: usize) -> u64 {
     }
     let writer = UsageWriter::start_over_channel(db_path.to_path_buf(), 0, rx, counters.clone());
     drop(handle);
-    tokio::task::spawn_blocking(move || writer.shutdown())
+    drain_usage_writer_with_losses(writer)
         .await
-        .expect("first-run writer shutdown");
-    counters.dropped_full()
+        .requests_queue_full
 }
 
 /// Run one writer over the ledger, offering `offered` rows to a one-slot

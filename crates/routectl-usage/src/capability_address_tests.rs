@@ -9,6 +9,9 @@ use crate::capability_batch::BatchCommit;
 use crate::capability_event::CapabilityEvent;
 use crate::handle::UsageCounters;
 use crate::record::UsageRecord;
+use crate::test_support::{
+    Losses, WRITER_HANG_LIMIT, drain_writer, drain_writer_with_losses, start_writer,
+};
 use crate::writer::{CHANNEL_CAPACITY, CapabilityEventWrite, UsageWriter};
 
 const MOVED: &str = "p1#m";
@@ -39,7 +42,7 @@ fn p1_at(digest: &str) -> BTreeMap<String, String> {
 fn started() -> (TempDir, PathBuf, UsageHandle, UsageWriter) {
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("usage.db");
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 0);
     (dir, path, handle, writer)
 }
 
@@ -61,13 +64,18 @@ fn record(path: &PathBuf) -> Option<(String, i64)> {
     records.get("p1").map(|r| (r.digest.clone(), r.cutoff))
 }
 
-/// Whether the running writer stores `want` for `p1` within a few seconds.
+/// Whether the running writer stores `want` for `p1` within
+/// [`WRITER_HANG_LIMIT`].
 fn becomes(path: &PathBuf, want: (&str, i64)) -> bool {
     let want = Some((want.0.to_string(), want.1));
-    (0..500).any(|_| {
+    let deadline = std::time::Instant::now() + WRITER_HANG_LIMIT;
+    while record(path) != want {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
         std::thread::sleep(std::time::Duration::from_millis(10));
-        record(path) == want
-    })
+    }
+    true
 }
 
 /// `(lane, verdict)` of every capability row, in append order.
@@ -99,7 +107,7 @@ fn a_late_row_is_dropped_for_the_moved_entry_only() {
         write(&handle, event(MOVED, "broken"), 8),
     ];
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     // Assert
     assert_eq!(
@@ -129,7 +137,7 @@ fn a_batch_is_superseded_only_when_every_row_of_it_is() {
     let none_late = commit(vec![event(MOVED, "cleared")], 8);
     let empty = commit(Vec::new(), 7);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     // Assert
     assert_eq!(all_late, BatchCommit::Superseded);
@@ -182,7 +190,7 @@ fn the_stored_cutoff_moves_when_the_address_does() {
             }
         }
         drop(handle);
-        writer.shutdown();
+        drain_writer(writer);
 
         // Assert
         assert_eq!(
@@ -202,7 +210,7 @@ fn a_full_queue_loses_no_address_change() {
     handle.confirm_addresses(p1_at("a"));
     assert!(write(&handle, event(MOVED, "broken"), 1).is_durable());
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
     let (tx, rx) = mpsc::channel(1);
     let counters = Arc::new(UsageCounters::default());
     let handle = UsageHandle::new(tx, Arc::clone(&counters));
@@ -218,7 +226,14 @@ fn a_full_queue_loses_no_address_change() {
     // Assert: stored with the next message, not only at the stop.
     let stored = becomes(&path, ("a", 1));
     drop(handle);
-    writer.shutdown();
+    let losses = drain_writer_with_losses(writer);
+    assert_eq!(
+        losses,
+        Losses {
+            requests_queue_full: 1,
+            ..Losses::default()
+        },
+    );
     assert!(stored, "{:?}", record(&path));
 }
 
@@ -232,7 +247,7 @@ fn a_change_wakes_an_idle_writer() {
 
     let stored = becomes(&path, ("b", 1));
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
     assert!(stored, "{:?}", record(&path));
 }
 
@@ -262,13 +277,21 @@ fn no_capability_row_lands_until_the_address_is_stored() {
     other.execute_batch("DROP TRIGGER refuse").expect("drop");
     let landed = write(&handle, event(MOVED, "broken"), 5);
     drop(handle);
-    writer.shutdown();
+    let losses = drain_writer_with_losses(writer);
 
     // Assert
     assert_eq!(refused, [CapabilityEventWrite::WriteFailed; 2]);
     assert_eq!(refused_batch, BatchCommit::WriteFailed);
     assert_eq!(while_failing, (1, None));
     assert_eq!(landed, CapabilityEventWrite::Committed);
+    assert_eq!(
+        losses,
+        Losses {
+            write_errors: 4,
+            ..Losses::default()
+        },
+        "one refused address store for the change itself and for each message after it",
+    );
     assert_eq!(record(&path), Some(("b".to_string(), 1)));
 }
 
@@ -300,7 +323,7 @@ fn a_move_covers_the_named_entry_only_whatever_its_name_holds() {
         // Act
         handle.begin_addresses([(moved.to_string(), "b".to_string())].into(), 1);
         drop(handle);
-        writer.shutdown();
+        drain_writer(writer);
 
         // Assert
         let conn = Connection::open(&path).expect("open");
@@ -331,13 +354,13 @@ fn a_prune_never_puts_a_cutoff_above_a_later_row() {
     let _ = handle.commit_capability_events_blocking(vec![event(MOVED, "broken"), boundary], 1);
     handle.begin_addresses(p1_at("b"), 1);
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     // Act: a start prunes everything older than a day, then a row is learned.
-    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 1);
+    let (handle, writer) = start_writer(path.clone(), CHANNEL_CAPACITY, 1);
     assert!(write(&handle, event(MOVED, "broken"), 1).is_durable());
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
 
     // Assert
     let conn = Connection::open(&path).expect("open");
@@ -361,7 +384,7 @@ fn entries_read_after(edit: &str) -> Option<Vec<String>> {
     let (_dir, path, handle, writer) = started();
     handle.confirm_addresses(p1_at("a"));
     drop(handle);
-    writer.shutdown();
+    drain_writer(writer);
     let conn = Connection::open(&path).expect("open");
     conn.execute_batch(edit).expect("edit");
     read_address_records(&conn)

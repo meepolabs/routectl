@@ -22,6 +22,7 @@ use routectl_router::{
     AliasValue, CURRENT_CONFIG_VERSION, CacheCapability, Config, ModelEntry, ProviderEntry,
     ResolvedModel, Router, parse_config,
 };
+use routectl_usage::test_support::start_writer;
 use routectl_usage::{
     CHANNEL_CAPACITY, GroupDim, QuerySpec, RowCost, UsageDb, UsageHandle, UsageWriter,
 };
@@ -355,7 +356,7 @@ struct Ledger {
 impl Ledger {
     fn start() -> Self {
         let dir = tempfile::tempdir().expect("ledger dir");
-        let (usage, writer) = UsageWriter::start(dir.path().join("usage.db"), CHANNEL_CAPACITY, 0);
+        let (usage, writer) = start_writer(dir.path().join("usage.db"), CHANNEL_CAPACITY, 0);
         Self {
             usage,
             _writer: parking_lot::Mutex::new(writer),
