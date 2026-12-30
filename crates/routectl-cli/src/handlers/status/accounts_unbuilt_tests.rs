@@ -143,11 +143,14 @@ fn write_one_login(path: &Path, seat: &str) {
     }
 }
 
-/// One ledger row per seat, recent enough for every window.
+/// One ledger row per seat, a millisecond apart, the last one a millisecond
+/// before now. A status window ends, exclusive, one millisecond after the
+/// query's own now, so a row stamped ahead of now can fall outside it. The rows
+/// stay this close to now because `today` starts at local midnight.
 fn seed_seat_rows(path: &Path, seats: &[&str]) {
     let db = routectl_usage::open(path).expect("open ledger");
     let now = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
-    for (i, seat) in seats.iter().enumerate() {
+    for (ts, seat) in (now - seats.len() as i64..now).zip(seats) {
         db.conn()
             .execute(
                 "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
@@ -156,7 +159,7 @@ fn seed_seat_rows(path: &Path, seats: &[&str]) {
                  input_tokens, output_tokens, seat) \
                  VALUES (?1, ?1, ?2, 'openai', 'm', 'a', 'm', 'p', 'u', 0, 'ok', \
                  5, 0, 0, 1, 0, 10, 20, ?3)",
-                rusqlite::params![now + i64::try_from(i).unwrap_or(0), format!("r{i}"), seat],
+                rusqlite::params![ts, format!("r-{seat}"), seat],
             )
             .expect("seed row");
     }
