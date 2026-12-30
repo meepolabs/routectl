@@ -358,7 +358,8 @@ fn warn(detail: &str, remediation: &str) -> Value {
 /// tokens, a single unbalanced backtick, and none.
 fn remediation_rows() -> Vec<Value> {
     let login = SeatFix::of(&fixture_config(), "claude-seat").remediation();
-    let unknown = SeatFix::for_oauth_ref("claude-seat", "nosuch".to_string(), None).remediation();
+    let unknown = SeatFix::for_oauth_ref("claude-seat", "credential", "nosuch".to_string(), None)
+        .remediation();
     vec![
         warn("one quoted command", &login),
         warn("two quoted tokens", &unknown),

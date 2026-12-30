@@ -38,7 +38,7 @@ use routectl_auth::{LocalProbe, OAuthStore, SecretRef, SecretStore};
 use routectl_core::ProbeOutcome;
 use routectl_router::{Config, Finding, ProviderEntry, Status, build_provider, overall_exit};
 
-use crate::commands::doctor::unknown_provider_sentence;
+use crate::commands::doctor::{CREDENTIAL, unknown_provider_sentence};
 use crate::commands::parse_error_redaction::redact_config_load_error;
 use crate::commands::rerun::{
     SeatSurface, chosen_config_path, no_exact_login_sentence, seat_login_command, seat_login_hint,
@@ -368,7 +368,7 @@ pub(crate) fn login_hint_for(
         .copied()
         .find(|id| *id == provider)
     else {
-        return Some(unknown_provider_sentence(name, &provider));
+        return Some(unknown_provider_sentence(name, CREDENTIAL));
     };
     Some(seat_login_hint(
         seat_login_command(id, label.as_deref(), login_config),
@@ -756,8 +756,8 @@ mod tests {
         assert_eq!(
             finding.remediation.as_deref(),
             Some(
-                "correct the unknown oauth provider `made-up` of provider entry `weird`, then \
-                 reload the config"
+                "correct the unknown login provider in `credential` of provider entry `weird` in \
+                 the config file"
             )
         );
     }

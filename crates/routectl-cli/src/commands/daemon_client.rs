@@ -133,7 +133,8 @@ fn authority_url(addr: SocketAddr, path: &str) -> String {
 
 /// The first configured listener token, resolved through the shared secret
 /// resolver, or `None` when the daemon runs token-less or the reference does
-/// not resolve here.
+/// not resolve here. A reference to an unknown login provider, which config
+/// validation refuses, is not looked up.
 ///
 /// Only the first is returned: the configured set is an accept-list, so any
 /// member authenticates, and sending more than one would leak how many are
@@ -141,10 +142,16 @@ fn authority_url(addr: SocketAddr, path: &str) -> String {
 /// business diagnosing the operator's credential store, and the daemon's own
 /// 401 is a clearer report than a guess from the client side.
 pub async fn first_listener_token(config: &Config) -> Option<String> {
+    use routectl_auth::oauth::is_known_provider;
     use routectl_auth::{MemoryStore, SecretRef, SecretStore};
 
     let uri = config.server.auth.as_ref()?.tokens.first()?;
     let secret_ref = SecretRef::parse(uri).ok()?;
+    if let SecretRef::OAuth { provider, .. } = &secret_ref
+        && !is_known_provider(provider)
+    {
+        return None;
+    }
     MemoryStore::new().get(&secret_ref).await.ok()
 }
 

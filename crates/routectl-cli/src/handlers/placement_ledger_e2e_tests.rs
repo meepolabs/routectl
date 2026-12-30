@@ -20,7 +20,7 @@ const SEATS: [&str; 3] = ["seat-a", "seat-b", "seat-c"];
 const LONG: Duration = Duration::from_mins(10);
 
 fn account(seat: &str) -> String {
-    format!("pool-seat#{seat}")
+    format!("test-loopback#{seat}")
 }
 
 fn rfc3339_in(from_now: Duration) -> String {

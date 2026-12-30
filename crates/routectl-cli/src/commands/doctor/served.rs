@@ -125,12 +125,12 @@ pub enum SeatFix {
         label: Option<String>,
     },
     /// Correct an `oauth://` ref whose provider `routectl login` does not
-    /// accept, then reload the config.
+    /// accept.
     UnknownProvider {
         /// The `[providers]` entry.
         entry: String,
-        /// The ref's provider token.
-        provider: String,
+        /// The setting that holds the ref: `credential` or `account_id_ref`.
+        setting: &'static str,
     },
     /// Provide a readable credential for the entry, then restart routectl for
     /// an environment variable or reload the config for any other source.
@@ -150,11 +150,14 @@ impl SeatFix {
             .map(routectl_router::ProviderEntry::secret_uris)
             .unwrap_or_default();
         let oauth = uris.iter().find_map(|uri| match SecretRef::parse(uri) {
-            Ok(SecretRef::OAuth { provider, label }) => Some((provider, label)),
+            Ok(SecretRef::OAuth { provider, label }) => Some((*uri, provider, label)),
             _ => None,
         });
         match oauth {
-            Some((provider, label)) => Self::for_oauth_ref(entry, provider, label),
+            Some((uri, login, label)) => {
+                let setting = provider.map_or(CREDENTIAL, |p| setting_of(p, uri));
+                Self::for_oauth_ref(entry, setting, login, label)
+            }
             None => Self::Credential {
                 entry: entry.to_string(),
                 scheme: provider
@@ -165,15 +168,21 @@ impl SeatFix {
         }
     }
 
-    /// The fix for an `oauth://<provider>[#<label>]` ref on `[providers]`
-    /// entry `entry`: a login only when `routectl login` accepts `provider`.
-    pub fn for_oauth_ref(entry: &str, provider: String, label: Option<String>) -> Self {
+    /// The fix for an `oauth://<provider>[#<label>]` ref in `setting` of
+    /// `[providers]` entry `entry`: a login only when `routectl login`
+    /// accepts `provider`.
+    pub fn for_oauth_ref(
+        entry: &str,
+        setting: &'static str,
+        provider: String,
+        label: Option<String>,
+    ) -> Self {
         if known_provider_ids().contains(&provider.as_str()) {
             Self::Login { provider, label }
         } else {
             Self::UnknownProvider {
                 entry: entry.to_string(),
-                provider,
+                setting,
             }
         }
     }
@@ -190,8 +199,8 @@ impl SeatFix {
 
     /// The sentence for a fix no bare command makes: the correction, or for a
     /// login seat with no exact command the sentence saying so. `None`
-    /// exactly when [`Self::bare_command`] is set. Names the entry, scheme or
-    /// provider token, never the ref's value.
+    /// exactly when [`Self::bare_command`] is set. Names the entry and the
+    /// scheme or setting, never the ref's value.
     pub fn correction(&self) -> Option<String> {
         match self {
             Self::Login { provider, label } => oauth_login_command(provider, label.as_deref())
@@ -205,8 +214,8 @@ impl SeatFix {
                     )
                     .to_string()
                 }),
-            Self::UnknownProvider { entry, provider } => {
-                Some(unknown_provider_sentence(entry, provider))
+            Self::UnknownProvider { entry, setting } => {
+                Some(unknown_provider_sentence(entry, setting))
             }
             Self::Credential { entry, scheme } => Some(credential_sentence(entry, *scheme)),
         }
@@ -219,16 +228,29 @@ impl SeatFix {
             Self::Login { provider, label } => {
                 oauth_login_remediation(Some(provider), label.as_deref())
             }
-            Self::UnknownProvider { entry, provider } => unknown_provider_sentence(entry, provider),
+            Self::UnknownProvider { entry, setting } => unknown_provider_sentence(entry, setting),
             Self::Credential { entry, scheme } => credential_sentence(entry, *scheme),
         }
     }
 }
 
-pub fn unknown_provider_sentence(entry: &str, provider: &str) -> String {
+/// The `[providers]` setting that holds an entry's own credential.
+pub const CREDENTIAL: &str = "credential";
+
+/// The setting of `entry` that holds `uri`, one of its secret references.
+pub fn setting_of(entry: &routectl_router::ProviderEntry, uri: &str) -> &'static str {
+    if entry.credential == uri {
+        CREDENTIAL
+    } else {
+        "account_id_ref"
+    }
+}
+
+/// Names the entry and the setting, never the ref's text.
+pub fn unknown_provider_sentence(entry: &str, setting: &str) -> String {
     format!(
-        "correct the unknown oauth provider `{}` of provider entry `{}`, then reload the config",
-        safe(provider),
+        "correct the unknown login provider in `{setting}` of provider entry `{}` in the config \
+         file",
         safe(entry),
     )
 }

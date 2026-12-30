@@ -503,7 +503,7 @@ async fn a_unified_quota_line_pairs_the_five_hour_use_with_its_own_reset() {
         // Assert
         let line = |age: &str| {
             vec![format!(
-                "quota[pool-seat#one]: status=allowed utilization=64% overage_status=rejected \
+                "quota[test-loopback#one]: status=allowed utilization=64% overage_status=rejected \
                  reset={printed} read={age} ago"
             )]
         };

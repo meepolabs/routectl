@@ -205,3 +205,24 @@ fn a_newline_bearing_name_in_the_bedrock_invoke_gate_is_one_finding() {
     assert!(!errors[0].contains('\n'), "{errors:?}");
     assert!(errors[0].contains(INJECTED), "{errors:?}");
 }
+
+/// A listener token whose login provider is not registered is one finding
+/// each, by its 1-based position. A token that is unusable for another reason
+/// is not this check's to report.
+#[test]
+fn each_listener_token_with_an_unknown_login_provider_is_one_entry() {
+    let text = "[server.auth]\ntokens = [\"oauth://stray-text\", \"env://K\", \
+         \"oauth://anthropic\", \"oauth://codex#work\", \"oauth://stray-text#stray-label\", \
+         \"literal:x\", \"bare\", \"oauth://\", \"file:///nonexistent/t\"]\n";
+
+    let errors = errors_of(text);
+
+    let known = routectl_auth::oauth::known_provider_ids().join(", ");
+    let expected = [1, 5].map(|n| {
+        format!(
+            "[server.auth].tokens entry #{n}: the login provider it names is unknown \
+             (known: {known}). Correct it in the config file."
+        )
+    });
+    assert_eq!(errors, expected);
+}

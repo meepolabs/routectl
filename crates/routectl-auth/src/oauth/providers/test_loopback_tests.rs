@@ -4,7 +4,7 @@
 
 use super::{PROVIDER_ID, TestLoopback};
 use crate::oauth::OAuthError;
-use crate::oauth::providers::{OAuthFlow, known_provider_ids, lookup};
+use crate::oauth::providers::{OAuthFlow, is_known_provider, known_provider_ids, lookup};
 
 const GATE: &str = "#[cfg(any(test, feature = \"test-utils\"))]";
 
@@ -18,6 +18,10 @@ fn lookup_resolves_the_test_id_while_known_ids_omit_it() {
         flow.map(|f| f.provider_id()).ok(),
         Some(PROVIDER_ID),
         "lookup resolves the test-only flow"
+    );
+    assert!(
+        is_known_provider(PROVIDER_ID),
+        "a test build may configure the test-only id"
     );
     assert!(
         !known_provider_ids().contains(&PROVIDER_ID),

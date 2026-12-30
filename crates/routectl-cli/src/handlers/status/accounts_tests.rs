@@ -290,19 +290,19 @@ fn an_unmanaged_login_under_two_entries_reports_the_smaller_entry() {
             "m-1",
             "zz-entry",
             anthropic_block(),
-            "oauth://made-up#x".into(),
+            "oauth://test-loopback#x".into(),
         ),
         (
             "m-2",
             "aa-entry",
             anthropic_block(),
-            "oauth://made-up#x".into(),
+            "oauth://test-loopback#x".into(),
         ),
         (
             "m-3",
             "mm-entry",
             anthropic_block(),
-            "oauth://made-up#x".into(),
+            "oauth://test-loopback#x".into(),
         ),
     ];
     let router = router_of(&seats);
@@ -316,7 +316,7 @@ fn an_unmanaged_login_under_two_entries_reports_the_smaller_entry() {
     // Assert
     let accounts = json["accounts"].as_array().unwrap();
     assert_eq!(accounts.len(), 1, "{json}");
-    assert_eq!(accounts[0]["account"], "made-up#x");
+    assert_eq!(accounts[0]["account"], "test-loopback#x");
     assert_eq!(accounts[0]["provider_entry"], "aa-entry");
     assert_eq!(accounts[0]["login_label"], "x");
 }

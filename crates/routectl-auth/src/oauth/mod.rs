@@ -36,7 +36,7 @@ pub mod types;
 
 pub use login::{LoginOptions, run as run_login};
 pub use project_cache::OAuthStoreProjectCache;
-pub use providers::known_provider_ids;
+pub use providers::{is_known_provider, known_provider_ids};
 pub use store::{
     DefinitiveCause, ForcedRefreshError, LocalProbe, OAuthStore, OpenOutcome, PeekedAccessToken,
     PeekedCredential, RefreshOutcome,

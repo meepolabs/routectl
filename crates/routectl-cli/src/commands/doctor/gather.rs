@@ -31,7 +31,7 @@ use crate::server::ledger_reader::{
 };
 
 use super::cache_section::{gather_cache_ignore, read_budget};
-use super::served::{GatherSources, GatheredLayers, served_layers};
+use super::served::{GatherSources, GatheredLayers, served_layers, setting_of};
 use super::{
     CapabilityInputs, CapabilityMatrixSource, DoctorContext, KnobRow, LEFTOVER_CATALOG_FILES,
     LEGACY_FOLDER_NAME_CAP, LegacyFolder, MatrixOrigin, PricingRow,
@@ -599,6 +599,8 @@ pub fn sanitize_store_open_error(err: &OAuthError) -> String {
 /// value, an env var name, or a full `file://` / `literal:` ref string.
 pub(super) struct SecretCheck {
     pub(super) provider: String,
+    /// The setting of the entry that holds the reference.
+    pub(super) setting: &'static str,
     pub(super) scheme: &'static str,
     pub(super) presence: SecretPresence,
     pub(super) oauth_id: Option<String>,
@@ -719,6 +721,7 @@ pub(super) fn gather_secret_checks(
             let (oauth_id, oauth_label) = oauth.unzip();
             out.push(SecretCheck {
                 provider: name.clone(),
+                setting: setting_of(entry, uri),
                 scheme,
                 presence,
                 oauth_id,

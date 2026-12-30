@@ -181,8 +181,8 @@ async fn a_pool_the_add_creates_lists_the_entry_and_accepts_new_logins() {
 /// joining seat copies the first member's cloak keys, so only a pool that
 /// already disagrees can mismatch there). The gate refuses the one
 /// candidate before the login runs and the file keeps every byte.
-/// `oauth://acme` is a vendor routectl does not manage, so containment
-/// leaves the member alone.
+/// `oauth://test-loopback` is no vendor's own login, so containment leaves
+/// the member alone.
 #[tokio::test]
 async fn a_mismatched_pool_refuses_before_the_login_and_writes_nothing() {
     let cloak_split = format!(
@@ -198,7 +198,10 @@ async fn a_mismatched_pool_refuses_before_the_login_and_writes_nothing() {
     let rows = [
         (
             "format",
-            pooled(&seat("first", "oauth://acme", "").replace("anthropic-messages", "openai-chat")),
+            pooled(
+                &seat("first", "oauth://test-loopback", "")
+                    .replace("anthropic-messages", "openai-chat"),
+            ),
             "`format`",
             true,
         ),
@@ -213,13 +216,15 @@ async fn a_mismatched_pool_refuses_before_the_login_and_writes_nothing() {
         ),
         (
             "auth",
-            pooled(&seat("first", "oauth://acme", "").replace("\"bearer\"", "\"x-api-key\"")),
+            pooled(
+                &seat("first", "oauth://test-loopback", "").replace("\"bearer\"", "\"x-api-key\""),
+            ),
             "`auth`",
             true,
         ),
         (
             "vendor",
-            pooled(&seat("first", "oauth://acme", "")),
+            pooled(&seat("first", "oauth://test-loopback", "")),
             "OAuth vendor",
             true,
         ),

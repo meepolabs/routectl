@@ -361,7 +361,8 @@ One string, always a reference, never the secret itself:
 | `aws://chain` | The AWS SDK default credential chain (environment, profile, SSO, container and instance roles). |
 | `forwarded` | The client's own credential, passed through (see [Forwarded credential](#forwarded-credential)). |
 
-`literal:` values are refused. An AWS access key pair goes in a profile or
+`literal:` values are refused, and so is an `oauth://` reference to a
+vendor routectl does not know. An AWS access key pair goes in a profile or
 the environment and is reached through `aws://profile/<name>` or
 `aws://chain`. A Bedrock API key is an ordinary `env://` or `file://`
 reference with `auth = "bearer"`.
@@ -417,7 +418,8 @@ upstream needs them.
   ChatGPT account id, for a `base_url` on the Codex host. Optional with an
   `oauth://codex` login (read from the login), required with a static
   credential there, refused anywhere else. An `oauth://codex#<label>`
-  reference reads the account id recorded for that seat at login. See
+  reference reads the account id recorded for that seat at login. An
+  `oauth://` reference to a vendor routectl does not know is refused. See
   [ChatGPT / Codex provider](#chatgpt--codex-provider).
 - `cloud_project_id` (`gemini-cloud-code` only, a format that is under
   development, not ready to use): the Cloud Code project id. See
@@ -745,7 +747,10 @@ default           = "default"
 ```
 
 `tokens` entries are secret-refs (`env://`, `file://`) resolved at
-startup. An inline `literal:` ref is refused when the listener starts.
+startup. An `oauth://` ref to a vendor routectl does not know is refused at
+`config check`, startup, reload and every config edit, by the entry's
+position, counted from 1. An inline `literal:` ref is refused when the
+listener starts.
 The error recommends `--api-key-stdin`, the hidden prompt, or
 `env://VAR`; it does not name `file://`. Bind non-loopback only
 with `--unsafe-public` on the CLI.
@@ -6790,7 +6795,8 @@ surfaces can never disagree about a pool. Read them for the answer to
   declaring no `oauth://` ref), its `seat_selection`, and whether it
   `accepts_new_logins`. A member the credential store holds no seat for is
   named explicitly.
-- **Then one line per `oauth://` provider entry NO pool claims.** A bare
+- **Then one line per `oauth://` provider entry NO pool claims.** An entry
+  with an unknown vendor has no line: the config refusal names it. A bare
   ref reads as "pins the default seat", a `#<label>` ref as "pins 1 seat";
   neither carries a strategy, and the line says so -- `seat_selection` is a
   property of a pool, so a standalone entry has nothing to select between.
@@ -6841,6 +6847,7 @@ at startup, in order, and the first one `serve` would refuse is reported
 by its position and the reason (`[server.auth].tokens entry #2: ...`): an
 entry that does not parse names the parse problem, one that resolves to a
 blank value says so, and one that cannot be resolved names only its scheme.
+Every entry with an unknown `oauth://` vendor is reported, not only the first.
 Unlike `serve`, the check logs no `secret resolution failed` line for a
 token entry, so neither output names the token's variable, file path or
 value.

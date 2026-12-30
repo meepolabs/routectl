@@ -62,9 +62,10 @@ impl LoadFailureSnapshot {
         let entry = &self.failure.provider_entry;
         let fix = match &self.failure.cause {
             LoadFailureCause::LoginNotStored { provider, label }
-            | LoadFailureCause::NoAccountId { provider, label } => {
-                SeatFix::for_oauth_ref(entry, provider.clone(), label.clone())
-            }
+            | LoadFailureCause::NoAccountId { provider, label } => SeatFix::Login {
+                provider: provider.clone(),
+                label: label.clone(),
+            },
             LoadFailureCause::LoginsUnreadable => {
                 return (None, Some(REPAIR_LOGINS_FILE.to_string()));
             }

@@ -1,5 +1,6 @@
 //! `routectl config <subcommand>` -- check, show, example.
 
+use routectl_auth::oauth::is_known_provider;
 use routectl_auth::{OAuthStore, SecretRef, SecretScheme, SecretStore};
 use routectl_core::{Error, Result, render_operator_name, sanitize_for_log_with_cap};
 use routectl_router::{
@@ -125,10 +126,16 @@ async fn check_findings(
 /// The `[server.auth].tokens` entry `serve` would refuse at startup, as one
 /// line, through the same per-entry walk and the store's validation-only
 /// check. The line names the entry and the ref scheme, never the ref, value,
-/// variable or path, and nothing about the entry is logged.
+/// variable or path, and nothing about the entry is logged. `None` when that
+/// entry names an unknown login provider: the shared validation reports it.
 pub(crate) async fn listener_token_error(config: &Config) -> Option<String> {
     let tokens = config.server.auth.as_ref()?.tokens.as_slice();
     let err = validate_listener_tokens(tokens).await.err()?;
+    if let Ok(SecretRef::OAuth { provider, .. }) = SecretRef::parse(&tokens[err.entry - 1])
+        && !is_known_provider(&provider)
+    {
+        return None;
+    }
     let reason = match err.failure {
         ListenerTokenFailure::Parse(e) => e.to_string(),
         ListenerTokenFailure::Resolve(_) => format!(

@@ -72,11 +72,11 @@ fn config_verdict(config: &[Finding]) -> Verdict {
 
 /// Doctor's seat answer for the entry: presence from the seat-pools section
 /// (the seat-key join), usability from the auth section's per-seat finding.
+/// Only a ref to an unknown login provider has no row there.
 fn seat_verdict(pools: &[Finding], auth: &[Finding], seat: &str) -> Verdict {
-    let row = pools
-        .iter()
-        .find(|f| f.name == ENTRY)
-        .unwrap_or_else(|| panic!("no seat-pools row for the entry: {pools:?}"));
+    let Some(row) = pools.iter().find(|f| f.name == ENTRY) else {
+        return Verdict::UnknownProvider;
+    };
     if row.detail.contains("store presence unknown") {
         return Verdict::StoreUnknown;
     }
@@ -115,8 +115,7 @@ struct Row {
     store: Store,
     /// What `provider probe` and doctor's config and probe sections say.
     expected: Verdict,
-    /// What doctor's seat-pools and auth sections say. They report the
-    /// seat's presence and know no provider ids.
+    /// What doctor's seat-pools and auth sections say.
     expected_seat: Verdict,
 }
 
@@ -186,7 +185,7 @@ const ROWS: &[Row] = &[
         seat: "made-up#work",
         store: Store::Seats(&[("anthropic#work", false, true)]),
         expected: Verdict::UnknownProvider,
-        expected_seat: Verdict::NotStored,
+        expected_seat: Verdict::UnknownProvider,
     },
     Row {
         name: "store unavailable: no config folder",

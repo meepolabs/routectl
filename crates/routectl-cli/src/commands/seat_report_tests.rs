@@ -854,3 +854,31 @@ fn a_seat_label_over_the_byte_ceiling_is_withheld_from_the_seat_summary() {
         assert!(!lines[1].contains(&over), "{}", lines[1]);
     }
 }
+
+/// A ref whose login provider is not registered has no seat to report: its
+/// entry gets no line of its own, and a pool names it with no seat.
+#[test]
+fn a_ref_with_an_unknown_login_provider_shows_no_seat() {
+    let stray = "oauth://stray-text#stray-label";
+    for (row, selection, expected) in [
+        ("standalone", None, vec![]),
+        (
+            "pool member",
+            Some("fill-first"),
+            vec![
+                "oauth seat pools:",
+                "  pool `anthropic-pool` has 1 member (anthropic=none); seat_selection fill-first; \
+                 accepts new logins: no; no member has a stored credential",
+            ],
+        ),
+    ] {
+        let config = config_with_ref(stray, selection);
+
+        let lines = seat_pool_lines(
+            &pool_rows(&config, Some(&[])),
+            &stored_seat_pool_rows(&config, Some(&[])),
+        );
+
+        assert_eq!(lines, expected, "{row}");
+    }
+}

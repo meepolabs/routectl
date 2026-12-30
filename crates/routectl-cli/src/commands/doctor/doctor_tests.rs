@@ -790,43 +790,46 @@ fn a_report_with_capability_learning_off_exits_zero() {
 }
 
 /// The doctor `config` remediation for an `oauth://` ref naming a provider
-/// this build cannot log in to is the same sentence the served seat fix
-/// gives for that entry and provider.
-///
-/// Mutation check: restore the fixed "correct the provider id" text in the
-/// `UnknownOauthProvider` arm of `secret_finding` -> red here.
+/// this build cannot log in to is the same sentence the served seat fix gives
+/// for that entry: it names the setting that holds the ref, never its text.
 #[test]
 fn unknown_oauth_provider_remediation_matches_the_served_seat_fix() {
-    // Arrange
-    let cfg: Config = toml::from_str(
-        "version = 3\n\
-         [providers.gamma]\n\
-         format = \"anthropic-messages\"\n\
-         base_url = \"https://api.anthropic.com\"\n\
-         credential = \"oauth://made-up\"\n\
-         auth = \"x-api-key\"\n",
-    )
-    .expect("unknown-provider fixture parses");
-    let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
+    let rows = [
+        ("credential", "credential = \"oauth://made-up\"", 0),
+        (
+            "account_id_ref",
+            "credential = \"env://KEY\"\naccount_id_ref = \"oauth://made-up\"",
+            1,
+        ),
+    ];
+    for (setting, lines, position) in rows {
+        // Arrange
+        let cfg: Config = toml::from_str(&format!(
+            "[providers.gamma]\nformat = \"openai-responses\"\n\
+             base_url = \"https://chatgpt.com/backend-api/codex\"\nauth = \"bearer\"\n{lines}\n"
+        ))
+        .expect("unknown-provider fixture parses");
+        let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
 
-    // Act
-    let finding = secret_finding(&checks[0]);
-    let served = SeatFix::of(&cfg, "gamma");
+        // Act
+        let finding = secret_finding(&checks[position]);
+        let served = SeatFix::of(&cfg, "gamma");
 
-    // Assert
-    assert_eq!(finding.status, Status::Warn);
-    assert!(
-        matches!(served, SeatFix::UnknownProvider { .. }),
-        "{served:?}"
-    );
-    assert_eq!(finding.remediation, Some(served.remediation()));
-    assert_eq!(
-        finding.remediation.as_deref(),
-        Some(
-            "correct the unknown oauth provider `made-up` of provider entry `gamma`, then reload \
-             the config"
-        )
-    );
+        // Assert
+        assert_eq!(finding.status, Status::Warn, "{setting}");
+        assert!(
+            matches!(served, SeatFix::UnknownProvider { .. }),
+            "{setting}: {served:?}"
+        );
+        assert_eq!(finding.remediation, Some(served.remediation()), "{setting}");
+        assert_eq!(
+            finding.remediation,
+            Some(format!(
+                "correct the unknown login provider in `{setting}` of provider entry `gamma` in \
+                 the config file"
+            ))
+        );
+    }
 }
 
 #[test]

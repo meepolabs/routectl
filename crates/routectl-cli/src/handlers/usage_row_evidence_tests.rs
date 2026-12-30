@@ -706,7 +706,7 @@ async fn a_pooled_seat_that_answers_after_another_failed_is_the_one_recorded() {
     let expected = evidence(
         "inference",
         "seat-b",
-        Some("pool-seat#seat-b"),
+        Some("test-loopback#seat-b"),
         false,
         2,
         true,

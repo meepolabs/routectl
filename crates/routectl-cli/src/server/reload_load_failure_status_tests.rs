@@ -251,11 +251,8 @@ async fn a_model_reads_recovered_only_once_it_loads_not_when_its_cause_changes()
 }
 
 /// Every account Accounts shows as not built has an item naming it, whatever
-/// the cause, an `account_id_ref` fault included. The exception is a
-/// credential on a login provider this build does not know: its item names
-/// the provider entry and the model, and leaves the account out. A model that
-/// failed on a login another model loaded from is listed though the login
-/// reads usable.
+/// the cause, an `account_id_ref` fault included. A model that failed on a
+/// login another model loaded from is listed though the login reads usable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn every_account_that_did_not_build_is_named_by_an_item() {
@@ -270,9 +267,7 @@ async fn every_account_that_did_not_build_is_named_by_an_item() {
         + &chat_entry("keyed", &format!("env://{UNSET}"))
         + &model("m-keyed", "keyed")
         + &chat_entry("filed", "file:///nonexistent/routectl-key")
-        + &model("m-filed", "filed")
-        + &codex_entry("mistyped", "credential = \"oauth://no-such-provider\"")
-        + &model("m-mistyped", "mistyped");
+        + &model("m-filed", "filed");
     let logins = [
         HEALTHY_LOGIN,
         ("codex", None),
@@ -284,12 +279,8 @@ async fn every_account_that_did_not_build_is_named_by_an_item() {
 
     // Act
     let accounts = surface.accounts().await;
-    let (unnamed, naming): (Vec<Value>, Vec<Value>) = surface
-        .items()
-        .await
-        .into_iter()
-        .partition(|item| item["account"].is_null());
-    let mut named: Vec<String> = naming.iter().map(|item| text(&item["account"])).collect();
+    let items = surface.items().await;
+    let mut named: Vec<String> = items.iter().map(|item| text(&item["account"])).collect();
 
     // Assert
     let state_of = |wanted: &str| {
@@ -304,20 +295,11 @@ async fn every_account_that_did_not_build_is_named_by_an_item() {
     not_built.sort();
     assert_eq!(
         not_built,
-        [
-            "#filed",
-            "#keyed",
-            "codex#nologin",
-            "codex#own",
-            "no-such-provider"
-        ]
+        ["#filed", "#keyed", "codex#nologin", "codex#own"]
     );
-    assert_eq!(keys(&unnamed), ["model_not_loaded:mistyped/other"]);
-    assert_eq!(unnamed[0]["targets"], json!(["m-mistyped"]));
     assert_eq!(state_of("codex"), Some("usable"), "{accounts:?}");
     named.sort();
     let mut expected = not_built;
-    expected.retain(|account| account != "no-such-provider");
     expected.push("codex".to_string());
     expected.sort();
     assert_eq!(named, expected);
@@ -408,14 +390,12 @@ async fn a_damaged_login_file_lists_each_entry_beside_the_doctor_item() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn planted_paths_addresses_and_keys_reach_neither_the_page_nor_the_doctor_block() {
-    const IN_CREDENTIAL: &str = "sk-planted-provider";
     const IN_ID_REF: &str = "sk-planted-id-login";
-    const PLANTED: [&str; 5] = [
+    const PLANTED: [&str; 4] = [
         "planted-folder",
         "planted-host",
         "sk-planted-key",
         IN_ID_REF,
-        IN_CREDENTIAL,
     ];
     // Arrange
     let entry = |name: &str, credential: &str| {
@@ -428,11 +408,9 @@ async fn planted_paths_addresses_and_keys_reach_neither_the_page_nor_the_doctor_
         + &codex_entry(
             "three",
             "credential = \"oauth://codex#good\"\n\
-             account_id_ref = \"oauth://sk-planted-id-login\"",
+             account_id_ref = \"sk-planted-id-login\"",
         )
-        + &model("m-login", "three")
-        + &codex_entry("four", "credential = \"oauth://sk-planted-provider\"")
-        + &model("m-provider", "four");
+        + &model("m-login", "three");
     assert!(PLANTED.iter().all(|planted| extra.contains(planted)));
     let logins = [HEALTHY_LOGIN, ("codex#good", WITH_ID)];
     let (rig, log) = routectl_testkit::capture_lines(Rig::with_logins(&extra, &logins)).await;
@@ -441,17 +419,14 @@ async fn planted_paths_addresses_and_keys_reach_neither_the_page_nor_the_doctor_
         log.iter().any(|line| line.contains(PLANTED[0])),
         "control: the log names the path"
     );
-    for (entry, planted) in [("three", IN_ID_REF), ("four", IN_CREDENTIAL)] {
-        assert!(
-            log.iter()
-                .any(|line| line.contains(&format!("openai-responses provider `{entry}`"))),
-            "control: the log has the line of {entry}: {log:#?}"
-        );
-        assert!(
-            !log.iter().any(|line| line.contains(planted)),
-            "{planted} in the log: {log:#?}"
-        );
-    }
+    assert!(
+        log.iter().any(|line| line.contains("provider=three")),
+        "control: the log has the line of the entry: {log:#?}"
+    );
+    assert!(
+        !log.iter().any(|line| line.contains(IN_ID_REF)),
+        "{IN_ID_REF} in the log: {log:#?}"
+    );
     let surface = Surface::over(&rig);
 
     // Act
@@ -468,21 +443,17 @@ async fn planted_paths_addresses_and_keys_reach_neither_the_page_nor_the_doctor_
     .join("\n");
 
     // Assert
-    for model in ["m-file", "m-env", "m-login", "m-provider"] {
+    for model in ["m-file", "m-env", "m-login"] {
         assert!(block.contains(model), "control: {model} is listed: {block}");
     }
     let accounts = accounts.to_string();
     assert!(
-        accounts.contains(IN_CREDENTIAL),
-        "control: Accounts lists the login the credential names: {accounts}"
+        accounts.contains("codex#good"),
+        "control: Accounts lists the entry's own login: {accounts}"
     );
     for planted in PLANTED {
-        for shown in [&attention.to_string(), &block] {
+        for shown in [&attention.to_string(), &block, &accounts] {
             assert!(!shown.contains(planted), "{planted}: {shown}");
         }
-        assert!(
-            planted == IN_CREDENTIAL || !accounts.contains(planted),
-            "{planted}: {accounts}"
-        );
     }
 }

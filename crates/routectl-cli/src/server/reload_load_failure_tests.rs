@@ -128,8 +128,20 @@ impl Rig {
         credentials_path(&self.dir)
     }
 
-    /// Replace the config file's extra text and run the config reload step.
+    /// Replace the config file's extra text and run the config reload step,
+    /// which must accept it.
     async fn reload_config(&mut self, extra: &str) {
+        self.config = self
+            .try_reload_config(extra)
+            .await
+            .expect("the reload is accepted")
+            .expect("a config path is registered");
+    }
+
+    async fn try_reload_config(
+        &self,
+        extra: &str,
+    ) -> std::result::Result<Option<Arc<Config>>, ReloadFailure> {
         let path = self.dir.path().join("config.toml");
         std::fs::write(&path, config_text(&self.dir, extra)).expect("write config");
         let (usage, writer) = build_usage_writer(&self.config);
@@ -142,11 +154,9 @@ impl Rig {
             &mut never_shutdown(),
         ))
         .await;
-        self.config = reloaded
-            .expect("the reload is accepted")
-            .expect("a config path is registered");
         drop(usage);
         drain_usage_writer_strict(writer).await;
+        reloaded
     }
 
     async fn reload_credentials(&self) {
@@ -775,7 +785,7 @@ async fn planted_paths_addresses_and_keys_stay_out_of_the_record_and_the_client_
         + &codex_entry(
             "three",
             "credential = \"oauth://codex#good\"\n\
-             account_id_ref = \"oauth://sk-planted-provider\"",
+             account_id_ref = \"sk-planted-provider\"",
         )
         + &model("m-login", "three");
     // Control: the config holds each planted text, and the log the path.
@@ -855,27 +865,7 @@ async fn an_alias_to_a_failed_model_refuses_the_start_with_the_reason() {
     let explicit = "credential = \"oauth://codex\"\naccount_id_ref = \"oauth://codex#work\"";
     let stored = credentials_text(&[HEALTHY_LOGIN], "tok-1");
     let without_id = credentials_text(&[HEALTHY_LOGIN, ("codex", None)], "tok-1");
-    let known = routectl_auth::oauth::known_provider_ids().join(", ");
-    let unknown = |reference: &str| {
-        format!(
-            "the login provider named in `{reference}` is unknown (known: {known}). \
-             Correct it in the config file."
-        )
-    };
-    let (unknown_credential, unknown_id_login) = (unknown("credential"), unknown("account_id_ref"));
     let rows = [
-        (
-            "credential names an unknown login provider",
-            "credential = \"oauth://no-such-provider\"",
-            stored.as_str(),
-            unknown_credential.as_str(),
-        ),
-        (
-            "account_id_ref names an unknown login provider",
-            "credential = \"oauth://codex\"\naccount_id_ref = \"oauth://no-such-provider\"",
-            stored.as_str(),
-            unknown_id_login.as_str(),
-        ),
         (
             "no account id",
             own,
@@ -946,6 +936,69 @@ async fn an_alias_to_a_failed_model_refuses_the_start_with_the_reason() {
             ),
             "{case}"
         );
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_reload_naming_an_unknown_login_provider_keeps_the_previous_config_serving() {
+    // Arrange
+    let upstream = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+            "id": "c1", "object": "chat.completion", "created": 1, "model": "gpt-5",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": "ok"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+        })))
+        .mount(&upstream)
+        .await;
+    let _key = ScopedEnv::set("ROUTECTL_LOAD_FAILURE_TEST_KEY", "test-key");
+    let good = chat_entry("up", "env://ROUTECTL_LOAD_FAILURE_TEST_KEY")
+        .replace("http://127.0.0.1:9", &upstream.uri())
+        + &model("m-ok", "up");
+    let rows = [
+        (
+            "credential",
+            one_codex_model("credential = \"oauth://stray-text#stray-label\""),
+            "provider `codex-one`: the login provider named in `credential` is unknown",
+        ),
+        (
+            "account_id_ref",
+            one_codex_model(
+                "credential = \"oauth://codex\"\naccount_id_ref = \"oauth://stray-text\"",
+            ),
+            "provider `codex-one`: the login provider named in `account_id_ref` is unknown",
+        ),
+        (
+            "listener token",
+            "[server.auth]\ntokens = [\"oauth://stray-text#stray-label\"]\n".to_string(),
+            "[server.auth].tokens entry #1: the login provider it names is unknown",
+        ),
+    ];
+    for (row, bad, reason) in rows {
+        let rig = Rig::with_logins(&good, &[HEALTHY_LOGIN]).await.expect(row);
+        let served = rig.swap.load_full();
+
+        // Act
+        let reloaded = rig.try_reload_config(&(good.clone() + &bad)).await;
+        let (status, body) = rig.send(Client::Chat, "m-ok", false).await;
+
+        // Assert: the loader runs on a blocking thread, so its line is
+        // captured from a second read of the same file.
+        let path = rig.dir.path().join("config.toml");
+        let ((), log) = routectl_testkit::capture_lines(async {
+            assert!(read_parse_validate_config(&path).is_err(), "{row}");
+        })
+        .await;
+        assert!(
+            matches!(reloaded, Err(ReloadFailure::ConfigLoadFailed)),
+            "{row}: {reloaded:?}"
+        );
+        assert!(Arc::ptr_eq(&served, &rig.swap.load_full()), "{row}");
+        assert_eq!(status, StatusCode::OK, "{row}: {body}");
+        assert!(log.iter().any(|l| l.contains(reason)), "{row}: {log:#?}");
+        assert!(!log.iter().any(|l| l.contains("stray")), "{row}: {log:#?}");
     }
 }
 

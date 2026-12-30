@@ -147,6 +147,12 @@ pub fn lookup(provider_id: &str) -> OAuthResult<&'static dyn OAuthFlow> {
     }
 }
 
+/// Whether `lookup` has a provider registered under `provider_id`, so a
+/// config may name it in an `oauth://` reference.
+pub fn is_known_provider(provider_id: &str) -> bool {
+    lookup(provider_id).is_ok()
+}
+
 /// All known provider ids. Used by the in-crate consistency test below
 /// and by the login arg-validator. Kept as a single source of truth
 /// alongside the `lookup` match above so the two stay in sync. Re-exported
@@ -775,6 +781,23 @@ mod tests {
         // Every id in `known_provider_ids()` must resolve via `lookup`.
         for id in known_provider_ids() {
             assert!(lookup(id).is_ok(), "lookup missing entry for {id}");
+        }
+    }
+
+    #[test]
+    fn only_a_registered_id_written_exactly_is_a_known_provider() {
+        for id in known_provider_ids() {
+            assert!(is_known_provider(id), "{id}");
+        }
+        for (row, id) in [
+            ("empty", ""),
+            ("not registered", "made-up"),
+            ("other case", "Anthropic"),
+            ("trailing space", "anthropic "),
+            ("with a label", "anthropic#a"),
+            ("a known id and more", "anthropic-a"),
+        ] {
+            assert!(!is_known_provider(id), "{row}");
         }
     }
 

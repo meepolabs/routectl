@@ -16,6 +16,7 @@ use super::gather::{
     SecretCheck, SecretPresence, derive_knob_rows, derive_pricing_rows, oauth_presence,
     scheme_label,
 };
+use super::served::setting_of;
 use super::{
     CapabilityInputs, CapabilityMatrixSource, DoctorContext, MatrixOrigin, NO_NETWORK_SECTIONS,
     build_report_over,
@@ -125,6 +126,7 @@ fn secret_checks(
             let (oauth_id, oauth_label) = oauth.unzip();
             out.push(SecretCheck {
                 provider: name.clone(),
+                setting: setting_of(entry, uri),
                 scheme: scheme_label(uri),
                 presence,
                 oauth_id,

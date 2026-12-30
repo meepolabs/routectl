@@ -606,7 +606,7 @@ async fn config_reload_accepts_a_candidate_whose_pool_members_are_all_unreadable
              [providers.anthropic-a]\n\
              format = \"anthropic-messages\"\n\
              base_url = \"https://api.anthropic.com\"\n\
-             credential = \"oauth://anthropic-a\"\n\
+             credential = \"oauth://anthropic#a\"\n\
              auth = \"bearer\"\n\n\
              [pools.anthropic-pool]\n\
              members = [\"anthropic-a\"]\n\n\

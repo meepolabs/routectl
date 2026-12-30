@@ -308,3 +308,22 @@ async fn a_body_one_byte_over_the_cap_is_refused() {
 fn the_cap_is_one_mebibyte() {
     assert_eq!(MAX_BODY_BYTES, 1_048_576);
 }
+
+/// A first token whose login provider is not registered is never looked up,
+/// so the lookup logs nothing about it.
+#[tokio::test]
+async fn a_first_token_with_an_unknown_login_provider_is_not_looked_up() {
+    let config = |token: &str| -> Config {
+        toml::from_str(&format!("[server.auth]\ntokens = [\"{token}\"]\n")).expect("parses")
+    };
+
+    let (stray, log) =
+        routectl_testkit::capture_lines(first_listener_token(&config("oauth://stray-text"))).await;
+    let (known, control) =
+        routectl_testkit::capture_lines(first_listener_token(&config("oauth://anthropic"))).await;
+
+    assert_eq!(stray, None);
+    assert!(log.is_empty(), "{log:?}");
+    assert_eq!(known, None);
+    assert!(!control.is_empty(), "control: a failed lookup is logged");
+}

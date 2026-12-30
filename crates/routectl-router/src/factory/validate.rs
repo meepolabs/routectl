@@ -1,7 +1,7 @@
 //! Config-row validation family + validation collection.
 
 use super::build::ipv4_compatible_embedded;
-use super::plan::plan_coherent_entry;
+use super::plan::{names_unknown_login, plan_coherent_entry, unknown_login_rule};
 use crate::alias_walk::ALIAS_DEPTH_BOUND;
 use crate::config::entry_shape::{parse_base_url, shape_refusals};
 use crate::config::provider_descriptor::{Format, vendor_containment, vendor_row};
@@ -1136,6 +1136,22 @@ fn provider_entry_errors(name: &str, entry: &ProviderEntry) -> Vec<String> {
     errors
 }
 
+/// One refusal per `[server.auth].tokens` entry whose login provider is
+/// unknown, by 1-based position. Every other fault of a token is found where
+/// the tokens are resolved.
+fn listener_token_errors(config: &Config) -> impl Iterator<Item = String> + '_ {
+    let auth = config.server.auth.iter();
+    auth.flat_map(|auth| auth.tokens.iter().enumerate())
+        .filter(|(_, uri)| names_unknown_login(uri))
+        .map(|(index, _)| {
+            format!(
+                "[server.auth].tokens entry #{}: {}",
+                index + 1,
+                unknown_login_rule("it names")
+            )
+        })
+}
+
 /// Run the whole `validate_*` suite in ONE deterministic order and
 /// collect every error + warning. This is the single ordered invocation
 /// point every config surface (`config check`, `test`, `prompt-size`, and
@@ -1174,6 +1190,7 @@ pub fn collect_config_validation(config: &Config) -> ConfigValidation {
     for (name, entry) in &config.providers {
         errors.extend(provider_entry_errors(name, entry));
     }
+    errors.extend(listener_token_errors(config));
     if let Err(e) = validate_cloud_responses_store(config) {
         errors.push(bare_validation_message(e));
     }

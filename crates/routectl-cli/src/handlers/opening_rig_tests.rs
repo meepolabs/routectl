@@ -436,7 +436,7 @@ impl routectl_auth::SecretStore for TestSecrets {
 /// An OAuth-authenticated Anthropic seat labeled `name` on `base`, whose
 /// requests the upstream files under `prefix` (see [`SEAT_HEADER`]).
 pub(super) fn oauth_seat(base: &str, prefix: &str, name: &str) -> ProviderEntry {
-    ProviderEntry::anthropic_api(format!("oauth://pool-seat#{name}"))
+    ProviderEntry::anthropic_api(format!("oauth://test-loopback#{name}"))
         .with_base_url(base)
         .with_header_extras(BTreeMap::from([(
             SEAT_HEADER.to_string(),

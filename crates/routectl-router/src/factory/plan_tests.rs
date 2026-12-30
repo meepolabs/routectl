@@ -849,3 +849,135 @@ async fn an_entry_shape_refusal_holds_on_every_build_path() {
         assert_refused_on_every_path(case, &entry, "claude-opus-4-7", rule).await;
     }
 }
+
+/// A login provider no build knows, and a seat label. Neither may be shown.
+const STRAY_PROVIDER: &str = "stray-provider-text";
+const STRAY_LABEL: &str = "stray-label-text";
+
+/// The refusal of a reference whose login provider is not registered.
+fn unknown_login(entry: &str, setting: &str) -> String {
+    let known = routectl_auth::oauth::known_provider_ids().join(", ");
+    format!(
+        "provider `{entry}`: the login provider named in `{setting}` is unknown \
+         (known: {known}). Correct it in the config file."
+    )
+}
+
+/// Every entry shape with an unknown login provider: row, entry, setting.
+fn unknown_login_rows() -> Vec<(&'static str, ProviderEntry, &'static str)> {
+    let stray = format!("oauth://{STRAY_PROVIDER}");
+    let labeled = format!("{stray}#{STRAY_LABEL}");
+    #[cfg_attr(not(feature = "openai-responses"), allow(unused_mut))]
+    let mut rows = vec![
+        (
+            "credential on anthropic-messages",
+            anthropic(&stray, VENDOR_BASES[0]),
+            "credential",
+        ),
+        (
+            "credential with a label",
+            anthropic(&labeled, VENDOR_BASES[0]),
+            "credential",
+        ),
+        (
+            "credential on openai-chat, loopback",
+            openai_chat(&stray, "http://127.0.0.1:1/v1"),
+            "credential",
+        ),
+        (
+            "credential in another case",
+            anthropic("oauth://Anthropic", VENDOR_BASES[0]),
+            "credential",
+        ),
+    ];
+    #[cfg(feature = "openai-responses")]
+    rows.extend([
+        (
+            "credential on openai-responses",
+            codex(&stray, VENDOR_BASES[1]),
+            "credential",
+        ),
+        (
+            "credential beside a working account_id_ref",
+            codex(&stray, VENDOR_BASES[1]).with_account_id_ref("oauth://codex"),
+            "credential",
+        ),
+        (
+            "account_id_ref beside a login",
+            codex("oauth://codex", VENDOR_BASES[1]).with_account_id_ref(&stray),
+            "account_id_ref",
+        ),
+        (
+            "account_id_ref with a label, beside a static key",
+            codex("env://ROUTECTL_PLAN_TEST_KEY", VENDOR_BASES[1]).with_account_id_ref(&labeled),
+            "account_id_ref",
+        ),
+    ]);
+    rows
+}
+
+#[tokio::test]
+async fn an_unknown_login_provider_is_refused_on_every_build_path_without_its_text() {
+    for (row, entry, setting) in unknown_login_rows() {
+        let refused = plan_provider("p", &entry).map_err(|e| e.to_string());
+
+        assert_eq!(
+            refused,
+            Err(format!("config: {}", unknown_login("p", setting))),
+            "{row}"
+        );
+        assert_refused_on_every_path(row, &entry, "claude-opus-4-7", &unknown_login("p", setting))
+            .await;
+    }
+}
+
+#[test]
+fn config_validation_names_every_entry_with_an_unknown_login_provider() {
+    let mut cfg = Config::default();
+    let stray = format!("oauth://{STRAY_PROVIDER}#{STRAY_LABEL}");
+    for name in ["east", "west"] {
+        cfg.providers
+            .insert(name.into(), anthropic(&stray, VENDOR_BASES[0]));
+    }
+    cfg.providers.insert(
+        "good".into(),
+        anthropic("oauth://anthropic", VENDOR_BASES[0]),
+    );
+
+    let errors = crate::factory::collect_config_validation(&cfg).errors;
+
+    assert_eq!(
+        errors,
+        [
+            unknown_login("east", "credential"),
+            unknown_login("west", "credential")
+        ]
+    );
+}
+
+/// The accepted side: every registered login, bare and labeled, in each slot
+/// its own lane takes it, and an `account_id_ref` of another scheme.
+#[test]
+fn every_known_login_plans_in_each_slot_with_and_without_a_label() {
+    for lane in vendor_lanes() {
+        for suffix in ["", "#work"] {
+            let r = format!("oauth://{}{suffix}", lane.vendor);
+            let planned = plan_provider("p", &(lane.entry)(&r, lane.own_base));
+            assert!(planned.is_ok(), "{r}: {planned:?}");
+        }
+    }
+    #[cfg(feature = "openai-responses")]
+    for account in [
+        "oauth://codex",
+        "oauth://codex#work",
+        "env://ROUTECTL_PLAN_TEST_ACCOUNT",
+        "file:///nonexistent/account",
+        "not-a-reference",
+    ] {
+        for credential in ["oauth://codex#own", "env://ROUTECTL_PLAN_TEST_KEY"] {
+            let entry = codex(credential, VENDOR_BASES[1]).with_account_id_ref(account);
+            let planned = plan_provider("p", &entry);
+            assert!(planned.is_ok(), "{credential} {account}: {planned:?}");
+        }
+    }
+}

@@ -11386,6 +11386,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `[server.auth].tokens`: each source startup refuses fails check at the same
   entry, usable tokens and auth-off pass, a FIFO token is refused without
   blocking, and no failing line carries the ref, value, variable name or file path
+- `tests/unknown_login_provider.rs` -- real-binary pins for a config that names a
+  login provider this build does not know: every config command refuses it and
+  leaves the file, and no output carries the reference's text
 - `tests/probe_config_load.rs` -- real-binary pins of `provider probe` over a
   config file that is there but does not load: the redacted error on stderr, or
   as one finding in `--json`, exit 1, no config value on either stream; no file

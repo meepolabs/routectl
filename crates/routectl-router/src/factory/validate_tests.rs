@@ -1884,7 +1884,7 @@ mod codex_version_validation_tests {
     fn matching_values_across_providers_pass() {
         let config = parse(
             "[providers.a]\nformat = \"openai-responses\"\nbase_url = \"https://chatgpt.com/backend-api/codex\"\ncredential = \"oauth://codex\"\nauth = \"bearer\"\naccount_id_ref = \"env://A\"\ncodex_version = \"0.200.0\"\n\
-             [providers.b]\nformat = \"openai-responses\"\nbase_url = \"https://chatgpt.com/backend-api/codex\"\ncredential = \"oauth://codex2\"\nauth = \"bearer\"\naccount_id_ref = \"env://B\"\ncodex_version = \"0.200.0\"\n",
+             [providers.b]\nformat = \"openai-responses\"\nbase_url = \"https://chatgpt.com/backend-api/codex\"\ncredential = \"oauth://codex#b\"\nauth = \"bearer\"\naccount_id_ref = \"env://B\"\ncodex_version = \"0.200.0\"\n",
         );
         assert!(validate_codex_version(&config).is_ok());
     }
@@ -1893,7 +1893,7 @@ mod codex_version_validation_tests {
     fn divergent_values_error_naming_both_providers() {
         let config = parse(
             "[providers.alpha]\nformat = \"openai-responses\"\nbase_url = \"https://chatgpt.com/backend-api/codex\"\ncredential = \"oauth://codex\"\nauth = \"bearer\"\naccount_id_ref = \"env://A\"\ncodex_version = \"0.200.0\"\n\
-             [providers.beta]\nformat = \"openai-responses\"\nbase_url = \"https://chatgpt.com/backend-api/codex\"\ncredential = \"oauth://codex2\"\nauth = \"bearer\"\naccount_id_ref = \"env://B\"\ncodex_version = \"0.201.0\"\n",
+             [providers.beta]\nformat = \"openai-responses\"\nbase_url = \"https://chatgpt.com/backend-api/codex\"\ncredential = \"oauth://codex#b\"\nauth = \"bearer\"\naccount_id_ref = \"env://B\"\ncodex_version = \"0.201.0\"\n",
         );
         let err = validate_codex_version(&config).expect_err("divergent versions must error");
         let msg = err.to_string();

@@ -406,17 +406,17 @@ mod build_resolved_models_tests {
         }
     }
 
-    /// A store whose `get` refuses for one named provider, so exactly one pool
+    /// A store whose `get` refuses for one named account, so exactly one pool
     /// member fails to build the way an un-logged-in account does.
     struct OneDeadCredentialStore {
-        dead_provider: String,
+        dead_account: String,
     }
 
     #[async_trait::async_trait]
     impl SecretStore for OneDeadCredentialStore {
         async fn get(&self, secret_ref: &SecretRef) -> routectl_core::Result<String> {
-            if let SecretRef::OAuth { provider, .. } = secret_ref
-                && *provider == self.dead_provider
+            if let SecretRef::OAuth { provider, label } = secret_ref
+                && label.as_deref() == Some(&*self.dead_account)
             {
                 return Err(routectl_core::Error::Auth(format!(
                     "no credentials for {provider}; run `routectl login {provider}`"
@@ -435,8 +435,8 @@ mod build_resolved_models_tests {
     /// An oauth-bearer anthropic entry for one account. `auth_kind` matters:
     /// the oauth-bearer arm wraps a lazy `ManagedToken` rather than resolving
     /// at build, which is what lets a healthy member build without a store hit.
-    fn oauth_member(provider: &str) -> ProviderEntry {
-        ProviderEntry::anthropic_api(format!("oauth://{provider}"))
+    fn oauth_member(account: &str) -> ProviderEntry {
+        ProviderEntry::anthropic_api(format!("oauth://test-loopback#{account}"))
             .with_auth_kind(routectl_providers::anthropic_api::AuthKind::OauthBearer)
     }
 
@@ -483,7 +483,10 @@ mod build_resolved_models_tests {
             .collect();
         assert_eq!(
             refs,
-            vec!["oauth://anthropic-a", "oauth://anthropic-b"],
+            vec![
+                "oauth://test-loopback#anthropic-a",
+                "oauth://test-loopback#anthropic-b"
+            ],
             "each seat must be built from its own member's api_key_ref"
         );
     }
@@ -584,7 +587,7 @@ mod build_resolved_models_tests {
         // Degraded, not failed: the pool keeps serving through the survivor,
         // and the dead member stays in the seat set with no provider.
         let store: Arc<dyn SecretStore> = Arc::new(OneDeadCredentialStore {
-            dead_provider: "anthropic-b".into(),
+            dead_account: "anthropic-b".into(),
         });
         let cfg = pooled_config("anthropic-pool", &["anthropic-a", "anthropic-b"], &["opus"]);
 
@@ -613,7 +616,7 @@ mod build_resolved_models_tests {
                 member: "anthropic-b".into(),
                 provider_kind: "anthropic-api",
                 cause: crate::runtime_state::UnusableCause::Unreadable,
-                account: Some("anthropic-b".into()),
+                account: Some("test-loopback#anthropic-b".into()),
             }]
         );
     }

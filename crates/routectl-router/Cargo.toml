@@ -94,6 +94,9 @@ routectl-router = { path = ".", default-features = false, features = ["test-util
 # mock origin) for the router's integration tests. Default features stay OFF
 # for the same unification reason as the self dev-dependency above.
 routectl-providers = { workspace = true, default-features = false, features = ["test-utils"] }
+# The auth crate's test-only `oauth://test-loopback` login, which a config on a
+# loopback upstream may name. Test and bench builds only, as above.
+routectl-auth = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "test-util"] }
 serial_test = "3"
 # Decodes the request body a Bedrock CountTokens envelope carries base64-wrapped.

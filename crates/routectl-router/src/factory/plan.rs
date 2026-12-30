@@ -7,6 +7,7 @@ use crate::config::provider_descriptor::{
     managed_vendor_of,
 };
 use crate::config::{Cloud, ProviderEntry};
+use routectl_auth::oauth::{is_known_provider, known_provider_ids};
 use routectl_auth::{CredentialRef, SecretRef};
 use routectl_core::wire_check::EgressKind;
 use routectl_core::{Error, Result};
@@ -51,6 +52,7 @@ const FORWARDED_HOST_VENDOR: &str = "anthropic";
 /// any credential.
 ///
 /// Checks, in order, stopping at the first refusal: the credential parses;
+/// each `oauth://` reference names a login provider this build knows;
 /// exactly one of `base_url` or `cloud` is set; the descriptor has a route
 /// for the format over that carrier with that auth; `aws-sigv4` is used iff
 /// the credential is an `aws://` form; `forwarded` only on
@@ -79,6 +81,7 @@ pub fn plan_provider(name: &str, entry: &ProviderEntry) -> Result<ProviderPlan> 
 /// for a caller that reports every [`shape_refusals`] message itself.
 pub(super) fn plan_coherent_entry(name: &str, entry: &ProviderEntry) -> Result<ProviderPlan> {
     let credential = parse_credential(name, &entry.credential)?;
+    check_login_providers(name, entry)?;
     let destination = destination(name, entry)?;
     let egress = route(name, entry)?;
     check_sigv4_pairing(name, entry.auth, &credential)?;
@@ -106,6 +109,38 @@ fn parse_credential(name: &str, credential: &str) -> Result<CredentialRef> {
         };
         refuse(name, &format!("`credential` is not usable: {detail}"))
     })
+}
+
+/// The refusal names the setting, never the reference's text or label.
+fn check_login_providers(name: &str, entry: &ProviderEntry) -> Result<()> {
+    let slots = [
+        ("credential", Some(entry.credential.as_str())),
+        ("account_id_ref", entry.account_id_ref.as_deref()),
+    ];
+    for (setting, uri) in slots {
+        if uri.is_some_and(names_unknown_login) {
+            let named = format!("named in `{setting}`");
+            return Err(refuse(name, &unknown_login_rule(&named)));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `uri` is an `oauth://` reference to a login provider this build
+/// does not know. `false` for any other text, one that does not parse included.
+pub(super) fn names_unknown_login(uri: &str) -> bool {
+    matches!(
+        SecretRef::parse(uri),
+        Ok(SecretRef::OAuth { provider, .. }) if !is_known_provider(&provider)
+    )
+}
+
+/// The rule an unknown login provider breaks; `named` says where it stands.
+pub(super) fn unknown_login_rule(named: &str) -> String {
+    let known = known_provider_ids().join(", ");
+    format!(
+        "the login provider {named} is unknown (known: {known}). Correct it in the config file."
+    )
 }
 
 fn destination(name: &str, entry: &ProviderEntry) -> Result<Destination> {

@@ -403,7 +403,7 @@ pub(super) fn secret_finding(check: &SecretCheck) -> Finding {
         SecretPresence::UnknownOauthProvider => (
             Status::Warn,
             UNKNOWN_OAUTH_PROVIDER_REASON.to_string(),
-            Some(unknown_oauth_provider_remediation(check)),
+            Some(unknown_provider_sentence(&check.provider, check.setting)),
         ),
         SecretPresence::Unreadable => (
             Status::Warn,
@@ -434,19 +434,17 @@ fn missing_remediation(check: &SecretCheck) -> String {
     }
 }
 
-fn unknown_oauth_provider_remediation(check: &SecretCheck) -> String {
-    check.oauth_id.as_deref().map_or_else(
-        || "correct the provider id in this oauth:// reference".to_string(),
-        |provider| unknown_provider_sentence(&check.provider, provider),
-    )
-}
-
 fn check_login_remediation(check: &SecretCheck) -> String {
     check.oauth_id.as_ref().map_or_else(
         || oauth_login_remediation(None, None),
         |provider| {
-            SeatFix::for_oauth_ref(&check.provider, provider.clone(), check.oauth_label.clone())
-                .remediation()
+            SeatFix::for_oauth_ref(
+                &check.provider,
+                check.setting,
+                provider.clone(),
+                check.oauth_label.clone(),
+            )
+            .remediation()
         },
     )
 }

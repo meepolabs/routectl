@@ -20,6 +20,7 @@
 //! bearing newlines or ANSI escapes cannot forge a finding line.
 
 use routectl_auth::SecretRef;
+use routectl_auth::oauth::is_known_provider;
 use routectl_core::render_operator_name;
 use routectl_router::Config;
 use routectl_router::config::SeatSelection;
@@ -136,7 +137,7 @@ pub(crate) fn pool_rows(config: &Config, stored_seat_keys: Option<&[String]>) ->
 }
 
 /// One member's join: the seat its first `oauth://` ref names, and whether
-/// the snapshot holds it.
+/// the snapshot holds it. A ref to an unknown login provider names no seat.
 fn pool_member(config: &Config, member: &str, stored_seat_keys: Option<&[String]>) -> PoolMember {
     let seat_ref = config
         .providers
@@ -144,7 +145,9 @@ fn pool_member(config: &Config, member: &str, stored_seat_keys: Option<&[String]
         .into_iter()
         .flat_map(routectl_router::ProviderEntry::secret_uris)
         .find_map(|uri| match SecretRef::parse(uri) {
-            Ok(SecretRef::OAuth { provider, label }) => Some((provider, label)),
+            Ok(SecretRef::OAuth { provider, label }) if is_known_provider(&provider) => {
+                Some((provider, label))
+            }
             _ => None,
         });
     let (seat, stored) = match (seat_ref, stored_seat_keys) {
@@ -186,7 +189,8 @@ fn pool_health(members: &[PoolMember], store_unreadable: bool) -> PoolHealth {
 /// `None` means the store could not be opened, and every row then reports
 /// `Unknown`. Refs are walked through `ProviderEntry::secret_uris` -- the
 /// same basis the doctor orphan scan uses -- so the two surfaces always
-/// agree on which refs count. Non-oauth refs yield no row.
+/// agree on which refs count. Non-oauth refs yield no row, and neither does a
+/// ref to an unknown login provider, which config validation refuses.
 pub(crate) fn stored_seat_pool_rows(
     config: &Config,
     stored_seat_keys: Option<&[String]>,
@@ -202,6 +206,9 @@ pub(crate) fn stored_seat_pool_rows(
             let Ok(SecretRef::OAuth { provider, label }) = SecretRef::parse(uri) else {
                 continue;
             };
+            if !is_known_provider(&provider) {
+                continue;
+            }
             let seats = match stored_seat_keys {
                 None => SeatCount::Unknown,
                 Some(keys) => {
