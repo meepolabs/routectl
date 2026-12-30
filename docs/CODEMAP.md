@@ -3179,10 +3179,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `observe_failure`; implemented by `dispatch::CompleteAdapter`,
   `dispatch::StreamAdapter` and `count_tokens::CountAdapter`) owns
   chain resolution and probe admissions, per-target guards and request
-  shaping, the gate, the attempt loop, auth recovery (`recover_auth`: a 401
+  shaping, the gate, the attempt loop, auth recovery (`recover_auth`, whose
+  wait has a deadline of its own as long as an attempt's; `AuthRetries`: one
+  recovery for the current token and one for a token that was replaced before
+  its rejection arrived; a 401
   typed `CredentialInvalid` on a static key, or on a stored login its source
   answers `NotRenewable`, gets no retry and falls through to the terminal
-  park, unless a reload replaced that login mid-attempt), the skip tally
+  park, unless that login was replaced mid-attempt; a renewal that fails with
+  `Error::StoredLogin` takes the 401's place and the walk moves on), the skip
+  tally
   (`tally_gate_skip`: a gate refusal on a target not yet attempted, and every
   placeholder seat, count one skip under
   its `EligibilityReason`), what each model's request limit did with the
@@ -3207,6 +3212,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `sleeps_between_attempts`, `records_success_on_commit`, `shapes_message`,
   `records_strip_refusals`,
   `gate_refusal_walks`, plus the `gate_blocked_message` text).
+  `walk_request` runs the walk inside `token_scope::per_request`, so that each
+  login's token and token call are counted per client request.
   `Router::finish_dispatch` is the single finish point every
   public entry point calls once after `run_walk` returns on any exit: it
   logs the walk summary, records repairs-per-request and emits the replay
@@ -5218,7 +5225,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   seat accounts (credentials reload) and `lift_entry_credential_parks(previous,
   next)` resets only the `[providers]` entry accounts whose entry was added,
   removed or changed across a config reload, skipping an account this Router
-  holds as a placeholder seat; `log_gate_refusal` logs a
+  holds as a placeholder seat; `note_ready_placeholders` answers once per
+  account whether a placeholder's stored token became usable, and
+  `known_pool_members` / `install_known_pool_members` let the rebuild that
+  follows take over every other pool login unread; `log_gate_refusal` logs a
   park or unusable refusal at DEBUG and every other gate kind at WARN;
   `parked_seat_error` / `unusable_seat_error` build the
   `Error::LocallyUnavailable` refusal (`account_parked` with the remaining
@@ -5246,7 +5256,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   window excludes the upstream id, `Exclusion::Upstream`; any other model
   scope the `[models]` entry), the recognized `ScopeRow`, `Next { Walk,
   Terminal }`; `Disposition::after_breaker` drops a retry once the seat's
-  breaker reads open, `record_on` writes the retry, exclusions and row onto the
+  breaker reads open, `without_retry` drops it after a failed renewal,
+  `is_passing_login_failure` names the failure that lets every surface move on
+  to the next target, `record_on` writes the retry, exclusions and row onto the
   walk and counts an endpoint- or model-scope failure as request-caused). The scope comes from a recognized `ScopeRow`, else a typed credential
   reason (account), else a native 400/422 (the target when it refuses the
   model for one account, model when it names a model limit, else endpoint),
@@ -6646,13 +6658,20 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the credentials-map key (bare provider for the default seat,
   `provider#label` otherwise), `seat_description(seat)` names a seat key in
   operator messages (the key when it prints exactly, else a provider-only
-  phrase), and `CredentialsFile::seats_for_provider` enumerates a provider's
+  phrase), `TokenRecord::expiry` / `is_due` / `is_expired` / `is_locally_usable`
+  are the one reading of a token's life (due five minutes before its expiry,
+  or half its life when that is shorter; an unknown life counts as an hour),
+  and `CredentialsFile::seats_for_provider` enumerates a provider's
   seats (default first, then sorted labels)
-- `src/oauth/file_io.rs` -- atomic load/save of `credentials.json` under the
+- `src/oauth/file_io.rs` -- atomic load and update of `credentials.json` under the
   shared `routectl_core::config_dir` folder (`default_path` errors when no
   folder resolves); load is TOCTOU-safe (fstat + `0o600`
-  enforcement on Unix), save serializes to pretty JSON and delegates the write
-  to the crate's shared `atomic_write::write_0600_atomic` (temp file + fsync +
+  enforcement on Unix); `update_under_lock` re-reads and rewrites the file
+  under its sibling lock file, trying for `LOCK_WAIT_LIMIT` (5 s) and taking
+  the cache write guard for one try at a time, so a lock held by another
+  process holds up no reader of the cache (`OAuthError::Locked` after that);
+  `load_for_cache` reads under the same guard; a write serializes to pretty
+  JSON and delegates to `atomic_write::write_0600_atomic` (temp file + fsync +
   rename + force-`0o600` + parent-dir fsync on unix) -- every writer fault surfaces as
   `OAuthError::Io`
 - `src/oauth/pkce.rs` -- PKCE verifier / SHA-256 challenge / CSRF state;
@@ -6666,19 +6685,22 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   rate limit on the loopback callback server (turns sustained 400-spam into
   429)
 - `src/oauth/store/mod.rs` --
-  `OAuthStore`/`Inner`/`SeatCooldown`/`LocalProbe`/`OpenOutcome` shared types
+  `OAuthStore`/`Inner`/`SeatCooldown`/`SeatRefresh` (per login: its refresh
+  lock, the renewed token that waits for the credentials file, its current
+  failure)/`LocalProbe`/`OpenOutcome` shared types
   and the `PeekedAccessToken` (`Ready | NotReady | Missing`) /
   `PeekedCredential` (redacted `Debug`) peek outcomes
   + open/lifecycle:
   `open`/`open_or_degraded`/`open_default`/`open_default_degradable`
   (start-and-degrade contract),
   `path`/`http`/`read_record`/`load_error_cause`, HTTP client build,
-  `sanitize_open_error`; declares the `crud`/`refresh`/`seat` submodules (and
+  `sanitize_open_error`; declares the `crud`/`issued`/`refresh`/
+  `renewal_failure`/`seat` submodules (and
   the test-gated `scripted` seam)
 - `src/oauth/store/crud.rs` -- token-record CRUD + cloud-project-id cache
   adapter: `peek_account_id`/`peek_session_id`/`peek_cloud_project_id`,
   `peek_access_token` / `peek_credential` (never refresh or write; `Ready`
-  only outside the refresh lead) and `reload_generation`,
+  only for a token that is not due) and `reload_generation`,
   `set_cloud_project_id`, `clear_cloud_project_id_if_matches`
   (compare-and-clear only when the stored id matches, disk-first under
   `update_under_lock`; missing/differing is a no-write `Ok(false)`),
@@ -6687,22 +6709,32 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `known_provider_ids()` id, in that order; the one probe gatherer `init`,
   `doctor` and the server reload read)
 - `src/oauth/store/issued.rs` -- `IssuedToken` (per held token: on trial,
-  replaced; no token value) and the `TokenCache` that keeps it beside the
-  record; `cache_file` is the one function that writes the cache
+  replaced, rejected, how often its renewal was finally refused, a refusal
+  whose requester had left, and whether its successor was lost; no token
+  value) and the `TokenCache` that keeps it beside the record; `cache_file` is
+  the one function that writes the cache, and it ends the cooldown and the
+  noted failure of a login it changes
 - `src/oauth/store/refresh.rs` -- per-seat single-flight refresh:
   `force_refresh(provider, label)` targets one seat (drives `routectl refresh
   --label`) and fails with `ForcedRefreshError` {`error` naming the seat and no
   command, `relogin: Option<DefinitiveCause>`},
   `refresh_if_due(provider, label)` -> `RefreshOutcome` {NotDue,
   Refreshed, Transient, Definitive(`DefinitiveCause` NotLoggedIn / Revoked)}
-  for the background seat driver, `refresh_under_lock` (near-expiry 300s lead + 401-recovery; the commit
+  for the background seat driver. `renew_due` (ahead of expiry) and
+  `recover_rejected` (after an upstream's rejection; takes a newer login from
+  the file first, `take_newer_login`) both end in `renew`, the one place that
+  makes a token call: at most one per login and client request, on a task of
+  its own (`call_and_commit`), so it is finished and saved when its requester
+  leaves. A final refusal is shared by the requests that held the token, and
+  one nobody heard is left for the next caller (`take_refusal`); every other
+  failed call or save starts the cooldown. `commit_refresh`
   drops the rotation only when the seat's disk record holds another grant
   or is gone, via `same_grant`, and keeps the seat's locally kept fields
-  via `with_local_fields`), `reload_from_disk` (takes the cache write
-  guard before the disk read; returns the seat keys whose
+  via `with_local_fields`. `reload_from_disk` takes the cache write
+  guard before the disk read and returns the seat keys whose
   stored record the reload added, removed or changed, via `changed_seats`,
-  plus those `adopt_stored_record` took since the last reload;
-  key strings only), transient-failure cooldown
+  plus those `adopt` took from the file since the last reload
+  (key strings only). Also the cooldown
   bookkeeping, and the transient-vs-terminal error classifier
   (`refresh_failure_error`: `Error::Credential` only for a refused grant)
 - `src/oauth/store/renewal_failure.rs` -- each login's current failed renewal
@@ -6719,10 +6751,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   labeled seats by `seat_key`, `list_seats` enumerates one ref per stored seat
   for a bare `oauth://<provider>` ref (a store INVENTORY primitive -- no
   routing path calls it, since a bare ref resolves to the default seat alone
-  at v4), `get` near-expiry refresh + `on_auth_failure` 401 recovery;
-  `on_credential_rejected` takes a newer record from the file
-  (`adopt_stored_record`) for a login with no refresh token or a record just
-  taken, whose refresh it holds back (`adoption_holds_refresh`);
+  at v4), `get` renews a due token;
+  both 401 hooks go through `recover_rejected`; `usable_after` lets a request
+  go out with the stored token when its renewal failed for a passing reason
+  and at least 10 seconds are left;
   preserves an existing `session_id` across token rotation (the codex provider
   flow mints the fresh `session_id` on first OAuth exchange);
   `seat_ref_from_key` inverse of `seat_key`; `probe_credential` tells a missing
@@ -6757,7 +6789,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   tests dispatch a seeded managed token to a loopback mock; both token legs
   return an error with no network call
 - `src/oauth/token_scope.rs` -- task-local record of one client request: per
-  login the token it was given and whether its one token call is spent
+  login the token it was given and whether its one token call is spent, when
+  the request began, and whether it is an availability probe
 - `src/oauth/project_cache.rs` -- `OAuthStoreProjectCache`: a
   `CloudProjectCache` (trait in routectl-core) backed by the OAuth store;
   `get` delegates to `SecretStore::peek_cloud_project_id`, `put` to
@@ -7586,8 +7619,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the success line stamps a before/after pair when the `[reduction] enabled`
   kill switch FLIPPED, single-sourcing the
   message text through a local macro so both arms are byte-identical)
-  or `handle_credentials_reload` -> `rebuild_router_for_seat_change`
-  (seat-set-gated rebuild off the unchanged config);
+  or `handle_credentials_reload` -> `apply_stored_logins` ->
+  `rebuild_router_for_seat_change` (seat-set-gated rebuild off the unchanged
+  config); the coordinator also runs `apply_stored_logins` once when its
+  file watch starts, for a login renewed since the boot build;
   a credentials reload lifts only the OAuth seat parks whose stored record
   `reload_from_disk` reports changed (`lift_oauth_credential_parks`, so a
   routine self-refresh lifts nothing), and an accepted config reload lifts
@@ -7601,7 +7636,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   unusable marks from the `AccountReset`s; a changed record for a placeholder
   seat's account (`is_placeholder_account`), or a reload that may end a
   model's load failure (`load_failure_may_end_with`), forces the seat-set
-  rebuild, since a lift alone cannot readmit what was never built. Bounded
+  rebuild, since a lift alone cannot readmit what was never built. So does,
+  once, a placeholder whose stored token has become usable
+  (`ready_placeholders`); the changed logins are then lifted before that
+  rebuild, which may fail. Bounded
   interval drivers ride the same pipeline and the same `shutdown_rx`, each reading the live router
   PER TICK so a publication switches them onto the replacement cleanly:
   `run_router_metrics_snapshot_driver` (in `metrics_driver.rs`),
@@ -7664,12 +7702,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   apply; `is_switched_off`, checked before each seat's credential generation
   is acquired, lets a job turned off mid-sweep leave waiting seats untouched), acquiring each seat's credential generation before `run` and
   applying under it; keeps the memory-only `SeatDriverHealth` that
-  `DaemonMeta` holds. `RefreshJob` also records each managed account's current
-  run of failed refreshes into the memory-only `RefreshFailures` (account ->
-  `RefreshFailure`: first failure ms and the latest token `transient` /
-  `transient_access_expired` / `revoked` / `not_logged_in`), cleared by a quiet
-  result, a credential replacement or the config dropping the seat; the
-  needs-attention list reads its `snapshot()`. Spawned by
+  `DaemonMeta` holds. A failed refresh is recorded by the login store itself
+  (`OAuthStore::renewal_failures`), not here. Spawned by
   `spawn_reload_pipeline` when a credential store exists; tests in
   `seat_driver_tests.rs`
 - `src/server/usage_poll/mod.rs` -- the background usage poll: `UsagePollJob`
@@ -8261,7 +8295,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `ingress_handle.rs`; tests in `stream_report_wait_tests.rs`)
 - `src/handlers/credential_message.rs` -- the fixed client message for a
   local `Error::Credential`: the reason token and, when a wait is carried,
-  the remaining seconds; never the provider id or OAuth detail
+  the remaining seconds; never the provider id or OAuth detail; and
+  `with_doctor_hint`, which ends every client message whose cause is a stored
+  login (`Error::is_stored_login_failure`) with `DOCTOR_HINT`
 - `src/handlers/local_unavailable.rs` -- the client-facing parts of an
   `Error::LocallyUnavailable`: `retry_after_secs` (rounded up, clamped
   1..=3600 s, `None` stays `None`) and the fixed message naming the reason
@@ -8768,7 +8804,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and their account-meter readings), `account_pools()` (each account's sorted
   pool keys), `account_credentials(now)` -> `AccountCredential` (each built
   account's `CredentialState` with its cause, since / until and readmitting
-  `fix` or `remediation`), `managed_accounts()` (the seats both background
+  `fix` or `remediation`), `refresh_failures()` (each login whose renewal
+  fails, pinned with the view, and whether it is retried by itself),
+  `managed_accounts()` (the seats both background
   drivers work on), `account_subscriptions()` (the subscription billing flag
   per account), `placement_status(now)` (the pace rule's
   counters and seat ranking), `usage_poll_snapshot(state)`,
@@ -8822,11 +8860,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   stamp; `stamp_config_loaded` clears it, so `DaemonMetaHandle::reload_failure`
   reports it only until a later load supersedes it. `DaemonMeta` also holds the
   refresh and usage poll drivers' `SeatDriverHealth` (`seat_driver_health()` /
-  `usage_poll_driver_health()` hand the writer to each driver), the refresh
-  job's `RefreshFailures` (`refresh_failures()` hands it to the job) and the
-  once-installed `UsagePollState`; the handle reads them only as
-  `seat_driver()` / `usage_poll_driver()` -> `SeatDriverHealthSnapshot`,
-  `refresh_failures()` -> account -> `RefreshFailure`, and
+  `usage_poll_driver_health()` hand the writer to each driver), the
+  once-installed login store, read only as `renewal_failures()` (account ->
+  `RenewalFailure`) by `router_view.rs`, and the
+  once-installed `UsagePollState`; the handle reads the rest only as
+  `seat_driver()` / `usage_poll_driver()` -> `SeatDriverHealthSnapshot` and
   `usage_poll_state()`
 - `src/handlers/status/usage.rs` --
   `/status/usage?window=today|week|month|all` (default today), served at that
