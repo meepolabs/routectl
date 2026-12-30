@@ -140,6 +140,20 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **The steps of an alias chain count only requests that were sent.** In an opened Traffic row grouped by alias, the
+  counts and shares of the Alias chain leave out the requests routectl did not send to a provider. **The figures of past
+  days can change**, because they are read from the same recorded requests: a step used to count the requests held back
+  or refused before they were sent, too, so its share could read as answers the model never gave. Those requests stay in
+  the row under "Not in error rate". On `/status/query`, now schema 9, `steps`, `off_chain` and `not_dispatched` leave
+  them out as well, so with the group's `not_sent_total` they sum to its `requests`. "Not sent" now stands directly
+  under the errors, ahead of "disconnected" and "cancelled", on Now and Traffic. For Rust users:
+  `QueryGroup::requests_by_model` counts sent requests only.
+- **The "Needs attention" item for models that could not load is easier to follow.** It links to Accounts only while
+  Accounts shows that account as "failed to load". When another model on the same login did load, Accounts says nothing
+  about the failure, so the item and the line at the top have no link, and `target` in `/status/attention` is null
+  (still schema 1). When several models of one provider entry failed, the line at the top gives their number with the
+  reason in brackets, as in `codex-one: 4 models failed to load (this login is not stored)`, and leaves their names to
+  the item.
 - **Requests routectl did not send to a provider no longer count as errors.** These are the ones it held back (a rate
   limit, an open circuit, an unusable login), refused, for instance because no format could carry them, or could not
   prepare. They have a count of their own, "not sent", in red under the Requests figure on Now and Traffic, under the
