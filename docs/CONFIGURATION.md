@@ -3047,8 +3047,9 @@ reason decides:
 | An ordinary end, a full context window, or a reason routectl does not know | The next target is asked, and the breaker of the first counts a `network-error` |
 | No reason, or a cut connection | The same |
 
-With no next target the last two rows give the client HTTP 502, or an error event
-in a stream that has started. A reply with several choices is the answer when
+With no next target the last two rows give the client HTTP 502, whose message
+names the finish reason if there was one, or a general error event in a stream
+that has started. A reply with several choices is the answer when
 every choice that finished was refused, blocked or cut at the limit. The usage
 database records an answered one as `ok`, with its finish reason and tokens. A
 whole reply without content is always the answer. For the log, see

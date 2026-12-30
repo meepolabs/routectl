@@ -8,19 +8,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::{Bytes, to_bytes};
+use axum::http::header;
+use axum::response::Response;
 use routectl_router::runtime_state::CircuitPhase;
 use routectl_router::{CURRENT_CONFIG_VERSION, ResolvedModel, Router, parse_config};
 use routectl_testkit::{CapturedEvent, ClosingServer, with_capture};
 use routectl_usage::{CHANNEL_CAPACITY, UsageHandle, UsageWriter, open};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use super::ingress_handle::ingress_handle;
 use super::past_freeform_call_e2e_tests::Target;
 use super::paused_reply_e2e_tests::ending;
-use super::reply_block_order_e2e_tests::Session;
 use super::reply_content_e2e_tests::{
-    THOUGHT, chat_body, chat_chunk, chat_reply, chat_whole, messages_body, messages_frames,
-    messages_reply, named_sse, request,
+    THOUGHT, chat_body, chat_chunk, chat_reply, messages_body, messages_frames, messages_reply,
+    request,
 };
 use super::response_wire::trace_tests::invoke_chunk;
 use super::stream_tool_identity_tests::converse_frame;
@@ -35,8 +37,8 @@ use crate::server::test_support::drain_usage_writer_strict;
 const CLIENTS: [Ingress; 3] = [Ingress::Anthropic, Ingress::Chat, Ingress::Responses];
 const RESPONSES: Target = Target::Responses(routectl_providers::openai_responses::AuthKind::ApiKey);
 const FALLBACK_TEXT: &str = "fallback answer";
-/// Longer than the handler waits before it opens the client's stream.
-const PAST_GRACE: Duration = Duration::from_secs(3);
+/// Far longer than the handler waits before it opens the client's stream.
+const OPENED_BY: Duration = Duration::from_secs(20);
 const DELIVERED: &str = "stream ended without content; delivering its finish reason";
 
 /// How an upstream ends a reply that has no content.
@@ -373,6 +375,49 @@ impl Ledger {
     }
 }
 
+/// A router whose alias walks one target per `(target, base URL)`, each asked
+/// once and its breaker opening on one failure.
+async fn router_over(chain: &[(Target, String)]) -> Router {
+    let mut text = format!("version = {CURRENT_CONFIG_VERSION}\n\n");
+    let mut models = BTreeMap::new();
+    for (at, (target, base)) in chain.iter().enumerate() {
+        let (model, name) = (format!("m{at}"), format!("p{at}"));
+        text.push_str(&format!(
+            "[providers.{name}]\n{}\n[models.{model}]\nprovider = \"{name}\"\n\
+             upstream = \"{}\"\n\n",
+            target.provider_toml(base),
+            target.upstream(),
+        ));
+        let provider = target.provider(&name, base).await;
+        let resolved = ResolvedModel::new(model.clone(), name, provider, target.upstream());
+        models.insert(model, Arc::new(resolved));
+    }
+    let names: Vec<&String> = models.keys().collect();
+    text.push_str(&format!(
+        "[aliases]\n{ALIAS} = {names:?}\n\n[retry]\nmax_attempts = 1\n"
+    ));
+    let mut router = Router::new(Arc::new(parse_config(&text).expect("valid test config")));
+    router.install_resolved_models(models);
+    router
+}
+
+/// What the handler returns for the request of `client`, its body unread.
+async fn respond(state: Arc<AppState>, client: Ingress, streamed: bool, id: &str) -> Response {
+    let id = Some(RequestId(id.into()));
+    let body = Ok(Bytes::from(asked(client, streamed).to_string()));
+    let headers = json_headers();
+    match client {
+        Ingress::Anthropic => ingress_handle(state, headers, id, body, AnthropicIngress).await,
+        Ingress::Chat => ingress_handle(state, headers, id, body, OpenAiIngress).await,
+        Ingress::Responses => ingress_handle(state, headers, id, body, ResponsesIngress).await,
+    }
+}
+
+async fn body_of(resp: Response) -> Vec<u8> {
+    let body = to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+    body.to_vec()
+}
+
 /// Sends one request of `client`, the `at`th of its test, through a chain
 /// whose targets answer `chain`. Its row is read by [`Ledger::fill`].
 async fn exchange(
@@ -382,46 +427,21 @@ async fn exchange(
     streamed: bool,
     chain: &[(Target, Wire)],
 ) -> Exchange {
-    let mut text = format!("version = {CURRENT_CONFIG_VERSION}\n\n");
-    let mut models = BTreeMap::new();
-    let mut servers = Vec::new();
-    for (at, (target, wire)) in chain.iter().enumerate() {
+    let (mut servers, mut targets) = (Vec::new(), Vec::new());
+    for (target, wire) in chain {
         let http = wire.http();
         let server = ClosingServer::start(move |_| http.clone()).await;
-        let (model, name) = (format!("m{at}"), format!("p{at}"));
-        text.push_str(&format!(
-            "[providers.{name}]\n{}\n[models.{model}]\nprovider = \"{name}\"\n\
-             upstream = \"{}\"\n\n",
-            target.provider_toml(&server.uri()),
-            target.upstream(),
-        ));
-        let provider = target.provider(&name, &server.uri()).await;
-        let resolved = ResolvedModel::new(model.clone(), name, provider, target.upstream());
-        models.insert(model, Arc::new(resolved));
+        targets.push((*target, server.uri()));
         servers.push(server);
     }
-    let names: Vec<&String> = models.keys().collect();
-    text.push_str(&format!(
-        "[aliases]\n{ALIAS} = {names:?}\n\n[retry]\nmax_attempts = 1\n"
-    ));
-    let mut router = Router::new(Arc::new(parse_config(&text).expect("valid test config")));
-    router.install_resolved_models(models);
+    let router = router_over(&targets).await;
     let router = Arc::new(arc_swap::ArcSwap::from_pointee(router));
     let state = AppState::for_test_with_usage(Arc::clone(&router), usage.clone());
     let problems = Arc::clone(&state.problems);
 
     let served = async {
-        let id = Some(RequestId(format!("r{at}")));
-        let body = Ok(Bytes::from(asked(client, streamed).to_string()));
-        let headers = json_headers();
-        let resp = match client {
-            Ingress::Anthropic => ingress_handle(state, headers, id, body, AnthropicIngress).await,
-            Ingress::Chat => ingress_handle(state, headers, id, body, OpenAiIngress).await,
-            Ingress::Responses => ingress_handle(state, headers, id, body, ResponsesIngress).await,
-        };
-        let status = resp.status().as_u16();
-        let body = to_bytes(resp.into_body(), usize::MAX).await.expect("body");
-        (status, body.to_vec())
+        let resp = respond(state, client, streamed, &format!("r{at}")).await;
+        (resp.status().as_u16(), body_of(resp).await)
     };
     let ((status, body), log) = with_capture(Box::pin(served)).await;
 
@@ -743,28 +763,52 @@ async fn an_empty_gemini_stream_is_answered_by_its_reason() {
     Box::pin(walk(Target::Gemini)).await;
 }
 
-/// A provider slow enough that the client's stream is already open when its
-/// refusal comes still ends that stream once, with the refusal, and the second
-/// target is not asked.
+/// The base URL of an upstream that keeps `wire` back until it is released.
+async fn holding(wire: Wire, released: Arc<Notify>) -> String {
+    let answer = move || {
+        let (released, body) = (Arc::clone(&released), wire.body.clone());
+        let head = [(header::CONTENT_TYPE, wire.content_type)];
+        async move {
+            released.notified().await;
+            (head, body)
+        }
+    };
+    let app = axum::Router::new().fallback(answer);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    base
+}
+
+/// A refusal that comes once the client's stream is open still ends that
+/// stream once, with the refusal, and the second target is not asked. The
+/// provider sends nothing until the handler has returned the response.
 #[tokio::test]
 async fn a_refusal_after_the_stream_was_opened_ends_it_once() {
     for client in CLIENTS {
         // Arrange
-        let refused = messages_frames(&[], ("refusal", Value::Null));
-        let late = named_sse(&refused).set_delay(PAST_GRACE);
-        let words = json!({"role": "assistant", "content": FALLBACK_TEXT});
-        let second = chat_whole(words, "stop");
-        let session = Session::chained(ALIAS, [("anthropic-api", late), ("chat", second)]).await;
+        let released = Arc::new(Notify::new());
+        let refusal = reply(Target::Anthropic, true, None, End::Reason("refusal"));
+        let first = holding(refusal, Arc::clone(&released)).await;
+        let http = fallback(true).1.http();
+        let second = ClosingServer::start(move |_| http.clone()).await;
+        let chain = [(Target::Anthropic, first), (Target::Compat, second.uri())];
+        let router = arc_swap::ArcSwap::from_pointee(router_over(&chain).await);
+        let state = AppState::for_test(Arc::new(router));
 
         // Act
-        let body = asked(client, true);
-        let (status, got) = match client {
-            Ingress::Anthropic => session.answer(&body, AnthropicIngress).await,
-            Ingress::Chat => session.answer(&body, OpenAiIngress).await,
-            Ingress::Responses => session.answer(&body, ResponsesIngress).await,
-        };
+        let opening = Box::pin(respond(state, client, true, "r0"));
+        let opened = tokio::time::timeout(OPENED_BY, opening).await;
+        released.notify_one();
 
         // Assert
+        let resp = opened.unwrap_or_else(|_| {
+            panic!("{client:?}: the stream opens while the refusal is held back")
+        });
+        let status = resp.status().as_u16();
+        let got = body_of(resp).await;
         let told = &read(client, true, &got)[0];
         let expected = match client {
             Ingress::Anthropic => json!("refusal"),
@@ -773,7 +817,7 @@ async fn a_refusal_after_the_stream_was_opened_ends_it_once() {
         };
         assert_eq!((status, told), (200, &expected), "{client:?}");
         assert!(is_whole_stream(client, &got), "{client:?}");
-        assert_eq!(session.calls("chat").await, 0, "{client:?}");
+        assert!(second.heads().is_empty(), "{client:?}");
     }
 }
 

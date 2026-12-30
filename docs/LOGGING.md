@@ -984,7 +984,8 @@ WARN routectl_router::router::dispatch_loop
 A stream that ended without content and was not an answer (see
 [A stream that ends without content](CONFIGURATION.md#a-stream-that-ends-without-content))
 names its finish reason in the `error` of the router's WARN `fallback to next` or
-`chain exhausted`, and in the client's error:
+`chain exhausted`. When no target is left, an HTTP 502 names it to the client too.
+A client whose stream has already started reads only `upstream stream error`.
 
 ```
 WARN routectl_router::router::dispatch_loop
