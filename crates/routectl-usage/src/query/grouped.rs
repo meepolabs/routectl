@@ -8,10 +8,12 @@
 //! source so no priced row mixes two; a client grouping adds the client), with each fine row's cache-write lifetimes and error classes beside it; the fold in this module
 //! prices each fine row through a caller-supplied closure BEFORE the upstream dimension is
 //! discarded, rolls the priced fine rows up to the requested coarse dimension,
-//! and derives the display metrics. Totals are folded from the SAME per-group
+//! and derives the display metrics. Totals are folded from per-group
 //! accumulators rather than from a second SQL pass: a grouped SELECT over an
 //! empty window returns zero ROWS, while an ungrouped one returns a single
 //! all-NULL row, so accumulating locally removes that failure class entirely.
+//! They are the groups' own accumulators, except under the client grouping,
+//! where they are folded from the rows merged back across clients.
 //!
 //! Cost never enters this crate as a dependency -- only as the closure's
 //! [`RowCost`] verdict, which keeps `routectl-usage` a leaf.
@@ -522,9 +524,10 @@ pub struct QueryGroup {
     pub requests_by_model: Option<BTreeMap<String, i64>>,
 }
 
-/// Window-wide totals. Identical in shape to a group's metrics by
-/// construction: they are folded from the same per-group accumulators, so
-/// totals and groups can never disagree.
+/// Window-wide totals, identical in shape to a group's metrics. They are folded
+/// from the groups' own accumulators, except under [`GroupDim::Client`]: there
+/// they are priced from the rows merged back across clients, so a client's
+/// group can have a price that the totals leave out.
 pub type QueryTotals = QueryMetrics;
 
 /// A grouped query's result: the coarse groups in label order, plus the totals

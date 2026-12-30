@@ -5692,7 +5692,8 @@ so written tokens the upstream reported with no lifetime cannot be
 priced, and routectl never guesses one: no rate of any lifetime is ever
 applied to them. Cost is resolved per group of rows sharing a model,
 provider, upstream, alias, provider kind, seat and credential source in
-the window. When those
+the window; under `--by client` each client's rows are such a group of
+their own, while the total stays the one of the other groupings. When those
 tokens are such a group's only gap, everything else it used is priced
 (input, output, cache reads and the writes whose lifetime was
 reported) and the group still names `cache write (unknown lifetime)`:
@@ -7613,7 +7614,11 @@ database read and no doctor gather.
     carries the capability, or when the capability is left out or changed
     before sending. False for a suspicion, a refusal due for a re-test, a
     repair made only after a rejection, a learned entry while learning is off,
-    and a rule that requests on this lane never meet. The dashboard's Models
+    and a rule that requests on this lane never meet. Two cases also read
+    false although some requests are affected: an `unsupported` freeform tool
+    on a lane that leaves the tool out, which is dropped only while another
+    target of the chain is sent the tool, and a withheld beta flag that
+    routectl can add back. The dashboard's Models
     list shows `Restrictions` on a model with such a cell on any lane, beside
     its state.
   - `transit`: `checked` (responses the wire check compared), `changed`
