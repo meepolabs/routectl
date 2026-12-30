@@ -1,7 +1,10 @@
 use routectl_core::UpstreamReason;
 use routectl_core::failure_class::LastOutcome;
 use routectl_router::runtime_state::UnusableCause;
-use routectl_router::{Billing, Finding, LoadFailureCause, ModelLoadFailure, Status};
+use routectl_router::{
+    Billing, Finding, LoadFailureCause, ModelLoadFailure, RequestLimitPlace, RequestLimitStatus,
+    Status,
+};
 use serde_json::Value;
 
 use super::*;
@@ -581,6 +584,35 @@ fn field_rows() -> Vec<(AttentionKind, AttentionInputs, Expected)> {
                 fix: Some(FIX),
                 remediation: None,
                 target: ViewTarget::Accounts,
+            },
+        ),
+        (
+            AttentionKind::RequestLimitReached,
+            AttentionInputs {
+                request_limits: vec![RequestLimitStatus {
+                    model: "sonnet".to_string(),
+                    place: RequestLimitPlace::Pool("team".to_string()),
+                    held: 4,
+                    let_through: 3,
+                    minutes_held: 3,
+                }],
+                ..with_account(seat_a())
+            },
+            Expected {
+                key: "request_limit_reached:sonnet",
+                severity: Severity::Degraded,
+                subject: "sonnet",
+                account: None,
+                cause: "Request limit reached, more requests held back than let through",
+                raw_token: "rate_limited (held=4, let_through=3)",
+                since_ms: None,
+                until_ms: None,
+                fix: None,
+                remediation: Some(
+                    "raise `rpm_limit` of pool `team` in the config, or use an alias with a \
+                     fallback model",
+                ),
+                target: ViewTarget::Traffic,
             },
         ),
         (

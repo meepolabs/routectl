@@ -88,6 +88,11 @@ has not verified the failure that matters most.
   amber verdict, long names and a four-model item read in full at 720 px, at
   1440 px and at 200% text, and the longest line at the top wrapped at 720 px
   and readable to its end).
+- **A request limit that holds requests back** (`dash_55_attention.js`):
+  `page_browser_request_limit_tests.rs` (the item, its fix and the line at
+  the top on Now and Doctor, a long model name read in full at 720 px, at
+  1440 px and at 200% text, and the link from Now to the "not sent" count of
+  the model on Traffic, on the range the page opens with).
 - **The problem list and its report** (`dash_74_problems.js`,
   `dash_85_report.js`): `page_browser_problems_tests.rs` (both groups with
   words for every kind, read from the sources, and an unknown kind shown by

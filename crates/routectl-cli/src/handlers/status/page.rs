@@ -2595,6 +2595,11 @@ mod tests {
         include!("page_browser_model_load_tests.rs");
     }
 
+    mod browser_request_limit {
+        use super::*;
+        include!("page_browser_request_limit_tests.rs");
+    }
+
     mod browser_accounts {
         use super::*;
         include!("page_browser_accounts_tests.rs");

@@ -99,6 +99,7 @@ fn sources(
         ],
         targets: targets(),
         load_failures: Vec::new(),
+        request_limits: Vec::new(),
         identities,
         credentials: credentials(),
         fixes,

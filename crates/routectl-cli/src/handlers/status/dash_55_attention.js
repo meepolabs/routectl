@@ -197,8 +197,8 @@
   // subject is words (a background job, the usage ledger) or a doctor
   // check's name.
   var ATTN_NAMED_KINDS = ['pool_empty', 'provider_failing', 'route_circuit_open',
-    'model_not_loaded', 'account_unusable', 'account_parked', 'account_refresh_failing',
-    'account_near_limit', 'account_overage', 'usage_poll_failing'];
+    'request_limit_reached', 'model_not_loaded', 'account_unusable', 'account_parked',
+    'account_refresh_failing', 'account_near_limit', 'account_overage', 'usage_poll_failing'];
 
   function attentionSubject(cls, item) {
     return ATTN_NAMED_KINDS.indexOf(item.kind) >= 0

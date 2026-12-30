@@ -23,6 +23,8 @@ use routectl_core::{EligibilityReason, UpstreamReason};
 
 use crate::config::ProviderRuntimePolicy;
 use crate::config::tuning::{BreakerThreshold, GateTuning, ResolvedTuning};
+use crate::request_limit::LimitCounts;
+
 const RPM_WINDOW_MS: u64 = 60_000;
 
 /// How long a credential park holds before the half-open path re-tests the
@@ -359,6 +361,11 @@ pub struct ProviderState {
     /// Monotonic instant `last_outcome` was stamped, for elapsed-age
     /// exposure via `gate_status`.
     last_outcome_at: Option<Instant>,
+
+    /// How the request limit treated the requests of the model whose
+    /// nickname keys this slot. A pooled model counts here and not in the
+    /// slots of its accounts, so a request counts once.
+    pub(crate) limit_counts: LimitCounts,
 }
 
 /// What one failure debit did to the breaker; see
@@ -508,6 +515,7 @@ impl ProviderState {
             epoch: 0,
             last_outcome: None,
             last_outcome_at: None,
+            limit_counts: LimitCounts::starting_at(now),
         }
     }
 

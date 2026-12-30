@@ -5452,6 +5452,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   a lossy normalization, because login reconciles against existing config by
   `oauth://` ref, which is only correct while every login of a seat derives the
   same names from the same inputs
+- `src/request_limit.rs` -- how a model's request limit treated the last five
+  minutes: `LimitCounts` (in the model's own `ProviderState` slot) and the
+  `RequestLimitStatus` / `RequestLimitPlace` of `Router::request_limits`
 - `src/load_failure.rs` -- why a configured model has no provider after a
   build: `ModelLoadFailure` {model, provider_entry, cause} and the closed
   `LoadFailureCause` (root re-exports; kept on `Router::load_failures`; no
@@ -10831,6 +10834,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (`several_failed`: the item's cause and the verdict's), and
   `names_unloaded_login`, which decides whether a failing refresh is folded
   into it
+- `src/commands/doctor/attention/request_limit.rs` -- the
+  `request_limit_reached` item: the rule over the router's
+  `RequestLimitStatus` and the item's words
 - `src/commands/doctor/daemon_attention.rs` -- the running daemon's
   needs-attention list read over the wire: `fetch(&Config)` sends one
   `GET /status/attention` through `daemon_client` (body capped) and returns

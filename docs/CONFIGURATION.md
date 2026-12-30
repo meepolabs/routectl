@@ -2711,6 +2711,11 @@ by an upstream reset, which keeps its own length. A raised or lowered
 a newly set limit starts with a full bucket, and removing it makes the
 gate unlimited at once.
 
+When a model's `rpm_limit` keeps holding back requests that no other model
+picks up, "Needs attention" on the dashboard, `/status/attention` and
+`routectl doctor` list the model as `request_limit_reached`; see that kind
+under [`/status/attention`](#needs-attention-list-on-statusattention) for the rule.
+
 Example:
 
 ```toml
@@ -7556,7 +7561,8 @@ routes dispatching through one `[providers]` entry with open circuits after
 the same last outcome; its key names the entry and the outcome, e.g.
 `provider_failing:relay/http_5xx`), `route_circuit_open` (a route whose
 circuit has opened and has not closed on a success since),
-`model_not_loaded` (configured models that could not load; see below),
+`request_limit_reached` (a model whose `rpm_limit` keeps holding requests
+back; see below), `model_not_loaded` (configured models that could not load; see below),
 `account_unusable`, `account_parked`,
 `account_refresh_failing`,
 `driver_stopped` (the token refresh or usage poll driver not running while
@@ -7575,6 +7581,30 @@ and a route with no settled outcome is never folded. When a
 `route_circuit_open` and the provider item as `recovered`. A failing token refresh on an account whose credential item is listed
 is named in that item's `raw_token`. Every kind but `pool_empty`
 is `degraded`.
+
+A `request_limit_reached` item names one model. It is listed while both hold
+over the last five minutes, counted by the minute with the current one
+included: the limit held requests back in at least three of those minutes,
+and it held back more requests than it let through. A request is held back
+only when it ended with nothing sent to any provider, so one that another
+model of the alias was tried for does not count, whether or not that model
+answered. It is let through once any account of the model admits it. A
+request counts once per model, token counts and routectl's own checks do not
+count, and the two totals are in `raw_token`, e.g.
+`rate_limited (held=99, let_through=1)`. The remediation names the
+`[providers]` entry or the pool the limit is set in, or neither when the
+model's accounts have limits from more than one place. The item clears once
+the rule no longer holds, with or without further traffic. The counts are in
+memory, and a restart starts with none. A config reload keeps them only when
+the model runs under the same limits before and after it: its own limit, or
+in a pool the limit of each account that could be built. Adding, removing or
+changing an account's limit starts them over; renaming a limited account, or
+adding or removing one without a limit, does not. Two effects follow from
+the rule:
+
+- A client that retries by itself counts each time.
+- With `rpm_limit = 0` and requests in only one or two of the five minutes
+  there is no item; the dashboard's "not sent" count still shows them.
 
 A `model_not_loaded` item covers one `[providers]` entry and one cause,
 however many models that entry kept from loading; its key names both, e.g.

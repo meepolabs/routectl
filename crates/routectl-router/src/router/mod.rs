@@ -216,6 +216,10 @@ pub struct Router {
     /// the outgoing Router, still on that Router's breaker and RPM settings
     /// until `commit_carried_state` runs at publication.
     carried_state_keys: Vec<String>,
+    /// The models among `carried_state_keys` that run under other request
+    /// limits here than in the outgoing Router. `commit_carried_state` takes
+    /// the list and clears their request-limit counts.
+    carried_models_with_changed_limits: Mutex<Vec<String>>,
     /// The accounts the outgoing Router held as placeholder seats, with the
     /// mark each held, recorded by `carry_over_runtime_state_from`. Their
     /// build marks live on the shared account map; `commit_carried_state`
@@ -2045,6 +2049,7 @@ impl Router {
             slot_owners,
             tuning,
             carried_state_keys: Vec::new(),
+            carried_models_with_changed_limits: Mutex::new(Vec::new()),
             carried_placeholder_accounts: Mutex::new(Vec::new()),
             credential_accounts: Arc::default(),
             resolved_models: BTreeMap::new(),
@@ -2279,6 +2284,13 @@ impl Router {
                 self.carried_state_keys.push(key.clone());
             }
         }
+        let with_changed_limits = self
+            .carried_state_keys
+            .iter()
+            .filter(|key| self.limits_of_model(key) != previous.limits_of_model(key))
+            .cloned()
+            .collect();
+        *self.carried_models_with_changed_limits.get_mut() = with_changed_limits;
     }
 
     /// Apply this Router's carried state to the live gates and account map
@@ -2305,7 +2317,8 @@ impl Router {
     /// The retune makes a reload that changes `circuit_failures`,
     /// `circuit_cooldown_ms` or `rpm_limit` apply to the carried counters,
     /// phase and bucket at once; a request still in flight on the outgoing
-    /// Router settles under the new values too.
+    /// Router settles under the new values too. The request-limit counts of a
+    /// model start over when the limits it runs under changed.
     ///
     /// Separate from the carry-over because both writes reach the outgoing
     /// Router's live state: a reload that can still fail or be abandoned
@@ -2316,12 +2329,17 @@ impl Router {
     /// the marks and the tuning: a second call retunes to the same values
     /// and re-marks with the same cause, which keeps the mark's `since` and
     /// logs nothing. So is the reset: the first call takes the carried
-    /// accounts, so a second call resets nothing.
+    /// accounts, so a second call resets nothing. The request-limit counts
+    /// are cleared once in the same way.
     pub fn commit_carried_state(&self) {
         for key in &self.carried_state_keys {
             if let (Some(state), Some(tuning)) = (self.state.get(key), self.tuning.get(key)) {
                 state.lock().retune(tuning.gate());
             }
+        }
+        let changed = std::mem::take(&mut *self.carried_models_with_changed_limits.lock());
+        for state in changed.iter().filter_map(|key| self.state.get(key)) {
+            state.lock().limit_counts.clear();
         }
         self.reset_readmitted_placeholder_accounts();
         self.mark_placeholder_accounts();
@@ -3187,6 +3205,19 @@ impl Router {
     #[must_use]
     pub fn load_failures(&self) -> &[crate::load_failure::ModelLoadFailure] {
         &self.load_failures
+    }
+
+    /// How the request limit of each model that has one treated the requests
+    /// of the five minutes up to `now`, in model order. A pure read.
+    #[must_use]
+    pub fn request_limits(
+        &self,
+        now: std::time::Instant,
+    ) -> Vec<crate::request_limit::RequestLimitStatus> {
+        self.resolved_models
+            .values()
+            .filter_map(|model| self.request_limit_status(model, now))
+            .collect()
     }
 
     /// Whether a completed reload of the stored logins, which changed the

@@ -283,6 +283,10 @@ mod held_clock;
 #[path = "recheck_restart_tests.rs"]
 mod recheck_restart_tests;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "request_limit_tests.rs"]
+mod request_limit_tests;
+
 #[cfg(test)]
 #[path = "capability_positive_window_tests.rs"]
 mod capability_positive_window_tests;

@@ -54,6 +54,7 @@ pub mod pool_build;
 pub mod prices;
 pub(crate) mod probe_scheduler;
 pub(crate) mod quota;
+pub(crate) mod request_limit;
 pub(crate) mod resolved;
 pub mod router;
 pub mod runtime_state;
@@ -172,6 +173,7 @@ pub use quota::view::{
     STALE_AFTER,
 };
 pub use quota::window::Billing;
+pub use request_limit::{RequestLimitPlace, RequestLimitStatus};
 pub use resolved::ResolvedModel;
 pub use router::{
     ALIAS_MAX_RECURSION_DEPTH, AccountIdentities, AccountIdentity, ActingFieldVerdict,

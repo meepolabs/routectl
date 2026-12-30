@@ -4,10 +4,12 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Instant;
 
 use parking_lot::Mutex;
 
-use crate::config::ResolvedTuning;
+use crate::config::{ResolvedTuning, TuningSource};
+use crate::request_limit::{LimitCounts, RequestLimitPlace, RequestLimitStatus};
 use crate::resolved::ResolvedModel;
 use crate::runtime_state::ProviderState;
 use crate::seat_pool::check_state_key_name;
@@ -102,6 +104,92 @@ impl Router {
                     target.model.stream_first_byte_timeout_ms,
                 ))
             })
+    }
+
+    /// Record on model `nickname`'s own slot what its request limit did with
+    /// a request.
+    pub(super) fn count_for_limit(&self, nickname: &str, count: fn(&mut LimitCounts, Instant)) {
+        if let Some(slot) = self.state.get(nickname) {
+            count(&mut slot.lock().limit_counts, Instant::now());
+        }
+    }
+
+    /// `None` for a model that runs under no request limit.
+    pub(super) fn request_limit_status(
+        &self,
+        model: &ResolvedModel,
+        now: Instant,
+    ) -> Option<RequestLimitStatus> {
+        let place = self.request_limit_place(model)?;
+        let slot = self.state.get(&model.nickname)?;
+        let totals = slot.lock().limit_counts.totals(now);
+        Some(RequestLimitStatus {
+            model: model.nickname.clone(),
+            place,
+            held: totals.held,
+            let_through: totals.let_through,
+            minutes_held: totals.minutes_held,
+        })
+    }
+
+    /// The request limits model `nickname` runs under, in ascending order: its
+    /// own slot's, or those of its built accounts, one value per limited
+    /// account. `None` when no such model is installed.
+    pub(super) fn limits_of_model(&self, nickname: &str) -> Option<Vec<u32>> {
+        let model = self.resolved_models.get(nickname)?;
+        let limit_at = |key: &str| self.tuning.get(key)?.rpm_limit.value;
+        let Some(seats) = &model.seats else {
+            return Some(limit_at(nickname).into_iter().collect());
+        };
+        let mut limits: Vec<u32> = seats
+            .iter()
+            .filter(|seat| !seat.is_placeholder())
+            .filter_map(|seat| limit_at(&seat.state_key_for(nickname)))
+            .collect();
+        limits.sort_unstable();
+        Some(limits)
+    }
+
+    /// Where the limits `model` dispatches under are set, read from the
+    /// stamps of the slots that gate it: its own, or those of its accounts.
+    fn request_limit_place(&self, model: &ResolvedModel) -> Option<RequestLimitPlace> {
+        let place_of = |key: &str, entry: &str| {
+            let limit = self.tuning.get(key)?.rpm_limit;
+            limit.value?;
+            Some(match limit.source {
+                TuningSource::Pool => RequestLimitPlace::Pool(self.pool_of(model, entry)?),
+                _ => RequestLimitPlace::ProviderEntry(entry.to_string()),
+            })
+        };
+        let Some(seats) = &model.seats else {
+            return place_of(&model.nickname, &model.provider_name);
+        };
+        seats
+            .iter()
+            .filter_map(|seat| {
+                let key = seat.state_key_for(&model.nickname);
+                place_of(&key, &seat.provider_name)
+            })
+            .reduce(|first, next| {
+                if first == next {
+                    first
+                } else {
+                    RequestLimitPlace::Several
+                }
+            })
+    }
+
+    /// The pool whose tuning `entry` inherits when `model` dispatches
+    /// through it: the model's own, or the one that claims the entry.
+    fn pool_of(&self, model: &ResolvedModel, entry: &str) -> Option<String> {
+        if model.seats.is_some() {
+            return Some(model.provider_name.clone());
+        }
+        self.config
+            .pools
+            .iter()
+            .find(|(_, pool)| pool.members.iter().any(|member| member == entry))
+            .map(|(name, _)| name.clone())
     }
 
     /// Why `m`, filed under `nickname`, may not take runtime-state slots, or

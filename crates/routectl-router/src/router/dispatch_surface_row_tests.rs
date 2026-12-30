@@ -98,6 +98,18 @@ fn a_breaker_or_rate_limit_gate_refusal_walks_only_on_the_message_surfaces() {
 }
 
 #[test]
+fn only_the_message_surfaces_count_for_a_request_limit() {
+    assert_eq!(
+        row(DispatchSurface::counts_for_request_limit),
+        [
+            ("complete", true),
+            ("stream", true),
+            ("count_tokens", false)
+        ],
+    );
+}
+
+#[test]
 fn count_logs_its_own_gate_refusal_message() {
     let messages: Vec<_> = SURFACES
         .iter()

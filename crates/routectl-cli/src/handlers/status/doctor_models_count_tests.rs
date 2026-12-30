@@ -229,6 +229,7 @@ fn panels(config: &Config, targets: &[RouteTargetStatus]) -> (Value, Value) {
         pools: Vec::new(),
         targets: targets.to_vec(),
         load_failures: Vec::new(),
+        request_limits: Vec::new(),
         identities,
         credentials,
         fixes,

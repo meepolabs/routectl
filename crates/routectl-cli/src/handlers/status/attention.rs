@@ -2,8 +2,8 @@
 //! counts and how complete its doctor input was.
 //!
 //! One read gathers plain snapshots from one pinned router snapshot (pools,
-//! dispatch targets, models that did not load, credential marks, account
-//! readings), the daemon facts
+//! dispatch targets, request limits, models that did not load, credential
+//! marks, account readings), the daemon facts
 //! (both seat drivers' health, the refresh driver's current failures, the
 //! usage poll state), the request-row loss counters and the Fail findings of
 //! a no-network doctor report. The pure builder turns them into items, and
@@ -22,7 +22,7 @@ use routectl_router::router::RouteTargetStatus;
 use routectl_router::runtime_state::CircuitPhase;
 use routectl_router::{
     AccountIdentities, AccountIdentity, AccountReading, AccountReadings, AccountWindow, Billing,
-    Finding, ObservationStamp, PoolEligibility,
+    Finding, ObservationStamp, PoolEligibility, RequestLimitStatus,
 };
 use serde::Serialize;
 
@@ -166,6 +166,8 @@ pub(super) struct AttentionSources {
     pub(super) targets: Vec<RouteTargetStatus>,
     /// Every configured model the served router was built without.
     pub(super) load_failures: Vec<LoadFailureSnapshot>,
+    /// What the request limit of every model that has one did lately.
+    pub(super) request_limits: Vec<RequestLimitStatus>,
     /// Every configured account with its display identity.
     pub(super) identities: AccountIdentities,
     /// The credential state of each account a built target names.
@@ -199,6 +201,7 @@ fn inputs_from(sources: AttentionSources) -> AttentionInputs {
         pools,
         targets,
         load_failures,
+        request_limits,
         identities,
         credentials,
         fixes,
@@ -242,6 +245,7 @@ fn inputs_from(sources: AttentionSources) -> AttentionInputs {
             .map(|target| route_snapshot(target, now_ms))
             .collect(),
         load_failures,
+        request_limits,
         accounts,
         drivers: driver_snapshot(drivers),
         managed_accounts,
@@ -470,6 +474,7 @@ fn sample_sources(
         pools: view.pool_eligibility(now),
         targets: view.route_targets(now),
         load_failures: view.load_failures(),
+        request_limits: view.request_limits(now),
         credentials: view.account_credentials((now, now_ms)),
         identities,
         fixes,

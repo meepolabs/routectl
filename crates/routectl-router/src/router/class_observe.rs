@@ -103,6 +103,15 @@ impl DispatchSurface {
         }
     }
 
+    /// Whether a request counts for the request limits of the models it
+    /// tried. A token count is no turn of a conversation, so it does not.
+    pub(super) const fn counts_for_request_limit(self) -> bool {
+        match self {
+            Self::Complete | Self::Stream => true,
+            Self::CountTokens => false,
+        }
+    }
+
     /// The message a gate refusal logs.
     pub(super) const fn gate_blocked_message(self) -> &'static str {
         match self {

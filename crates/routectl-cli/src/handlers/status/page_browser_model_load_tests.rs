@@ -16,9 +16,9 @@ use crate::commands::doctor::attention::{
 use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
 use routectl_router::{Billing, Finding, LoadFailureCause, ModelLoadFailure, Status};
 
-const MODEL_LOAD_DRIVER: &str = include_str!("page_browser_model_load_driver.js");
+pub(super) const MODEL_LOAD_DRIVER: &str = include_str!("page_browser_model_load_driver.js");
 
-const MODEL_LOAD_BUDGET_MS: u64 = 40_000;
+pub(super) const MODEL_LOAD_BUDGET_MS: u64 = 40_000;
 
 const LONG_NAME_LEN: usize = 60;
 
@@ -26,7 +26,7 @@ const LONG_NAME_LEN: usize = 60;
 const ACCOUNTS: [&str; 2] = ["codex#work", "#relay"];
 
 /// A model name of [`LONG_NAME_LEN`] characters with nowhere to break.
-fn long_name(n: usize) -> String {
+pub(super) fn long_name(n: usize) -> String {
     format!("{}{n}", "m".repeat(LONG_NAME_LEN - 1))
 }
 
@@ -139,14 +139,14 @@ fn served_longest_line() -> Value {
     })
 }
 
-fn served(inputs: &AttentionInputs) -> Value {
+pub(super) fn served(inputs: &AttentionInputs) -> Value {
     let list = build(inputs);
     let mut data = serde_json::to_value(list).expect("the list serializes");
     data["coverage"] = json!({ "doctor": "current" });
     data
 }
 
-fn run(setup: &Setup, name: &'static str, hash: &'static str, served: &Value) -> Value {
+pub(super) fn run(setup: &Setup, name: &'static str, hash: &'static str, served: &Value) -> Value {
     let set: &'static str =
         Box::leak(format!("window.routectlModelLoad = {served};").into_boxed_str());
     let scenario = browser::Scenario {

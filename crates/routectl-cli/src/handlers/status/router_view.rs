@@ -27,8 +27,8 @@ use routectl_router::wire_check_state::{WireCheckSnapshot, WireTransitSnapshot};
 use routectl_router::{
     AccountIdentities, AccountReadings, AliasStep, EffectiveView, FidelitySnapshot,
     FieldRepairCounters, LaneBudgetExhaustions, LaneLossyRepairs, ObservationStamp,
-    PlacementStatus, PoolEligibility, Router, alias_steps, derive_effective_view,
-    resolve_alias_value, shipped_beta_seed_scope,
+    PlacementStatus, PoolEligibility, RequestLimitStatus, Router, alias_steps,
+    derive_effective_view, resolve_alias_value, shipped_beta_seed_scope,
 };
 use routectl_usage::{AggRow, RowCost};
 
@@ -193,6 +193,12 @@ impl StatusRouterView {
                 entry_fix: self.seat_fix(&failure.provider_entry),
             })
             .collect()
+    }
+
+    /// What the request limit of every model that has one did with the
+    /// requests of the last five minutes.
+    pub fn request_limits(&self, now: Instant) -> Vec<RequestLimitStatus> {
+        self.router.request_limits(now)
     }
 
     /// Whether the credential of `[providers]` entry `entry` is an `oauth://`

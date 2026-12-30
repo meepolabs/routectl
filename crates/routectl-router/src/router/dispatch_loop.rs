@@ -26,6 +26,7 @@ use routectl_core::{
 
 use crate::capability_matcher::names_requested_capability;
 use crate::config::{ResolvedTuning, RetryPolicy};
+use crate::request_limit::LimitCounts;
 
 use super::beta_report_learn::install_beta_assembly;
 use super::cache_plan::{AutoCacheRequestPlan, apply_auto_cache_placement, cache_target_gates};
@@ -271,7 +272,8 @@ impl Router {
     ///
     /// `walk` is the request's walk state on `surface`; its summary line is
     /// logged here, once, when the walk took a detour, and its counts are
-    /// stamped on `observation`.
+    /// stamped on `observation`. A request that ended with nothing sent counts
+    /// as held for each model whose request limit held it back.
     pub(super) fn finish_dispatch(
         &self,
         meta: &DispatchMeta,
@@ -281,6 +283,11 @@ impl Router {
         observation: Option<&RequestObservation>,
     ) {
         walk.log_summary(surface, meta.attempt_count);
+        if meta.attempt_count == 0 {
+            for model in walk.held_by_limit() {
+                self.count_for_limit(model, LimitCounts::count_held);
+            }
+        }
         let spent = repair_budget.spent();
         self.metrics.record_repairs_per_request(spent);
         if let Some(observation) = observation {
@@ -607,6 +614,9 @@ impl Router {
                         if attempts_made == 0 {
                             tally_gate_skip(req.routectl_internal.observation.as_ref(), &gate_err);
                         }
+                        if A::SURFACE.counts_for_request_limit() && is_limit_refusal(&gate_err) {
+                            walk.note_limit_refusal(&target.model.nickname);
+                        }
                         log_gate_refusal(
                             provider_name,
                             target.nickname.as_deref().unwrap_or(""),
@@ -633,6 +643,13 @@ impl Router {
                     }
                     guard
                 };
+                // Counted here and not at the walk's end, which a client that
+                // leaves never reaches.
+                if A::SURFACE.counts_for_request_limit()
+                    && walk.note_let_through(&target.model.nickname)
+                {
+                    self.count_for_limit(&target.model.nickname, LimitCounts::count_let_through);
+                }
                 // Read before any settle site disarms the guard: only a probe's
                 // commit closes the breaker on a surface that does not record
                 // success at commit.
@@ -1626,6 +1643,17 @@ fn walk_counts(walk: &RequestWalk) -> WalkCounts {
     )
 }
 
+/// Whether the gate refused a target because its request limit is reached.
+const fn is_limit_refusal(refusal: &Error) -> bool {
+    matches!(
+        refusal,
+        Error::LocallyUnavailable {
+            reason: EligibilityReason::RateLimited,
+            ..
+        }
+    )
+}
+
 /// Count a target the gate refused before any attempt as one skip under the
 /// refusal's reason.
 fn tally_gate_skip(observation: Option<&RequestObservation>, refusal: &Error) {
@@ -1667,3 +1695,7 @@ mod rate_limit_walk_log_tests;
 #[cfg(test)]
 #[path = "attempt_count_tests.rs"]
 mod attempt_count_tests;
+
+#[cfg(test)]
+#[path = "request_limit_walk_tests.rs"]
+mod request_limit_walk_tests;

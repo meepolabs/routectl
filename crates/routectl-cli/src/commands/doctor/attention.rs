@@ -15,13 +15,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use routectl_core::failure_class::LastOutcome;
 use routectl_core::{EligibilityReason, UpstreamReason};
 use routectl_router::runtime_state::UnusableCause;
-use routectl_router::{Billing, Finding, Status};
+use routectl_router::{Billing, Finding, RequestLimitStatus, Status};
 use serde::{Serialize, Serializer};
 
 use super::sections::POOLS_SECTION;
 pub use crate::server::seat_driver::RefreshFailure;
 
 mod model_load;
+mod request_limit;
 pub use model_load::LoadFailureSnapshot;
 
 #[cfg(test)]
@@ -36,6 +37,10 @@ pub const RECORDS_DROPPED_HOLD_MS: i64 = 5 * MS_PER_MIN;
 
 /// A non-stale window used past this fraction puts its account on the list.
 pub const NEAR_LIMIT_USED: f64 = 0.90;
+
+/// A request limit is listed once it held requests back in this many of the
+/// last five minutes.
+const HELD_BACK_IN_MINUTES: u32 = 3;
 
 /// The longest scope tag shown in plain words.
 const MAX_PLAIN_SCOPE_LEN: usize = 16;
@@ -67,6 +72,8 @@ pub struct AttentionInputs {
     pub routes: Vec<RouteSnapshot>,
     /// Every configured model that could not load.
     pub load_failures: Vec<LoadFailureSnapshot>,
+    /// What the request limit of every model that has one did lately.
+    pub request_limits: Vec<RequestLimitStatus>,
     /// Every configured credential account.
     pub accounts: Vec<AccountSnapshot>,
     /// Whether each background seat driver is running.
@@ -219,6 +226,9 @@ pub enum AttentionKind {
     ProviderFailing,
     /// A route whose circuit is open.
     RouteCircuitOpen,
+    /// A model whose request limit keeps holding back requests no other model
+    /// picks up.
+    RequestLimitReached,
     /// Configured models on one provider entry that could not load, for one
     /// cause.
     ModelNotLoaded,
@@ -245,10 +255,11 @@ pub enum AttentionKind {
 impl AttentionKind {
     /// Every kind, in list order: broken kinds before degraded ones, so
     /// list order is worst first.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::PoolEmpty,
         Self::ProviderFailing,
         Self::RouteCircuitOpen,
+        Self::RequestLimitReached,
         Self::ModelNotLoaded,
         Self::AccountUnusable,
         Self::AccountParked,
@@ -267,6 +278,7 @@ impl AttentionKind {
             Self::PoolEmpty => "pool_empty",
             Self::ProviderFailing => "provider_failing",
             Self::RouteCircuitOpen => "route_circuit_open",
+            Self::RequestLimitReached => "request_limit_reached",
             Self::ModelNotLoaded => "model_not_loaded",
             Self::AccountUnusable => "account_unusable",
             Self::AccountParked => "account_parked",
@@ -298,7 +310,7 @@ impl AttentionKind {
     pub const fn target(self) -> ViewTarget {
         match self {
             Self::ProviderFailing | Self::RouteCircuitOpen => ViewTarget::Models,
-            Self::RecordsDropped => ViewTarget::Traffic,
+            Self::RequestLimitReached | Self::RecordsDropped => ViewTarget::Traffic,
             Self::DoctorFailure => ViewTarget::Doctor,
             Self::PoolEmpty
             | Self::ModelNotLoaded
@@ -632,6 +644,12 @@ pub fn active_items_with_subsumed(inputs: &AttentionInputs) -> ActiveItems {
     };
     let pool_empty_keys: BTreeSet<String> = out.items.iter().map(|item| item.key.clone()).collect();
     route_items(inputs, &mut out);
+    out.items.extend(
+        inputs
+            .request_limits
+            .iter()
+            .filter_map(request_limit::request_limit_item),
+    );
     model_load::model_items(inputs, &mut out);
     for account in &inputs.accounts {
         account_items(inputs, account, &mut out);

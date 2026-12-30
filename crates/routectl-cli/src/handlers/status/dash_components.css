@@ -755,6 +755,10 @@ td.num > .ended-line { margin-left: calc(-1 * var(--sp-5)); }
   font-size: var(--fs-small);
   color: var(--faint);
 }
+.attn-remediation-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 /* The fix is the line to run, kept verbatim, wrapping inside its own box
    rather than scrolling. */
 .attn-fix-code {
