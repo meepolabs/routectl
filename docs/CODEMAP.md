@@ -81,9 +81,10 @@ license.
 - `src/request_observation.rs` -- `RequestObservation`, the content-free
   per-request observation slot shared across fallback hops: `begin_attempt`
   (called by the dispatch walk before each provider call: keeps that call's wire
-  surface, adds its model to `TriedModel`, forgets the `ReplyReadFailure` of the
-  call before it), `TriedModel` (none, one or several models were called; a
-  skipped target does not count), `note_wire_changes`, `ServedIdentity`,
+  surface, adds its model to `TriedModel`), `TriedModel` (none, one or several
+  models were called; a skipped target does not count), `note_unreadable_reply`
+  (counts a reply under the wire surface of the call that got it),
+  `note_wire_changes`, `ServedIdentity`,
   `SkipCounts` (`add_skip`), `WalkCounts` (`set_walk_counts`), the lost content
   kinds, `note_odd_event` (an upstream event that contradicted its stream with
   no loss to show), `snapshot`
@@ -620,7 +621,9 @@ license.
   `Streaming`, `Auth` and `NormalizeResponse` renders through the upstream
   scrub in Display and Debug (the fields stay raw), and Debug shows a carried
   `ReplyDefect` in place of the text; `upstream_cut` /
-  `upstream_cut_after_refusal` / `upstream_rejected` / `stream_cut` / `stream_rejected` build an error that knows its cause
+  `upstream_cut_after_refusal` / `upstream_rejected` / `stream_cut` / `stream_rejected` build an error that knows its cause;
+  `is_unreadable_reply` says whether the provider sent something routectl could
+  not accept, a stream cut after a refused last frame included
 - `src/failure_class.rs` -- coarse, stable failure-classification leaf:
   `#[non_exhaustive] FailureClass`
   (RateLimited/Auth/BadRequest/ContentPolicy/ContextWindow/ServerError/Timeout/NetworkError/Overloaded/RefusedReply/`FeatureUnsupported{capability}`/Unknown)
@@ -958,11 +961,9 @@ license.
   file that names the `sse-stream` library. Gives each event that carried data,
   and a `ReadError` when the bytes stopped (an end inside a character
   included) or are not UTF-8. Tests: `event_stream_tests.rs`
-- `src/reply_read.rs` -- notes on the request's observation slot why a reply
-  could not be read to its end (`ReplyReadFailure`: an event that does not
-  parse, or bytes that stopped arriving); called where each lane reads, by the
-  Bedrock lanes through `StreamCompletion::note_read_failure`. Also
-  `ToleratedDefects`: the WARN for a wrong member the reply goes on without,
+- `src/reply_read.rs` -- `event_stream_error`: the error a reply ends in when
+  its text event stream breaks, a cut for bytes that stopped and a refused reply
+  for bytes that are not UTF-8. Also `ToleratedDefects`: the WARN for a wrong member the reply goes on without,
   once per event type and defect of a reply, at most 16; held by the
   anthropic-api (Bedrock Invoke too) and openai-responses stream states. Tests:
   `reply_read_failure_tests.rs`, `reply_read_tests.rs`
@@ -2017,8 +2018,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   invariants, the `MAX_FRAME_BYTES` 8 MB DoS cap, fail-closed decode errors,
   the WARN/TRACE log-hygiene split (prelude-only at WARN; at TRACE the hex of at
   most 256 bytes, or their count alone with prompt redaction on), the fallible
-  `FrameHandler::on_eof` and `on_read_failure` (the framing could not be read to
-  its end); both the InvokeModel-stream and ConverseStream decoders delegate to
+  `FrameHandler::on_eof`; both the InvokeModel-stream and ConverseStream decoders delegate to
   `decode_frames`, which drives a `FrameBuffer` (buffered bytes + staged-prelude
   tracking, one `DecodeStep`
   per attempt) and `end_of_input_items` for the close. Also owns `frame_type` (protocol frame classification from
@@ -3182,6 +3182,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `Deadline` as `Error::attempt_deadline` (status 0, the `timeout` class). `CommitCtx` carries what a
   committed attempt hands the adapter, `Exhaustion` what a walk that
   committed nothing hands it (`chosen`: the error `ChainError` returns),
+  `was_sent` whether a call that failed counts in `DispatchMeta::attempt_count`,
   `FailureObservation` what a settled failure
   hands `observe_failure`. Boolean surface differences are
   `const fn` rows on `class_observe::DispatchSurface`
@@ -3918,6 +3919,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/chain_error_login_tests.rs` -- `#[path]` sidecar of
   `chain_error.rs`: where a dialed login whose refresh token was refused
   ranks among pre-dial refusals, gate refusals and other dialed errors
+- `src/router/attempt_count_tests.rs` -- `#[path]` sidecar of
+  `dispatch_loop.rs`: which provider calls `DispatchMeta::attempt_count` counts,
+  by the error a call returned
 - `src/router/config_value.rs` -- the one reading of "the operator's
   `payload_extras` put this there", for every client format and every egress
   format but `bedrock-converse` (unknown fields) and `gemini`:
@@ -4167,7 +4171,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   missing-bearer and Gemini pairing guards, both strip-interceptor returns
   and the count_tokens terminal exit; no ingress dialect or unknown egress
   counts nothing), `Router::record_ingress_refusal` (`<ingress>->local`, for
-  the ingress parse funnel), and `ingress_dialect_of` (captured ingress body,
+  the ingress parse funnel), `RefusalOrigin::note_unreadable_reply` (counts a
+  failed attempt's unreadable reply on the request's observation slot), and `ingress_dialect_of` (captured ingress body,
   else the request's provenance)
 - `src/router/status.rs` -- route-target status facade for the /status
   surface: `RouteTargetStatus` (re-exported from `router` for the crate-root
@@ -7396,6 +7401,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   refused one and a cut one, with and without a next target (calls, breaker,
   client error, ledger row, log), and which of them the problem list holds;
   declared from `server/mod.rs`
+- `src/server/attempt_count_daemon_tests.rs` -- the attempt count and outcome on
+  the ledger row through the assembled daemon: calls sent, tried, or refused
+  before sending, whole, streamed and token counts; declared from
+  `server/mod.rs`
 - `src/server/capability_boundary.rs` -- `boundary_batch`, the rows that move
   the capability replay boundary (fresh tombstone, seed-clear rows, survivor
   restatements), used by the boot restatement in `capability_rebuild.rs`; plus
@@ -7452,7 +7461,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   it outlives a config reload. Takes only a `Sighting` (fixed words, numbers,
   masked paths, a `RequestOutline`). Tests: `problems_tests.rs` (which row goes
   and what it shows), `problems_daemon_tests.rs` (what a real request is listed
-  as), `problems_model_tests.rs` (which model a row names after skipped and
+  as), `problems_refused_tests.rs` (every unreadable reply once, whatever the
+  request then ended in), `problems_model_tests.rs` (which model a row names after skipped and
   tried targets), `problems_order_tests.rs` (the outline comes after the client's whole
   answer), `problems_secrets_tests.rs` and
   `problems_reply_secrets_tests.rs` (planted markers), over
@@ -8182,8 +8192,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   changes on the way, as the problem list holds them
 - `src/handlers/problem_report.rs` -- `ReportSeed` holds the client's body (up
   to 2 MiB, by reference count) until the usage row is written;
-  `FinalFailure::of_class` reads the row's error class, and `found_in` decides
-  from that and the observation slot what is listed; dropping the
+  `FinalFailure::of_class` reads an internal error off the row's error class, and
+  `found_in` decides from that and the observation slot what is listed; dropping the
   `ProblemReport` outlines the body and hands the sighting to
   `server::problems`. `AfterSent` / `report_after` keep a report on a
   response's bytes until the connection has written them; a stream's task drops
