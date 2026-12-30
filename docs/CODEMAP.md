@@ -250,6 +250,8 @@ license.
   `Error::LocallyUnavailable`; `ALL`, frozen client-facing tokens via `as_str` /
   `from_token`, `is_request_only` (the last two), and an explicit `priority`
   (credential unusable highest, context window lowest)
+- `src/finish_reason.rs` -- `nearest_openai_finish_reason`: the OpenAI finish
+  reason nearest to a Claude or Bedrock stop reason the parsers pass through
 - `src/refusal_reason.rs` -- `#[non_exhaustive] RefusalReason`: the closed
   register of local-refusal reasons, with `as_str` / `from_token` tokens,
   `ALL` (a fixed-size array of every variant), and the per-reason

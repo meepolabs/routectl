@@ -22,12 +22,11 @@ use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, ContentPart, Error, KnownContentPart, Message,
     MessageContent, OpenAiChatEnvelope, RefusalReason, Result, is_canonical_request_key,
-    renders_unknowns,
+    nearest_openai_finish_reason, renders_unknowns,
 };
 use serde_json::{Map, Value};
 
 use super::join_text_kept_apart;
-use super::nearest_openai_finish_reason;
 use super::normalize_client_betas;
 use super::openai_search::{HeldSources, holds_nothing, offer_search, take_searches};
 use super::openai_tool_identity::ToolCallIdentity;

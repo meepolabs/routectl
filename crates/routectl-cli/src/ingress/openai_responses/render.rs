@@ -75,7 +75,7 @@ use routectl_core::wire_check::{EditKind, EditSite, IngressDialect, WirePath};
 use routectl_core::{
     ChatResponse, ContentPart, KnownContentPart, Message, MessageContent, ReasoningDetail,
     ReasoningDetailKind, ResponsesItemMembers, ResponsesMessageItem, ResponsesMessagePart, Result,
-    renders_reasoning_format, renders_unknowns, shown_reasoning_text,
+    nearest_openai_finish_reason, renders_reasoning_format, renders_unknowns, shown_reasoning_text,
 };
 
 use routectl_providers::openai_responses::{
@@ -84,7 +84,7 @@ use routectl_providers::openai_responses::{
 };
 
 use super::claude_reasoning;
-use crate::ingress::{ResponseEdits, join_text_kept_apart, nearest_openai_finish_reason};
+use crate::ingress::{ResponseEdits, join_text_kept_apart};
 
 /// Render a canonical `ChatResponse` into a Responses `response` object.
 #[cfg(test)]
