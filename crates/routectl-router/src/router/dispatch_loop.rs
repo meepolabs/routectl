@@ -295,8 +295,8 @@ impl Router {
     }
 
     /// Walk the resolved chain for `req` on `adapter`'s surface. Mutates
-    /// `meta` as the chain is walked -- `attempt_count` on every upstream
-    /// attempt, `fallback_count` on every hop to a later entry, and the
+    /// `meta` as the chain is walked -- `attempt_count` on every call
+    /// that was sent or tried, `fallback_count` on every hop to a later entry, and the
     /// served_* fields on each dispatched target -- so the caller's `meta`
     /// is correct at every early return, including the all-failed Err path.
     pub(super) async fn run_walk<A: SurfaceAdapter>(
@@ -704,7 +704,9 @@ impl Router {
                     None => (invoked.await, false),
                 };
                 attempts_made += 1;
-                meta.attempt_count += 1;
+                if result.as_ref().err().is_none_or(was_sent) {
+                    meta.attempt_count += 1;
+                }
 
                 match result {
                     Ok(out) => {
@@ -1180,6 +1182,41 @@ impl Router {
     }
 }
 
+/// Whether a provider call that returned `err` was sent, or tried to be: the
+/// upstream answered, the connection failed, or the attempt's deadline
+/// expired. An expired deadline counts wherever it fired, also while the
+/// provider was still reading its credential.
+///
+/// The variants read as not sent are raised while a provider builds the
+/// request, reads its credential or signs. One exception: when a Cloud Code
+/// login's project setup gets an answer it cannot use, or cannot save the
+/// project id it found, it returns `Internal` or `Auth` too. The client's
+/// request was not sent then either, so it is not counted.
+///
+/// Apart from that deadline, `Upstream`, `NormalizeResponse` and `Streaming`
+/// are raised only after a call to the provider was sent or tried, a login's
+/// project setup call included. A token source that reports its own
+/// unreachable endpoint as `Upstream` counts too.
+const fn was_sent(err: &Error) -> bool {
+    match err {
+        Error::Upstream { .. } | Error::NormalizeResponse(..) | Error::Streaming(_) => true,
+        Error::NormalizeRequest(..)
+        | Error::UnknownProvider(_)
+        | Error::UnknownAlias(_)
+        | Error::Auth(_)
+        | Error::Credential { .. }
+        | Error::Config(_)
+        | Error::Internal(_)
+        | Error::Validation(..)
+        | Error::LocalRefusal { .. }
+        | Error::NotImplemented(..)
+        | Error::CapabilityUnsupportedEverywhere { .. }
+        | Error::LocallyUnavailable { .. }
+        | Error::Io(_)
+        | Error::Json(_) => false,
+    }
+}
+
 /// Run context reduction for one dispatch attempt: decide effectiveness,
 /// minify, stamp `meta.reduction_strategy`, accumulate the counter ledger,
 /// and emit the `context_reduction` debug log. Shared by the completion and
@@ -1625,3 +1662,7 @@ mod failure_scope_walk_tests;
 #[cfg(test)]
 #[path = "rate_limit_walk_log_tests.rs"]
 mod rate_limit_walk_log_tests;
+
+#[cfg(test)]
+#[path = "attempt_count_tests.rs"]
+mod attempt_count_tests;

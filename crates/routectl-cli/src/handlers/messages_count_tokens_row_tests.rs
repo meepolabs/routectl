@@ -261,7 +261,7 @@ async fn a_successful_count_writes_one_count_tokens_row_with_null_tokens() {
 }
 
 #[tokio::test]
-async fn a_failed_count_writes_one_row_with_the_dispatch_error_outcome_and_target() {
+async fn a_refused_count_writes_one_gate_blocked_row_naming_its_target() {
     let posted = post_count(CountDouble::refusing(), COUNT_BODY).await;
 
     assert_ne!(posted.status, StatusCode::OK);
@@ -272,7 +272,7 @@ async fn a_failed_count_writes_one_row_with_the_dispatch_error_outcome_and_targe
     assert_eq!(operation.as_deref(), Some("count_tokens"));
     assert_eq!(provider.as_deref(), Some("p"));
     assert_eq!(model.as_deref(), Some("m"));
-    assert_eq!(outcome, "upstream_error");
+    assert_eq!(outcome, "gate_blocked", "nothing was sent");
     assert_eq!(request_id, &posted.response_request_id);
 }
 

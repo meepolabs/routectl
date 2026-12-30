@@ -198,9 +198,10 @@ fn ms_to_system_time(ms: i64) -> SystemTime {
 }
 
 /// Map a dispatch `Err` to its terminal `Outcome` using the documented
-/// `DispatchMeta` contract: `attempt_count == 0` means the gate / breaker
-/// refused before any upstream contact (`gate_blocked`); any attempt that
-/// reached an upstream and failed is `upstream_error`. Timeouts surface as
+/// `DispatchMeta` contract: `attempt_count == 0` means nothing was sent to a
+/// provider, because a gate or every target tried refused the request
+/// (`gate_blocked`); a failure after any call that was sent or tried is
+/// `upstream_error`. Timeouts surface as
 /// a status-0 upstream error with `attempt_count > 0`, so they fold into
 /// `upstream_error` here -- inc2 does NOT separately classify `timeout`
 /// (the router error carries no distinguishable timeout marker).
@@ -1163,8 +1164,8 @@ impl UsageCapture {
 
     /// Stamp the outcome-detail columns from a dispatch / stream error:
     /// the upstream HTTP status (when the error carries one), the short
-    /// error-class token, and -- gated on the request having reached a
-    /// dispatch attempt -- the canonical `resolved_class` failure token.
+    /// error-class token, and -- gated on a target having been evaluated --
+    /// the canonical `resolved_class` failure token.
     /// Never the Display string. A typed upstream reason lands in
     /// `extra.upstream_reason`; only the terminal error reaches here, so a
     /// rejection a fallback recovered from leaves no key. A capability
@@ -1179,8 +1180,8 @@ impl UsageCapture {
     /// pre-head status recorder.
     ///
     /// `resolved_class` is stamped ONLY when `provider_kind` is already set
-    /// (i.e. `observe_meta` ran, so the request reached a dispatch attempt).
-    /// A pre-dispatch / validation / local-gate failure leaves it NULL so it
+    /// (i.e. `observe_meta` ran and the walk evaluated a target, whether or
+    /// not anything was sent to it). A failure before that leaves it NULL so it
     /// reads back "unclassified" rather than getting a fake network-ish class.
     /// A class with no token (`Unknown`) also stores NULL.
     pub(crate) fn observe_error(&mut self, e: &Error) {

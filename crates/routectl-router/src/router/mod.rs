@@ -1272,15 +1272,15 @@ impl RouterOptions {
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct DispatchMeta {
-    /// Total upstream attempts charged across the entire chain walk:
-    /// every per-provider retry on every chain entry that was actually
-    /// dispatched. Zero only when no upstream was touched (e.g. a chain
-    /// entry with no built provider, or a pre-dispatch gate failure on
-    /// the only entry).
+    /// Provider calls sent, or tried, across the entire chain walk, each
+    /// retry included: an answer of any kind, a failed connection and an
+    /// expired attempt deadline all count. A call its provider ended before
+    /// sending does not: a request its format cannot carry, a credential it
+    /// could not read, a request it could not build or sign.
     ///
-    /// Also zero for a gate-blocked dispatch (the gate fires before any
-    /// upstream contact); `served_provider` may still be `Some` in that
-    /// case, naming the provider the gate refused.
+    /// Zero when nothing was sent, whether a gate or every provider refused;
+    /// `served_provider` may still be `Some` then, naming the last target
+    /// evaluated.
     pub attempt_count: u32,
     /// Number of fallback hops to a LATER chain entry. Zero when the
     /// first dispatched target served the request or was the terminal

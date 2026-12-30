@@ -23,7 +23,8 @@ use serde_json::Value;
 pub enum Outcome {
     /// The request completed successfully.
     Ok,
-    /// The upstream provider returned an error after a dispatch attempt.
+    /// The request failed after at least one provider call was sent or tried:
+    /// an error answer, an unusable reply, a failed connection, a timeout.
     UpstreamError,
     /// Routectl observed the client leave before the request finalized: the
     /// handler saw the client channel close or a send fail, or a complete
@@ -44,7 +45,8 @@ pub enum Outcome {
     /// or a client hangup that drops the handler before the response is
     /// built. The capture's Drop fallback stamps this outcome.
     Cancelled,
-    /// A local gate refused the request before any dispatch attempt.
+    /// The request failed and nothing was sent to a provider: a local gate
+    /// refused it, or every target tried refused it or could not build it.
     GateBlocked,
 }
 
@@ -286,16 +288,18 @@ pub struct UsageRecord {
     /// Legacy free-form error-class label. `None` on success.
     pub error_class: Option<String>,
     /// Canonical kebab failure-class token (`FailureClass::class_token`) for a
-    /// request that reached a dispatch attempt and failed. `None` for a
-    /// success, for any pre-dispatch / validation / local-gate failure that
-    /// never reached an upstream, and when the class carries no token
+    /// request that failed after a target was evaluated, also when nothing was
+    /// sent to it. `None` for a success, for a failure before any target was
+    /// evaluated, and when the class carries no token
     /// (`Unknown`). A `None` reads back as "unclassified"; there is no
     /// backfill of rows written before this column existed.
     pub resolved_class: Option<String>,
     /// Upstream finish reason (e.g. `stop`, `length`). `None` when the
     /// request did not complete with a reported reason.
     pub finish_reason: Option<String>,
-    /// Number of dispatch attempts made for this request.
+    /// Provider calls sent, or tried, for this request, retries included. A
+    /// failed connection and a timeout count; a call the provider refused
+    /// before sending does not.
     pub attempt_count: u32,
     /// Number of fallbacks past the first target.
     pub fallback_count: u32,

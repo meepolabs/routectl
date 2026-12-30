@@ -1708,12 +1708,12 @@ always present, in this order; a column the row leaves unset renders as `-`.
 |---|---|
 | `request_id` | The request correlation id (also the row's id), quoted. |
 | `operation` | `inference` or `count_tokens`. |
-| `outcome` | `ok`, `upstream_error`, `client_disconnect`, `timeout`, `cancelled` or `gate_blocked`. |
+| `outcome` | `ok`, `upstream_error`, `client_disconnect`, `timeout`, `cancelled` or `gate_blocked`. `gate_blocked` means that the request failed and nothing was sent to a provider: a rate limit, an open circuit or an unusable login held it back, or every model tried refused it before sending, for instance because its format cannot carry a tool or an image of the request. `routectl usage` and the dashboard still count such a request as an error. |
 | `http_status` | The transport status the client received. |
 | `harness` | `claude_code`, `codex_cli` or `other` (the user-agent itself is never logged). |
 | `probe` | `true` for routectl's own probe traffic. |
 | `alias`, `model`, `upstream`, `provider`, `seat` | The served target's routing names, quoted; an unset one is a bare `-`. |
-| `attempt_count`, `fallback_count` | Dispatch attempts, and fallbacks past the first target. |
+| `attempt_count`, `fallback_count` | Calls to a provider that were sent or tried, retries included, and fallbacks past the first target. A failed connection and a timeout count as a call; a model that refused the request before sending, or whose credential could not be read, does not. |
 | `latency_ms`, `ttfb_ms` | Total time, and time to the first byte. |
 | `input_tokens`, `output_tokens`, `cache_read` | Token columns as the row stores them (`input_tokens` is cache-exclusive). |
 | `wire_losses`, `translation_drops`, `local_refusals`, `field_repairs`, `missing_terminals` | The request's five per-request counts. The kinds `translation_drops` counts are on the usage row, not on this line: see `translation_kinds` below. |

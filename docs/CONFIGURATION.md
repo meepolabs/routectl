@@ -4034,7 +4034,9 @@ whose body parses writes one row with `operation = count_tokens`. The
 row carries the request's `request_id` (the `x-request-id` the client
 received), the identity of the target that served the count (or, on
 failure, the last target tried), and the outcome: `ok`, or the
-dispatch-error outcome (`upstream_error`, `gate_blocked`). The token
+dispatch-error outcome: `upstream_error` when a provider call was sent or
+tried and failed, `gate_blocked` when nothing was sent, because a local gate
+held the request back or the target refused it before sending. The token
 columns (`input_tokens`, `output_tokens`, `reasoning_tokens`,
 `cache_read`, `cache_write_5m`, `cache_write_1h`) stay NULL: a count
 consumes no tokens. `session_id` stays NULL too: unlike an inference

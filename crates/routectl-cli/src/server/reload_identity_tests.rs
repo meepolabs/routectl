@@ -873,7 +873,9 @@ async fn a_relogin_without_an_account_id_refuses_the_request_until_a_valid_login
             "{mode:?}: the request is refused with the missing-account error"
         );
         assert_eq!(rig.received().await, seen, "{mode:?}: nothing is sent");
-        assert_eq!(refused.attempts, 1, "{mode:?}: one attempt, no retry");
+        assert_eq!(refused.attempts, 0, "{mode:?}: no call is counted");
+        let decisions = lines.iter().filter(|l| l.contains("retry decision"));
+        assert_eq!(decisions.count(), 1, "{mode:?}: tried once, no retry");
         assert_eq!(refused.fallbacks, 0, "{mode:?}: no fallback to seat b");
         assert_eq!(
             refused.served_by.as_deref(),

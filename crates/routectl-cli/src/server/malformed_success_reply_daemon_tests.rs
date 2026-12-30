@@ -153,7 +153,7 @@ impl Lane {
     }
 
     /// A well-formed whole reply on this lane's wire, carrying `text`.
-    fn intact_reply(self, text: &str) -> String {
+    pub(super) fn intact_reply(self, text: &str) -> String {
         match self {
             Self::Chat => json!({
                 "id": "c1", "object": "chat.completion", "created": 1_700_000_000_i64,
@@ -179,7 +179,7 @@ impl Lane {
         .to_string()
     }
 
-    fn intact_count(self) -> String {
+    pub(super) fn intact_count(self) -> String {
         match self {
             Self::Invoke | Self::Converse => json!({"inputTokens": FIRST_COUNT}),
             _ => json!({"input_tokens": FIRST_COUNT}),

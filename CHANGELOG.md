@@ -162,6 +162,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
   takes no reasoning in a message used to refuse such a request. For a model that wants its reasoning back, set
   `history_reasoning = "preserve"`. A turn with signed, encrypted or summary reasoning goes out as before, and so does a
   Chat client's history.
+- **Only calls that were sent to a provider count as attempts.** When a model cannot take a request, because its format
+  has no place for a tool or an image, or its credential cannot be read, routectl sends it nothing. That no longer adds
+  to `attempt_count` in the usage database and in the `request finished` log line, or to `attempts` in the `walk summary`
+  line. A failed connection and a timeout still count. A request for which nothing was sent to any provider is now
+  recorded as `gate_blocked` with 0 attempts, not as `upstream_error`; `error_class` and `resolved_class` still name the
+  cause. `routectl usage` and the dashboard still count it as an error, but no longer say which credential it was
+  served with: a request on an API key then shows under `(unattributed)` when grouped by seat, and no longer on that
+  key's account in the Accounts tab. Requests already recorded stay as they are. For Rust users,
+  `DispatchMeta::attempt_count` follows the same rule.
 - **A reply routectl refuses moves on to the next model.** When a provider answers with something routectl cannot read, a
   body that is not JSON or a member of the wrong type, the next model of the chain answers, as long as nothing has
   reached the client. The same model is not asked again, and its circuit breaker does not count it. Until now a whole
