@@ -1,5 +1,5 @@
 //! A config that names a login provider this build does not know is refused by
-//! every command that reads or edits a config, through the real binary. The
+//! every command that validates or edits a config, through the real binary. The
 //! refusal names the setting; no output repeats the reference's text.
 
 use std::path::Path;

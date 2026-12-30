@@ -79,7 +79,7 @@ struct TargetEligibility {
     /// readmits it, and for every other reason.
     fix: Option<String>,
     /// The correction that readmits a `credential_unusable` target no bare
-    /// command does, in plain words: the entry and provider token for an
+    /// command does, in plain words: the entry and the setting for an
     /// `oauth://` provider `routectl login` does not accept, else the provider
     /// entry and its credential scheme (never a value or path). `None` for a
     /// login fix, and for every other reason. Never set together with `fix`.

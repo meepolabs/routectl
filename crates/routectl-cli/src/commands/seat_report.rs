@@ -83,8 +83,9 @@ pub(crate) struct PoolMember {
     /// The `[providers]` table key.
     pub(crate) entry: String,
     /// The seat the member's ref names: `default` for a bare ref, the label
-    /// for a pinned one. `None` when the member declares no `oauth://` ref at
-    /// all (validation rejects that; the render stays defensive).
+    /// for a pinned one. `None` when the member declares no `oauth://` ref to a
+    /// known login provider (validation rejects that; the render stays
+    /// defensive).
     pub(crate) seat: Option<String>,
     /// Whether the store holds that seat. `None` when the store could not be
     /// opened, or when the member names no oauth seat to look for.
@@ -313,7 +314,7 @@ pub(crate) fn describe_pool(row: &PoolRow) -> String {
 }
 
 /// `entry=seat` display pairs, one per member. A member declaring no
-/// `oauth://` ref renders `entry=none` rather than being dropped, so the
+/// `oauth://` ref to a known login provider renders `entry=none` rather than being dropped, so the
 /// member count and the listing always agree.
 fn member_labels(members: &[PoolMember]) -> Vec<String> {
     members
@@ -336,8 +337,8 @@ fn missing_member_entries(members: &[PoolMember]) -> Vec<String> {
 
 /// The `config check` seat-pool block: a header, one line per pool, then one
 /// line per provider entry NOT claimed by a pool. Empty when the config
-/// declares no pool and no provider carries an oauth ref, so an api-key-only
-/// config renders no header noise.
+/// declares no pool and no provider carries an oauth ref to a known login
+/// provider, so an api-key-only config renders no header noise.
 ///
 /// Pool members are deliberately not repeated as standalone rows: the pool
 /// line already names every member and its seat, and a duplicated per-member

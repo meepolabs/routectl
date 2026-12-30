@@ -133,9 +133,8 @@ standalone release tags; their changes are folded into the 0.4.0 and
   fix, and the verdict is degraded. The request gets the same status, error type and code as before, and says "model
   `...` is configured but failed to load; run `routectl doctor` to see why". When the login such a model waits on
   changes, the model loads without a restart. The log and a refused start now tell a login that is not stored from one
-  without an account id, and name `credentials.json` when that file cannot be read. That log line no longer repeats a
-  login name routectl does not know. The advice for an `env://` credential that cannot be read now says to restart
-  routectl, since a reload does not see a variable set later. `/status/attention` gains the kind `model_not_loaded`
+  without an account id, and name `credentials.json` when that file cannot be read. The advice for an
+  `env://` credential that cannot be read now says to restart routectl, since a reload does not see a variable set later. `/status/attention` gains the kind `model_not_loaded`
   (still schema 1). See "Needs-attention list on `/status/attention`" in `docs/CONFIGURATION.md`. Breaking for Rust
   users: `routectl_core::Error` gains `ModelNotLoaded`.
 
