@@ -194,9 +194,9 @@ impl Provider for Seat {
             ..Default::default()
         })
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(routectl_core::AuthRecovery::Renewed)
     }
 }
 

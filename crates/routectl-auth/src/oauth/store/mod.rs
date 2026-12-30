@@ -33,7 +33,7 @@
 //! The CLI login/whoami/refresh/logout path keeps using the fail-fast
 //! `open`/`open_default`, which hard-fail on a broken file by design.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -147,7 +147,7 @@ pub struct OAuthStore {
 
 struct Inner {
     path: PathBuf,
-    file: RwLock<CredentialsFile>,
+    file: RwLock<TokenCache>,
     /// Sanitized degrade cause, `Some` when this store was opened over a
     /// credentials file that failed to load (`open_or_degraded`). While
     /// `Some`, every request surfaces this cause instead of resolving and
@@ -188,7 +188,7 @@ struct Inner {
     /// read guard sees a value that matches the cache it reads. It counts
     /// reloads, not changes: a reload that changed nothing still bumps it.
     /// A refresh does not consult it; its commit compares the seat's
-    /// disk-fresh record instead (see `refresh_seat`).
+    /// disk-fresh record instead (see `commit_refresh`).
     reload_gen: std::sync::atomic::AtomicU64,
     /// Per-seat transient-failure cooldown. During an IdP outage the
     /// per-seat single-flight gate collapses each request wave to one
@@ -204,14 +204,12 @@ struct Inner {
     /// and any `reload_from_disk` clear it (the last clears the WHOLE
     /// map so file-watch recovery is never masked by a stale entry).
     refresh_cooldowns: std::sync::Mutex<BTreeMap<String, SeatCooldown>>,
-    /// Seats whose record a rejected request took from the file ahead of the
-    /// reload that would have (`adopt_stored_record`). The cache already
-    /// matches the file for them, so the next `reload_from_disk` reports them
-    /// changed from here and empties the map, however long ago that was. The
-    /// value is when the record was taken (unix seconds, the cooldown clock),
-    /// which bounds how long it holds back a refresh.
-    adopted_seats: std::sync::Mutex<BTreeMap<String, u64>>,
-    /// Test seam: when set, `refresh_under_lock` uses this flow instead
+    /// Seats whose record was taken from the file ahead of the reload that
+    /// would have (`adopt`). The cache already matches the file for them, so
+    /// the next `reload_from_disk` reports them changed from here and empties
+    /// the set, however long ago that was.
+    adopted_seats: std::sync::Mutex<BTreeSet<String>>,
+    /// Test seam: when set, `renew` uses this flow instead
     /// of `providers::lookup`. Lets the unit tests inject a counting
     /// fake without standing up the real token endpoint. Compiled only
     /// for tests and the dev-dependency `test-utils` feature, so
@@ -224,12 +222,19 @@ struct Inner {
     /// so it cannot exist in a production binary.
     #[cfg(any(test, feature = "test-utils"))]
     now_override: std::sync::atomic::AtomicU64,
+    /// Test seam: when set, a token resolved or rejected through
+    /// [`crate::SecretStore`] outside a request's `token_scope` panics.
+    #[cfg(any(test, feature = "test-utils"))]
+    requires_request_record: std::sync::atomic::AtomicBool,
     /// Test seam: when set, `reload_from_disk` parks on this gate after
     /// its disk read and before it swaps the cache, so a test can run
     /// other store operations inside that window.
     #[cfg(test)]
     reload_read_gate: Option<Arc<test_support::ParkGate>>,
 }
+
+/// A stored record and what the store remembers about its access token.
+type Login = (TokenRecord, Arc<IssuedToken>);
 
 /// In-memory transient-failure cooldown state for one seat. Lives in
 /// `Inner::refresh_cooldowns`; never persisted (restart-forgetful).
@@ -278,7 +283,7 @@ impl OAuthStore {
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
-                file: RwLock::new(cf),
+                file: RwLock::new(TokenCache::new(cf)),
                 load_error: std::sync::RwLock::new(None),
                 http,
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
@@ -289,6 +294,8 @@ impl OAuthStore {
                 refresh_flow: None,
                 #[cfg(any(test, feature = "test-utils"))]
                 now_override: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-utils"))]
+                requires_request_record: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 reload_read_gate: None,
             }),
@@ -313,7 +320,7 @@ impl OAuthStore {
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
-                file: RwLock::new(cf),
+                file: RwLock::new(TokenCache::new(cf)),
                 load_error: std::sync::RwLock::new(load_error),
                 http,
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
@@ -324,6 +331,8 @@ impl OAuthStore {
                 refresh_flow: None,
                 #[cfg(any(test, feature = "test-utils"))]
                 now_override: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-utils"))]
+                requires_request_record: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 reload_read_gate: None,
             }),
@@ -406,6 +415,12 @@ impl OAuthStore {
     /// Read a record without expiry checking. Internal use only --
     /// the public `get()` renews a token that is due.
     async fn read_record(&self, provider: &str) -> OAuthResult<TokenRecord> {
+        self.read_login(provider).await.map(|(record, _)| record)
+    }
+
+    /// [`Self::read_record`] with the token's [`IssuedToken`], both read
+    /// under one guard.
+    async fn read_login(&self, provider: &str) -> OAuthResult<Login> {
         // A degraded store (broken credentials file at open) surfaces the
         // true cause here rather than a misleading `NotLoggedIn`: the file
         // could not be read, so "no credentials for X" would send the
@@ -415,8 +430,7 @@ impl OAuthStore {
         }
         let guard = self.inner.file.read().await;
         guard
-            .get(provider)
-            .cloned()
+            .login(provider)
             .ok_or_else(|| OAuthError::NotLoggedIn(provider.to_string()))
     }
 }
@@ -453,11 +467,14 @@ fn sanitize_open_error(err: &OAuthError) -> String {
 }
 
 mod crud;
+mod issued;
 mod refresh;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod scripted;
 mod seat;
 
+pub use issued::IssuedToken;
+use issued::TokenCache;
 pub use refresh::{DefinitiveCause, ForcedRefreshError, RefreshOutcome};
 
 #[cfg(test)]

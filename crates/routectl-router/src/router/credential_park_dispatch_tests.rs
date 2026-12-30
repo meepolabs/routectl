@@ -187,7 +187,7 @@ impl Provider for ScriptedProvider {
             extras: Default::default(),
         })
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
         match self.refresh_err {
             Some(Some(reason)) => Err(Error::Credential {
@@ -199,12 +199,12 @@ impl Provider for ScriptedProvider {
                 "oauth refresh failed for {}",
                 self.id
             ))),
-            None => Ok(()),
+            None => Ok(AuthRecovery::Renewed),
         }
     }
     async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
         if self.renewable {
-            self.on_auth_failure().await.map(|()| AuthRecovery::Renewed)
+            self.on_auth_failure().await
         } else {
             Ok(AuthRecovery::NotRenewable)
         }

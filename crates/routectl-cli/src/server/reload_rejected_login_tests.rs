@@ -6,7 +6,7 @@
 //! refresh POSTs it receives. Every token is synthetic.
 
 use super::*;
-use routectl_auth::oauth::testing::{ScriptedRefresh, ScriptedRefreshFlow};
+use routectl_auth::oauth::testing::{ScriptedRefresh, ScriptedRefreshFlow, TokenEndpoint};
 use routectl_core::{
     ChatRequest, EligibilityReason, Error, Message, MessageContent, Role, UpstreamReason,
 };
@@ -25,6 +25,7 @@ const SEAT_B: &str = "test-loopback#seat-b";
 const REJECTED: &str = "tok-a-rejected";
 const MINTED: &str = "tok-a-minted";
 const ROTATED: &str = "tok-a-rotated";
+const MINTED_LATER: &str = "tok-a-minted-later";
 const TOKEN_B: &str = "tok-b";
 const REFRESH_TOKEN: &str = "rtok-synthetic";
 
@@ -60,7 +61,7 @@ struct BearerGate {
 
 impl Respond for BearerGate {
     fn respond(&self, request: &Request) -> ResponseTemplate {
-        if [MINTED, ROTATED, TOKEN_B].contains(&bearer_of(request).as_str()) {
+        if [MINTED, MINTED_LATER, ROTATED, TOKEN_B].contains(&bearer_of(request).as_str()) {
             return ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "id": "msg_1",
                 "type": "message",
@@ -164,22 +165,27 @@ fn config_text(upstream: &str) -> String {
 /// Write seat a's record as given and seat b's unchanged, both far from
 /// expiry.
 fn write_logins(creds: &Path, stamp: u64, token_a: &str, refresh_a: &str) {
-    let record = |access: &str, refresh: &str| {
+    write_logins_expiring(creds, stamp, token_a, refresh_a, 3600);
+}
+
+/// [`write_logins`] with `left_a` seconds of seat a's hour to go.
+fn write_logins_expiring(creds: &Path, stamp: u64, token_a: &str, refresh_a: &str, left_a: u64) {
+    let record = |access: &str, refresh: &str, left: u64| {
         serde_json::json!({
             "access_token": access,
             "refresh_token": refresh,
             "token_type": "Bearer",
-            "expires_at_unix": stamp + 3600,
+            "expires_at_unix": stamp + left,
             "scopes": ["user:inference"],
             "account": { "email": null, "account_id": null },
-            "obtained_at_unix": stamp
+            "obtained_at_unix": stamp + left - 3600
         })
     };
     let doc = serde_json::json!({
         "schema_version": 1,
         "providers": {
-            SEAT_A: record(token_a, refresh_a),
-            SEAT_B: record(TOKEN_B, REFRESH_TOKEN),
+            SEAT_A: record(token_a, refresh_a, left_a),
+            SEAT_B: record(TOKEN_B, REFRESH_TOKEN, 3600),
         }
     });
     std::fs::create_dir_all(creds.parent().expect("creds parent")).expect("mkdir creds parent");
@@ -199,6 +205,7 @@ struct Rig {
     config: Arc<Config>,
     swap: Arc<ArcSwap<Router>>,
     upstream: MockServer,
+    message: &'static str,
     gate: AnswerGate,
     _usage_dir: tempfile::TempDir,
 }
@@ -211,6 +218,16 @@ impl Rig {
         refresh_a: &str,
         message: &'static str,
         script: ScriptedRefresh,
+    ) -> Self {
+        let token_endpoint = ScriptedRefreshFlow::new(script);
+        Self::with_token_endpoint(dir, refresh_a, message, token_endpoint).await
+    }
+
+    async fn with_token_endpoint(
+        dir: &Path,
+        refresh_a: &str,
+        message: &'static str,
+        token_endpoint: ScriptedRefreshFlow,
     ) -> Self {
         let creds = dir.join("routectl").join("credentials.json");
         let stamp = SystemTime::now()
@@ -225,7 +242,7 @@ impl Rig {
             .mount(&upstream)
             .await;
         let gate = AnswerGate::in_front_of(*upstream.address()).await;
-        let token_endpoint = Arc::new(ScriptedRefreshFlow::new(script));
+        let token_endpoint = Arc::new(token_endpoint);
         let oauth = Arc::new(
             routectl_auth::OAuthStore::open_with_scripted_refresh_for_tests(
                 &creds,
@@ -241,6 +258,7 @@ impl Rig {
         let router = build_router_from_config(config.clone(), oauth.clone())
             .await
             .expect("initial router build");
+        oauth.require_request_record_for_tests();
         Self {
             creds,
             stamp,
@@ -249,6 +267,7 @@ impl Rig {
             config,
             swap: Arc::new(ArcSwap::from_pointee(router)),
             upstream,
+            message,
             gate,
             _usage_dir: usage_dir,
         }
@@ -282,14 +301,14 @@ impl Rig {
         }
     }
 
-    /// Have the upstream name `token` invalid from now on.
+    /// Have the upstream reject `token` from now on, in the rig's words.
     async fn revoke(&self, token: &str) {
         Mock::given(method("POST"))
             .and(path("/v1/messages"))
             .and(header("authorization", format!("Bearer {token}")))
             .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
                 "type": "error",
-                "error": {"type": "authentication_error", "message": INVALID_CREDENTIAL}
+                "error": {"type": "authentication_error", "message": self.message}
             })))
             .with_priority(1)
             .mount(&self.upstream)
@@ -345,7 +364,7 @@ impl Rig {
             .iter()
             .map(|request| {
                 let sent = bearer_of(request);
-                [REJECTED, MINTED, ROTATED, TOKEN_B]
+                [REJECTED, MINTED, MINTED_LATER, ROTATED, TOKEN_B]
                     .into_iter()
                     .find(|known| *known == sent)
                     .unwrap_or("unknown")
@@ -543,6 +562,37 @@ async fn a_rejected_login_with_no_refresh_token_and_no_sibling_answers_the_rejec
     assert_eq!(rig.token_endpoint.post_count(), 0);
 }
 
+/// The file gains a refresh token beside the rejected access token. The
+/// rejection stands with no token call; the reload lifts the park, and the next
+/// request renews the login.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_login_that_gains_a_refresh_token_is_parked_until_the_reload_and_then_renewed() {
+    // Arrange
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    let mint = ScriptedRefresh::Mint(MINTED.into());
+    let rig = Rig::new(dir.path(), "", INVALID_CREDENTIAL, mint).await;
+    write_logins(&rig.creds, rig.stamp, REJECTED, REFRESH_TOKEN);
+
+    // Act
+    let rejected = rig.send("solo").await;
+    let before = (rig.account("seat-a"), rig.token_endpoint.post_count());
+    rig.reload_credentials().await;
+    let account_after_the_reload = rig.account("seat-a");
+    let renewed = rig.send("solo").await;
+
+    // Assert
+    assert_eq!(rejected, Answer::UpstreamRejection);
+    assert_eq!(
+        before,
+        (Account::Parked(UpstreamReason::CredentialInvalid), 0)
+    );
+    assert_eq!(account_after_the_reload, Account::InService);
+    assert_eq!(renewed, Answer::ServedBy("seat-a"));
+    assert_eq!(rig.token_endpoint.post_count(), 1);
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn a_newer_stored_login_is_picked_up_and_dialed_once_when_the_old_one_cannot_be_refreshed() {
@@ -626,59 +676,14 @@ async fn requests_rejected_with_a_replaced_login_each_retry_with_the_new_one_and
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
+/// The login a request took from the file serves, then the upstream stops
+/// accepting it and the login that renews it. The first rejection costs one
+/// token call; the second, of a login that has served nothing, costs none and
+/// parks the seat until its first test.
 #[tokio::test]
 #[serial_test::serial]
-async fn a_login_taken_from_the_file_and_then_rejected_is_parked_until_the_reload_then_refreshed() {
-    // Arrange: a request took seat a's new login from the file and was served
-    // with it, then the upstream stopped accepting that login too.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
-    let minting = ScriptedRefresh::Mint(MINTED.into());
-    let rig = Rig::new(dir.path(), "", INVALID_CREDENTIAL, minting).await;
-    write_logins(&rig.creds, rig.stamp, ROTATED, REFRESH_TOKEN);
-    let taken = rig.send("pooled").await;
-    rig.revoke(ROTATED).await;
-
-    // Act
-    let before_the_reload = rig.send("pooled").await;
-    let account_before = rig.account("seat-a");
-    let posts_before = rig.token_endpoint.post_count();
-    rig.reload_credentials().await;
-    let account_after = rig.account("seat-a");
-    let after_the_reload = rig.send("pooled").await;
-
-    // Assert
-    assert_eq!(
-        [taken, before_the_reload, after_the_reload],
-        [
-            Answer::ServedBy("seat-a"),
-            Answer::ServedBy("seat-b"),
-            Answer::ServedBy("seat-a"),
-        ]
-    );
-    assert_eq!(
-        rig.dialed().await,
-        [
-            REJECTED, ROTATED, // taken from the file
-            ROTATED, ROTATED, TOKEN_B, // retried once, then parked
-            ROTATED, MINTED, // refreshed after the reload
-        ]
-    );
-    assert_eq!(
-        [account_before, account_after],
-        [
-            Account::Parked(UpstreamReason::CredentialInvalid),
-            Account::InService,
-        ]
-    );
-    assert_eq!([posts_before, rig.token_endpoint.post_count()], [0, 1]);
-}
-
-#[tokio::test]
-#[serial_test::serial]
-async fn with_no_reload_a_rejected_new_login_is_parked_once_then_refreshed_at_its_first_test() {
-    // Arrange: no reload ever reads the file, and the upstream stops
-    // accepting the login a request took from it.
+async fn a_login_taken_from_the_file_is_renewed_once_and_parked_when_that_is_rejected_too() {
+    // Arrange
     let dir = tempfile::tempdir().expect("tempdir");
     let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
     let minting = ScriptedRefresh::Mint(MINTED.into());
@@ -686,12 +691,16 @@ async fn with_no_reload_a_rejected_new_login_is_parked_once_then_refreshed_at_it
     write_logins(&rig.creds, rig.stamp, ROTATED, REFRESH_TOKEN);
     rig.oauth.set_cooldown_clock_for_tests(rig.stamp);
     let taken = rig.send("solo").await;
+    let posts_to_take_it = rig.token_endpoint.post_count();
     rig.revoke(ROTATED).await;
+    rig.revoke(MINTED).await;
 
     // Act
     let rejected = rig.send("solo").await;
     let parked = rig.send("solo").await;
     let posts_while_parked = rig.token_endpoint.post_count();
+    rig.token_endpoint
+        .set_script(ScriptedRefresh::Mint(MINTED_LATER.into()));
     rig.oauth.set_cooldown_clock_for_tests(rig.stamp + 3600);
     rig.lapse_park_of_seat_a();
     let first_test = rig.send("solo").await;
@@ -708,11 +717,245 @@ async fn with_no_reload_a_rejected_new_login_is_parked_once_then_refreshed_at_it
     );
     assert_eq!(
         rig.dialed().await,
-        [REJECTED, ROTATED, ROTATED, ROTATED, ROTATED, MINTED]
+        [REJECTED, ROTATED, ROTATED, MINTED, MINTED, MINTED_LATER]
     );
     assert_eq!(
-        [posts_while_parked, rig.token_endpoint.post_count()],
-        [0, 1]
+        [
+            posts_to_take_it,
+            posts_while_parked,
+            rig.token_endpoint.post_count()
+        ],
+        [0, 1, 2]
     );
     assert_eq!(rig.account("seat-a"), Account::InService);
+}
+
+/// How seat a's newer login reaches the credentials file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arrives {
+    /// Before the first request, with this many seconds left.
+    BeforeTheRequests(u64),
+    /// While the first token call is out.
+    DuringTheRenewal,
+    /// As above, and its reload runs before that call is answered.
+    AndIsReloadedDuringTheRenewal,
+}
+
+/// Mints [`MINTED`]. The first call writes a newer login when `writes_login`
+/// says so, and is then answered once `may_answer` has a permit.
+#[derive(Debug)]
+struct Minting {
+    creds: PathBuf,
+    writes_login: AtomicBool,
+    has_written: Semaphore,
+    may_answer: Semaphore,
+}
+
+impl Minting {
+    fn new(dir: &Path, arrives: Arrives) -> Self {
+        let is_held = arrives == Arrives::AndIsReloadedDuringTheRenewal;
+        Self {
+            creds: dir.join("routectl").join("credentials.json"),
+            writes_login: AtomicBool::new(!matches!(arrives, Arrives::BeforeTheRequests(_))),
+            has_written: Semaphore::new(0),
+            may_answer: Semaphore::new(usize::from(!is_held)),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TokenEndpoint for Minting {
+    async fn answer(&self, _: &str) -> ScriptedRefresh {
+        if self.writes_login.swap(false, Ordering::SeqCst) {
+            let now = routectl_auth::oauth::unix_now();
+            write_logins(&self.creds, now, ROTATED, REFRESH_TOKEN);
+            self.has_written.add_permits(1);
+            self.may_answer
+                .acquire()
+                .await
+                .expect("never closed")
+                .forget();
+        }
+        ScriptedRefresh::Mint(MINTED.into())
+    }
+}
+
+struct ReloadRow {
+    case: &'static str,
+    refresh_a: &'static str,
+    arrives: Arrives,
+    /// How the upstream words its rejections.
+    message: &'static str,
+    /// Whether the upstream accepts the renewed token.
+    is_minted_accepted: bool,
+    /// Token calls before the reload and in all, for 1 and for 8 requests.
+    calls: [[u32; 2]; 2],
+}
+
+/// The token calls when the reload of the newer login began, and what the
+/// requests around it came to.
+struct AroundTheReload {
+    /// Whether any of the first requests was served. `None` where that depends
+    /// on which rejection arrives first.
+    is_served: Option<bool>,
+    /// Seat a before the reload, or at the end when the reload ran during the
+    /// call.
+    account: Account,
+    calls: u32,
+    after: Answer,
+}
+
+impl Rig {
+    async fn reload_after(&self, requests: usize) -> AroundTheReload {
+        let first = futures::future::join_all((0..requests).map(|_| self.send("solo"))).await;
+        let (account, calls) = (self.account("seat-a"), self.token_endpoint.post_count());
+        self.reload_credentials().await;
+        AroundTheReload {
+            is_served: Some(first.contains(&Answer::ServedBy("seat-a"))),
+            account,
+            calls,
+            after: self.send("solo").await,
+        }
+    }
+
+    /// The token call of the first requests is answered once the request sent
+    /// after the reload has gone out with the newer login.
+    async fn reload_during_the_call(&self, requests: usize, endpoint: &Minting) -> AroundTheReload {
+        let first = futures::future::join_all((0..requests).map(|_| self.send("solo")));
+        let around = async {
+            let written = endpoint.has_written.acquire().await;
+            written.expect("never closed").forget();
+            let calls = self.token_endpoint.post_count();
+            self.reload_credentials().await;
+            let answer_the_call = async {
+                while !self.dialed().await.contains(&ROTATED) {
+                    tokio::task::yield_now().await;
+                }
+                endpoint.may_answer.add_permits(1);
+            };
+            let (after, ()) = tokio::join!(self.send("solo"), answer_the_call);
+            AroundTheReload {
+                is_served: None,
+                account: self.account("seat-a"),
+                calls,
+                after,
+            }
+        };
+        tokio::join!(first, around).1
+    }
+}
+
+/// Seat a's login and the newer one from the file are both rejected, the first
+/// by 1 or 8 requests. One more request comes after the reload that reports the
+/// newer login: it renews that login. A token already renewed because of a
+/// rejection is not renewed again.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_newer_login_rejected_like_the_old_one_is_renewed_once_its_reload_has_run() {
+    let before = Arrives::BeforeTheRequests;
+    // Before rejections were judged by their token, the rows took these calls:
+    // [[1, 2], [8, 9]], [[0, 1], [0, 1]], [[1, 2], [8, 9]], [[1, 2], [1, 3]],
+    // [[1, 2], [1, 2]], [[1, 3], [8, 10]].
+    let rows = [
+        ReloadRow {
+            case: "from the file, the old login with a refresh token",
+            refresh_a: REFRESH_TOKEN,
+            arrives: before(3600),
+            message: INVALID_CREDENTIAL,
+            is_minted_accepted: true,
+            calls: [[0, 1], [0, 1]],
+        },
+        ReloadRow {
+            case: "from the file, the old login without one",
+            refresh_a: "",
+            arrives: before(3600),
+            message: INVALID_CREDENTIAL,
+            is_minted_accepted: true,
+            calls: [[0, 1], [0, 1]],
+        },
+        ReloadRow {
+            case: "stored during a renewal",
+            refresh_a: REFRESH_TOKEN,
+            arrives: Arrives::DuringTheRenewal,
+            message: INVALID_CREDENTIAL,
+            is_minted_accepted: true,
+            calls: [[1, 2], [1, 2]],
+        },
+        ReloadRow {
+            case: "stored and reloaded during a renewal",
+            refresh_a: REFRESH_TOKEN,
+            arrives: Arrives::AndIsReloadedDuringTheRenewal,
+            message: INVALID_CREDENTIAL,
+            is_minted_accepted: true,
+            calls: [[1, 2], [1, 2]],
+        },
+        ReloadRow {
+            case: "stored and reloaded during a renewal, rejections that name no cause",
+            refresh_a: REFRESH_TOKEN,
+            arrives: Arrives::AndIsReloadedDuringTheRenewal,
+            message: UNCLASSIFIED,
+            is_minted_accepted: true,
+            calls: [[1, 2], [1, 2]],
+        },
+        ReloadRow {
+            case: "from the file and due, its renewal rejected too",
+            refresh_a: REFRESH_TOKEN,
+            arrives: before(100),
+            message: INVALID_CREDENTIAL,
+            is_minted_accepted: false,
+            calls: [[1, 1], [1, 1]],
+        },
+    ];
+    let mut mismatches = Vec::new();
+    for row in rows {
+        for (requests, calls) in [1, 8].into_iter().zip(row.calls) {
+            // Arrange
+            let dir = tempfile::tempdir().expect("tempdir");
+            let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+            let endpoint = Arc::new(Minting::new(dir.path(), row.arrives));
+            let flow = ScriptedRefreshFlow::answered_by(endpoint.clone());
+            let rig = Rig::with_token_endpoint(dir.path(), row.refresh_a, row.message, flow).await;
+            rig.revoke(ROTATED).await;
+            if !row.is_minted_accepted {
+                rig.revoke(MINTED).await;
+            }
+            if let Arrives::BeforeTheRequests(left) = row.arrives {
+                write_logins_expiring(&rig.creds, rig.stamp, ROTATED, REFRESH_TOKEN, left);
+            }
+
+            // Act
+            let is_reloaded_early = row.arrives == Arrives::AndIsReloadedDuringTheRenewal;
+            let around = if is_reloaded_early {
+                rig.reload_during_the_call(requests, &endpoint).await
+            } else {
+                rig.reload_after(requests).await
+            };
+
+            // Assert
+            let outcome = (
+                around.is_served,
+                around.account,
+                [around.calls, rig.token_endpoint.post_count()],
+                around.after,
+            );
+            let expected = (
+                (!is_reloaded_early).then_some(false),
+                if is_reloaded_early {
+                    Account::InService
+                } else {
+                    Account::Parked(UpstreamReason::CredentialInvalid)
+                },
+                calls,
+                if row.is_minted_accepted {
+                    Answer::ServedBy("seat-a")
+                } else {
+                    Answer::UpstreamRejection
+                },
+            );
+            if outcome != expected {
+                mismatches.push(format!("{}, {requests} requests: {outcome:?}", row.case));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
 }

@@ -2,6 +2,7 @@ use crate::StoredLogin;
 use crate::oauth::store::PeekedAccessToken;
 use crate::oauth::store::scripted::{ScriptedRefresh, ScriptedRefreshFlow};
 use crate::oauth::store::test_support::*;
+use crate::oauth::token_scope::per_request;
 use crate::oauth::types::SecretToken;
 use routectl_core::AuthRecovery;
 
@@ -471,6 +472,12 @@ async fn a_rejected_login_is_renewed_from_the_token_endpoint_or_from_the_file_or
             (Renewed, 1, "tok-minted"),
         ),
         (
+            "refresh token stored, newer record in the file",
+            rec_at(unix_now() + 3600),
+            Some(rec_named("tok-new", unix_now() + 3600)),
+            (Renewed, 0, "tok-new"),
+        ),
+        (
             "no refresh token",
             unrefreshable("tok-old"),
             None,
@@ -526,14 +533,16 @@ async fn a_record_taken_from_the_file_renews_every_rejection_until_the_reload_th
 
     // Act: two requests come back rejected with the replaced token, then two
     // reloads run.
-    let first = store
-        .on_credential_rejected(&anthropic_ref())
-        .await
-        .unwrap();
-    let second = store
-        .on_credential_rejected(&anthropic_ref())
-        .await
-        .unwrap();
+    let seat = anthropic_ref();
+    let both_out = tokio::sync::Barrier::new(2);
+    let request = || {
+        per_request(async {
+            store.get(&seat).await.unwrap();
+            both_out.wait().await;
+            store.on_credential_rejected(&seat).await.unwrap()
+        })
+    };
+    let recoveries = <[AuthRecovery; 2]>::from(tokio::join!(request(), request()));
     let sibling = store.peek_access_token("anthropic#seat-b").await;
     let reported = store.reload_from_disk().await.unwrap();
     let reported_again = store.reload_from_disk().await.unwrap();
@@ -543,7 +552,7 @@ async fn a_record_taken_from_the_file_renews_every_rejection_until_the_reload_th
         .unwrap();
 
     // Assert
-    assert_eq!([first, second], [AuthRecovery::Renewed; 2]);
+    assert_eq!(recoveries, [AuthRecovery::Renewed; 2]);
     assert!(
         sibling == PeekedAccessToken::Ready(SecretToken::new("tok-old")),
         "only the rejected seat is taken from the file"
@@ -602,13 +611,21 @@ async fn rejections_arriving_together_all_take_the_new_login_and_none_refreshes_
         // file when the second asks for the record. Releasing the guard with
         // both queued on it lets both read the old record before either
         // reads the file.
-        let queue = both_read_the_old_record.then(|| store.inner.file.try_write().unwrap());
         let seat = anthropic_ref();
-        let (first, second, ()) = tokio::join!(
-            store.on_credential_rejected(&seat),
-            store.on_credential_rejected(&seat),
-            async { drop(queue) },
-        );
+        let both_out = tokio::sync::Barrier::new(3);
+        let request = || {
+            per_request(async {
+                store.get(&seat).await.unwrap();
+                both_out.wait().await;
+                store.on_credential_rejected(&seat).await
+            })
+        };
+        let (first, second, ()) = tokio::join!(biased; request(), request(), async {
+            let queue = both_read_the_old_record.then(|| store.inner.file.try_write().unwrap());
+            both_out.wait().await;
+            tokio::task::yield_now().await;
+            drop(queue);
+        });
 
         // Assert
         let case = format!("both read the old record: {both_read_the_old_record}");
@@ -620,156 +637,6 @@ async fn rejections_arriving_together_all_take_the_new_login_and_none_refreshes_
         assert_eq!(flow.call_count(), 0, "{case}");
         assert_eq!(store.get(&seat).await.unwrap(), "tok-new", "{case}");
     }
-}
-
-/// A store that took `tok-new`, which has a refresh token, from the file at
-/// [`ADOPTED_AT`] on a pinned clock; the token endpoint mints `tok-minted`.
-/// The second store stands for another process.
-async fn store_that_adopted(path: &std::path::Path) -> (OAuthStore, OAuthStore, Arc<CountingFlow>) {
-    let other = OAuthStore::open(path).await.unwrap();
-    other
-        .write_record("anthropic", unrefreshable("tok-old"))
-        .await
-        .unwrap();
-    let flow = Arc::new(CountingFlow::new(ScriptedRefresh::Mint(
-        "tok-minted".into(),
-    )));
-    let store = open_with_flow(path, flow.clone()).await;
-    other
-        .write_record("anthropic", rec_named("tok-new", unix_now() + 3600))
-        .await
-        .unwrap();
-    store.set_cooldown_clock_for_tests(ADOPTED_AT);
-    let adopted = store.on_credential_rejected(&anthropic_ref()).await;
-    assert_eq!(adopted.unwrap(), AuthRecovery::Renewed);
-    (store, other, flow)
-}
-
-const ADOPTED_AT: u64 = 1_000_000;
-
-#[tokio::test]
-async fn an_adopted_login_is_refreshed_again_once_the_hold_is_over() {
-    let cap = OAuthStore::COOLDOWN_CAP_SECS;
-    let rows: [(&str, &[u64], u32, &str); 4] = [
-        ("just before the cap", &[ADOPTED_AT + cap - 1], 0, "tok-new"),
-        ("at the cap", &[ADOPTED_AT + cap], 1, "tok-minted"),
-        (
-            "at the cap, after rejections that found the same record",
-            &[ADOPTED_AT + cap / 2, ADOPTED_AT + cap - 1, ADOPTED_AT + cap],
-            1,
-            "tok-minted",
-        ),
-        (
-            "clock set back to before the adoption",
-            &[ADOPTED_AT - 1],
-            1,
-            "tok-minted",
-        ),
-    ];
-    for (case, rejected_at, posts, served) in rows {
-        // Arrange
-        let dir = tempfile::tempdir().unwrap();
-        let (store, _other, flow) = store_that_adopted(&dir.path().join("creds.json")).await;
-
-        // Act
-        for now in rejected_at {
-            store.set_cooldown_clock_for_tests(*now);
-            let recovery = store.on_credential_rejected(&anthropic_ref()).await;
-            assert_eq!(recovery.unwrap(), AuthRecovery::Renewed, "{case}");
-        }
-
-        // Assert
-        assert_eq!(flow.call_count(), posts, "{case}");
-        assert_eq!(store.get(&anthropic_ref()).await.unwrap(), served, "{case}");
-    }
-}
-
-#[tokio::test]
-async fn adopting_another_newer_login_starts_the_hold_again() {
-    // Arrange: a third login lands while the hold on the second lasts.
-    let cap = OAuthStore::COOLDOWN_CAP_SECS;
-    let dir = tempfile::tempdir().unwrap();
-    let (store, other, flow) = store_that_adopted(&dir.path().join("creds.json")).await;
-    other
-        .write_record("anthropic", rec_named("tok-newest", unix_now() + 3600))
-        .await
-        .unwrap();
-    let adopted_again_at = ADOPTED_AT + cap / 2;
-
-    // Act
-    let mut posts = Vec::new();
-    for now in [
-        adopted_again_at,
-        adopted_again_at + cap - 1,
-        adopted_again_at + cap,
-    ] {
-        store.set_cooldown_clock_for_tests(now);
-        store
-            .on_credential_rejected(&anthropic_ref())
-            .await
-            .unwrap();
-        posts.push((
-            flow.call_count(),
-            store.get(&anthropic_ref()).await.unwrap(),
-        ));
-    }
-
-    // Assert
-    assert_eq!(
-        posts,
-        [
-            (0, "tok-newest".to_string()),
-            (0, "tok-newest".to_string()),
-            (1, "tok-minted".to_string()),
-        ]
-    );
-}
-
-/// The check waits behind an adoption that moves both the clock and the
-/// record's time. Judged by a clock read before the wait, the new adoption
-/// would look like a clock set back.
-#[tokio::test]
-async fn a_hold_check_that_waited_for_an_adoption_reads_the_clock_after_it() {
-    // Arrange
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _other, _flow) = store_that_adopted(&dir.path().join("creds.json")).await;
-    let adopted_again_at = ADOPTED_AT + 1;
-
-    // Act
-    let is_held = std::thread::scope(|scope| {
-        let mut adopted = store.inner.adopted_seats.lock().unwrap();
-        let (started, has_started) = std::sync::mpsc::channel();
-        let store = &store;
-        let check = scope.spawn(move || {
-            started.send(()).unwrap();
-            store.adoption_holds_refresh("anthropic")
-        });
-        has_started.recv().unwrap();
-        // Long enough for the check to reach the lock. Too short a wait can
-        // only hide a wrong order, never fail the right one.
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        store.set_cooldown_clock_for_tests(adopted_again_at);
-        adopted.insert("anthropic".into(), adopted_again_at);
-        drop(adopted);
-        check.join().unwrap()
-    });
-
-    // Assert
-    assert!(is_held);
-}
-
-#[tokio::test]
-async fn a_reload_after_the_hold_still_reports_the_adopted_seat() {
-    // Arrange
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _other, _flow) = store_that_adopted(&dir.path().join("creds.json")).await;
-    store.set_cooldown_clock_for_tests(ADOPTED_AT + OAuthStore::COOLDOWN_CAP_SECS + 1);
-
-    // Act
-    let reported = store.reload_from_disk().await.unwrap();
-
-    // Assert
-    assert!(reported.contains("anthropic"));
 }
 
 #[tokio::test]

@@ -177,7 +177,7 @@ impl Provider for Scripted {
     async fn count_tokens(&self, _: ChatRequest) -> Result<TokenCount> {
         self.answer().await.map(|()| TokenCount::default())
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         if self.refuses_refresh {
             return Err(Error::Credential {
                 detail: "refresh token refused".into(),
@@ -185,7 +185,7 @@ impl Provider for Scripted {
                 parked_until_ms: None,
             });
         }
-        Ok(())
+        Ok(routectl_core::AuthRecovery::Renewed)
     }
 }
 

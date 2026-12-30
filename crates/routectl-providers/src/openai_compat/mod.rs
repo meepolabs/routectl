@@ -960,7 +960,7 @@ impl Provider for OpenAiCompatProvider {
     /// Forward an upstream 401 to the token source so a managed login
     /// can rotate before the router's single retry. A no-op for a static
     /// credential.
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         self.cfg.auth.on_auth_failure().await
     }
 

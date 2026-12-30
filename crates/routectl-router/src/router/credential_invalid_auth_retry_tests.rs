@@ -7,14 +7,13 @@
 //! same way. A seat whose stored login cannot be renewed parks on the first
 //! rejection. Driven through every dispatch surface.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use routectl_core::UpstreamReason;
 
 use super::credential_park_dispatch_tests::{
-    Hold, INVALID, RefreshErr, ScriptedProvider, Step, Surface, chain_router, dispatch,
+    INVALID, RefreshErr, ScriptedProvider, Step, Surface, chain_router, dispatch,
     oauth_chain_router, park_reason, request,
 };
 
@@ -215,41 +214,6 @@ async fn a_401_that_names_no_invalid_credential_still_asks_a_login_for_a_refresh
                 "{surface:?} {name}"
             );
             assert_eq!(park_reason(&router, "m-a"), None, "{surface:?} {name}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_login_replaced_while_its_attempt_was_in_flight_is_dialed_once_more() {
-    for surface in SURFACES {
-        for (reset, dials, park) in [(true, 2, None), (false, 1, INVALID)] {
-            // Arrange: the attempt is held inside the upstream call.
-            let hold = Arc::new(Hold::default());
-            let primary = ScriptedProvider::not_renewable(
-                "p-a",
-                &[Step::Reject(401, INVALID), Step::Ok],
-                Some(hold.clone()),
-            );
-            let sibling = ScriptedProvider::new("p-b", &[Step::Ok]);
-            let router = oauth_chain_router(primary.clone(), sibling);
-
-            // Act: a credentials reload resets the account, then the old
-            // token's rejection comes back.
-            let in_flight = dispatch(&router, surface, request(None, false));
-            let reloader = async {
-                hold.entered.notified().await;
-                if reset {
-                    assert!(router.reset_credential_for_tests("m-a"));
-                }
-                hold.release.notify_one();
-            };
-            let (served, ()) = tokio::join!(in_flight, reloader);
-
-            // Assert
-            let label = format!("{surface:?} reset={reset}");
-            assert_eq!(served, reset || rejection_walks(surface), "{label}");
-            assert_eq!(primary.calls.load(Ordering::SeqCst), dials, "{label}");
-            assert_eq!(park_reason(&router, "m-a"), park, "{label}");
         }
     }
 }

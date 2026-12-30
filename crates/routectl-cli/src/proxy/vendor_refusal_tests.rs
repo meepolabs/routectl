@@ -413,3 +413,27 @@ async fn a_refusal_by_routectls_own_listener_is_not_logged_as_the_vendors() {
     assert_eq!(received, 401);
     assert!(refusals(&events).is_empty(), "{events:#?}");
 }
+
+/// A request the proxy hands to routectl uses a stored login on its own
+/// connection, and carries the request's token record there.
+#[tokio::test]
+async fn a_request_through_the_front_uses_its_login_with_a_token_record() {
+    // Arrange
+    let daemon = crate::server::login_token_record_tests::Daemon::start().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let served = format!("http://{}", listener.local_addr().unwrap());
+    let app = daemon.app.clone();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let vendor = answering(500).await;
+    let front = Front::start(&served, &vendor.uri());
+    let headers = "Connection: close\r\nContent-Type: application/json\r\n\
+                   Anthropic-Version: 2023-06-01\r\n";
+    let body =
+        r#"{"model":"m-anthropic","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
+
+    // Act
+    let status = front.send("POST", "/v1/messages", headers, body).await;
+
+    // Assert
+    assert_eq!((status, daemon.token_calls()), (200, 1));
+}

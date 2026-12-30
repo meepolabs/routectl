@@ -677,7 +677,7 @@ impl Provider for OpenAiResponsesProvider {
     /// (`env://`, `file://`, `literal:`) inherit the no-op default
     /// from `TokenSource::on_auth_failure`. Mirrors the anthropic_api
     /// egress.
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         self.cfg.auth.on_auth_failure().await
     }
 

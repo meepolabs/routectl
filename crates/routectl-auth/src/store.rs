@@ -65,22 +65,20 @@ pub trait SecretStore: Send + Sync {
     /// a credential resolved from this store. Default no-op: env://,
     /// file://, and literal: cannot self-heal -- the operator has to
     /// rotate the underlying secret manually. The OAuth store overrides
-    /// this to refresh + writeback. The router retries the original
-    /// request exactly once after `Ok(())`.
-    async fn on_auth_failure(&self, _secret_ref: &SecretRef) -> Result<()> {
-        Ok(())
+    /// this. The router retries the original request on
+    /// [`AuthRecovery::Renewed`].
+    async fn on_auth_failure(&self, _secret_ref: &SecretRef) -> Result<AuthRecovery> {
+        Ok(AuthRecovery::Renewed)
     }
 
     /// Hook invoked by the router when an upstream names a credential
-    /// resolved from this store invalid. Default: [`Self::on_auth_failure`],
-    /// whose success is [`AuthRecovery::Renewed`]. The OAuth store overrides
-    /// this: a login with no refresh token is never sent to the token
-    /// endpoint. It is `Renewed` when a record with another access token has
-    /// been stored meanwhile, else [`AuthRecovery::NotRenewable`].
+    /// resolved from this store invalid. Default: [`Self::on_auth_failure`].
+    /// The OAuth store overrides this: a login with no refresh token is never
+    /// sent to the token endpoint. It is `Renewed` when a record with another
+    /// access token has been stored meanwhile, else
+    /// [`AuthRecovery::NotRenewable`].
     async fn on_credential_rejected(&self, secret_ref: &SecretRef) -> Result<AuthRecovery> {
-        self.on_auth_failure(secret_ref)
-            .await
-            .map(|()| AuthRecovery::Renewed)
+        self.on_auth_failure(secret_ref).await
     }
 
     /// Best-effort read of a stable account identifier associated with

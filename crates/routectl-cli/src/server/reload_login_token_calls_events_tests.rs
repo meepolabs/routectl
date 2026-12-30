@@ -118,19 +118,21 @@ fn renewed_healthy_cases() -> Vec<Case> {
         .collect()
 }
 
-/// The stored token is due and every token is rejected: the request that
-/// renews ahead of time renews again after the rejection.
+/// The stored token is due and every token is rejected. The request that
+/// renews ahead of time has made its one token call and fails without pausing
+/// the login; the next request renews.
 fn due_and_rejected_cases() -> Vec<Case> {
     [
-        (ONE, limits([2, 2], 2)),
-        (PARALLEL, limits([2, 2], 2)),
-        (SIXTY, limits([7, 4], 2)),
+        (ONE, limits([1, 1], 1), End::Failing),
+        (PARALLEL, limits([2, 2], 1), End::Paused),
+        (SIXTY, limits([2, 2], 1), End::Paused),
     ]
     .into_iter()
-    .flat_map(|(traffic, limits)| {
+    .flat_map(|(traffic, limits, end)| {
         let row = Row {
             stored: DUE,
             traffic,
+            end,
             ..ROW
         };
         whole_and_streamed(row, &limits)
@@ -162,16 +164,16 @@ fn no_expiry_and_leaving_cases() -> Vec<Case> {
         .collect()
 }
 
-/// A renewal returns the stored access token again. Rejected, it looks like
-/// a login nobody renewed yet, so each request renews it.
+/// A renewal returns the stored access token again. Rejected, it is not
+/// renewed a second time.
 fn same_token_cases() -> Vec<Case> {
     [
         (Rejects::Nothing, ONE, limits([1, 1], 1)),
         (Rejects::Nothing, PARALLEL, limits([1, 1], 1)),
         (Rejects::Nothing, SIXTY, limits([1, 1], 1)),
         (Rejects::EveryToken, ONE, limits([1, 1], 1)),
-        (Rejects::EveryToken, PARALLEL, limits([8, 8], 1)),
-        (Rejects::EveryToken, SIXTY, limits([11, 6], 1)),
+        (Rejects::EveryToken, PARALLEL, limits([1, 1], 1)),
+        (Rejects::EveryToken, SIXTY, limits([1, 1], 1)),
     ]
     .into_iter()
     .flat_map(|(rejects, traffic, limits)| {
@@ -200,7 +202,7 @@ fn same_token_cases() -> Vec<Case> {
 fn rotated_elsewhere_cases() -> Vec<Case> {
     [
         (300, 0, [End::Served, End::Failing]),
-        (450, 0, [End::Failing, End::Failing]),
+        (450, 0, [End::Served, End::Failing]),
         (450, 257, [End::Failing, End::Failing]),
     ]
     .into_iter()
@@ -240,7 +242,7 @@ fn heavy_cases() -> Vec<Case> {
         },
         ..ROW
     };
-    whole_and_streamed(row, &limits([19, 19], 1))
+    whole_and_streamed(row, &limits([1, 1], 1))
         .map(|case| Case {
             upstream_delay: Duration::from_secs(1),
             ..case
@@ -274,11 +276,7 @@ fn background_check_cases() -> Vec<Case> {
 
 /// The rows of the chain that comes back to a login, limited per request.
 fn chain_cases() -> Vec<Case> {
-    #[rustfmt::skip]
-    let calls_per_request = [
-        1, 1, 2, 2, 2, 2, 3, 3, // the endpoint mints
-        1, 2, 1, 1, 1, 1, // it fails
-    ];
+    let calls_per_request = [1; 14];
     let rows = chain_rows();
     assert_eq!(rows.len(), calls_per_request.len() * 4);
     rows.chunks(4)

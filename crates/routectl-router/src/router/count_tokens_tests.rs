@@ -93,12 +93,12 @@ impl Provider for CountingProvider {
             }
         }
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         match self.behavior {
             CountBehavior::UnauthorizedRefreshFails => {
                 Err(Error::upstream(self.id.clone(), 401, "refresh failed"))
             }
-            _ => Ok(()),
+            _ => Ok(routectl_core::AuthRecovery::Renewed),
         }
     }
 }

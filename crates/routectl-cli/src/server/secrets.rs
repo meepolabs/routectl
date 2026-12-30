@@ -172,7 +172,7 @@ impl SecretStore for CompositeStore {
         }
     }
 
-    async fn on_auth_failure(&self, secret_ref: &SecretRef) -> Result<()> {
+    async fn on_auth_failure(&self, secret_ref: &SecretRef) -> Result<AuthRecovery> {
         match secret_ref {
             SecretRef::OAuth { .. } => match &self.oauth {
                 Some(oauth) => oauth.on_auth_failure(secret_ref).await,

@@ -2821,9 +2821,10 @@ request, unless `[retry.classes]` sets another count for that class,
 counted across the whole fallback walk: a retry spent on the first
 chain entry is not available to a later one, so a single-entry chain
 retries N - 1 times and a longer chain never more. A repair resend (the
-router undoing or rewriting a field the upstream refused) and the one
-401 refresh-and-retry per target have their own allowances and do not
-spend this count.
+router undoing or rewriting a field the upstream refused) and the retries
+after a 401 have their own allowances and do not spend this count: one per
+target, and one more when a stored login's token was replaced while the
+request was out.
 
 Which failures may be retried at all, and how far one reaches, is the
 failure's scope, decided before any class leaf is read. A failure the
@@ -7210,13 +7211,18 @@ routectl refused before recording it shows
 [`request refused`](LOGGING.md#request-refused-info) instead. routectl
 refreshes the `oauth://anthropic` token itself (see
 [Background refresh of managed logins](#background-refresh-of-managed-logins)),
-and on an upstream 401 it refreshes once and retries. A stored login
-with no refresh token cannot be refreshed: when the upstream names it
-invalid, routectl retries once if the credentials file holds a newer
-login, and otherwise sets the account aside (`account_parked`) and tests
-it again after an hour or when its login changes. A 401 that
-persists, or a `credential_unusable` refusal, means the stored login
-was refused: re-run `routectl login anthropic`.
+and retries after an upstream 401. The retry uses the current token when
+the rejected one was replaced meanwhile, or a newer login from the
+credentials file; only when there is neither does routectl refresh, once
+per login and request. A refreshed token that is rejected before it has
+served any request is not refreshed again for a minute: the rejection
+stands. So it does for a newer login from the credentials file, until
+routectl has reloaded that file. A stored login with no refresh token
+cannot be refreshed. A login whose rejection stands and which the
+upstream names invalid is set aside (`account_parked`) and tested again
+after an hour or when its login changes. A 401 that persists, or a
+`credential_unusable` refusal, means the stored login was refused:
+re-run `routectl login anthropic`.
 
 ### Background refresh of managed logins
 

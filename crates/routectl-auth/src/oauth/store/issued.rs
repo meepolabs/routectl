@@ -1,0 +1,186 @@
+//! What the store remembers about each token it holds, and the cache that
+//! keeps a token and that memory together. In memory only.
+
+use std::collections::BTreeMap;
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::oauth::types::{CredentialsFile, TokenRecord};
+
+use super::OAuthStore;
+
+/// How long a token obtained because of a rejection stays on trial without
+/// serving a request, in seconds.
+const TRIAL_SECS: u64 = 60;
+
+/// One token the store holds or held. Carries no token value and nothing
+/// derived from one: a request compares the object, not the token.
+#[derive(Debug, Default)]
+pub struct IssuedToken(Mutex<Standing>);
+
+#[derive(Debug, Default)]
+struct Standing {
+    /// Set when the token was obtained because the one before it was
+    /// rejected, until it serves.
+    trial: Option<Trial>,
+    is_replaced: bool,
+    /// How often the token endpoint finally refused to renew the token.
+    refusals: u64,
+}
+
+#[derive(Debug)]
+struct Trial {
+    /// Unix seconds, the store's clock.
+    since: u64,
+    /// The token was taken from the credentials file, so the reload that
+    /// reports it ends the trial. A renewed token stays on trial.
+    ends_at_reload: bool,
+}
+
+impl IssuedToken {
+    fn standing(&self) -> MutexGuard<'_, Standing> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Put the token on trial from `now`; see [`Trial::ends_at_reload`].
+    pub(super) fn start_trial(&self, now: u64, ends_at_reload: bool) {
+        self.standing().trial = Some(Trial {
+            since: now,
+            ends_at_reload,
+        });
+    }
+
+    /// A reload has reported the token.
+    pub(super) fn note_reload(&self) {
+        self.standing().trial.take_if(|trial| trial.ends_at_reload);
+    }
+
+    /// Whether the token was obtained because of a rejection and has served
+    /// nothing since, however long ago that was.
+    pub(super) fn is_unproven(&self) -> bool {
+        self.standing().trial.is_some()
+    }
+
+    /// Whether a rejection of the token at `now` stands without a renewal.
+    /// A clock set back to before the trial began ends it.
+    pub(super) fn is_on_trial(&self, now: u64) -> bool {
+        self.standing()
+            .trial
+            .as_ref()
+            .and_then(|trial| now.checked_sub(trial.since))
+            .is_some_and(|age| age < TRIAL_SECS)
+    }
+
+    /// The token served a request.
+    pub fn mark_served(&self) {
+        self.standing().trial = None;
+    }
+
+    /// Whether another token, or none, has taken this one's place.
+    pub fn is_replaced(&self) -> bool {
+        self.standing().is_replaced
+    }
+
+    /// How often the renewal of the token was finally refused. A caller that
+    /// saw a lower count when it got the token takes the refusal as its own.
+    pub fn refusals(&self) -> u64 {
+        self.standing().refusals
+    }
+
+    pub(super) fn note_refusal(&self) {
+        self.standing().refusals += 1;
+    }
+
+    fn forget_refusals(&self) {
+        self.standing().refusals = 0;
+    }
+
+    fn mark_replaced(&self) {
+        self.standing().is_replaced = true;
+    }
+}
+
+/// The credentials file as last read or written, with the [`IssuedToken`] of
+/// each login. Only [`OAuthStore::cache_file`] changes it.
+pub(super) struct TokenCache {
+    file: CredentialsFile,
+    issued: BTreeMap<String, Arc<IssuedToken>>,
+}
+
+impl TokenCache {
+    pub(super) fn new(file: CredentialsFile) -> Self {
+        let issued = file
+            .providers
+            .keys()
+            .map(|seat| (seat.clone(), Arc::default()))
+            .collect();
+        Self { file, issued }
+    }
+
+    /// `seat`'s record and its token's [`IssuedToken`].
+    pub(super) fn login(&self, seat: &str) -> Option<(TokenRecord, Arc<IssuedToken>)> {
+        Some((self.file.get(seat)?.clone(), self.issued.get(seat)?.clone()))
+    }
+
+    /// Hold `next`, and return the seats whose access token it replaced or
+    /// removed. A login that keeps its access token keeps its
+    /// [`IssuedToken`].
+    fn replace(&mut self, next: CredentialsFile) -> Vec<String> {
+        let mut kept = std::mem::take(&mut self.issued);
+        let replaced: Vec<String> = kept
+            .keys()
+            .filter(|seat| {
+                self.file.get(seat).map(|record| &record.access_token)
+                    != next.get(seat).map(|record| &record.access_token)
+            })
+            .cloned()
+            .collect();
+        for seat in &replaced {
+            if let Some(token) = kept.remove(seat) {
+                token.mark_replaced();
+            }
+        }
+        // A refusal was about the refresh token, which can change alone.
+        for (seat, token) in &kept {
+            let refresh_token =
+                |file: &CredentialsFile| file.get(seat).map(|record| record.refresh_token.clone());
+            if refresh_token(&self.file) != refresh_token(&next) {
+                token.forget_refusals();
+            }
+        }
+        self.issued = next
+            .providers
+            .keys()
+            .map(|seat| (seat.clone(), kept.remove(seat).unwrap_or_default()))
+            .collect();
+        self.file = next;
+        replaced
+    }
+}
+
+impl Deref for TokenCache {
+    type Target = CredentialsFile;
+
+    fn deref(&self) -> &CredentialsFile {
+        &self.file
+    }
+}
+
+impl OAuthStore {
+    /// Every write of the cache goes through here. A login whose access token
+    /// `next` replaces or removes has its [`IssuedToken`] marked replaced and
+    /// its refresh cooldown cleared, since that was about the old token.
+    pub(super) fn cache_file(&self, cache: &mut TokenCache, next: CredentialsFile) {
+        for seat in cache.replace(next) {
+            self.clear_cooldown(&seat);
+        }
+    }
+
+    /// [`Self::cache_file`] with `record` for `seat` and every other login as
+    /// it is cached.
+    pub(super) fn cache_login(&self, cache: &mut TokenCache, seat: &str, record: TokenRecord) {
+        let mut next = CredentialsFile::clone(cache);
+        next.upsert(seat, record);
+        self.cache_file(cache, next);
+    }
+}

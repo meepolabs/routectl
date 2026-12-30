@@ -1958,7 +1958,7 @@ mod codex_lane_mixed_output {
             self.keep(&req);
             self.inner.stream(req).await
         }
-        async fn on_auth_failure(&self) -> Result<()> {
+        async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
             self.inner.on_auth_failure().await
         }
         fn replay_lane(&self) -> ReplayScheme {

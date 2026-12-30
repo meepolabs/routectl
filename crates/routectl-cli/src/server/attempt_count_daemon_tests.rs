@@ -86,9 +86,9 @@ impl TokenSource for RefreshingCredential {
         Ok(if is_new { NEW_TOKEN } else { OLD_TOKEN }.into())
     }
 
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.refreshed.store(true, Ordering::SeqCst);
-        Ok(())
+        Ok(routectl_core::AuthRecovery::Renewed)
     }
 }
 

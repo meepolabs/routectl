@@ -62,10 +62,10 @@ impl SecretStore for RotatingStore {
     async fn delete(&self, _: &SecretRef) -> routectl_core::Result<()> {
         Ok(())
     }
-    async fn on_auth_failure(&self, _: &SecretRef) -> routectl_core::Result<()> {
+    async fn on_auth_failure(&self, _: &SecretRef) -> routectl_core::Result<AuthRecovery> {
         self.auth_failures.fetch_add(1, Ordering::SeqCst);
         self.rotate();
-        Ok(())
+        Ok(AuthRecovery::Renewed)
     }
     async fn on_credential_rejected(&self, _: &SecretRef) -> routectl_core::Result<AuthRecovery> {
         Ok(AuthRecovery::NotRenewable)

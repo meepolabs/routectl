@@ -60,10 +60,10 @@ impl Provider for AuthScriptSeat {
             stream::iter(vec![Ok(content_chunk())]).boxed() as BoxStream<'static, Result<ChatChunk>>
         })
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
         if self.refresh_ok {
-            Ok(())
+            Ok(routectl_core::AuthRecovery::Renewed)
         } else {
             Err(Error::upstream(
                 "auth-script-mock",

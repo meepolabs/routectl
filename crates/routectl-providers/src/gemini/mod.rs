@@ -380,7 +380,7 @@ impl Provider for GeminiProvider {
         }
     }
 
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         self.cfg.auth.on_auth_failure().await
     }
 
@@ -1374,9 +1374,9 @@ mod e2e_tests {
             async fn token(&self) -> Result<String> {
                 Ok("key".into())
             }
-            async fn on_auth_failure(&self) -> Result<()> {
+            async fn on_auth_failure(&self) -> Result<AuthRecovery> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
-                Ok(())
+                Ok(AuthRecovery::Renewed)
             }
             async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
                 Ok(AuthRecovery::NotRenewable)

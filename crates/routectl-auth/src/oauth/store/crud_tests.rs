@@ -123,7 +123,7 @@ async fn write_record_failure_does_not_corrupt_memory_cache() {
     let store = OAuthStore {
         inner: Arc::new(Inner {
             path: bad_path,
-            file: RwLock::new(CredentialsFile::empty()),
+            file: RwLock::new(TokenCache::new(CredentialsFile::empty())),
             load_error: std::sync::RwLock::new(None),
             http,
             refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
@@ -132,18 +132,18 @@ async fn write_record_failure_does_not_corrupt_memory_cache() {
             adopted_seats: std::sync::Mutex::default(),
             refresh_flow: None,
             now_override: std::sync::atomic::AtomicU64::new(0),
+            requires_request_record: std::sync::atomic::AtomicBool::new(false),
             reload_read_gate: None,
         }),
     };
 
     // Pre-populate the in-memory cache so we can verify it is NOT
     // mutated by a failed save.
-    store
-        .inner
-        .file
-        .write()
-        .await
-        .upsert("anthropic", rec_at(unix_now() + 3600));
+    store.cache_login(
+        &mut *store.inner.file.write().await,
+        "anthropic",
+        rec_at(unix_now() + 3600),
+    );
     let pre_cache: Vec<String> = store
         .inner
         .file

@@ -195,8 +195,8 @@ impl Provider for ScriptedProvider {
         };
         Ok(s.boxed())
     }
-    async fn on_auth_failure(&self) -> Result<()> {
-        Ok(())
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
+        Ok(routectl_core::AuthRecovery::Renewed)
     }
 }
 

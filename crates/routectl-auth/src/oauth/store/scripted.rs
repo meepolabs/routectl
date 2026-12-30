@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -18,7 +18,7 @@ use crate::oauth::providers::{AuthParams, OAuthFlow};
 use crate::oauth::types::{AccountInfo, SecretToken, TokenRecord, unix_now};
 use crate::oauth::{OAuthError, OAuthResult};
 
-use super::{Inner, OAuthStore};
+use super::{Inner, OAuthStore, TokenCache};
 
 /// What the scripted token endpoint answers on the next refresh POST.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,7 +195,7 @@ impl OAuthStore {
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
-                file: RwLock::new(cf),
+                file: RwLock::new(TokenCache::new(cf)),
                 load_error: std::sync::RwLock::new(None),
                 http,
                 refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
@@ -204,6 +204,7 @@ impl OAuthStore {
                 adopted_seats: std::sync::Mutex::default(),
                 refresh_flow: Some(flow),
                 now_override: AtomicU64::new(0),
+                requires_request_record: AtomicBool::new(false),
                 #[cfg(test)]
                 reload_read_gate: None,
             }),
@@ -216,6 +217,26 @@ impl OAuthStore {
     #[doc(hidden)]
     pub fn set_cooldown_clock_for_tests(&self, now: u64) {
         self.inner.now_override.store(now, Ordering::SeqCst);
+    }
+
+    /// Make every later token read or rejection through
+    /// [`crate::SecretStore`] panic outside a client request's
+    /// [`crate::oauth::token_scope`]. For tests whose every token is a
+    /// request's: a path that lost the record fails there instead of
+    /// falling back to the rule for callers with no request.
+    #[doc(hidden)]
+    pub fn require_request_record_for_tests(&self) {
+        self.inner
+            .requires_request_record
+            .store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn assert_request_record(&self) {
+        assert!(
+            !self.inner.requires_request_record.load(Ordering::SeqCst)
+                || crate::oauth::token_scope::is_entered(),
+            "a stored login's token was used on a request path that carries no token record"
+        );
     }
 
     /// The pinned cooldown clock, or `None` when the wall clock applies.

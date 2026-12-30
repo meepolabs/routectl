@@ -2369,9 +2369,12 @@ mod managed_family_store_read_tests {
             self.probes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        async fn on_auth_failure(&self, _: &SecretRef) -> routectl_core::Result<()> {
+        async fn on_auth_failure(
+            &self,
+            _: &SecretRef,
+        ) -> routectl_core::Result<routectl_core::AuthRecovery> {
             self.touch();
-            Ok(())
+            Ok(routectl_core::AuthRecovery::Renewed)
         }
         async fn account_id(&self, _: &SecretRef) -> routectl_core::Result<Option<String>> {
             self.touch();

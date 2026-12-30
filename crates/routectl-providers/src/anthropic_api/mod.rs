@@ -1057,7 +1057,7 @@ impl Provider for AnthropicApiProvider {
     /// from `TokenSource::on_auth_failure`. Errors propagate so the
     /// router surfaces an actionable auth message rather than walking
     /// the fallback chain over a dead OAuth identity.
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         self.cfg.auth.on_auth_failure().await
     }
 

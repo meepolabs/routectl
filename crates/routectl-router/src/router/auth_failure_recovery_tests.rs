@@ -75,12 +75,12 @@ impl Provider for Recovering401Provider {
     async fn stream(&self, _: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
         unreachable!("not exercised by these tests")
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.on_auth_failure_calls.fetch_add(1, Ordering::SeqCst);
         if let Some(msg) = &self.refresh_failure {
             Err(Error::Auth(msg.clone()))
         } else {
-            Ok(())
+            Ok(routectl_core::AuthRecovery::Renewed)
         }
     }
 }
@@ -219,9 +219,9 @@ async fn router_second_consecutive_401_does_not_retry_again() {
         async fn stream(&self, _: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
             unreachable!()
         }
-        async fn on_auth_failure(&self) -> Result<()> {
+        async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
             self.on_auth_failure_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(())
+            Ok(routectl_core::AuthRecovery::Renewed)
         }
     }
     let provider = Arc::new(AlwaysReturns401 {
@@ -279,9 +279,9 @@ impl Provider for RefusesAfterRefresh {
     async fn stream(&self, _: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
         unreachable!("not exercised by these tests")
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.on_auth_failure_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(routectl_core::AuthRecovery::Renewed)
     }
 }
 

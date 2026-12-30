@@ -134,7 +134,7 @@ impl OAuthStore {
         // Commit the merged disk-fresh state to the cache even on the
         // not-found path: a sibling's logout observed on disk must clear
         // the stale in-memory seat immediately, not at the next reload.
-        *guard = merged;
+        self.cache_file(&mut guard, merged);
         if !found {
             return Err(OAuthError::NotLoggedIn(provider));
         }
@@ -191,7 +191,7 @@ impl OAuthStore {
         .await?;
         // Commit the merged disk-fresh state to the cache on every path so
         // a sibling's concurrent change observed on disk is not lost.
-        *guard = merged;
+        self.cache_file(&mut guard, merged);
         Ok(cleared)
     }
 
@@ -221,7 +221,7 @@ impl OAuthStore {
             }
         })
         .await?;
-        *guard = merged;
+        self.cache_file(&mut guard, merged);
         // Reset trigger: a login/writeback for this seat supersedes any
         // stale transient cooldown -- the credential state just changed.
         self.clear_cooldown(&seat_key);
@@ -256,7 +256,7 @@ impl OAuthStore {
             }
         })
         .await?;
-        *guard = merged;
+        self.cache_file(&mut guard, merged);
         // Reset trigger: a logout for this seat clears any stale
         // cooldown so a subsequent re-login starts from a clean slate.
         self.clear_cooldown(&seat_key);
@@ -284,7 +284,7 @@ impl OAuthStore {
 
     /// Read-only credential probe for one provider. Reports token
     /// presence from the in-memory cache WITHOUT any network I/O -- never
-    /// calls `get`/`refresh_under_lock`, never touches the token endpoint.
+    /// calls `get`, never touches the token endpoint.
     /// Consumed by the activation compute; the resolution semantics are
     /// deliberately more lenient than `get`, which renews a token that is due.
     ///

@@ -339,8 +339,9 @@ impl Router {
     ///   already-resolved chain. This is the incident fix: a
     ///   count_tokens-only capability signal must never be recorded as
     ///   health on the per-seat breaker that completions gate on.
-    /// - A 401 -> single-flight `on_auth_failure` refresh + one retry of
-    ///   the SAME seat.
+    /// - A 401 -> single-flight `on_auth_failure` recovery + a retry of the
+    ///   SAME seat, and one more if a stored login's token was replaced while
+    ///   the count was out.
     /// - An attempt that outlives the resolved `request_timeout_ms` -> the
     ///   status-0 timeout error a completion gives, debited like a 5xx, then
     ///   advance to the NEXT capable seat. The walk keys on its own deadline
@@ -352,13 +353,14 @@ impl Router {
     ///   reserved for the messages path).
     /// - A non-fallbackable 4xx -> release the probe slot and propagate.
     ///
-    /// The walk is bounded and single-visit: each seat is dispatched to at
-    /// most once, plus at most one 401 auth-retry of that same seat, plus
-    /// the learning engine's repair re-dispatches of that same seat. The
-    /// auth retry is per SEAT, while every repair draws a per-REQUEST ceiling
-    /// shared with the two messages walks, so total upstream calls never exceed
-    /// `2 * chain.len() + REPAIRS_PER_REQUEST` -- the repair term is added
-    /// once for the whole walk, not once per seat. When no capable seat
+    /// The walk is bounded and single-visit: each chain entry is dispatched to
+    /// at most once, plus at most two 401 auth-retries of that entry, plus the
+    /// learning engine's repair re-dispatches of it. The auth retries are per
+    /// chain ENTRY, and all entries on one login share its one token call per
+    /// request; every repair draws a per-REQUEST ceiling shared with the two
+    /// messages walks, so total upstream calls never exceed
+    /// `3 * chain.len() + REPAIRS_PER_REQUEST` -- the repair term is added
+    /// once for the whole walk, not once per entry. When no capable seat
     /// serves a count, the error of a dialed seat is returned (a timeout, a
     /// refused reply, a 401 or 400 the walk recovered from whose second
     /// attempt was refused before dialing, or a wire 501 a refusal followed),
@@ -427,7 +429,7 @@ impl Router {
         let mut repair_budget = RepairBudget::per_request();
         let mut walk = RequestWalk::new();
         let observation = req.routectl_internal.observation.clone();
-        let result = Box::pin(self.run_walk(
+        let result = Box::pin(self.walk_request(
             CountAdapter { mode },
             req,
             RouterOptions::default(),

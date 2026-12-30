@@ -40,6 +40,8 @@ pub(super) enum Endpoint {
 pub(super) enum Rejects {
     Nothing,
     EveryToken,
+    /// The token stored before the first request.
+    TheFirstToken,
     /// Every token but the one another client stored.
     EveryTokenButTheSharedOne,
     /// Every token, with a 401 that does not name the token as the cause.
@@ -65,6 +67,9 @@ pub(super) enum Event {
     /// Another client that shares the login renews it and writes the file;
     /// the reload follows after `reload_after`.
     RotatedElsewhere { reload_after: Duration },
+    /// The same with another login added, so that the reload rebuilds the
+    /// router and its providers.
+    RotatedAndRebuilt,
 }
 
 /// The loopback server. Login a holds `acc-<n>` and `rt-<n>`, counted up by
@@ -83,6 +88,8 @@ pub(super) struct World {
     pub(super) token_calls: AtomicUsize,
     pub(super) calls_by_request: Mutex<BTreeMap<usize, usize>>,
     pub(super) upstream_delay: Duration,
+    /// How long the first answer to a request takes, where it differs.
+    pub(super) first_answer_after: Mutex<BTreeMap<usize, Duration>>,
     pub(super) wire: Arc<Wire>,
     /// Asks for the reload that follows a write of the credentials file.
     pub(super) written: Option<mpsc::Sender<file_watch::ReloadRequest>>,
@@ -125,7 +132,8 @@ impl World {
         let rejection = match self.rejects {
             Rejects::Nothing => None,
             Rejects::EveryTokenButTheSharedOne if bearer == "acc-shared" => None,
-            Rejects::EveryToken | Rejects::EveryTokenButTheSharedOne => {
+            Rejects::TheFirstToken if bearer != "acc-0" => None,
+            Rejects::EveryToken | Rejects::EveryTokenButTheSharedOne | Rejects::TheFirstToken => {
                 Some("OAuth access token is invalid.")
             }
             Rejects::EveryTokenUnnamed => Some("unauthorized"),
@@ -207,7 +215,8 @@ pub(super) async fn upstream(
     let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     let request = digits.parse().unwrap();
     world.wire.left(request);
-    tokio::time::sleep(world.upstream_delay).await;
+    let first = world.first_answer_after.lock().unwrap().remove(&request);
+    tokio::time::sleep(first.unwrap_or(world.upstream_delay)).await;
     world.wire.back_on(request);
     answer
 }
@@ -336,7 +345,7 @@ impl SecretStore for Store {
         self.with_its_token();
         token
     }
-    async fn on_auth_failure(&self, login: &SecretRef) -> routectl_core::Result<()> {
+    async fn on_auth_failure(&self, login: &SecretRef) -> routectl_core::Result<AuthRecovery> {
         self.during(self.store.on_auth_failure(login)).await
     }
     async fn on_credential_rejected(
@@ -469,6 +478,7 @@ impl Rig {
             token_calls: AtomicUsize::new(0),
             calls_by_request: Mutex::default(),
             upstream_delay,
+            first_answer_after: Mutex::default(),
             wire: Arc::default(),
             written: (clock == Clock::Held).then(|| tx.clone()),
         });
@@ -500,6 +510,7 @@ impl Rig {
         let swap = Arc::new(ArcSwap::from_pointee(router));
         row.stored.write(&creds);
         oauth.reload_from_disk().await.unwrap();
+        oauth.require_request_record_for_tests();
 
         let (stop_watching, stopped) = watch::channel(());
         if clock == Clock::Wall {
@@ -537,6 +548,14 @@ impl Rig {
         std::fs::write(&self.creds, serde_json::to_vec(&doc).unwrap()).unwrap();
     }
 
+    fn add_login(&self) {
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&self.creds).unwrap()).unwrap();
+        let added = doc["providers"]["test-loopback#seat-b"].clone();
+        doc["providers"]["test-loopback#seat-c"] = added;
+        std::fs::write(&self.creds, serde_json::to_vec(&doc).unwrap()).unwrap();
+    }
+
     /// Take `seconds` off the stored token's life. A token's expiry follows
     /// the wall clock, so this stands in for time that passes.
     async fn age(&self, seconds: u64) {
@@ -551,13 +570,17 @@ impl Rig {
     pub(super) async fn happen(&self, event: Event) {
         match event {
             Event::Ages(seconds) => self.age(seconds).await,
-            Event::RotatedElsewhere { reload_after } => {
+            Event::RotatedElsewhere { .. } | Event::RotatedAndRebuilt => {
                 *self.world.unspent.lock().unwrap() = "rt-shared".into();
                 self.edit_login(|login| {
                     login["access_token"] = "acc-shared".into();
                     login["refresh_token"] = "rt-shared".into();
                 });
-                tokio::time::sleep(reload_after).await;
+                if let Event::RotatedElsewhere { reload_after } = event {
+                    tokio::time::sleep(reload_after).await;
+                } else {
+                    self.add_login();
+                }
                 let request = file_watch::ReloadRequest::Credentials;
                 self.reload.send(request).await.unwrap();
             }
@@ -649,7 +672,7 @@ pub(super) async fn send(rig: &Rig, number: usize, model: &str, streamed: bool) 
         Ok(()) => "served".into(),
         Err(Error::LocallyUnavailable { reason, .. }) => reason.as_str().into(),
         Err(Error::Upstream { status, .. }) => format!("upstream {status}"),
-        Err(Error::Auth(_)) => "renewal failed".into(),
+        Err(Error::Auth(_) | Error::StoredLogin(_)) => "renewal failed".into(),
         Err(_) => "other".into(),
     }
 }

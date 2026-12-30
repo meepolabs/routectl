@@ -728,6 +728,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
   login back at its next run after the token was renewed, whatever renewed it, a request for example. Until now the
   login stayed out until that new token was itself due for renewal. A pool login that could not be read at the start
   comes back with the reload that follows the renewal, as described under "A pool login comes back by itself" below.
+- **A rejected login costs one renewal per login and request, then the next login or the error.** When a provider
+  rejects a stored login's token, routectl first retries with the current token if the rejected one was replaced
+  meanwhile, then with a newer login from the credentials file, and only then renews. Requests rejected together share
+  one renewal, or its final refusal, and a late rejection of an old token no longer renews the new login again or sets
+  it aside. A renewed token that is rejected before it has served any request is not renewed again for a minute.
+  Breaking for Rust users: `on_auth_failure` of `Provider`, `TokenSource` and `SecretStore` returns an `AuthRecovery`.
 - **A streamed reply that was refused, blocked or cut before any content reaches the client with that ending.** The
   model refused, a filter or guardrail blocked the reply, or the output token limit was reached: the client now gets
   the ending a whole reply gives. It got an HTTP 502 before, or the answer of the next target where the alias had one:

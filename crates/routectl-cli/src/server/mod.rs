@@ -376,6 +376,14 @@ mod offline_start_daemon_tests;
 mod observation_lifecycle_daemon_tests;
 
 #[cfg(test)]
+#[path = "login_token_record_tests.rs"]
+pub(crate) mod login_token_record_tests;
+
+#[cfg(test)]
+#[path = "login_token_walk_tests.rs"]
+mod login_token_walk_tests;
+
+#[cfg(test)]
 #[path = "failure_scope_daemon_tests.rs"]
 mod failure_scope_daemon_tests;
 

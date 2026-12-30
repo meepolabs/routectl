@@ -393,7 +393,7 @@ impl Router {
         let mut repair_budget = RepairBudget::per_request();
         let mut walk = RequestWalk::new();
         let observation = req.routectl_internal.observation.clone();
-        let result = Box::pin(self.run_walk(
+        let result = Box::pin(self.walk_request(
             CompleteAdapter,
             req,
             opts,
@@ -442,9 +442,15 @@ impl Router {
         let adapter = StreamAdapter {
             opening: opts.attempt_opening.clone(),
         };
-        let result =
-            Box::pin(self.run_walk(adapter, req, opts, &mut meta, &mut repair_budget, &mut walk))
-                .await;
+        let result = Box::pin(self.walk_request(
+            adapter,
+            req,
+            opts,
+            &mut meta,
+            &mut repair_budget,
+            &mut walk,
+        ))
+        .await;
         self.finish_dispatch(
             &meta,
             &repair_budget,

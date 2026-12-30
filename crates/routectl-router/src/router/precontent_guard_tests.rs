@@ -50,8 +50,8 @@ impl Provider for FixedStream {
     async fn stream(&self, _: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
         Ok(self.stream.lock().take().expect("stream() called once"))
     }
-    async fn on_auth_failure(&self) -> Result<()> {
-        Ok(())
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
+        Ok(routectl_core::AuthRecovery::Renewed)
     }
 }
 

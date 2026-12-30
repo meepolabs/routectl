@@ -35,23 +35,24 @@ pub trait TokenSource: Send + Sync + std::fmt::Debug {
     /// the upstream (typically a 401). Refreshable sources should
     /// rotate; static sources should no-op (they have no rotation
     /// path -- the operator must intervene). The router calls this
-    /// before retrying the same provider once with a fresh token; if
-    /// it returns an error the router surfaces that to the caller
-    /// rather than walking the fallback chain (the OAuth identity is
-    /// dead until re-login). Default impl is a no-op so non-
-    /// refreshable sources don't have to implement it.
-    async fn on_auth_failure(&self) -> Result<()> {
-        Ok(())
+    /// before it retries the same provider; if it returns an error the
+    /// router surfaces that to the caller rather than walking the fallback
+    /// chain (the OAuth identity is dead until re-login).
+    /// [`AuthRecovery::Renewed`] allows the retry with whatever the source
+    /// resolves then, which for a static source is the same value;
+    /// [`AuthRecovery::NotRenewable`] asks for none. The default does nothing
+    /// and allows it, so non-refreshable sources don't have to implement this.
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
+        Ok(AuthRecovery::Renewed)
     }
 
     /// Notify the source that the upstream named its credential invalid, and
     /// learn whether a retry can carry another one. A source whose stored
     /// login may hold no refresh token overrides this to answer
     /// [`AuthRecovery::NotRenewable`] instead of attempting a refresh that
-    /// cannot succeed. Default: [`Self::on_auth_failure`], whose success is
-    /// [`AuthRecovery::Renewed`].
+    /// cannot succeed. Default: [`Self::on_auth_failure`].
     async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
-        self.on_auth_failure().await.map(|()| AuthRecovery::Renewed)
+        self.on_auth_failure().await
     }
 
     /// The current token together with the login identity stored with it,
@@ -67,15 +68,16 @@ pub trait TokenSource: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// What a credential source did about a credential the upstream named
-/// invalid.
+/// What a credential source did about a credential the upstream rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthRecovery {
     /// The next request may carry another credential, so one retry is worth
     /// making.
     Renewed,
-    /// The stored login is still the rejected one and holds nothing to renew
-    /// it with. No refresh was attempted; the rejection stands.
+    /// The stored login is still the rejected one, and it is not renewed: it
+    /// holds nothing to renew it with, or its token was itself obtained
+    /// because of a rejection and has served nothing since. No refresh was
+    /// attempted; the rejection stands.
     NotRenewable,
 }
 

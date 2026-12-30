@@ -52,7 +52,7 @@ impl TokenSource for LoginIdentityToken {
         self.inner.token().await
     }
 
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
         self.inner.on_auth_failure().await
     }
 

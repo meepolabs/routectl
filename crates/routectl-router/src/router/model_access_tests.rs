@@ -171,14 +171,14 @@ impl Provider for Account {
             .await
             .map(|()| stream::iter([Ok(content_chunk())]).boxed())
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         match self.fault() {
             Some(Fault::RefusedLogin) => Err(Error::Credential {
                 detail: "the refresh token was refused".into(),
                 reason: routectl_core::UpstreamReason::CredentialInvalid,
                 parked_until_ms: None,
             }),
-            _ => Ok(()),
+            _ => Ok(routectl_core::AuthRecovery::Renewed),
         }
     }
     async fn count_tokens(&self, req: ChatRequest) -> Result<TokenCount> {

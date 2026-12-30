@@ -20,6 +20,9 @@ mod rig;
 #[path = "reload_login_token_calls_events_tests.rs"]
 mod events;
 
+#[path = "reload_login_token_calls_rejections_tests.rs"]
+mod rejections;
+
 use rig::{Clock, End, Endpoint, HOUR, NO_EXPIRY, Rejects, Rig, SHORT, Stored, Traffic};
 
 #[derive(Clone, Copy, Debug)]
@@ -128,23 +131,24 @@ fn healthy_rows() -> Vec<Row> {
 
 /// Every token is rejected, 60 requests 50 ms and then 100 ms apart. When
 /// each refresh token works once, a client that leaves during the renewal
-/// loses the new one, and the login with it.
+/// loses the new one, and the login with it. When each works again, the token
+/// that client lost costs one more call.
 fn rejected_rows() -> Vec<Row> {
     use End::{NeedsLogin, Paused};
     //  lifetime, leaves, is_reusable, held, real, end
     #[rustfmt::skip]
     let table = [
-        (HOUR, false, true, [6, 3, 6, 3], [6, 3, 6, 3], Paused),
-        (HOUR, false, false, [6, 3, 6, 3], [6, 4, 6, 3], Paused),
-        (HOUR, true, true, [7, 4, 7, 4], [7, 4, 7, 4], Paused),
+        (HOUR, false, true, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
+        (HOUR, false, false, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
+        (HOUR, true, true, [2, 2, 2, 2], [2, 2, 2, 2], Paused),
         (HOUR, true, false, [4, 4, 3, 3], [4, 4, 3, 3], NeedsLogin),
-        (SHORT, false, true, [6, 3, 6, 3], [6, 3, 6, 3], Paused),
-        (SHORT, false, false, [6, 3, 6, 3], [6, 4, 6, 3], Paused),
-        (SHORT, true, true, [7, 4, 7, 4], [7, 4, 7, 4], Paused),
+        (SHORT, false, true, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
+        (SHORT, false, false, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
+        (SHORT, true, true, [2, 2, 2, 2], [2, 2, 2, 2], Paused),
         (SHORT, true, false, [4, 4, 3, 3], [4, 4, 3, 3], NeedsLogin),
-        (NO_EXPIRY, false, true, [6, 3, 6, 3], [6, 3, 6, 3], Paused),
-        (NO_EXPIRY, false, false, [6, 3, 6, 3], [6, 4, 6, 3], Paused),
-        (NO_EXPIRY, true, true, [7, 4, 7, 4], [7, 4, 7, 4], Paused),
+        (NO_EXPIRY, false, true, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
+        (NO_EXPIRY, false, false, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
+        (NO_EXPIRY, true, true, [2, 2, 2, 2], [2, 2, 2, 2], Paused),
         (NO_EXPIRY, true, false, [4, 4, 3, 3], [4, 4, 3, 3], NeedsLogin),
     ];
     table
@@ -163,14 +167,14 @@ fn rejected_rows() -> Vec<Row> {
 }
 
 /// The token endpoint fails. While it does, a login is not served even with a
-/// stored token that is still accepted; a 400 starts no pause between calls;
-/// and each request that waited for a refused renewal makes its own.
+/// stored token that is still accepted, and a 400 starts no pause between calls.
+/// A final refusal is shared by the requests that held the token before it.
 fn failing_endpoint_rows() -> Vec<Row> {
     use Rejects::{EveryToken, Nothing};
     let endpoints = [
         (Endpoint::Answers(503), [1, 1, 1, 1], End::Failing),
         (Endpoint::Answers(400), [8, 8, 8, 8], End::Failing),
-        (Endpoint::Refuses, [1, 1, 8, 8], End::Paused),
+        (Endpoint::Refuses, [1, 1, 1, 1], End::Paused),
     ];
     let stored = [
         (240, Nothing),
@@ -200,31 +204,32 @@ fn failing_endpoint_rows() -> Vec<Row> {
 }
 
 /// A chain over login a, login b and login a again: one request, then 8
-/// parallel. A request that spent a token call on login a can spend more when
-/// it comes back to it.
+/// parallel. A request makes one token call for login a, also when it comes back
+/// to it. When it made that call because the token was due and the new token is
+/// rejected, it fails there without reaching login b; the next request renews.
 fn chain_rows() -> Vec<Row> {
     use Endpoint::{Answers, Mints, Refuses};
     use Rejects::{EveryToken, EveryTokenUnnamed, Nothing};
     #[rustfmt::skip]
     let table = [
-        (Mints, EveryToken, HOUR, HOUR, calls([1, 1, 1, 1]), End::Paused),
-        (Mints, EveryToken, HOUR, SHORT, calls([1, 1, 1, 1]), End::Paused),
-        (Mints, EveryTokenUnnamed, HOUR, HOUR, calls([2, 2, 2, 2]), End::Failing),
-        (Mints, EveryTokenUnnamed, HOUR, SHORT, calls([2, 2, 2, 2]), End::Failing),
-        (Mints, EveryToken, 240, HOUR, calls([2, 2, 2, 2]), End::Paused),
-        (Mints, EveryToken, 240, SHORT, calls([2, 2, 2, 2]), End::Paused),
-        (Mints, EveryTokenUnnamed, 240, HOUR, calls([3, 3, 3, 3]), End::Failing),
-        (Mints, EveryTokenUnnamed, 240, SHORT, calls([3, 3, 3, 3]), End::Failing),
-        (Answers(503), Nothing, 240, HOUR, calls([1, 1, 1, 1]), End::Failing),
-        (Answers(400), Nothing, 240, HOUR, calls([2, 2, 16, 16]), End::Failing),
-        (Refuses, Nothing, 240, HOUR, calls([1, 1, 8, 8]), End::Paused),
-        (Answers(503), EveryToken, HOUR, HOUR, calls([1, 1, 1, 1]), End::Failing),
-        (Answers(400), EveryToken, HOUR, HOUR, calls([1, 1, 8, 8]), End::Failing),
-        (Refuses, EveryToken, HOUR, HOUR, calls([1, 1, 8, 8]), End::NeedsLogin),
+        (Mints, EveryToken, HOUR, HOUR, calls([1, 1, 1, 1]), [End::Paused; 2]),
+        (Mints, EveryToken, HOUR, SHORT, calls([1, 1, 1, 1]), [End::Paused; 2]),
+        (Mints, EveryTokenUnnamed, HOUR, HOUR, calls([1, 1, 1, 1]), [End::Failing; 2]),
+        (Mints, EveryTokenUnnamed, HOUR, SHORT, calls([1, 1, 1, 1]), [End::Failing; 2]),
+        (Mints, EveryToken, 240, HOUR, calls([1, 1, 2, 2]), [End::Failing, End::Paused]),
+        (Mints, EveryToken, 240, SHORT, calls([1, 1, 2, 2]), [End::Failing, End::Paused]),
+        (Mints, EveryTokenUnnamed, 240, HOUR, calls([1, 1, 2, 2]), [End::Failing; 2]),
+        (Mints, EveryTokenUnnamed, 240, SHORT, calls([1, 1, 2, 2]), [End::Failing; 2]),
+        (Answers(503), Nothing, 240, HOUR, calls([1, 1, 1, 1]), [End::Failing; 2]),
+        (Answers(400), Nothing, 240, HOUR, calls([1, 1, 8, 8]), [End::Failing; 2]),
+        (Refuses, Nothing, 240, HOUR, calls([1, 1, 1, 1]), [End::Paused; 2]),
+        (Answers(503), EveryToken, HOUR, HOUR, calls([1, 1, 1, 1]), [End::Failing; 2]),
+        (Answers(400), EveryToken, HOUR, HOUR, calls([1, 1, 8, 8]), [End::Failing; 2]),
+        (Refuses, EveryToken, HOUR, HOUR, calls([1, 1, 1, 1]), [End::NeedsLogin; 2]),
     ];
     table
         .into_iter()
-        .flat_map(|(endpoint, rejects, left, lifetime, calls, end)| {
+        .flat_map(|(endpoint, rejects, left, lifetime, calls, ends)| {
             let row = Row {
                 stored: Stored {
                     lifetime: HOUR,
@@ -234,10 +239,81 @@ fn chain_rows() -> Vec<Row> {
                 rejects,
                 lifetime,
                 model: "chain",
-                end,
                 ..ROW
             };
             four(row, [Traffic::InTurn(1), Traffic::Parallel(8)], calls)
+                .zip([ends[0], ends[0], ends[1], ends[1]])
+                .map(|(row, end)| Row { end, ..row })
+        })
+        .collect()
+}
+
+/// One request, 8 parallel and 60 requests 50 ms apart on one model, for each
+/// lifetime of the stored and the new token.
+fn one_model_rows() -> Vec<Row> {
+    use End::{Failing, Paused, Served};
+    use Endpoint::{Answers, Mints};
+    use Rejects::{EveryToken, Nothing};
+    const ONE: Traffic = Traffic::InTurn(1);
+    const PARALLEL: Traffic = Traffic::Parallel(8);
+    const SIXTY: Traffic = Traffic::Paced {
+        gap_ms: 50,
+        leaves: false,
+    };
+    //  endpoint, rejects, traffic, whole and streamed, end
+    #[rustfmt::skip]
+    let table = [
+        (Mints, Nothing, SIXTY, [0, 0], Served),
+        (Mints, EveryToken, ONE, [1, 1], Paused),
+        (Mints, EveryToken, PARALLEL, [1, 1], Paused),
+        (Answers(400), EveryToken, SIXTY, [60, 60], Failing),
+    ];
+    [HOUR, SHORT, NO_EXPIRY]
+        .into_iter()
+        .flat_map(|lifetime| {
+            table
+                .into_iter()
+                .flat_map(move |(endpoint, rejects, traffic, calls, end)| {
+                    [false, true].map(|streamed| Row {
+                        stored: Stored::new(lifetime),
+                        endpoint,
+                        rejects,
+                        lifetime,
+                        streamed,
+                        traffic,
+                        calls: calls[usize::from(streamed)],
+                        calls_in_real_time: calls[usize::from(streamed)],
+                        end,
+                        ..ROW
+                    })
+                })
+        })
+        .collect()
+}
+
+/// The token endpoint finally refuses, 8 parallel requests and 60 requests
+/// 50 ms apart: every token is fresh and rejected, or due.
+fn refused_rows() -> Vec<Row> {
+    let fresh = [HOUR, SHORT, NO_EXPIRY].map(|lifetime| (Stored::new(lifetime), End::NeedsLogin));
+    let due = [(HOUR, 240), (SHORT, 50)].map(|(lifetime, left)| {
+        let stored = Stored { lifetime, left };
+        (stored, End::Paused)
+    });
+    let sixty = Traffic::Paced {
+        gap_ms: 50,
+        leaves: false,
+    };
+    fresh
+        .into_iter()
+        .chain(due)
+        .flat_map(|(stored, end)| {
+            let row = Row {
+                stored,
+                endpoint: Endpoint::Refuses,
+                end,
+                ..ROW
+            };
+            four(row, [Traffic::Parallel(8), sixty], calls([1; 4]))
         })
         .collect()
 }
@@ -308,8 +384,20 @@ async fn a_chain_that_comes_back_to_a_login_stays_within_its_token_calls() {
     assert_within_limits(chain_rows(), Clock::Held).await;
 }
 
+#[tokio::test(start_paused = true)]
+#[serial_test::serial]
+async fn requests_on_one_model_stay_within_its_token_calls() {
+    assert_within_limits(one_model_rows(), Clock::Held).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[serial_test::serial]
+async fn a_final_refusal_costs_one_token_call_however_many_requests_wait() {
+    assert_within_limits(refused_rows(), Clock::Held).await;
+}
+
 /// The whole table in real time with the real file watcher. The limits here
-/// are the largest counts of 12 rounds on an idle machine. It can show that
+/// are the counts on the held clock, or a little above. It can show that
 /// the usual count of a row went up, not that a rare high count became more
 /// likely; the limits that hold are those on the held clock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -321,6 +409,8 @@ async fn every_row_stays_within_its_token_calls_in_real_time() {
         rejected_rows(),
         failing_endpoint_rows(),
         chain_rows(),
+        one_model_rows(),
+        refused_rows(),
     ];
     assert_within_limits(rows.concat(), Clock::Wall).await;
 }

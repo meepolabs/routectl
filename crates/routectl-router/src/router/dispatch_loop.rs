@@ -16,6 +16,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use routectl_auth::oauth::token_scope;
 use routectl_core::context_reduction::{ReductionDelta, ReductionOutcome, apply_json_minify};
 use routectl_core::failure_class::{ClassifiedFailure, FailureClass};
 use routectl_core::wire_check::{IngressDialect, WireTap};
@@ -253,6 +254,65 @@ pub(super) trait SurfaceAdapter: Send + Sync {
     }
 }
 
+/// The 401 recoveries one chain entry has used. It gets one for the current
+/// token and one more for a token that was replaced before its rejection
+/// arrived, which costs no token call.
+#[derive(Default)]
+struct AuthRetries {
+    replaced_token: bool,
+    current_token: bool,
+}
+
+impl AuthRetries {
+    /// Use up the recovery for this rejection, returning whether it was left.
+    const fn admit(&mut self, used_replaced_token: bool) -> bool {
+        let used = if used_replaced_token {
+            &mut self.replaced_token
+        } else {
+            &mut self.current_token
+        };
+        !std::mem::replace(used, true)
+    }
+}
+
+/// Whether the stored-login token this request last used on `target` has been
+/// replaced since.
+fn used_replaced_token(target: &DispatchTarget) -> bool {
+    target
+        .seat
+        .as_deref()
+        .is_some_and(token_scope::is_token_replaced)
+}
+
+const fn is_unauthorized(err: &Error) -> bool {
+    matches!(err, Error::Upstream { status: 401, .. })
+}
+
+/// Have `target`'s credential source recover from the upstream 401 `rejection`.
+/// `Some` is a recovery to act on: retry on `Ok`, settle the refresh failure
+/// on `Err`. `None` leaves the rejection to settle as it stands.
+///
+/// A static key the upstream typed as invalid is not asked: nothing revives
+/// it.
+async fn recover_auth(
+    target: &DispatchTarget,
+    provider: &dyn Provider,
+    rejection: &Error,
+) -> Option<Result<()>> {
+    let is_named = rejection.upstream_reason() == Some(UpstreamReason::CredentialInvalid);
+    let recovery = if is_named {
+        target.seat.as_ref()?;
+        provider.on_credential_rejected().await
+    } else {
+        provider.on_auth_failure().await
+    };
+    match recovery {
+        Ok(AuthRecovery::Renewed) => Some(Ok(())),
+        Ok(AuthRecovery::NotRenewable) => None,
+        Err(refresh_err) => Some(Err(refresh_err)),
+    }
+}
+
 impl Router {
     /// Close a resolved walk: count the reactive repairs it drew and report
     /// its replay degradations, field repairs, wire rejections and field
@@ -301,12 +361,27 @@ impl Router {
         self.warn_config_settings(meta);
     }
 
+    /// [`Self::run_walk`] with the request's record of the stored-login
+    /// tokens it uses. The only way into the walk, so no surface can run
+    /// without one.
+    pub(super) async fn walk_request<A: SurfaceAdapter>(
+        &self,
+        adapter: A,
+        req: ChatRequest,
+        opts: RouterOptions,
+        meta: &mut DispatchMeta,
+        repair_budget: &mut RepairBudget,
+        walk: &mut RequestWalk,
+    ) -> Result<A::Output> {
+        token_scope::per_request(self.run_walk(adapter, req, opts, meta, repair_budget, walk)).await
+    }
+
     /// Walk the resolved chain for `req` on `adapter`'s surface. Mutates
     /// `meta` as the chain is walked -- `attempt_count` on every call
     /// that was sent or tried, `fallback_count` on every hop to a later entry, and the
     /// served_* fields on each dispatched target -- so the caller's `meta`
     /// is correct at every early return, including the all-failed Err path.
-    pub(super) async fn run_walk<A: SurfaceAdapter>(
+    async fn run_walk<A: SurfaceAdapter>(
         &self,
         adapter: A,
         mut req: ChatRequest,
@@ -582,17 +657,10 @@ impl Router {
             let tuning = self.tuning_for(target);
             let mut backoff = Duration::from_millis(policy.initial_backoff_ms);
             let mut attempts_made: u32 = 0;
-            // Per-chain-entry one-shot auth-recovery flag. Set after a
-            // 401 triggers `provider.on_auth_failure()`; ensures we
-            // retry the SAME chain entry with the freshly-rotated
-            // token at most once. Reset implicitly when the outer
-            // 'chain loop moves to the next target. Note: if the
-            // operator has the same provider in the chain twice
-            // (different model overrides), each entry gets its own
-            // flag -- the per-provider single-flight in OAuthStore
-            // (double-check on access_token equality) is the safety
-            // net that prevents redundant rotations across entries.
-            let mut auth_retry_attempted = false;
+            // Bounds the 401 recoveries of THIS chain entry; the next entry
+            // starts its own. Two entries on one login still share its one
+            // token call per request, which the credentials store enforces.
+            let mut auth_retries = AuthRetries::default();
 
             loop {
                 // Per-attempt gate: rate limit + circuit breaker.
@@ -735,6 +803,9 @@ impl Router {
                             A::SURFACE.records_success_on_commit() || was_half_open_probe,
                             &probe_guard,
                         );
+                        if let Some(seat) = target.seat.as_deref() {
+                            token_scope::mark_token_served(seat);
+                        }
                         learning.settle_model_served(target, probe_guard.credential_generation());
                         probe_guard.disarm();
                         sample_charge.keep();
@@ -804,10 +875,11 @@ impl Router {
                         // upstream rejects the token (typically a 401
                         // on a stale oauth:// credential that slipped
                         // past the near-expiry check), ask the provider
-                        // to rotate via on_auth_failure, then retry
-                        // exactly once. The OAuth store's per-provider
-                        // mutex collapses concurrent 401-storms to a
-                        // single token-endpoint POST. A refused refresh
+                        // to recover via on_auth_failure, then retry
+                        // (see `AuthRetries` for how often). The OAuth
+                        // store renews only a token that is still the
+                        // stored one, so a 401 storm costs a single
+                        // token-endpoint POST. A refused refresh
                         // token marks the seat unusable and walks on; any
                         // other refresh failure is surfaced at once. A
                         // 401 the upstream typed as an invalid credential
@@ -818,19 +890,14 @@ impl Router {
                         // login may have rotated the access token away. A
                         // stored login the source cannot renew falls through
                         // like a static key.
-                        let recovery = if auth_retry_attempted {
-                            None
+                        let recovery = if is_unauthorized(&e)
+                            && auth_retries.admit(used_replaced_token(target))
+                        {
+                            recover_auth(target, provider.as_ref(), &e).await
                         } else {
-                            self.recover_auth(
-                                target,
-                                provider.as_ref(),
-                                &e,
-                                probe_guard.credential_generation(),
-                            )
-                            .await
+                            None
                         };
                         if let Some(recovered) = recovery {
-                            auth_retry_attempted = true;
                             tracing::debug!(
                                 provider = provider_name,
                                 model = %routectl_core::sanitize_for_log(target.nickname.as_deref().unwrap_or("")),
@@ -846,12 +913,13 @@ impl Router {
                             // any other refresh failure, or a refusal a
                             // reload has since overtaken, is surfaced.
                             if let Err(refresh_err) = recovered {
-                                let marked = self.mark_unusable_on_refused_refresh(
-                                    target.account.as_deref(),
-                                    &refresh_err,
-                                    is_probe,
-                                    probe_guard.credential_generation(),
-                                );
+                                let marked = !used_replaced_token(target)
+                                    && self.mark_unusable_on_refused_refresh(
+                                        target.account.as_deref(),
+                                        &refresh_err,
+                                        is_probe,
+                                        probe_guard.credential_generation(),
+                                    );
                                 probe_guard.release();
                                 if !marked {
                                     return Err(refresh_err);
@@ -993,12 +1061,16 @@ impl Router {
                         disposition.record_on(walk);
                         // Outside the debit gate: a credential rejection
                         // classifies Auth, which never debits.
-                        self.park_credential_on_rejection(
-                            target.account.as_deref(),
-                            &e,
-                            is_probe,
-                            probe_guard.credential_generation(),
-                        );
+                        // A rejection of a token that has been replaced since
+                        // says nothing about the stored login.
+                        if !used_replaced_token(target) {
+                            self.park_credential_on_rejection(
+                                target.account.as_deref(),
+                                &e,
+                                is_probe,
+                                probe_guard.credential_generation(),
+                            );
+                        }
                         adapter.observe_failure(
                             self,
                             &FailureObservation {
@@ -1076,43 +1148,6 @@ impl Router {
             alias: &req.model,
             any_admitted,
         }))
-    }
-
-    /// Have `target`'s credential source recover from the upstream `rejection`
-    /// of an attempt admitted under credential `generation`. `Some` is a
-    /// recovery to act on: retry once on `Ok`, settle the refresh failure on
-    /// `Err`. `None` leaves the rejection to settle as it stands.
-    ///
-    /// Only a 401 typed as an invalid credential can find the stored login not
-    /// renewable, because only a typed rejection parks the account. A login
-    /// that is not renewable is still retried when a reload reset the account
-    /// while the attempt was in flight: the rejected token is not the one
-    /// stored now.
-    async fn recover_auth(
-        &self,
-        target: &DispatchTarget,
-        provider: &dyn Provider,
-        rejection: &Error,
-        generation: u64,
-    ) -> Option<Result<()>> {
-        if !matches!(rejection, Error::Upstream { status: 401, .. }) {
-            return None;
-        }
-        if rejection.upstream_reason() != Some(UpstreamReason::CredentialInvalid) {
-            return Some(provider.on_auth_failure().await);
-        }
-        target.seat.as_ref()?;
-        match provider.on_credential_rejected().await {
-            Ok(AuthRecovery::Renewed) => Some(Ok(())),
-            Ok(AuthRecovery::NotRenewable) => {
-                let replaced = target.account.as_deref().is_some_and(|account| {
-                    self.under_current_generation(account, generation, || ())
-                        .is_none()
-                });
-                replaced.then_some(Ok(()))
-            }
-            Err(refresh_err) => Some(Err(refresh_err)),
-        }
     }
 
     /// Whether the walk would still dial a chain entry after `index`: one the

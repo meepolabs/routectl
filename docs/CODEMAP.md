@@ -6686,6 +6686,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   and `probe_all_local` (read-only `probe_local` over every
   `known_provider_ids()` id, in that order; the one probe gatherer `init`,
   `doctor` and the server reload read)
+- `src/oauth/store/issued.rs` -- `IssuedToken` (per held token: on trial,
+  replaced; no token value) and the `TokenCache` that keeps it beside the
+  record; `cache_file` is the one function that writes the cache
 - `src/oauth/store/refresh.rs` -- per-seat single-flight refresh:
   `force_refresh(provider, label)` targets one seat (drives `routectl refresh
   --label`) and fails with `ForcedRefreshError` {`error` naming the seat and no
@@ -6748,6 +6751,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   by `lookup` but absent from `known_provider_ids`; lets dependent crates'
   tests dispatch a seeded managed token to a loopback mock; both token legs
   return an error with no network call
+- `src/oauth/token_scope.rs` -- task-local record of one client request: per
+  login the token it was given and whether its one token call is spent
 - `src/oauth/project_cache.rs` -- `OAuthStoreProjectCache`: a
   `CloudProjectCache` (trait in routectl-core) backed by the OAuth store;
   `get` delegates to `SecretStore::peek_cloud_project_id`, `put` to

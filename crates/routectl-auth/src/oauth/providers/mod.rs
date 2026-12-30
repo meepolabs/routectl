@@ -123,7 +123,7 @@ pub trait OAuthFlow: Send + Sync {
 
     /// POST to the token endpoint with `grant_type=refresh_token`.
     /// Provider-specific for the same reasons as `exchange_code`.
-    /// Called from `OAuthStore::refresh_under_lock` for both the
+    /// Called from `OAuthStore::renew` for both the
     /// near-expiry (`get`) and 401-recovery (`on_auth_failure`) paths.
     async fn refresh_token(
         &self,

@@ -3,16 +3,18 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-use routectl_core::{Error, Result};
+use routectl_core::{AuthRecovery, Error};
 
 use crate::oauth::file_io;
 use crate::oauth::providers;
+use crate::oauth::token_scope::{self, SeenToken};
 use crate::oauth::types::{CredentialsFile, TokenRecord, seat_description, seat_key, unix_now};
 use crate::oauth::{OAuthError, OAuthResult};
 
-use super::OAuthStore;
+use super::issued::{IssuedToken, TokenCache};
+use super::{Login, OAuthStore, sanitize_open_error};
 
 /// What one background refresh check did for a seat. Returned by
 /// [`OAuthStore::refresh_if_due`]; carries no token material.
@@ -65,7 +67,7 @@ impl OAuthStore {
     /// Maximum per-seat cooldown window, in seconds. Caps the
     /// exponential backoff so a long outage settles at one probe per
     /// minute rather than growing unbounded.
-    pub(super) const COOLDOWN_CAP_SECS: u64 = 60;
+    const COOLDOWN_CAP_SECS: u64 = 60;
 
     /// Force a refresh for one seat of `provider`, regardless of expiry.
     /// Used by `routectl refresh <provider> [--label <name>]`. `label`
@@ -86,8 +88,9 @@ impl OAuthStore {
         // unavailable") but still records the outcome, so a transient
         // failure it hits arms the cooldown for the request-time paths.
         let seat = seat_key(provider, label);
-        self.force_refresh_typed(provider, &seat, true)
+        self.renew_for_operator(provider, &seat)
             .await
+            .map(|(record, _)| record)
             .map_err(|failure| ForcedRefreshError {
                 relogin: failure.relogin_cause(),
                 error: failure.into_error(provider, &seat),
@@ -114,15 +117,15 @@ impl OAuthStore {
             return RefreshOutcome::Definitive(DefinitiveCause::NotLoggedIn);
         }
         let seat = seat_key(provider, label);
-        let current = match self.read_record(&seat).await {
-            Ok(rec) => rec,
+        let (current, token) = match self.read_login(&seat).await {
+            Ok(login) => login,
             Err(err) => return classify_refresh_failure(&err, false),
         };
         if !current.is_due(unix_now()) {
             return RefreshOutcome::NotDue;
         }
         match self
-            .refresh_seat(provider, &seat, &current, false, false)
+            .renew_due(provider, &seat, &SeenToken::now(&token))
             .await
         {
             Ok(_) => RefreshOutcome::Refreshed,
@@ -131,43 +134,6 @@ impl OAuthStore {
                 failure.outcome(access_expired)
             }
         }
-    }
-
-    /// Force a refresh for a specific `seat` of `provider`, regardless of
-    /// expiry. `provider` selects the `OAuthFlow` (the registry is keyed
-    /// by provider id); `seat` selects the credentials-map record, lock,
-    /// and persistence target (`seat_key(provider, label)`). For an
-    /// unlabeled seat the two coincide. Drives both the CLI
-    /// `force_refresh` and the trait `on_auth_failure` paths.
-    /// `bypass_cooldown` is set only by the CLI escape hatch; the
-    /// request-time 401 path (`on_auth_failure`) never bypasses.
-    pub(crate) async fn force_refresh_seat(
-        &self,
-        provider: &str,
-        seat: &str,
-        bypass_cooldown: bool,
-    ) -> Result<TokenRecord> {
-        self.force_refresh_typed(provider, seat, bypass_cooldown)
-            .await
-            .map_err(|failure| failure.into_error(provider, seat))
-    }
-
-    /// `force_refresh_seat` with the failure kept typed.
-    async fn force_refresh_typed(
-        &self,
-        provider: &str,
-        seat: &str,
-        bypass_cooldown: bool,
-    ) -> std::result::Result<TokenRecord, RefreshFailure> {
-        // Validate the provider id up front so an unknown id does not
-        // surface as `NotLoggedIn` (which is misleading).
-        providers::lookup(provider).map_err(RefreshFailure::Store)?;
-        let current = self
-            .read_record(seat)
-            .await
-            .map_err(RefreshFailure::Store)?;
-        self.refresh_seat(provider, seat, &current, true, bypass_cooldown)
-            .await
     }
 
     /// Re-read the on-disk credentials file and overwrite the in-memory
@@ -179,7 +145,7 @@ impl OAuthStore {
     /// or changed, compared against the cache it replaced. A seat this
     /// process refreshed itself is already in the cache with the value it
     /// persisted, so the reload its own write triggers reports no change for
-    /// it. A record a rejected request already took from the file is reported
+    /// it. A record already taken from the file ahead of the reload is reported
     /// by the first reload after it. Only key strings are returned; no token
     /// material.
     ///
@@ -212,8 +178,13 @@ impl OAuthStore {
                 .lock()
                 .expect("adopted_seats mutex poisoned"),
         );
-        changed.extend(adopted.into_keys());
-        *guard = cf;
+        self.cache_file(&mut guard, cf);
+        for seat in &adopted {
+            if let Some((_, token)) = guard.login(seat) {
+                token.note_reload();
+            }
+        }
+        changed.extend(adopted);
         // A successful load clears any degrade marker: the file is
         // readable again, so the next request resolves normally instead of
         // surfacing the stale cause. This is the ENTIRE recovery mechanism
@@ -358,60 +329,14 @@ impl OAuthStore {
             .remove(seat);
     }
 
-    /// Refresh `seat`'s record under the per-seat single-flight mutex.
-    /// `provider` selects the `OAuthFlow` (the static registry is keyed
-    /// by provider id); `seat` is the credentials-map key
-    /// (`seat_key(provider, label)`) that names the record, the lock, and
-    /// the persistence target. For an unlabeled seat the two coincide.
-    /// The `current` record is the snapshot the caller saw before
-    /// contending for the lock; on the `force` path it is the "dead"
-    /// token the upstream rejected, used to short-circuit redundant
-    /// rotations when another caller already refreshed the SAME seat.
-    ///
-    /// Single-flight + double-check pattern:
-    /// 1. Acquire the per-SEAT mutex (instantiating it lazily). Distinct
-    ///    seats take distinct locks, so a refresh on one seat never
-    ///    blocks a refresh on another.
-    /// 2. Re-read the in-memory record for THIS seat (writes are
-    ///    disk-first under the same lock, so a fresh read reflects any
-    ///    winner's persisted refresh).
-    /// 3. If the lock-waiter sees the record is no longer stale
-    ///    (not due for the get path, or the in-memory access
-    ///    token differs from the dead token for the force path),
-    ///    return it without touching the network.
-    /// 4. Otherwise POST to the upstream's refresh endpoint and persist
-    ///    atomically, unless the seat was logged in again or logged out
-    ///    meanwhile (then the disk record wins and nothing is written).
-    ///    A change to another seat, or to this seat's locally kept fields
-    ///    only, does not drop the rotation: the vendor has already
-    ///    retired the refresh token the POST spent.
-    pub(crate) async fn refresh_under_lock(
-        &self,
-        provider: &str,
-        seat: &str,
-        current: &TokenRecord,
-        force: bool,
-        bypass_cooldown: bool,
-    ) -> Result<TokenRecord> {
-        self.refresh_seat(provider, seat, current, force, bypass_cooldown)
-            .await
-            .map_err(|failure| failure.into_error(provider, seat))
-    }
-
-    /// `refresh_under_lock` with the failure kept typed, so a caller can
-    /// classify the `OAuthError` before it is flattened into `Error`.
-    async fn refresh_seat(
-        &self,
-        provider: &str,
-        seat: &str,
-        current: &TokenRecord,
-        force: bool,
-        bypass_cooldown: bool,
-    ) -> std::result::Result<TokenRecord, RefreshFailure> {
-        // Step 1: get-or-insert the per-seat tokio mutex. The map is
-        // guarded by a `std::sync::Mutex` -- the critical section is
-        // CPU-only (BTreeMap entry + Arc clone) and never crosses an
-        // await, so a sync mutex is the right primitive here.
+    /// The lock of `seat`'s refreshes. Whoever holds it is the only one that
+    /// renews the login or takes a newer one from the file after a rejection,
+    /// so a caller that waited for it reads the login again and finds what
+    /// was done meanwhile. Distinct seats take distinct locks. It is taken
+    /// before the cache guard and the file lock.
+    async fn lock_refresh(&self, seat: &str) -> OwnedMutexGuard<()> {
+        // The map's critical section is CPU-only and never crosses an await,
+        // so a sync mutex is the right primitive here.
         let lock = {
             let mut locks = self
                 .inner
@@ -423,80 +348,230 @@ impl OAuthStore {
                 .or_insert_with(|| Arc::new(AsyncMutex::new(())))
                 .clone()
         };
-        let _guard = lock.lock().await;
+        lock.lock_owned().await
+    }
 
-        // Step 2: double-check after acquiring the lock. Another caller
-        // may have refreshed THIS seat while we were parked.
-        let rec = self
-            .read_record(seat)
-            .await
-            .map_err(RefreshFailure::Store)?;
-        let still_stale = if force {
-            // Forced (401) path: skip the expiry check, but if the
-            // on-disk access token has already changed since the dead
-            // token we were handed, somebody else refreshed and we
-            // should not rotate the freshly-minted refresh token a
-            // second time. Comparing access_token specifically is
-            // enough: every refresh rotates both, so a difference here
-            // unambiguously means a successful refresh ran.
-            rec.access_token == current.access_token
-        } else {
-            rec.is_due(unix_now())
-        };
-        if !still_stale {
-            return Ok(rec);
+    /// `seat`'s login, renewed if its token is due. `seen` is the token as the
+    /// caller read it before this call.
+    pub(super) async fn renew_due(
+        &self,
+        provider: &str,
+        seat: &str,
+        seen: &SeenToken,
+    ) -> Result<Login, RefreshFailure> {
+        let _turn = self.lock_refresh(seat).await;
+        let mut login = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
+        if seen.was_refused_since(&login.1) {
+            self.take_newer_login(seat, false).await;
+            login = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
+            if seen.was_refused_since(&login.1) {
+                return Err(refused(seat));
+            }
         }
+        if !login.0.is_due(unix_now()) {
+            return Ok(login);
+        }
+        self.renew(provider, seat, login, RenewalCause::Due).await
+    }
 
-        // Cooldown gate: sits AFTER the reread double-check so a
-        // concurrent successful refresh (which cleared the seat's
-        // cooldown on its commit path) wins over a stale cooldown -- the
-        // double-check above already returned the fresh token in that
-        // case. During a transient IdP outage this fails fast without a
-        // POST until the exponential window elapses. The CLI escape hatch
-        // (`bypass_cooldown`) skips the check but still records outcomes.
+    /// `seat`'s login renewed whatever its expiry, unless another caller
+    /// replaced its token while this one waited for its turn.
+    async fn renew_for_operator(
+        &self,
+        provider: &str,
+        seat: &str,
+    ) -> Result<Login, RefreshFailure> {
+        // Validate the provider id up front so an unknown id does not
+        // surface as `NotLoggedIn` (which is misleading).
+        providers::lookup(provider).map_err(RefreshFailure::Store)?;
+        let (_, seen) = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
+        let _turn = self.lock_refresh(seat).await;
+        let login = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
+        if seen.is_replaced() {
+            return Ok(login);
+        }
+        self.renew(provider, seat, login, RenewalCause::Operator)
+            .await
+    }
+
+    /// Answer the rejection of the token the calling request was given for
+    /// `seat`, or of the current one for a caller with no request.
+    ///
+    /// - A token already replaced costs nothing: a retry carries the current
+    ///   one.
+    /// - Another token in the credentials file is taken next: another process
+    ///   that shares the login renewed it.
+    /// - A token on trial is not renewed; the rejection stands.
+    /// - Otherwise the login is renewed. One without a refresh token is not,
+    ///   when the rejection `is_named` as being about the credential.
+    ///
+    /// The new token is on trial in the second case, until the reload that
+    /// reports it at the latest, and in the last.
+    pub(super) async fn recover_rejected(
+        &self,
+        provider: &str,
+        seat: &str,
+        is_named: bool,
+    ) -> Result<AuthRecovery, RefreshFailure> {
+        providers::lookup(provider).map_err(RefreshFailure::Store)?;
+        let (_, current) = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
+        let rejected = token_scope::given(seat).unwrap_or_else(|| SeenToken::now(&current));
+        let _turn = self.lock_refresh(seat).await;
+        if !rejected.token.is_replaced() {
+            self.take_newer_login(seat, true).await;
+        }
+        let login = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
+        if rejected.token.is_replaced() {
+            return Ok(AuthRecovery::Renewed);
+        }
+        let (record, token) = &login;
+        if token.is_on_trial(self.now()) || (is_named && !record.has_refresh_token()) {
+            return Ok(AuthRecovery::NotRenewable);
+        }
+        if rejected.was_refused_since(token) {
+            return Err(refused(seat));
+        }
+        self.renew(provider, seat, login, RenewalCause::Rejected)
+            .await
+            .map(|_| AuthRecovery::Renewed)
+    }
+
+    /// Take `seat`'s record from the credentials file into the cache when its
+    /// access or refresh token is not the cached one. Another access token is
+    /// on trial if `starts_trial`; the same one stays as it was. A refresh
+    /// token beside the same access token is left to the reload when the
+    /// cached login has none, because a login without a refresh token is not
+    /// renewed on a rejection that names it. A file that cannot be read offers
+    /// none.
+    ///
+    /// A renewal saves and caches under one cache guard, so what this finds
+    /// under that guard is never a renewal of this store still on its way
+    /// into the cache.
+    async fn take_newer_login(&self, seat: &str, starts_trial: bool) {
+        let mut cache = self.inner.file.write().await;
+        let stored = match file_io::load(&self.inner.path).await {
+            Ok(file) => file.get(seat).cloned(),
+            Err(err) => {
+                tracing::warn!(
+                    cause = %sanitize_open_error(&err),
+                    "could not re-read the credentials file after a rejected login"
+                );
+                None
+            }
+        };
+        let (Some(stored), Some(cached)) = (stored, cache.get(seat)) else {
+            return;
+        };
+        let is_other_access = cached.access_token != stored.access_token;
+        let is_other_refresh =
+            cached.has_refresh_token() && cached.refresh_token != stored.refresh_token;
+        if !is_other_access && !is_other_refresh {
+            return;
+        }
+        self.adopt(&mut cache, seat, stored, starts_trial);
+    }
+
+    /// Cache `record`, which the file holds for `seat`, and have the next
+    /// reload report the seat as changed. If `starts_trial`, its access token
+    /// is on trial until that reload, unless it is the cached one: its reload
+    /// may have run already.
+    fn adopt(&self, cache: &mut TokenCache, seat: &str, record: TokenRecord, starts_trial: bool) {
+        let is_other_access = cache
+            .get(seat)
+            .is_none_or(|cached| cached.access_token != record.access_token);
+        self.cache_login(cache, seat, record);
+        if starts_trial
+            && is_other_access
+            && let Some((_, token)) = cache.login(seat)
+        {
+            token.start_trial(self.now(), true);
+        }
+        self.inner
+            .adopted_seats
+            .lock()
+            .expect("adopted_seats mutex poisoned")
+            .insert(seat.to_string());
+    }
+
+    /// Make the token call for `login`, the login of `seat` as read under its
+    /// refresh lock, and persist what it brings. The one place that calls a
+    /// token endpoint for a stored login.
+    async fn renew(
+        &self,
+        provider: &str,
+        seat: &str,
+        login: Login,
+        cause: RenewalCause,
+    ) -> Result<Login, RefreshFailure> {
+        // Cooldown gate: sits after every caller's re-read under the lock, so
+        // a concurrent successful refresh (which cleared the seat's cooldown)
+        // wins over a stale cooldown. During a transient IdP outage this
+        // fails fast without a POST until the exponential window elapses. The
+        // operator's refresh skips the check but still records outcomes.
         //
         // Accepted bounded delay: if the credential has since expired
         // terminally, the armed transient cooldown still short-circuits
         // here, so the failure reads as "temporarily unavailable" until the
         // window (capped at COOLDOWN_CAP_SECS) elapses and the next attempt
-        // discovers the terminal state. This staleness is bounded and
-        // accepted; the CLI force-refresh path is the escape hatch that
-        // bypasses this gate to surface the terminal state immediately.
-        if !bypass_cooldown && let Some(remaining) = self.cooldown_remaining(seat) {
+        // discovers the terminal state. The operator's refresh is the escape
+        // hatch that surfaces the terminal state immediately.
+        if !matches!(cause, RenewalCause::Operator)
+            && let Some(remaining) = self.cooldown_remaining(seat)
+        {
             return Err(RefreshFailure::Cooldown { remaining });
         }
+        if !token_scope::spend_call(seat) {
+            return Err(RefreshFailure::CallSpent);
+        }
 
-        // Step 3: actually refresh. Inspect the `OAuthError` variant
-        // BEFORE the blanket `Error::StoredLogin` wrap so a transient failure
-        // (network / 5xx / malformed body) arms the per-seat cooldown,
-        // while a terminal `RefreshExpired` stays entirely outside the
-        // cooldown mechanism (never enters it, never suppressed by it --
-        // re-login semantics preserved).
+        // Inspect the `OAuthError` variant BEFORE the blanket
+        // `Error::StoredLogin` wrap so a transient failure (network / 5xx /
+        // malformed body) arms the per-seat cooldown, while a terminal
+        // `RefreshExpired` stays entirely outside the cooldown mechanism
+        // (never enters it, never suppressed by it -- re-login semantics
+        // preserved).
         let flow = self.resolve_flow(provider).map_err(RefreshFailure::Store)?;
-        let new_rec = match flow
-            .refresh_token(self.http(), rec.refresh_token.expose())
+        let (spent, spent_token) = login;
+        let refreshed = match flow
+            .refresh_token(self.http(), spent.refresh_token.expose())
             .await
         {
-            Ok(rec) => rec,
-            Err(e) => {
-                if is_transient_refresh_error(&e) {
-                    self.record_transient_failure(provider, seat, &e);
+            Ok(record) => record,
+            Err(err) => {
+                if is_transient_refresh_error(&err) {
+                    self.record_transient_failure(provider, seat, &err);
                 }
-                return Err(RefreshFailure::Flow(e));
+                if matches!(
+                    classify_refresh_failure(&err, false),
+                    RefreshOutcome::Definitive(_)
+                ) {
+                    self.note_refusal(seat, &spent, &spent_token).await;
+                }
+                return Err(RefreshFailure::Flow(err));
             }
         };
-
-        let committed = self.commit_refresh(seat, rec, new_rec).await?;
-        // Ok-clear on the commit path: the refresh committed to disk, so
-        // any prior cooldown for this seat is cleared here (after the
-        // write), not on the network return. Recovery is logged once.
-        self.clear_cooldown_on_success(provider, seat);
-        Ok(committed)
+        // Renewing a token that never proved itself proves nothing either.
+        let starts_trial = matches!(cause, RenewalCause::Rejected) || spent_token.is_unproven();
+        self.commit_refresh(provider, seat, spent, refreshed, starts_trial)
+            .await
     }
 
-    /// Step 4 of `refresh_seat`: persist `refreshed` for `seat` if the seat
-    /// still holds the grant `spent` was read from, and return the record
-    /// the caller should use.
+    /// Have the callers that already hold `token` take the refusal of its
+    /// renewal as their own, unless the login has got another refresh token
+    /// than the one in `spent` meanwhile.
+    async fn note_refusal(&self, seat: &str, spent: &TokenRecord, token: &IssuedToken) {
+        let cache = self.inner.file.read().await;
+        if cache
+            .get(seat)
+            .is_some_and(|record| record.refresh_token == spent.refresh_token)
+        {
+            token.note_refusal();
+        }
+    }
+
+    /// Persist `refreshed` for `seat` if the seat still holds the grant
+    /// `spent` was read from, and return the login the caller should use, on
+    /// trial if `starts_trial`.
     ///
     /// The check runs on the disk-fresh file under the cross-process
     /// advisory lock, so it sees every reload, login, logout and metadata
@@ -504,19 +579,21 @@ impl OAuthStore {
     /// or another. Only a different grant for the seat (a new login) or
     /// no record (a logout) wins over the rotation. On a write, the
     /// locally kept fields come from the disk record, so a concurrent
-    /// metadata update survives too. Only this seat is upserted into the
-    /// cache, so a sibling seat's external change stays visible to the
-    /// next `reload_from_disk`; a superseded seat's cache entry is left
-    /// as it was for the same reason. A degraded store never commits over
-    /// a file it could not read (belt-and-braces: every refresh enters
-    /// through `read_record`, which already refuses a degraded store).
+    /// metadata update survives too. Only this seat changes in the cache,
+    /// so a sibling seat's external change stays visible to the next
+    /// `reload_from_disk`; a new login that won is reported by it as well.
+    /// A degraded store never commits over a file it could not read
+    /// (belt-and-braces: every refresh enters through `read_login`, which
+    /// already refuses a degraded store).
     async fn commit_refresh(
         &self,
+        provider: &str,
         seat: &str,
         spent: TokenRecord,
         refreshed: TokenRecord,
-    ) -> std::result::Result<TokenRecord, RefreshFailure> {
-        let mut wguard = self.inner.file.write().await;
+        starts_trial: bool,
+    ) -> Result<Login, RefreshFailure> {
+        let mut cache = self.inner.file.write().await;
         if let Some(cause) = self.load_error_cause() {
             return Err(RefreshFailure::Store(OAuthError::Degraded(cause)));
         }
@@ -542,16 +619,24 @@ impl OAuthStore {
             })
             .await
             .map_err(RefreshFailure::Store)?;
+        let absent = || RefreshFailure::Store(OAuthError::NotLoggedIn(seat.to_string()));
         match outcome {
+            RefreshCommit::Absent => return Err(absent()),
+            // The cooldown goes before the cache changes, which would clear
+            // it without the recovery line.
             RefreshCommit::Written(merged) => {
-                wguard.upsert(seat, (*merged).clone());
-                Ok(*merged)
+                self.clear_cooldown_on_success(provider, seat);
+                self.cache_login(&mut cache, seat, *merged);
+                if starts_trial && let Some((_, token)) = cache.login(seat) {
+                    token.start_trial(self.now(), false);
+                }
             }
-            RefreshCommit::Superseded(disk) => Ok(*disk),
-            RefreshCommit::Absent => Err(RefreshFailure::Store(OAuthError::NotLoggedIn(
-                seat.to_string(),
-            ))),
+            RefreshCommit::Superseded(disk) => {
+                self.clear_cooldown_on_success(provider, seat);
+                self.adopt(&mut cache, seat, *disk, starts_trial);
+            }
         }
+        cache.login(seat).ok_or_else(absent)
     }
 
     /// Resolve the `OAuthFlow` for `provider`. Production lookup goes
@@ -567,8 +652,19 @@ impl OAuthStore {
     }
 }
 
-/// Why `refresh_seat` did not return a record, before flattening.
-enum RefreshFailure {
+/// Why a login is renewed.
+#[derive(Clone, Copy)]
+enum RenewalCause {
+    /// Its token is due.
+    Due,
+    /// An upstream rejected its token.
+    Rejected,
+    /// `routectl refresh` asked for it.
+    Operator,
+}
+
+/// Why a login was not renewed, before flattening.
+pub(super) enum RefreshFailure {
     /// The store could not read, resolve or commit the seat.
     Store(OAuthError),
     /// The provider's token endpoint refused or failed the refresh POST.
@@ -578,25 +674,26 @@ enum RefreshFailure {
         /// Coarse seconds until the cooldown window elapses.
         remaining: u64,
     },
+    /// The calling request has made its one token call for the login. The
+    /// next request can make its own.
+    CallSpent,
 }
 
 impl RefreshFailure {
     /// The `Error` request-time callers see.
-    fn into_error(self, provider: &str, seat: &str) -> Error {
+    pub(super) fn into_error(self, provider: &str, seat: &str) -> Error {
         match self {
             Self::Store(err) => Error::from(err),
             Self::Flow(err) => refresh_failure_error(seat, err),
-            Self::Cooldown { remaining } => Error::StoredLogin(format!(
-                "oauth refresh temporarily unavailable for {provider}; \
-                 retry after ~{remaining}s"
-            )),
+            Self::Cooldown { remaining } => refresh_unavailable(provider, remaining),
+            Self::CallSpent => refresh_unavailable(provider, 1),
         }
     }
 
     const fn outcome(&self, access_expired: bool) -> RefreshOutcome {
         match self {
             Self::Store(err) | Self::Flow(err) => classify_refresh_failure(err, access_expired),
-            Self::Cooldown { .. } => RefreshOutcome::Transient { access_expired },
+            Self::Cooldown { .. } | Self::CallSpent => RefreshOutcome::Transient { access_expired },
         }
     }
 
@@ -607,6 +704,18 @@ impl RefreshFailure {
             _ => None,
         }
     }
+}
+
+/// The refusal of `seat`'s renewal, for a caller that did not make the call.
+fn refused(seat: &str) -> RefreshFailure {
+    RefreshFailure::Flow(OAuthError::RefreshExpired(seat.to_string()))
+}
+
+fn refresh_unavailable(provider: &str, retry_after_secs: u64) -> Error {
+    Error::StoredLogin(format!(
+        "oauth refresh temporarily unavailable for {provider}; \
+         retry after ~{retry_after_secs}s"
+    ))
 }
 
 /// The background-refresh outcome for a failed refresh. Only exact
@@ -784,3 +893,11 @@ mod refresh_if_due_tests;
 #[cfg(test)]
 #[path = "refresh_race_tests.rs"]
 mod refresh_race_tests;
+
+#[cfg(test)]
+#[path = "refusal_tests.rs"]
+mod refusal_tests;
+
+#[cfg(test)]
+#[path = "recover_tests.rs"]
+mod recover_tests;

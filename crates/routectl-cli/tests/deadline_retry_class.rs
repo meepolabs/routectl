@@ -81,7 +81,7 @@ impl Provider for Counted {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.inner.count_tokens(req).await
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.inner.on_auth_failure().await
     }
     async fn probe(&self) -> ProbeOutcome {

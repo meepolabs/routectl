@@ -24,9 +24,9 @@ impl TokenSource for CountingTokenSource {
         Ok("counting-jwt".into())
     }
 
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         self.on_auth_failure_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(routectl_core::AuthRecovery::Renewed)
     }
 
     async fn on_credential_rejected(&self) -> Result<AuthRecovery> {

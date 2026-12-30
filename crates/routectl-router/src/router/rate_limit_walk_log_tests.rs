@@ -182,7 +182,7 @@ impl TokenSource for RefreshUnreachable {
     async fn token(&self) -> Result<String> {
         Ok("k".into())
     }
-    async fn on_auth_failure(&self) -> Result<()> {
+    async fn on_auth_failure(&self) -> Result<routectl_core::AuthRecovery> {
         Err(Error::Auth("refresh endpoint unreachable".into()))
     }
 }

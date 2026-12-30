@@ -32,6 +32,7 @@ pub(crate) mod project_cache;
 pub(crate) mod providers;
 pub(crate) mod rate_limit;
 pub(crate) mod store;
+pub mod token_scope;
 pub mod types;
 
 pub use login::{LoginOptions, run as run_login};

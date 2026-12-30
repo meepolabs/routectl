@@ -20,7 +20,7 @@ pub(super) use crate::oauth::{OAuthError, OAuthResult};
 pub(super) use crate::{SecretRef, SecretStore};
 
 pub(super) use super::scripted::ScriptedRefresh;
-pub(super) use super::{LocalProbe, OAuthStore, OpenOutcome};
+pub(super) use super::{LocalProbe, OAuthStore, OpenOutcome, TokenCache};
 
 pub(super) fn rec_at(expires_at: u64) -> TokenRecord {
     rec_named("tok-abc", expires_at)
@@ -255,7 +255,7 @@ pub(super) async fn open_with_flow_and_reload_gate<P: Into<PathBuf>>(
     OAuthStore {
         inner: Arc::new(Inner {
             path,
-            file: RwLock::new(cf),
+            file: RwLock::new(TokenCache::new(cf)),
             load_error: std::sync::RwLock::new(None),
             http,
             refresh_locks: std::sync::Mutex::new(BTreeMap::new()),
@@ -264,6 +264,7 @@ pub(super) async fn open_with_flow_and_reload_gate<P: Into<PathBuf>>(
             adopted_seats: std::sync::Mutex::default(),
             refresh_flow: Some(flow),
             now_override: std::sync::atomic::AtomicU64::new(0),
+            requires_request_record: std::sync::atomic::AtomicBool::new(false),
             reload_read_gate,
         }),
     }

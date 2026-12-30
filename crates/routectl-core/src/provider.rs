@@ -94,22 +94,24 @@ pub trait Provider: Send + Sync {
     /// refresh for an `oauth://` ref and is a no-op for a static one;
     /// providers with no token source (Bedrock SigV4) keep the default
     /// no-op since they have no rotation path. The router
-    /// calls this before retrying the same provider once with a fresh
-    /// token; a non-`Ok` return surfaces directly to the caller
-    /// (the OAuth identity is dead until re-login -- walking the
-    /// fallback chain would mask that).
-    async fn on_auth_failure(&self) -> Result<()> {
-        Ok(())
+    /// calls this before it retries the same provider.
+    /// [`AuthRecovery::Renewed`] allows that retry with whatever credential
+    /// the provider resolves then, which for a static key or no token source
+    /// is the same one; [`AuthRecovery::NotRenewable`] asks for none. A
+    /// non-`Ok` return surfaces directly to the caller (the OAuth identity is
+    /// dead until re-login -- walking the fallback chain would mask that).
+    async fn on_auth_failure(&self) -> Result<AuthRecovery> {
+        Ok(AuthRecovery::Renewed)
     }
 
     /// Notify the provider that the upstream named its credential invalid.
     /// Providers with a token source delegate to
     /// [`crate::TokenSource::on_credential_rejected`]. The router retries
-    /// once on [`AuthRecovery::Renewed`], settles the upstream's own
+    /// on [`AuthRecovery::Renewed`], settles the upstream's own
     /// rejection on [`AuthRecovery::NotRenewable`], and treats an error as
     /// one from [`Self::on_auth_failure`], which the default calls.
     async fn on_credential_rejected(&self) -> Result<AuthRecovery> {
-        self.on_auth_failure().await.map(|()| AuthRecovery::Renewed)
+        self.on_auth_failure().await
     }
 
     /// Cheap reachability check for `routectl doctor`. Returns a display-safe
