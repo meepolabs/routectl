@@ -132,6 +132,7 @@ async fn write_record_failure_does_not_corrupt_memory_cache() {
             adopted_seats: std::sync::Mutex::default(),
             refresh_flow: None,
             now_override: std::sync::atomic::AtomicU64::new(0),
+            lock_wait_override_ms: std::sync::atomic::AtomicU64::new(0),
             requires_request_record: std::sync::atomic::AtomicBool::new(false),
             reload_read_gate: None,
         }),

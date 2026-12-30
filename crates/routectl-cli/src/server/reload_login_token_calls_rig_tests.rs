@@ -13,11 +13,13 @@ use routectl_auth::{SecretRef, StoredLogin};
 use routectl_core::{AuthRecovery, ChatRequest, Credential, Error};
 use routectl_router::RouterOptions;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
+use tracing::Instrument as _;
+use tracing_subscriber::registry::{LookupSpan as _, Registry};
 
 pub(super) const HOUR: u64 = 3600;
 /// Shorter than the five minutes before expiry at which an hour-long token is
@@ -87,7 +89,9 @@ pub(super) struct World {
     pub(super) unspent: Mutex<String>,
     pub(super) token_calls: AtomicUsize,
     pub(super) calls_by_request: Mutex<BTreeMap<usize, usize>>,
-    pub(super) upstream_delay: Duration,
+    pub(super) timing: Timing,
+    /// The clock of the refresh pause.
+    clock: OnceLock<PauseClock>,
     /// How long the first answer to a request takes, where it differs.
     pub(super) first_answer_after: Mutex<BTreeMap<usize, Duration>>,
     pub(super) wire: Arc<Wire>,
@@ -183,7 +187,7 @@ impl World {
 impl TokenEndpoint for World {
     async fn answer(&self, refresh_token: &str) -> ScriptedRefresh {
         self.token_calls.fetch_add(1, Ordering::SeqCst);
-        if let Ok(request) = REQUEST.try_with(|request| *request) {
+        if let Some(request) = request_of_the_current_span() {
             *self
                 .calls_by_request
                 .lock()
@@ -192,7 +196,10 @@ impl TokenEndpoint for World {
                 .or_default() += 1;
         }
         let answer = self.renew(refresh_token);
-        tokio::time::sleep(TOKEN_DELAY).await;
+        tokio::time::sleep(self.timing.token_delay).await;
+        if let Some(clock) = self.clock.get() {
+            clock.advance();
+        }
         if let (ScriptedRefresh::MintPair { .. }, Some(written)) = (&answer, self.written.clone()) {
             tokio::spawn(async move {
                 tokio::time::sleep(RELOAD_DELAY).await;
@@ -216,7 +223,7 @@ pub(super) async fn upstream(
     let request = digits.parse().unwrap();
     world.wire.left(request);
     let first = world.first_answer_after.lock().unwrap().remove(&request);
-    tokio::time::sleep(first.unwrap_or(world.upstream_delay)).await;
+    tokio::time::sleep(first.unwrap_or(world.timing.upstream_delay)).await;
     world.wire.back_on(request);
     answer
 }
@@ -225,6 +232,76 @@ tokio::task_local! {
     /// The number of the request this task sends.
     static REQUEST: usize;
 }
+
+/// The number of a request, kept on its span. A token call runs in the span of
+/// the request that needed it, whichever task makes it.
+struct RequestNumber(usize);
+
+/// Run `request` in a span that names it as number `number`.
+fn numbered<F: Future>(number: usize, request: F) -> impl Future<Output = F::Output> {
+    let span = tracing::error_span!("numbered request");
+    tracing::dispatcher::get_default(|subscriber| {
+        let registry = subscriber.downcast_ref::<Registry>();
+        if let Some((registry, id)) = registry.zip(span.id()) {
+            let span = registry.span(&id).expect("just made");
+            span.extensions_mut().insert(RequestNumber(number));
+        }
+    });
+    request.instrument(span)
+}
+
+fn request_of_the_current_span() -> Option<usize> {
+    let id = tracing::Span::current().id()?;
+    tracing::dispatcher::get_default(|subscriber| {
+        let span = subscriber.downcast_ref::<Registry>()?.span(&id)?;
+        span.scope()
+            .find_map(|span| Some(span.extensions().get::<RequestNumber>()?.0))
+    })
+}
+
+/// Moves the clock of the refresh pause with tokio's.
+#[derive(Clone)]
+struct PauseClock {
+    store: Arc<routectl_auth::OAuthStore>,
+    started_at: u64,
+    started: tokio::time::Instant,
+}
+
+impl PauseClock {
+    fn advance(&self) {
+        self.store
+            .set_cooldown_clock_for_tests(self.started_at + self.started.elapsed().as_secs());
+    }
+}
+
+impl std::fmt::Debug for PauseClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PauseClock").finish_non_exhaustive()
+    }
+}
+
+/// How long the servers take, and how patient an attempt is with them.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Timing {
+    pub(super) upstream_delay: Duration,
+    pub(super) token_delay: Duration,
+    /// Attempts of one request on a model, each with this deadline and this
+    /// wait before the next, all in milliseconds; none is the default.
+    pub(super) attempts: Option<Attempts>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Attempts {
+    pub(super) count: u32,
+    pub(super) deadline_ms: u64,
+    pub(super) backoff_ms: u64,
+}
+
+pub(super) const TIMING: Timing = Timing {
+    upstream_delay: UPSTREAM_DELAY,
+    token_delay: TOKEN_DELAY,
+    attempts: None,
+};
 
 /// The requests that may be on a socket. Tokio takes a runtime that only
 /// waits for a socket as idle and would move its paused clock to the next
@@ -313,8 +390,7 @@ impl Drop for OpenRequest {
 pub(super) struct Store {
     store: Arc<routectl_auth::OAuthStore>,
     wire: Arc<Wire>,
-    started_at: u64,
-    started: tokio::time::Instant,
+    clock: PauseClock,
 }
 
 impl Store {
@@ -327,8 +403,7 @@ impl Store {
             return call.await;
         };
         self.wire.left(request);
-        self.store
-            .set_cooldown_clock_for_tests(self.started_at + self.started.elapsed().as_secs());
+        self.clock.advance();
         call.await
     }
 }
@@ -459,11 +534,11 @@ impl Rig {
     /// The router is built on a fresh login; `stored` replaces it before the
     /// first request, as when time has passed since the start.
     pub(super) async fn new(row: &Row, clock: Clock) -> Self {
-        Self::answering_after(UPSTREAM_DELAY, row, clock).await
+        Self::timed(TIMING, row, clock).await
     }
 
-    /// As [`Self::new`], with an upstream that takes `upstream_delay`.
-    pub(super) async fn answering_after(upstream_delay: Duration, row: &Row, clock: Clock) -> Self {
+    /// As [`Self::new`], with other delays and deadlines.
+    pub(super) async fn timed(timing: Timing, row: &Row, clock: Clock) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let creds = dir.path().join("credentials.json");
         Stored::new(HOUR).write(&creds);
@@ -477,7 +552,8 @@ impl Rig {
             unspent: Mutex::new("rt-0".into()),
             token_calls: AtomicUsize::new(0),
             calls_by_request: Mutex::default(),
-            upstream_delay,
+            timing,
+            clock: OnceLock::new(),
             first_answer_after: Mutex::default(),
             wire: Arc::default(),
             written: (clock == Clock::Held).then(|| tx.clone()),
@@ -497,12 +573,23 @@ impl Rig {
         );
         let mut config = routectl_router::parse_config(&config_text(&server)).unwrap();
         let usage_dir = isolate_usage_db(&mut config);
+        if let Some(attempts) = timing.attempts {
+            config.retry.max_attempts = attempts.count;
+            config.retry.initial_backoff_ms = attempts.backoff_ms;
+            config.retry.request_timeout_ms = Some(attempts.deadline_ms);
+            config.retry.stream_first_byte_timeout_ms = Some(attempts.deadline_ms);
+        }
         let config = Arc::new(config);
+        let pause_clock = PauseClock {
+            store: oauth.clone(),
+            started_at: routectl_auth::oauth::unix_now(),
+            started: tokio::time::Instant::now(),
+        };
+        world.clock.set(pause_clock.clone()).unwrap();
         let secrets = Arc::new(Store {
             store: oauth.clone(),
             wire: world.wire.clone(),
-            started_at: routectl_auth::oauth::unix_now(),
-            started: tokio::time::Instant::now(),
+            clock: pause_clock,
         });
         let router = build_router_from_config(config.clone(), secrets.clone())
             .await
@@ -587,16 +674,23 @@ impl Rig {
         }
     }
 
-    /// One pass of the background check over login a.
-    async fn check_in_background(&self) {
+    /// One pass of the background check over login a, counted as `number`.
+    async fn check_in_background(&self, number: usize) {
         let job = LoginA(RefreshJob::new(self.oauth.clone(), Arc::default()));
-        seat_driver::sweep(&job, &self.swap.load_full()).await;
+        numbered(number, seat_driver::sweep(&job, &self.swap.load_full())).await;
     }
 
     /// The most token calls any one request made.
     pub(super) fn calls_per_request(&self) -> usize {
         let calls = self.world.calls_by_request.lock().unwrap();
         calls.values().copied().max().unwrap_or(0)
+    }
+
+    /// Token calls no request can be named for. A limit per request says
+    /// nothing about them.
+    pub(super) fn unattributed_calls(&self) -> usize {
+        let calls = self.world.calls_by_request.lock().unwrap();
+        self.world.token_calls.load(Ordering::SeqCst) - calls.values().sum::<usize>()
     }
 
     pub(super) fn end(&self, all_served: bool) -> End {
@@ -692,6 +786,13 @@ pub(super) enum Traffic {
         requests: usize,
         gap_ms: u64,
     },
+    /// This many requests, this far apart, answered or not. The client of
+    /// every 4th, the first included, is gone after `patience_ms`.
+    Leaving {
+        requests: usize,
+        gap_ms: u64,
+        patience_ms: u64,
+    },
     /// A request every 10 s and the background check every minute.
     WithBackgroundCheck {
         minutes: usize,
@@ -701,7 +802,7 @@ pub(super) enum Traffic {
 impl Traffic {
     /// Run the traffic and return each answer; a client that left has none.
     pub(super) async fn run(self, rig: &Rig, model: &str, streamed: bool) -> Vec<Option<String>> {
-        let one = |n| Box::pin(REQUEST.scope(n, send(rig, n, model, streamed)));
+        let one = |n| Box::pin(numbered(n, REQUEST.scope(n, send(rig, n, model, streamed))));
         match self {
             Self::InTurn(requests) => {
                 let mut answers = Vec::new();
@@ -714,21 +815,26 @@ impl Traffic {
                 futures::future::join_all((0..requests).map(|n| async move { Some(one(n).await) }))
                     .await
             }
-            Self::Paced { gap_ms, leaves } => {
-                let client = |n: usize| async move {
-                    tokio::time::sleep(Duration::from_millis(gap_ms * n as u64)).await;
-                    if leaves && n.is_multiple_of(4) {
-                        let patience = Duration::from_millis(130);
-                        return tokio::time::timeout(patience, one(n)).await.ok();
-                    }
-                    Some(one(n).await)
+            Self::Paced { .. } | Self::Spaced { .. } | Self::Leaving { .. } => {
+                let (requests, gap_ms, patience_ms) = match self {
+                    Self::Paced { gap_ms, leaves } => (60, gap_ms, leaves.then_some(130)),
+                    Self::Spaced { requests, gap_ms } => (requests, gap_ms, None),
+                    Self::Leaving {
+                        requests,
+                        gap_ms,
+                        patience_ms,
+                    } => (requests, gap_ms, Some(patience_ms)),
+                    _ => unreachable!("matched above"),
                 };
-                futures::future::join_all((0..60).map(client)).await
-            }
-            Self::Spaced { requests, gap_ms } => {
                 let client = |n: usize| async move {
                     tokio::time::sleep(Duration::from_millis(gap_ms * n as u64)).await;
-                    Some(one(n).await)
+                    match patience_ms {
+                        Some(patience_ms) if n.is_multiple_of(4) => {
+                            let patience = Duration::from_millis(patience_ms);
+                            tokio::time::timeout(patience, one(n)).await.ok()
+                        }
+                        _ => Some(one(n).await),
+                    }
                 };
                 futures::future::join_all((0..requests).map(client)).await
             }
@@ -740,7 +846,7 @@ impl Traffic {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     rig.age(10).await;
                     if n % 6 == 5 {
-                        rig.check_in_background().await;
+                        rig.check_in_background(minutes * 6 + n).await;
                     }
                 }
                 answers

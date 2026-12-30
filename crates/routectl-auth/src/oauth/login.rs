@@ -31,7 +31,7 @@ use crate::oauth::pkce::{Pkce, constant_time_eq};
 use crate::oauth::providers::{self, AuthParams, OAuthFlow};
 use crate::oauth::rate_limit::{Decision, RateLimitTracker};
 use crate::oauth::store::OAuthStore;
-use crate::oauth::types::seat_key;
+use crate::oauth::types::{TokenRecord, seat_key};
 use crate::oauth::{OAuthError, OAuthResult};
 
 /// Knobs the operator can override on the CLI.
@@ -169,10 +169,18 @@ async fn run_browser(
             &redirect_uri,
         )
         .await?;
-    store.write_record(seat, record.clone()).await?;
+    save_login(store, seat, &record).await?;
 
     print_login_success(flow, &record);
     Ok(flow.provider_id().to_string())
+}
+
+/// Store the tokens of a finished sign-in under `seat`.
+async fn save_login(store: &OAuthStore, seat: &str, record: &TokenRecord) -> OAuthResult<()> {
+    store
+        .write_record(seat, record.clone())
+        .await
+        .map_err(|err| OAuthError::LoginNotSaved(Box::new(err)))
 }
 
 struct BoundCallback {
@@ -321,7 +329,7 @@ async fn run_print_url(
             &redirect_uri,
         )
         .await?;
-    store.write_record(seat, record.clone()).await?;
+    save_login(store, seat, &record).await?;
 
     print_login_success(flow, &record);
     Ok(flow.provider_id().to_string())
@@ -985,6 +993,24 @@ mod tests {
             }
             Ok(cb) => panic!("noise hit terminated the wait ({ctx}): {cb:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_cannot_be_stored_says_the_login_was_not_saved() {
+        // Arrange: a folder where the lock file belongs.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        std::fs::create_dir(dir.path().join("credentials.json.lock")).unwrap();
+        let store = OAuthStore::open(&path).await.unwrap();
+        let record = crate::oauth::store::scripted::token_record("tok", 0);
+
+        // Act
+        let failed = save_login(&store, "anthropic", &record).await;
+
+        // Assert
+        assert!(matches!(failed, Err(OAuthError::LoginNotSaved(_))));
+        let text = failed.unwrap_err().to_string();
+        assert!(text.starts_with("the login was not saved: "), "{text}");
     }
 }
 

@@ -23,6 +23,9 @@ mod events;
 #[path = "reload_login_token_calls_rejections_tests.rs"]
 mod rejections;
 
+#[path = "reload_login_token_calls_leaving_tests.rs"]
+mod leaving;
+
 use rig::{Clock, End, Endpoint, HOUR, NO_EXPIRY, Rejects, Rig, SHORT, Stored, Traffic};
 
 #[derive(Clone, Copy, Debug)]
@@ -129,41 +132,23 @@ fn healthy_rows() -> Vec<Row> {
         .collect()
 }
 
-/// Every token is rejected, 60 requests 50 ms and then 100 ms apart. When
-/// each refresh token works once, a client that leaves during the renewal
-/// loses the new one, and the login with it. When each works again, the token
-/// that client lost costs one more call.
+/// Every token is rejected, 60 requests 50 ms and then 100 ms apart. A client
+/// that leaves during the renewal changes nothing, whether a refresh token
+/// works once or again: the renewal is finished without it.
 fn rejected_rows() -> Vec<Row> {
-    use End::{NeedsLogin, Paused};
-    //  lifetime, leaves, is_reusable, held, real, end
-    #[rustfmt::skip]
-    let table = [
-        (HOUR, false, true, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
-        (HOUR, false, false, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
-        (HOUR, true, true, [2, 2, 2, 2], [2, 2, 2, 2], Paused),
-        (HOUR, true, false, [4, 4, 3, 3], [4, 4, 3, 3], NeedsLogin),
-        (SHORT, false, true, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
-        (SHORT, false, false, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
-        (SHORT, true, true, [2, 2, 2, 2], [2, 2, 2, 2], Paused),
-        (SHORT, true, false, [4, 4, 3, 3], [4, 4, 3, 3], NeedsLogin),
-        (NO_EXPIRY, false, true, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
-        (NO_EXPIRY, false, false, [1, 1, 1, 1], [1, 1, 1, 1], Paused),
-        (NO_EXPIRY, true, true, [2, 2, 2, 2], [2, 2, 2, 2], Paused),
-        (NO_EXPIRY, true, false, [4, 4, 3, 3], [4, 4, 3, 3], NeedsLogin),
-    ];
-    table
-        .into_iter()
-        .flat_map(|(lifetime, leaves, is_reusable, held, real, end)| {
+    let mut rows = Vec::new();
+    for lifetime in [HOUR, SHORT, NO_EXPIRY] {
+        for (leaves, is_reusable) in [(false, true), (false, false), (true, true), (true, false)] {
             let row = Row {
                 lifetime,
                 is_reusable,
-                end,
                 ..ROW
             };
             let paced = [50, 100].map(|gap_ms| Traffic::Paced { gap_ms, leaves });
-            four(row, paced, Calls { held, real })
-        })
-        .collect()
+            rows.extend(four(row, paced, calls([1; 4])));
+        }
+    }
+    rows
 }
 
 /// The token endpoint fails. While it does, a login is not served even with a
@@ -333,6 +318,8 @@ where
     };
     let dir = tempfile::tempdir().unwrap();
     let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    // Records the spans that name the request behind a token call.
+    let _spans = tracing::subscriber::set_default(tracing_subscriber::registry());
     let runs = (0..rounds).flat_map(|_| rows.iter().copied().enumerate());
     let results: Vec<_> = futures::stream::iter(runs)
         .map(|(row, input)| {

@@ -110,27 +110,28 @@ impl OAuthStore {
         let mut guard = self.inner.file.write().await;
         let provider = provider.to_string();
         let project_id = project_id.to_string();
-        let (merged, found) = file_io::update_under_lock(&self.inner.path, {
-            let provider = provider.clone();
-            move |cf| match cf.get(&provider).cloned() {
-                Some(mut rec) => {
-                    rec.cloud_project_id = Some(project_id);
-                    cf.upsert(&provider, rec);
-                    file_io::Mutation {
-                        directive: file_io::WriteDirective::Write,
-                        report: true,
+        let (merged, found) = self
+            .update_file({
+                let provider = provider.clone();
+                move |cf| match cf.get(&provider).cloned() {
+                    Some(mut rec) => {
+                        rec.cloud_project_id = Some(project_id);
+                        cf.upsert(&provider, rec);
+                        file_io::Mutation {
+                            directive: file_io::WriteDirective::Write,
+                            report: true,
+                        }
                     }
+                    // Absent from the disk-fresh state (never logged in, or a
+                    // sibling logged out): do not create a seat -- report it so
+                    // the caller surfaces NotLoggedIn.
+                    None => file_io::Mutation {
+                        directive: file_io::WriteDirective::Skip,
+                        report: false,
+                    },
                 }
-                // Absent from the disk-fresh state (never logged in, or a
-                // sibling logged out): do not create a seat -- report it so
-                // the caller surfaces NotLoggedIn.
-                None => file_io::Mutation {
-                    directive: file_io::WriteDirective::Skip,
-                    report: false,
-                },
-            }
-        })
-        .await?;
+            })
+            .await?;
         // Commit the merged disk-fresh state to the cache even on the
         // not-found path: a sibling's logout observed on disk must clear
         // the stale in-memory seat immediately, not at the next reload.
@@ -168,27 +169,28 @@ impl OAuthStore {
         let mut guard = self.inner.file.write().await;
         let provider = provider.to_string();
         let expected = expected.to_string();
-        let (merged, cleared) = file_io::update_under_lock(&self.inner.path, {
-            let provider = provider.clone();
-            move |cf| match cf.get(&provider).cloned() {
-                Some(mut rec) if rec.cloud_project_id.as_deref() == Some(expected.as_str()) => {
-                    rec.cloud_project_id = None;
-                    cf.upsert(&provider, rec);
-                    file_io::Mutation {
-                        directive: file_io::WriteDirective::Write,
-                        report: true,
+        let (merged, cleared) = self
+            .update_file({
+                let provider = provider.clone();
+                move |cf| match cf.get(&provider).cloned() {
+                    Some(mut rec) if rec.cloud_project_id.as_deref() == Some(expected.as_str()) => {
+                        rec.cloud_project_id = None;
+                        cf.upsert(&provider, rec);
+                        file_io::Mutation {
+                            directive: file_io::WriteDirective::Write,
+                            report: true,
+                        }
                     }
+                    // Record present but the id differs or is absent, or no
+                    // record at all: nothing to clear. Leave the file
+                    // byte-identical.
+                    _ => file_io::Mutation {
+                        directive: file_io::WriteDirective::Skip,
+                        report: false,
+                    },
                 }
-                // Record present but the id differs or is absent, or no
-                // record at all: nothing to clear. Leave the file
-                // byte-identical.
-                _ => file_io::Mutation {
-                    directive: file_io::WriteDirective::Skip,
-                    report: false,
-                },
-            }
-        })
-        .await?;
+            })
+            .await?;
         // Commit the merged disk-fresh state to the cache on every path so
         // a sibling's concurrent change observed on disk is not lost.
         self.cache_file(&mut guard, merged);
@@ -213,14 +215,15 @@ impl OAuthStore {
         let mut guard = self.inner.file.write().await;
         let provider = provider.to_string();
         let seat_key = provider.clone();
-        let (merged, ()) = file_io::update_under_lock(&self.inner.path, move |cf| {
-            cf.upsert(&provider, rec);
-            file_io::Mutation {
-                directive: file_io::WriteDirective::Write,
-                report: (),
-            }
-        })
-        .await?;
+        let (merged, ()) = self
+            .update_file(move |cf| {
+                cf.upsert(&provider, rec);
+                file_io::Mutation {
+                    directive: file_io::WriteDirective::Write,
+                    report: (),
+                }
+            })
+            .await?;
         self.cache_file(&mut guard, merged);
         // Reset trigger: a login/writeback for this seat supersedes any
         // stale transient cooldown -- the credential state just changed.
@@ -243,19 +246,20 @@ impl OAuthStore {
         let mut guard = self.inner.file.write().await;
         let provider = provider.to_string();
         let seat_key = provider.clone();
-        let (merged, was_present) = file_io::update_under_lock(&self.inner.path, move |cf| {
-            let was_present = cf.remove(&provider).is_some();
-            let directive = if was_present {
-                file_io::WriteDirective::Write
-            } else {
-                file_io::WriteDirective::Skip
-            };
-            file_io::Mutation {
-                directive,
-                report: was_present,
-            }
-        })
-        .await?;
+        let (merged, was_present) = self
+            .update_file(move |cf| {
+                let was_present = cf.remove(&provider).is_some();
+                let directive = if was_present {
+                    file_io::WriteDirective::Write
+                } else {
+                    file_io::WriteDirective::Skip
+                };
+                file_io::Mutation {
+                    directive,
+                    report: was_present,
+                }
+            })
+            .await?;
         self.cache_file(&mut guard, merged);
         // Reset trigger: a logout for this seat clears any stale
         // cooldown so a subsequent re-login starts from a clean slate.

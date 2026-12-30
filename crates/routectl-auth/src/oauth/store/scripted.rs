@@ -79,7 +79,7 @@ impl ScriptedRefresh {
 }
 
 /// A synthetic token record with `access` as its access token.
-pub(super) fn token_record(access: &str, expires_at_unix: u64) -> TokenRecord {
+pub(in crate::oauth) fn token_record(access: &str, expires_at_unix: u64) -> TokenRecord {
     TokenRecord {
         access_token: SecretToken::new(access),
         refresh_token: SecretToken::new("rtok-xyz"),
@@ -204,6 +204,7 @@ impl OAuthStore {
                 adopted_seats: std::sync::Mutex::default(),
                 refresh_flow: Some(flow),
                 now_override: AtomicU64::new(0),
+                lock_wait_override_ms: AtomicU64::new(0),
                 requires_request_record: AtomicBool::new(false),
                 #[cfg(test)]
                 reload_read_gate: None,
@@ -217,6 +218,23 @@ impl OAuthStore {
     #[doc(hidden)]
     pub fn set_cooldown_clock_for_tests(&self, now: u64) {
         self.inner.now_override.store(now, Ordering::SeqCst);
+    }
+
+    /// Have every later update of the credentials file wait `wait` at most for
+    /// its lock.
+    #[doc(hidden)]
+    pub fn set_lock_wait_for_tests(&self, wait: std::time::Duration) {
+        let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        self.inner
+            .lock_wait_override_ms
+            .store(wait_ms, Ordering::SeqCst);
+    }
+
+    pub(super) fn lock_wait_for_tests(&self) -> Option<std::time::Duration> {
+        match self.inner.lock_wait_override_ms.load(Ordering::SeqCst) {
+            0 => None,
+            wait_ms => Some(std::time::Duration::from_millis(wait_ms)),
+        }
     }
 
     /// Make every later token read or rejection through

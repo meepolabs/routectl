@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tracing::Instrument as _;
 
 use routectl_core::{AuthRecovery, Error};
 
@@ -359,7 +360,7 @@ impl OAuthStore {
         seat: &str,
         seen: &SeenToken,
     ) -> Result<Login, RefreshFailure> {
-        let _turn = self.lock_refresh(seat).await;
+        let turn = self.lock_refresh(seat).await;
         let mut login = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
         if seen.was_refused_since(&login.1) {
             self.take_newer_login(seat, false).await;
@@ -371,7 +372,8 @@ impl OAuthStore {
         if !login.0.is_due(unix_now()) {
             return Ok(login);
         }
-        self.renew(provider, seat, login, RenewalCause::Due).await
+        self.renew(turn, provider, seat, login, RenewalCause::Due)
+            .await
     }
 
     /// `seat`'s login renewed whatever its expiry, unless another caller
@@ -385,12 +387,12 @@ impl OAuthStore {
         // surface as `NotLoggedIn` (which is misleading).
         providers::lookup(provider).map_err(RefreshFailure::Store)?;
         let (_, seen) = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
-        let _turn = self.lock_refresh(seat).await;
+        let turn = self.lock_refresh(seat).await;
         let login = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
         if seen.is_replaced() {
             return Ok(login);
         }
-        self.renew(provider, seat, login, RenewalCause::Operator)
+        self.renew(turn, provider, seat, login, RenewalCause::Operator)
             .await
     }
 
@@ -416,7 +418,7 @@ impl OAuthStore {
         providers::lookup(provider).map_err(RefreshFailure::Store)?;
         let (_, current) = self.read_login(seat).await.map_err(RefreshFailure::Store)?;
         let rejected = token_scope::given(seat).unwrap_or_else(|| SeenToken::now(&current));
-        let _turn = self.lock_refresh(seat).await;
+        let turn = self.lock_refresh(seat).await;
         if !rejected.token.is_replaced() {
             self.take_newer_login(seat, true).await;
         }
@@ -431,7 +433,7 @@ impl OAuthStore {
         if rejected.was_refused_since(token) {
             return Err(refused(seat));
         }
-        self.renew(provider, seat, login, RenewalCause::Rejected)
+        self.renew(turn, provider, seat, login, RenewalCause::Rejected)
             .await
             .map(|_| AuthRecovery::Renewed)
     }
@@ -493,11 +495,17 @@ impl OAuthStore {
             .insert(seat.to_string());
     }
 
-    /// Make the token call for `login`, the login of `seat` as read under its
-    /// refresh lock, and persist what it brings. The one place that calls a
-    /// token endpoint for a stored login.
+    /// Renew `login`, the login of `seat` as read under its refresh lock,
+    /// which is `turn`. The one place that calls a token endpoint for a stored
+    /// login.
+    ///
+    /// A caller dropped before the call starts nothing. From the call on the
+    /// renewal runs on a task of its own that holds the lock, because the
+    /// endpoint may accept a refresh token only once: dropping the caller ends
+    /// its wait and nothing else.
     async fn renew(
         &self,
+        turn: OwnedMutexGuard<()>,
         provider: &str,
         seat: &str,
         login: Login,
@@ -523,7 +531,30 @@ impl OAuthStore {
         if !token_scope::spend_call(seat) {
             return Err(RefreshFailure::CallSpent);
         }
+        let (store, provider, seat) = (self.clone(), provider.to_string(), seat.to_string());
+        let call = async move {
+            let outcome = store.call_and_commit(&provider, &seat, login, cause).await;
+            (outcome, turn)
+        };
+        match tokio::spawn(call.in_current_span()).await {
+            // The lock comes back with the outcome, so a caller that is still
+            // there acts on it before the next one on the lock runs.
+            Ok((outcome, _turn)) => outcome,
+            // The join error quotes a panic's message, so it is not passed on.
+            Err(_) => Err(RefreshFailure::Store(OAuthError::Internal(
+                "the token refresh was interrupted".into(),
+            ))),
+        }
+    }
 
+    /// Make the token call for `login` and persist what it brings.
+    async fn call_and_commit(
+        &self,
+        provider: &str,
+        seat: &str,
+        login: Login,
+        cause: RenewalCause,
+    ) -> Result<Login, RefreshFailure> {
         // Inspect the `OAuthError` variant BEFORE the blanket
         // `Error::StoredLogin` wrap so a transient failure (network / 5xx /
         // malformed body) arms the per-seat cooldown, while a terminal
@@ -552,8 +583,30 @@ impl OAuthStore {
         };
         // Renewing a token that never proved itself proves nothing either.
         let starts_trial = matches!(cause, RenewalCause::Rejected) || spent_token.is_unproven();
-        self.commit_refresh(provider, seat, spent, refreshed, starts_trial)
-            .await
+        // The endpoint may accept the spent refresh token no more, so a file that
+        // another process keeps locked is waited for, not given up. Each attempt
+        // releases the cache in between and compares the grant anew.
+        let mut is_waiting = false;
+        let saved = loop {
+            let attempt = self
+                .commit_refresh(provider, seat, &spent, refreshed.clone(), starts_trial)
+                .await;
+            if !matches!(attempt, Err(RefreshFailure::Store(OAuthError::Locked))) {
+                break attempt;
+            }
+            if !std::mem::replace(&mut is_waiting, true) {
+                tracing::warn!(
+                    provider = %provider,
+                    seat = %seat,
+                    "renewed login is waiting to be saved; the credentials file is locked by \
+                     another routectl process"
+                );
+            }
+        };
+        if let Err(RefreshFailure::Store(err)) = &saved {
+            warn_of_failed_save(provider, seat, err);
+        }
+        saved
     }
 
     /// Have the callers that already hold `token` take the refusal of its
@@ -589,7 +642,7 @@ impl OAuthStore {
         &self,
         provider: &str,
         seat: &str,
-        spent: TokenRecord,
+        spent: &TokenRecord,
         refreshed: TokenRecord,
         starts_trial: bool,
     ) -> Result<Login, RefreshFailure> {
@@ -597,9 +650,9 @@ impl OAuthStore {
         if let Some(cause) = self.load_error_cause() {
             return Err(RefreshFailure::Store(OAuthError::Degraded(cause)));
         }
-        let seat_owned = seat.to_string();
-        let (_, outcome) =
-            file_io::update_under_lock(&self.inner.path, move |cf| match cf.get(&seat_owned) {
+        let (seat_owned, spent) = (seat.to_string(), spent.clone());
+        let (_, outcome) = self
+            .update_file(move |cf| match cf.get(&seat_owned) {
                 Some(disk) if same_grant(disk, &spent) => {
                     let merged = with_local_fields(refreshed, disk);
                     cf.upsert(&seat_owned, merged.clone());
@@ -704,6 +757,20 @@ impl RefreshFailure {
             _ => None,
         }
     }
+}
+
+/// Say that the new token of `seat` is gone, since nobody may be left to report
+/// `err`. A logout that came first is no failure. The text of `err` can name
+/// the home directory and stays out.
+fn warn_of_failed_save(provider: &str, seat: &str, err: &OAuthError) {
+    if matches!(err, OAuthError::NotLoggedIn(_) | OAuthError::Degraded(_)) {
+        return;
+    }
+    tracing::warn!(
+        provider = %provider,
+        seat = %seat,
+        "renewed login could not be saved; its new token is dropped"
+    );
 }
 
 /// The refusal of `seat`'s renewal, for a caller that did not make the call.
@@ -901,3 +968,7 @@ mod refusal_tests;
 #[cfg(test)]
 #[path = "recover_tests.rs"]
 mod recover_tests;
+
+#[cfg(test)]
+#[path = "requester_left_tests.rs"]
+mod requester_left_tests;

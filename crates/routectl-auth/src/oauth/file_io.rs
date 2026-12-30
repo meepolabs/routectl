@@ -42,7 +42,9 @@
 //! a crash mid-mutation loses at most the in-flight change, never the
 //! prior credentials.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::oauth::types::{CredentialsFile, SCHEMA_VERSION};
 use crate::oauth::{OAuthError, OAuthResult};
@@ -190,7 +192,14 @@ pub struct Mutation<R> {
 /// threshold. The critical section is commit-only and short, so a wait
 /// beyond a handful of tens of milliseconds is worth a diagnostic line
 /// (another process holding the lock, or an overloaded box).
-const LOCK_WAIT_LOG_THRESHOLD: std::time::Duration = std::time::Duration::from_millis(50);
+const LOCK_WAIT_LOG_THRESHOLD: Duration = Duration::from_millis(50);
+
+/// The longest one update waits for the cross-process credentials lock. The
+/// end of the process waits for a running update, so this bounds a stop too.
+pub const LOCK_WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+/// Between two tries to take the cross-process credentials lock.
+const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(20);
 
 /// Apply a single-seat mutation to `credentials.json` under the sibling
 /// advisory lock, RE-READING the disk-fresh state under the lock before
@@ -201,10 +210,10 @@ const LOCK_WAIT_LOG_THRESHOLD: std::time::Duration = std::time::Duration::from_m
 ///   1. Ensure the parent directory exists (`0o700`) so the sibling lock
 ///      file can be created on a first-ever write.
 ///   2. Open the sibling lock file and acquire its advisory WRITE guard.
-///      Contention policy: BLOCK, no timeout. Correctness boundary -- the
-///      critical section is commit-only and short, so a bounded wait is
-///      preferable to a spurious failure. A wait past
-///      [`LOCK_WAIT_LOG_THRESHOLD`] is logged.
+///      The critical section is commit-only and short, so a holder that
+///      keeps the lock past `lock_wait` hangs or is suspended: the update
+///      then fails with [`OAuthError::Locked`] and has written nothing. A
+///      wait past [`LOCK_WAIT_LOG_THRESHOLD`] is logged.
 ///   3. Re-read the file from disk applying the SAME validation as
 ///      [`load`] (TOCTOU-safe open + perms + parse + schema check; empty
 ///      on NotFound). A corrupt / wrong-schema disk-fresh state ABORTS the
@@ -238,14 +247,18 @@ const LOCK_WAIT_LOG_THRESHOLD: std::time::Duration = std::time::Duration::from_m
 ///
 /// Local-disk single-host only (see the module doc). No network-filesystem
 /// merge layer.
-pub async fn update_under_lock<F, R>(path: &Path, mutate: F) -> OAuthResult<(CredentialsFile, R)>
+pub async fn update_under_lock<F, R>(
+    path: &Path,
+    lock_wait: Duration,
+    mutate: F,
+) -> OAuthResult<(CredentialsFile, R)>
 where
     F: FnOnce(&mut CredentialsFile) -> Mutation<R> + Send + 'static,
     R: Send + 'static,
 {
     let path_owned = path.to_path_buf();
 
-    tokio::task::spawn_blocking(move || update_under_lock_blocking(&path_owned, mutate))
+    tokio::task::spawn_blocking(move || update_under_lock_blocking(&path_owned, lock_wait, mutate))
         .await
         .map_err(|e| OAuthError::Internal(format!("update task failed: {e}")))?
 }
@@ -254,7 +267,11 @@ where
 /// acquire, re-read, mutate, conditional atomic write. Runs entirely
 /// inside one `spawn_blocking` so the advisory lock (an OS fd guard) is
 /// held on a single thread for its whole lifetime.
-fn update_under_lock_blocking<F, R>(path: &Path, mutate: F) -> OAuthResult<(CredentialsFile, R)>
+fn update_under_lock_blocking<F, R>(
+    path: &Path,
+    lock_wait: Duration,
+    mutate: F,
+) -> OAuthResult<(CredentialsFile, R)>
 where
     F: FnOnce(&mut CredentialsFile) -> Mutation<R>,
 {
@@ -271,17 +288,30 @@ where
         .ok_or_else(|| OAuthError::Io(format!("path has no parent directory: {display}")))?;
     crate::atomic_write::ensure_dir_0700(parent).map_err(OAuthError::Io)?;
 
-    // Step 2: acquire the cross-process advisory write lock (block, no
-    // timeout). Do not name the path in the log -- it embeds the operator's
-    // home directory.
+    // Step 2: acquire the cross-process advisory write lock. Do not name the
+    // path in the log -- it embeds the operator's home directory.
     let lock_path = lock_path_for(path);
     let lock_file = open_lock_file(&lock_path)
         .map_err(|e| OAuthError::Io(format!("open credentials lock file: {e}")))?;
     let mut file_lock = fd_lock::RwLock::new(lock_file);
-    let wait_start = std::time::Instant::now();
-    let _guard = file_lock
-        .write()
-        .map_err(|e| OAuthError::Io(format!("acquire credentials write lock: {e}")))?;
+    let wait_start = Instant::now();
+    let _guard = loop {
+        match file_lock.try_write() {
+            Ok(guard) => break guard,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                let left = lock_wait.saturating_sub(wait_start.elapsed());
+                if left.is_zero() {
+                    return Err(OAuthError::Locked);
+                }
+                std::thread::sleep(left.min(LOCK_RETRY_PAUSE));
+            }
+            Err(e) => {
+                return Err(OAuthError::Io(format!(
+                    "acquire credentials write lock: {e}"
+                )));
+            }
+        }
+    };
     let waited = wait_start.elapsed();
     if waited >= LOCK_WAIT_LOG_THRESHOLD {
         tracing::debug!(
@@ -363,7 +393,7 @@ mod tests {
     /// `update_under_lock`.
     async fn write_all(path: &Path, cf: &CredentialsFile) {
         let cf = cf.clone();
-        update_under_lock(path, move |disk| {
+        update_under_lock(path, LOCK_WAIT_LIMIT, move |disk| {
             *disk = cf;
             Mutation {
                 directive: WriteDirective::Write,
@@ -524,7 +554,7 @@ mod tests {
         let path = dir.path().join("credentials.json");
 
         // Seed seat A on disk.
-        update_under_lock(&path, |cf| {
+        update_under_lock(&path, LOCK_WAIT_LIMIT, |cf| {
             cf.upsert("anthropic", rec());
             Mutation {
                 directive: WriteDirective::Write,
@@ -536,7 +566,7 @@ mod tests {
 
         // A caller that never read seat A upserts only seat B. Because the
         // closure receives the disk-fresh state, A survives.
-        let (merged, ()) = update_under_lock(&path, |cf| {
+        let (merged, ()) = update_under_lock(&path, LOCK_WAIT_LIMIT, |cf| {
             cf.upsert("codex", rec());
             Mutation {
                 directive: WriteDirective::Write,
@@ -569,7 +599,7 @@ mod tests {
         }
         let before = std::fs::read(&path).unwrap();
 
-        let err = update_under_lock(&path, |cf| {
+        let err = update_under_lock(&path, LOCK_WAIT_LIMIT, |cf| {
             cf.upsert("anthropic", rec());
             Mutation {
                 directive: WriteDirective::Write,
@@ -602,7 +632,7 @@ mod tests {
         write_all(&path, &seeded).await;
         let before = std::fs::read(&path).unwrap();
 
-        let (merged, report) = update_under_lock(&path, |_cf| Mutation {
+        let (merged, report) = update_under_lock(&path, LOCK_WAIT_LIMIT, |_cf| Mutation {
             directive: WriteDirective::Skip,
             report: 7_u32,
         })

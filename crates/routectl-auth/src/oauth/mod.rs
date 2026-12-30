@@ -152,6 +152,15 @@ pub enum OAuthError {
     )]
     RefreshExpired(String),
 
+    /// Another process kept the credentials file locked for as long as an
+    /// update waits. Nothing was written.
+    #[error("the credentials file is locked by another routectl process")]
+    Locked,
+
+    /// A finished sign-in could not be stored, so its tokens are gone.
+    #[error("the login was not saved: {0}")]
+    LoginNotSaved(#[source] Box<Self>),
+
     /// A network error occurred during the flow.
     #[error("network error during oauth flow: {0}")]
     Network(String),

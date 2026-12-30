@@ -7217,7 +7217,10 @@ credentials file; only when there is neither does routectl refresh, once
 per login and request. A refreshed token that is rejected before it has
 served any request is not refreshed again for a minute: the rejection
 stands. So it does for a newer login from the credentials file, until
-routectl has reloaded that file. A stored login with no refresh token
+routectl has reloaded that file. A refresh that has begun is finished and
+stored even when the client disconnects or the request's own timeout ends
+first. Other requests on that login wait for it, and its call to the
+provider ends after 30 seconds at most. A stored login with no refresh token
 cannot be refreshed. A login whose rejection stands and which the
 upstream names invalid is set aside (`account_parked`) and tested again
 after an hour or when its login changes. A 401 that persists, or a

@@ -264,6 +264,7 @@ pub(super) async fn open_with_flow_and_reload_gate<P: Into<PathBuf>>(
             adopted_seats: std::sync::Mutex::default(),
             refresh_flow: Some(flow),
             now_override: std::sync::atomic::AtomicU64::new(0),
+            lock_wait_override_ms: std::sync::atomic::AtomicU64::new(0),
             requires_request_record: std::sync::atomic::AtomicBool::new(false),
             reload_read_gate,
         }),

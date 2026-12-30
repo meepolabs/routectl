@@ -11,18 +11,23 @@ use routectl_auth::OAuthStore;
 use routectl_auth::oauth::types::seat_key;
 use routectl_core::{Error, Result};
 
-use crate::commands::seat::validate_label;
+use crate::commands::seat::{validate_label, with_retry_hint};
 
 pub async fn run(provider: &str, label: Option<&str>) -> Result<()> {
     let label = validate_label(label)?;
     let store = OAuthStore::open_default()
         .await
         .map_err(|e| Error::Auth(e.to_string()))?;
+    logout_with(&store, provider, label).await
+}
+
+/// [`run`] against an already-open `store`.
+async fn logout_with(store: &OAuthStore, provider: &str, label: Option<&str>) -> Result<()> {
     let seat = seat_key(provider, label);
     let removed = store
         .logout(&seat)
         .await
-        .map_err(|e| Error::Auth(e.to_string()))?;
+        .map_err(|e| Error::Auth(with_retry_hint(&e)))?;
     if removed {
         println!(
             "Logged out of {seat}. Credentials removed from {}.",
@@ -33,3 +38,7 @@ pub async fn run(provider: &str, label: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "locked_credentials_tests.rs"]
+mod locked_credentials_tests;

@@ -2,19 +2,19 @@
 //! due, is renewed by another client or is watched by the background check
 //! while requests run, and the token calls a single request makes.
 
-use super::rig::{Event, UPSTREAM_DELAY};
+use super::rig::{Event, TIMING, Timing};
 use super::*;
 use std::time::Duration;
 
 /// A row with something else going on, or with a limit for each request.
 #[derive(Clone, Copy, Debug)]
-struct Case {
-    row: Row,
+pub(super) struct Case {
+    pub(super) row: Row,
     /// What happens this long after the first request.
-    event: Option<(Duration, Event)>,
-    upstream_delay: Duration,
+    pub(super) event: Option<(Duration, Event)>,
+    pub(super) timing: Timing,
     /// The most token calls any one request makes on the held clock.
-    calls_per_request: usize,
+    pub(super) calls_per_request: usize,
 }
 
 impl Case {
@@ -22,7 +22,7 @@ impl Case {
     /// anything.
     async fn fault(self, clock: Clock) -> (usize, Option<String>) {
         let row = self.row;
-        let rig = Rig::answering_after(self.upstream_delay, &row, clock).await;
+        let rig = Rig::timed(self.timing, &row, clock).await;
         let event = async {
             if let Some((after, event)) = self.event {
                 tokio::time::sleep(after).await;
@@ -34,9 +34,12 @@ impl Case {
         assert!(!rig.world.wire.is_stuck(), "the clock was held: {self:?}");
         let calls = rig.world.token_calls.load(Ordering::SeqCst);
         let per_request = rig.calls_per_request();
+        let unattributed = rig.unattributed_calls();
         let end = rig.end(answers.iter().flatten().all(|answer| answer == "served"));
         let is_over = match clock {
-            Clock::Held => calls > row.calls || per_request > self.calls_per_request,
+            Clock::Held => {
+                calls > row.calls || per_request > self.calls_per_request || unattributed > 0
+            }
             Clock::Wall => calls > row.calls_in_real_time,
         };
         let mut tally = BTreeMap::<_, usize>::new();
@@ -45,7 +48,8 @@ impl Case {
         }
         let fault = (is_over || end != row.end).then(|| {
             format!(
-                "{calls} token calls, {per_request} by one request, {end:?}, {tally:?}: {self:?}"
+                "{calls} token calls, {per_request} by one request, {unattributed} by none, \
+                 {end:?}, {tally:?}: {self:?}"
             )
         });
         (calls, fault)
@@ -53,16 +57,16 @@ impl Case {
 }
 
 /// The limits of a case, whole and then streamed.
-struct Limits {
+pub(super) struct Limits {
     calls: [usize; 2],
     per_request: usize,
 }
 
-const fn limits(calls: [usize; 2], per_request: usize) -> Limits {
+pub(super) const fn limits(calls: [usize; 2], per_request: usize) -> Limits {
     Limits { calls, per_request }
 }
 
-fn whole_and_streamed(row: Row, limits: &Limits) -> [Case; 2] {
+pub(super) fn whole_and_streamed(row: Row, limits: &Limits) -> [Case; 2] {
     [false, true].map(|streamed| Case {
         row: Row {
             streamed,
@@ -71,7 +75,7 @@ fn whole_and_streamed(row: Row, limits: &Limits) -> [Case; 2] {
             ..row
         },
         event: None,
-        upstream_delay: UPSTREAM_DELAY,
+        timing: TIMING,
         calls_per_request: limits.per_request,
     })
 }
@@ -84,7 +88,7 @@ const SIXTY: Traffic = Traffic::Paced {
 };
 
 /// Issued for an hour and due for renewal.
-const DUE: Stored = Stored {
+pub(super) const DUE: Stored = Stored {
     lifetime: HOUR,
     left: 240,
 };
@@ -244,7 +248,10 @@ fn heavy_cases() -> Vec<Case> {
     };
     whole_and_streamed(row, &limits([1, 1], 1))
         .map(|case| Case {
-            upstream_delay: Duration::from_secs(1),
+            timing: Timing {
+                upstream_delay: Duration::from_secs(1),
+                ..TIMING
+            },
             ..case
         })
         .to_vec()
@@ -285,14 +292,14 @@ fn chain_cases() -> Vec<Case> {
             rows.iter().map(move |row| Case {
                 row: *row,
                 event: None,
-                upstream_delay: UPSTREAM_DELAY,
+                timing: TIMING,
                 calls_per_request,
             })
         })
         .collect()
 }
 
-async fn assert_cases(cases: Vec<Case>, clock: Clock) {
+pub(super) async fn assert_cases(cases: Vec<Case>, clock: Clock) {
     assert_no_faults(cases, clock, |case| case.fault(clock)).await;
 }
 

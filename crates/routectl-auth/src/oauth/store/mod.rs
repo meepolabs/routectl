@@ -222,6 +222,11 @@ struct Inner {
     /// so it cannot exist in a production binary.
     #[cfg(any(test, feature = "test-utils"))]
     now_override: std::sync::atomic::AtomicU64,
+    /// Test seam: how long an update waits for the credentials file lock, in
+    /// milliseconds; `0` means [`file_io::LOCK_WAIT_LIMIT`]. Gated like
+    /// `refresh_flow`.
+    #[cfg(any(test, feature = "test-utils"))]
+    lock_wait_override_ms: std::sync::atomic::AtomicU64,
     /// Test seam: when set, a token resolved or rejected through
     /// [`crate::SecretStore`] outside a request's `token_scope` panics.
     #[cfg(any(test, feature = "test-utils"))]
@@ -295,6 +300,8 @@ impl OAuthStore {
                 #[cfg(any(test, feature = "test-utils"))]
                 now_override: std::sync::atomic::AtomicU64::new(0),
                 #[cfg(any(test, feature = "test-utils"))]
+                lock_wait_override_ms: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-utils"))]
                 requires_request_record: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 reload_read_gate: None,
@@ -331,6 +338,8 @@ impl OAuthStore {
                 refresh_flow: None,
                 #[cfg(any(test, feature = "test-utils"))]
                 now_override: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-utils"))]
+                lock_wait_override_ms: std::sync::atomic::AtomicU64::new(0),
                 #[cfg(any(test, feature = "test-utils"))]
                 requires_request_record: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
@@ -410,6 +419,23 @@ impl OAuthStore {
             .read()
             .expect("load_error lock poisoned")
             .clone()
+    }
+
+    /// [`file_io::update_under_lock`] on this store's file.
+    async fn update_file<F, R>(&self, mutate: F) -> OAuthResult<(CredentialsFile, R)>
+    where
+        F: FnOnce(&mut CredentialsFile) -> file_io::Mutation<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        file_io::update_under_lock(&self.inner.path, self.lock_wait(), mutate).await
+    }
+
+    fn lock_wait(&self) -> std::time::Duration {
+        #[cfg(any(test, feature = "test-utils"))]
+        if let Some(wait) = self.lock_wait_for_tests() {
+            return wait;
+        }
+        file_io::LOCK_WAIT_LIMIT
     }
 
     /// Read a record without expiry checking. Internal use only --
@@ -492,3 +518,7 @@ mod open_tests;
 #[cfg(test)]
 #[path = "http_client_tests.rs"]
 mod http_client_tests;
+
+#[cfg(test)]
+#[path = "file_lock_tests.rs"]
+mod file_lock_tests;

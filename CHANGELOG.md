@@ -734,6 +734,23 @@ standalone release tags; their changes are folded into the 0.4.0 and
   one renewal, or its final refusal, and a late rejection of an old token no longer renews the new login again or sets
   it aside. A renewed token that is rejected before it has served any request is not renewed again for a minute.
   Breaking for Rust users: `on_auth_failure` of `Provider`, `TokenSource` and `SecretStore` returns an `AuthRecovery`.
+- **A login is no longer lost when the client leaves while its token is renewed.** When a client disconnected, or the
+  request ran into `request_timeout_ms` or `stream_first_byte_timeout_ms`, routectl dropped the renewal with the
+  request. A new token the provider had already issued was never stored, and where a refresh token works only once, the
+  login needed a new sign-in. A renewal that has begun is now finished and stored whatever happens to the request, and
+  other requests on that login wait for it instead of starting their own. One that fails after its client left also
+  starts the usual pause. A renewed login that cannot be saved is named in the log. Stopping routectl during a renewal
+  can still lose the new token, as before.
+- **A locked credentials file no longer holds routectl up without end.** `routectl login` and `routectl logout` waited
+  for as long as another routectl process kept `credentials.json` locked. They now give up after 5 seconds and say so,
+  and a sign-in that could not be stored says that the login was not saved. A renewed token is not given up: it is
+  saved as soon as the file is free, requests on other logins go on meanwhile, and the log names the wait. Stopping
+  routectl waits for the file for 5 seconds at most.
+- **The systemd unit in the guide gives a stop 45 seconds.** A stop can take up to 20 seconds for the requests in
+  progress, 12 for saving what routectl has learned about models, 5 for the usage records and 5 for a locked
+  credentials file, 42 together; a background task that hangs can add to it.
+  A unit with `TimeoutStopSec=30` can be killed before the usage records are written, which was already so. To change
+  yours, set 45 and run `systemctl --user daemon-reload`. See `docs/RUN-IN-BACKGROUND.md`.
 - **A streamed reply that was refused, blocked or cut before any content reaches the client with that ending.** The
   model refused, a filter or guardrail blocked the reply, or the output token limit was reached: the client now gets
   the ending a whole reply gives. It got an HTTP 502 before, or the answer of the next target where the alias had one:

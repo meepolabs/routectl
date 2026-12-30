@@ -305,26 +305,6 @@ async fn a_caller_that_comes_after_the_refusal_asks_for_itself() {
     }
 }
 
-/// The client whose request made the call leaves before the answer: nothing is
-/// noted, and the next request asks. The base makes the same 2 calls.
-#[tokio::test(start_paused = true)]
-async fn a_call_whose_client_left_leaves_no_refusal_behind() {
-    // Arrange
-    let fixture = Fixture::new(Token::Rejected, ScriptedRefresh::RefreshExpired).await;
-    let left = fixture.request(Token::Rejected, Duration::ZERO);
-
-    // Act
-    let (left, stayed) = tokio::join!(
-        tokio::time::timeout(SLOW / 2, left),
-        fixture.request(Token::Rejected, Duration::from_secs(1))
-    );
-
-    // Assert
-    assert!(left.is_err(), "premise: the client left");
-    assert!(is_refusal(&stayed), "{stayed:?}");
-    assert_eq!(fixture.calls(), 2);
-}
-
 #[tokio::test(start_paused = true)]
 async fn the_background_check_and_the_operator_each_make_their_own_call() {
     // Arrange
