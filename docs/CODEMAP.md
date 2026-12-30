@@ -1411,8 +1411,8 @@ license.
   `metadata.user_id` (`relocate_client_system` -> `Relocated` (the
   `RelocationOutcome` plus each `Landed` message) / `RelocationRefusal`,
   `mint_metadata_user_id`); also the recognized identity lines and the line put
-  ahead of a Claude Code client's `system` when no block there begins with one
-  at its first character (`add_missing_identity_line`)
+  ahead of a Claude Code client's `system` unless its first block, or the whole
+  string, is exactly one (`add_missing_identity_line`)
 - `src/anthropic_api/cloak/tool_rename.rs` -- tool-name `mcp__` normalization
   over every tool-name path, recording the per-request reverse map
   (`normalize_tool_names_to_mcp`); `NamePlan` decides each name once, numbers
@@ -2661,8 +2661,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   pool and shared by Arc; `build_resolved_models_reported` returns the
   sanitized `PoolReport` set and one `ModelLoadFailure` per model left out
   (`load_failures`; the cause is set where the build fails,
-  `no_account_id_failure` choosing it for a login without an account id, an
-  unknown login provider included), and `pool_member_refusals` runs the member
+  `no_account_id_failure` choosing it for a login without an account id), and
+  `pool_member_refusals` runs the member
   walk alone for `config check`. A bare `oauth://<vendor>` resolves to that
   account's default seat only. Installs the resolved codex identity and the
   client-identity verdict from the plan
@@ -2673,7 +2673,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/factory/plan.rs` -- `plan_provider(name, entry) -> ProviderPlan`
   (parsed `CredentialRef`, `Destination::{BaseUrl, Aws}`, `EgressKind`,
   `client_identity`): the one decision about an entry taken before any
-  credential read (credential parse, carrier, descriptor route, sigv4
+  credential read (credential parse, a known login provider in each `oauth://`
+  reference, carrier, descriptor route, sigv4
   pairing, forwarded pin, Cloud Code login, managed-login containment, entry
   shape, `user_agent` header-value syntax), run by every build path and, via
   `plan_coherent_entry`, by config validation
@@ -2687,7 +2688,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   through by `config check`, `test`, `prompt-size`, and the `serve` pre-parse
   gate; `errors` holds one entry per finding (a multi-finding validator's
   joined message is split per line), and per provider it reports every
-  `shape_refusals` message plus the plan's refusal. Also public `resolve_model_provider` ->
+  `shape_refusals` message plus the plan's refusal, and per
+  `[server.auth].tokens` entry an unknown login provider. Also public `resolve_model_provider` ->
   `Option<ModelProviderTarget{Pool, Provider}>` (the shared `[pools]` /
   `[providers]` namespace lookup); `validate_class_policy` (rejects a
   `[retry.classes] feature-unsupported` count);
@@ -6623,7 +6625,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   here
 - `src/oauth/mod.rs` -- crate-internal entry for the OAuth 2.0 PKCE subsystem;
   defines `OAuthError` and re-exports `OAuthStore`, `LoginOptions`,
-  `run_login`, `known_provider_ids`, token types, plus
+  `run_login`, `known_provider_ids`, `is_known_provider`, token types, plus
   `credentials_default_path()` for a caller that opens the store at an
   explicit path (hermetic in tests) and still needs the production one;
   `serde_error_summary` renders a JSON parse error as class + position only
@@ -6712,7 +6714,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   record, expired or not, without a refresh; `resolve_error` adds the
   `routectl login` hint to a missing default seat only (a labeled seat gets no command)
 - `src/oauth/providers/mod.rs` -- `OAuthFlow` trait + `lookup` registry +
-  `known_provider_ids` (anthropic, codex, xai, antigravity); `AuthParams`,
+  `known_provider_ids` (anthropic, codex, xai, antigravity) and
+  `is_known_provider` (what `lookup` accepts); `AuthParams`,
   `token_parse_error`, and `token_status_error`/`safe_token_error_code`
   (body-free token-endpoint error mapping); also the token-endpoint mechanics
   every provider flow shares (`pub(super)`): `TokenEndpoint` with
@@ -10092,7 +10095,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   build over `config_member_build::OfflineCheckStore`, so it refuses the same
   member configs serve and reload refuse. `check` also reports the
   `[server.auth].tokens` entry `serve` would refuse (`listener_token_error`
-  over `server::validate_listener_tokens`). `EXAMPLE_CONFIG`
+  over `server::validate_listener_tokens`), except an unknown login provider,
+  which the shared validation reports. `EXAMPLE_CONFIG`
   is the ONE `include_str!` of `examples/config.toml`, named by `config
   example` and by `init --scaffold`'s `STARTER_CONFIG`; an ungated test
   gate-loads it so no build can emit an example it cannot itself parse, and a
@@ -10563,7 +10567,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   against its members' refs (`PoolRow`/`PoolMember`/`PoolHealth`
   Ready/Degraded/Unusable/Unknown), and `stored_seat_pool_rows` joins every
   provider entry's `oauth://` refs (walked via `secret_uris`, the same basis as
-  the orphan scan) against a stored-seat-key snapshot (`None` = store
+  the orphan scan, a ref to an unknown login provider left out) against a
+  stored-seat-key snapshot (`None` = store
   unreadable -> `SeatCount::Unknown`), each `SeatPoolRow` carrying
   `pool: Option<String>` for the block claiming its entry. `describe_pool` and
   `describe_row` are THE two sentences both doctor and `config check` render (a
@@ -11106,7 +11111,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   on reqwest's cross-host strip list), matching the
   `routectl-providers::http_client` posture; `REQUEST_TIMEOUT` is the 5 s
   default. `first_listener_token` resolves the first `[server.auth]` token
-  (silently `None` when unresolvable). `read_capped_body` reads at most
+  (silently `None` when unresolvable; an unknown login provider is not looked
+  up). `read_capped_body` reads at most
   `MAX_BODY_BYTES` (1 MiB) and returns `BodyError::TooLarge` past it
 - `src/commands/capability_purge.rs` -- `routectl capability purge <lane>
   <capability>`: parses `<lane>` through `StateKey::parse` (refusing an
