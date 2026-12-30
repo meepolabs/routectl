@@ -223,6 +223,15 @@ pub(super) fn assert_hint_on_focus(seen: &Value, text: &str, at: &str) {
         "{at}: {seen:#}"
     );
     assert!(px("box", "top") >= px("window", "top"), "{at}: {seen:#}");
+    assert_hint_beside(seen, at);
+    assert_eq!(seen["after_escape"], false, "{at}: {seen:#}");
+    assert_eq!(seen["shown_again"], true, "{at}: {seen:#}");
+    assert_eq!(seen["after_blur"], false, "{at}: {seen:#}");
+}
+
+/// The drawn hint of `seen` is just above or just below its node.
+pub(super) fn assert_hint_beside(seen: &Value, at: &str) {
+    let px = |part: &str, side: &str| seen[part][side].as_f64().expect("a box side");
     let below = px("box", "top") - px("node_box", "bottom");
     let above = px("node_box", "top") - px("box", "bottom");
     assert!(
@@ -233,9 +242,6 @@ pub(super) fn assert_hint_on_focus(seen: &Value, text: &str, at: &str) {
         px("box", "left") < px("node_box", "right") && px("box", "right") > px("node_box", "left"),
         "{at}: the hint is not beside its label: {seen:#}"
     );
-    assert_eq!(seen["after_escape"], false, "{at}: {seen:#}");
-    assert_eq!(seen["shown_again"], true, "{at}: {seen:#}");
-    assert_eq!(seen["after_blur"], false, "{at}: {seen:#}");
 }
 
 /// The furthest a hint sits from its label: its gap, at doubled text too.
@@ -1183,6 +1189,131 @@ fn page_browser_tiles_long_left_out_counts_stay_inside_the_requests_tile() {
             assert_eq!(line["in_tile"], true, "{at}: {seen:#}");
         }
         assert_eq!(lines[3]["text"], "888.9M not sent", "{at}: {seen:#}");
+    }
+}
+
+/// What the page says "not sent" means.
+pub(super) const NOT_SENT_MEANING: &str = "the request was not sent to a provider: routectl held it back, refused it or could not prepare it";
+
+/// `label`, a driver's `metricLabel`, reads as `name` and carries what "not
+/// sent" means: on hover, in the text a screen reader passes, as the
+/// description of the focused node, and drawn beside it on keyboard focus.
+pub(super) fn assert_not_sent_label(label: &Value, name: &str, at: &str) {
+    assert_eq!(label["shown"], name, "{at}: {label:#}");
+    assert_eq!(label["title"], NOT_SENT_MEANING, "{at}: {label:#}");
+    assert_eq!(
+        label["name"],
+        format!("{name} - {NOT_SENT_MEANING}"),
+        "{at}: {label:#}"
+    );
+    assert_eq!(label["trigger_name"], name, "{at}: {label:#}");
+    assert_eq!(
+        label["trigger_description"], NOT_SENT_MEANING,
+        "{at}: {label:#}"
+    );
+    assert_hint_on_focus(&label["hint"], NOT_SENT_MEANING, at);
+}
+
+/// The hint moves nothing: every box is where it is with the text alone.
+pub(super) fn assert_boxes_unmoved(boxes: &Value, at: &str) {
+    assert!(
+        boxes["drawn"].as_array().is_some_and(|b| b.len() > 1),
+        "{at}: {boxes:#}"
+    );
+    assert_eq!(boxes["drawn"], boxes["plain"], "{at}");
+}
+
+fn request_answers_scenario(name: &'static str, answers: &Value) -> browser::Scenario {
+    let set = format!("window.routectlRequestAnswers = {answers};");
+    browser::Scenario {
+        name,
+        hash: "now",
+        snippets: Box::leak(
+            vec![&*Box::leak(set.into_boxed_str()), TILES_DRIVER].into_boxed_slice(),
+        ),
+        budget_ms: TILES_BUDGET_MS,
+    }
+}
+
+/// The "not sent" line under the Requests figure is the tile's one keyboard
+/// stop and explains itself there as on hover, at every supported size, on one
+/// line and with nothing in the grid placed differently than by plain text.
+///
+/// Mutation checks: requestsLines passing no id prefix -> red (no stop);
+/// `aria-describedby` dropped in hintLabel -> red; `.hint-label` given
+/// `padding` and `display: inline-block` -> red (boxes move).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_the_not_sent_line_shows_its_hint_at_every_size() {
+    let answer = outcomes_series(&[
+        "upstream_error",
+        "client_disconnect",
+        "cancelled",
+        "gate_blocked",
+    ]);
+    let scenario = request_answers_scenario("tiles-not-sent-hint", &json!([answer]));
+    for (width, font_px) in [(720_u32, 16_u32), (1024, 16), (1440, 16), (1440, 32)] {
+        let window = format!("--window-size={width},900");
+        let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
+
+        let out = browser::run_scenario_in_profile(&scenario, &[&window], &preferences).result;
+
+        let at = format!("{width} px, {font_px} px text");
+        let seen = &out[0];
+        assert_eq!(
+            seen["stops"].as_array().map(Vec::len),
+            Some(1),
+            "{at}: {seen:#}"
+        );
+        assert_not_sent_label(&seen["label"], "1 not sent", &at);
+        let lines = seen["line_height"].as_f64().expect("a height in lines");
+        assert!((lines - 1.0).abs() < 0.1, "{at}: {seen:#}");
+        assert_boxes_unmoved(&seen["boxes"], &at);
+    }
+}
+
+/// Focus on the "not sent" line and its open hint stay through refreshes that
+/// change its count, add lines above it and take them away.
+///
+/// Mutation check: a random part in the id given to hintLabel -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_the_not_sent_hint_keeps_focus_across_refreshes() {
+    let answers = [
+        &["ok", "gate_blocked"][..],
+        &["ok", "gate_blocked", "gate_blocked"],
+        &[
+            "upstream_error",
+            "client_disconnect",
+            "cancelled",
+            "gate_blocked",
+        ],
+        &["ok", "gate_blocked", "gate_blocked", "gate_blocked"],
+    ]
+    .map(outcomes_series);
+
+    let out = browser::run_scenario(&request_answers_scenario(
+        "tiles-not-sent-focus",
+        &json!(answers),
+    ))
+    .result;
+
+    let rounds = out.as_array().expect("one observation per answer");
+    let texts: Vec<&str> = rounds
+        .iter()
+        .map(|r| r["text"].as_str().expect("the line"))
+        .collect();
+    assert_eq!(
+        texts,
+        ["1 not sent", "2 not sent", "1 not sent", "3 not sent"]
+    );
+    for (i, round) in rounds.iter().enumerate() {
+        let at = format!("answer {i}");
+        let hint = &round["hint"];
+        assert_eq!(hint["focused"], true, "{at}: {out:#}");
+        assert_eq!(hint["shown"], true, "{at}: {out:#}");
+        assert_eq!(hint["text"], NOT_SENT_MEANING, "{at}: {out:#}");
+        assert_hint_beside(hint, &at);
     }
 }
 

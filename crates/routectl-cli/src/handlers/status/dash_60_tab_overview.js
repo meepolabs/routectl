@@ -524,7 +524,7 @@
       btn.setAttribute('aria-describedby', tileLabelId(COST_LABEL));
     } else {
       btn.disabled = true;
-      btn.title = 'requests that never reached a provider - not a scope';
+      btn.title = 'requests with no provider recorded - not a scope';
     }
     cardEl.appendChild(btn);
     return cardEl;
@@ -625,7 +625,7 @@
     var lines = document.createDocumentFragment();
     var note = requestsNote(t);
     if (note !== null) { lines.appendChild(subNote(note, num0(t.errors) > 0)); }
-    lines.appendChild(earlyEndingLines(t));
+    lines.appendChild(earlyEndingLines(t, 'overview-requests'));
     return lines;
   }
 

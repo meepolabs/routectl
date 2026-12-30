@@ -436,7 +436,8 @@ fn page_browser_scope_and_model_from_the_address_are_kept_only_in_their_live_set
 }
 
 /// The provider card of the group the ledger leaves unattributed carries no
-/// scope action: clicking it leaves the address and every QUERY unscoped.
+/// scope action: clicking it leaves the address and every QUERY unscoped, and
+/// its tooltip says what the group is.
 /// Positive control: the anthropic card, clicked next, scopes both.
 ///
 /// Mutation check: set the scope action on every card in provCardShell ->
@@ -454,6 +455,10 @@ fn page_browser_the_unattributed_provider_card_sets_no_scope() {
     let placeholder = &out["placeholder"];
     assert_eq!(placeholder["action"], Value::Null, "{out:#}");
     assert_eq!(placeholder["disabled"], true, "{out:#}");
+    assert_eq!(
+        placeholder["title"], "requests with no provider recorded - not a scope",
+        "{out:#}"
+    );
     assert_eq!(placeholder["hash"], "#now", "{out:#}");
     for body in queries(placeholder) {
         assert!(body.get("provider").is_none(), "{body}");

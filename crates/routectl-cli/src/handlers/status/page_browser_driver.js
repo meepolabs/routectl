@@ -303,6 +303,35 @@
     return out;
   }
 
+  // Whether `node` has focus, and the hint the page draws for it now.
+  function hintNow(node) {
+    var hint = document.getElementById('hint');
+    return {
+      focused: document.activeElement === node,
+      shown: hint.matches(':popover-open'),
+      text: hint.textContent,
+      box: boxOf(hint),
+      node_box: boxOf(node)
+    };
+  }
+
+  // The ids of the keyboard stops drawn under `root`, in Tab order (no node
+  // of the page has a positive tabindex); a stop without an id reads as its
+  // tag name.
+  function tabStops(root) {
+    return Array.prototype.filter.call(root.querySelectorAll('*'), function (n) {
+      return n.tabIndex >= 0 && !n.disabled && n.getClientRects().length > 0;
+    }).map(function (n) { return n.id || n.tagName.toLowerCase(); });
+  }
+
+  // The boxes of `nodes` as drawn, then with the content of `holder` replaced
+  // by its shown text alone. Leaves `holder` that way.
+  function boxesWithPlainText(holder, nodes) {
+    var drawn = nodes.map(boxOf);
+    holder.textContent = shownText(holder);
+    return { drawn: drawn, plain: nodes.map(boxOf) };
+  }
+
   // The text of the nodes `aria-describedby` names on `node`, null for none.
   function describedText(node) {
     var ids = (node.getAttribute('aria-describedby') || '').split(' ').filter(Boolean);
@@ -410,6 +439,9 @@
     accessibleName: accessibleName,
     oldCostMarks: oldCostMarks,
     metricLabel: metricLabel,
+    hintNow: hintNow,
+    tabStops: tabStops,
+    boxesWithPlainText: boxesWithPlainText,
     barEdges: barEdges,
     approxType: approxType,
     rangeButton: rangeButton,

@@ -136,9 +136,10 @@
   function tallyRows(root) {
     return Array.prototype.map.call(root.querySelectorAll('.traffic-tally-row'), function (row) {
       var name = row.children[0], value = row.children[1];
+      var hinted = name.querySelector('.has-hint') || name;
       return {
         name: d.shownText(name), value: value.textContent,
-        name_title: name.title || null, name_read: name.textContent,
+        name_title: hinted.title || null, name_read: name.textContent,
         name_box: box(name), value_box: box(value)
       };
     });
@@ -633,6 +634,51 @@
         ended: detailOf(rowId).ended,
         lines: endedLines(byId(rowId)).map(function (line) { return line.textContent; })
       };
+      return out;
+    });
+  });
+
+  // ---- the hint of "Not sent" in opened rows -----------------------------------
+
+  // The keyboard stops of the table with every row closed and then with the
+  // rows of `window.routectlTrafficOpen` opened, any id used twice, how "Not
+  // sent" is named in each opened row and what focus on it shows; then the
+  // first row's hint focused across the next answer; last, the boxes of that
+  // row's detail beside the same with the name's text alone.
+  d.scenario('traffic-not-sent-hint', function () {
+    var ids = window.routectlTrafficOpen.map(function (key) { return TABLE + '-' + key; });
+    function notSentRow(rowId) {
+      return Array.prototype.filter.call(
+        byId(rowId + '-detail').querySelectorAll('.traffic-ended .traffic-tally-row'),
+        function (row) { return d.shownText(row.children[0]) === 'Not sent'; })[0];
+    }
+    function focusState(node) {
+      return { count: notSentRow(ids[0]).children[1].textContent, hint: d.hintNow(node) };
+    }
+    var out = { root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize) };
+    var node;
+    return tableShown().then(function () {
+      out.stops_closed = d.tabStops(byId(TABLE).tBodies[0]);
+      return ids.reduce(function (step, id) {
+        return step.then(function () { return openRow(id); });
+      }, Promise.resolve());
+    }).then(function () {
+      out.stops_open = d.tabStops(byId(TABLE).tBodies[0]);
+      var all = Array.prototype.map.call(document.querySelectorAll('[id]'), function (n) { return n.id; });
+      out.repeated_ids = all.filter(function (id, i) { return all.indexOf(id) !== i; });
+      out.labels = ids.map(function (id) {
+        return d.metricLabel(notSentRow(id).children[0], byId(id + '-detail'));
+      });
+      var name = notSentRow(ids[0]).children[0];
+      node = name.querySelector('.hint-label') || name;
+      node.focus();
+      out.before = focusState(node);
+      return d.waitUntil('the second answer', function () { return answersTo.model >= 2; });
+    }).then(function () { return d.sleep(200); }).then(function () {
+      out.after = focusState(node);
+      var detail = byId(ids[0] + '-detail');
+      var parts = Array.prototype.slice.call(detail.querySelectorAll('.traffic-tally-row > *')).concat(detail);
+      out.boxes = d.boxesWithPlainText(notSentRow(ids[0]).children[0], parts);
       return out;
     });
   });

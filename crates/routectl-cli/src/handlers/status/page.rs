@@ -931,9 +931,9 @@ mod tests {
         for (caller, call) in [
             ("endedEarlyBlock", "earlyEndings(m)"),
             ("earlyEndingLines", "earlyEndings(m)"),
-            ("trafficRow", "endedEarlyBlock(m)"),
+            ("trafficRow", "endedEarlyBlock(m, "),
             ("requestsFigure", "earlyEndingLines(m)"),
-            ("requestsLines", "earlyEndingLines(t)"),
+            ("requestsLines", "earlyEndingLines(t, "),
         ] {
             assert!(function_body(caller).contains(call), "{caller}: {call}");
         }

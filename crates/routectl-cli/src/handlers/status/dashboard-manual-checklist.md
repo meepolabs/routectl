@@ -308,9 +308,11 @@ banner, no retry signal -- silently mislabeled data.
   then what the figure leaves out, and a screen reader reads the tile's label
   as the card's description.
 - Hints on keyboard focus: Tab to a Now tile label with a hint (`Time to first
-  token (p50)`, `Cache hit`, `Estimated cost`), to the Traffic heads `Error
-  rate`, `Estimated cost` and `Cache hit`, and to the Accounts `Estimated
-  cost` head. Each shows its hover text in a box just above it (below it
+  token (p50)`, `Cache hit`, `Estimated cost`), to the red `<n> not sent` line
+  under Now's Requests, to `Not sent` in an opened Traffic row, to the Traffic
+  heads `Error rate`, `Estimated cost` and `Cache hit`, and to the Accounts
+  `Estimated cost` head. A closed Traffic row's `<n> not sent` line is no
+  stop. Each shows its hover text in a box just above it (below it
   where the top bar leaves too little room), the Now cost label's with what
   its figure leaves out on a second line, nothing on the page moves, and
   the box stays inside the window at 720 px and at 200% text. Escape closes
@@ -341,8 +343,8 @@ banner, no retry signal -- silently mislabeled data.
   right-aligned in one column. A row with requests whose client disconnected,
   that were cancelled or that were never sent to a provider lists each count on
   its own line under `Not in error rate` (`Client disconnected`, `Cancelled`,
-  then `Not sent`, which says on hover what it means); a row with none leaves the
-  block out. The closed row has the same counts under its Requests figure, one
+  then `Not sent`, which says on hover and on keyboard focus what it means); a
+  row with none leaves the block out. The closed row has the same counts under its Requests figure, one
   line per kind (`1 disconnected`, `2 cancelled`, then `3 not sent`, the last in
   the failure color and the others muted), and only the figure when all are
   zero; Now's Requests tile has the same lines under its error line. Those

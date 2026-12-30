@@ -144,7 +144,7 @@
   var ALIAS_STEP_KIND = 'alias';
 
   // The label the server gives a group whose rows carry no value for the
-  // grouping (a request that never reached a provider). It names no
+  // grouping (a request with no provider recorded). It names no
   // provider, so it is never a scope; a page.rs test pins it to the server's.
   var UNATTRIBUTED_LABEL = '(unattributed)';
 

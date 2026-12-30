@@ -188,7 +188,7 @@
         value: tile.querySelector('.kpi-value').textContent,
         lines: Array.prototype.map.call(sub.children, function (line) {
           return {
-            text: line.textContent,
+            text: d.shownText(line),
             failing: line.classList.contains('neg'),
             top: line.getBoundingClientRect().top,
             in_tile: line.getBoundingClientRect().right <= tile.getBoundingClientRect().right &&
@@ -201,6 +201,44 @@
         root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
         page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth
       };
+    });
+  });
+
+  function notSentLine() {
+    return document.querySelector('#body-now .kpi .ended-line.neg');
+  }
+
+  // The "not sent" line under the Requests tile: how it is named, what
+  // keyboard focus on it shows, the tile's keyboard stops, and the boxes of
+  // the tile's parts and of every tile beside the same with the line's text
+  // alone.
+  d.scenario('tiles-not-sent-hint', function () {
+    return acrossAnswers(window.routectlRequestAnswers, 'Requests', function () {
+      var tile = tileByLabel('Requests');
+      var line = notSentLine();
+      var parts = Array.prototype.slice.call(tile.querySelectorAll('.kpi-sub > *, .spark'))
+        .concat(Array.prototype.slice.call(document.querySelectorAll('#body-now .kpi')));
+      return {
+        stops: d.tabStops(tile),
+        label: d.metricLabel(line, tile),
+        line_height: line.getBoundingClientRect().height /
+          parseFloat(getComputedStyle(line).lineHeight),
+        boxes: d.boxesWithPlainText(line, parts)
+      };
+    });
+  });
+
+  // The "not sent" line's hint focused once, then read again after each
+  // further answer.
+  d.scenario('tiles-not-sent-focus', function () {
+    var node = null;
+    return acrossAnswers(window.routectlRequestAnswers, 'Requests', function () {
+      if (!node) {
+        node = notSentLine().querySelector('.hint-label') || notSentLine();
+        node.closest('.pane').getAnimations().forEach(function (a) { a.finish(); });
+        node.focus();
+      }
+      return { text: d.shownText(notSentLine()), hint: d.hintNow(node) };
     });
   });
 

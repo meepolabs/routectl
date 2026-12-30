@@ -337,6 +337,7 @@
           hash: location.hash,
           action: btn.getAttribute('data-action'),
           disabled: btn.disabled,
+          title: btn.title,
           queries: sent.slice(from)
         };
       });

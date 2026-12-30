@@ -155,7 +155,7 @@
       cacheHitFigure(m.cache_hit_pct)
     ], {
       pairs: trafficPairs(m),
-      blocks: [errorClassBlock(m), endedEarlyBlock(m), aliasChainBlock(g),
+      blocks: [errorClassBlock(m), endedEarlyBlock(m, rowDomId(tbl.id, key)), aliasChainBlock(g),
         costSourcesBlock(m), missingPriceBlock(trafficMissingPrices(m))]
     }, null, groupName(g));
   }
@@ -271,23 +271,33 @@
   }
 
   // One line per kind for under a Requests figure; empty when there were none.
-  function earlyEndingLines(m) {
+  // With an `idPrefix` a line whose kind has a hint is a keyboard stop showing
+  // it; without one every line is plain text, so a table of figures does not
+  // gain a stop per row.
+  function earlyEndingLines(m, idPrefix) {
     var lines = document.createDocumentFragment();
     earlyEndings(m).forEach(function (kind) {
       var line = document.createElement('span');
       line.className = 'ended-line' + (kind.neg ? ' neg' : '');
-      line.textContent = humanCount(kind.count) + ' ' + kind.word;
+      var text = humanCount(kind.count) + ' ' + kind.word;
+      line.append(idPrefix ? endingLabel(idPrefix, kind, text) : text);
       lines.appendChild(line);
     });
     return lines;
   }
 
-  function endedEarlyBlock(m) {
+  // `text` for `kind`, as a label with the kind's hint where it has one.
+  function endingLabel(idPrefix, kind, text) {
+    return kind.hint ? hintLabel(idPrefix + '-' + idKey(kind.name), text, kind.hint) : text;
+  }
+
+  function endedEarlyBlock(m, rowId) {
     var kinds = earlyEndings(m);
     if (!kinds.length) { return null; }
     var tally = tallyList();
     kinds.forEach(function (kind) {
-      tally.appendChild(tallyRow(kind.name, countCell(humanCount(kind.count)), kind.hint));
+      tally.appendChild(tallyRow(endingLabel(rowId, kind, kind.name),
+        countCell(humanCount(kind.count))));
     });
     return { label: 'Not in error rate', node: tally, cls: 'traffic-ended' };
   }
@@ -324,23 +334,19 @@
 
   // Rows of a name and its value, the names in one column and the values
   // in the next, so every value of the list starts (or, for a count, ends)
-  // at one x. A hint is the name's tooltip, also read by a screen reader.
+  // at one x. A name is text, or a hintLabel where it needs explaining.
   function tallyList() {
     var list = document.createElement('div');
     list.className = 'traffic-tally';
     return list;
   }
 
-  function tallyRow(name, value, hint) {
+  function tallyRow(name, value) {
     var row = document.createElement('div');
     row.className = 'traffic-tally-row';
     var nameEl = document.createElement('span');
     nameEl.className = 'traffic-tally-name';
-    nameEl.textContent = name;
-    if (hint) {
-      nameEl.title = hint;
-      nameEl.appendChild(srOnlyText(' (' + hint + ')'));
-    }
+    nameEl.append(name);
     row.appendChild(nameEl);
     row.appendChild(value || document.createElement('span'));
     return row;

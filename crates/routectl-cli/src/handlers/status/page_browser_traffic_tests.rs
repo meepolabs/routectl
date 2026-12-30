@@ -1255,7 +1255,8 @@ fn row<'a>(out: &'a Value, label: &str) -> &'a Value {
 }
 
 use super::browser_tiles::{
-    COST_LABEL, COST_METHOD, assert_cost_figure, assert_hint_on_focus, assert_no_old_cost_mark,
+    COST_LABEL, COST_METHOD, NOT_SENT_MEANING, assert_boxes_unmoved, assert_cost_figure,
+    assert_hint_beside, assert_hint_on_focus, assert_no_old_cost_mark, assert_not_sent_label,
     cost_fields, cost_rows,
 };
 
@@ -1784,9 +1785,6 @@ const OUTCOME_GROUPS: [OutcomeGroup; 8] = [
     },
 ];
 
-/// What the page says "Not sent" means.
-const NOT_SENT_MEANING: &str = "the request was not sent to a provider: routectl held it back, refused it or could not prepare it";
-
 /// Hours each group's rows are spread over: long enough that the all-time
 /// read is cut into slices.
 const OUTCOME_SPREAD_HOURS: usize = 28 * 24;
@@ -1910,7 +1908,7 @@ fn page_browser_traffic_error_rate_leaves_out_requests_that_ended_early() {
             assert_eq!(tally_rows(ended), want, "`{label}`: {ended:#}");
             for r in ended["rows"].as_array().expect("rows") {
                 let (title, read) = if r["name"] == "Not sent" {
-                    let read = format!("Not sent ({NOT_SENT_MEANING})");
+                    let read = format!("Not sent - {NOT_SENT_MEANING}");
                     (json!(NOT_SENT_MEANING), json!(read))
                 } else {
                     (Value::Null, r["name"].clone())
@@ -2010,6 +2008,92 @@ fn page_browser_traffic_a_closed_row_counts_the_requests_that_ended_early() {
             json!(["11 disconnected", "10 cancelled", "13 not sent"]),
             "{at}: {opened:#}"
         );
+    }
+}
+
+/// "Not sent" in an opened row is a keyboard stop that explains itself on
+/// focus as on hover, at every supported size and with nothing placed
+/// differently than by a plain name; two opened rows share no id. A closed
+/// row's one stop is its toggle, with requests not sent or without. Focus and
+/// the open hint stay through a refresh that changes the count.
+///
+/// Mutation checks: requestsFigure passing an id prefix to earlyEndingLines ->
+/// red (a stop per closed row); endedEarlyBlock given one prefix for every row
+/// -> red (repeated ids); its hint left out -> red (no stop).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_not_sent_explains_itself_in_opened_rows_only() {
+    let first = outcomes_answer();
+    let mut second = first.clone();
+    let busy = second["data"]["groups"]
+        .as_array_mut()
+        .expect("groups")
+        .iter_mut()
+        .find(|g| g["label"] == "busy")
+        .expect("the busy group");
+    busy["metrics"]["not_sent_total"] = json!(14);
+    let opened = ["busy", "held"];
+    for setup in &WIDTH_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario(
+                "traffic-not-sent-hint",
+                "traffic?range=all",
+                &[
+                    (
+                        "routectlTrafficAnswers",
+                        json!({ "model": [&first, &second] }),
+                    ),
+                    ("routectlTrafficOpen", json!(opened.map(id_key))),
+                ],
+            ),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+        let at = setup.name;
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(setup.font_px)),
+            "{at}: {out:#}"
+        );
+        let closed: Vec<&str> = out["stops_closed"]
+            .as_array()
+            .expect("stops")
+            .iter()
+            .map(|s| s.as_str().expect("an id"))
+            .collect();
+        assert_eq!(closed.len(), OUTCOME_GROUPS.len(), "{at}: {closed:?}");
+        assert!(
+            closed.iter().all(|s| s.ends_with("-toggle")),
+            "{at}: {closed:?}"
+        );
+        let want: Vec<String> = closed
+            .iter()
+            .flat_map(|toggle| {
+                let row = toggle.trim_end_matches("-toggle");
+                let is_open = opened
+                    .iter()
+                    .any(|label| row == format!("traffic-groups-{}", id_key(label)));
+                let hint = is_open.then(|| format!("{row}-{}", id_key("Not sent")));
+                std::iter::once((*toggle).to_owned()).chain(hint)
+            })
+            .collect();
+        assert_eq!(out["stops_open"], json!(want), "{at}");
+        assert_eq!(out["repeated_ids"], json!([]), "{at}");
+        for (label, seen) in opened.iter().zip(out["labels"].as_array().expect("labels")) {
+            assert_not_sent_label(seen, "Not sent", &format!("`{label}` at {at}"));
+        }
+        for (state, count) in [("before", "13"), ("after", "14")] {
+            let hint = &out[state]["hint"];
+            assert_eq!(out[state]["count"], count, "{at}: {out:#}");
+            assert_eq!(hint["focused"], true, "{state} at {at}: {out:#}");
+            assert_eq!(hint["shown"], true, "{state} at {at}: {out:#}");
+            assert_eq!(hint["text"], NOT_SENT_MEANING, "{state} at {at}: {out:#}");
+            assert_hint_beside(hint, &format!("{state} at {at}"));
+        }
+        assert_boxes_unmoved(&out["boxes"], at);
     }
 }
 
