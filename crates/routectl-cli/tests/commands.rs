@@ -3256,12 +3256,13 @@ fn seed_near_expiry_seats(xdg: &std::path::Path, seats: &[&str]) {
                 "access_token": "seeded-access-near-expiry",
                 "refresh_token": "seeded-refresh-near-expiry",
                 "token_type": "Bearer",
-                // Well inside the 300s refresh lead, but not yet expired: a
-                // resolving read refreshes here, a presence read does not.
+                // An hour-long token with 30 s left is due for renewal but not
+                // yet expired: a resolving read refreshes here, a presence
+                // read does not.
                 "expires_at_unix": now + 30,
                 "scopes": ["openid", "offline_access"],
                 "account": { "email": "near@example.com", "account_id": "acct-near" },
-                "obtained_at_unix": now
+                "obtained_at_unix": now - 3570
             }),
         );
     }

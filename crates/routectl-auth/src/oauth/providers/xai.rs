@@ -351,7 +351,7 @@ fn parse_token_response_json(body: &str) -> OAuthResult<Resp> {
 /// Project the parsed `Resp` onto the on-disk `TokenRecord`.
 ///
 /// - `expires_at_unix` is `now + expires_in` (a missing/zero `expires_in`
-///   saturates to "already expired", the safe direction).
+///   leaves it at the time of issue, which readers take as an unknown life).
 /// - `refresh_token`: a present-but-empty value is treated the same as an
 ///   absent one -- it can never be used to refresh. On refresh, fall back
 ///   to `prior_refresh` when xAI omits (or empties) it. On exchange
@@ -492,6 +492,42 @@ mod tests {
         assert_eq!(Xai.preferred_callback_port(), Some(56121));
         assert_eq!(Xai.callback_path(), "/callback");
         assert_eq!(Xai.callback_host(), "127.0.0.1");
+    }
+
+    /// A token's life counts from `obtained_at_unix`, so each answer sets it
+    /// to the time it was decoded, whether or not it states a life.
+    #[test]
+    fn every_token_is_stored_with_its_time_of_issue() {
+        let rows = [
+            (
+                "an hour",
+                serde_json::json!({ "access_token": "AT", "expires_in": 3600 }),
+                true,
+            ),
+            (
+                "a life of 0",
+                serde_json::json!({ "access_token": "AT", "expires_in": 0 }),
+                false,
+            ),
+            (
+                "no life",
+                serde_json::json!({ "access_token": "AT" }),
+                false,
+            ),
+        ];
+        for (name, mut body, has_known_life) in rows {
+            for prior_refresh in [None, Some("PRIOR")] {
+                body["refresh_token"] = "RT".into();
+                let before = unix_now();
+                let parsed = parse_token_response_json(&body.to_string()).unwrap();
+                let rec = map_to_record(parsed, prior_refresh).unwrap();
+                assert!(
+                    (before..=unix_now()).contains(&rec.obtained_at_unix),
+                    "{name}"
+                );
+                assert_eq!(rec.has_known_life(), has_known_life, "{name}");
+            }
+        }
     }
 
     #[test]

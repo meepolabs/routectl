@@ -4,7 +4,7 @@ use crate::oauth::file_io;
 use crate::oauth::types::{TokenRecord, unix_now};
 use crate::oauth::{OAuthError, OAuthResult};
 
-use super::{LocalProbe, OAuthStore, PeekedAccessToken, PeekedCredential, REFRESH_LEAD_SECS};
+use super::{LocalProbe, OAuthStore, PeekedAccessToken, PeekedCredential};
 
 impl OAuthStore {
     /// Read the stable account id recorded for `provider`, if any.
@@ -27,10 +27,9 @@ impl OAuthStore {
 
     /// Read the stored access token for `seat` (a seat key) without ever
     /// refreshing or writing: no token-endpoint call, no file write, no
-    /// cooldown change. `Ready` only when the token is outside
-    /// `REFRESH_LEAD_SECS` of expiry, so a caller never sends a token the
-    /// refresh path is about to rotate; `NotReady` inside that window;
-    /// `Missing` when the seat has no record.
+    /// cooldown change. `Ready` only when the token is not due for renewal,
+    /// so a caller never sends a token the refresh path is about to rotate;
+    /// `NotReady` once it is; `Missing` when the seat has no record.
     pub async fn peek_access_token(&self, seat: &str) -> PeekedAccessToken {
         peek_token(self.inner.file.read().await.get(seat))
     }
@@ -287,16 +286,17 @@ impl OAuthStore {
     /// presence from the in-memory cache WITHOUT any network I/O -- never
     /// calls `get`/`refresh_under_lock`, never touches the token endpoint.
     /// Consumed by the activation compute; the resolution semantics are
-    /// deliberately more lenient than `get`'s near-expiry refresh trigger.
+    /// deliberately more lenient than `get`, which renews a token that is due.
     ///
-    /// Any seat of the provider (bare or labeled) resolving counts as
-    /// `Present`. `Present` when a seat's access token is unexpired
-    /// (raw `expires_at_unix > now`, NOT the 300s near-expiry lead) OR a
-    /// refresh token is stored. `Expired` when a record exists but every
-    /// seat's access token is expired AND carries no refresh token.
-    /// `Missing` when no record exists for the provider. Never returns
-    /// `StoreUnavailable` -- that is a caller-side value for when no oauth
-    /// store exists at all.
+    /// - `Present` when any seat of the provider (bare or labeled) has an
+    ///   unexpired access token (one that is merely due for renewal still
+    ///   is) OR a stored refresh token.
+    /// - `Expired` when a record exists but every seat's access token is
+    ///   expired AND carries no refresh token.
+    /// - `Missing` when no record exists for the provider.
+    ///
+    /// Never returns `StoreUnavailable` -- that is a caller-side value for
+    /// when no oauth store exists at all.
     pub async fn probe_local(&self, provider_id: &str) -> LocalProbe {
         let guard = self.inner.file.read().await;
         let seats = guard.seats_for_provider(provider_id);
@@ -353,7 +353,7 @@ impl OAuthStore {
 fn peek_token(record: Option<&TokenRecord>) -> PeekedAccessToken {
     match record {
         None => PeekedAccessToken::Missing,
-        Some(rec) if rec.near_expiry(REFRESH_LEAD_SECS, unix_now()) => PeekedAccessToken::NotReady,
+        Some(rec) if rec.is_due(unix_now()) => PeekedAccessToken::NotReady,
         Some(rec) => PeekedAccessToken::Ready(rec.access_token.clone()),
     }
 }

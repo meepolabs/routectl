@@ -345,17 +345,21 @@ async fn a_relogin_readmits_a_placeholder_seat_by_rebuilding_the_router() {
 #[tokio::test]
 #[serial_test::serial]
 async fn a_relogin_with_a_token_already_due_for_refresh_readmits_a_placeholder_seat() {
-    for (name, lifetime_secs) in [("200 s token", Some(200)), ("no known lifetime", None)] {
+    for (name, age, lifetime_secs) in [
+        ("200 s token", 150, Some(200)),
+        ("no known lifetime", 3400, None),
+    ] {
         // Arrange
         let dir = tempfile::tempdir().unwrap();
         let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
         let rig = Rig::new(dir.path(), SeatA::Dead).await;
         rig.accept_only_the_new_token().await;
         rig.flow.set_script(ScriptedRefresh::Mint(NEW_TOKEN.into()));
-        let expires_at = lifetime_secs.map_or(0, |secs| rig.stamp + secs);
+        let obtained_at = rig.stamp - age;
+        let expires_at = lifetime_secs.map_or(0, |secs| obtained_at + secs);
         write_records(
             &rig.creds,
-            Some(record("tok-a-short", expires_at, rig.stamp + 1)),
+            Some(record("tok-a-short", expires_at, obtained_at)),
             rig.stamp,
         );
 

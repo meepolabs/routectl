@@ -381,18 +381,27 @@ fn read_line_from_bufread(reader: impl std::io::BufRead, max_bytes: usize) -> OA
 }
 
 fn print_login_success(flow: &'static dyn OAuthFlow, rec: &crate::oauth::TokenRecord) {
+    println!("{}", login_success_text(flow, rec));
+}
+
+fn login_success_text(flow: &dyn OAuthFlow, rec: &crate::oauth::TokenRecord) -> String {
     let who = rec
         .account
         .email
         .as_deref()
         .or(rec.account.account_id.as_deref())
         .unwrap_or("(no account info)");
-    println!(
-        "Logged in to {} as {who} (provider id: {}). Token expires in {} seconds.",
+    let life = if rec.has_known_life() {
+        let secs = rec.expiry().saturating_sub(rec.obtained_at_unix);
+        format!("expires in {secs} seconds")
+    } else {
+        crate::oauth::TokenRecord::UNKNOWN_LIFE.to_string()
+    };
+    format!(
+        "Logged in to {} as {who} (provider id: {}). Token {life}.",
         flow.display_name(),
         flow.provider_id(),
-        rec.expires_at_unix.saturating_sub(rec.obtained_at_unix)
-    );
+    )
 }
 
 // ---------------- callback handler ----------------
@@ -555,6 +564,41 @@ const REJECTED_HTML: &str = r"<!doctype html>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_login_says_how_long_its_token_lives_or_that_it_does_not_know() {
+        const ISSUED: u64 = 1_000_000;
+        for (name, expires_at, life) in [
+            (
+                "a stated life",
+                ISSUED + 200,
+                "Token expires in 200 seconds.",
+            ),
+            (
+                "no usable life",
+                ISSUED,
+                "Token lifetime unknown; assumed to expire in ~1h.",
+            ),
+        ] {
+            let record = serde_json::from_value(serde_json::json!({
+                "access_token": "tok",
+                "refresh_token": "rtok",
+                "expires_at_unix": expires_at,
+                "account": { "email": "a@example.com" },
+                "obtained_at_unix": ISSUED,
+            }))
+            .unwrap();
+            let flow = providers::lookup("xai").unwrap();
+            assert_eq!(
+                login_success_text(flow, &record),
+                format!(
+                    "Logged in to {} as a@example.com (provider id: xai). {life}",
+                    flow.display_name()
+                ),
+                "{name}"
+            );
+        }
+    }
 
     // ----- read_line_from_bufread tests -----
 

@@ -2539,7 +2539,7 @@ credential could not be read at build.
 | Level | Target | `event` | Fields | When |
 |---|---|---|---|---|
 | WARN | `routectl_router::router::seat_transitions` | `seat_unusable` | `pool`, `member`, `account`, `cause`, `eligible`, `configured` | The account's credential became unusable. A placeholder seat a reload builds is marked, and logged, only when that reload commits; a rejected reload logs nothing. `cause` is `revoked` (the identity provider refused the refresh token), `not_logged_in` (no login is stored), `unreadable` (the credential source exists but cannot be read) or `expired` (the access token passed its expiry while background refreshes kept failing on network errors, 429 or 5xx). `eligible` / `configured` are the pool's live seat counts after the change. Every model on the account answers `credential_unusable` until it recovers: re-login the seat (`routectl login <provider> --label <label>`, or `routectl login <provider>` for the default seat). |
-| INFO | `routectl_router::router::seat_transitions` | `seat_recovered` | `pool`, `member`, `account`, `cause`, `eligible`, `configured` | A reload that may have changed the credential reset the account, or a background refresh succeeded on an `expired` seat. `cause` is the cause that was cleared. |
+| INFO | `routectl_router::router::seat_transitions` | `seat_recovered` | `pool`, `member`, `account`, `cause`, `eligible`, `configured` | A reload that may have changed the credential reset the account, or the background check renewed the token of an `expired` seat or found it renewed. `cause` is the cause that was cleared. |
 
 One line is logged per pool seat on the account. An account no pool holds
 (a direct model's login) logs one line with `account` and `cause` only. A
@@ -2608,8 +2608,8 @@ The background usage poll (see [CONFIGURATION.md](CONFIGURATION.md#background-us
 logs one DEBUG line per seat it polls, target `routectl_cli::server::usage_poll`,
 `event=usage_poll`, message `usage poll finished`, with fields `account` (the
 seat key), `outcome` and `status`. `outcome` is one of `accepted`, `no_windows`
-(the account reported no usage windows), `token_not_ready` (no token outside the
-refresh lead; nothing was sent), `paused` (a 429 paused the vendor), `redirect`,
+(the account reported no usage windows), `token_not_ready` (no token, or one
+due for a refresh; nothing was sent), `paused` (a 429 paused the vendor), `redirect`,
 `auth` (401 or 403, or a Codex login with no account id), `http` (any other
 non-200 status, carried in `status`), `timeout`, `transport`, `too_large`,
 `malformed` (the body did not reduce, or the meter refused it) and `superseded`

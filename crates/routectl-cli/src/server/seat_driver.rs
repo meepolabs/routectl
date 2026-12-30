@@ -28,9 +28,11 @@ use tokio::time::MissedTickBehavior;
 
 /// How often the driver sweeps the configured seats.
 ///
-/// A code constant, not an operator knob: a seat is due only inside the
-/// store's refresh lead window, so the interval bounds how late inside that
-/// window a refresh starts, and it must stay well under it.
+/// A code constant, not an operator knob: a token is due at most five minutes
+/// before its expiry, the interval bounds how late after that a refresh
+/// starts, and it must stay well under those five minutes. A token that lives
+/// less than two minutes can expire between two sweeps; its next request then
+/// renews it.
 pub(super) const SEAT_DRIVER_INTERVAL: std::time::Duration = std::time::Duration::from_mins(1);
 
 /// The OAuth providers whose configured seats the driver keeps refreshed.
@@ -114,8 +116,8 @@ pub(super) trait SeatJob: Send + Sync {
     ) -> SeatVerdict;
 }
 
-/// Refresh each configured Anthropic and Codex seat whose access token is
-/// inside the store's refresh lead window.
+/// Refresh each configured Anthropic and Codex seat whose access token is due
+/// for renewal.
 pub(super) struct RefreshJob {
     store: Arc<OAuthStore>,
     failures: Arc<RefreshFailures>,
@@ -170,7 +172,10 @@ impl SeatJob for RefreshJob {
     ) -> SeatVerdict {
         self.failures.record(router, seat, generation, outcome);
         match outcome {
-            RefreshOutcome::NotDue => SeatVerdict::Quiet,
+            RefreshOutcome::NotDue => {
+                router.credential_valid_in_generation(&seat.account, generation);
+                SeatVerdict::Quiet
+            }
             RefreshOutcome::Refreshed => {
                 settle_refreshed(router, seat, generation);
                 SeatVerdict::Quiet

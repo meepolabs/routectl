@@ -181,7 +181,7 @@ fn login_of(value: Option<&str>, pick: fn(&Login) -> Option<&'static str>) -> &'
 enum Expiry {
     /// Far in the future: no read is due for refresh.
     Far,
-    /// Inside the store's refresh lead: the next read refreshes it.
+    /// Due for renewal: the next read refreshes it.
     Near,
     /// An hour ago.
     Past,
@@ -964,7 +964,7 @@ async fn a_readmitted_placeholder_sends_its_recovered_identity() {
     .await;
 }
 
-/// A rig whose seat a is inside the refresh lead, on a token endpoint that
+/// A rig whose seat a is due for renewal, on a token endpoint that
 /// answers `refresh`.
 fn near_expiry_start(refresh: ScriptedRefresh) -> Start {
     let mut start = Start::default();

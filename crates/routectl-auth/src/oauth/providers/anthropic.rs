@@ -426,6 +426,46 @@ mod tests {
         assert_eq!(Anthropic.manual_redirect_url(), MANUAL_REDIRECT_URL);
     }
 
+    /// A token's life counts from `obtained_at_unix`, so each answer sets it
+    /// to the time it was decoded, whether or not it states a life.
+    #[test]
+    fn every_token_is_stored_with_its_time_of_issue() {
+        let rows = [
+            (
+                "an hour",
+                serde_json::json!({ "access_token": "AT", "expires_in": 3600 }),
+                true,
+            ),
+            (
+                "a life of 0",
+                serde_json::json!({ "access_token": "AT", "expires_in": 0 }),
+                false,
+            ),
+        ];
+        for (name, mut body, has_known_life) in rows {
+            for prior_refresh in [None, Some("PRIOR")] {
+                body["refresh_token"] = "RT".into();
+                let before = unix_now();
+                let parsed = parse_token_response_json(&body.to_string()).unwrap();
+                let rec = map_to_record(parsed, prior_refresh).unwrap();
+                assert!(
+                    (before..=unix_now()).contains(&rec.obtained_at_unix),
+                    "{name}"
+                );
+                assert_eq!(rec.has_known_life(), has_known_life, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_token_response_without_a_lifetime_is_refused() {
+        let body = r#"{ "access_token": "AT", "refresh_token": "RT" }"#;
+        assert!(matches!(
+            parse_token_response_json(body),
+            Err(OAuthError::TokenEndpoint(_))
+        ));
+    }
+
     #[test]
     fn parse_token_response_with_account_id_field() {
         let body = r#"{

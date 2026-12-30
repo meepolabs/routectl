@@ -20,12 +20,24 @@ use zeroize::Zeroize;
 /// re-login is a strict improvement over silent translation bugs).
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// The most time before its expiry at which a token is renewed. Matches the
+/// 5-minute lead of codex CLI (`codex-rs/login/src/auth/manager.rs:87`):
+/// wide enough that the refresh POST and the atomic disk write complete
+/// before expiry on a healthy network.
+pub(crate) const REFRESH_LEAD_SECS: u64 = 300;
+
+/// The life of a token whose own life is unknown. Long enough that a working
+/// login is not renewed for every request; bounded, because an upstream that
+/// answers an expired token with something other than a 401 would otherwise
+/// never have it renewed.
+const ASSUMED_LIFE_SECS: u64 = 3600;
+
 /// Shared "now in unix seconds" helper for the OAuth subsystem.
 /// One implementation, used by `OAuthStore`, the Anthropic flow's
 /// token decoder, and `routectl whoami`. Saturates to 0 on systems
 /// whose clock is set before 1970 (pathological but possible in
-/// containers); a 1970 expiry will look "expired" everywhere, which
-/// is the safe direction.
+/// containers); there no stored token reads as expired, and only the
+/// upstream's 401 has one renewed.
 ///
 /// Wall-clock dependency: reads the system clock, NOT a monotonic
 /// source. OAuth `expires_at_unix` decisions depend on this value;
@@ -111,8 +123,10 @@ pub struct TokenRecord {
     #[serde(default = "default_token_type")]
     pub token_type: String,
 
-    /// Absolute Unix timestamp (seconds) of access_token expiry.
-    pub expires_at_unix: u64,
+    /// Absolute Unix timestamp (seconds) of access_token expiry, as the
+    /// provider stated it. Readers ask [`TokenRecord::expiry`], which also
+    /// covers a token whose life is unknown.
+    pub(crate) expires_at_unix: u64,
 
     /// Scopes the access_token was granted.
     #[serde(default)]
@@ -125,8 +139,9 @@ pub struct TokenRecord {
     #[serde(default)]
     pub account: AccountInfo,
 
-    /// Absolute Unix timestamp of when this record was written.
-    /// `routectl whoami` shows it. Diagnostic only.
+    /// Absolute Unix timestamp of when the token was issued: each provider
+    /// flow reads the local clock as it decodes the token response. The
+    /// token's life counts from here, and `routectl whoami` shows it.
     pub obtained_at_unix: u64,
 
     /// Stable per-credential session id (UUIDv4) used in the
@@ -208,23 +223,51 @@ impl fmt::Debug for AccountInfo {
 }
 
 impl TokenRecord {
-    /// True if `expires_at_unix` is within `lead_secs` of `now_unix`,
-    /// or already in the past. Saturates at zero on past-expiry so a
-    /// clock that jumps far backward does not produce a weird "valid"
-    /// signal.
-    pub const fn near_expiry(&self, lead_secs: u64, now_unix: u64) -> bool {
-        self.expires_at_unix.saturating_sub(now_unix) < lead_secs
+    /// What a command that has just obtained a token says in place of its
+    /// expiry when [`Self::has_known_life`] is false.
+    pub const UNKNOWN_LIFE: &str = "lifetime unknown; assumed to expire in ~1h";
+
+    /// Whether the token's life is known: it has a stated expiry, and that
+    /// lies after its time of issue.
+    pub const fn has_known_life(&self) -> bool {
+        self.expires_at_unix > self.obtained_at_unix
+    }
+
+    const fn life(&self) -> u64 {
+        if self.has_known_life() {
+            self.expires_at_unix - self.obtained_at_unix
+        } else {
+            ASSUMED_LIFE_SECS
+        }
+    }
+
+    /// When the access token expires, in Unix seconds. A token whose life is
+    /// unknown is taken to live one hour from its time of issue.
+    pub const fn expiry(&self) -> u64 {
+        self.obtained_at_unix.saturating_add(self.life())
+    }
+
+    /// Whether the access token has expired by [`Self::expiry`].
+    pub const fn is_expired(&self, now_unix: u64) -> bool {
+        self.expiry() <= now_unix
+    }
+
+    /// Whether the access token is to be renewed before it is used again:
+    /// less than five minutes are left until [`Self::expiry`], or less than
+    /// half of the token's life where that is shorter.
+    pub const fn is_due(&self, now_unix: u64) -> bool {
+        let left = self.expiry().saturating_sub(now_unix);
+        left < REFRESH_LEAD_SECS && left * 2 < self.life()
     }
 
     /// True when this seat can serve or renew a request without a fresh
-    /// login: the access token is unexpired (raw `expires_at_unix >
-    /// now_unix`, not the near-expiry lead) OR a refresh token is stored
-    /// to renew it. The single per-seat usability predicate: every read-only
+    /// login: the access token is unexpired ([`Self::is_expired`], which a
+    /// token that is merely due is not) OR a refresh token is stored to
+    /// renew it. The single per-seat usability predicate: every read-only
     /// diagnostic derives a seat's state from here so one credential never
     /// renders two conflicting states across a report.
     pub fn is_locally_usable(&self, now_unix: u64) -> bool {
-        let unexpired = self.expires_at_unix > now_unix;
-        unexpired || self.has_refresh_token()
+        !self.is_expired(now_unix) || self.has_refresh_token()
     }
 
     /// Whether a refresh token is stored. A login minted without one keeps
@@ -371,22 +414,105 @@ mod tests {
         }
     }
 
-    #[test]
-    fn near_expiry_true_within_lead() {
-        let rec = rec_at(100);
-        assert!(rec.near_expiry(60, 50)); // 50s left, 60s lead -> near
+    fn rec_issued(obtained_at: u64, expires_at: u64) -> TokenRecord {
+        TokenRecord {
+            obtained_at_unix: obtained_at,
+            ..rec_at(expires_at)
+        }
     }
 
     #[test]
-    fn near_expiry_false_outside_lead() {
-        let rec = rec_at(1000);
-        assert!(!rec.near_expiry(60, 50)); // 950s left, 60s lead -> not near
+    fn a_token_is_due_five_minutes_or_half_its_life_before_its_expiry() {
+        const ISSUED: u64 = 1_000_000;
+        //  name, obtained_at, expires_at, expiry, seconds left when first due
+        #[rustfmt::skip]
+        let rows = [
+            ("an hour", ISSUED, ISSUED + 3600, ISSUED + 3600, 299),
+            ("ten minutes", ISSUED, ISSUED + 600, ISSUED + 600, 299),
+            ("just under ten minutes", ISSUED, ISSUED + 598, ISSUED + 598, 298),
+            ("200 seconds", ISSUED, ISSUED + 200, ISSUED + 200, 99),
+            ("an odd life", ISSUED, ISSUED + 201, ISSUED + 201, 100),
+            ("one second", ISSUED, ISSUED + 1, ISSUED + 1, 0),
+            ("no time of issue", 0, ISSUED, ISSUED, 299),
+            ("no expiry", ISSUED, 0, ISSUED + 3600, 299),
+            ("expires as it is issued", ISSUED, ISSUED, ISSUED + 3600, 299),
+            ("expires before it is issued", ISSUED, ISSUED - 1, ISSUED + 3600, 299),
+        ];
+        for (name, obtained_at, expires_at, expiry, left) in rows {
+            let rec = rec_issued(obtained_at, expires_at);
+            assert_eq!(rec.expiry(), expiry, "{name}");
+            assert!(!rec.is_due(expiry - left - 1), "{name}: due too early");
+            assert!(rec.is_due(expiry - left), "{name}: due too late");
+            assert!(!rec.is_expired(expiry - 1), "{name}: expired too early");
+            assert!(rec.is_expired(expiry), "{name}: expired too late");
+        }
+    }
+
+    /// The rule before a token's own life counted.
+    const fn was_due(rec: &TokenRecord, now: u64) -> bool {
+        rec.expires_at_unix.saturating_sub(now) < 300
     }
 
     #[test]
-    fn near_expiry_true_when_already_expired() {
-        let rec = rec_at(50);
-        assert!(rec.near_expiry(60, 100)); // expired -> "near" (saturates to 0)
+    fn no_token_is_due_or_expired_earlier_than_under_a_fixed_lead() {
+        const NOW: u64 = 1_800_000_000;
+        const OFFSETS: [i64; 21] = [
+            -100_000_000,
+            -86_400,
+            -7200,
+            -3601,
+            -3600,
+            -3301,
+            -3300,
+            -301,
+            -300,
+            -100,
+            -1,
+            0,
+            1,
+            100,
+            299,
+            300,
+            301,
+            599,
+            600,
+            3600,
+            100_000_000,
+        ];
+        let times: Vec<u64> = OFFSETS
+            .iter()
+            .map(|offset| NOW.saturating_add_signed(*offset))
+            .chain([0, 1, u64::MAX])
+            .collect();
+        let (mut still_due, mut no_longer_due, mut still_not_due) = (0, 0, 0);
+
+        for &obtained_at in &times {
+            for &expires_at in &times {
+                let rec = rec_issued(obtained_at, expires_at);
+                for &now in &times {
+                    let case = format!("issued {obtained_at}, expires {expires_at}, now {now}");
+                    match (was_due(&rec, now), rec.is_due(now)) {
+                        (true, true) => still_due += 1,
+                        (true, false) => no_longer_due += 1,
+                        (false, false) => still_not_due += 1,
+                        (false, true) => panic!("due earlier than before: {case}"),
+                    }
+                    assert!(
+                        !rec.is_expired(now) || rec.is_due(now),
+                        "expired but not due: {case}"
+                    );
+                    assert!(
+                        !rec.is_expired(now) || rec.expires_at_unix <= now,
+                        "expired earlier than before: {case}"
+                    );
+                }
+            }
+        }
+
+        assert!(
+            still_due > 0 && no_longer_due > 0 && still_not_due > 0,
+            "the grid must reach every outcome: {still_due}, {no_longer_due}, {still_not_due}"
+        );
     }
 
     fn rec_no_refresh(expires_at: u64) -> TokenRecord {
@@ -412,8 +538,24 @@ mod tests {
 
     #[test]
     fn is_locally_usable_false_at_exact_expiry_without_refresh() {
-        // Raw `expires_at_unix > now`: equality is expired, not usable.
+        // Equality is expired, not usable.
         assert!(!rec_no_refresh(1000).is_locally_usable(1000));
+    }
+
+    #[test]
+    fn the_words_for_an_unknown_life_name_the_life_assumed_for_it() {
+        let hours = rec_issued(1_000_000, 0).expiry() - 1_000_000;
+        assert!(TokenRecord::UNKNOWN_LIFE.ends_with(&format!(" ~{}h", hours / 3600)));
+    }
+
+    #[test]
+    fn is_locally_usable_for_an_hour_when_the_life_is_unknown() {
+        let rec = TokenRecord {
+            obtained_at_unix: 10_000,
+            ..rec_no_refresh(0)
+        };
+        assert!(rec.is_locally_usable(13_599));
+        assert!(!rec.is_locally_usable(13_600));
     }
 
     #[test]

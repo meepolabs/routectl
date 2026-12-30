@@ -15,9 +15,6 @@ struct Case {
     upstream_delay: Duration,
     /// The most token calls any one request makes on the held clock.
     calls_per_request: usize,
-    /// The count on the held clock lies outside the range seen in real time,
-    /// so it is no limit.
-    real_time_only: bool,
 }
 
 impl Case {
@@ -58,16 +55,11 @@ impl Case {
 /// The limits of a case, whole and then streamed.
 struct Limits {
     calls: [usize; 2],
-    in_real_time: [usize; 2],
     per_request: usize,
 }
 
 const fn limits(calls: [usize; 2], per_request: usize) -> Limits {
-    Limits {
-        calls,
-        in_real_time: calls,
-        per_request,
-    }
+    Limits { calls, per_request }
 }
 
 fn whole_and_streamed(row: Row, limits: &Limits) -> [Case; 2] {
@@ -75,13 +67,12 @@ fn whole_and_streamed(row: Row, limits: &Limits) -> [Case; 2] {
         row: Row {
             streamed,
             calls: limits.calls[usize::from(streamed)],
-            calls_in_real_time: limits.in_real_time[usize::from(streamed)],
+            calls_in_real_time: limits.calls[usize::from(streamed)],
             ..row
         },
         event: None,
         upstream_delay: UPSTREAM_DELAY,
         calls_per_request: limits.per_request,
-        real_time_only: false,
     })
 }
 
@@ -92,7 +83,7 @@ const SIXTY: Traffic = Traffic::Paced {
     leaves: false,
 };
 
-/// Issued for an hour and inside the renewal lead.
+/// Issued for an hour and due for renewal.
 const DUE: Stored = Stored {
     lifetime: HOUR,
     left: 240,
@@ -147,42 +138,28 @@ fn due_and_rejected_cases() -> Vec<Case> {
     .collect()
 }
 
-/// Tokens without an expiry are accepted, and every 4th client leaves. When
-/// each refresh token works once, a client that leaves during the renewal can
-/// lose the new one, and the login with it.
+/// Tokens without an expiry are accepted, and every 4th client leaves. Such a
+/// token is taken to live an hour, so none is renewed here and no client can
+/// leave during a renewal.
 fn no_expiry_and_leaving_cases() -> Vec<Case> {
-    [
-        (50, true, limits([60, 60], 1), End::Served),
-        (100, true, limits([60, 60], 1), End::Served),
-        (
-            50,
-            false,
-            Limits {
-                calls: [14, 14],
-                in_real_time: [16, 20],
-                per_request: 1,
-            },
-            End::Paused,
-        ),
-        (100, false, limits([60, 60], 1), End::Served),
-    ]
-    .into_iter()
-    .flat_map(|(gap_ms, is_reusable, limits, end)| {
-        let row = Row {
-            stored: Stored::new(NO_EXPIRY),
-            rejects: Rejects::Nothing,
-            lifetime: NO_EXPIRY,
-            is_reusable,
-            traffic: Traffic::Paced {
-                gap_ms,
-                leaves: true,
-            },
-            end,
-            ..ROW
-        };
-        whole_and_streamed(row, &limits)
-    })
-    .collect()
+    [(50, true), (100, true), (50, false), (100, false)]
+        .into_iter()
+        .flat_map(|(gap_ms, is_reusable)| {
+            let row = Row {
+                stored: Stored::new(NO_EXPIRY),
+                rejects: Rejects::Nothing,
+                lifetime: NO_EXPIRY,
+                is_reusable,
+                traffic: Traffic::Paced {
+                    gap_ms,
+                    leaves: true,
+                },
+                end: End::Served,
+                ..ROW
+            };
+            whole_and_streamed(row, &limits([0, 0], 0))
+        })
+        .collect()
 }
 
 /// A renewal returns the stored access token again. Rejected, it looks like
@@ -263,15 +240,9 @@ fn heavy_cases() -> Vec<Case> {
         },
         ..ROW
     };
-    let limits = Limits {
-        calls: [153, 57],
-        in_real_time: [184, 57],
-        per_request: 2,
-    };
-    whole_and_streamed(row, &limits)
+    whole_and_streamed(row, &limits([19, 19], 1))
         .map(|case| Case {
             upstream_delay: Duration::from_secs(1),
-            real_time_only: case.row.streamed,
             ..case
         })
         .to_vec()
@@ -283,8 +254,8 @@ fn heavy_cases() -> Vec<Case> {
 /// time pass, and the pause is longer than the five minutes.
 fn background_check_cases() -> Vec<Case> {
     [
-        (Rejects::Nothing, limits([35, 35], 1), End::Served),
-        (Rejects::EveryToken, limits([8, 8], 3), End::Paused),
+        (Rejects::Nothing, limits([7, 7], 1), End::Served),
+        (Rejects::EveryToken, limits([6, 6], 1), End::Paused),
     ]
     .into_iter()
     .flat_map(|(rejects, limits, end)| {
@@ -305,7 +276,7 @@ fn background_check_cases() -> Vec<Case> {
 fn chain_cases() -> Vec<Case> {
     #[rustfmt::skip]
     let calls_per_request = [
-        1, 2, 2, 5, 2, 3, 3, 6, // the endpoint mints
+        1, 1, 2, 2, 2, 2, 3, 3, // the endpoint mints
         1, 2, 1, 1, 1, 1, // it fails
     ];
     let rows = chain_rows();
@@ -318,14 +289,12 @@ fn chain_cases() -> Vec<Case> {
                 event: None,
                 upstream_delay: UPSTREAM_DELAY,
                 calls_per_request,
-                real_time_only: false,
             })
         })
         .collect()
 }
 
-async fn assert_cases(mut cases: Vec<Case>, clock: Clock) {
-    cases.retain(|case| clock == Clock::Wall || !case.real_time_only);
+async fn assert_cases(cases: Vec<Case>, clock: Clock) {
     assert_no_faults(cases, clock, |case| case.fault(clock)).await;
 }
 

@@ -310,12 +310,14 @@ fn expire_seat_a(creds: &Path, now: u64) {
     .expect("write creds");
 }
 
-/// Rewrite one stored login: a new access token, expiring at `expires_at`.
+/// Rewrite one stored login: a new access token, issued for an hour that ends
+/// at `expires_at`.
 fn rewrite_login(creds: &Path, seat: &str, token: &str, expires_at: u64) {
     let mut doc: serde_json::Value =
         serde_json::from_slice(&std::fs::read(creds).expect("read creds")).expect("parse creds");
     doc["providers"][seat]["access_token"] = token.into();
     doc["providers"][seat]["expires_at_unix"] = expires_at.into();
+    doc["providers"][seat]["obtained_at_unix"] = (expires_at - 3600).into();
     std::fs::write(creds, doc.to_string()).expect("write creds");
 }
 
@@ -439,9 +441,80 @@ impl OfflineStart {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn a_renewed_placeholder_comes_back_whatever_life_its_new_token_has() {
+    for (case, expires_in) in [
+        ("an hour", Some(3600)),
+        ("200 s", Some(200)),
+        ("no stated life", None),
+    ] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let start = OfflineStart::new(
+            dir.path(),
+            &pool_only_config_text(),
+            ScriptedRefresh::Transient,
+        )
+        .await;
+        let renewed = ScriptedRefresh::MintPair {
+            access: "tok-a-renewed".into(),
+            refresh: "refresh-a-renewed".into(),
+            expires_in,
+        };
+        let posts = start.flow.post_count();
+        start.refresh_in_background("anthropic#a", renewed).await;
+
+        // Act
+        start.rig.reload_credentials().await;
+
+        // Assert
+        assert_eq!(start.rig.seat("claude#seat_a"), (None, true), "{case}");
+        assert_eq!(start.flow.post_count() - posts, 1, "{case}: token calls");
+    }
+}
+
+/// A placeholder has no provider: a check that finds its token renewed says
+/// nothing the rebuild has not yet done.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_placeholder_keeps_its_expired_mark_until_the_rebuild_readmits_it() {
+    // Arrange: a failed background refresh marks the placeholder expired,
+    // then its token is renewed outside the background check.
+    let dir = tempfile::tempdir().unwrap();
+    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+    let start = OfflineStart::new(
+        dir.path(),
+        &pool_only_config_text(),
+        ScriptedRefresh::Transient,
+    )
+    .await;
+    start
+        .refresh_in_background("anthropic#a", ScriptedRefresh::Transient)
+        .await;
+    start.end_refresh_pauses();
+    start
+        .flow
+        .set_script(ScriptedRefresh::Mint("tok-a-renewed".into()));
+    let renewed = start.rig.oauth.refresh_if_due("anthropic", Some("a")).await;
+    assert_eq!(renewed, routectl_auth::RefreshOutcome::Refreshed, "premise");
+    let posts = start.flow.post_count();
+
+    // Act
+    sweep(&start.job(), &start.rig.swap.load_full()).await;
+    let before_the_rebuild = start.rig.seat("claude#seat_a");
+    start.rig.reload_credentials().await;
+
+    // Assert
+    assert_eq!(before_the_rebuild, (Some(UnusableCause::Expired), false));
+    assert_eq!(start.rig.seat("claude#seat_a"), (None, true));
+    assert_eq!(start.flow.post_count(), posts, "premise: not due");
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn a_renewed_placeholder_whose_rebuild_fails_is_tried_once_however_many_reloads_follow() {
-    // The second row's sibling is due again at every reload, like a login
-    // whose tokens never outlive the refresh lead: this rebuild leaves it be.
+    // The second row's sibling is due again at every reload: this rebuild
+    // leaves it be.
     for (case, sibling_is_always_due) in [("sibling not due", false), ("sibling always due", true)]
     {
         // Arrange
@@ -909,8 +982,9 @@ async fn a_renewed_login_comes_back_beside_one_logged_out_while_an_earlier_rebui
                             login["account"]["account_id"] = "acct-synthetic".into();
                             logins.insert(format!("codex#{label}"), login);
                         }
-                        logins["codex#b"]["expires_at_unix"] =
-                            now.saturating_add_signed(seconds_left).into();
+                        let expires_at = now.saturating_add_signed(seconds_left);
+                        logins["codex#b"]["expires_at_unix"] = expires_at.into();
+                        logins["codex#b"]["obtained_at_unix"] = (expires_at - 3600).into();
                     });
                 },
             )

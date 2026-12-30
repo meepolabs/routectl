@@ -46,18 +46,6 @@ use crate::oauth::{OAuthError, OAuthResult};
 #[cfg(any(test, feature = "test-utils"))]
 use crate::oauth::providers;
 
-/// Re-read window: a `get()` call within `near_expiry(REFRESH_LEAD_SECS)`
-/// of expiry triggers a refresh through `refresh_under_lock`. 300s
-/// matches codex CLI's 5-minute refresh lead in
-/// `codex-rs/login/src/auth/manager.rs:87`. Wide enough that the
-/// refresh POST + atomic disk write completes before expiry on a
-/// healthy network; narrow enough that most requests serve from the
-/// in-memory cache without touching the token endpoint. Operators on
-/// flaky networks may want to widen this; pinned here as a const
-/// because no production driver has yet asked for per-deployment
-/// tuning.
-pub const REFRESH_LEAD_SECS: u64 = 300;
-
 /// Outcome of a local-only credential probe (`probe_local`). Reports
 /// token presence for one provider from the in-memory cache without any
 /// network I/O -- consumed by the activation compute to decide whether a
@@ -90,10 +78,10 @@ pub enum LocalProbe {
 /// writing. `Debug` never shows the token (`SecretToken` redacts it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeekedAccessToken {
-    /// The stored token is outside the refresh lead window.
+    /// The stored token is not due for renewal.
     Ready(SecretToken),
-    /// A record exists but its token is within `REFRESH_LEAD_SECS` of
-    /// expiry or already expired; only the refresh path may renew it.
+    /// A record exists but its token is due for renewal or already expired;
+    /// only the refresh path may renew it.
     NotReady,
     /// No record for the seat (not logged in, or a degraded store whose
     /// cache is empty).
@@ -177,8 +165,8 @@ struct Inner {
     /// or hostile token endpoint from holding a login attempt open
     /// forever.
     http: reqwest::Client,
-    /// Per-seat single-flight refresh mutex. Only acquired when a
-    /// near-expiry (or forced 401) trigger fires; the lock-holder
+    /// Per-seat single-flight refresh mutex. Only acquired when a token is
+    /// due for renewal (or a 401 forces one); the lock-holder
     /// refreshes and persists, stragglers re-read the freshly-written
     /// record and return without re-refreshing (double-check pattern).
     /// Keyed by SEAT KEY (`seat_key(provider, label)`), not the bare
@@ -416,7 +404,7 @@ impl OAuthStore {
     }
 
     /// Read a record without expiry checking. Internal use only --
-    /// the public `get()` enforces near-expiry semantics.
+    /// the public `get()` renews a token that is due.
     async fn read_record(&self, provider: &str) -> OAuthResult<TokenRecord> {
         // A degraded store (broken credentials file at open) surfaces the
         // true cause here rather than a misleading `NotLoggedIn`: the file

@@ -356,9 +356,9 @@ async fn probe_local_present_when_access_token_unexpired() {
 
 #[tokio::test]
 async fn probe_local_present_when_near_expiry_but_not_yet_expired() {
-    // Inside the 300s refresh lead but NOT yet expired: probe_local
-    // uses raw `expires_at_unix > now`, so this is Present (no
-    // inventory flap on the refresh lead).
+    // Due for renewal but NOT yet expired: probe_local asks only whether
+    // the token has expired, so this is Present (no inventory flap when a
+    // token comes due).
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("creds.json");
     let store = OAuthStore::open(&path).await.unwrap();
@@ -435,7 +435,7 @@ async fn probe_local_never_triggers_refresh() {
     seed.write_record("anthropic", rec_at(unix_now() + 3600))
         .await
         .unwrap();
-    // Near-expiry seat (inside the 300s lead) -- get() would refresh
+    // Near-expiry seat (due for renewal) -- get() would refresh
     // this; probe_local must not.
     seed.write_record("anthropic#near", rec_named("tok-near", unix_now() + 10))
         .await

@@ -490,7 +490,7 @@ mod tests {
     /// `oauth://codex` resolves end-to-end through CompositeStore: a
     /// TokenRecord seeded on disk is returned through the OAuth arm
     /// without triggering a refresh roundtrip (expiry is 1h in the
-    /// future, well past `REFRESH_LEAD_SECS`). Pins the codex provider
+    /// future, so it is not due). Pins the codex provider
     /// dispatch path -- a regression that loses the codex registry
     /// entry, drops the OAuth arm, or routes oauth:// to the
     /// MemoryStore would all fail this test.

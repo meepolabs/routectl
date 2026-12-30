@@ -7230,16 +7230,20 @@ every Anthropic and Codex managed login (`oauth://anthropic[#label]`,
 `oauth://codex[#label]`) that a `[models]` entry reaches, directly or through
 a `[pools]` member. Logins no entry names, and the other managed providers
 (xAI and Antigravity, both under development, not ready to use), are
-left alone. A login is refreshed only when it is due:
-its access token expires within the same 5-minute lead window a request-time
-refresh uses. Otherwise the check sends nothing.
+left alone. A login is refreshed only when it is due, by the rule a
+request-time refresh uses: less than 5 minutes are left until its access token
+expires, or less than half of the token's life where that is shorter (a token
+issued for 200 seconds is due when less than 100 are left). A token whose
+lifetime is unknown, because the provider stated no usable one, is taken to
+live one hour from its issue. Otherwise the check sends nothing.
 
 - A refused refresh token, or a configured seat with no stored login, makes the
   seat unusable at once: every model on it answers `credential_unusable` and is
   skipped. It rejoins after `routectl login <provider> [--label <label>]`, with
   no restart. Until then the driver does not retry it.
 - Network errors, 429 and 5xx keep the seat in service until its access token
-  actually expires; then it is marked `expired` until a later refresh succeeds.
+  actually expires; then it is marked `expired` until a later refresh succeeds
+  or a later check finds the token renewed, by a request for example.
 - A revocation is only seen when a refresh is attempted, so it can surface up to
   one access-token lifetime after it happened.
 - The driver's health (running, last sweep, last sweep with no failure, sweep
@@ -7280,7 +7284,7 @@ is contacted and redirects are never followed.
   minute and polls at most one seat per vendor per sweep, so seats of one vendor
   that are due together are polled one per minute, and a larger set of one
   vendor's seats takes correspondingly longer than 5 minutes to be read.
-- A seat whose access token is about to expire is skipped: the poll never
+- A seat whose access token is due for a refresh is skipped: the poll never
   refreshes a token, it waits for the refresh job.
 - A failed poll backs that seat off for 5, then 10, then 15 minutes (the cap)
   before it is tried again. A 429 pauses the whole vendor for the
@@ -8098,8 +8102,8 @@ token stays usable this is tried once, not at every reload; if that rebuild
 fails, the log says why, and a config reload (`SIGHUP` runs one) or a new
 login tries again. It leaves every other pool login as it is, but reads
 `env://` and `file://` keys again, so a model whose key cannot be read at
-that moment is dropped until the next config reload. A new token that is already within 5
-minutes of its expiry does not trigger it. The reload needs the file watch:
+that moment is dropped until the next config reload. A new token that is already
+due for a refresh does not trigger it. The reload needs the file watch:
 when the watch could not be set up (a WARN at startup says so), send
 `SIGHUP` or restart.
 

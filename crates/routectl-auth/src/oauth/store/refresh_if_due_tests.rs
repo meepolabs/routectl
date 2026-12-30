@@ -1,6 +1,8 @@
 use super::*;
+use crate::oauth::PeekedAccessToken;
 use crate::oauth::store::scripted::{ScriptedRefreshFlow, token_record};
 use crate::oauth::store::test_support::*;
+use crate::oauth::types::{REFRESH_LEAD_SECS, SecretToken};
 
 const SEAT_A: &str = "anthropic#seat-a";
 const UNKNOWN_PROVIDER: &str = "no-such-provider";
@@ -362,4 +364,123 @@ async fn concurrent_checks_on_one_seat_post_once() {
         (a, b),
         (RefreshOutcome::Refreshed, RefreshOutcome::Refreshed)
     );
+}
+
+/// A token issued `age` seconds ago for `life` seconds; with a life of 0 the
+/// record is what a flow stores when the provider states none.
+fn issued(age: u64, life: u64) -> TokenRecord {
+    let obtained_at_unix = unix_now() - age;
+    TokenRecord {
+        obtained_at_unix,
+        ..token_record("tok-stored", obtained_at_unix + life)
+    }
+}
+
+async fn store_holding(
+    path: &std::path::Path,
+    record: TokenRecord,
+    script: ScriptedRefresh,
+) -> (OAuthStore, Arc<ScriptedRefreshFlow>) {
+    let seed = OAuthStore::open(path).await.unwrap();
+    seed.write_record("anthropic", record).await.unwrap();
+    drop(seed);
+    let flow = Arc::new(ScriptedRefreshFlow::new(script));
+    let store = OAuthStore::open_with_scripted_refresh_for_tests(path, flow.clone())
+        .await
+        .unwrap();
+    (store, flow)
+}
+
+#[tokio::test]
+async fn every_reader_takes_a_working_short_or_unstated_life_as_ready() {
+    for (name, record) in [
+        ("200 s, fresh", issued(0, 200)),
+        ("no stated life, half an hour old", issued(1800, 0)),
+        (
+            "no expiry at all",
+            TokenRecord {
+                expires_at_unix: 0,
+                ..issued(1800, 0)
+            },
+        ),
+    ] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let record = TokenRecord {
+            refresh_token: SecretToken::new(""),
+            ..record
+        };
+        let (store, flow) =
+            store_holding(&path, record.clone(), ScriptedRefresh::RefreshExpired).await;
+
+        // Act
+        let got = store.get(&anthropic_ref()).await;
+        let outcome = store.refresh_if_due("anthropic", None).await;
+        let peeked = store.peek_access_token("anthropic").await;
+        let probed = store.probe_local("anthropic").await;
+
+        // Assert
+        assert_eq!(got.ok().as_deref(), Some("tok-stored"), "{name}: get");
+        assert_eq!(outcome, RefreshOutcome::NotDue, "{name}: background check");
+        assert_eq!(
+            peeked,
+            PeekedAccessToken::Ready(SecretToken::new("tok-stored")),
+            "{name}: peek"
+        );
+        assert_eq!(probed, LocalProbe::Present, "{name}: probe");
+        assert_eq!(flow.post_count(), 0, "{name}: token calls");
+        let stored = store.list().await.remove(0).1;
+        assert!(stored == record, "{name}: the record is left as it was");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_refresh_judges_an_unstated_life_by_the_assumed_expiry() {
+    for (name, age, access_expired) in [
+        ("due, not expired", 3400, false),
+        ("past the hour", 3700, true),
+    ] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let (store, flow) =
+            store_holding(&path, issued(age, 0), ScriptedRefresh::TokenEndpoint(503)).await;
+
+        // Act
+        let outcome = store.refresh_if_due("anthropic", None).await;
+
+        // Assert
+        assert_eq!(
+            outcome,
+            RefreshOutcome::Transient { access_expired },
+            "{name}"
+        );
+        assert_eq!(flow.post_count(), 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn requests_waiting_for_a_refresh_use_the_short_or_unstated_life_it_minted() {
+    for (name, expires_in) in [("200 s", Some(200)), ("no stated life", None)] {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let mint = ScriptedRefresh::MintPair {
+            access: "tok-minted".into(),
+            refresh: "rtok-minted".into(),
+            expires_in,
+        };
+        let flow = Arc::new(CountingFlow::new(mint).with_yield());
+        let store = seed_near_expiry_with_flow(&path, flow.clone()).await;
+        let login = anthropic_ref();
+
+        // Act
+        let (a, b) = tokio::join!(store.get(&login), store.get(&login));
+
+        // Assert
+        assert_eq!(a.ok().as_deref(), Some("tok-minted"), "{name}");
+        assert_eq!(b.ok().as_deref(), Some("tok-minted"), "{name}");
+        assert_eq!(flow.call_count(), 1, "{name}: token calls");
+    }
 }

@@ -8,11 +8,11 @@ use crate::oauth::types::{seat_key, unix_now};
 use crate::oauth::{OAuthError, file_io, providers};
 use crate::{CredentialProbeFailure, SecretRef, SecretStore, StoredLogin};
 
-use super::{OAuthStore, REFRESH_LEAD_SECS, sanitize_open_error};
+use super::{OAuthStore, sanitize_open_error};
 
 impl OAuthStore {
     /// The stored record `secret_ref` names, refreshed first when its access
-    /// token is near expiry. Token and identity are read from this one
+    /// token is due for renewal. Token and identity are read from this one
     /// record: the cache read, the refresh's re-read under its seat lock and
     /// the record a refresh commits (or finds superseded) each hand back a
     /// whole record, never fields read at different times.
@@ -43,11 +43,11 @@ impl OAuthStore {
             .await
             .map_err(|err| resolve_error(err, provider, label.is_none()))?;
 
-        if rec.near_expiry(REFRESH_LEAD_SECS, unix_now()) {
+        if rec.is_due(unix_now()) {
             tracing::debug!(
                 provider = %provider,
                 seat = %seat,
-                expires_at_unix = rec.expires_at_unix,
+                expires_at_unix = rec.expiry(),
                 "oauth access token near expiry; entering refresh single-flight"
             );
             return self

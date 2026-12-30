@@ -30,8 +30,8 @@ pub enum ScriptedRefresh {
     /// refresh records the token's account claim, and no session id.
     MintWithAccount(String, String),
     /// The refresh succeeds and mints this access token, this refresh token
-    /// and this lifetime in seconds; without one the new token is stored as
-    /// already expired, as the provider flows store it.
+    /// and this lifetime in seconds; without one the stored expiry is the
+    /// time of issue, as the provider flows store it.
     MintPair {
         /// The new access token.
         access: String,

@@ -215,7 +215,7 @@ pub(super) enum PollAttempt {
 }
 
 pub(super) enum AttemptResult {
-    /// No token outside the refresh lead window; nothing was sent.
+    /// No token, or one due for renewal; nothing was sent.
     TokenNotReady,
     /// A Codex login with no recorded ChatGPT account id; nothing was sent.
     NoAccountId,

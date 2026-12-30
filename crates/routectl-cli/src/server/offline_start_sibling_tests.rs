@@ -7,7 +7,7 @@ use routectl_auth::{PeekedAccessToken, RefreshOutcome};
 
 const STORED_B: &str = "tok-synthetic-b";
 const RENEWED_B: &str = "tok-synthetic-b-renewed";
-/// Inside the refresh lead, with four minutes left.
+/// Due for renewal, with four minutes left.
 const MINUTES_LEFT: u64 = 240;
 
 /// The answers of login b while its own refresh fails and its token still has

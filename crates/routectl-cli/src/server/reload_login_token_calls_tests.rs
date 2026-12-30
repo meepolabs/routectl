@@ -3,8 +3,8 @@
 //! store and credentials-reload step against a loopback upstream and an
 //! in-process token endpoint. Every token is synthetic.
 //!
-//! The limit of a row is the count measured before any rule about renewing a
-//! stored login changed: a change may lower it, never raise it.
+//! The limit of a row is the lowest count measured so far: a change to the
+//! rules about renewing a stored login may lower it, never raise it.
 //!
 //! What does not follow the held clock: the account pause and the breaker
 //! read `std::time::Instant`, and a token's expiry the wall clock. A row takes
@@ -107,12 +107,13 @@ const ROW: Row = Row {
 
 const EIGHT: [Traffic; 2] = [Traffic::InTurn(8), Traffic::Parallel(8)];
 
-/// Every token is accepted. A token inside the renewal lead, or without an
-/// expiry, is renewed for every request.
+/// Every token is accepted, and none is due while the row runs: a token is
+/// renewed five minutes before its expiry, one of 200 s at half its life, and
+/// one without an expiry as if it lived an hour.
 fn healthy_rows() -> Vec<Row> {
-    [(HOUR, 0), (SHORT, 8), (NO_EXPIRY, 8)]
+    [HOUR, SHORT, NO_EXPIRY]
         .into_iter()
-        .flat_map(|(lifetime, each)| {
+        .flat_map(|lifetime| {
             let row = Row {
                 stored: Stored::new(lifetime),
                 rejects: Rejects::Nothing,
@@ -120,7 +121,7 @@ fn healthy_rows() -> Vec<Row> {
                 end: End::Served,
                 ..ROW
             };
-            four(row, EIGHT, calls([each; 4]))
+            four(row, EIGHT, calls([0; 4]))
         })
         .collect()
 }
@@ -137,13 +138,13 @@ fn rejected_rows() -> Vec<Row> {
         (HOUR, false, false, [6, 3, 6, 3], [6, 4, 6, 3], Paused),
         (HOUR, true, true, [7, 4, 7, 4], [7, 4, 7, 4], Paused),
         (HOUR, true, false, [4, 4, 3, 3], [4, 4, 3, 3], NeedsLogin),
-        (SHORT, false, true, [17, 8, 11, 6], [20, 8, 11, 6], Paused),
-        (SHORT, false, false, [17, 8, 11, 6], [20, 9, 11, 6], Paused),
-        (SHORT, true, true, [16, 9, 12, 6], [17, 9, 12, 6], Paused),
+        (SHORT, false, true, [6, 3, 6, 3], [6, 3, 6, 3], Paused),
+        (SHORT, false, false, [6, 3, 6, 3], [6, 4, 6, 3], Paused),
+        (SHORT, true, true, [7, 4, 7, 4], [7, 4, 7, 4], Paused),
         (SHORT, true, false, [4, 4, 3, 3], [4, 4, 3, 3], NeedsLogin),
-        (NO_EXPIRY, false, true, [17, 8, 11, 6], [18, 8, 11, 6], Paused),
-        (NO_EXPIRY, false, false, [17, 8, 11, 6], [18, 8, 11, 6], Paused),
-        (NO_EXPIRY, true, true, [16, 9, 12, 6], [16, 9, 12, 6], Paused),
+        (NO_EXPIRY, false, true, [6, 3, 6, 3], [6, 3, 6, 3], Paused),
+        (NO_EXPIRY, false, false, [6, 3, 6, 3], [6, 4, 6, 3], Paused),
+        (NO_EXPIRY, true, true, [7, 4, 7, 4], [7, 4, 7, 4], Paused),
         (NO_EXPIRY, true, false, [4, 4, 3, 3], [4, 4, 3, 3], NeedsLogin),
     ];
     table
@@ -207,13 +208,13 @@ fn chain_rows() -> Vec<Row> {
     #[rustfmt::skip]
     let table = [
         (Mints, EveryToken, HOUR, HOUR, calls([1, 1, 1, 1]), End::Paused),
-        (Mints, EveryToken, HOUR, SHORT, calls([2, 2, 9, 9]), End::Paused),
+        (Mints, EveryToken, HOUR, SHORT, calls([1, 1, 1, 1]), End::Paused),
         (Mints, EveryTokenUnnamed, HOUR, HOUR, calls([2, 2, 2, 2]), End::Failing),
-        (Mints, EveryTokenUnnamed, HOUR, SHORT, calls([5, 5, 27, 25]), End::Failing),
+        (Mints, EveryTokenUnnamed, HOUR, SHORT, calls([2, 2, 2, 2]), End::Failing),
         (Mints, EveryToken, 240, HOUR, calls([2, 2, 2, 2]), End::Paused),
-        (Mints, EveryToken, 240, SHORT, calls([3, 3, 18, 14]), End::Paused),
+        (Mints, EveryToken, 240, SHORT, calls([2, 2, 2, 2]), End::Paused),
         (Mints, EveryTokenUnnamed, 240, HOUR, calls([3, 3, 3, 3]), End::Failing),
-        (Mints, EveryTokenUnnamed, 240, SHORT, calls([6, 6, 36, 32]), End::Failing),
+        (Mints, EveryTokenUnnamed, 240, SHORT, calls([3, 3, 3, 3]), End::Failing),
         (Answers(503), Nothing, 240, HOUR, calls([1, 1, 1, 1]), End::Failing),
         (Answers(400), Nothing, 240, HOUR, calls([2, 2, 16, 16]), End::Failing),
         (Refuses, Nothing, 240, HOUR, calls([1, 1, 8, 8]), End::Paused),

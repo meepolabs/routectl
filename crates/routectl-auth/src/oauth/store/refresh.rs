@@ -12,14 +12,14 @@ use crate::oauth::providers;
 use crate::oauth::types::{CredentialsFile, TokenRecord, seat_description, seat_key, unix_now};
 use crate::oauth::{OAuthError, OAuthResult};
 
-use super::{OAuthStore, REFRESH_LEAD_SECS};
+use super::OAuthStore;
 
 /// What one background refresh check did for a seat. Returned by
 /// [`OAuthStore::refresh_if_due`]; carries no token material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshOutcome {
-    /// The access token is outside the refresh lead window; nothing was
-    /// POSTed.
+    /// The access token is not due for renewal, so it has not expired
+    /// either; nothing was POSTed.
     NotDue,
     /// The seat now holds a usable record: this call refreshed it, a
     /// concurrent caller already had, or an external re-login replaced it
@@ -30,8 +30,7 @@ pub enum RefreshOutcome {
     /// cooldown, a degraded store). The seat stays usable until its access
     /// token actually expires.
     Transient {
-        /// True when the stored access token's `expires_at` is at or
-        /// before now (wall clock).
+        /// True when the stored access token has expired (wall clock).
         access_expired: bool,
     },
     /// The seat cannot be used again without a fresh login.
@@ -95,12 +94,12 @@ impl OAuthStore {
             })
     }
 
-    /// Refresh one seat of `provider` if its access token is inside the
-    /// refresh lead window (`REFRESH_LEAD_SECS`), and report what happened.
+    /// Refresh one seat of `provider` if its access token is due for renewal
+    /// ([`TokenRecord::is_due`]), and report what happened.
     /// `label` `None` targets the default seat. Goes through the same
     /// per-seat single-flight gate and transient-failure cooldown as a
     /// request-time refresh, so a background caller and live traffic never
-    /// POST the same seat twice. A token outside the lead window returns
+    /// POST the same seat twice. A token that is not due returns
     /// [`RefreshOutcome::NotDue`] without touching the network.
     ///
     /// An unknown `provider` is checked first and reads as not logged in:
@@ -119,7 +118,7 @@ impl OAuthStore {
             Ok(rec) => rec,
             Err(err) => return classify_refresh_failure(&err, false),
         };
-        if !current.near_expiry(REFRESH_LEAD_SECS, unix_now()) {
+        if !current.is_due(unix_now()) {
             return RefreshOutcome::NotDue;
         }
         match self
@@ -128,7 +127,7 @@ impl OAuthStore {
         {
             Ok(_) => RefreshOutcome::Refreshed,
             Err(failure) => {
-                let access_expired = current.expires_at_unix <= unix_now();
+                let access_expired = current.is_expired(unix_now());
                 failure.outcome(access_expired)
             }
         }
@@ -377,7 +376,7 @@ impl OAuthStore {
     ///    disk-first under the same lock, so a fresh read reflects any
     ///    winner's persisted refresh).
     /// 3. If the lock-waiter sees the record is no longer stale
-    ///    (`!near_expiry` for the get path, or the in-memory access
+    ///    (not due for the get path, or the in-memory access
     ///    token differs from the dead token for the force path),
     ///    return it without touching the network.
     /// 4. Otherwise POST to the upstream's refresh endpoint and persist
@@ -442,7 +441,7 @@ impl OAuthStore {
             // unambiguously means a successful refresh ran.
             rec.access_token == current.access_token
         } else {
-            rec.near_expiry(REFRESH_LEAD_SECS, unix_now())
+            rec.is_due(unix_now())
         };
         if !still_stale {
             return Ok(rec);

@@ -93,8 +93,9 @@ impl UnusableCause {
 /// An account whose credential is known to be unusable, and since when.
 ///
 /// Unlike a [`CredentialPark`] it never lapses and never re-tests: only a
-/// reload that may have changed the credential, or a successful refresh of an
-/// expired one, readmits the account.
+/// reload that may have changed the credential, or, for an expired one, a
+/// successful refresh or a check that finds its token valid, readmits the
+/// account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unusable {
     /// Why the credential is unusable.
@@ -162,17 +163,27 @@ impl AccountCredential {
         if generation != self.generation {
             return RefreshSettlement::Stale;
         }
-        let cleared_expired = self
-            .unusable
-            .is_some_and(|mark| mark.cause == UnusableCause::Expired);
-        if cleared_expired {
-            self.unusable = None;
-        }
+        let cleared_expired = self.clear_expired_in_generation(generation);
         self.generation = self.generation.wrapping_add(1);
         RefreshSettlement::Settled {
             cleared_expired,
             generation: self.generation,
         }
+    }
+
+    /// Clear an [`UnusableCause::Expired`] mark while `generation` is
+    /// current, returning whether one was cleared. The generation stays: the
+    /// caller knows only that the token is valid now, not when it was
+    /// renewed, and an outcome still in flight may be about that token.
+    pub(crate) fn clear_expired_in_generation(&mut self, generation: u64) -> bool {
+        let is_expired = self
+            .unusable
+            .is_some_and(|mark| mark.cause == UnusableCause::Expired);
+        let clears = is_expired && generation == self.generation;
+        if clears {
+            self.unusable = None;
+        }
+        clears
     }
 
     /// The generation an admission captures.

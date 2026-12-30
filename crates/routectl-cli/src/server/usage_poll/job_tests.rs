@@ -191,7 +191,7 @@ async fn a_codex_login_with_no_account_id_is_auth_and_sends_nothing() {
 
 #[tokio::test]
 async fn a_token_inside_the_refresh_lead_is_not_sent() {
-    // Arrange: the Anthropic token expires in a minute, inside the lead.
+    // Arrange: the Anthropic token expires in a minute, so it is due.
     let rig = Rig::with_seats(&[(ANTHROPIC_SEAT, TOKEN_MARKER, unix_now() + 60, None)]).await;
     answer_both_ok(&rig).await;
     let job = rig.job();

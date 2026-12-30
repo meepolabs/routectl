@@ -716,6 +716,18 @@ standalone release tags; their changes are folded into the 0.4.0 and
   for Claude, running within the Claude Agent SDK.", is now recognized. For clients without the Claude Code session
   header, and under `cloak_mode = "always"`, a block that is exactly that line is therefore left out of the system text
   moved into the first user message, like the other two.
+- **A login with a short-lived token is no longer renewed for every request.** A stored login's token was renewed
+  whenever less than five minutes were left, so one issued for less than that, or without a stated lifetime, cost a
+  token call for each request. A token is now renewed when less than five minutes or less than half of its life is left,
+  whichever is shorter, and one whose lifetime is unknown is taken to live an hour from its issue. Tokens that live ten
+  minutes or more are renewed as before. `routectl login`, `routectl refresh` and `routectl whoami` say when a token's
+  lifetime is unknown. Breaking for Rust users: `TokenRecord::near_expiry` is replaced by `TokenRecord::is_due`,
+  `is_expired`, `expiry` and `has_known_life`, and its field `expires_at_unix` is no longer public.
+- **A login set aside as expired is used again once its token has been renewed.** The background check, which covers
+  Anthropic and Codex logins, sets a login aside when its token has expired and cannot be renewed. It now takes the
+  login back at its next run after the token was renewed, whatever renewed it, a request for example. Until now the
+  login stayed out until that new token was itself due for renewal. A pool login that could not be read at the start
+  comes back with the reload that follows the renewal, as described under "A pool login comes back by itself" below.
 - **A streamed reply that was refused, blocked or cut before any content reaches the client with that ending.** The
   model refused, a filter or guardrail blocked the reply, or the output token limit was reached: the client now gets
   the ending a whole reply gives. It got an HTTP 502 before, or the answer of the next target where the alias had one:

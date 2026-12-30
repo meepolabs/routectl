@@ -30,12 +30,12 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-/// Inside the refresh lead window, still valid.
+/// Due for renewal, still valid.
 fn due_soon() -> u64 {
     unix_now() + 60
 }
 
-/// Outside the refresh lead window.
+/// Not due for renewal.
 fn far_off() -> u64 {
     unix_now() + 3600
 }
@@ -640,6 +640,122 @@ async fn a_refresh_clears_an_expired_mark_only_under_the_generation_it_started_i
         assert_eq!(rig.flow.post_count(), 1, "{name}: premise, refreshed");
         assert_eq!(rig.seat_a_marks(), [expected, expected], "{name}");
     }
+}
+
+fn seat_a_ref() -> SecretRef {
+    SecretRef::OAuth {
+        provider: "anthropic".into(),
+        label: Some("a".into()),
+    }
+}
+
+fn seat_recoveries(events: &[routectl_testkit::CapturedEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| event.field("event") == Some("seat_recovered"))
+        .count()
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_check_readmits_an_expired_seat_whose_token_a_request_renewed() {
+    for (name, expires_in) in [
+        ("no stated life", None),
+        ("200 s", Some(200)),
+        ("an hour", Some(3600)),
+    ] {
+        // Arrange: a failed refresh marks the seat, then a request renews it.
+        let rig = Rig::new(
+            &[(SEAT_A, "tok-a", expired())],
+            ScriptedRefresh::TokenEndpoint(503),
+        )
+        .await;
+        rig.sweep().await;
+        assert_eq!(rig.seat_a_admits(), [false, false], "{name}: premise");
+        rig.flow.set_script(ScriptedRefresh::MintPair {
+            access: "tok-a2".into(),
+            refresh: "refresh-a2".into(),
+            expires_in,
+        });
+        rig.store.set_cooldown_clock_for_tests(far_off());
+        rig.store.get(&seat_a_ref()).await.expect("renewed");
+        let posts = rig.flow.post_count();
+        let generation = rig.swap.load().acquire_credential_generation(SEAT_A);
+
+        // Act
+        let ((), events) = with_capture(async {
+            rig.sweep().await;
+            rig.sweep().await;
+        })
+        .await;
+
+        // Assert
+        assert_eq!(rig.seat_a_marks(), [None, None], "{name}");
+        assert_eq!(rig.seat_a_admits(), [true, true], "{name}");
+        assert_eq!(seat_recoveries(&events), 1, "{name}");
+        assert_eq!(rig.flow.post_count(), posts, "{name}: token calls");
+        assert_eq!(
+            rig.swap.load().acquire_credential_generation(SEAT_A),
+            generation,
+            "{name}: requests in flight stay current"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_check_of_a_token_that_is_not_due_changes_nothing_but_an_expired_mark() {
+    for (name, mark) in [
+        ("healthy", None),
+        ("unreadable", Some(UnusableCause::Unreadable)),
+    ] {
+        // Arrange
+        let rig = Rig::new(
+            &[(SEAT_A, "tok-a", far_off())],
+            ScriptedRefresh::RefreshExpired,
+        )
+        .await;
+        let router = rig.swap.load_full();
+        if let Some(cause) = mark {
+            router.mark_credential_unusable(SEAT_A, cause, None);
+        }
+        let generation = router.acquire_credential_generation(SEAT_A);
+
+        // Act
+        rig.sweep().await;
+
+        // Assert
+        assert_eq!(rig.flow.post_count(), 0, "{name}: premise, not due");
+        assert_eq!(rig.seat_a_marks(), [mark, mark], "{name}");
+        assert_eq!(
+            router.acquire_credential_generation(SEAT_A),
+            generation,
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_check_of_a_token_that_is_not_due_leaves_a_mark_set_after_it_began() {
+    // Arrange
+    let rig = Rig::new(
+        &[(SEAT_A, "tok-a", far_off())],
+        ScriptedRefresh::RefreshExpired,
+    )
+    .await;
+    let job = ResetDuringRun {
+        inner: rig.job(),
+        router: rig.swap.load_full(),
+    };
+
+    // Act
+    rig.sweep_with(&job).await;
+
+    // Assert
+    let expired = Some(UnusableCause::Expired);
+    assert_eq!(rig.flow.post_count(), 0, "premise: not due");
+    assert_eq!(rig.seat_a_marks(), [expired, expired]);
 }
 
 impl Rig {

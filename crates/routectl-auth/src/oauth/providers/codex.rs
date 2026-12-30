@@ -230,8 +230,8 @@ pub(super) struct Resp {
 /// Claims routectl reads out of the access_token JWT payload. `exp` is
 /// the standard top-level expiry claim (Unix seconds); the account id is
 /// nested under the OpenAI auth-claims object. Both are best-effort:
-/// `exp` defaults to "already expired" and the account id to `None` if
-/// absent, so a thin JWT never panics the loader.
+/// without `exp` the token's life is unknown, and the account id is `None`
+/// if absent, so a thin JWT never panics the loader.
 #[derive(serde::Deserialize, Default)]
 struct JwtClaims {
     #[serde(default)]
@@ -395,7 +395,7 @@ pub(super) fn parse_token_response_json(body: &str) -> OAuthResult<Resp> {
 ///
 /// - `expires_at_unix` comes from the access_token JWT's `exp` claim --
 ///   an absolute Unix timestamp, NOT `now + expires_in`. A JWT without
-///   `exp` saturates to 0 (looks expired everywhere; the safe direction).
+///   `exp` leaves it 0, which readers take as an unknown life.
 /// - `refresh_token`: a present-but-empty value is treated the same as an
 ///   absent one -- it can never be used to refresh. On refresh, fall back
 ///   to `prior_refresh` when the upstream omits (or empties) it. On
@@ -632,6 +632,35 @@ mod tests {
         match err {
             OAuthError::TokenEndpoint(m) => assert!(m.contains("refresh_token"), "got: {m}"),
             other => panic!("expected TokenEndpoint, got {other:?}"),
+        }
+    }
+
+    /// A token's life counts from `obtained_at_unix`, so each answer sets it
+    /// to the time it was decoded, whether or not it states a life.
+    #[test]
+    fn every_token_is_stored_with_its_time_of_issue() {
+        let expiring_at = |exp: serde_json::Value| serde_json::json!({ "access_token": jwt(serde_json::json!({ "exp": exp })) });
+        let rows = [
+            ("an hour", expiring_at((unix_now() + 3600).into()), true),
+            ("no expiry", expiring_at(serde_json::Value::Null), false),
+            (
+                "expired by the local clock",
+                expiring_at((unix_now() - 60).into()),
+                false,
+            ),
+        ];
+        for (name, mut body, has_known_life) in rows {
+            for prior_refresh in [None, Some("PRIOR")] {
+                body["refresh_token"] = "RT".into();
+                let before = unix_now();
+                let parsed = parse_token_response_json(&body.to_string()).unwrap();
+                let rec = map_to_record(parsed, prior_refresh).unwrap();
+                assert!(
+                    (before..=unix_now()).contains(&rec.obtained_at_unix),
+                    "{name}"
+                );
+                assert_eq!(rec.has_known_life(), has_known_life, "{name}");
+            }
         }
     }
 

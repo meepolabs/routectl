@@ -383,3 +383,39 @@ async fn a_metadata_update_during_a_refresh_keeps_both_the_rotation_and_the_upda
         }
     }
 }
+
+#[tokio::test]
+async fn a_token_that_is_not_due_is_served_while_a_forced_refresh_runs() {
+    for (name, life) in [("200 s", 200), ("no stated life", 0)] {
+        // Arrange: a refresh nobody's token needs yet, parked at its POST.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let now = unix_now();
+        let stored = TokenRecord {
+            obtained_at_unix: now,
+            ..seat_rec("a-stored", RT_A, now + life)
+        };
+        let gate = Arc::new(ParkGate::default());
+        let store = open_parked_store(&path, &[(SEAT_A, stored)], RT_A, gate.clone(), None).await;
+        let refreshing = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let refreshed = store.force_refresh("anthropic", Some("seat-a")).await;
+                refreshed.is_ok()
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), gate.wait_reached())
+            .await
+            .expect("premise: the refresh POST must start");
+
+        // Act
+        let login = seat_ref("seat-a");
+        let got = tokio::time::timeout(Duration::from_secs(5), store.get(&login)).await;
+
+        // Assert
+        gate.release();
+        assert!(refreshing.await.unwrap(), "{name}: premise: refreshed");
+        let got = got.expect("the request must not wait for the refresh");
+        assert_eq!(got.ok().as_deref(), Some("a-stored"), "{name}");
+    }
+}

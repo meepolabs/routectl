@@ -871,7 +871,7 @@ resolve_credential() {
     FORWARD_VARS="${FORWARD_VARS:+$FORWARD_VARS }$var"
 }
 
-# Seconds before expiry inside which routectl refreshes a managed login
+# The most seconds before expiry at which routectl refreshes a managed login
 # (REFRESH_LEAD_SECS in the credential store). A cell must end before its
 # token enters that window.
 REFRESH_LEAD_SECONDS=300

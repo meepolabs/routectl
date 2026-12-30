@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
 
 pub(super) const HOUR: u64 = 3600;
-/// Shorter than the five minutes before expiry at which a token is renewed.
+/// Shorter than the five minutes before expiry at which an hour-long token is
+/// renewed: such a token is renewed at half its life.
 pub(super) const SHORT: u64 = 200;
 /// The token endpoint names no lifetime.
 pub(super) const NO_EXPIRY: u64 = 0;

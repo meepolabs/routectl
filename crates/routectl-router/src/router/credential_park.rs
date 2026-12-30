@@ -294,8 +294,8 @@ impl Router {
     /// with the same cause keeps the original `since` and reports
     /// [`MarkOutcome::Unchanged`]; a new or different cause reports
     /// [`MarkOutcome::Transitioned`]. The account then refuses every
-    /// admission until a reload resets it or a successful refresh clears an
-    /// expired mark.
+    /// admission until a reload resets it, or, for an expired mark, a
+    /// successful refresh or a check that finds the token valid clears it.
     ///
     /// A transition logs one `seat_unusable` WARN; an unchanged or stale mark
     /// logs nothing, so repeated evidence for the same cause stays quiet.
@@ -352,6 +352,25 @@ impl Router {
             self.log_seat_recovered(account, UnusableCause::Expired);
         }
         settlement
+    }
+
+    /// Settle a check that found `account`'s stored token valid: while the
+    /// `generation` acquired before the check is current, an expired mark is
+    /// cleared, with one `seat_recovered` INFO. Any other mark, a park and
+    /// the generation itself stay as they are. A placeholder keeps its mark:
+    /// it has no provider, so only a rebuild can readmit it.
+    pub fn credential_valid_in_generation(&self, account: &str, generation: u64) {
+        if self.is_placeholder_account(account) {
+            return;
+        }
+        let cleared = self
+            .credential_accounts
+            .lock()
+            .get_mut(account)
+            .is_some_and(|record| record.clear_expired_in_generation(generation));
+        if cleared {
+            self.log_seat_recovered(account, UnusableCause::Expired);
+        }
     }
 
     /// The credential account of the dispatch target keyed by `state_key`,

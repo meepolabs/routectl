@@ -1056,7 +1056,7 @@ impl routectl_core::TokenSource for ManagedToken {
     /// Forward upstream-401 notifications to the underlying store.
     /// For `oauth://` refs this lands in `OAuthStore::on_auth_failure`,
     /// which force-refreshes the token through the same per-provider
-    /// single-flight gate that `near_expiry` refreshes use. Failures
+    /// single-flight gate that refreshes ahead of expiry use. Failures
     /// (invalid_grant, network error to token endpoint) propagate so
     /// the router surfaces an actionable auth error rather than
     /// masking dead credentials by walking the fallback chain.
