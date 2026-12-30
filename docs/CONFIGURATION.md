@@ -7071,10 +7071,11 @@ other host gets none of it, and only what you set explicitly in
 Unless `cloak_mode = "never"` is set, every request on such an entry goes
 out with a Claude Code identity line in `system`. With the default
 `cloak_mode`, a Claude Code request in which any `system` block starts with
-an identity line gets no other. When none does, "You are Claude Code,
-Anthropic's official CLI for Claude." is added as the first block, with no
-cache marker, and the client's blocks follow in their order. A token count
-includes the added line.
+an identity line gets no other. The line has to begin at the block's first
+character: after a space or a line break it does not count. When no block
+starts with one, "You are Claude Code, Anthropic's official CLI for Claude."
+is added as the first block, with no cache marker, and the client's blocks
+follow in their order. A token count includes the added line.
 
 Whatever the `cloak_mode`, routectl removes Claude Code's billing block from
 `system`, and automatic caching (see `[cache]`) can put its cache marker on

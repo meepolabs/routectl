@@ -674,11 +674,12 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 - **Every Claude Code request on a Claude login carries an identity line.** When no `system` block of the request starts
   with one of the three lines Claude Code uses, routectl adds "You are Claude Code, Anthropic's official CLI for
-  Claude." as the first block, without a cache marker. The client's own content follows, and token counts include the
-  line. A request that has a line gets no other, and `cloak_mode = "never"` adds nothing. The third line, "You are
-  Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.", is now recognized. For
-  clients without the Claude Code session header, and under `cloak_mode = "always"`, a block that is exactly that line
-  is therefore left out of the system text moved into the first user message, like the other two.
+  Claude." as the first block, without a cache marker. A line counts only from the first character of a block, not
+  after a space or a line break. The client's own content follows, and token counts include the line. A request that
+  has a line gets no other, and `cloak_mode = "never"` adds nothing. The third line, "You are Claude Code, Anthropic's
+  official CLI for Claude, running within the Claude Agent SDK.", is now recognized. For clients without the Claude
+  Code session header, and under `cloak_mode = "always"`, a block that is exactly that line is therefore left out of
+  the system text moved into the first user message, like the other two.
 - **A streamed reply that was refused, blocked or cut before any content reaches the client with that ending.** The
   model refused, a filter or guardrail blocked the reply, or the output token limit was reached: the client now gets
   the ending a whole reply gives. It got an HTTP 502 before, or the answer of the next target where the alias had one:

@@ -103,12 +103,47 @@ fn cloak_edits(edits: &[DeclaredEdit]) -> Vec<(EditKind, &str)> {
         .collect()
 }
 
-/// Client `system` values without a known line, each with the `system` the
-/// upstream gets.
-fn rows_without_a_line() -> Vec<(&'static str, Option<Value>, Value)> {
+/// A case name, the client's `system`, and the `system` the upstream gets.
+type AddedLineRow = (String, Option<Value>, Value);
+
+/// What can stand before a line: it then no longer starts the text.
+const BEFORE_THE_LINE: [(&str, &str); 7] = [
+    ("newline", "\n"),
+    ("space", " "),
+    ("tab", "\t"),
+    ("CRLF", "\r\n"),
+    ("no-break space", "\u{a0}"),
+    ("byte-order mark", "\u{feff}"),
+    ("zero-width space", "\u{200b}"),
+];
+
+/// A known line with something before it, as a block, a cached block and a
+/// string.
+fn rows_with_something_before_the_line() -> impl Iterator<Item = AddedLineRow> {
+    BEFORE_THE_LINE.into_iter().flat_map(|(name, before)| {
+        let text = format!("{before}{LINE}");
+        let (plain, cached) = (text_block(&text), cached_block(&text));
+        [
+            ("block", json!([plain]), plain.clone()),
+            ("cached block", json!([cached]), cached.clone()),
+            ("string", json!(text), plain.clone()),
+        ]
+        .map(|(shape, system, sent)| {
+            (
+                format!("{name} before the line, {shape}"),
+                Some(system),
+                json!([line_block(), sent]),
+            )
+        })
+    })
+}
+
+/// Client `system` values that do not start with a known line, each with the
+/// `system` the upstream gets.
+fn rows_without_a_line() -> Vec<AddedLineRow> {
     let quoted = format!("Never say \"{LINE}\"");
     let on_a_later_line = format!("Rules:\n{LINE}");
-    vec![
+    let rows = [
         ("no system", None, json!([line_block()])),
         ("null", Some(Value::Null), json!([line_block()])),
         ("empty string", Some(json!("")), json!([line_block()])),
@@ -154,7 +189,11 @@ fn rows_without_a_line() -> Vec<(&'static str, Option<Value>, Value)> {
                 text_block("You are Claude Code, Anthropic's unofficial CLI for Claude.")
             ]),
         ),
-    ]
+    ];
+    rows.map(|(name, system, sent)| (name.to_string(), system, sent))
+        .into_iter()
+        .chain(rows_with_something_before_the_line())
+        .collect()
 }
 
 #[tokio::test]
@@ -231,10 +270,6 @@ async fn a_request_with_a_known_line_goes_out_as_sent() {
             (
                 "string that goes on",
                 json!(format!("{line} Follow the rules.")),
-            ),
-            (
-                "leading whitespace",
-                json!([cached_block(&format!("\r\n \t{line}"))]),
             ),
             (
                 "trailing newline",

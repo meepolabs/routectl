@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 use super::ClaudeCodeIdentity;
 
 /// The identity lines Claude Code sends. A Claude Code request with a
-/// `system` block that starts with one gets no other line; the
-/// relocation leaves a block that is exactly one out of the reminder. The
-/// first entry is the interactive line, the one we add.
+/// `system` block that starts with one, from its first character, gets no
+/// other line; the relocation leaves a block that is exactly one, surrounding
+/// whitespace aside, out of the reminder. The first entry is the interactive
+/// line, the one we add.
 pub(super) const RECOGNIZED_IDENTITY_LINES: &[&str] = &[
     "You are Claude Code, Anthropic's official CLI for Claude.",
     "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
@@ -786,8 +787,10 @@ fn block_carries_identity_line(block: &Value) -> bool {
         .is_some_and(starts_with_identity_line)
 }
 
+/// Whether `text` begins with a recognized line at its first character.
+/// Leading whitespace is not skipped, so a line after a space or a line break
+/// does not count.
 fn starts_with_identity_line(text: &str) -> bool {
-    let text = text.trim_start();
     RECOGNIZED_IDENTITY_LINES
         .iter()
         .any(|line| text.starts_with(line))

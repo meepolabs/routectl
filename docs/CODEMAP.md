@@ -1411,8 +1411,8 @@ license.
   `metadata.user_id` (`relocate_client_system` -> `Relocated` (the
   `RelocationOutcome` plus each `Landed` message) / `RelocationRefusal`,
   `mint_metadata_user_id`); also the recognized identity lines and the line put
-  ahead of a Claude Code client's `system` that has none
-  (`add_missing_identity_line`)
+  ahead of a Claude Code client's `system` when no block there begins with one
+  at its first character (`add_missing_identity_line`)
 - `src/anthropic_api/cloak/tool_rename.rs` -- tool-name `mcp__` normalization
   over every tool-name path, recording the per-request reverse map
   (`normalize_tool_names_to_mcp`); `NamePlan` decides each name once, numbers
