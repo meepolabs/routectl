@@ -8353,10 +8353,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   provider failure after the head committed keeps the client-seen 200 with the
   fault carried by `outcome`/`error_class`/`stream_stage` instead; pre-fix
   streaming rows are NULL. `observe_error` also stamps the ledger
-  `resolved_class` column, GATED on the request having reached a dispatch
-  attempt (only when `provider_kind` was already set by `observe_meta`): it
-  classifies via `routectl_core::failure_class::classify` +
-  `FailureClass::class_token` (a pre-dispatch / validation / local-gate row,
+  `resolved_class` column, GATED on the walk having evaluated a target, also
+  one nothing was sent to (only when `provider_kind` was already set by
+  `observe_meta`): it classifies via `routectl_core::failure_class::classify` +
+  `FailureClass::class_token` (a failure before any target was evaluated,
   or an `Unknown` class with no token, persists NULL -> "unclassified"), and
   stamps the terminal error's typed credential reason
   (`Error::upstream_reason()`) into `extra.upstream_reason` (key absent for a

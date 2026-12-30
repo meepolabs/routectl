@@ -183,11 +183,11 @@ CREATE TABLE IF NOT EXISTS requests (
     would_trim_context_fraction REAL,
 
     -- RESOLVED FAILURE CLASS (v12): the canonical kebab failure-class token
-    -- (FailureClass::class_token) for a request that reached a dispatch
-    -- attempt and failed, stamped by the CLI capture. NULL for a success and
-    -- for any pre-dispatch / validation / local-gate failure that never
-    -- reached an upstream (those read back as unclassified), and NULL when the
-    -- class has no token (Unknown). Appended last so this column lands in the
+    -- (FailureClass::class_token) for a request that failed after a target was
+    -- evaluated, also when nothing was sent to it, stamped by the CLI capture.
+    -- NULL for a success, for a failure before any target was evaluated (it
+    -- reads back as unclassified), and when the class has no token (Unknown).
+    -- Appended last so this column lands in the
     -- same ordinal position whether the DB was created fresh at v12 or migrated
     -- from v11 via ALTER TABLE ... ADD COLUMN resolved_class (which always
     -- appends). No backfill -- older rows stay NULL.

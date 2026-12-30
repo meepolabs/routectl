@@ -1708,7 +1708,7 @@ always present, in this order; a column the row leaves unset renders as `-`.
 |---|---|
 | `request_id` | The request correlation id (also the row's id), quoted. |
 | `operation` | `inference` or `count_tokens`. |
-| `outcome` | `ok`, `upstream_error`, `client_disconnect`, `timeout`, `cancelled` or `gate_blocked`. `gate_blocked` means that the request failed and nothing was sent to a provider: a rate limit, an open circuit or an unusable login held it back, or every model tried refused it before sending, for instance because its format cannot carry a tool or an image of the request. `routectl usage` and the dashboard still count such a request as an error. |
+| `outcome` | `ok`, `upstream_error`, `client_disconnect`, `timeout`, `cancelled` or `gate_blocked`. `gate_blocked` means that the request failed and nothing was sent to a provider: a rate limit, an open circuit or an unusable login held it back, a login could not be renewed before the request was sent, or every model tried refused it before sending, for instance because its format cannot carry a tool or an image of the request. `routectl usage` and the dashboard still count such a request as an error. |
 | `http_status` | The transport status the client received. |
 | `harness` | `claude_code`, `codex_cli` or `other` (the user-agent itself is never logged). |
 | `probe` | `true` for routectl's own probe traffic. |
