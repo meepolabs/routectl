@@ -22,8 +22,9 @@ crates with feature gates also get reduced-feature legs. The exact gate
 commands live in [`scripts/test-gate.sh`](../scripts/test-gate.sh); run it
 with no
 arguments to list them (`bash scripts/test-gate.sh pre-push` reproduces
-the pre-push test leg: the wire-watch self-test, clippy on the
-reduced-feature lanes CI lints, then the workspace `cargo test`;
+the pre-push test leg: the wire-watch self-test, clippy and then
+`cargo test` on the reduced-feature lanes CI's `debug lanes` job covers,
+then the workspace `cargo test`;
 `bash scripts/test-gate.sh public-api` runs the informational public-API
 baseline check on demand, which needs the tooling described under
 "Commit gate").
@@ -68,7 +69,8 @@ cargo test -p routectl-cli --features live-integration --profile test-release \
 # and Cargo feature unification then re-enables bedrock (and the AWS
 # SDK) for the whole graph. The routectl CLI itself declares no
 # provider-gating features -- it ships every provider by design.
-# This providers-scoped check is what the commit gate runs.
+# This providers-scoped check is what the commit gate runs, when it
+# compiles at all (see "When the compiling checks run").
 cargo check -p routectl-providers --no-default-features \
   --features openai-compat,anthropic-api
 
@@ -259,9 +261,11 @@ subscriber), a navigation-doc check that fails on a new source file with
 no row in `docs/CODEMAP.md` or this file (pre-existing gaps are listed in
 `scripts/check-nav-index.allowlist`, which only shrinks) and its self-test,
 `cargo fmt --check`, a separate leg that runs rustfmt on `include!`d
-fragments `cargo fmt` never opens, `cargo clippy`, a lean
-providers-only `cargo check`, `cargo doc` with rustdoc
-lints denied, and the gate-registry self-test. The `commit-msg` stage
+fragments `cargo fmt` never opens, the self-test of the script that
+decides whether the compiling checks run, those checks (`cargo clippy`,
+`cargo clippy` on the live test targets, a lean providers-only
+`cargo check`, and `cargo doc` with rustdoc lints denied; see "When the
+compiling checks run" below), and the gate-registry self-test. The `commit-msg` stage
 applies the same identifier scan to the commit message, plus a
 subject-line length check.
 
@@ -275,6 +279,36 @@ That leg runs the wire-watch self-test
 (`scripts/wire_watch/wire_watch.test.sh`, stdlib python, under a minute)
 first, so a daemon wire-schema bump whose wire-watch weld was not updated
 fails before the workspace build starts rather than in CI after the push.
+Then it lints and tests each reduced-feature lane of CI's `debug lanes` job,
+on the plain debug profile as CI does, and last runs the workspace suite.
+
+### When the compiling checks run
+
+The four checks that compile go through `scripts/commit-compile-checks.sh`,
+which runs them or prints one `not run:` line with the reason. pre-commit
+still shows such a hook as `Passed`, so read the line under it.
+
+| Commit | Compiling checks | Every other commit check |
+|---|---|---|
+| on a branch named `wt-*` (a task branch) | not run | run |
+| only adds or edits `*.md` in the repo root or under `docs/`, on any branch | not run | run |
+| anything else: other branches, code, any other `*.md`, a removed or renamed page | run | run |
+| git gives no clear answer: a detached HEAD, a rebase, nothing staged, an error | run | run |
+
+There is no flag or variable for this. `scripts/commit-compile-checks.test.sh`
+is its self-test and runs in the commit stage.
+
+What a skipped commit still needs before it lands:
+
+- **Work on a `wt-*` branch** has to be committed to its target branch, for
+  example with `git merge --squash wt-x` and then `git commit`: that commit
+  runs the checks. A fast-forward, a `git merge` without conflicts, a plain
+  `git cherry-pick` and a branch rename do not run the commit-stage checks, so
+  the work would arrive unchecked. The pre-push leg does not make up for it: it runs neither
+  the all-features clippy nor `cargo doc`. If you land work one of those ways,
+  run the four commands from `.pre-commit-config.yaml` by hand first.
+- **A documentation commit** needs the test suite, since tests read these
+  pages. The pre-push leg runs it.
 
 The public-API baseline check is not a hook at any stage. It is
 informational (see [`public-api/POLICY.md`](../public-api/POLICY.md)):
