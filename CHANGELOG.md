@@ -669,17 +669,26 @@ standalone release tags; their changes are folded into the 0.4.0 and
   even if no request uses that alias. Earlier versions do not report it. A refused reload keeps the previous
   config serving. To fix it, point one alias on the named path at a later one.
   See [Model routing](docs/CONFIGURATION.md#model-routing-aliases).
+- **Breaking: a config that names an unknown login provider is refused.** An `oauth://` reference in a provider's
+  `credential` or `account_id_ref`, or in `[server.auth].tokens`, must name `anthropic`, `codex`, `xai` or
+  `antigravity`. The refusal names the provider entry and the setting, or the token's position counted from 1, and lists
+  the known providers. It applies at startup and to every command that validates the config; a refused reload keeps the
+  previous config serving. After you update, run the new version's `routectl config check` before you restart the daemon,
+  because it does not start with such a config. `routectl doctor` also names the setting to correct;
+  `routectl provider probe` does so for `credential` only. See [`credential`](docs/CONFIGURATION.md#credential).
 
 ### Fixed
 
-- **Every Claude Code request on a Claude login carries an identity line.** When no `system` block of the request starts
-  with one of the three lines Claude Code uses, routectl adds "You are Claude Code, Anthropic's official CLI for
-  Claude." as the first block, without a cache marker. A line counts only from the first character of a block, not
-  after a space or a line break. The client's own content follows, and token counts include the line. A request that
-  has a line gets no other, and `cloak_mode = "never"` adds nothing. The third line, "You are Claude Code, Anthropic's
-  official CLI for Claude, running within the Claude Agent SDK.", is now recognized. For clients without the Claude
-  Code session header, and under `cloak_mode = "always"`, a block that is exactly that line is therefore left out of
-  the system text moved into the first user message, like the other two.
+- **Every Claude Code request on a Claude login begins with an identity line.** Claude accepts the line only as a block
+  of its own at the start of `system`. Unless the first `system` block, or the whole `system` string, is exactly one of
+  the three lines Claude Code uses, routectl adds "You are Claude Code, Anthropic's official CLI for Claude." as the
+  first block, without a cache marker. One character more or less, a space or a line break included, and the block does
+  not count; neither does a line in a later block. Claude Code's billing block is removed first and does not matter
+  here. The client's own content follows as sent, and token counts include the line. A request that begins with a line
+  gets no other, and `cloak_mode = "never"` adds nothing. The third line, "You are Claude Code, Anthropic's official CLI
+  for Claude, running within the Claude Agent SDK.", is now recognized. For clients without the Claude Code session
+  header, and under `cloak_mode = "always"`, a block that is exactly that line is therefore left out of the system text
+  moved into the first user message, like the other two.
 - **A streamed reply that was refused, blocked or cut before any content reaches the client with that ending.** The
   model refused, a filter or guardrail blocked the reply, or the output token limit was reached: the client now gets
   the ending a whole reply gives. It got an HTTP 502 before, or the answer of the next target where the alias had one:
